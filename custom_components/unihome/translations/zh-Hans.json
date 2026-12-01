@@ -282,5 +282,16 @@
       "title": "中枢网关证书续期失败",
       "description": "UniHome 没能为小米中枢网关续期客户端证书（{error}）。当前证书到期后网关会拒绝连接。请确认小米账号登录仍然有效；续期成功后这条提示会自动消失。"
     }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "已加载",
+      "version": "版本",
+      "cloud": "小米云",
+      "paths_up": "在线通道",
+      "paths": "已连接的通道",
+      "devices_online": "在线设备",
+      "entities": "实体数"
+    }
   }
 }

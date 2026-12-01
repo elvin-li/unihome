@@ -282,5 +282,16 @@
       "title": "Central hub certificate could not be renewed",
       "description": "UniHome could not renew its client certificate for the Xiaomi central hub ({error}). The hub will refuse the connection once the current certificate runs out. Make sure the Xiaomi login is valid; this message goes away by itself after a successful renewal."
     }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "Loaded",
+      "version": "Version",
+      "cloud": "Xiaomi cloud",
+      "paths_up": "Paths up",
+      "paths": "Connected paths",
+      "devices_online": "Devices online",
+      "entities": "Entities"
+    }
   }
 }
