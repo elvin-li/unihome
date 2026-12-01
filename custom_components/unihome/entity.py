@@ -1,0 +1,194 @@
+"""Base entity and the per-entry entity manager (push model, no coordinator)."""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.core import callback
+from homeassistant.helpers.entity import Entity
+
+from .const import PLATFORMS
+from .stack_adapter import kind_str
+
+if TYPE_CHECKING:
+    from .runtime import UniHomeRuntime
+
+_LOG = logging.getLogger(__name__)
+
+EntityFactory = Callable[["UniHomeRuntime", Any, Any, bool], Entity]
+
+
+def role_ref(desc: Any, role: str) -> tuple[int, int] | None:
+    r = (getattr(desc, "props", None) or {}).get(role)
+    if r is None:
+        return None
+    return int(r.siid), int(r.piid)
+
+
+class UniHomeEntity(Entity):
+    """One HA entity backed by one core ``EntityDesc``."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(self, rt: UniHomeRuntime, info: Any, desc: Any, use_device_name: bool = False) -> None:
+        self.rt = rt
+        self.did: str = info.did
+        self.desc = desc
+        self._attr_unique_id = f"{info.did}_{desc.key}"
+        self._attr_name = None if use_device_name else desc.name
+        self._attr_device_info = rt.device_info(info)
+        self._attr_entity_registry_enabled_default = not getattr(desc, "disabled", False)
+        self._refs = {role_ref(desc, r) for r in (desc.props or {})}
+        self._refs.discard(None)
+
+    # ---- push
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self.rt.subscribe(self.did, self._on_push))
+
+    @callback
+    def _on_push(self, kind: str, payload: Any) -> None:
+        if kind == "prop" and payload is not None and payload not in self._refs:
+            return
+        if kind == "event":
+            if self._handle_event(payload):
+                self.async_write_ha_state()
+            return
+        self.async_write_ha_state()
+
+    def _handle_event(self, ev: Any) -> bool:
+        return False
+
+    @property
+    def available(self) -> bool:
+        return self.rt.available(self.did)
+
+    # ---- helpers
+
+    @property
+    def desc_opts(self) -> dict[str, Any]:
+        return getattr(self.desc, "options", None) or {}
+
+    def has(self, role: str) -> bool:
+        return role_ref(self.desc, role) is not None
+
+    def pv(self, role: str = "value") -> Any:
+        ref = role_ref(self.desc, role)
+        if ref is None:
+            return None
+        return self.rt.value(self.did, *ref)
+
+    def vlist(self, role: str = "value") -> list[tuple[Any, str]]:
+        ref = role_ref(self.desc, role)
+        if ref is None:
+            return []
+        lst = self.rt.value_list(self.did, *ref)
+        if lst:
+            return lst
+        vals = self.desc_opts.get("values")
+        if role == "value" and isinstance(vals, Mapping):
+            return [(k, str(v)) for k, v in vals.items()]
+        return []
+
+    def describe(self, role: str, value: Any) -> str | None:
+        for v, d in self.vlist(role):
+            if v == value:
+                return d
+        return None
+
+    def lookup(self, role: str, description: str) -> Any:
+        want = description.strip().lower()
+        for v, d in self.vlist(role):
+            if d.strip().lower() == want:
+                return v
+        raise ValueError(f"{description!r} is not a valid option")
+
+    async def async_set_roles(self, values: Mapping[str, Any]) -> None:
+        out: dict[tuple[int, int], Any] = {}
+        for role, v in values.items():
+            ref = role_ref(self.desc, role)
+            if ref is not None:
+                out[ref] = v
+        if out:
+            await self.rt.async_set(self.did, out)
+
+    async def async_run_action(self, role: str, params: Iterable[Any] = ()) -> Any:
+        ref = (getattr(self.desc, "actions", None) or {}).get(role)
+        if ref is None:
+            return None
+        return await self.rt.async_action(self.did, int(ref.siid), int(ref.aiid), tuple(params))
+
+    def has_action(self, role: str) -> bool:
+        return role in (getattr(self.desc, "actions", None) or {})
+
+
+class EntityManager:
+    """Turns hub devices into entities, adding new ones as devices appear."""
+
+    def __init__(self, rt: UniHomeRuntime) -> None:
+        self.rt = rt
+        self._adders: dict[str, tuple[Callable[[list[Entity]], None], EntityFactory]] = {}
+        # descriptions waiting for their platform module to be set up
+        self._pending: dict[str, list[tuple[Any, Any, bool]]] = {}
+        self.known: set[str] = set()
+        self.by_device: dict[str, int] = {}
+
+    @callback
+    def register(self, platform: str, add: Callable[[list[Entity]], None], factory: EntityFactory) -> None:
+        self._adders[platform] = (add, factory)
+        pend = self._pending.pop(platform, None)
+        if pend:
+            ents = [e for e in (self._make(factory, *p) for p in pend) if e is not None]
+            if ents:
+                add(ents)
+
+    @staticmethod
+    def _make(factory: EntityFactory, rt_info: tuple[Any, Any], desc: Any, use_dev: bool) -> Entity | None:
+        try:
+            return factory(rt_info[0], rt_info[1], desc, use_dev)
+        except Exception:
+            _LOG.exception("bad entity %s", getattr(desc, "key", "?"))
+            return None
+
+    async def async_add_device(self, did: str) -> int:
+        info = self.rt.hub.device(did)
+        if info is None or did in self.rt.excluded:
+            return 0
+        try:
+            descs = await self.rt.hub.entities(did)
+        except Exception:
+            _LOG.exception("cannot build entities for %s", did)
+            return 0
+        by_platform: dict[str, list[Entity]] = {}
+        primary_done = False
+        added = 0
+        for desc in descs:
+            platform = kind_str(desc.platform)
+            if platform not in PLATFORMS:
+                continue  # e.g. media_player: not exposed yet
+            uid = f"{did}_{desc.key}"
+            if uid in self.known:
+                continue
+            use_dev = bool(getattr(desc, "primary", False)) and not primary_done
+            primary_done = primary_done or use_dev
+            self.known.add(uid)
+            added += 1
+            if platform in self._adders:
+                ent = self._make(self._adders[platform][1], (self.rt, info), desc, use_dev)
+                if ent is not None:
+                    by_platform.setdefault(platform, []).append(ent)
+            else:
+                self._pending.setdefault(platform, []).append(((self.rt, info), desc, use_dev))
+        for platform, ents in by_platform.items():
+            self._adders[platform][0](ents)
+        self.by_device[did] = self.by_device.get(did, 0) + added
+        return added
+
+
+async def async_setup_platform_entities(hass: Any, entry: Any, async_add_entities: Any,
+                                        platform: str, factory: EntityFactory) -> None:
+    """Shared ``async_setup_entry`` body of every platform module."""
+    rt: UniHomeRuntime = entry.runtime_data
+    rt.manager.register(platform, async_add_entities, factory)

@@ -1,0 +1,30 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "UniHome",
+        "description": "Choose how UniHome finds your devices. Everything else is set up later in the UniHome panel in the sidebar ({panel}).",
+        "data": {
+          "mode": "Setup"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "Choose one of the options."
+    },
+    "abort": {
+      "single_instance_allowed": "UniHome is already set up. Open the UniHome panel in the sidebar.",
+      "already_configured": "UniHome is already set up.",
+      "no_host": "The discovered hub did not report an address."
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "cloud": "Xiaomi account login (QR code in the panel): fills in devices, rooms and keys",
+        "local": "Local only: no cloud account"
+      }
+    }
+  }
+}

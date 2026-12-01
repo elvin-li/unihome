@@ -1,0 +1,30 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "UniHome",
+        "description": "选择 UniHome 如何发现你的设备。其余设置都在侧边栏的 UniHome 面板里完成（{panel}）。",
+        "data": {
+          "mode": "接入方式"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "请选择一个选项。"
+    },
+    "abort": {
+      "single_instance_allowed": "UniHome 已经添加过了，请打开侧边栏的 UniHome 面板。",
+      "already_configured": "UniHome 已经添加过了。",
+      "no_host": "发现的中枢网关没有提供地址。"
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "cloud": "米家账号登录（在面板里扫码）：自动导入设备、房间和密钥",
+        "local": "仅本地：不使用云端账号"
+      }
+    }
+  }
+}
