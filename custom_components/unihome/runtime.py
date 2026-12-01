@@ -53,12 +53,23 @@ class LogBuffer(logging.Handler):
 
 
 class UniHomeRuntime:
-    def __init__(self, hass: HomeAssistant, entry: Any, stack: Any, bus: Any) -> None:
+    def __init__(self, hass: HomeAssistant, entry: Any, stack: Any, bus: Any, account: Any = None,
+                 wizard: Any = None) -> None:
         self.hass = hass
         self.entry = entry
         self.stack = stack
         self.bus = bus
         self.hub = stack.hub
+        self.account = account
+        if wizard is None:
+            from .wizard import RootWizard
+
+            wizard = RootWizard(lambda: list(self.hub.devices.values()))
+        self.wizard = wizard
+        self._refreshed: set[str] = set()
+        self.pending_region: str | None = None    # region of a running cloud login
+        self.reload_scheduled = False
+        self._poll_task: asyncio.Task | None = None
         self.manager = EntityManager(self)
         self.logs = LogBuffer()
         self.excluded: set[str] = set()
@@ -87,6 +98,31 @@ class UniHomeRuntime:
         for name in ("unihome", "custom_components.unihome"):
             logging.getLogger(name).addHandler(self.logs)
 
+    def start_polling(self) -> None:
+        """Refresh devices that have no push transport every ``poll_interval`` s (0 = off)."""
+        interval = int(self.options.get("poll_interval") or 0)
+        if interval > 0 and self._poll_task is None:
+            self._poll_task = self.hass.async_create_task(self._poll_loop(interval))
+
+    async def _poll_loop(self, interval: int) -> None:
+        while True:
+            await asyncio.sleep(interval)
+            await self.async_poll_once()
+
+    async def async_poll_once(self) -> int:
+        push = {sa.kind_str(t.kind) for t in self.stack.transports if getattr(t, "supports_push", False)}
+        n = 0
+        for did in list(self.hub.devices):
+            srcs = {sa.kind_str(s) for s in self.hub.sources(did)}
+            if not srcs or srcs & push or did in self.excluded:
+                continue
+            try:
+                await self.hub.refresh(did)
+                n += 1
+            except Exception as e:
+                _LOG.debug("poll of %s failed: %s", did, type(e).__name__)
+        return n
+
     async def async_stop(self) -> None:
         for u in self._unsubs:
             try:
@@ -98,9 +134,17 @@ class UniHomeRuntime:
             logging.getLogger(name).removeHandler(self.logs)
         if self._flush_handle is not None:
             self._flush_handle.cancel()
+        if self._poll_task is not None:
+            self._poll_task.cancel()
+            self._poll_task = None
         for t in tuple(self._tasks):
             t.cancel()
-        await sa.maybe_await(self.stack.stop())
+        try:
+            await sa.maybe_await(self.stack.stop())
+        finally:
+            close = getattr(self.account, "async_close", None)
+            if callable(close):
+                await close()
 
     def _spawn(self, coro: Any) -> None:
         t = self.hass.async_create_task(coro)
@@ -110,8 +154,27 @@ class UniHomeRuntime:
     async def async_add_all(self) -> int:
         n = 0
         for did in list(self.hub.devices):
-            n += await self.manager.async_add_device(did)
+            n += await self.async_add_device(did)
         return n
+
+    async def async_add_device(self, did: str) -> int:
+        """Device registry entry (room -> area), its entities, one initial read."""
+        info = self.hub.device(did)
+        if info is None or did in self.excluded:
+            return 0
+        self.async_register_device(info)
+        n = await self.manager.async_add_device(did)
+        if did not in self._refreshed and self.hub.spec_for(did) is not None:
+            self._refreshed.add(did)
+            self._spawn(self._initial_refresh(did))
+        return n
+
+    async def _initial_refresh(self, did: str) -> None:
+        try:
+            await self.hub.refresh(did)
+        except Exception as e:
+            _LOG.debug("initial read of %s failed: %s", did, type(e).__name__)
+        self._notify(did, "prop", None)
 
     # ------------------------------------------------------------ bus input
 
@@ -139,8 +202,7 @@ class UniHomeRuntime:
 
     @callback
     def _on_device(self, info: Any, is_new: bool) -> None:
-        self._spawn(self.manager.async_add_device(info.did))
-        self._spawn(self.async_sync_area(info))
+        self._spawn(self.async_add_device(info.did))
         self._notify(info.did, "device", None)
 
     def subscribe(self, did: str, cb: DeviceCb) -> Callable[[], None]:
@@ -197,6 +259,13 @@ class UniHomeRuntime:
         info = self.hub.device(did)
         sources = sorted(sa.kind_str(s) for s in self.hub.sources(did))
         lat = {r["kind"]: r["rtt_ms"] for r in sa.health_rows(self.stack)}
+        route = self.route(did)
+        path = sources_by_priority(sources)
+        if route.get("path"):
+            path = [route["path"], *[p for p in route.get("fallbacks") or [] if p != route["path"]]]
+        latency = {s: lat.get(s) for s in sources}
+        if route.get("kind") and route.get("p50_ms") is not None:
+            latency[route["kind"]] = route["p50_ms"]
         return {
             "did": did,
             "name": info.name or info.model or did,
@@ -206,18 +275,36 @@ class UniHomeRuntime:
             "room": room_of(info),
             "online": info.online,
             "sources": sources,
-            "path": sources_by_priority(sources),
-            "latency_ms": {s: lat.get(s) for s in sources},
+            "path": path,
+            "route": route,
+            "latency_ms": latency,
             "entities": self.manager.by_device.get(did, 0),
         }
+
+    def route(self, did: str) -> dict[str, Any]:
+        fn = getattr(self.stack.router, "snapshot", None)
+        if not callable(fn):
+            return {}
+        try:
+            return dict((fn([did]) or {}).get(did) or {})
+        except Exception:
+            return {}
 
     def status(self) -> dict[str, Any]:
         st = self.stack
         logged = getattr(st, "cloud_logged_in", None)
         metrics = getattr(st, "metrics", None)
+        account = self.account.summary() if self.account is not None else None
+        if account is not None:
+            logged = account["logged_in"]
+        snap = getattr(st, "snapshot", None)
         return {
             "mode": self.entry.data.get("mode"),
             "cloud_logged_in": bool(logged() if callable(logged) else logged),
+            "account": account,
+            "warnings": list(getattr(st, "warnings", None) or []),
+            "router": (snap() or {}).get("router") if callable(snap) else None,
+            "ble": getattr(getattr(st, "ble", None), "stats", None),
             "transports": sa.health_rows(st),
             "devices": len(self.hub.devices),
             "entities": len(self.manager.known),
@@ -278,22 +365,28 @@ class UniHomeRuntime:
             kw["via_device"] = (DOMAIN, info.parent_did)
         return DeviceInfo(**kw)
 
-    async def async_sync_area(self, info: Any) -> None:
-        """Rooms -> HA areas. Only fills an empty area; never overrides the user's choice."""
-        room = room_of(info)
-        if not room:
-            return
-        try:
-            from homeassistant.helpers import area_registry as ar
-            from homeassistant.helpers import device_registry as dr
-        except ImportError:
-            return
+    @callback
+    def async_register_device(self, info: Any) -> Any:
+        """Create / update the HA device; the cloud room becomes its area if it has none."""
+        from homeassistant.helpers import area_registry as ar
+        from homeassistant.helpers import device_registry as dr
+
         dev_reg = dr.async_get(self.hass)
-        dev = dev_reg.async_get_device(identifiers={(DOMAIN, info.did)})
-        if dev is None or dev.area_id:
-            return
-        area = ar.async_get(self.hass).async_get_or_create(room)
-        dev_reg.async_update_device(dev.id, area_id=area.id)
+        if info.parent_did and info.parent_did != info.did:
+            parent = self.hub.device(info.parent_did)
+            if parent is not None and dev_reg.async_get_device(identifiers={(DOMAIN, parent.did)}) is None:
+                self.async_register_device(parent)
+        kw = dict(self.device_info(info))
+        kw.pop("suggested_area", None)
+        dev = dev_reg.async_get_or_create(config_entry_id=self.entry.entry_id, **kw)
+        room = room_of(info)
+        if room and dev is not None and not dev.area_id:
+            area = ar.async_get(self.hass).async_get_or_create(room)
+            dev_reg.async_update_device(dev.id, area_id=area.id)
+        return dev
+
+    async def async_sync_area(self, info: Any) -> None:
+        self.async_register_device(info)
 
 
 _PRIORITY = {k: i for i, k in enumerate(

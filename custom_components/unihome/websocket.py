@@ -48,18 +48,19 @@ def _need_rt(hass: HomeAssistant, connection: Any, msg: dict) -> Any:
     return rt
 
 
-async def _call_stack(connection: Any, msg: dict, rt: Any, name: str, *args: Any, **kw: Any) -> None:
-    fn = getattr(rt.stack, name, None)
-    if not callable(fn):
-        connection.send_error(msg["id"], "not_supported", f"{name} is not available in this build")
-        return
+def _wizard_result(connection: Any, msg: dict, fn: Any) -> None:
+    from .wizard import WizardError
+
     try:
-        res = await sa.maybe_await(fn(*args, **kw))
-    except Exception as e:  # never leak tracebacks / secrets to the browser
-        _LOG.warning("%s failed: %s", name, type(e).__name__)
-        connection.send_error(msg["id"], "failed", f"{name} failed: {type(e).__name__}")
+        res = fn()
+    except WizardError as e:
+        connection.send_error(msg["id"], e.code, str(e))
         return
-    connection.send_result(msg["id"], res if res is not None else {})
+    except Exception as e:
+        _LOG.warning("%s failed: %s", msg.get("type"), type(e).__name__)
+        connection.send_error(msg["id"], "failed", f"failed: {type(e).__name__}")
+        return
+    connection.send_result(msg["id"], res)
 
 
 # ------------------------------------------------------------------ settings
@@ -99,9 +100,9 @@ def validate_settings(new: Any, current: dict[str, Any]) -> dict[str, Any]:
                 raise SettingsError("transports must be an object")
             for kind, tv in v.items():
                 if kind not in TRANSPORT_KINDS or not isinstance(tv, dict) \
-                        or not isinstance(tv.get("enabled"), bool):
+                        or not (tv.get("enabled") is None or isinstance(tv.get("enabled"), bool)):
                     raise SettingsError(f"invalid transport {kind}")
-                out["transports"][kind] = {"enabled": tv["enabled"]}
+                out["transports"][kind] = {"enabled": tv.get("enabled")}
         elif k == "cloud_region":
             if v not in CLOUD_REGIONS:
                 raise SettingsError("invalid region")
@@ -144,6 +145,20 @@ def validate_settings(new: Any, current: dict[str, Any]) -> dict[str, Any]:
                 else:
                     raise SettingsError("bindkey must be 32 hex digits")
             out[k] = keys
+        elif k == "gateways":
+            if not isinstance(v, list) or len(v) > 16:
+                raise SettingsError("gateways must be a list")
+            gws = []
+            for g in v:
+                if not isinstance(g, dict) or not g.get("host") or not _host_ok(str(g["host"])):
+                    raise SettingsError("invalid gateway host")
+                gws.append({"host": str(g["host"]), "port": _port(g.get("port", 1883), allow_zero=False),
+                            "model_class": str(g.get("model_class") or "")[:32]})
+            out[k] = gws
+        elif k == "ble_local_radio":
+            if not isinstance(v, bool):
+                raise SettingsError("ble_local_radio must be true or false")
+            out[k] = v
         elif k == "log_level":
             if v not in LOG_LEVELS:
                 raise SettingsError("invalid log level")
@@ -181,7 +196,20 @@ async def ws_cloud_login_start(hass: HomeAssistant, connection: Any, msg: dict) 
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
-    await _call_stack(connection, msg, rt, "cloud_login_start", msg.get("region") or rt.options["cloud_region"])
+    if rt.account is None:
+        connection.send_error(msg["id"], "not_supported", "cloud login is not available")
+        return
+    region = msg.get("region") or rt.options["cloud_region"]
+    try:
+        res = await rt.account.async_login_start(region)
+    except Exception as e:
+        _LOG.warning("cloud login start failed: %s", type(e).__name__)
+        connection.send_error(msg["id"], "failed", str(e) if type(e).__name__ == "LoginError" else
+                              f"cloud login failed: {type(e).__name__}")
+        return
+    if region != rt.options["cloud_region"]:
+        rt.pending_region = region
+    connection.send_result(msg["id"], res)
 
 
 @websocket_api.websocket_command({
@@ -194,7 +222,25 @@ async def ws_cloud_login_poll(hass: HomeAssistant, connection: Any, msg: dict) -
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
-    await _call_stack(connection, msg, rt, "cloud_login_poll", msg["session"])
+    if rt.account is None:
+        connection.send_error(msg["id"], "not_supported", "cloud login is not available")
+        return
+    try:
+        res = await rt.account.async_login_poll(msg["session"])
+    except Exception as e:
+        _LOG.warning("cloud login poll failed: %s", type(e).__name__)
+        connection.send_error(msg["id"], "failed", f"cloud login failed: {type(e).__name__}")
+        return
+    connection.send_result(msg["id"], res)
+    if res.get("done") and not getattr(rt, "reload_scheduled", False):
+        # new tokens / rooms / bindkeys: rebuild the stack so every transport sees them
+        rt.reload_scheduled = True
+        region = getattr(rt, "pending_region", None)
+        if region:
+            hass.config_entries.async_update_entry(
+                rt.entry, options={**rt.entry.options, "cloud_region": region})
+        else:
+            hass.async_create_task(hass.config_entries.async_reload(rt.entry.entry_id))
 
 
 @websocket_api.websocket_command({vol.Required("type"): "unihome/root_detect"})
@@ -204,7 +250,7 @@ async def ws_root_detect(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
-    await _call_stack(connection, msg, rt, "root_detect")
+    _wizard_result(connection, msg, lambda: rt.wizard.detect())
 
 
 @websocket_api.websocket_command({
@@ -218,10 +264,7 @@ async def ws_root_plan(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
-    if not _host_ok(msg["host"]) or not msg["host"]:
-        connection.send_error(msg["id"], "invalid_host", "invalid host")
-        return
-    await _call_stack(connection, msg, rt, "root_plan", msg["host"], msg.get("model"))
+    _wizard_result(connection, msg, lambda: rt.wizard.plan(msg["host"], msg.get("model")))
 
 
 @websocket_api.websocket_command({
@@ -240,12 +283,22 @@ async def ws_root_execute(hass: HomeAssistant, connection: Any, msg: dict) -> No
         connection.send_error(msg["id"], "confirm_required",
                               f"type {ROOT_CONFIRM_WORD} to run the plan on the gateway")
         return
-    if not _host_ok(msg["host"]) or not msg["host"]:
-        connection.send_error(msg["id"], "invalid_host", "invalid host")
+    from .wizard import WizardError, gateway_entry
+
+    try:
+        res = await rt.wizard.execute(msg["host"], msg.get("model"), msg["confirm"])
+    except WizardError as e:
+        connection.send_error(msg["id"], e.code, str(e))
         return
-    _LOG.warning("root_execute requested by user for %s", msg["host"])
-    await _call_stack(connection, msg, rt, "root_execute", msg["host"], msg.get("model"),
-                      confirm=msg["confirm"])
+    except Exception as e:
+        _LOG.warning("root_execute failed: %s", type(e).__name__)
+        connection.send_error(msg["id"], "failed", f"root_execute failed: {type(e).__name__}")
+        return
+    connection.send_result(msg["id"], res)
+    if res.get("ok"):
+        gws = [g for g in rt.options.get("gateways") or [] if g.get("host") != msg["host"]]
+        gws.append(gateway_entry(msg["host"], res.get("plan") or {}))
+        hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "gateways": gws})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "unihome/settings_get"})

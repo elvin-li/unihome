@@ -16,6 +16,14 @@ PANEL_STATIC_URL = "/unihome_static"
 PANEL_ICON = "mdi:home-lightning-bolt"
 PANEL_TITLE = "UniHome"
 
+SERVICE_SEND_COMMAND = "send_command"
+SERVICE_CALL_ACTION = "call_action"
+SERVICE_SET_PROPERTY = "set_property"
+SERVICE_GET_PROPERTY = "get_property"
+SERVICE_REQUEST_API = "request_api"
+SERVICES = (SERVICE_SEND_COMMAND, SERVICE_CALL_ACTION, SERVICE_SET_PROPERTY,
+            SERVICE_GET_PROPERTY, SERVICE_REQUEST_API)
+
 # gwroot lane: real root runs need this exact word typed by the user
 ROOT_CONFIRM_WORD = "I-UNDERSTAND"
 
@@ -50,11 +58,14 @@ LOG_LEVELS: tuple[str, ...] = ("debug", "info", "warning", "error")
 
 # Every setting has a default. Stored in ConfigEntry.options, edited only in the panel.
 DEFAULT_OPTIONS: dict[str, Any] = {
-    "transports": {k: {"enabled": True} for k in TRANSPORT_KINDS},
+    # enabled: None = auto (turns on when its source is found), True/False = forced
+    "transports": {k: {"enabled": None} for k in TRANSPORT_KINDS},
     "cloud_region": "cn",
     "poll_interval": 60,
     "xiaomihub": {"host": "", "mqtt_port": 0},   # empty host / 0 port = auto
-    "central_hosts": [],                        # filled by zeroconf browse
+    "central_hosts": [],                        # filled by HA zeroconf discovery (browse only)
+    "gateways": [],                             # rooted gateways, filled by the root wizard
+    "ble_local_radio": False,                   # scan with this host's own BLE adapter (bleak)
     "bindkeys": {},                             # mac -> hex key (secret)
     "log_level": "info",
 }

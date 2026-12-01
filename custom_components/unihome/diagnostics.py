@@ -13,7 +13,8 @@ SECRET_KEYS = frozenset({
     "token", "password", "bindkey", "bindkeys", "beaconkey", "key", "secret",
     "access_token", "refresh_token", "service_token", "servicetoken", "ssecurity",
     "passtoken", "cookie", "cookies", "cert", "certificate", "client_cert", "private_key",
-    "ca", "psk", "mac", "user_id", "userid",
+    "ca", "ca_pem", "cert_pem", "key_pem", "psk", "mac", "user_id", "userid", "session", "api",
+    "stok", "serviceToken".lower(),
 })
 
 
@@ -48,6 +49,12 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Any) ->
     }
     if rt is not None:
         out["status"] = rt.status()
+        snap = getattr(rt.stack, "snapshot", None)
+        if callable(snap):
+            try:
+                out["stack"] = snap()
+            except Exception as e:
+                out["stack"] = {"error": type(e).__name__}
         out["devices"] = [_device_row(rt, d) for d in rt.hub.devices]
         out["recent_logs"] = list(rt.logs.records)[-50:]
     return redact(out)

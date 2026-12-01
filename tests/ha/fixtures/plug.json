@@ -1,0 +1,184 @@
+{
+ "type": "urn:miot-spec-v2:device:outlet:0000A002:fake-plug1:2",
+ "description": "Outlet",
+ "services": [
+  {
+   "iid": 1,
+   "type": "urn:miot-spec-v2:service:device-information:00000001:fake:1",
+   "description": "Device Information",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:manufacturer:00000001:fake:1",
+     "description": "Manufacturer",
+     "format": "string",
+     "access": [
+      "read"
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:model:00000002:fake:1",
+     "description": "Model",
+     "format": "string",
+     "access": [
+      "read"
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 2,
+   "type": "urn:miot-spec-v2:service:switch:00000002:fake:1",
+   "description": "Switch",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:on:00000001:fake:1",
+     "description": "On",
+     "format": "bool",
+     "access": [
+      "read",
+      "write",
+      "notify"
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:temperature:00000002:fake:1",
+     "description": "Temperature",
+     "format": "float",
+     "access": [
+      "read",
+      "notify"
+     ],
+     "unit": "celsius",
+     "value-range": [
+      -40,
+      125,
+      0.1
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 3,
+   "type": "urn:miot-spec-v2:service:power-consumption:00000003:fake:1",
+   "description": "Power Consumption",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:power-consumption:00000001:fake:1",
+     "description": "Power Consumption",
+     "format": "float",
+     "access": [
+      "read",
+      "notify"
+     ],
+     "unit": "kWh",
+     "value-range": [
+      0,
+      1000000,
+      0.01
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:electric-power:00000002:fake:1",
+     "description": "Electric Power",
+     "format": "float",
+     "access": [
+      "read",
+      "notify"
+     ],
+     "unit": "watt",
+     "value-range": [
+      0,
+      4000,
+      0.1
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 4,
+   "type": "urn:miot-spec-v2:service:indicator-light:00000004:fake:1",
+   "description": "Indicator Light",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:on:00000001:fake:1",
+     "description": "On",
+     "format": "bool",
+     "access": [
+      "read",
+      "write",
+      "notify"
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 5,
+   "type": "urn:miot-spec-v2:service:physical-controls-locked:00000005:fake:1",
+   "description": "Physical Controls Locked",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:physical-controls-locked:00000001:fake:1",
+     "description": "Physical Controls Locked",
+     "format": "bool",
+     "access": [
+      "read",
+      "write",
+      "notify"
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 6,
+   "type": "urn:miot-spec-v2:service:maintenance:00000006:fake:1",
+   "description": "Maintenance",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:countdown:00000001:fake:1",
+     "description": "Countdown",
+     "format": "uint16",
+     "access": [
+      "write"
+     ],
+     "unit": "minutes",
+     "value-range": [
+      0,
+      1440,
+      1
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:action:start-countdown:00000001:fake:1",
+     "description": "Start Countdown",
+     "in": [
+      1
+     ],
+     "out": []
+    }
+   ],
+   "events": []
+  }
+ ]
+}

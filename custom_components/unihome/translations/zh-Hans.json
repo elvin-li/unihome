@@ -26,5 +26,101 @@
         "local": "仅本地：不使用云端账号"
       }
     }
+  },
+  "services": {
+    "set_property": {
+      "name": "设置属性",
+      "description": "通过最快的通道写入一个 MIoT 属性。",
+      "fields": {
+        "did": {
+          "name": "设备 ID",
+          "description": "MIoT 设备 did。"
+        },
+        "siid": {
+          "name": "服务 ID",
+          "description": "MIoT siid。"
+        },
+        "piid": {
+          "name": "属性 ID",
+          "description": "MIoT piid。"
+        },
+        "value": {
+          "name": "值",
+          "description": "要写入的值,会按设备规格校验。"
+        }
+      }
+    },
+    "get_property": {
+      "name": "读取属性",
+      "description": "读取一个 MIoT 属性并作为响应返回。",
+      "fields": {
+        "did": {
+          "name": "设备 ID",
+          "description": "MIoT 设备 did。"
+        },
+        "siid": {
+          "name": "服务 ID",
+          "description": "MIoT siid。"
+        },
+        "piid": {
+          "name": "属性 ID",
+          "description": "MIoT piid。"
+        }
+      }
+    },
+    "call_action": {
+      "name": "调用动作",
+      "description": "执行一个 MIoT 动作。",
+      "fields": {
+        "did": {
+          "name": "设备 ID",
+          "description": "MIoT 设备 did。"
+        },
+        "siid": {
+          "name": "服务 ID",
+          "description": "MIoT siid。"
+        },
+        "aiid": {
+          "name": "动作 ID",
+          "description": "MIoT aiid。"
+        },
+        "params": {
+          "name": "参数",
+          "description": "按规格顺序的输入值列表。"
+        }
+      }
+    },
+    "send_command": {
+      "name": "发送原始命令",
+      "description": "在局域网内向设备发送原始 miio 方法。",
+      "fields": {
+        "did": {
+          "name": "设备 ID",
+          "description": "MIoT 设备 did。"
+        },
+        "method": {
+          "name": "方法",
+          "description": "miio 方法,例如 miIO.info。"
+        },
+        "params": {
+          "name": "参数",
+          "description": "方法参数。"
+        }
+      }
+    },
+    "request_api": {
+      "name": "云端 API 请求",
+      "description": "仅管理员:向已登录账号的小米云 API 发送原始请求。",
+      "fields": {
+        "path": {
+          "name": "路径",
+          "description": "API 路径,例如 /home/device_list。"
+        },
+        "data": {
+          "name": "数据",
+          "description": "请求体。"
+        }
+      }
+    }
   }
 }

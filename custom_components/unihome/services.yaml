@@ -1,0 +1,98 @@
+set_property:
+  fields:
+    did:
+      required: true
+      example: "123456789"
+      selector:
+        text:
+    siid:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 999
+          mode: box
+    piid:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 999
+          mode: box
+    value:
+      required: true
+      example: true
+      selector:
+        object:
+
+get_property:
+  fields:
+    did:
+      required: true
+      selector:
+        text:
+    siid:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 999
+          mode: box
+    piid:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 999
+          mode: box
+
+call_action:
+  fields:
+    did:
+      required: true
+      selector:
+        text:
+    siid:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 999
+          mode: box
+    aiid:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 999
+          mode: box
+    params:
+      example: "[]"
+      selector:
+        object:
+
+send_command:
+  fields:
+    did:
+      required: true
+      selector:
+        text:
+    method:
+      required: true
+      example: "miIO.info"
+      selector:
+        text:
+    params:
+      selector:
+        object:
+
+request_api:
+  fields:
+    path:
+      required: true
+      example: "/home/device_list"
+      selector:
+        text:
+    data:
+      selector:
+        object:

@@ -26,5 +26,101 @@
         "local": "Local only: no cloud account"
       }
     }
+  },
+  "services": {
+    "set_property": {
+      "name": "Set property",
+      "description": "Write one MIoT property through the fastest path.",
+      "fields": {
+        "did": {
+          "name": "Device ID",
+          "description": "MIoT device id (did)."
+        },
+        "siid": {
+          "name": "Service ID",
+          "description": "MIoT siid."
+        },
+        "piid": {
+          "name": "Property ID",
+          "description": "MIoT piid."
+        },
+        "value": {
+          "name": "Value",
+          "description": "Value to write; checked against the device spec."
+        }
+      }
+    },
+    "get_property": {
+      "name": "Get property",
+      "description": "Read one MIoT property and return it as the response.",
+      "fields": {
+        "did": {
+          "name": "Device ID",
+          "description": "MIoT device id (did)."
+        },
+        "siid": {
+          "name": "Service ID",
+          "description": "MIoT siid."
+        },
+        "piid": {
+          "name": "Property ID",
+          "description": "MIoT piid."
+        }
+      }
+    },
+    "call_action": {
+      "name": "Call action",
+      "description": "Run one MIoT action.",
+      "fields": {
+        "did": {
+          "name": "Device ID",
+          "description": "MIoT device id (did)."
+        },
+        "siid": {
+          "name": "Service ID",
+          "description": "MIoT siid."
+        },
+        "aiid": {
+          "name": "Action ID",
+          "description": "MIoT aiid."
+        },
+        "params": {
+          "name": "Parameters",
+          "description": "List of input values in spec order."
+        }
+      }
+    },
+    "send_command": {
+      "name": "Send raw command",
+      "description": "Send a raw miio method to a device on the LAN.",
+      "fields": {
+        "did": {
+          "name": "Device ID",
+          "description": "MIoT device id (did)."
+        },
+        "method": {
+          "name": "Method",
+          "description": "miio method, for example miIO.info."
+        },
+        "params": {
+          "name": "Parameters",
+          "description": "Method parameters."
+        }
+      }
+    },
+    "request_api": {
+      "name": "Cloud API request",
+      "description": "Admins only: raw request to the Xiaomi cloud API of the logged-in account.",
+      "fields": {
+        "path": {
+          "name": "Path",
+          "description": "API path, for example /home/device_list."
+        },
+        "data": {
+          "name": "Data",
+          "description": "Request body."
+        }
+      }
+    }
   }
 }

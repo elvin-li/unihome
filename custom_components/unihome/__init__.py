@@ -14,44 +14,46 @@ from .runtime import UniHomeRuntime
 
 _LOG = logging.getLogger(__name__)
 
-SECRETS_STORE_KEY = f"{DOMAIN}.secrets"
-SECRETS_STORE_VERSION = 1
+# hass.data[DOMAIN] keys tests (or other hosts) may set to inject collaborators
+INJECT_STACK_FACTORY = "stack_factory"     # build_stack replacement
+INJECT_STACK_PARTS = "stack_parts"         # unihome.stack.StackParts
+INJECT_SPEC_LOADER = "spec_loader"         # unihome.core.spec.SpecLoader
+INJECT_ACCOUNT = "account_factory"         # (hass, entry) -> CloudAccountManager
+INJECT_PROBE = "probe"                     # TCP probe for xiaomihub detection
 
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
+    from .services import async_register_services
     from .websocket import async_register_commands
 
     hass.data.setdefault(DOMAIN, {})
     async_register_commands(hass)
+    async_register_services(hass)
     return True
 
 
-def _providers(hass: HomeAssistant, options: dict[str, Any]) -> sa.Providers:
+def _account(hass: HomeAssistant, entry: ConfigEntry) -> Any:
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
-    from homeassistant.helpers.storage import Store
 
-    store = Store(hass, SECRETS_STORE_VERSION, SECRETS_STORE_KEY, private=True)
+    from .cloud import CloudAccountManager, make_qr_fetcher
 
-    async def load() -> dict[str, Any]:
-        return (await store.async_load()) or {}
-
-    async def save(data: dict[str, Any]) -> None:
-        await store.async_save(data)
-
-    return sa.Providers(
-        session=async_get_clientsession(hass),
-        cache_dir=hass.config.path(".storage", "unihome_spec"),
-        load_secrets=load,
-        save_secrets=save,
-        central_hosts=list(options.get("central_hosts") or []),
-        log=logging.getLogger("unihome"),
+    return CloudAccountManager(
+        hass,
+        fetch_qr=make_qr_fetcher(async_get_clientsession(hass)),
+        manual_bindkeys=lambda: merged_options(dict(entry.options)).get("bindkeys") or {},
     )
+
+
+def _spec_loader(hass: HomeAssistant) -> Any:
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    return sa.default_spec_loader(async_get_clientsession(hass), hass.config.path(".storage", "unihome_spec"))
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = hass.data.setdefault(DOMAIN, {})
     try:
-        factory = data.get("stack_factory") or sa.default_stack_factory()
+        factory = data.get(INJECT_STACK_FACTORY) or sa.default_stack_factory()
         bus = sa.new_bus()
     except (sa.StackUnavailable, ImportError) as e:
         raise ConfigEntryNotReady(f"UniHome core not installed: {e}") from e
@@ -59,12 +61,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     options = merged_options(dict(entry.options))
     options[CONF_MODE] = entry.data.get(CONF_MODE, MODE_LOCAL)
     logging.getLogger("unihome").setLevel(str(options["log_level"]).upper())
+
+    account = (data.get(INJECT_ACCOUNT) or _account)(hass, entry)
+    await account.async_load()
+    spec_loader = data.get(INJECT_SPEC_LOADER) or _spec_loader(hass)
     try:
-        stack = await sa.build(factory, options, bus, _providers(hass, options))
+        providers = sa.make_providers(account=account, options=options, spec_loader=spec_loader,
+                                      probe=data.get(INJECT_PROBE))
+        stack = await sa.build(factory, options, bus, providers, data.get(INJECT_STACK_PARTS))
     except sa.StackUnavailable as e:
         raise ConfigEntryNotReady(str(e)) from e
+    except ValueError as e:       # StackOptionsError: stored options are malformed
+        raise ConfigEntryNotReady(f"UniHome settings are invalid: {e}") from e
 
-    rt = UniHomeRuntime(hass, entry, stack, bus)
+    rt = UniHomeRuntime(hass, entry, stack, bus, account=account)
     rt.start()
     entry.runtime_data = rt
     try:
@@ -75,6 +85,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await rt.async_add_all()
+    rt.start_polling()
 
     from .panel import async_register_panel
 
@@ -92,6 +103,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None:
         await rt.async_stop()
+        entry.runtime_data = None
     if ok:
         from .panel import async_unregister_panel
 
