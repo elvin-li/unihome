@@ -55,6 +55,9 @@ class DeviceRegistry:
         for k, v in kw.items():
             setattr(self.devices[device_id], k, v)
 
+    def async_remove_device(self, device_id: str) -> None:
+        self.devices.pop(device_id, None)
+
 
 def async_get(hass: Any) -> DeviceRegistry:
     return hass.data.setdefault("_device_registry", DeviceRegistry())

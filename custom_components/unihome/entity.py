@@ -147,6 +147,21 @@ class EntityManager:
         self.descs: dict[str, list[Any]] = {}        # did -> descriptions with an entity
         self.objects: dict[str, Entity] = {}         # unique id -> entity object
 
+    def forget(self, did: str) -> list[Entity]:
+        """Drop everything known about ``did``; returns its live entity objects."""
+        descs = self.descs.pop(did, [])
+        self.by_device.pop(did, None)
+        ents = []
+        for d in descs:
+            uid = f"{did}_{d.key}"
+            self.known.discard(uid)
+            ent = self.objects.pop(uid, None)
+            if ent is not None:
+                ents.append(ent)
+        for platform, items in list(self._pending.items()):
+            self._pending[platform] = [p for p in items if getattr(p[0][1], "did", None) != did]
+        return ents
+
     def entity_rows(self, did: str) -> list[dict[str, Any]]:
         """Panel rows: the core description plus the HA ``entity_id`` once HA assigned one."""
         out = []

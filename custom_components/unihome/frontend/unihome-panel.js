@@ -17,7 +17,11 @@ export const WS = {
   LOGS: "unihome/logs",
   SUBSCRIBE: "unihome/subscribe",
   PATH_SET: "unihome/path_set", // requested from lane ha, see docs/contract-requests/panel.md
+  FILTERS_GET: "unihome/filters_get",
+  FILTERS_PREVIEW: "unihome/filters_preview",
+  FILTERS_SET: "unihome/filters_set",
 };
+const FILTER_CATS = ["rooms", "connection", "models", "devices"];
 
 // mdi icon per device type (also used by the ha lane for entity icons).
 export const TYPE_ICONS = {
@@ -88,7 +92,7 @@ export function sparkline(values, w = 120, h = 32) {
 }
 
 const PAGES = [
-  ["overview", "view-dashboard-outline"], ["devices", "devices"], ["hubs", "server-network"],
+  ["overview", "view-dashboard-outline"], ["devices", "devices"], ["import", "tune"], ["hubs", "server-network"],
   ["cloud", "cloud-outline"], ["keys", "shield-key-outline"], ["logs", "text-box-outline"],
   ["settings", "cog-outline"],
 ];
@@ -209,6 +213,10 @@ pre{background:rgba(127,127,127,.1);border-radius:8px;padding:8px 10px;margin:6p
 .set small{display:block;color:var(--uh-sec);font-size:12px;margin-top:2px}
 .set input:not([type=checkbox]),.set select{width:100%}
 .dirty{color:var(--uh-warn);font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}
+.chips label{display:inline-flex;align-items:center;gap:4px;font-size:13px;padding:4px 10px;border-radius:999px;border:1px solid var(--uh-div);cursor:pointer}
+.chips label.on{border-color:var(--uh-pri);color:var(--uh-pri)}
+.chips input{margin:0;accent-color:var(--uh-pri)}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;z-index:9;box-shadow:0 3px 10px rgba(0,0,0,.3)}
 .spin{animation:uhspin 1s linear infinite}@keyframes uhspin{to{transform:rotate(360deg)}}
 @media (max-width:600px){main{padding:10px}.grid{gap:10px}.g2,.gd{grid-template-columns:1fr}.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}header .sub{display:none}}
@@ -354,6 +362,9 @@ class UniHomePanel extends HTMLElement {
         this._s.settings = (r && r.options) || {};
         this._s.schema = (r && r.schema) || [];
         if (page === "settings") this._s.draft = {};
+      } else if (page === "import") {
+        const r = await this._ws(WS.FILTERS_GET);
+        this._s.flt = { saved: r.filters, draft: JSON.parse(JSON.stringify(r.filters)), choices: r.choices, preview: r.preview };
       } else if (page === "overview" || page === "devices" || page === "cloud") {
         const [st, dv] = await Promise.all([this._ws(WS.STATUS), this._ws(WS.DEVICES)]);
         this._setStatus(st); this._setDevices(dv);
@@ -391,7 +402,28 @@ class UniHomePanel extends HTMLElement {
     if (k === "room" || k === "online" || k === "logLevel") { this._s[k] = el.value; this._render(); }
     else if (k === "lang") { this._s.langPref = el.value; try { localStorage.setItem("unihome.lang", el.value); } catch (x) {} this._render(); }
     else if (k === "region") { this._s.cloudRegion = el.value; }
+    else if (k.startsWith("flt.")) this._fltChange(k.slice(4), el);
     else if (k.startsWith("set.")) this._setDraft(k.slice(4), el);
+  }
+
+  // PARITY(xh): P0-5 home picker + include/exclude filters, live matching count before saving
+  _fltChange(key, el) {
+    const f = this._s.flt; if (!f) return;
+    const d = f.draft;
+    if (key === "logic") d.logic = el.value;
+    else if (key === "home") {
+      const set = new Set(d.homes || []); el.checked ? set.add(el.dataset.v) : set.delete(el.dataset.v); d.homes = [...set];
+    } else if (key.endsWith(".mode")) d[key.split(".")[0]].mode = el.value;
+    else if (key.endsWith(".item")) {
+      const c = key.split(".")[0], set = new Set(d[c].items || []);
+      el.checked ? set.add(el.dataset.v) : set.delete(el.dataset.v); d[c].items = [...set];
+    }
+    clearTimeout(this._fltT);
+    this._fltT = setTimeout(async () => {
+      try { f.preview = await this._ws(WS.FILTERS_PREVIEW, { filters: d }); } catch (e) { this._toast(this._errText(e)); }
+      this._render();
+    }, 250);
+    this._render();
   }
 
   _setDraft(key, el) {
@@ -490,6 +522,12 @@ class UniHomePanel extends HTMLElement {
           return this._toast(this.t.saved);
         }
         case "set_discard": s.draft = {}; return this._render();
+        case "flt_save": {
+          const r = await this._ws(WS.FILTERS_SET, { filters: s.flt.draft });
+          s.flt.saved = r.filters; s.flt.draft = JSON.parse(JSON.stringify(r.filters)); s.flt.preview = r.preview;
+          this._toast(this.t.saved); return this._loadPage("import");
+        }
+        case "flt_discard": s.flt.draft = JSON.parse(JSON.stringify(s.flt.saved)); return this._loadPage("import");
         // ---- logs
         case "log_follow": s.follow = !s.follow; this._render(); if (s.follow) this._scrollLogs(); return;
         case "log_copy": {
@@ -623,6 +661,34 @@ ${sparkline(allHist, 600, 90).replace('width="600"', 'width="100%"').replace("<s
 <select data-bind="online"><option value="">${t.all_status}</option><option value="on" ${s.online === "on" ? "selected" : ""}>${t.only_online}</option><option value="off" ${s.online === "off" ? "selected" : ""}>${t.only_offline}</option></select>
 <span class="muted num">${list.length} / ${(s.devices || []).length}</span></div>
 ${list.length ? `<div class="grid gd">${list.map((d) => this._devCard(d)).join("")}</div>` : `<div class="empty">${icon("devices", 48)}<p>${t.no_devices}</p></div>`}`;
+  }
+
+  // ---- import filters
+  _p_import() {
+    const t = this.t, f = this._s.flt;
+    if (!f) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;
+    const d = f.draft, ch = f.choices || {}, pv = f.preview || {};
+    const dirty = JSON.stringify(d) !== JSON.stringify(f.saved);
+    const chip = (bind, v, label, on) => `<label class="${on ? "on" : ""}"><input type="checkbox" data-bind="${bind}" data-v="${esc(v)}" ${on ? "checked" : ""}>${esc(label)}</label>`;
+    const homes = ch.homes || [];
+    const cat = (c) => {
+      const opts = c === "devices" ? (ch.devices || []).map((x) => ({ value: x.did, label: `${x.name}${x.room ? " · " + x.room : ""}` }))
+        : (ch[c] || []).map((x) => ({ value: x.value, label: `${c === "connection" ? (t["conn_" + x.value] || x.value) : x.value} (${x.count})` }));
+      const sel = new Set(d[c].items || []);
+      return `<div class="set" style="grid-template-columns:1fr"><div><b>${t["flt_" + c]}</b>
+<select data-bind="flt.${c}.mode" style="margin-left:8px"><option value="exclude" ${d[c].mode === "exclude" ? "selected" : ""}>${t.flt_exclude}</option><option value="include" ${d[c].mode === "include" ? "selected" : ""}>${t.flt_include}</option></select></div>
+<div class="chips">${opts.length ? opts.map((o) => chip(`flt.${c}.item`, o.value, o.label, sel.has(o.value))).join("") : `<span class="muted">–</span>`}</div></div>`;
+    };
+    return `<div class="banner">${icon("information-outline")}<div>${t.flt_hint}</div></div>
+<div class="card"><h2>${icon("home-automation")}${t.flt_homes}</h2><div class="chips">${homes.length ? homes.map((h) => chip("flt.home", h.value, `${h.value} (${h.count})`, (d.homes || []).includes(h.value))).join("") : `<span class="muted">${t.flt_no_homes}</span>`}</div>
+<small class="muted">${t.flt_homes_hint}</small></div>
+<div class="card" style="margin-top:16px"><h2>${icon("tune")}${t.flt_title}<span class="sp"></span>
+<label class="muted" style="font-size:13px">${t.flt_logic} <select data-bind="flt.logic"><option value="or" ${d.logic === "or" ? "selected" : ""}>${t.flt_or}</option><option value="and" ${d.logic === "and" ? "selected" : ""}>${t.flt_and}</option></select></label></h2>
+${FILTER_CATS.map(cat).join("")}</div>
+<div class="card" style="position:sticky;bottom:12px;margin-top:16px;display:flex;align-items:center;gap:12px">
+<span class="num"><b>${pv.included ?? "–"}</b> / ${pv.total ?? "–"} ${t.flt_match}</span><span style="flex:1"></span>
+${dirty ? `<span class="dirty">● ${t.changed}</span><button class="btn" data-a="flt_discard">${t.cancel}</button>` : ""}
+<button class="btn pri" data-a="flt_save" ${dirty ? "" : "disabled"}>${t.save}</button></div>`;
   }
 
   _entState(e) {

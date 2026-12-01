@@ -84,6 +84,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await rt.async_stop()
         raise ConfigEntryNotReady(f"UniHome stack failed to start: {type(e).__name__}") from e
 
+    rt.load_filters()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await rt.async_add_all()
     rt.apply_pins()
@@ -104,7 +105,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
         rt.applied_options = dict(entry.options)
-        rt.apply_pins()          # live change (path pins): no stack rebuild
+        rt.apply_pins()          # live changes (path pins, import filters): no stack rebuild
+        await rt.async_apply_filters()
         return
     await hass.config_entries.async_reload(entry.entry_id)
 

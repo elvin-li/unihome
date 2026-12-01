@@ -162,6 +162,17 @@ These pass straight through to `unihome.transports.gateway_root.panel`:
 Pins a device to one path, `null` returns it to automatic choice. Requested in
 `docs/contract-requests/panel.md`.
 
+### Import filters (backlog P0-5)
+
+Stored in the entry options as `filters` (no options flow; only the **Import** page edits them).
+`filters = {homes: [name], rooms|connection|models|devices: {mode: "include"|"exclude", items: [str]}, logic: "or"|"and"}`.
+
+* `unihome/filters_get` -> `{filters, choices: {homes, rooms, connection, models: [{value, count}], devices: [{did, name, model, room, home, connection}]}, preview}`.
+* `unihome/filters_preview {filters}` -> `{total, included, excluded, included_dids}`; saves nothing.
+* `unihome/filters_set {filters}` -> `{filters, preview}`. Applied live: newly excluded devices lose their
+  HA device and entities, newly included ones are added, no reload. Excluded devices are not polled and
+  get no entity updates. `unihome/devices` rows carry `excluded`, `unihome/status` carries `excluded` (count).
+
 ### `unihome/subscribe` (subscription)
 
 Each message is `{event, data}`:

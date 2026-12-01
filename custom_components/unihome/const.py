@@ -100,10 +100,12 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "hide_non_standard": True,                  # vendor-namespace entities start disabled
     "log_level": "info",
     "pins": {},                                 # did -> router path name (panel "Switch path")
+    # PARITY(xh): P0-5 import filters + home picker, see filters.py (edited in the panel only)
+    "filters": {},
 }
 
 # changing only these keys does not rebuild the stack (applied live)
-LIVE_KEYS = frozenset({"pins"})
+LIVE_KEYS = frozenset({"pins", "filters"})
 SECRET_SETTING_KEYS = ("ble_bindkeys",)
 
 LOG_BUFFER = 500

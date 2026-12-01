@@ -12,6 +12,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
+from . import filters as flt
 from . import stack_adapter as sa
 from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, merged_options
 from .entity import EntityManager
@@ -75,7 +76,8 @@ class UniHomeRuntime:
         self._poll_task: asyncio.Task | None = None
         self.manager = EntityManager(self)
         self.logs = LogBuffer()
-        self.excluded: set[str] = set()
+        self.excluded: set[str] = set()          # dids dropped by the import filters
+        self.filters: dict[str, Any] = flt.default_filters()
         self.started = time.time()
         self._listeners: dict[str, list[DeviceCb]] = {}
         self._unsubs: list[Callable[[], None]] = []
@@ -87,6 +89,7 @@ class UniHomeRuntime:
         self.pins: dict[str, str] = {}
         self.latency_history: dict[str, collections.deque[float]] = {}
         self._sample_handle: asyncio.TimerHandle | None = None
+        self.filters = flt.stored(entry.options)
 
     @property
     def options(self) -> dict[str, Any]:
@@ -167,10 +170,73 @@ class UniHomeRuntime:
             n += await self.async_add_device(did)
         return n
 
+    # ------------------------------------------------------------ import filters
+
+    def load_filters(self) -> dict[str, Any]:
+        """Read ``filters`` from the entry options and recompute the excluded set."""
+        self.filters = flt.stored(self.entry.options)
+        self.excluded = set(self.hub.devices) - flt.included(self.hub.devices.values(), self.filters)
+        return self.filters
+
+    def _judge(self, did: str) -> bool:
+        """True when the filters drop ``did`` (keeps :attr:`excluded` in step)."""
+        info = self.hub.device(did)
+        if info is None:
+            return False
+        out = did not in flt.included([info], self.filters)
+        if out:
+            self.excluded.add(did)
+        else:
+            self.excluded.discard(did)
+        return out
+
+    async def async_apply_filters(self) -> dict[str, int]:
+        """Apply changed filters live: drop newly excluded devices, add newly included ones."""
+        before = set(self.excluded)
+        self.load_filters()
+        dropped = 0
+        for did in sorted(self.excluded - before):
+            dropped += await self.async_drop_device(did)
+        added = 0
+        for did in sorted(before - self.excluded):
+            if self.hub.device(did) is not None:
+                await self.async_add_device(did)
+                added += 1
+        if dropped or added:
+            self.panel_push("devices", self.devices_payload())
+        return {"dropped": dropped, "added": added, "excluded": len(self.excluded)}
+
+    async def async_drop_device(self, did: str) -> int:
+        """Remove the HA device and entities of an excluded device. The hub keeps it."""
+        from homeassistant.helpers import device_registry as dr
+
+        n = 0
+        for ent in self.manager.forget(did):
+            n += 1
+            remove = getattr(ent, "async_remove", None)
+            try:
+                if callable(remove):
+                    await remove(force_remove=True)
+            except Exception:
+                _LOG.debug("entity removal failed for one excluded device")
+        self._refreshed.discard(did)
+        dev_reg = dr.async_get(self.hass)
+        dev = dev_reg.async_get_device(identifiers={(DOMAIN, did)})
+        if dev is not None:
+            rm = getattr(dev_reg, "async_remove_device", None)
+            if callable(rm):
+                rm(dev.id)
+            n = max(n, 1)
+        return n
+
     async def async_add_device(self, did: str) -> int:
         """Device registry entry (room -> area), its entities, one initial read."""
         info = self.hub.device(did)
-        if info is None or did in self.excluded:
+        if info is None:
+            return 0
+        if self._judge(did):
+            if did in self.manager.descs:     # was included, a new room/home moved it out
+                await self.async_drop_device(did)
             return 0
         self.async_register_device(info)
         n = await self.manager.async_add_device(did)
@@ -212,6 +278,7 @@ class UniHomeRuntime:
 
     @callback
     def _on_device(self, info: Any, is_new: bool) -> None:
+        # PARITY(xh): P0-5 an excluded device is not added and gets no entity updates
         self._spawn(self.async_add_device(info.did))
         self._notify(info.did, "device", None)
 
@@ -226,6 +293,8 @@ class UniHomeRuntime:
         return _unsub
 
     def _notify(self, did: str, kind: str, payload: Any) -> None:
+        if did in self.excluded:
+            return
         for cb in tuple(self._listeners.get(did, ())):
             try:
                 cb(kind, payload)
@@ -404,6 +473,7 @@ class UniHomeRuntime:
             "mode": self.entry.data.get("mode"),
             "warnings": list(getattr(self.stack, "warnings", None) or []),
             "uptime_s": round(time.time() - self.started),
+            "excluded": len(self.excluded),
         }
 
     def rooms(self) -> list[str]:
@@ -466,6 +536,7 @@ class UniHomeRuntime:
             "paths": paths,
             "sources": sorted(sa.kind_str(s) for s in self.hub.sources(did)),
             "entities": self.manager.entity_rows(did),
+            "excluded": did in self.excluded,
         }
         if info.ip:
             row["ip"] = info.ip
@@ -601,7 +672,8 @@ class UniHomeRuntime:
         room = room_of(info)
         if room:
             kw["suggested_area"] = room
-        if info.parent_did and self.hub.device(info.parent_did) is not None:
+        if (info.parent_did and info.parent_did not in self.excluded
+                and self.hub.device(info.parent_did) is not None):
             kw["via_device"] = (DOMAIN, info.parent_did)
         return DeviceInfo(**kw)
 
@@ -612,7 +684,7 @@ class UniHomeRuntime:
         from homeassistant.helpers import device_registry as dr
 
         dev_reg = dr.async_get(self.hass)
-        if info.parent_did and info.parent_did != info.did:
+        if info.parent_did and info.parent_did != info.did and info.parent_did not in self.excluded:
             parent = self.hub.device(info.parent_did)
             if parent is not None and dev_reg.async_get_device(identifiers={(DOMAIN, parent.did)}) is None:
                 self.async_register_device(parent)
