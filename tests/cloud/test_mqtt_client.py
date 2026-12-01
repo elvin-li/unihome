@@ -65,18 +65,23 @@ async def test_publish_qos0_when_disconnected_raises(broker):
 
 
 async def test_reconnect_resubscribes(broker):
+    # on_connect fires only after the restored SUBSCRIBE was acknowledged, so
+    # waiting on the second "up" (not on broker state, which the broker sets
+    # before it sends SUBACK) leaves no window where the client lags behind.
     events = []
-    c = client(broker, on_connect=lambda: events.append("up"),
-               on_disconnect=lambda e: events.append("down"))
+    second_up = asyncio.Event()
+
+    def up():
+        events.append("up")
+        if events.count("up") >= 2:
+            second_up.set()
+    c = client(broker, on_connect=up, on_disconnect=lambda e: events.append("down"))
     await c.connect()
     await c.subscribe("keep/#")
     broker.drop_all()
-    for _ in range(100):
-        if c.connects >= 2 and broker.clients and "keep/#" in broker.clients[0]["subs"]:
-            break
-        await asyncio.sleep(0.02)
+    await asyncio.wait_for(second_up.wait(), 5)
     assert c.connects == 2 and events[:3] == ["up", "down", "up"]
-    assert "keep/#" in broker.clients[0]["subs"]
+    assert len(broker.clients) == 1 and "keep/#" in broker.clients[0]["subs"]
     await c.stop()
 
 
