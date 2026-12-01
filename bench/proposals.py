@@ -6,6 +6,10 @@ Fix A: cache the sorted latency window in ``PathStats`` (``percentile()`` sorted
 Fix B: happy-path fast route. With no hedging, try the first healthy candidate inline
        (``await self._attempt``) instead of ``ensure_future`` + ``asyncio.wait``; fall back to
        the full loop only when that attempt fails.
+
+Since R3 both fixes are in the router itself (H2: ``PathStats`` sort cache, H3: inline route
+without hedging), so ``baseline`` already includes them and the patched variants should measure
+about the same. The group is kept so a regression shows up as a gap again.
 """
 from __future__ import annotations
 

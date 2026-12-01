@@ -14,8 +14,13 @@ def rr(owner: bytes, rtype: int, rdata: bytes, ttl: int = 120) -> bytes:
     return owner + struct.pack(">HHIH", rtype, 0x8001, ttl, len(rdata)) + rdata
 
 
-def profile(role: int, did: int, mid: bytes = b"\x01" * 8, prio: int = 160) -> str:
-    raw = bytes((role, 0, 0, 0, 0)) + struct.pack(">I", did) + mid + prio.to_bytes(3, "big") + b"\x10\x00\x02"
+def profile(role: int, did: int, mid: bytes = b"\x01" * 8, prio: int = 160, *,
+            hub_role: int | None = None, mqtt: bool = True) -> str:
+    """`role` is the legacy flag byte 0 (0x14 primary / 0x04 backup); byte 20's
+    high nibble follows it (1 for primary, 2 for backup) unless `hub_role` is given."""
+    r = hub_role if hub_role is not None else (1 if role & 0x10 else 2)
+    raw = (bytes((role,)) + struct.pack(">Q", did) + mid + prio.to_bytes(3, "big")
+           + bytes((r << 4, 0, 0x02 if mqtt else 0)))
     return base64.b64encode(raw).decode()
 
 

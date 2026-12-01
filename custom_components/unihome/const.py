@@ -24,9 +24,11 @@ SERVICE_REQUEST_API = "request_api"
 SERVICE_GET_TOKEN = "get_token"
 SERVICE_GET_BINDKEY = "get_bindkey"
 SERVICE_RENEW_DEVICES = "renew_devices"
+SERVICE_REFRESH_SPEC = "refresh_spec"
+SERVICE_INTELLIGENT_SPEAKER = "intelligent_speaker"
 SERVICES = (SERVICE_SEND_COMMAND, SERVICE_CALL_ACTION, SERVICE_SET_PROPERTY,
             SERVICE_GET_PROPERTY, SERVICE_REQUEST_API, SERVICE_GET_TOKEN, SERVICE_GET_BINDKEY,
-            SERVICE_RENEW_DEVICES)
+            SERVICE_RENEW_DEVICES, SERVICE_REFRESH_SPEC, SERVICE_INTELLIGENT_SPEAKER)
 
 # request_api: only these Xiaomi cloud API paths (exact) or prefixes (ending in "/")
 CLOUD_API_ALLOW: tuple[str, ...] = (
@@ -100,10 +102,15 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "hide_non_standard": True,                  # vendor-namespace entities start disabled
     "log_level": "info",
     "pins": {},                                 # did -> router path name (panel "Switch path")
+    # PARITY(xh): P0-5 import filters + home picker, see filters.py (edited in the panel only)
+    "filters": {},
+    # PARITY(xh): P1-11 per-entity display options {unique_id: {...}}, see display.py
+    "display": {},
 }
 
 # changing only these keys does not rebuild the stack (applied live)
-LIVE_KEYS = frozenset({"pins"})
+CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id (P0-9)
+LIVE_KEYS = frozenset({"pins", "filters", "display", CONF_CENTRAL_CLIENT_ID})
 SECRET_SETTING_KEYS = ("ble_bindkeys",)
 
 LOG_BUFFER = 500

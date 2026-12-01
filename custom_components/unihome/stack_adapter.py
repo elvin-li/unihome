@@ -61,6 +61,11 @@ def to_stack_options(options: Mapping[str, Any]) -> dict[str, Any]:
     for kind, body in (options.get("transports") or {}).items():
         enabled = body.get("enabled") if isinstance(body, Mapping) else None
         transports[kind] = {"enabled": enabled if isinstance(enabled, bool) else None}
+    # P1-4: miio LAN push subscription, subscriber id = the persistent install id
+    lan = transports.setdefault("miio_lan", {"enabled": None})
+    lan["options"] = {"subscribe": bool(options.get("lan_subscribe", True))}
+    if options.get("central_client_id"):
+        lan["options"]["client_id"] = str(options["central_client_id"])
     xh = options.get("xiaomihub") or {}
     gateways = [dict(g) for g in options.get("gateways") or () if isinstance(g, Mapping) and g.get("host")]
     return {

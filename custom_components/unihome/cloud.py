@@ -14,6 +14,7 @@ Nothing here logs a token, a key or a certificate. The user never types a secret
 from __future__ import annotations
 
 import base64
+import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -31,6 +32,55 @@ _DEVICE_FIELDS = ("did", "model", "name", "ip", "token", "mac", "parent_did", "p
 
 class LoginError(Exception):
     """Readable, secret-free login failure for the panel."""
+
+
+def is_auth_error(exc: BaseException | None) -> bool:
+    """True when ``exc`` (or anything in its cause chain) says the cloud session is dead.
+
+    The router wraps transport errors, so the chain is walked. Matching is by class name as
+    well, so a stack built without the cloud package still classifies correctly."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        for cls in type(exc).__mro__:
+            if cls.__name__ in ("AuthError", "TwoFactorRequired"):
+                return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+class LiveCloudApi:
+    """The API object handed to cloud transports: always the account's *current* session.
+
+    # PARITY(xh): P0-1 -- xh refreshes its token in place; we swap the session under the
+    # transports instead, so a reauth resumes them without rebuilding the stack.
+
+    Coroutine methods report an auth failure to the account before re-raising it."""
+
+    def __init__(self, account: CloudAccountManager) -> None:
+        object.__setattr__(self, "_account", account)
+
+    def __getattr__(self, name: str) -> Any:
+        api = self._account.api
+        if api is None:
+            raise AttributeError(name)
+        attr = getattr(api, name)
+        if not inspect.iscoroutinefunction(attr):
+            return attr
+        account = self._account
+
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await attr(*args, **kwargs)
+            except Exception as exc:
+                if is_auth_error(exc):
+                    account.report_auth_error(exc)
+                raise
+
+        return call
+
+    def __repr__(self) -> str:
+        return "LiveCloudApi(<session>)"
 
 
 class StoreTokenStore:
@@ -72,13 +122,17 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
         room = rooms.get(d.did)
         if room:
             row["room"], row["home"] = room
+        fw = cloud_fw_version(getattr(d, "extra", None))
+        if fw:
+            row["fw_version"] = fw
         devices.append(row)
     cert = getattr(snap, "central_cert", None)
     central = None
     if cert is not None:
         key = cert.key_pem.decode() if isinstance(cert.key_pem, bytes) else str(cert.key_pem)
         central = {"cn": cert.cn, "cert_pem": str(cert.cert_pem), "key_pem": key,
-                   "ca_pem": str(getattr(cert, "ca_pem", "") or "")}
+                   "ca_pem": str(getattr(cert, "ca_pem", "") or ""),
+                   "client_id": str(getattr(cert, "client_id", "") or "")}
     return {
         "region": getattr(snap, "region", "cn"),
         "auth_style": getattr(snap, "auth_style", ""),
@@ -91,6 +145,19 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
     }
 
 
+def cloud_fw_version(extra: Any) -> str:
+    """Firmware version from a cloud device-list row (``extra.fw_version``)."""
+    # PARITY(xh): P0-7 -- the account device list carries it as extra.fw_version
+    if not isinstance(extra, Mapping):
+        return ""
+    inner = extra.get("extra")
+    for src in (inner if isinstance(inner, Mapping) else {}, extra):
+        v = src.get("fw_version")
+        if v:
+            return str(v)[:64]
+    return ""
+
+
 def _default_login_manager(region: str, token_store: Any) -> Any:
     from unihome.transports.cloud import CloudEndpoints, LegacyAuth, LoginManager
 
@@ -98,10 +165,21 @@ def _default_login_manager(region: str, token_store: Any) -> Any:
     return LoginManager(make_legacy=lambda: LegacyAuth(endpoints, token_store))
 
 
-async def _default_sync(api: Any, region: str) -> Any:
+async def _default_sync(api: Any, region: str, client_id: str = "") -> Any:
     from unihome.transports.cloud import sync_account
 
-    return await sync_account(api, region=region)
+    kw = {"device_id": client_id} if client_id else {}
+    return await sync_account(api, region=region, **kw)
+
+
+def _accepts_client_id(fn: Any) -> bool:
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "client_id" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
 
 
 def _default_restore(region: str, token_store: Any) -> Any:
@@ -122,8 +200,14 @@ class CloudAccountManager:
         restore: Callable[[str, Any], Any] | None = _default_restore,
         fetch_qr: Callable[[str], Awaitable[str | None]] | None = None,
         manual_bindkeys: Callable[[], Mapping[str, str]] | None = None,
+        client_id: str = "",
     ) -> None:
         self.hass = hass
+        #: persistent install id (entry options ``central_client_id``): the hub MQTT client
+        #: id and the input of the central cert CN. Never regenerated per run.
+        self.client_id = str(client_id or "")
+        self._renewer: Any = None
+        self.cert_listeners: list[Callable[[], Any]] = []
         if store_factory is None:
             from homeassistant.helpers.storage import Store
 
@@ -141,6 +225,11 @@ class CloudAccountManager:
         self.api: Any = None
         self._logins: dict[str, tuple[Any, str]] = {}    # flow id -> (manager, region)
         self._done: dict[str, dict[str, Any]] = {}
+        # set by the runtime: called once per failure streak when the session is rejected
+        self.on_auth_error: Callable[[BaseException], None] | None = None
+        self.on_auth_ok: Callable[[], None] | None = None
+        self.auth_failed = False
+        self._live = LiveCloudApi(self)
 
     # ---------------------------------------------------------------- persistence
 
@@ -152,6 +241,29 @@ class CloudAccountManager:
                     self.api = self._restore(self.data.get("region", "cn"), self.token_store)
                 except Exception as exc:
                     _LOG.warning("cloud session could not be restored: %s", type(exc).__name__)
+
+    def report_auth_error(self, exc: BaseException) -> None:
+        """A cloud call was rejected for the session (not for the request)."""
+        if self.auth_failed:
+            return
+        self.auth_failed = True
+        _LOG.warning("cloud session rejected (%s); a new QR login is needed", type(exc).__name__)
+        cb = self.on_auth_error
+        if cb is not None:
+            try:
+                cb(exc)
+            except Exception:
+                _LOG.exception("auth error listener failed")
+
+    def _auth_restored(self) -> None:
+        was = self.auth_failed
+        self.auth_failed = False
+        cb = self.on_auth_ok
+        if was and cb is not None:
+            try:
+                cb()
+            except Exception:
+                _LOG.exception("auth ok listener failed")
 
     async def async_logout(self) -> None:
         self.data, self.api = {}, None
@@ -173,10 +285,12 @@ class CloudAccountManager:
             "with_token": sum(1 for x in d.get("devices") or () if x.get("token")),
             "bindkeys": len(d.get("bindkeys") or ()),
             "central_cert": bool(d.get("central")),
+            "central_cert_expires": self.central_cert_expires(),
             "rooms": sorted({x["room"] for x in d.get("devices") or () if x.get("room")}),
             "warnings": list(d.get("warnings") or ()),
             "fetched_at": d.get("fetched_at"),
             "user": mask_user(d.get("user_id")),
+            "needs_reauth": self.auth_failed,
         }
 
     # ------------------------------------------------------------------ providers
@@ -189,6 +303,8 @@ class CloudAccountManager:
             if not row.get("did"):
                 continue
             extra = {k: row[k] for k in ("room", "home") if row.get(k)}
+            if row.get("fw_version"):
+                extra["cloud_fw_version"] = str(row["fw_version"])
             out.append(DeviceInfo(
                 did=str(row["did"]), model=str(row.get("model") or ""), name=str(row.get("name") or ""),
                 urn=str(row.get("urn") or ""), token=row.get("token") or None, ip=row.get("ip") or None,
@@ -199,7 +315,7 @@ class CloudAccountManager:
     def cloud(self) -> Mapping[str, Any] | None:
         if self.api is None:
             return None
-        return {"api": self.api, "oauth": None, "region": self.data.get("region", "cn")}
+        return {"api": self._live, "oauth": None, "region": self.data.get("region", "cn")}
 
     def central_cert(self) -> Any | None:
         c = self.data.get("central") or {}
@@ -207,8 +323,69 @@ class CloudAccountManager:
             return None      # the hub's CA is needed for mutual TLS; see contract request
         from unihome.transports.central_mips import CertBundle
 
+        # the MQTT client id is the install id the CN was built from (never the CN)
         return CertBundle(ca_pem=c["ca_pem"].encode(), cert_pem=c["cert_pem"].encode(),
-                          key_pem=c["key_pem"].encode(), client_id=c.get("cn", ""))
+                          key_pem=c["key_pem"].encode(),
+                          client_id=str(c.get("client_id") or self.client_id or ""))
+
+    # -------------------------------------------------------- central cert renewal (P0-9)
+
+    def central_cert_expires(self) -> float | None:
+        from unihome.transports.central_mips.renew import cert_not_after
+
+        return cert_not_after((self.data.get("central") or {}).get("cert_pem"))
+
+    def _central_pem(self) -> str | None:
+        c = self.data.get("central") or {}
+        if not c.get("cert_pem"):
+            return None
+        if self.client_id and c.get("client_id") and c["client_id"] != self.client_id:
+            return "-"   # issued for another install id: unreadable on purpose -> renew now
+        return c["cert_pem"]
+
+    async def _issue_central(self, reason: str) -> bool:
+        from unihome.transports.cloud.account import issue_central_cert
+
+        if self.api is None or not self.client_id:
+            return False
+        if getattr(self.api, "style", "oauth") != "oauth":
+            return False
+        uid = str(self.data.get("user_id") or "")
+        if not uid:
+            fn = getattr(self.api, "account_uid", None)
+            uid = str(fn() if callable(fn) else "")
+        if not uid:
+            return False
+        cert = await issue_central_cert(self.api, uid, self.client_id)
+        if cert is None:
+            return False
+        old = self.data.get("central") or {}
+        key = cert.key_pem.decode() if isinstance(cert.key_pem, bytes) else str(cert.key_pem)
+        self.data["central"] = {"cn": cert.cn, "cert_pem": str(cert.cert_pem), "key_pem": key,
+                                "ca_pem": str(old.get("ca_pem") or ""), "client_id": self.client_id}
+        await self._snap_store.async_save(self.data)
+        return True
+
+    def _cert_renewed(self) -> None:
+        for cb in list(self.cert_listeners):
+            try:
+                cb()
+            except Exception:
+                _LOG.exception("central cert listener failed")
+
+    def start_cert_renewal(self) -> None:
+        """Renew the central cert < 3 days before expiry, or when the hub refuses it."""
+        from unihome.transports.central_mips.renew import CertRenewer
+
+        if self._renewer is None:
+            self._renewer = CertRenewer(current=self._central_pem, issue=self._issue_central,
+                                        on_renewed=self._cert_renewed)
+        self._renewer.start()
+
+    def report_auth_failure(self) -> bool:
+        if self._renewer is None:
+            return False
+        return self._renewer.report_auth_failure()
 
     def key_entries(self) -> list[Any]:
         from unihome.ble import BleKeyInfo
@@ -311,14 +488,22 @@ class CloudAccountManager:
         api = mgr.take_api(flow_id)
         self._logins.pop(flow_id, None)
         try:
-            snap = await self._sync(api, region)
+            snap = await self._run_sync(api, region)
         except Exception as exc:
             _LOG.warning("cloud account sync failed: %s", type(exc).__name__)
             return {"flow_id": flow_id, "method": method, "state": "error",
                     "error": f"account sync failed: {type(exc).__name__}"}
         self.data = snapshot_to_dict(snap)
-        self.api = api
+        old, self.api = self.api, api
         await self._snap_store.async_save(self.data)
+        if old is not None and old is not api:
+            close = getattr(old, "close", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:
+                    pass
+        self._auth_restored()
         res = {"flow_id": flow_id, "method": method, "state": "done", "error": ""}
         self._done[flow_id] = res
         _LOG.info("cloud login done: %d device(s)", len(self.data["devices"]))
@@ -330,14 +515,24 @@ class CloudAccountManager:
             raise LoginError("not logged in to the Xiaomi cloud")
         region = self.data.get("region", "cn")
         try:
-            snap = await self._sync(self.api, region)
+            snap = await self._run_sync(self.api, region)
         except Exception as exc:
+            if is_auth_error(exc):
+                self.report_auth_error(exc)
             raise LoginError(f"account sync failed: {type(exc).__name__}") from exc
         self.data = snapshot_to_dict(snap)
         await self._snap_store.async_save(self.data)
+        self._auth_restored()
         return self.summary()
 
+    async def _run_sync(self, api: Any, region: str) -> Any:
+        if self.client_id and _accepts_client_id(self._sync):
+            return await self._sync(api, region, client_id=self.client_id)
+        return await self._sync(api, region)
+
     async def async_close(self) -> None:
+        if self._renewer is not None:
+            await self._renewer.stop()
         for mgr, _ in self._logins.values():
             close = getattr(mgr, "close", None)
             if callable(close):

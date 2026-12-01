@@ -64,7 +64,7 @@ async def test_publish_qos0_when_disconnected_raises(broker):
         await c.publish("t", b"x")
 
 
-async def test_reconnect_resubscribes(broker):
+async def _reconnect_resubscribes(broker):
     # on_connect fires only after the restored SUBSCRIBE was acknowledged, so
     # waiting on the second "up" (not on broker state, which the broker sets
     # before it sends SUBACK) leaves no window where the client lags behind.
@@ -83,6 +83,23 @@ async def test_reconnect_resubscribes(broker):
     assert c.connects == 2 and events[:3] == ["up", "down", "up"]
     assert len(broker.clients) == 1 and "keep/#" in broker.clients[0]["subs"]
     await c.stop()
+
+
+async def test_reconnect_resubscribes(broker):
+    await _reconnect_resubscribes(broker)
+
+
+async def test_reconnect_resubscribes_with_slow_restore(broker, monkeypatch):
+    """The window that made the old test flaky, widened on purpose: still passes."""
+    from unihome.transports.cloud import mqtt_client as m
+    orig = m.MqttClient._after_connect
+
+    async def slow(self):
+        await orig(self)
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(m.MqttClient, "_after_connect", slow)
+    await _reconnect_resubscribes(broker)
 
 
 async def test_qos1_resent_with_dup_after_drop(broker):
@@ -150,3 +167,25 @@ async def test_connect_error_retries_until_broker_up():
 
 def test_connect_refused_flags():
     assert ConnectRefused(4).auth_failed and not ConnectRefused(3).auth_failed
+
+
+async def test_stop_leaves_no_unretrieved_task_exceptions(broker):
+    """perf H6: reader/pinger outcomes are retrieved even when stop() cancels _run."""
+    import gc
+    loop = asyncio.get_running_loop()
+    seen = []
+    old = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _l, ctx: seen.append(ctx.get("message")))
+    try:
+        for keepalive in (1, 60):
+            c = client(broker, keepalive=keepalive)
+            await c.connect()
+            await c.subscribe("t/#")
+            await asyncio.sleep(0.3 if keepalive == 1 else 0)
+            await c.stop()
+            await asyncio.sleep(0.05)
+            gc.collect()
+            await asyncio.sleep(0)
+        assert not [m for m in seen if m and "never retrieved" in m], seen
+    finally:
+        loop.set_exception_handler(old)

@@ -1,0 +1,177 @@
+{
+ "type": "urn:miot-spec-v2:device:speaker:0000A015:fake-sp1:1",
+ "description": "Speaker",
+ "services": [
+  {
+   "iid": 1,
+   "type": "urn:miot-spec-v2:service:device-information:00007801:fake-sp:1",
+   "description": "Device Information",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:manufacturer:00000001:fake-sp:1",
+     "description": "Manufacturer",
+     "format": "string",
+     "access": [
+      "read"
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 2,
+   "type": "urn:miot-spec-v2:service:speaker:00007802:fake-sp:1",
+   "description": "Speaker",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:volume:00000001:fake-sp:1",
+     "description": "Volume",
+     "format": "uint8",
+     "access": [
+      "read",
+      "write",
+      "notify"
+     ],
+     "unit": "percentage",
+     "value-range": [
+      0,
+      100,
+      1
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:mute:00000002:fake-sp:1",
+     "description": "Mute",
+     "format": "bool",
+     "access": [
+      "read",
+      "write",
+      "notify"
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 3,
+   "type": "urn:miot-spec-v2:service:play-control:00007803:fake-sp:1",
+   "description": "Play Control",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:playing-state:00000001:fake-sp:1",
+     "description": "Playing State",
+     "format": "uint8",
+     "access": [
+      "read",
+      "notify"
+     ],
+     "value-list": [
+      {
+       "value": 0,
+       "description": "Idle"
+      },
+      {
+       "value": 1,
+       "description": "Playing"
+      },
+      {
+       "value": 2,
+       "description": "Paused"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:action:play:00002801:fake-sp:1",
+     "description": "Play",
+     "in": [],
+     "out": []
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:action:pause:00002802:fake-sp:1",
+     "description": "Pause",
+     "in": [],
+     "out": []
+    },
+    {
+     "iid": 3,
+     "type": "urn:miot-spec-v2:action:next:00002803:fake-sp:1",
+     "description": "Next",
+     "in": [],
+     "out": []
+    },
+    {
+     "iid": 4,
+     "type": "urn:miot-spec-v2:action:previous:00002804:fake-sp:1",
+     "description": "Previous",
+     "in": [],
+     "out": []
+    }
+   ],
+   "events": []
+  },
+  {
+   "iid": 5,
+   "type": "urn:miot-spec-v2:service:intelligent-speaker:00007805:fake-sp:1",
+   "description": "Intelligent Speaker",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:text-content:00000001:fake-sp:1",
+     "description": "Text Content",
+     "format": "string",
+     "access": [
+      "write"
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:silent-execution:00000002:fake-sp:1",
+     "description": "Silent Execution",
+     "format": "bool",
+     "access": [
+      "write"
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:action:play-text:00002801:fake-sp:1",
+     "description": "Play Text",
+     "in": [
+      1
+     ],
+     "out": []
+    },
+    {
+     "iid": 4,
+     "type": "urn:miot-spec-v2:action:execute-text-directive:00002804:fake-sp:1",
+     "description": "Execute Text Directive",
+     "in": [
+      1,
+      2
+     ],
+     "out": []
+    },
+    {
+     "iid": 5,
+     "type": "urn:miot-spec-v2:action:wake-up:00002805:fake-sp:1",
+     "description": "Wake Up",
+     "in": [],
+     "out": []
+    }
+   ],
+   "events": []
+  }
+ ]
+}

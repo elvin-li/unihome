@@ -39,6 +39,10 @@ class Entity:
     def async_write_ha_state(self) -> None:
         self.__dict__["writes"] = self.__dict__.get("writes", 0) + 1
 
+    async def async_remove(self, *, force_remove: bool = False) -> None:
+        self.__dict__["removed"] = True
+        await self._test_remove()
+
     # test helper
     async def _test_remove(self) -> None:
         for f in self.__dict__.pop("_on_remove", []):

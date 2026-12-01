@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
 from . import stack_adapter as sa
-from .const import CONF_MODE, DOMAIN, LIVE_KEYS, MODE_LOCAL, PLATFORMS, merged_options
+from .const import CONF_CENTRAL_CLIENT_ID, CONF_MODE, DOMAIN, LIVE_KEYS, MODE_LOCAL, PLATFORMS, merged_options
 from .runtime import UniHomeRuntime
 
 _LOG = logging.getLogger(__name__)
@@ -41,7 +41,31 @@ def _account(hass: HomeAssistant, entry: ConfigEntry) -> Any:
         hass,
         fetch_qr=make_qr_fetcher(async_get_clientsession(hass)),
         manual_bindkeys=lambda: merged_options(dict(entry.options)).get("ble_bindkeys") or {},
+        client_id=str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or ""),
     )
+
+
+def ensure_client_id(hass: HomeAssistant, entry: ConfigEntry) -> str:
+    """Persistent install id in the entry options (made once, never regenerated).
+
+    It is the central hub MQTT client id and the input of the central cert CN.
+    Written before the options listener is registered, so it never triggers a reload.
+    """
+    cid = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
+    if not cid:
+        from unihome.transports.cloud.account import new_client_id
+
+        cid = new_client_id()
+        hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_CENTRAL_CLIENT_ID: cid})
+    return cid
+
+
+def _poke_central(stack: Any) -> None:
+    """After a cert renewal: central transports move to the new cert now."""
+    for t in getattr(stack, "transports", None) or ():
+        poke = getattr(t, "notify_cert_changed", None)
+        if callable(poke):
+            poke()
 
 
 def _spec_loader(hass: HomeAssistant) -> Any:
@@ -58,11 +82,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except (sa.StackUnavailable, ImportError) as e:
         raise ConfigEntryNotReady(f"UniHome core not installed: {e}") from e
 
+    ensure_client_id(hass, entry)
     options = merged_options(dict(entry.options))
     options[CONF_MODE] = entry.data.get(CONF_MODE, MODE_LOCAL)
     logging.getLogger("unihome").setLevel(str(options["log_level"]).upper())
 
     account = (data.get(INJECT_ACCOUNT) or _account)(hass, entry)
+    if not getattr(account, "client_id", True):
+        account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
     await account.async_load()
     spec_loader = data.get(INJECT_SPEC_LOADER) or _spec_loader(hass)
     try:
@@ -84,6 +111,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await rt.async_stop()
         raise ConfigEntryNotReady(f"UniHome stack failed to start: {type(e).__name__}") from e
 
+    from .migrate import async_migrate_unique_ids
+
+    try:
+        await async_migrate_unique_ids(hass, entry)
+    except Exception:
+        _LOG.exception("unique id migration failed; entities keep their old ids")
+    rt.load_filters()
+    if callable(getattr(account, "start_cert_renewal", None)):
+        account.cert_listeners.append(lambda: _poke_central(stack))
+        account.start_cert_renewal()
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await rt.async_add_all()
     rt.apply_pins()
@@ -103,8 +141,10 @@ def _stack_options(options: Any) -> dict[str, Any]:
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
-        rt.applied_options = dict(entry.options)
-        rt.apply_pins()          # live change (path pins): no stack rebuild
+        old, rt.applied_options = rt.applied_options, dict(entry.options)
+        rt.apply_pins()          # live changes (pins, import filters, display): no stack rebuild
+        await rt.async_apply_filters()
+        await rt.async_apply_display(old)
         return
     await hass.config_entries.async_reload(entry.entry_id)
 

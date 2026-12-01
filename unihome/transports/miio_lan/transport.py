@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import itertools
+import json
 import logging
 import random
 import time
@@ -11,7 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from unihome.core.bus import AVAILABILITY, EventBus
+from unihome.core.bus import AVAILABILITY, EVENT, PROP, EventBus
 from unihome.core.types import (
     ActionCall,
     DeviceInfo,
@@ -31,6 +32,7 @@ from .protocol import (
     encode_request,
     parse_hello_reply,
 )
+from . import push as PU
 
 _LOG = logging.getLogger(__name__)
 
@@ -66,6 +68,14 @@ class _Dev:
     online: bool | None = None
     legacy: bool | None = None   # None = unknown, True = use get_prop
     legacy_map: dict[tuple[int, int], str] = field(default_factory=dict)
+    parallel_ok: bool = True     # False after a parallel batched get timed out (perf H5)
+    # LAN push (P1-4)
+    subscribed: bool = False
+    sub_ts: int = 0
+    wildcard: bool = False
+    sub_busy: bool = False
+    last_seen: float = 0.0
+    ka_task: Any = None
 
     def stamp(self, now: float) -> int:
         return self.dev_stamp + int(now - self.stamp_base) + 1
@@ -125,6 +135,8 @@ class MiioLanTransport(Transport):
         retry_delay: float = 0.1,
         max_inflight: int = 1,
         offline_after: int = 2,
+        subscribe: bool = False,
+        client_id: str | int | None = None,
     ) -> None:
         super().__init__(bus)
         self.bind_host = bind_host
@@ -140,6 +152,24 @@ class MiioLanTransport(Transport):
         self._hello_wait: dict[tuple[str, int], asyncio.Future] = {}
         self._udp: asyncio.DatagramTransport | None = None
         self._configured = list(devices)
+        # PARITY(xh): P1-4  LAN subscription; subscriber id = persistent install id when given
+        self.subscribe = bool(subscribe)
+        try:
+            self.subscriber = int(client_id) if client_id not in (None, "") else PU.new_subscriber_id()
+        except (TypeError, ValueError):
+            self.subscriber = PU.new_subscriber_id()
+        self._probe = PU.build_probe(self.subscriber) if self.subscribe else HELLO
+        self._seen_uplink: dict[tuple[str, int], float] = {}
+        self._tasks: set[asyncio.Task] = set()
+
+    @property
+    def supports_push(self) -> bool:
+        return self.subscribe
+
+    def has_push(self, did: str) -> bool:
+        """Push is live for this device right now (else it still needs polling)."""
+        dev = self._devs.get(did)
+        return bool(dev is not None and dev.subscribed and dev.online is not False)
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -152,8 +182,25 @@ class MiioLanTransport(Transport):
             self.add_device(info)
         self._configured.clear()
         self.health.connected = True
+        if self.subscribe:
+            for dev in self._devs.values():
+                self._start_keepalive(dev)
 
     async def stop(self) -> None:
+        tasks = [t for t in self._tasks if not t.done()]
+        for dev in self._devs.values():
+            if dev.ka_task is not None:
+                tasks.append(dev.ka_task)
+                dev.ka_task = None
+            dev.subscribed = False
+        for t in tasks:
+            t.cancel()
+        for t in tasks:
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._tasks.clear()
         if self._udp is not None:
             self._udp.close()
             self._udp = None
@@ -191,12 +238,17 @@ class MiioLanTransport(Transport):
                    legacy_map=_legacy_map(info))
         self._devs[info.did] = dev
         self._by_addr[addr] = dev
+        if self.subscribe:
+            self._start_keepalive(dev)
         return True
 
     def remove_device(self, did: str) -> None:
         dev = self._devs.pop(did, None)
         if dev is not None:
             self._by_addr.pop(dev.addr, None)
+            if dev.ka_task is not None:
+                dev.ka_task.cancel()
+                dev.ka_task = None
 
     async def list_devices(self) -> list[DeviceInfo]:
         out = []
@@ -215,6 +267,10 @@ class MiioLanTransport(Transport):
             reply = parse_hello_reply(data)
             if fut is not None and reply is not None and not fut.done():
                 fut.set_result(reply)
+            if self.subscribe and reply is not None:
+                dev = self._by_addr.get(addr)
+                if dev is not None:
+                    self._on_probe_reply(dev, data, reply)
             return
         dev = self._by_addr.get(addr)
         if dev is None:
@@ -228,6 +284,9 @@ class MiioLanTransport(Transport):
         mid = msg.get("id") if isinstance(msg, dict) else None
         if not isinstance(mid, int) or isinstance(mid, bool):
             return  # ids are ints we chose; anything else is noise or spoofed
+        if self.subscribe and PU.is_uplink(msg):
+            self._on_uplink(dev, mid, msg)
+            return
         fut = self._pending.get((addr, mid))
         if fut is not None and not fut.done():
             fut.set_result(msg)
@@ -236,6 +295,112 @@ class MiioLanTransport(Transport):
         if self._udp is None:
             raise TransportError("transport not started")
         self._udp.sendto(pkt, addr)
+
+    # ------------------------------------------------------------ LAN push (P1-4)
+    def _spawn(self, coro: Any) -> None:
+        t = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+
+    def _start_keepalive(self, dev: _Dev) -> None:
+        if dev.ka_task is None or dev.ka_task.done():
+            dev.ka_task = asyncio.get_running_loop().create_task(self._keepalive(dev))
+
+    def _on_probe_reply(self, dev: _Dev, data: bytes, reply: Any) -> None:
+        loop = asyncio.get_running_loop()
+        dev.last_seen = loop.time()
+        # keep the stamp fresh for the next request (the device clock moves on)
+        dev.hdr_did, dev.dev_stamp, dev.stamp_base = reply.did, reply.stamp, loop.time()
+        dev.last_hello = loop.time()
+        st = PU.parse_sub_status(data)
+        if st is None:
+            return
+        dev.wildcard = st.wildcard
+        if st.needs_subscribe(dev.sub_ts, dev.subscribed) and not dev.sub_busy:
+            if dev.subscribed:
+                _LOG.info("miio %s: LAN subscription lapsed, renewing", dev.info.did)
+            dev.subscribed = False
+            self._spawn(self._subscribe(dev))
+
+    async def _subscribe(self, dev: _Dev) -> bool:
+        if dev.sub_busy:
+            return False
+        dev.sub_busy = True
+        try:
+            ts = int(time.time())
+            try:
+                res = await self._request(dev, PU.M_SUB, PU.sub_params(self.subscriber, ts))
+            except TransportError as exc:
+                _LOG.debug("miio %s: subscribe failed (%s)", dev.info.did, exc)
+                return False
+            if not PU.sub_ok(res):
+                _LOG.debug("miio %s: subscribe refused", dev.info.did)
+                return False
+            dev.subscribed, dev.sub_ts = True, ts
+            _LOG.info("miio %s: LAN push subscribed", dev.info.did)
+            return True
+        finally:
+            dev.sub_busy = False
+
+    def _on_uplink(self, dev: _Dev, mid: int, msg: dict) -> None:
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        dev.last_seen = now
+        self._mark(dev, True)
+        key = (dev.info.did, mid)
+        for k, t in list(self._seen_uplink.items()):
+            if now - t > PU.DUP_WINDOW:
+                del self._seen_uplink[k]
+        dup = key in self._seen_uplink
+        self._seen_uplink[key] = now
+        try:
+            pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), json.dumps(PU.ack(mid)).encode())
+            self._send(pkt, dev.addr)
+        except (TransportError, OSError):
+            pass
+        if dup:
+            return
+        props, events = PU.parse_uplink(dev.info.did, msg, self.kind)
+        for pv in props:
+            self.bus.publish(PROP, pv)
+        for ev in events:
+            self.bus.publish(EVENT, ev)
+
+    async def _keepalive(self, dev: _Dev) -> None:
+        """Probe the device; mark it offline (subscription lapsed) after 1 + 3 silent probes."""
+        loop = asyncio.get_running_loop()
+        interval = PU.KA_MIN / 2
+        while True:
+            answered = False
+            for _ in range(1 + PU.FAST_PINGS):
+                before = dev.last_seen
+                try:
+                    self._send(self._probe, dev.addr)
+                except (TransportError, OSError):
+                    pass
+                end = loop.time() + PU.FAST_PING
+                while loop.time() < end and dev.last_seen == before:
+                    await asyncio.sleep(min(0.05, PU.FAST_PING))
+                if dev.last_seen != before:
+                    answered = True
+                    break
+            if answered:
+                self._mark(dev, True)
+                interval = PU.next_keepalive(interval)
+                # uplink traffic also proves liveness: wait from the last packet seen
+                while True:
+                    wait = dev.last_seen + interval - loop.time()
+                    if wait <= 0:
+                        break
+                    await asyncio.sleep(wait)
+            else:
+                if dev.subscribed:
+                    _LOG.info("miio %s: no keepalive answer; LAN push off until it returns", dev.info.did)
+                dev.subscribed = False
+                dev.fails = max(dev.fails, self.offline_after - 1)
+                self._mark(dev, False, "keepalive: no answer")
+                interval = PU.KA_MIN / 2
+                await asyncio.sleep(PU.KA_MIN)
 
     async def _hello(self, dev: _Dev, timeout: float) -> None:
         async with dev.hello_lock:
@@ -246,7 +411,7 @@ class MiioLanTransport(Transport):
             self._hello_wait[dev.addr] = fut
             try:
                 t0 = loop.time()
-                self._send(HELLO, dev.addr)
+                self._send(self._probe, dev.addr)
                 reply = await asyncio.wait_for(fut, timeout)
             finally:
                 if self._hello_wait.get(dev.addr) is fut:
@@ -353,23 +518,59 @@ class MiioLanTransport(Transport):
         return [found[k] for k in keys]
 
     async def _get_dev(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
+        """Batched ``get_properties``, 16 props per packet.
+
+        Packets of one call are sent together (perf H5), as many in flight as the
+        device's ``max_inflight`` allows; with the default of 1 they go one after
+        another as before. The first packet to a device of unknown kind goes alone,
+        so a legacy device is detected before more requests reach it. If a parallel
+        call fails without an answer (a device that drops packets under load), the
+        device is switched to one packet at a time and the call is repeated once.
+        """
         uniq = list(dict.fromkeys(keys))
         if dev.legacy:
             return await self._get_legacy(dev, uniq)
+        chunks = [uniq[i:i + BATCH] for i in range(0, len(uniq), BATCH)]
         out: dict[PropKey, PropValue] = {}
-        for i in range(0, len(uniq), BATCH):
-            chunk = uniq[i:i + BATCH]
-            params = [{"did": dev.info.did, "siid": k.siid, "piid": k.piid} for k in chunk]
-            try:
-                result = await self._request(dev, "get_properties", params)
-            except MiioError as exc:
-                if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_map:
-                    dev.legacy = True
+        if dev.legacy is None and len(chunks) > 1:
+            first = await self._get_chunk(dev, chunks.pop(0))
+            if first is None:
+                return await self._get_legacy(dev, uniq)
+            out.update(first)
+        parallel = len(chunks) > 1 and self.max_inflight > 1 and dev.parallel_ok
+        if not parallel:
+            for chunk in chunks:
+                part = await self._get_chunk(dev, chunk)
+                if part is None:
                     return await self._get_legacy(dev, uniq)
-                raise
-            dev.legacy = False
-            out.update(self._match(dev, chunk, result, with_value=True))
+                out.update(part)
+            return out
+        try:
+            parts = await asyncio.gather(*(self._get_chunk(dev, c) for c in chunks))
+        except MiioError:
+            raise
+        except TransportError:
+            _LOG.info("miio %s: parallel get failed, using one packet at a time", dev.info.did)
+            dev.parallel_ok = False
+            return await self._get_dev(dev, keys)
+        for part in parts:
+            if part is None:
+                return await self._get_legacy(dev, uniq)
+            out.update(part)
         return out
+
+    async def _get_chunk(self, dev: _Dev, chunk: list[PropKey]) -> dict[PropKey, PropValue] | None:
+        """One ``get_properties`` packet; None means the device turned out to be legacy."""
+        params = [{"did": dev.info.did, "siid": k.siid, "piid": k.piid} for k in chunk]
+        try:
+            result = await self._request(dev, "get_properties", params)
+        except MiioError as exc:
+            if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_map:
+                dev.legacy = True
+                return None
+            raise
+        dev.legacy = False
+        return self._match(dev, chunk, result, with_value=True)
 
     def _match(self, dev: _Dev, chunk: list[PropKey], result: Any,
                *, with_value: bool) -> dict[PropKey, PropValue]:

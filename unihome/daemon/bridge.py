@@ -90,6 +90,11 @@ class MqttBridge:
         self._cmd_workers: dict[str, asyncio.Task] = {}
         self._sem = asyncio.Semaphore(4)
         self._started = False
+        # perf H4: prop pushes are queued here (last value wins) and written by one
+        # flusher task, many publishes per write/drain, instead of one task per prop
+        self._pending: dict[str, str] = {}
+        self._flusher: asyncio.Task | None = None
+        self._state_lock = asyncio.Lock()   # state publishes reach the broker in record order
 
     # ---- lifecycle --------------------------------------------------------
     def bind(self, mqtt: MqttClient) -> None:
@@ -119,7 +124,7 @@ class MqttBridge:
         for u in self._unsubs:
             u()
         self._unsubs.clear()
-        tasks = (self._sync_task, *self._bg, *self._cmd_workers.values())
+        tasks = (self._sync_task, self._flusher, *self._bg, *self._cmd_workers.values())
         for t in tasks:
             if t and not t.done():
                 t.cancel()
@@ -360,13 +365,16 @@ class MqttBridge:
         # Record the payload before awaiting, so a later push compares against
         # what is about to be retained, not against an older value. Roll back
         # on failure unless a newer payload took over meanwhile.
+        # this payload is newer than a queued push for the same topic
+        self._pending.pop(topic, None)
         prev = self._last.get(topic)
         if prev == payload:
             return
         self._last[topic] = payload
         ok = False
         try:
-            ok = bool(await self.mqtt.publish(topic, payload, retain=True))
+            async with self._state_lock:
+                ok = bool(await self.mqtt.publish(topic, payload, retain=True))
         finally:
             if not ok and self._last.get(topic) == payload:
                 if prev is None:
@@ -376,22 +384,69 @@ class MqttBridge:
         if ok:
             self.metrics.inc("unihome_state_publishes_total")
 
+    FLUSH_CHUNK = 256   # publishes per write; the flusher yields to the loop between chunks
+
     def _on_prop(self, pv: Any) -> None:
+        """Bus handler: only encodes and queues, O(routes) work, no task per prop."""
         if not isinstance(pv, PropValue) or pv.code != 0:
             return
         routes = self._state_routes.get((pv.key.did, pv.key.siid, pv.key.piid))
-        if routes:
-            self._spawn(self._publish_prop(pv, routes))
+        if not routes:
+            return
+        try:
+            for spec, role in routes:
+                base = self._t(pv.key.did, spec.object_id)
+                if role == "main":
+                    self._queue_state(f"{base}/state", encode_state(spec, pv.value))
+                elif role == "brightness":
+                    self._queue_state(f"{base}/brightness", encode_plain(pv.value))
+                else:
+                    self._queue_state(f"{base}/color_temp", encode_plain(pv.value))
+        except Exception:
+            _LOG.exception("encoding state for %s failed", pv.key.did)
 
-    async def _publish_prop(self, pv: PropValue, routes: list[tuple[EntitySpec, str]]) -> None:
-        for spec, role in routes:
-            base = self._t(pv.key.did, spec.object_id)
-            if role == "main":
-                await self._pub_state(f"{base}/state", encode_state(spec, pv.value))
-            elif role == "brightness":
-                await self._pub_state(f"{base}/brightness", encode_plain(pv.value))
-            else:
-                await self._pub_state(f"{base}/color_temp", encode_plain(pv.value))
+    def _queue_state(self, topic: str, payload: str) -> None:
+        if topic not in self._pending and self._last.get(topic) == payload:
+            return
+        self._pending[topic] = payload
+        if self._flusher is None or self._flusher.done():
+            self._flusher = asyncio.get_running_loop().create_task(self._flush_states())
+
+    async def _flush_states(self) -> None:
+        while self._pending:
+            items = list(self._pending.items())[: self.FLUSH_CHUNK]
+            prev: list[str | None] = []
+            for topic, payload in items:
+                del self._pending[topic]
+                prev.append(self._last.get(topic))
+                self._last[topic] = payload   # what is about to be retained (see _pub_state)
+            ok = False
+            try:
+                async with self._state_lock:
+                    ok = await self._publish_batch(items)
+            finally:
+                if not ok:
+                    for (topic, payload), old in zip(items, prev):
+                        if self._last.get(topic) == payload:
+                            if old is None:
+                                self._last.pop(topic, None)
+                            else:
+                                self._last[topic] = old
+            if not ok:
+                # disconnected: this chunk is dropped like a failed single publish; later
+                # queued values stay and go out with the next push after reconnect
+                return
+            self.metrics.inc("unihome_state_publishes_total", by=len(items))
+            await asyncio.sleep(0)
+
+    async def _publish_batch(self, items: list[tuple[str, str]]) -> bool:
+        many = getattr(self.mqtt, "publish_many", None)
+        if many is not None:
+            return bool(await many(items, retain=True))
+        ok = True
+        for topic, payload in items:
+            ok = bool(await self.mqtt.publish(topic, payload, retain=True)) and ok
+        return ok
 
     async def _refresh(self, dids: list[str]) -> None:
         async def one(did: str) -> None:

@@ -26,7 +26,8 @@ def snapshot(with_cert=True):
                  DeviceInfo(did="b1", model="m.ble", mac="A4:C1:38:00:00:01", protocol="ble")],
         homes=[Home(id="h", name="Home", rooms=[Room(id="r", name="Kitchen", home_id="h", dids=["w1"])])],
         miio_tokens={"w1": FAKE_TOKEN}, ble_bindkeys={"b1": FAKE_BINDKEY},
-        central_cert=CentralCert(cn="mips.1.x.1", key_pem=kpem, cert_pem=cpem.decode()) if with_cert else None)
+        central_cert=CentralCert(cn="mips.1.x.1", key_pem=kpem, cert_pem=cpem.decode(),
+                                 client_id="900000001") if with_cert else None)
 
 
 def test_account_providers_serve_tokens_rooms_keys_and_cert():
@@ -36,7 +37,8 @@ def test_account_providers_serve_tokens_rooms_keys_and_cert():
     keys = acct.key_provider()
     assert keys.lookup("A4:C1:38:00:00:01").bindkey == bytes.fromhex(FAKE_BINDKEY)
     bundle = acct.central_cert()
-    assert bundle.ca_pem == b"" and bundle.client_id == "mips.1.x.1"
+    # P0-9: the MQTT client id is the install id, never the CN
+    assert bundle.ca_pem == b"" and bundle.client_id == "900000001"
     acct.update(snapshot(with_cert=False))
     assert acct.central_cert() is None
     assert acct.key_provider() is keys                     # same object, refreshed in place

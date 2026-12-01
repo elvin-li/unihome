@@ -146,12 +146,14 @@ async def _run_one(*, rate: int, seconds: float, devices: int, sensors: int, mqt
         rss0 = rss_mb()
         lag = LoopLag()
         lag.start()
-        bg_max = {"v": 0}
+        bg_max = {"v": 0, "topics": 0}
 
         async def watch_bg() -> None:
             while True:
                 if daemon and daemon.bridge:
                     bg_max["v"] = max(bg_max["v"], len(daemon.bridge._bg))
+                    # R3 (H4): queued state topics, one entry per topic, last value wins
+                    bg_max["topics"] = max(bg_max["topics"], len(getattr(daemon.bridge, "_pending", ())))
                 await asyncio.sleep(0.01)
 
         w = asyncio.ensure_future(watch_bg())
@@ -195,6 +197,7 @@ async def _run_one(*, rate: int, seconds: float, devices: int, sensors: int, mqt
         w.cancel()
         res["loop_lag_ms"] = await lag.stop()
         res["max_pending_bridge_tasks"] = bg_max["v"]
+        res["max_queued_state_topics"] = bg_max["topics"]
         res["rss_delta_mb"] = round(rss_mb() - rss0, 1)
         res["core_hub_state_size"] = len(core._state)
         return res
@@ -248,14 +251,24 @@ async def _burst(n: int, devices: int, sensors: int) -> dict[str, Any]:
                                                source=TransportKind.XIAOMIHUB))
         publish_ms = (time.perf_counter() - t0) * 1000
         t1 = time.perf_counter()
+        # since R3 (H4) the bridge keeps only the latest value per topic, so a burst that
+        # hits each key several times delivers one message per topic. Wait for at least that
+        # many, then until the count stops changing; the time is that of the last change.
+        topics = len({bh.keys[i % len(bh.keys)] for i in range(n)})
         rep: dict[str, Any] = {}
+        last_n, last_change, stable = -1, t1, 0
         for _ in range(800):
             await asyncio.sleep(0.01)
             rep = await sink.cmd("report")
-            if rep["n_state"] >= n:
-                break
-        return {"events": n, "sync_publish_loop_blocked_ms": round(publish_ms, 1),
-                "all_delivered_after_ms": round((time.perf_counter() - t1) * 1000 + publish_ms, 1),
+            if rep["n_state"] != last_n:
+                last_n, last_change, stable = rep["n_state"], time.perf_counter(), 0
+            elif rep["n_state"] >= topics:
+                stable += 1
+                if stable >= 5:
+                    break
+        return {"events": n, "distinct_topics": topics,
+                "sync_publish_loop_blocked_ms": round(publish_ms, 1),
+                "all_delivered_after_ms": round((last_change - t1) * 1000 + publish_ms, 1),
                 "delivered": rep["n_state"], "end_to_end_ms": rep["lat_ms"],
                 "loop_lag_ms": await lag.stop()}
     finally:

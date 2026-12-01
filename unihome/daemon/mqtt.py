@@ -212,6 +212,27 @@ class MqttClient:
         finally:
             self._acks.pop(pid, None)
 
+    async def publish_many(self, items: list[tuple[str, str | bytes]], *, retain: bool = False) -> bool:
+        """Publish several QoS 0 messages with one write and one drain (perf H4).
+
+        Returns False (never raises) when disconnected or the write failed; then
+        none of them can be assumed delivered.
+        """
+        if not self.connected:
+            return False
+        if not items:
+            return True
+        flags = int(retain)
+        parts = []
+        for topic, payload in items:
+            data = payload.encode("utf-8") if isinstance(payload, str) else payload
+            parts.append(packet(PUBLISH, flags, enc_str(topic) + data))
+        try:
+            await self._send(b"".join(parts))
+            return True
+        except (OSError, MqttError):
+            return False
+
     # internals
     async def _send(self, data: bytes) -> None:
         w = self._writer

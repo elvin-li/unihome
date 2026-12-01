@@ -227,8 +227,7 @@ async def bench_central_mips(sz: Sizes) -> dict[str, Any]:
 
         async def trig(_):
             j["v"] += 1
-            await hub.push(f"{t.client_id}/appMsg/notify/iot/1001/property/2.1",
-                           {"params": {"did": "1001", "siid": 2, "piid": 1, "value": j["v"]}})
+            await hub.notify("1001", "property", "2.1", {"did": "1001", "siid": 2, "piid": 1, "value": j["v"]})
 
         res["push_to_bus"] = summarize(await _push_latency(
             bus, trig, sz.n, match=lambda pv: pv.key == PropKey("1001", 2, 1)))
@@ -294,6 +293,25 @@ async def bench_miio_lan(sz: Sizes) -> dict[str, Any]:
             "action": summarize(await measure(action, sz.n, sz.warm)),
         }
         res["udp_requests_sent"] = len(dev.requests) - req0
+        # R3 (H5): packets of one get in flight together with max_inflight=2, on loopback and
+        # with a fake 5 ms device reply delay (a LAN round trip is 5 to 30 ms)
+        t2 = MiioLanTransport(bus, [info], bind_host="127.0.0.1", timeout=1.0, retry_delay=0.01,
+                              max_inflight=2)
+        await t2.start()
+        try:
+            await t2.get_props(keys1)
+
+            async def get40_par():
+                await t2.get_props(keys40)
+
+            res["get_40_parallel_2"] = summarize(await measure(get40_par, sz.n, sz.warm))
+            dev.delay = 0.005
+            m = max(10, sz.n // 10)
+            res["get_40_rtt5ms_sequential"] = summarize(await measure(get40, m, 2))
+            res["get_40_rtt5ms_parallel_2"] = summarize(await measure(get40_par, m, 2))
+        finally:
+            dev.delay = 0.0
+            await t2.stop()
         res["first_request_with_handshake_ms"] = round(first_ms, 3)
         res["start_ms"] = round(start_ms, 1)
         res["idle_1s"] = await idle_probe(0.5 if sz.n < 50 else 1.0)

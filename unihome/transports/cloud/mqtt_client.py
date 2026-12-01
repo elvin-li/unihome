@@ -402,15 +402,21 @@ class MqttClient:
                     await self._after_connect()
                 except Exception as e:  # link broke during restore; reader notices too
                     _LOG.debug("restore after connect failed: %s", type(e).__name__)
-                if self.on_connect:
-                    await self._call(self.on_connect)
-                done, _ = await asyncio.wait({reader_task, ping_task},
-                                             return_when=asyncio.FIRST_COMPLETED)
-                for t in (reader_task, ping_task):
-                    t.cancel()
-                for t in done:
-                    if not t.cancelled() and t.exception():
-                        err = t.exception()
+                try:
+                    if self.on_connect:
+                        await self._call(self.on_connect)
+                    done, _ = await asyncio.wait({reader_task, ping_task},
+                                                 return_when=asyncio.FIRST_COMPLETED)
+                    for t in done:
+                        if not t.cancelled() and t.exception():
+                            err = t.exception()
+                finally:
+                    # perf H6: also when stop() cancels us here, cancel both link tasks and
+                    # retrieve their outcome, so asyncio never logs "exception was never
+                    # retrieved" for the reader or the pinger
+                    for t in (reader_task, ping_task):
+                        t.cancel()
+                    await asyncio.gather(reader_task, ping_task, return_exceptions=True)
                 await self._close_link()
                 self._fail_pending_subacks()
                 if self.on_disconnect and not self._stopping:

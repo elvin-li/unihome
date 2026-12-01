@@ -4,9 +4,16 @@ This module never opens a socket. The caller injects a `Browser` that returns
 raw mDNS response packets (from zeroconf, a daemon-owned socket, or a test
 fixture); we parse PTR/SRV/TXT/A/AAAA and pick the hub to connect to.
 
-TXT carries one `profile=<base64>` string, 23 bytes when decoded:
-  [0] role flags (0x14 = primary 中枢, 0x04 = backup), [1:5] reserved,
-  [5:9] hub DID u32 big-endian, [9:17] home mid, [17:20] priority, [20:23] tail.
+TXT carries one `profile=<base64>` string (23 bytes seen), decoded as
+(facts confirmed against the real hub path, see docs/central-protocol.md):
+  [1:9]   hub DID, u64 big-endian
+  [9:17]  home group id, little-endian: hex of the reversed bytes equals the
+          cloud home's `group_id`
+  [20]    high nibble = role; 1 is the primary hub that accepts app clients
+  [22]    bit 1 = the hub runs the MQTT suite
+Bytes [0], [17:20] and the rest are not interpreted by the reference client;
+we read [17:20] as a tie-break only.
+Only services with role 1 and the MQTT bit are usable.
 """
 from __future__ import annotations
 
@@ -44,14 +51,25 @@ class Record:
 
 @dataclass
 class HubProfile:
-    role: int
+    role: int          # high nibble of byte 20
     did: str
-    mid: bytes
-    priority: int
+    mid: bytes         # bytes 9..17 as sent
+    priority: int      # bytes 17..20, tie-break only (not interpreted upstream)
+    suite_mqtt: bool = True
+    flags: int = 0     # byte 0, kept for diagnostics
+
+    @property
+    def group_id(self) -> str:
+        """The cloud home's group_id (hex of the reversed group bytes)."""
+        return self.mid[::-1].hex()
 
     @property
     def is_primary(self) -> bool:
-        return bool(self.role & 0x10)
+        return self.role == 1
+
+    @property
+    def usable(self) -> bool:
+        return self.role == 1 and self.suite_mqtt
 
 
 @dataclass
@@ -157,11 +175,13 @@ def decode_profile(value: str) -> HubProfile | None:
         raw = base64.b64decode(value, validate=True)
     except (ValueError, TypeError):
         return None
-    if len(raw) < 20:
+    if len(raw) < 23:
         return None
-    did = struct.unpack(">I", raw[5:9])[0]
+    # PARITY(xh): central-mdns  profile layout
+    did = int.from_bytes(raw[1:9], "big")
     prio = int.from_bytes(raw[17:20], "big")
-    return HubProfile(role=raw[0], did=str(did), mid=raw[9:17], priority=prio)
+    return HubProfile(role=raw[20] >> 4, did=str(did), mid=raw[9:17], priority=prio,
+                      suite_mqtt=bool((raw[22] >> 1) & 1), flags=raw[0])
 
 
 def services_from_records(recs: list[Record], service: str = SERVICE) -> list[CentralService]:
@@ -202,11 +222,19 @@ def merge_packets(packets: list[bytes], service: str = SERVICE) -> list[CentralS
     return services_from_records(recs, service)
 
 
-def pick_hub(services: list[CentralService], *, uid_mid: bytes | None = None) -> CentralService | None:
-    """Primary first, then highest priority; only services with an address."""
-    usable = [s for s in services if s.address and s.port]
+def pick_hub(services: list[CentralService], *, uid_mid: bytes | None = None,
+             group_id: str | None = None) -> CentralService | None:
+    """Usable primary hubs with an IPv4/IPv6 address; filtered by home when asked.
+
+    A service whose profile says it is not a primary MQTT hub is never picked.
+    """
+    usable = [s for s in services if s.address and s.port
+              and (s.profile is None or s.profile.usable)]
     if uid_mid is not None:
         usable = [s for s in usable if s.profile is None or s.profile.mid == uid_mid]
+    if group_id:
+        gid = group_id.lower()
+        usable = [s for s in usable if s.profile is None or s.profile.group_id == gid]
     if not usable:
         return None
 

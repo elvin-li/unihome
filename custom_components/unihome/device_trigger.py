@@ -138,11 +138,14 @@ async def async_attach_trigger(hass: Any, config: dict[str, Any], action: Any,
             return
         for desc in descs:
             if resolve_event_type(desc, payload) == want_type:
+                attrs = event_attributes(payload, rt.hub.spec_for(did))
+                what = f"{want_key} {want_type}"
+                if attrs.get("source_name"):
+                    what = f"{what} ({attrs['source_name']})"
                 run({"trigger": {**info, CONF_PLATFORM: "device", CONF_DOMAIN: DOMAIN,
                                  CONF_DEVICE_ID: device_id, CONF_TYPE: want_type,
                                  CONF_SUBTYPE: want_key, "did": did,
-                                 "description": f"{want_key} {want_type}",
-                                 **event_attributes(payload)}})
+                                 "description": what, **attrs}})
                 return
 
     return rt.subscribe(did, on_push)

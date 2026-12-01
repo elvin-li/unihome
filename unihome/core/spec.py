@@ -354,6 +354,13 @@ class SpecFetcher(Protocol):
     async def fetch_index(self) -> list[dict[str, Any]]:
         """Return released instances: ``[{"model", "version", "type", "status"?}]``."""
 
+    # optional:
+    # async def fetch_translations(self, urn: str) -> dict[str, dict[str, str]]:
+    #     """``{lang: {"service:002:property:001": text, ...}}`` for one instance."""
+
+
+TRANSLATION_RETRY_S = 3600.0     # a failed translation fetch is retried after this long
+
 
 def _safe_name(urn: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", urn).strip("_") or "_"
@@ -384,6 +391,9 @@ class SpecLoader:
         self._model_urn: dict[str, str] = {}
         self._index_loaded_at: float | None = None
         self._index_lock = asyncio.Lock()
+        self._trans: dict[str, dict[str, dict[str, str]]] = {}     # urn -> raw {lang: {tag: text}}
+        self._trans_failed: dict[str, float] = {}
+        self._trans_inflight: dict[str, asyncio.Future[dict[str, dict[str, str]]]] = {}
 
     # -- public
 
@@ -442,6 +452,89 @@ class SpecLoader:
         if model:
             return await self.get_by_model(model)
         raise SpecError("need urn or model")
+
+    # -- translations (backlog P0-10)
+    # PARITY(xh): P0-10 per-instance translations from miot-spec multiLanguage, cached on disk
+    # next to the instance and read back on the next start.
+
+    async def translations(self, urn: str, lang: str | None) -> dict[str, str]:
+        """Translated names for one instance in ``lang``, keyed ``s:<siid>``, ``p:<siid>:<piid>``,
+        ``a:<siid>:<aiid>``, ``e:<siid>:<eiid>``, ``v:<siid>:<piid>:<index>``. Empty for English,
+        an unknown language, or when nothing could be fetched (callers keep the spec text)."""
+        from unihome.core.spec_i18n import pick_language
+
+        if not urn or not lang or lang.lower().startswith("en"):
+            return {}
+        raw = await self.raw_translations(urn)
+        return pick_language(raw, lang)
+
+    async def raw_translations(self, urn: str) -> dict[str, dict[str, str]]:
+        if urn in self._trans:
+            return self._trans[urn]
+        task = self._trans_inflight.get(urn)
+        if task is None:          # one load per urn even when many devices ask at once
+            task = asyncio.ensure_future(self._load_translations(urn))
+            self._trans_inflight[urn] = task
+            task.add_done_callback(lambda _t, u=urn: self._trans_inflight.pop(u, None))
+        return await asyncio.shield(task)
+
+    async def _load_translations(self, urn: str) -> dict[str, dict[str, str]]:
+        path = self._lang_path(urn)
+        if path is not None:
+            doc = await asyncio.to_thread(_read_json, path)
+            if isinstance(doc, dict):
+                self._trans[urn] = doc
+                return doc
+        fetch = getattr(self._fetcher, "fetch_translations", None)
+        if not callable(fetch) or time.time() - self._trans_failed.get(urn, -1e9) < TRANSLATION_RETRY_S:
+            return {}
+        try:
+            data = await fetch(urn)
+        except Exception as e:
+            self._trans_failed[urn] = time.time()
+            _LOG.info("spec translations for %s not fetched: %s", urn, type(e).__name__)
+            return {}
+        data = {str(k): {str(t): str(v) for t, v in (body or {}).items() if isinstance(v, str)}
+                for k, body in (data or {}).items() if isinstance(body, dict)}
+        self._trans[urn] = data
+        if path is not None:
+            await asyncio.to_thread(_write_json, path, data)
+        return data
+
+    async def forget(self, urn: str) -> None:
+        """Drop the cached instance and translations of ``urn`` (memory and disk) so the next
+        ``get`` / ``translations`` fetches them again (backlog P1-12, refresh spec)."""
+        self._specs.pop(urn, None)
+        self._trans.pop(urn, None)
+        self._trans_failed.pop(urn, None)
+        for path in (self._instance_path(urn), self._lang_path(urn)):
+            if path is not None:
+                await asyncio.to_thread(_unlink, path)
+
+    async def refresh(self, urn: str) -> DeviceSpec:
+        """Re-fetch one instance. The old copy stays when the fetch fails."""
+        if self._fetcher is None:
+            raise SpecError("no spec fetcher")
+        try:
+            doc = await self._fetcher.fetch_instance(urn)
+        except SpecError:
+            raise
+        except Exception as e:
+            raise SpecError(f"fetch {urn!r} failed: {e}") from e
+        spec = parse_spec(doc)
+        path = self._instance_path(urn)
+        if path is not None:
+            await asyncio.to_thread(_write_json, path, doc)
+        self._specs[urn] = spec
+        self._trans.pop(urn, None)
+        self._trans_failed.pop(urn, None)
+        lp = self._lang_path(urn)
+        if lp is not None:
+            await asyncio.to_thread(_unlink, lp)
+        return spec
+
+    def _lang_path(self, urn: str) -> Path | None:
+        return self._dir / "lang" / f"{_safe_name(urn)}.json" if self._dir else None
 
     # -- internals
 
@@ -530,9 +623,16 @@ def _read_json(path: Path) -> Any:
         return None
 
 
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def _write_json(path: Path, doc: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{id(doc):x}.tmp")   # unique per writer
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, path)
@@ -565,3 +665,19 @@ class HttpSpecFetcher:
     async def fetch_index(self) -> list[dict[str, Any]]:
         doc = await self._get("instances", {"status": "released"})
         return list(doc.get("instances") or [])
+
+    TRANSLATIONS_URL = "https://miot-spec.org/instance/v2/multiLanguage"
+
+    async def fetch_translations(self, urn: str) -> dict[str, dict[str, str]]:
+        import aiohttp
+
+        async with self._session.get(
+            self.TRANSLATIONS_URL, params={"urn": urn},
+            timeout=aiohttp.ClientTimeout(total=self._timeout),
+        ) as resp:
+            resp.raise_for_status()
+            doc = await resp.json(content_type=None)
+        data = doc.get("data") if isinstance(doc, dict) else None
+        if not isinstance(data, dict):
+            raise SpecError("translation reply has no data")
+        return data

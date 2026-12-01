@@ -15,8 +15,11 @@ Semantics callers can rely on:
 * ``get_props`` / ``set_props`` accept keys for several devices. Each device is
   routed independently. If every device fails, the first error is raised;
   otherwise failed devices come back with ``code == ROUTER_ERROR``.
-* ``set_props`` calls to one device within ``coalesce_window`` are sent as one
-  transport call (last value per key wins). Writes to one device are
+* ``set_props`` to one device are coalesced on the leading edge: the first
+  write goes out at once (same loop turn writes join it); writes that arrive
+  while it is in flight are merged (last value per key wins) and sent as one
+  transport call when it finishes. With ``coalesce_leading_edge=False`` the
+  first write waits ``coalesce_window`` instead. Writes to one device are
   serialised. Reads and actions on a device wait for its pending writes.
 * Identical in-flight ``get_props`` for a device share one transport call.
 * ``pin(did, kind_or_name)`` puts one path first for a device while its circuit
@@ -224,28 +227,37 @@ class TransportRouter:
         idx = {id(t): i for i, t in enumerate(self._transports)}
         reach.sort(key=lambda t: (self._priority(t), idx[id(t)]))
 
-        usable = [t for t in reach if self._breaker(t, did).state is not BreakerState.OPEN]
-        blocked = [t for t in reach if self._breaker(t, did).state is BreakerState.OPEN]
+        brs = {id(t): self._breaker(t, did) for t in reach}
+        usable = [t for t in reach if brs[id(t)].state is not BreakerState.OPEN]
+        blocked = [t for t in reach if brs[id(t)].state is BreakerState.OPEN]
 
         ratio = self.config.faster_ratio
         ordered: list[Transport] = []
         remaining = usable
+        pin = self._pins.get(did)
+        if pin is not None:
+            for group in (usable, blocked):
+                for i, t in enumerate(group):
+                    if self.name_of(t) == pin:
+                        group.insert(0, group.pop(i))
+                        break
+            if remaining and self.name_of(remaining[0]) == pin:
+                ordered.append(remaining[0])
+                remaining = remaining[1:]
+        lat = {id(t): self._latency(t, did) for t in remaining} if len(remaining) > 1 else {}
         while remaining:
             best = remaining[0]
-            rb = self._latency(best, did)
+            if len(remaining) == 1:
+                ordered.append(best)
+                break
+            rb = lat[id(best)]
             for c in remaining[1:]:
-                rc = self._latency(c, did)
-                if (rb is not None and rc is not None and self._breaker(c, did).healthy
+                rc = lat[id(c)]
+                if (rb is not None and rc is not None and brs[id(c)].healthy
                         and rc * ratio < rb):
                     best, rb = c, rc
             ordered.append(best)
             remaining = [t for t in remaining if t is not best]
-        pin = self._pins.get(did)
-        if pin is not None:
-            for i, t in enumerate(ordered):
-                if self.name_of(t) == pin:
-                    ordered.insert(0, ordered.pop(i))
-                    break
         return ordered + blocked
 
     def _reaches(self, t: Transport, did: str) -> bool:
@@ -326,6 +338,28 @@ class TransportRouter:
                 self._bump(t, did, "skipped_open")
             return None
 
+        if not hedge:
+            # perf H3: without hedging only one attempt runs at a time, so await it inline
+            # instead of paying for a task and asyncio.wait per attempt
+            while True:
+                t = next_path()
+                if t is None:
+                    break
+                try:
+                    return await self._attempt(t, did, fn), t
+                except asyncio.CancelledError:
+                    self._bump(t, did, "cancelled")
+                    raise
+                except NotSupported:
+                    unsupported += 1
+                    continue
+                except Exception as exc:
+                    errors.append((t, exc))
+                    _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
+                    if isinstance(exc, _AttemptTimeout) and not timeout_failover:
+                        break
+            return self._route_failed(op, did, errors, skipped)
+
         running: dict[asyncio.Task, tuple[Transport, bool]] = {}
 
         def launch(t: Transport, is_hedge: bool) -> None:
@@ -377,6 +411,10 @@ class TransportRouter:
                     task.cancel()
                     self._bump(t, did, "cancelled")
 
+        return self._route_failed(op, did, errors, skipped)
+
+    def _route_failed(self, op: str, did: str, errors: list[tuple[Transport, BaseException]],
+                      skipped: int) -> Any:
         if errors:
             detail = ", ".join(f"{self.name_of(t)}: {type(e).__name__}" for t, e in errors)
             raise TransportError(f"{op} {did}: all paths failed ({detail})") from errors[-1][1]
@@ -477,7 +515,7 @@ class TransportRouter:
             self._open_batch[did] = b
             self._last_batch[did] = b
             w = self.config.coalesce_window
-            if w > 0:
+            if w > 0 and not self.config.coalesce_leading_edge:
                 b.handle = loop.call_later(w, self._kick, b)
             else:
                 self._kick(b)

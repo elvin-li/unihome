@@ -8,6 +8,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 
 from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH
+from .reauth import ReauthSteps
 
 _LOG = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ class UniHomeOptionsFlow(OptionsFlow):
                                     description_placeholders={"panel": f"/{PANEL_URL_PATH}"})
 
 
-class UniHomeConfigFlow(ConfigFlow, domain=DOMAIN):
+class UniHomeConfigFlow(ReauthSteps, ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     @staticmethod

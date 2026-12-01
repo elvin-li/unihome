@@ -5,6 +5,7 @@ from typing import Any
 
 from homeassistant.components.cover import ATTR_POSITION, CoverDeviceClass, CoverEntity, CoverEntityFeature
 
+from .display import cover_position, cover_target
 from .entity import UniHomeEntity, async_setup_platform_entities
 
 
@@ -43,9 +44,14 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         self._attr_supported_features = f
 
     @property
+    def _view(self) -> dict[str, Any]:
+        return self.rt.display(self.unique_id, "cover")
+
+    @property
     def current_cover_position(self) -> int | None:
         v = self.pv("position") if self.has("position") else self.pv("target_position")
-        return scale_to_ha(v, *self._range)
+        view = self._view
+        return cover_position(scale_to_ha(v, *self._range), view["dead_zone"], view["reverse"])
 
     @property
     def is_closed(self) -> bool | None:
@@ -56,17 +62,27 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         v = self.pv("status")
         return (self.describe("status", v) or "").lower() if v is not None else ""
 
+    def _moving(self, opening: bool) -> bool | None:
+        s = self._status_word()
+        if not s:
+            return None
+        if self._view["reverse"]:
+            opening = not opening
+        words = ("opening", "rising", "going up") if opening else ("closing", "lowering", "going down")
+        return any(w in s for w in words)
+
     @property
     def is_opening(self) -> bool | None:
-        s = self._status_word()
-        return any(w in s for w in ("opening", "rising", "going up")) if s else None
+        return self._moving(True)
 
     @property
     def is_closing(self) -> bool | None:
-        s = self._status_word()
-        return any(w in s for w in ("closing", "lowering", "going down")) if s else None
+        return self._moving(False)
 
     async def _move(self, cmd: str, fallback_pos: int) -> None:
+        if self._view["reverse"]:
+            cmd = {"open": "close", "close": "open"}.get(cmd, cmd)
+            fallback_pos = 100 - fallback_pos
         if cmd in self._motor:
             await self.async_set_roles({"motor": self._motor[cmd]})
         elif self.has("target_position"):
@@ -83,7 +99,8 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
             await self.async_set_roles({"motor": self._motor["stop"]})
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
-        await self.async_set_roles({"target_position": scale_from_ha(kwargs[ATTR_POSITION], *self._range)})
+        pos = cover_target(int(kwargs[ATTR_POSITION]), self._view["reverse"])
+        await self.async_set_roles({"target_position": scale_from_ha(pos, *self._range)})
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:

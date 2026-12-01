@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import struct
 
 from unihome.transports.central_mips import mdns
@@ -28,8 +29,11 @@ def test_pick_primary_over_backup_and_priority():
     assert hub.address == "127.0.0.4"
     # filter by home mid
     other = response("x", "x.local", "127.0.0.5", 3, {"profile": profile(0x14, 3, mid=b"\x02" * 8)})
-    hub = mdns.pick_hub(mdns.merge_packets([a, other]), uid_mid=b"\x01" * 8)
-    assert hub.address == "127.0.0.3"
+    # a backup hub (role 2) is never picked, even when it is the only one of this home
+    assert mdns.pick_hub(mdns.merge_packets([a, other]), uid_mid=b"\x01" * 8) is None
+    c = response("y", "y.local", "127.0.0.7", 4, {"profile": profile(0x14, 4)})
+    hub = mdns.pick_hub(mdns.merge_packets([a, other, c]), uid_mid=b"\x01" * 8)
+    assert hub.address == "127.0.0.7"
 
 
 def test_garbage_is_ignored():
@@ -77,3 +81,24 @@ async def test_one_shot_browser_on_loopback():
     assert seen and all(addr[1] != 5353 for _, addr in seen)
     assert all(struct.unpack(">H", d[2:4])[0] & 0x8000 == 0 for d, _ in seen)  # queries only
     assert mdns.pick_hub(mdns.merge_packets(pkts)).port == 18883
+
+
+def test_profile_layout_matches_hub():
+    """did is u64 BE at [1:9]; group id is the reversed bytes [9:17]; role = byte20>>4; mqtt = byte22 bit1."""
+    mid = bytes.fromhex("0807060504030201")
+    big_did = 5_000_000_000  # does not fit in 32 bits
+    p = mdns.decode_profile(profile(0x14, big_did, mid=mid))
+    assert p.did == str(big_did) and p.group_id == "0102030405060708"
+    assert p.role == 1 and p.is_primary and p.suite_mqtt and p.usable
+    assert not mdns.decode_profile(profile(0x14, 1, mqtt=False)).usable
+    assert not mdns.decode_profile(profile(0x14, 1, hub_role=2)).usable
+    assert mdns.decode_profile(base64.b64encode(b"\x00" * 22).decode()) is None
+
+
+def test_pick_by_group_id():
+    a = response("a", "a.local", "127.0.0.8", 1, {"profile": profile(0x14, 1, mid=bytes(range(8)))})
+    b = response("b", "b.local", "127.0.0.9", 2, {"profile": profile(0x14, 2, mid=bytes(range(1, 9)))})
+    svcs = mdns.merge_packets([a, b])
+    assert mdns.pick_hub(svcs, group_id="0807060504030201").address == "127.0.0.9"
+    assert mdns.pick_hub(svcs, group_id="0706050403020100").address == "127.0.0.8"
+    assert mdns.pick_hub(svcs, group_id="ff") is None
