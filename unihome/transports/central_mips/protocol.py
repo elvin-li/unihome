@@ -1,28 +1,111 @@
 """Central hub local MIPS topics and payloads (original code; protocol facts only).
 
-Requests: PUBLISH to `master/<method>` with
-    {"id": <int>, "ret_topic": "<client_id>/reply", "payload": "<json text>"}
-Replies arrive on `<client_id>/reply` as {"id": <int>, "payload": "<json text>"}.
-Pushes are delivered under the client's own prefix:
-    <client_id>/appMsg/notify/iot/<did>/property/<siid>.<piid>
-    <client_id>/appMsg/notify/iot/<did>/event/<siid>.<eiid>
-    <client_id>/appMsg/devListChange
-All topic strings live here so a firmware difference is a one-line change.
+Facts were cross-checked against the hub behaviour that ha_xiaomi_home relies
+on; every one is listed in docs/central-protocol.md. Summary:
+
+* MQTT 5, clean start, keepalive 60 s, QoS 2, client id = the integration's
+  persistent 64-bit "virtual did" (decimal string), also used in the cert CN.
+* Every MQTT payload is a MIPS frame, not JSON: a run of little-endian TLV
+  records `u32 len | u8 type | value`, types 0 = id (u32), 1 = reply topic,
+  2 = payload (JSON text), 3 = sender. Strings carry a trailing NUL that is
+  counted in `len`.
+* Requests: PUBLISH `master/<method>` with a frame {id, from="local",
+  ret_topic="<cid>/reply", payload}. The hub answers on `<cid>/reply` with a
+  frame carrying the same id.
+* Subscriptions after connect: `<cid>/#` (replies and every push) and
+  `master/appMsg/devListChange`. Per-device push is switched on by
+  subscribing `master/appMsg/notify/iot/<did>/property/#` and `.../event/#`;
+  the messages then arrive as `<cid>/appMsg/notify/iot/<did>/...`.
+* Methods: proxy/getDevList, proxy/get, proxy/rpcReq (set_properties and
+  action), proxy/getMijiaActionGroupList, proxy/execMijiaActionGroup.
 """
 from __future__ import annotations
 
 import json
+import struct
 from dataclasses import dataclass
 from typing import Any
 
+# PARITY(xh): central-protocol  method names, topics and frame layout
 M_GET = "proxy/get"
-M_SET = "proxy/set"
 M_RPC = "proxy/rpcReq"
+M_SET = M_RPC  # set_properties travels as an rpc; there is no proxy/set
 M_DEVLIST = "proxy/getDevList"
+M_SCENES = "proxy/getMijiaActionGroupList"
+M_SCENE_RUN = "proxy/execMijiaActionGroup"
 
 REQUEST_PREFIX = "master/"
 NOTIFY = "appMsg/notify/iot"
 DEVLIST_CHANGE = "appMsg/devListChange"
+
+MQTT_VERSION = 5
+QOS = 2
+KEEPALIVE = 60
+REQUEST_TIMEOUT = 10.0
+RECONNECT_MIN = 6.0
+RECONNECT_MAX = 60.0
+SENDER = "local"
+
+# fields asked for in a device-list request; the hub returns only these
+DEVLIST_INFO = ("name", "model", "urn", "online", "specV2Access", "pushAvailable")
+
+CODE_HUB_TIMEOUT = -10006  # what the hub path reports for a request that never got an answer
+
+# frame record types
+F_ID, F_RET_TOPIC, F_PAYLOAD, F_FROM = 0, 1, 2, 3
+U32_MAX = 0xFFFFFFFF
+
+
+@dataclass
+class Frame:
+    mid: int = 0
+    payload: str | None = None
+    ret_topic: str | None = None
+    sender: str | None = None
+
+
+def _rec_str(rtype: int, text: str) -> bytes:
+    raw = text.encode("utf-8") + b"\x00"
+    return struct.pack("<IB", len(raw), rtype) + raw
+
+
+def pack_frame(mid: int, payload: str, *, sender: str | None = SENDER,
+               ret_topic: str | None = None) -> bytes:
+    if not 0 <= mid <= U32_MAX:
+        raise ValueError("frame id out of range")
+    out = struct.pack("<IBI", 4, F_ID, mid)
+    if sender:
+        out += _rec_str(F_FROM, sender)
+    if ret_topic:
+        out += _rec_str(F_RET_TOPIC, ret_topic)
+    return out + _rec_str(F_PAYLOAD, payload)
+
+
+def unpack_frame(raw: bytes) -> Frame | None:
+    """Decode a MIPS frame; None when the bytes are not one."""
+    fr = Frame()
+    off, seen = 0, False
+    while off < len(raw):
+        if off + 5 > len(raw):
+            return None
+        ln, rtype = struct.unpack_from("<IB", raw, off)
+        off += 5
+        if off + ln > len(raw):
+            return None
+        val = raw[off:off + ln]
+        off += ln
+        seen = True
+        if rtype == F_ID:
+            fr.mid = int.from_bytes(val, "little")
+        elif rtype in (F_RET_TOPIC, F_PAYLOAD, F_FROM):
+            text = val.rstrip(b"\x00").decode("utf-8", "replace")
+            if rtype == F_PAYLOAD:
+                fr.payload = text
+            elif rtype == F_RET_TOPIC:
+                fr.ret_topic = text
+            else:
+                fr.sender = text
+    return fr if seen else None
 
 
 def request_topic(method: str) -> str:
@@ -34,58 +117,79 @@ def reply_topic(client_id: str) -> str:
 
 
 def devlist_change_topic(client_id: str) -> str:
+    """Topic the hub delivers device-list changes on."""
     return f"{client_id}/{DEVLIST_CHANGE}"
 
 
-def prop_filter(client_id: str, did: str) -> str:
-    return f"{client_id}/{NOTIFY}/{did}/property/#"
+def base_filters(client_id: str) -> list[str]:
+    """Subscribed once per connection."""
+    return [f"{client_id}/#", REQUEST_PREFIX + DEVLIST_CHANGE]
 
 
-def event_filter(client_id: str, did: str) -> str:
-    return f"{client_id}/{NOTIFY}/{did}/event/#"
+def prop_filter(did: str) -> str:
+    """Subscription that turns on property push for one device."""
+    return f"{REQUEST_PREFIX}{NOTIFY}/{did}/property/#"
 
 
-def encode_request(req_id: int, client_id: str, payload: dict[str, Any]) -> bytes:
-    return json.dumps({"id": req_id, "ret_topic": reply_topic(client_id),
-                       "payload": json.dumps(payload, separators=(",", ":"))},
-                      separators=(",", ":")).encode()
+def event_filter(did: str) -> str:
+    return f"{REQUEST_PREFIX}{NOTIFY}/{did}/event/#"
 
 
-def _inner(obj: Any) -> Any:
-    """Unwrap a `payload` field that is JSON text (or already an object)."""
-    if isinstance(obj, dict) and "payload" in obj:
-        p = obj["payload"]
-        if isinstance(p, (str, bytes)):
-            try:
-                return json.loads(p)
-            except ValueError:
-                return p
-        return p
-    return obj
+def encode_request(req_id: int, client_id: str, payload: dict[str, Any] | str) -> bytes:
+    text = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))
+    return pack_frame(req_id, text, ret_topic=reply_topic(client_id))
 
 
 def decode_reply(raw: bytes) -> tuple[int, Any] | None:
+    fr = unpack_frame(raw)
+    if fr is None:
+        return None
+    text = fr.payload or "{}"
     try:
-        obj = json.loads(raw)
+        return fr.mid, json.loads(text)
     except ValueError:
-        return None
-    if not isinstance(obj, dict) or not isinstance(obj.get("id"), int):
-        return None
-    return obj["id"], _inner(obj)
+        return fr.mid, {"error": {"code": -1, "message": "reply is not JSON"}}
+
+
+def devlist_payload(dids: list[str] | None = None) -> dict[str, Any]:
+    p: dict[str, Any] = {"info": list(DEVLIST_INFO)}
+    if dids:
+        p["filter"] = {"did": list(dids)}
+    return p
 
 
 def get_payload(did: str, siid: int, piid: int) -> dict[str, Any]:
     return {"did": did, "siid": siid, "piid": piid}
 
 
-def set_payload(items: list[tuple[str, int, int, Any]]) -> dict[str, Any]:
-    return {"rpc": {"id": 0, "method": "set_properties",
-                    "params": [{"did": d, "siid": s, "piid": p, "value": v} for d, s, p, v in items]}}
+def set_payload(did: str, siid: int, piid: int, value: Any, rpc_id: int) -> dict[str, Any]:
+    """One property per request: the hub's reply carries one result per call."""
+    return {"did": did, "rpc": {"id": rpc_id, "method": "set_properties",
+                                "params": [{"did": did, "siid": siid, "piid": piid, "value": value}]}}
 
 
-def action_payload(did: str, siid: int, aiid: int, params: list[Any]) -> dict[str, Any]:
-    return {"did": did, "rpc": {"id": 0, "method": "action",
+def action_payload(did: str, siid: int, aiid: int, params: list[Any], rpc_id: int) -> dict[str, Any]:
+    return {"did": did, "rpc": {"id": rpc_id, "method": "action",
                                 "params": {"did": did, "siid": siid, "aiid": aiid, "in": params}}}
+
+
+def scene_run_payload(scene_id: str) -> dict[str, Any]:
+    return {"id": str(scene_id)}
+
+
+def parse_devlist_change(raw: bytes) -> list[str] | None:
+    """Changed dids from a devListChange push; None when malformed."""
+    fr = unpack_frame(raw)
+    if fr is None or not fr.payload:
+        return None
+    try:
+        obj = json.loads(fr.payload)
+    except ValueError:
+        return None
+    lst = obj.get("devList") if isinstance(obj, dict) else None
+    if not isinstance(lst, list) or not lst:
+        return None
+    return [str(d) for d in lst]
 
 
 @dataclass
@@ -110,16 +214,26 @@ def parse_notify(client_id: str, topic: str, raw: bytes) -> Notify | None:
         siid, iid = int(a), int(b)
     except ValueError:
         return None
+    fr = unpack_frame(raw)
+    if fr is None or not fr.payload:
+        return None
     try:
-        obj = _inner(json.loads(raw))
+        obj = json.loads(fr.payload)
     except ValueError:
         return None
-    if isinstance(obj, dict) and isinstance(obj.get("params"), (dict, list)):
-        obj = obj["params"]
-    if isinstance(obj, list):
-        obj = next((o for o in obj if isinstance(o, dict)), {})
     if not isinstance(obj, dict):
         return None
+    # The body repeats did/siid/piid|eiid; trust it over the topic when present.
+    try:
+        did = str(obj.get("did", did))
+        siid = int(obj.get("siid", siid))
+        iid = int(obj.get("piid" if kind == "property" else "eiid", iid))
+    except (TypeError, ValueError):
+        return None
+    if kind == "property" and "value" not in obj:
+        return None
+    if kind == "event" and not isinstance(obj.get("arguments"), list):
+        obj = {**obj, "arguments": []}
     return Notify(kind, did, siid, iid, obj)
 
 

@@ -54,12 +54,14 @@ class CentralMipsConfig:
     port: int | None = None
     client_id: str | None = None
     home_mid_hex: str | None = None
+    group_id: str | None = None       # cloud home group_id; picks this home's hub
     expected_uid: str | None = None
-    request_timeout: float = 5.0
+    # PARITY(xh): central-protocol  timing as the hub path uses it
+    request_timeout: float = P.REQUEST_TIMEOUT
     connect_timeout: float = 5.0
-    keepalive: int = 30
-    reconnect_min: float = 1.0
-    reconnect_max: float = 60.0
+    keepalive: int = P.KEEPALIVE
+    reconnect_min: float = P.RECONNECT_MIN
+    reconnect_max: float = P.RECONNECT_MAX
     discover_timeout: float = 2.0
     rediscover_interval: float = 30.0
 
@@ -104,12 +106,14 @@ class CentralMipsTransport(Transport):
         self._supervisor: asyncio.Task | None = None
         self._lost: asyncio.Event = asyncio.Event()
         self._stopping = False
-        self._req_id = random.randint(1, 1 << 20)
+        self._req_id = random.randint(0, P.U32_MAX - 1)
+        self._did_locks: dict[str, asyncio.Lock] = {}
         self._pending: dict[int, asyncio.Future] = {}
         self._devices: dict[str, DeviceInfo] = {}
         self._subscribed: set[str] = set()
         self._devlist_known = False
         self._refresh_task: asyncio.Task | None = None
+        self._changed: set[str] = set()
         self.endpoint: tuple[str, int] | None = None
 
     # ------------------------------------------------------------------ lifecycle
@@ -177,7 +181,7 @@ class CentralMipsTransport(Transport):
         except Exception as exc:  # injected browser failure
             self.state = "no_hub"
             raise TransportError(f"mDNS browse failed: {type(exc).__name__}") from exc
-        hub = mdns.pick_hub(services, uid_mid=self._home_mid)
+        hub = mdns.pick_hub(services, uid_mid=self._home_mid, group_id=self.config.group_id)
         if hub is None:
             self.state = "no_hub"
             raise TransportError("no _miot-central._tcp hub found")
@@ -207,7 +211,7 @@ class CentralMipsTransport(Transport):
             raise TransportError(f"client certs unusable: {type(exc).__name__}") from exc
         client = MqttClient(self.client_id, keepalive=self.keepalive,
                             on_message=self._on_message, on_close=self._on_close,
-                            ack_timeout=self.request_timeout)
+                            ack_timeout=self.request_timeout, version=P.MQTT_VERSION)
         try:
             await client.connect(host, port, ssl_ctx=ctx, timeout=self.connect_timeout)
         except MqttError as exc:
@@ -226,8 +230,7 @@ class CentralMipsTransport(Transport):
         self._subscribed.clear()
         self.endpoint = (host, port)
         try:
-            await client.subscribe([(P.reply_topic(self.client_id), 1),
-                                    (P.devlist_change_topic(self.client_id), 1)])
+            await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id)])
             await self.list_devices()
         except (MqttError, TransportError) as exc:
             await self._drop(str(exc), publish=False)
@@ -275,13 +278,14 @@ class CentralMipsTransport(Transport):
         client = self._mqtt
         if client is None or not client.connected:
             raise TransportError("central_mips not connected")
-        self._req_id = self._req_id % 0x7FFFFFFF + 1
         rid = self._req_id
+        self._req_id = (self._req_id + 1) % P.U32_MAX
         fut = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
         t0 = time.monotonic()
         try:
-            await client.publish(P.request_topic(method), P.encode_request(rid, self.client_id, payload), qos=0)
+            await client.publish(P.request_topic(method), P.encode_request(rid, self.client_id, payload),
+                                 qos=P.QOS)
             result = await asyncio.wait_for(fut, timeout or self.request_timeout)
         except asyncio.TimeoutError as exc:
             self._note_error(f"{method} timeout")
@@ -304,11 +308,35 @@ class CentralMipsTransport(Transport):
             raise NotSupported(f"{did} not on this central hub")
 
     # ------------------------------------------------------------------ discovery
+    def _next_rpc_id(self) -> int:
+        rid = self._req_id
+        self._req_id = (self._req_id + 1) % P.U32_MAX
+        return rid
+
     async def list_devices(self) -> list[DeviceInfo]:
-        result = await self._request(P.M_DEVLIST, {})
+        result = await self._request(P.M_DEVLIST, P.devlist_payload())
+        if not isinstance(result, dict) or "devList" not in result:
+            raise TransportError("getDevList: reply has no devList")
         devs = _parse_devlist(result)
+        self._apply_devices({d.did: d for d in devs})
+        await self._sync_subscriptions()
+        return list(self._devices.values())
+
+    async def _refresh_changed(self, dids: list[str]) -> None:
+        """Re-read only the devices a devListChange push named."""
+        result = await self._request(P.M_DEVLIST, P.devlist_payload(dids))
+        if not isinstance(result, dict) or "devList" not in result:
+            raise TransportError("getDevList: reply has no devList")
+        fresh = {d.did: d for d in _parse_devlist(result)}
+        merged = {did: d for did, d in self._devices.items() if did not in dids}
+        merged.update(fresh)  # a named did missing from the answer has left the hub
+        self._apply_devices(merged)
+        await self._sync_subscriptions()
+
+    def _apply_devices(self, new: dict[str, DeviceInfo]) -> None:
+        devs = list(new.values())
         old = self._devices
-        self._devices = {d.did: d for d in devs}
+        self._devices = new
         self._devlist_known = True
         for d in devs:
             prev = old.get(d.did)
@@ -317,27 +345,26 @@ class CentralMipsTransport(Transport):
         for did in old.keys() - self._devices.keys():
             self.bus.publish(B.AVAILABILITY, (did, False, self.kind))
         self.bus.publish(B.DEVICES, (self.kind, list(devs)))
-        await self._sync_subscriptions()
-        return list(devs)
 
     async def _sync_subscriptions(self) -> None:
         client = self._mqtt
         if client is None:
             return
-        new = [did for did in self._devices if did not in self._subscribed]
+        # push only for devices the hub says it can push for
+        want = {did for did, d in self._devices.items() if d.extra.get("pushAvailable") is not False}
+        new = [did for did in want if did not in self._subscribed]
         for i in range(0, len(new), _SUB_CHUNK // 2):
             chunk = new[i:i + _SUB_CHUNK // 2]
             filters = []
             for did in chunk:
-                filters += [(P.prop_filter(self.client_id, did), 0),
-                            (P.event_filter(self.client_id, did), 0)]
+                filters += [(P.prop_filter(did), P.QOS), (P.event_filter(did), P.QOS)]
             await client.subscribe(filters)
             self._subscribed.update(chunk)
-        gone = [did for did in self._subscribed if did not in self._devices]
+        gone = [did for did in self._subscribed if did not in want]
         if gone:
             filters = []
             for did in gone:
-                filters += [P.prop_filter(self.client_id, did), P.event_filter(self.client_id, did)]
+                filters += [P.prop_filter(did), P.event_filter(did)]
             await client.unsubscribe(filters)
             self._subscribed.difference_update(gone)
 
@@ -345,7 +372,9 @@ class CentralMipsTransport(Transport):
         if not self.connected:
             return False
         dev = self._devices.get(did)
-        return dev is not None and dev.online is not False
+        # the hub controls a device only when it is online and spec-v2 capable
+        return (dev is not None and dev.online is not False
+                and dev.extra.get("specV2Access") is not False)
 
     # ------------------------------------------------------------------ control
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
@@ -354,8 +383,11 @@ class CentralMipsTransport(Transport):
             self._check(k.did)
 
         async def one(k: PropKey) -> PropValue | BaseException:
+            # PARITY(xh): central-protocol  reads are serialised per device
+            lock = self._did_locks.setdefault(k.did, asyncio.Lock())
             try:
-                res = await self._request(P.M_GET, P.get_payload(k.did, k.siid, k.piid))
+                async with lock:
+                    res = await self._request(P.M_GET, P.get_payload(k.did, k.siid, k.piid))
             except TransportError as exc:
                 return exc
             code = P.result_code(res)
@@ -377,34 +409,49 @@ class CentralMipsTransport(Transport):
             return []
         for v in values:
             self._check(v.key.did)
-        res = await self._request(P.M_SET, P.set_payload(
-            [(v.key.did, v.key.siid, v.key.piid, v.value) for v in values]))
-        codes: dict[tuple[str, int, int], int] = {}
-        items = res.get("result") if isinstance(res, dict) else None
-        if isinstance(items, list):
-            for it in items:
-                if isinstance(it, dict):
-                    try:
-                        codes[(str(it["did"]), int(it["siid"]), int(it["piid"]))] = int(it.get("code", 0))
-                    except (KeyError, TypeError, ValueError):
-                        continue
-        whole = P.result_code(res)
-        out = []
-        for v in values:
-            k = (v.key.did, v.key.siid, v.key.piid)
-            code = codes.get(k, whole if whole else CODE_NO_RESULT)
-            out.append(PropValue(key=v.key, value=v.value, code=code, source=self.kind))
+
+        async def one(v: PropValue) -> PropValue:
+            k = v.key
+            try:
+                res = await self._request(P.M_SET, P.set_payload(k.did, k.siid, k.piid, v.value,
+                                                                 self._next_rpc_id()))
+            except TransportError:
+                return PropValue(key=k, value=v.value, code=CODE_TIMEOUT, source=self.kind)
+            return PropValue(key=k, value=v.value, code=_set_code(res, k.did), source=self.kind)
+
+        out = list(await asyncio.gather(*(one(v) for v in values)))
+        if all(o.code == CODE_TIMEOUT for o in out):
+            raise TransportError("set_props failed: no reply from the hub")
         return out
 
     async def call_action(self, call: ActionCall) -> dict:
         self._check(call.did)
-        res = await self._request(P.M_RPC, P.action_payload(call.did, call.siid, call.aiid, list(call.params)))
-        body = res.get("result", res) if isinstance(res, dict) else {}
-        if not isinstance(body, dict):
-            body = {"result": body}
-        out = dict(body)
-        out.setdefault("code", P.result_code(res))
-        return out
+        res = await self._request(P.M_RPC, P.action_payload(call.did, call.siid, call.aiid,
+                                                            list(call.params), self._next_rpc_id()))
+        if isinstance(res, dict) and isinstance(res.get("result"), dict) and "code" in res["result"]:
+            return dict(res["result"])
+        if isinstance(res, dict) and isinstance(res.get("error"), dict):
+            err = dict(res["error"])
+            err.setdefault("code", CODE_NO_RESULT)
+            return err
+        return {"code": CODE_NO_RESULT, "message": "invalid result"}
+
+    # ------------------------------------------------------------------ scenes
+    async def list_scenes(self) -> list[Any]:
+        """Hub-local scenes (Mijia action groups)."""
+        res = await self._request(P.M_SCENES, {})
+        if not isinstance(res, dict) or "result" not in res:
+            raise TransportError("getMijiaActionGroupList: invalid result")
+        return res["result"] if isinstance(res["result"], list) else []
+
+    async def run_scene(self, scene_id: str) -> dict:
+        res = await self._request(P.M_SCENE_RUN, P.scene_run_payload(scene_id))
+        if isinstance(res, dict):
+            for k in ("result", "error"):
+                if k in res:
+                    body = res[k]
+                    return dict(body) if isinstance(body, dict) else {"code": 0, "result": body}
+        return {"code": CODE_NO_RESULT, "message": "invalid result"}
 
     # ------------------------------------------------------------------ push
     def _on_message(self, topic: str, payload: bytes) -> None:
@@ -417,32 +464,36 @@ class CentralMipsTransport(Transport):
                 fut.set_result(rep[1])
             return
         if topic == P.devlist_change_topic(self.client_id):
-            self._schedule_refresh()
+            dids = P.parse_devlist_change(payload)
+            if dids:
+                self._schedule_refresh(dids)
             return
         n = P.parse_notify(self.client_id, topic, payload)
         if n is None:
             return
         if n.kind == "property":
-            if "value" not in n.body:
-                return
             self.bus.publish(B.PROP, PropValue(key=PropKey(n.did, n.siid, n.iid),
                                                value=n.body["value"], source=self.kind))
         else:
-            args = n.body.get("arguments", n.body.get("args", []))
+            args = n.body.get("arguments", [])
             self.bus.publish(B.EVENT, Event(did=n.did, siid=n.siid, eiid=n.iid,
                                             args=args if isinstance(args, list) else [],
                                             source=self.kind))
 
-    def _schedule_refresh(self) -> None:
+    def _schedule_refresh(self, dids: list[str]) -> None:
+        self._changed.update(dids)
         if self._refresh_task is not None and not self._refresh_task.done():
             return
 
         async def run() -> None:
             await asyncio.sleep(0.2)  # coalesce bursts
-            try:
-                await self.list_devices()
-            except (TransportError, MqttError) as exc:
-                _LOG.info("central_mips device list refresh failed: %s", exc)
+            while self._changed:
+                batch, self._changed = sorted(self._changed), set()
+                try:
+                    await self._refresh_changed(batch)
+                except (TransportError, MqttError) as exc:
+                    _LOG.info("central_mips device list refresh failed: %s", exc)
+                    return
 
         self._refresh_task = asyncio.get_running_loop().create_task(run())
 
@@ -458,6 +509,21 @@ def _fallback_client_id() -> str:
     return _FALLBACK_ID
 
 
+def _set_code(res: Any, did: str) -> int:
+    """Code of a single set_properties rpc reply."""
+    if isinstance(res, dict):
+        items = res.get("result")
+        if (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
+                and str(items[0].get("did")) == did and isinstance(items[0].get("code"), int)):
+            return items[0]["code"]
+        if isinstance(res.get("error"), dict):
+            code = res["error"].get("code")
+            return code if isinstance(code, int) and code else CODE_NO_RESULT
+        if isinstance(res.get("code"), int) and res["code"]:
+            return res["code"]
+    return CODE_NO_RESULT
+
+
 def _parse_devlist(result: Any) -> list[DeviceInfo]:
     raw = result.get("devList", result) if isinstance(result, dict) else result
     items: list[tuple[str, dict]] = []
@@ -468,6 +534,9 @@ def _parse_devlist(result: Any) -> list[DeviceInfo]:
     out = []
     for did, v in items:
         if not did:
+            continue
+        # PARITY(xh): central-protocol  an entry without name/urn/model is not usable
+        if any(v.get(k) is None for k in ("name", "urn", "model")):
             continue
         online = v.get("online")
         extra = {k: v[k] for k in ("specV2Access", "pushAvailable", "fw_version") if k in v}

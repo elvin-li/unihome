@@ -1,10 +1,13 @@
-"""Minimal asyncio MQTT 3.1.1 client for the central hub's LAN broker.
+"""Minimal asyncio MQTT client (3.1.1 and 5.0) for the central hub's LAN broker.
 
-Scope: CONNECT/CONNACK, SUBSCRIBE/SUBACK, UNSUBSCRIBE, PUBLISH QoS 0/1 both
-ways (PUBACK sent and awaited), PINGREQ keepalive, DISCONNECT. No QoS 2, no
-persistence, no reconnect (the transport owns reconnect policy).
+Scope: CONNECT/CONNACK, SUBSCRIBE/SUBACK, UNSUBSCRIBE, PUBLISH QoS 0/1/2 both
+ways (PUBACK / PUBREC-PUBREL-PUBCOMP sent and awaited), PINGREQ keepalive,
+DISCONNECT. MQTT 5 is spoken with empty property sets; properties the broker
+sends are skipped. No persistence, no reconnect (the transport owns that).
 
-Original code. Wire format follows the OASIS MQTT 3.1.1 standard.
+The central hub's broker is driven with MQTT 5, clean start, QoS 2 (see
+docs/central-protocol.md). Original code; wire format follows the OASIS
+MQTT 3.1.1 and 5.0 standards.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ from collections.abc import Callable
 _LOG = logging.getLogger(__name__)
 
 CONNECT, CONNACK, PUBLISH, PUBACK = 0x10, 0x20, 0x30, 0x40
+PUBREC, PUBREL, PUBCOMP = 0x50, 0x60, 0x70
 SUBSCRIBE, SUBACK, UNSUBSCRIBE, UNSUBACK = 0x80, 0x90, 0xA0, 0xB0
 PINGREQ, PINGRESP, DISCONNECT = 0xC0, 0xD0, 0xE0
 
@@ -47,12 +51,38 @@ def encode_remaining_length(n: int) -> bytes:
             return bytes(out)
 
 
+def decode_varint(buf: bytes, off: int) -> tuple[int, int]:
+    """(value, new offset) of an MQTT variable byte integer inside `buf`."""
+    mult, val = 1, 0
+    for _ in range(4):
+        if off >= len(buf):
+            raise MqttError("short varint")
+        b = buf[off]
+        off += 1
+        val += (b & 0x7F) * mult
+        if not b & 0x80:
+            return val, off
+        mult *= 128
+    raise MqttError("bad varint")
+
+
+def skip_props(buf: bytes, off: int) -> int:
+    """Skip an MQTT 5 property block; returns the offset after it."""
+    n, off = decode_varint(buf, off)
+    if off + n > len(buf):
+        raise MqttError("short properties")
+    return off + n
+
+
+NO_PROPS = b"\x00"
+
+
 def packet(header: int, body: bytes) -> bytes:
     return bytes((header,)) + encode_remaining_length(len(body)) + body
 
 
 def build_connect(client_id: str, keepalive: int, username: str | None = None,
-                  password: str | None = None, clean: bool = True) -> bytes:
+                  password: str | None = None, clean: bool = True, version: int = 4) -> bytes:
     flags = 0x02 if clean else 0
     payload = _utf8(client_id)
     if username is not None:
@@ -61,23 +91,32 @@ def build_connect(client_id: str, keepalive: int, username: str | None = None,
         if password is not None:
             flags |= 0x40
             payload += _utf8(password)
-    var = _utf8("MQTT") + bytes((4, flags)) + struct.pack(">H", keepalive)
+    var = _utf8("MQTT") + bytes((version, flags)) + struct.pack(">H", keepalive)
+    if version == 5:
+        var += NO_PROPS
     return packet(CONNECT, var + payload)
 
 
 def build_publish(topic: str, payload: bytes, qos: int = 0, packet_id: int = 0,
-                  retain: bool = False) -> bytes:
-    if qos not in (0, 1):
-        raise ValueError("only QoS 0/1 supported")
+                  retain: bool = False, version: int = 4) -> bytes:
+    if qos not in (0, 1, 2):
+        raise ValueError("QoS must be 0, 1 or 2")
     if any(c in topic for c in "+#") or not topic:
         raise ValueError("invalid publish topic")
     header = PUBLISH | (qos << 1) | (1 if retain else 0)
-    body = _utf8(topic) + (struct.pack(">H", packet_id) if qos else b"") + payload
-    return packet(header, body)
+    body = _utf8(topic) + (struct.pack(">H", packet_id) if qos else b"")
+    if version == 5:
+        body += NO_PROPS
+    return packet(header, body + payload)
 
 
-def build_subscribe(packet_id: int, filters: list[tuple[str, int]]) -> bytes:
-    body = struct.pack(">H", packet_id)
+def build_ack(kind: int, packet_id: int) -> bytes:
+    """PUBACK / PUBREC / PUBREL / PUBCOMP with success (same bytes in 3.1.1 and 5)."""
+    return packet(kind | (0x02 if kind == PUBREL else 0), struct.pack(">H", packet_id))
+
+
+def build_subscribe(packet_id: int, filters: list[tuple[str, int]], version: int = 4) -> bytes:
+    body = struct.pack(">H", packet_id) + (NO_PROPS if version == 5 else b"")
     for tf, qos in filters:
         if not tf:
             raise ValueError("empty topic filter")
@@ -85,12 +124,26 @@ def build_subscribe(packet_id: int, filters: list[tuple[str, int]]) -> bytes:
     return packet(SUBSCRIBE | 0x02, body)
 
 
-def build_unsubscribe(packet_id: int, filters: list[str]) -> bytes:
-    body = struct.pack(">H", packet_id) + b"".join(_utf8(f) for f in filters)
+def build_unsubscribe(packet_id: int, filters: list[str], version: int = 4) -> bytes:
+    body = (struct.pack(">H", packet_id) + (NO_PROPS if version == 5 else b"")
+            + b"".join(_utf8(f) for f in filters))
     return packet(UNSUBSCRIBE | 0x02, body)
 
 
-def parse_publish(header: int, body: bytes) -> tuple[str, int, int, bytes]:
+def ack_codes(kind: int, body: bytes, version: int = 4) -> list[int]:
+    """Reason / return codes of a SUBACK or UNSUBACK body."""
+    off = 2
+    if version == 5:
+        off = skip_props(body, off)
+    return list(body[off:])
+
+
+def ack_reason(body: bytes) -> int:
+    """Reason code of a PUBACK/PUBREC/PUBREL/PUBCOMP body (0 when omitted)."""
+    return body[2] if len(body) > 2 else 0
+
+
+def parse_publish(header: int, body: bytes, version: int = 4) -> tuple[str, int, int, bytes]:
     """Return (topic, qos, packet_id, payload)."""
     if len(body) < 2:
         raise MqttError("short PUBLISH")
@@ -106,6 +159,8 @@ def parse_publish(header: int, body: bytes) -> tuple[str, int, int, bytes]:
             raise MqttError("short PUBLISH id")
         pid = struct.unpack(">H", body[idx:idx + 2])[0]
         idx += 2
+    if version == 5:
+        idx = skip_props(body, idx)
     return topic, qos, pid, body[idx:]
 
 
@@ -145,7 +200,10 @@ class MqttClient:
     def __init__(self, client_id: str, *, keepalive: int = 30,
                  on_message: MessageHandler | None = None,
                  on_close: Callable[[BaseException | None], None] | None = None,
-                 ack_timeout: float = 5.0) -> None:
+                 ack_timeout: float = 5.0, version: int = 4) -> None:
+        if version not in (4, 5):
+            raise ValueError("MQTT version must be 4 (3.1.1) or 5")
+        self.version = version
         self.client_id = client_id
         self.keepalive = keepalive
         self.on_message = on_message
@@ -156,6 +214,7 @@ class MqttClient:
         self._rx_task: asyncio.Task | None = None
         self._ping_task: asyncio.Task | None = None
         self._pending: dict[tuple[int, int], asyncio.Future] = {}
+        self._rx_qos2: set[int] = set()  # inbound QoS 2 ids delivered, PUBREL not yet seen
         self._next_id = 0
         self._closed = True
         self._wlock = asyncio.Lock()
@@ -183,13 +242,14 @@ class MqttClient:
             ssl_obj = self._writer.get_extra_info("ssl_object")
             if ssl_obj is not None:
                 self.peer_cert = ssl_obj.getpeercert()
-            self._writer.write(build_connect(self.client_id, self.keepalive, username, password))
+            self._writer.write(build_connect(self.client_id, self.keepalive, username, password,
+                                             version=self.version))
             await self._writer.drain()
             hdr, body = await asyncio.wait_for(read_packet(self._reader), timeout)
         except (OSError, asyncio.IncompleteReadError, ssl.SSLError, asyncio.TimeoutError) as exc:
             await self._abort()
             raise MqttError(f"connect failed: {type(exc).__name__}") from exc
-        if hdr & 0xF0 != CONNACK or len(body) != 2:
+        if hdr & 0xF0 != CONNACK or len(body) < 2 or (self.version == 4 and len(body) != 2):
             await self._abort()
             raise MqttError(f"unexpected packet 0x{hdr:02x} instead of CONNACK")
         if body[1] != 0:
@@ -222,23 +282,32 @@ class MqttClient:
             self._pending.pop((kind, pid), None)
 
     async def publish(self, topic: str, payload: bytes, qos: int = 0) -> None:
+        v = self.version
         if qos == 0:
-            await self._send(build_publish(topic, payload))
+            await self._send(build_publish(topic, payload, version=v))
             return
         pid = self._pid()
-        await self._await_ack(PUBACK, pid, build_publish(topic, payload, qos, pid))
+        if qos == 1:
+            body = await self._await_ack(PUBACK, pid, build_publish(topic, payload, 1, pid, version=v))
+            if ack_reason(body) >= 0x80:
+                raise MqttError(f"publish refused rc=0x{ack_reason(body):02x}")
+            return
+        body = await self._await_ack(PUBREC, pid, build_publish(topic, payload, 2, pid, version=v))
+        if ack_reason(body) >= 0x80:
+            raise MqttError(f"publish refused rc=0x{ack_reason(body):02x}")
+        await self._await_ack(PUBCOMP, pid, build_ack(PUBREL, pid))
 
     async def subscribe(self, filters: list[tuple[str, int]]) -> list[int]:
         pid = self._pid()
-        body = await self._await_ack(SUBACK, pid, build_subscribe(pid, filters))
-        codes = list(body[2:])
-        if any(c == 0x80 for c in codes):
+        body = await self._await_ack(SUBACK, pid, build_subscribe(pid, filters, self.version))
+        codes = ack_codes(SUBACK, body, self.version)
+        if any(c >= 0x80 for c in codes):
             raise MqttError(f"subscribe refused: {codes}")
         return codes
 
     async def unsubscribe(self, filters: list[str]) -> None:
         pid = self._pid()
-        await self._await_ack(UNSUBACK, pid, build_unsubscribe(pid, filters))
+        await self._await_ack(UNSUBACK, pid, build_unsubscribe(pid, filters, self.version))
 
     async def _rx_loop(self) -> None:
         exc: BaseException | None = None
@@ -248,15 +317,27 @@ class MqttClient:
                 hdr, body = await read_packet(self._reader)
                 kind = hdr & 0xF0
                 if kind == PUBLISH:
-                    topic, qos, pid, payload = parse_publish(hdr, body)
+                    topic, qos, pid, payload = parse_publish(hdr, body, self.version)
+                    deliver = True
                     if qos == 1:
-                        await self._send(packet(PUBACK, struct.pack(">H", pid)))
-                    if self.on_message is not None:
+                        await self._send(build_ack(PUBACK, pid))
+                    elif qos == 2:
+                        # deliver once per id; a resend before PUBREL is a duplicate
+                        deliver = pid not in self._rx_qos2
+                        self._rx_qos2.add(pid)
+                        await self._send(build_ack(PUBREC, pid))
+                    if deliver and self.on_message is not None:
                         try:
                             self.on_message(topic, payload)
                         except Exception:
                             _LOG.exception("mqtt message handler failed")
-                elif kind in (PUBACK, SUBACK, UNSUBACK) and len(body) >= 2:
+                elif kind == PUBREL and len(body) >= 2:
+                    pid = struct.unpack(">H", body[:2])[0]
+                    self._rx_qos2.discard(pid)
+                    await self._send(build_ack(PUBCOMP, pid))
+                elif kind == DISCONNECT:
+                    raise MqttError(f"broker disconnect rc=0x{body[0] if body else 0:02x}")
+                elif kind in (PUBACK, PUBREC, PUBCOMP, SUBACK, UNSUBACK) and len(body) >= 2:
                     pid = struct.unpack(">H", body[:2])[0]
                     fut = self._pending.get((kind, pid))
                     if fut is not None and not fut.done():
