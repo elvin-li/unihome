@@ -86,3 +86,38 @@ async def test_same_event_over_two_paths_fires_once(hass, harness):
     assert len(fired) == 1
     push(t, 1, time.monotonic())                # a second real press over the same path
     assert len(fired) == 2
+
+
+# ---------------------------------------------------------------- P1-7
+
+async def test_virtual_event_carries_source_name_and_receive_time(hass, harness):
+    from datetime import UTC, datetime, timedelta
+
+    from .specs import CENTRAL
+
+    harness.spec_loader.add(CENTRAL, model="xa.gateway.central")
+    gw = DeviceInfo(did="5001", model="xa.gateway.central", name="Central Hub", urn=CENTRAL["type"])
+    harness.add(TransportKind.XIAOMIHUB, [gw])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    entry = await harness.setup()
+    await hass.async_block_till_done()
+    ev = next(e for e in harness.entities(entry).values() if type(e).__name__ == "UniHomeEvent")
+    t = harness.transports[TransportKind.XIAOMIHUB]
+    future = 4102444800            # 2100-01-01: a hub clock that is way off
+    before = datetime.now(UTC)
+    t.bus.publish(topics.EVENT, Event("5001", 2, 1, [
+        {"piid": 2, "value": "scene-77"}, {"piid": 1, "value": "Good night"},
+        {"piid": 3, "value": 1, "timestamp": future}], source=TransportKind.CENTRAL_MIPS))
+    etype, attrs = ev.last_event
+    assert attrs["source_name"] == "Good night"        # the name argument, not the first string
+    assert attrs["source"] == "central_mips"
+    got = datetime.fromisoformat(attrs["received_at"])
+    assert before - timedelta(seconds=1) <= got <= datetime.now(UTC) + timedelta(seconds=1)
+
+
+def test_source_name_without_spec_and_by_key():
+    from custom_components.unihome.event import source_name
+
+    assert source_name(Event("1", 2, 1, [{"piid": 1, "value": " Leave home "}])) == "Leave home"
+    assert source_name(Event("1", 2, 1, [{"scene_name": "Movie"}, {"piid": 1, "value": "x"}])) == "Movie"
+    assert source_name(Event("1", 2, 1, [{"piid": 1, "value": 3}])) is None

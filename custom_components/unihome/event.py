@@ -14,6 +14,7 @@ One entity per core ``EntityDesc`` of platform ``event``. Two shapes reach it:
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from homeassistant.components.event import EventEntity
@@ -57,9 +58,51 @@ def resolve_event_type(desc: Any, ev: Any) -> str | None:
     return types[0] if len(types) == 1 else None
 
 
-def event_attributes(ev: Any) -> dict[str, Any]:
+_NAME_ARG_KEYS = ("source_name", "scene_name", "name")
+_NAME_PROP_HINTS = ("name", "scene", "source")
+
+
+def source_name(ev: Any, spec: Any = None) -> str | None:
+    """Who fired the event, in words: the scene / button / automation a hub names in it.
+
+    # PARITY(xh): P1-7 -- xh shows central hub virtual events under one generic name; we read
+    # the name argument (by key, or a string argument whose spec property is a name)."""
+    best: tuple[int, str] | None = None
+    for a in getattr(ev, "args", None) or ():
+        if not isinstance(a, dict):
+            continue
+        for k in _NAME_ARG_KEYS:
+            v = a.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()[:100]
+        v = a.get("value")
+        if "piid" not in a or not isinstance(v, str) or not v.strip():
+            continue
+        p = spec.prop(ev.siid, a["piid"]) if spec is not None else None
+        if p is None:
+            rank = len(_NAME_PROP_HINTS)          # unknown argument: any text will do
+        else:
+            pname = str(getattr(p, "name", "") or "").lower()
+            rank = next((i for i, h in enumerate(_NAME_PROP_HINTS) if h in pname), None)
+            if rank is None:
+                continue
+        if best is None or rank < best[0]:
+            best = (rank, v.strip()[:100])
+    return best[1] if best else None
+
+
+def event_attributes(ev: Any, spec: Any = None) -> dict[str, Any]:
+    """Attributes of one fired event. The time is when UniHome received it, never a device
+    clock (hubs send skewed or future stamps)."""
     args = getattr(ev, "args", None) or []
     attrs: dict[str, Any] = {"arguments": args}
+    src = getattr(ev, "source", None)
+    if src is not None:
+        attrs["source"] = getattr(src, "value", None) or str(src)
+    name = source_name(ev, spec)
+    if name:
+        attrs["source_name"] = name
+    attrs["received_at"] = datetime.now(UTC).isoformat(timespec="milliseconds")
     for a in args:
         if not isinstance(a, dict):
             continue
@@ -82,7 +125,7 @@ class UniHomeEvent(UniHomeEntity, EventEntity):
         etype = resolve_event_type(self.desc, ev)
         if etype is None:
             return False
-        self._trigger_event(etype, event_attributes(ev))
+        self._trigger_event(etype, event_attributes(ev, self.rt.hub.spec_for(self.did)))
         return True
 
 
