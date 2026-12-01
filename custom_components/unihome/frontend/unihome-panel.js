@@ -250,6 +250,7 @@ section.room h2{font-size:15px;font-weight:500;margin:0 0 10px 2px;display:flex;
 .badge.local{background:color-mix(in srgb,var(--uh-ok) 15%,transparent);color:var(--uh-ok)}
 .badge.cloud{background:color-mix(in srgb,var(--uh-warn) 18%,transparent);color:var(--uh-warn)}
 .badge.none{background:color-mix(in srgb,var(--uh-err) 15%,transparent);color:var(--uh-err)}
+.prow .badge{align-self:center}
 .prow .ib{width:32px;height:32px;color:var(--uh-sec)}
 .pdet{padding:0 0 10px 42px}
 .pdet .x{border-top:0;padding-top:0;font-size:13px;display:grid;gap:6px}
