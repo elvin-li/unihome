@@ -1,4 +1,5 @@
 """perf H5: packets of one batched get go out together when max_inflight allows it."""
+import asyncio
 import time
 
 from unihome.core.types import PropKey
@@ -12,17 +13,31 @@ def _gets(fake):
     return [r for r in fake.requests if r["method"] == "get_properties"]
 
 
+async def _until(pred, limit=5.0):
+    """Yield to the loop until pred() holds; the limit only bounds a broken run."""
+    end = asyncio.get_running_loop().time() + limit
+    while not pred():
+        assert asyncio.get_running_loop().time() < end, "condition not reached"
+        await asyncio.sleep(0)
+
+
 async def test_parallel_chunks_overlap(bus, fake):
-    fake.delay = 0.05
-    t = await make(bus, info(fake), max_inflight=2, timeout=1.0)
+    t = await make(bus, info(fake), max_inflight=2, timeout=5.0)
     try:
         await t.get_props([PropKey(DID, 2, 1)])      # handshake, kind detected
-        t0 = time.monotonic()
-        res = await t.get_props(KEYS40)
-        dt = time.monotonic() - t0
+        fake.hold = True                              # replies wait until we release them
+        task = asyncio.ensure_future(t.get_props(KEYS40))
+        # max_inflight=2: two packets are out before any reply exists (sequential would show 1)
+        await _until(lambda: len(fake.held) == 2)
+        assert len(fake.held) == 2 and len(_gets(fake)) == 1 + 2
+        fake.release(1)                               # a freed slot lets the third chunk go out
+        await _until(lambda: len(_gets(fake)) == 1 + 3)
+        while not task.done():                        # drain whatever is held until the batch ends
+            fake.release()
+            await asyncio.sleep(0)
+        res = await task
         assert [pv.value for pv in res] == [p * 10 for p in range(1, 41)]
         assert len(_gets(fake)) == 1 + 3
-        assert dt < 0.14                              # 2 round trips, sequential needs 3 (0.15 s)
     finally:
         await t.stop()
 
