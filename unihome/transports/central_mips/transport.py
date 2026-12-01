@@ -6,7 +6,7 @@ import logging
 import random
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from unihome.core import bus as B
@@ -119,7 +119,8 @@ class CentralMipsTransport(Transport):
 
     @property
     def connected(self) -> bool:
-        return self._mqtt is not None and self._mqtt.connected
+        # True only after session setup (subscriptions + device list) finished.
+        return self.state == "connected" and self._mqtt is not None and self._mqtt.connected
 
     async def start(self) -> None:
         """Make one connection attempt, then keep the link up in the background."""
@@ -135,14 +136,14 @@ class CentralMipsTransport(Transport):
 
     async def stop(self) -> None:
         self._stopping = True
-        for t in (self._supervisor, self._refresh_task):
+        for t in (self._supervisor, self._refresh_task, self._drop_task):
             if t is not None and not t.done():
                 t.cancel()
                 try:
                     await t
                 except (asyncio.CancelledError, Exception):
                     pass
-        self._supervisor = self._refresh_task = None
+        self._supervisor = self._refresh_task = self._drop_task = None
         await self._drop("stopped", publish=True)
 
     async def _supervise(self) -> None:
@@ -254,9 +255,14 @@ class CentralMipsTransport(Transport):
         if client is not None:
             await client.disconnect()
         if publish:
+            offline = {}
             for did, dev in self._devices.items():
                 if dev.online is not False:
                     self.bus.publish(B.AVAILABILITY, (did, False, self.kind))
+                # Remember the device as offline (copy: the original was shared
+                # on the bus) so the next list_devices() re-announces it online.
+                offline[did] = replace(dev, online=False)
+            self._devices = offline
         self._lost.set()
 
     def _note_error(self, msg: str) -> None:
