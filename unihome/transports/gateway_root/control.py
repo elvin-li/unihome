@@ -103,11 +103,15 @@ async def execute(p: ControlPlan, *, dry_run: bool = True, confirm: str | None =
             await publish(step.target, json.dumps(step.payload, separators=(",", ":")).encode())
             out["results"].append({"step": step.summary, "ok": True})
         else:
-            await shell.connect()
+            connected = False
             try:
+                await shell.connect()
+                connected = True
                 res = await shell.run(str(step.payload), timeout=10.0)
                 ok = bool(getattr(res, "ok", True))
             except Exception:
+                if not connected:
+                    raise
                 ok = step.payload == "reboot"      # the link dies with the reboot: expected
             finally:
                 try:

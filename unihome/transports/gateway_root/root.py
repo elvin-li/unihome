@@ -86,6 +86,14 @@ class LocalExecRunner:
             proc.kill()
             await proc.wait()
             return ShellResult(stdout="", stderr="timed out", exit_code=124)
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                try:
+                    await proc.wait()
+                except BaseException:
+                    pass
+            raise
         return ShellResult(
             stdout=out.decode("utf-8", "replace").strip(),
             stderr=err.decode("utf-8", "replace").strip(),
