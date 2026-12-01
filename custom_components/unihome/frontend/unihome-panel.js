@@ -93,11 +93,31 @@ export function sparkline(values, w = 120, h = 32) {
   return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${pts.join(" ")}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/><polygon points="1,${h} ${pts.join(" ")} ${w - 1},${h}" fill="currentColor" opacity=".12"/></svg>`;
 }
 
-const PAGES = [
-  ["overview", "view-dashboard-outline"], ["devices", "devices"], ["import", "tune"], ["hubs", "server-network"],
-  ["cloud", "cloud-outline"], ["keys", "shield-key-outline"], ["logs", "text-box-outline"],
-  ["settings", "cog-outline"],
+// Two top-level pages: the simple device view and one "advanced" page whose tabs
+// hold everything else. Old links (/unihome/hubs, /unihome/overview) still work.
+const TOP = [["devices", "devices"], ["advanced", "tune"]];
+const ADV = [
+  ["paths", "lan-connect"], ["hubs", "server-network"], ["root", "router-wireless"],
+  ["cloud", "cloud-outline"], ["import", "view-dashboard-outline"], ["keys", "shield-key-outline"],
+  ["logs", "text-box-outline"], ["settings", "cog-outline"],
 ];
+const ADV_KEYS = ADV.map(([p]) => p);
+const LEGACY = { overview: "paths" };
+export function viewFromPath(path) {
+  const parts = String(path || "").replace(/^\//, "").split("/");
+  const p0 = parts[0] || "";
+  if (p0 === "devices") return "devices";
+  if (p0 === "advanced") return ADV_KEYS.includes(parts[1]) ? parts[1] : "paths";
+  if (LEGACY[p0]) return LEGACY[p0];
+  return ADV_KEYS.includes(p0) ? p0 : "";
+}
+const CLOUD_KINDS = new Set(["cloud_mqtt", "cloud_http"]);
+export function localityOf(d) {
+  const b = d && d.badge;
+  if (b && b.locality) return b.locality;
+  if (!d || !d.path) return "none";
+  return CLOUD_KINDS.has(d.kind) ? "cloud" : "local";
+}
 const REGIONS = ["cn", "de", "i2", "ru", "sg", "us"];
 const LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"];
 const HISTORY = 60;
@@ -219,6 +239,20 @@ pre{background:rgba(127,127,127,.1);border-radius:8px;padding:8px 10px;margin:6p
 .chips label{display:inline-flex;align-items:center;gap:4px;font-size:13px;padding:4px 10px;border-radius:999px;border:1px solid var(--uh-div);cursor:pointer}
 .chips label.on{border-color:var(--uh-pri);color:var(--uh-pri)}
 .chips input{margin:0;accent-color:var(--uh-pri)}
+nav.subnav{top:calc(var(--header-height,56px) + 53px);padding:6px 12px}
+nav.subnav button{font-size:13px;padding:6px 10px}
+section.room{margin-bottom:20px}
+section.room h2{font-size:15px;font-weight:500;margin:0 0 10px 2px;display:flex;align-items:center;gap:8px;color:var(--primary-text-color)}
+.chips.rooms{margin:0 0 16px}
+.chip{font:inherit;font-size:13px;padding:5px 12px;border-radius:999px;border:1px solid var(--uh-div);background:var(--uh-card);color:var(--uh-sec);cursor:pointer}
+.chip.on{border-color:var(--uh-pri);color:var(--uh-pri);background:var(--uh-soft)}
+.badge{flex:none;font-size:11px;line-height:1;padding:3px 6px;border-radius:6px;cursor:help;white-space:nowrap;align-self:flex-start}
+.badge.local{background:color-mix(in srgb,var(--uh-ok) 15%,transparent);color:var(--uh-ok)}
+.badge.cloud{background:color-mix(in srgb,var(--uh-warn) 18%,transparent);color:var(--uh-warn)}
+.badge.none{background:color-mix(in srgb,var(--uh-err) 15%,transparent);color:var(--uh-err)}
+.prow .ib{width:32px;height:32px;color:var(--uh-sec)}
+.pdet{padding:0 0 10px 42px}
+.pdet .x{border-top:0;padding-top:0;font-size:13px;display:grid;gap:6px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;z-index:9;box-shadow:0 3px 10px rgba(0,0,0,.3)}
 .spin{animation:uhspin 1s linear infinite}@keyframes uhspin{to{transform:rotate(360deg)}}
 @media (max-width:600px){main{padding:10px}.grid{gap:10px}.g2,.gd{grid-template-columns:1fr}.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}header .sub{display:none}}
@@ -231,7 +265,7 @@ class UniHomePanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._s = {
-      page: "overview", status: null, devices: null, rooms: [], err: "",
+      page: "devices", sub: "paths", status: null, devices: null, rooms: [], err: "",
       q: "", room: "", online: "", expanded: new Set(),
       hist: {}, logs: [], logLevel: "INFO", logQ: "", follow: true,
       settings: null, schema: [], draft: {},
@@ -255,7 +289,7 @@ class UniHomePanel extends HTMLElement {
     const oldConn = this._hass && this._hass.connection;
     this._hass = h;
     if (first || (oldConn && oldConn !== h.connection)) this._init();
-    else if (this._s.page === "devices" || this._s.page === "overview") {
+    else if (this._view === "devices" || this._view === "paths") {
       // do not repaint under an open dropdown or a slider being dragged
       const a = this.shadowRoot.activeElement;
       if (a && (a.tagName === "SELECT" || a.type === "range")) return;
@@ -266,9 +300,10 @@ class UniHomePanel extends HTMLElement {
   set narrow(v) { this._narrow = v; this._render(); }
   set panel(p) { this._panel = p; }
   set route(r) {
-    const page = r && r.path ? r.path.replace(/^\//, "").split("/")[0] : "";
-    if (page && PAGES.some(([p]) => p === page) && page !== this._s.page) this._go(page, false);
+    const v = viewFromPath(r && r.path);
+    if (v && v !== this._view) this._go(v, false);
   }
+  get _view() { return this._s.page === "advanced" ? this._s.sub : "devices"; }
 
   connectedCallback() { this._render(); }
   disconnectedCallback() { this._stop(); }
@@ -293,7 +328,7 @@ class UniHomePanel extends HTMLElement {
       this._unsub = await this._hass.connection.subscribeMessage((m) => this._onPush(m), { type: WS.SUBSCRIBE });
     } catch (e) { /* panel still works without live updates */ }
     this._render();
-    if (this._s.page !== "overview") this._loadPage(this._s.page);
+    if (this._view !== "devices") this._loadPage(this._view);
   }
 
   _stop() {
@@ -343,12 +378,17 @@ class UniHomePanel extends HTMLElement {
   }
 
   // ---------------------------------------------------------------- navigation
-  _go(page, push = true) {
-    this._s.page = page;
+  _go(view, push = true) {
+    if (view === "advanced") view = this._s.sub || "paths";
+    view = LEGACY[view] || view;
+    if (view !== "devices" && !ADV_KEYS.includes(view)) view = "devices";
+    if (view === "devices") this._s.page = "devices";
+    else { this._s.page = "advanced"; this._s.sub = view; }
+    if (view === "root" && !this._s.wiz) this._s.wiz = this._newWiz();
     if (push && this._panel && this._panel.url_path && typeof history !== "undefined") {
-      history.replaceState(null, "", `/${this._panel.url_path}/${page}`);
+      history.replaceState(null, "", `/${this._panel.url_path}/${view === "devices" ? "devices" : "advanced/" + view}`);
     }
-    this._loadPage(page);
+    this._loadPage(view);
     this._render();
     const m = this.shadowRoot.querySelector("main"); if (m) window.scrollTo(0, 0);
   }
@@ -367,7 +407,7 @@ class UniHomePanel extends HTMLElement {
       } else if (page === "import") {
         const r = await this._ws(WS.FILTERS_GET);
         this._s.flt = { saved: r.filters, draft: JSON.parse(JSON.stringify(r.filters)), choices: r.choices, preview: r.preview };
-      } else if (page === "overview" || page === "devices" || page === "cloud") {
+      } else if (page === "paths" || page === "devices" || page === "cloud") {
         const [st, dv] = await Promise.all([this._ws(WS.STATUS), this._ws(WS.DEVICES)]);
         this._setStatus(st); this._setDevices(dv);
       }
@@ -447,6 +487,7 @@ class UniHomePanel extends HTMLElement {
         case "nav": return this._go(ds.p);
         case "menu": return this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
         case "reload": return this._init();
+        case "room": s.room = s.room === ds.v ? "" : ds.v; return this._render();
         case "expand": s.expanded.has(ds.did) ? s.expanded.delete(ds.did) : s.expanded.add(ds.did); return this._render();
         case "svc": {
           if (ds.confirm && !window.confirm(this.t[ds.confirm])) return;
@@ -465,8 +506,8 @@ class UniHomePanel extends HTMLElement {
           this._toast(this.t.saved); return;
         }
         // ---- root wizard
-        case "wiz_open": s.wiz = { step: 1, host: "", model: "", det: null, plan: null, confirm: "", result: null }; return this._render();
-        case "wiz_close": s.wiz = null; return this._render();
+        case "wiz_open": s.wiz = this._newWiz(); return this._view === "root" ? this._render() : this._go("root");
+        case "wiz_close": s.wiz = null; return this._go("hubs");
         case "wiz_back": s.wiz.step = Math.max(1, s.wiz.step - 1); s.wiz.confirm = ""; return this._render();
         case "wiz_detect": {
           if (!s.wiz.host.trim()) return;
@@ -543,7 +584,7 @@ class UniHomePanel extends HTMLElement {
           this._busy.add(key); this._render();
           const r = await this._ws(WS.SPEC_REFRESH, ds.did ? { did: ds.did } : {}).finally(() => this._busy.delete(key));
           this._toast(`${this.t.spec_refreshed}: ${r.devices}${r.failed && r.failed.length ? ` · ${this.t.error} ${r.failed.length}` : ""}`);
-          return this._loadPage("devices");
+          return this._loadPage(this._view);
         }
         case "flt_save": {
           const r = await this._ws(WS.FILTERS_SET, { filters: s.flt.draft });
@@ -563,6 +604,8 @@ class UniHomePanel extends HTMLElement {
       this._toast(this._errText(e));
     }
   }
+
+  _newWiz() { return { step: 1, host: "", model: "", det: null, plan: null, confirm: "", result: null }; }
 
   async _pollCloud() {
     clearTimeout(this._pollT);
@@ -598,13 +641,14 @@ class UniHomePanel extends HTMLElement {
     if (!this._hass) body = `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;
     else if (s.err && !s.status) body = `<div class="banner err">${icon("alert-circle-outline")}<div>${esc(t.error)}: ${esc(s.err)} <button class="btn sm" data-a="reload">${t.retry}</button></div></div>`;
     else if (!s.status) body = `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;
-    else body = this[`_p_${s.page}`]();
+    else body = this[`_p_${this._view}`]();
     const narrow = this._narrow;
     root.innerHTML = `<style>${CSS}</style>
 <header>${narrow ? `<button class="ib" data-a="menu" title="menu">${icon("menu", 24)}</button>` : ""}
 ${icon("home-automation", 26)}<h1>${t.title}</h1><span class="sub">${t.subtitle}</span><span class="sp"></span>
 <button class="ib" data-a="reload" title="${t.refresh}">${icon("refresh", 22)}</button></header>
-<nav>${PAGES.map(([p, ic]) => `<button class="${s.page === p ? "on" : ""}" data-a="nav" data-p="${p}">${icon(ic, 18)}${t["nav_" + p]}</button>`).join("")}</nav>
+<nav>${TOP.map(([p, ic]) => `<button class="${s.page === p ? "on" : ""}" data-a="nav" data-p="${p}">${icon(ic, 18)}${t["nav_" + p]}</button>`).join("")}</nav>
+${s.page === "advanced" ? `<nav class="subnav">${ADV.map(([p, ic]) => `<button class="${s.sub === p ? "on" : ""}" data-a="nav" data-p="${p}">${icon(ic, 16)}${t["nav_" + p]}</button>`).join("")}</nav>` : ""}
 <main>${body}</main>${s.toast ? `<div class="toast">${esc(s.toast)}</div>` : ""}`;
     if (focus) {
       const el = root.querySelector(`[data-bind="${focus.k}"]`);
@@ -618,7 +662,7 @@ ${icon("home-automation", 26)}<h1>${t.title}</h1><span class="sub">${t.subtitle}
   _stateCls(st) { return { connected: "ok", error: "err", waiting_login: "warn", connecting: "warn", searching: "warn" }[st] || ""; }
 
   // ---- overview
-  _p_overview() {
+  _p_paths() {
     const t = this.t, s = this._s, st = s.status, devs = s.devices || [];
     const c = st.counts || {};
     const n = c.devices ?? devs.length, on = c.online ?? devs.filter((d) => d.online).length;
@@ -644,7 +688,19 @@ ${sparkline(allHist, 600, 90).replace('width="600"', 'width="100%"').replace("<s
 <h2 style="margin-top:16px">${icon("swap-horizontal")}${t.by_path}</h2>
 <div class="bar">${order.map((k, i) => `<i style="width:${(byPath[k] / total) * 100}%;background:${k === "-" ? "var(--uh-err)" : PATH_COLORS[i % PATH_COLORS.length]}" title="${esc(k)}"></i>`).join("")}</div>
 <div class="legend">${order.map((k, i) => `<span><i style="background:${k === "-" ? "var(--uh-err)" : PATH_COLORS[i % PATH_COLORS.length]}"></i>${esc(k === "-" ? t.no_path : this._pathLabel(k))} <b class="num">${byPath[k]}</b></span>`).join("")}</div>
-</div></div>`;
+</div></div>
+${this._pathList()}`;
+  }
+
+  _pathList() {
+    const t = this.t, s = this._s, list = this._filteredDevices();
+    return `<div class="card" style="margin-top:16px"><h2>${icon("swap-horizontal")}${t.dev_paths}<span class="sp"></span>
+<button class="btn sm" data-a="spec_refresh" title="${t.spec_refresh_all}" ${this._busy.has("spec:") ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:") ? "spin" : "")}${t.spec_refresh_all}</button></h2>
+<div class="toolbar"><div class="search">${icon("magnify")}<input type="search" data-bind="q" placeholder="${t.search}" value="${esc(s.q)}"></div>
+<select data-bind="room"><option value="">${t.all_rooms}</option>${s.rooms.map((r) => `<option ${s.room === r ? "selected" : ""} value="${esc(r)}">${esc(r)}</option>`).join("")}<option value="-" ${s.room === "-" ? "selected" : ""}>${t.no_room}</option></select>
+<select data-bind="online"><option value="">${t.all_status}</option><option value="on" ${s.online === "on" ? "selected" : ""}>${t.only_online}</option><option value="off" ${s.online === "off" ? "selected" : ""}>${t.only_offline}</option></select>
+<span class="muted num">${list.length} / ${(s.devices || []).length}</span></div>
+${list.length ? list.map((d) => this._pathRow(d)).join("") : `<div class="empty">${t.no_devices}</div>`}</div>`;
   }
 
   _mergedHistory() {
@@ -677,14 +733,20 @@ ${sparkline(allHist, 600, 90).replace('width="600"', 'width="100%"').replace("<s
       .sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || String(a.room || "~").localeCompare(String(b.room || "~")) || String(a.name).localeCompare(String(b.name)));
   }
 
+  // Simple view: rooms -> device cards with live controls and one path badge.
   _p_devices() {
-    const t = this.t, s = this._s, list = this._filteredDevices();
-    return `<div class="toolbar"><div class="search">${icon("magnify")}<input type="search" data-bind="q" placeholder="${t.search}" value="${esc(s.q)}"></div>
-<select data-bind="room"><option value="">${t.all_rooms}</option>${s.rooms.map((r) => `<option ${s.room === r ? "selected" : ""} value="${esc(r)}">${esc(r)}</option>`).join("")}<option value="-" ${s.room === "-" ? "selected" : ""}>${t.no_room}</option></select>
-<select data-bind="online"><option value="">${t.all_status}</option><option value="on" ${s.online === "on" ? "selected" : ""}>${t.only_online}</option><option value="off" ${s.online === "off" ? "selected" : ""}>${t.only_offline}</option></select>
-<span class="muted num">${list.length} / ${(s.devices || []).length}</span>
-<button class="btn sm" data-a="spec_refresh" title="${t.spec_refresh_all}" ${this._busy.has("spec:") ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:") ? "spin" : "")}${t.spec_refresh_all}</button></div>
-${list.length ? `<div class="grid gd">${list.map((d) => this._devCard(d)).join("")}</div>` : `<div class="empty">${icon("devices", 48)}<p>${t.no_devices}</p></div>`}`;
+    const t = this.t, s = this._s, list = this._filteredDevices(), cloud = (s.status && s.status.cloud) || {};
+    const groups = new Map();
+    for (const d of list) { const k = d.room || ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); }
+    const keys = [...groups.keys()].sort((x, y) => (x === "") - (y === "") || x.localeCompare(y));
+    const rooms = s.rooms.filter((r) => (s.devices || []).some((d) => d.room === r));
+    const chip = (v, label) => `<button class="chip ${s.room === v ? "on" : ""}" data-a="room" data-v="${esc(v)}">${esc(label)}</button>`;
+    return `${!cloud.logged_in && !(s.devices || []).length ? `<div class="banner warn">${icon("qrcode")}<div>${t.setup_hint} <button class="btn sm" data-a="nav" data-p="cloud">${t.cloud_login}</button></div></div>` : ""}
+<div class="toolbar"><div class="search">${icon("magnify")}<input type="search" data-bind="q" placeholder="${t.search_simple}" value="${esc(s.q)}"></div></div>
+${rooms.length > 1 ? `<div class="chips rooms">${chip("", t.all_rooms)}${rooms.map((r) => chip(r, r)).join("")}${(s.devices || []).some((d) => !d.room) ? chip("-", t.no_room) : ""}</div>` : ""}
+${list.length ? keys.map((k) => `<section class="room"><h2>${esc(k || t.no_room)}<span class="muted num">${groups.get(k).length}</span></h2>
+<div class="grid gd">${groups.get(k).map((d) => this._devCard(d)).join("")}</div></section>`).join("")
+      : `<div class="empty">${icon("devices", 48)}<p>${t.no_devices}</p></div>`}`;
   }
 
   // ---- import filters
@@ -721,23 +783,40 @@ ${dirty ? `<span class="dirty">● ${t.changed}</span><button class="btn" data-a
   }
 
   _devCard(d) {
-    const t = this.t, p = primaryEntity(d), type = deviceType(d), open = this._s.expanded.has(d.did);
+    const t = this.t, p = primaryEntity(d), type = deviceType(d);
     const st = p ? this._entState(p) : { state: "unknown", attributes: {} };
     const active = ["on", "open", "opening", "cleaning", "heat", "cool", "auto", "dry", "fan_only", "unlocked", "playing"].includes(st.state);
-    const circuitOpen = d.circuit === "open";
-    const pathPill = d.path
-      ? `<span class="pill ${circuitOpen ? "err" : d.pinned ? "pri" : ""}" title="${t.path}">${icon(KIND_ICONS[d.kind] || "lan-connect", 14)}${esc(this._pathLabel(d.path))} · <span class="num">${fmtMs(d.p50_ms)} ${t.ms}</span>${d.pinned ? ` · ${t.path_pinned}` : ""}</span>`
-      : `<span class="pill err">${icon("lan-disconnect", 14)}${t.no_path}</span>`;
     const stateTxt = this._stateText(p, st);
     return `<div class="card dev ${d.online ? "" : "off"}">
 <div class="top"><div class="di ${active && d.online ? "act" : ""}">${icon(deviceIcon(d), 24)}</div>
-<div class="t"><b title="${esc(d.name)}">${esc(d.name || d.did)}</b><small>${esc(d.room || t.no_room)} · ${t["type_" + type] || type}</small></div>
-${stateTxt ? `<span class="st">${stateTxt}</span>` : ""}</div>
-<div class="meta">${d.online ? `<span class="pill ok">${t.online}</span>` : `<span class="pill err">${t.offline}</span>`}${pathPill}</div>
+<div class="t"><b title="${esc(d.name)}">${esc(d.name || d.did)}</b><small>${d.online ? (t["type_" + type] || type) : `<span class="err">${t.offline}</span>`}</small></div>
+${stateTxt ? `<span class="st">${stateTxt}</span>` : ""}${this._badge(d)}</div>
 ${d.online && p ? `<div class="ctl">${this._controls(p, st)}</div>` : ""}
-${open ? this._devDetail(d) : ""}
-<div><button class="btn sm" data-a="expand" data-did="${esc(d.did)}">${icon(open ? "chevron-up" : "chevron-down", 16)}${open ? t.less : t.more}</button></div>
 </div>`;
+  }
+
+  // One small badge: 本地 / 云端, the reason from router.explain() on hover.
+  _badge(d) {
+    const t = this.t, loc = localityOf(d);
+    return `<span class="badge ${loc}" title="${esc(this._why(d))}">${t["loc_" + loc]}</span>`;
+  }
+
+  _why(d) {
+    const t = this.t, b = d.badge || {}, path = d.path ? this._pathLabel(d.path) : "";
+    const code = b.code || (!d.path ? "no_path" : d.pinned ? "pinned" : "best");
+    let why = b.why || (t["why_" + code] || "").replace("{p}", path).replace("{ms}", fmtMs(d.p50_ms));
+    if (b.why && path) why = `${path}: ${why}`;
+    const order = (b.order && b.order.length ? b.order : d.path ? [d.path, ...(d.fallbacks || [])] : []).map((n) => this._pathLabel(n));
+    return order.length > 1 ? `${why}\n${t.why_order}: ${order.join(" → ")}` : why;
+  }
+
+  // Advanced -> paths: one compact row per device, details on expand.
+  _pathRow(d) {
+    const t = this.t, open = this._s.expanded.has(d.did);
+    return `<div class="row prow"><button class="ib" data-a="expand" data-did="${esc(d.did)}" title="${open ? t.less : t.more}">${icon(open ? "chevron-up" : "chevron-down", 18)}</button>
+${icon(deviceIcon(d), 20, "muted")}<div class="name"><b>${esc(d.name || d.did)}</b><small>${esc(d.room || t.no_room)} · <code>${esc(d.model)}</code></small></div>
+${d.path ? `<span class="pill ${d.circuit === "open" ? "err" : d.pinned ? "pri" : ""}">${icon(KIND_ICONS[d.kind] || "lan-connect", 14)}${esc(this._pathLabel(d.path))} · <span class="num">${fmtMs(d.p50_ms)} ${t.ms}</span>${d.pinned ? ` · ${t.path_pinned}` : ""}</span>` : `<span class="pill err">${t.no_path}</span>`}
+${this._badge(d)}</div>${open ? `<div class="pdet">${this._devDetail(d)}</div>` : ""}`;
   }
 
   _stateText(e, st) {
@@ -809,7 +888,6 @@ ${(d.entities || []).length > 1 ? `<div class="kv">${d.entities.filter((e) => !e
     const t = this.t, s = this._s, h = (s.status && s.status.hubs) || {}, xh = h.xiaomihub || {}, so = s.settings || {};
     const hubRow = (ic, name, sub, st, right = "") => `<div class="row">${icon(ic, 22, "muted")}<div class="name"><b>${esc(name)}</b><small>${sub}</small></div>${right}<span class="pill ${this._stateCls(st)}">${this._stateLabel(st)}</span></div>`;
     const togKey = (key) => key in so ? `<button class="tog ${so[key] ? "on" : ""}" data-a="set_toggle" data-key="${key}" title="${t.enabled}"></button>` : "";
-    if (s.wiz) return this._wizard();
     return `<div class="banner">${icon("information-outline")}<div>${t.hubs_hint}</div></div>
 <div class="grid g2">
 <div class="card"><h2>${icon("home-import-outline")}${t.hubs_xiaomihub}</h2>
@@ -818,9 +896,14 @@ ${hubRow("home-import-outline", xh.name || "xiaomihub", xh.found ? `${t.hub_host
 <div class="card"><h2>${icon("hub")}${t.hubs_central}</h2>
 ${(h.central || []).length ? h.central.map((c) => hubRow("hub", c.name || c.did || c.host, `${t.hub_host}: <code>${esc(c.host)}</code>${c.rtt_ms != null ? ` · ${fmtMs(c.rtt_ms)} ${t.ms}` : ""}${c.devices != null ? ` · ${c.devices} ${t.devices}` : ""}${c.cert_expires ? ` · ${t.cert_expires || "cert"} ${esc(new Date(c.cert_expires * 1000).toLocaleDateString())}` : ""}`, c.state)).join("") + `<div style="margin-top:6px">${togKey("central_enabled")}</div>` : `<div class="empty" style="padding:20px">${t.hub_not_found}</div>`}
 </div></div>
-<div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}${t.hubs_gateways}<span class="sp"></span><button class="btn pri sm" data-a="wiz_open">${icon("plus", 16)}${t.add_gateway}</button></h2>
+<div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}${t.hubs_gateways}<span class="sp"></span><button class="btn pri sm" data-a="nav" data-p="root">${icon("plus", 16)}${t.add_gateway}</button></h2>
 ${(h.gateways || []).length ? h.gateways.map((g) => hubRow("router-wireless", g.name || g.model || g.host, `<code>${esc(g.host)}</code> · ${esc(g.model || "")} · ${g.rooted ? `<span class="ok">${t.rooted}</span>` : t.not_rooted}${g.devices != null ? ` · ${g.devices} ${t.devices}` : ""}`, g.state)).join("") : `<div class="empty" style="padding:20px">${icon("router-wireless", 36)}<p>${t.hub_not_found}</p></div>`}
 </div>`;
+  }
+
+  _p_root() {
+    if (!this._s.wiz) this._s.wiz = this._newWiz();
+    return this._wizard();
   }
 
   _wizard() {
