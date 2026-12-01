@@ -44,6 +44,7 @@ ResMap = Mapping[str, tuple[int, int]]
 DEFAULT_SUB_TOPICS = ("zigbee/recv", "miio/report")
 DEFAULT_ZIGBEE_SEND = "zigbee/send"
 DEFAULT_MIIO_SEND = "miio/command"
+CODE_TIMEOUT = -704001  # no confirmation from the gateway in time (local code)
 
 
 @dataclass(slots=True)
@@ -279,17 +280,26 @@ class GatewayRootTransport(Transport):
                 raise NotSupported(f"{v.key.did} is a BLE sensor; not writable via gateway")
             by_did.setdefault(v.key.did, []).append(v)
         want = {(v.key.did, v.key.siid, v.key.piid): v for v in values}
-        for did, vs in by_did.items():
-            await self.bridge.publish(self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
-        echoes = await self._collect(set(want), self.config.set_timeout)
+        # G2: listen before publishing so an echo during publish() is not lost
+        collector, unsub = self._start_collect(set(want), self.config.set_timeout)
+        try:
+            for did, vs in by_did.items():
+                await self.bridge.publish(
+                    self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
+        except BaseException:
+            unsub()
+            collector.cancel()
+            raise
+        echoes = await collector
         out: list[PropValue] = []
         for v in values:
             tup = (v.key.did, v.key.siid, v.key.piid)
             echo = echoes.get(tup)
             if echo is not None:
                 out.append(echo)
-            else:  # no confirmation seen; report the requested write optimistically
-                out.append(PropValue(key=v.key, value=v.value, code=0, source=self.kind))
+            else:  # no confirmation: a timeout, so the router can count it and fail over
+                out.append(PropValue(key=v.key, value=v.value, code=CODE_TIMEOUT,
+                                     source=self.kind))
         return out
 
     async def call_action(self, call: ActionCall) -> dict:
@@ -322,19 +332,29 @@ class GatewayRootTransport(Transport):
             by_did.setdefault(k.did, []).append(k)
         want = {(k.did, k.siid, k.piid) for k in keys}
         # subscribe before publishing so no reply is missed
-        collector_task = asyncio.ensure_future(self._collect(want, timeout))
-        await asyncio.sleep(0)  # let the collector install its subscription
-        for did, ks in by_did.items():
-            await self.bridge.publish(self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
-        return await collector_task
+        collector, unsub = self._start_collect(want, timeout)
+        try:
+            for did, ks in by_did.items():
+                await self.bridge.publish(
+                    self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
+        except BaseException:
+            unsub()
+            collector.cancel()
+            raise
+        return await collector
 
-    async def _collect(
+    def _start_collect(
         self, want: set[tuple[str, int, int]], timeout: float
-    ) -> dict[tuple[str, int, int], PropValue]:
+    ) -> tuple[asyncio.Future[dict[tuple[str, int, int], PropValue]], Callable[[], None]]:
+        """Subscribe to PROP *now* (synchronously) and return a task that
+        resolves with the matching values once all arrived or on timeout."""
         got: dict[tuple[str, int, int], PropValue] = {}
+        loop = asyncio.get_running_loop()
         if not want:
-            return got
-        done = asyncio.get_running_loop().create_future()
+            f: asyncio.Future = loop.create_future()
+            f.set_result(got)
+            return f, lambda: None
+        done = loop.create_future()
 
         def _h(pv: PropValue) -> None:
             tup = (pv.key.did, pv.key.siid, pv.key.piid)
@@ -344,10 +364,16 @@ class GatewayRootTransport(Transport):
                     done.set_result(None)
 
         unsub = self.bus.subscribe(PROP, _h)
-        try:
-            await asyncio.wait_for(done, timeout)
-        except TimeoutError:
-            pass
-        finally:
-            unsub()
-        return got
+
+        async def _wait() -> dict[tuple[str, int, int], PropValue]:
+            try:
+                await asyncio.wait_for(done, timeout)
+            except TimeoutError:
+                pass
+            finally:
+                unsub()
+            return got
+
+        task = loop.create_task(_wait())
+        task.add_done_callback(lambda _t: unsub())  # also when cancelled before it ran
+        return task, unsub
