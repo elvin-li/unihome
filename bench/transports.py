@@ -316,7 +316,8 @@ async def _logged_in(cloud):
 
     c = OAuthClient(cloud.endpoints(), MemoryTokenStore(), client_id=FAKE_CLIENT_ID,
                     redirect_uri=FAKE_REDIRECT, device_id="unihome.bench", clock=Clock())
-    await c.exchange_code("fake-code")
+    c.authorize_url(state="bench-state")
+    await c.exchange_code("fake-code", state="bench-state")
     return c
 
 
