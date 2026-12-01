@@ -95,6 +95,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not getattr(account, "client_id", True):
         account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
     await account.async_load()
+    # If auto-import brought the central hub's client_id (matching the imported cert CN), keep it
+    acc_cid = str(getattr(account, "client_id", "") or "")
+    if acc_cid and acc_cid != str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or ""):
+        hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_CENTRAL_CLIENT_ID: acc_cid})
+        options[CONF_CENTRAL_CLIENT_ID] = acc_cid
     spec_loader = data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass)
     try:
         providers = sa.make_providers(account=account, options=options, spec_loader=spec_loader,

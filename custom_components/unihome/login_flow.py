@@ -97,6 +97,15 @@ class CloudLoginSteps:
 
             self._login_client_id = new_client_id()
             self._login_account = _flow_account(self.hass, self._login_client_id)
+        if user_input is None and self._login_flow is None:
+            imp = getattr(self._login_account, "async_import_xiaomi_home", None)
+            if callable(imp) and await imp():
+                self._login_region = str((getattr(self._login_account, "data", None) or {}).get("region") or "cn")
+                cid = str(getattr(self._login_account, "client_id", "") or "")
+                if cid:
+                    self._login_client_id = cid
+                await self._login_finish()
+                return self._cloud_entry(True)
         if user_input is not None and user_input.get(FIELD_SKIP):
             await self._login_finish()
             return self._cloud_entry(False)        # sign in later from the panel

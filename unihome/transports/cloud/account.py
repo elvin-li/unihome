@@ -243,16 +243,31 @@ class CloudAccount:
                 try:
                     raw_scenes = await list_scenes(hid)
                 except TransportError as e:
-                    snap.warnings.append(f"scenes: {e}")
+                    if getattr(e, "status", None) != 404:
+                        snap.warnings.append(f"scenes: {e}")
                     break
                 for sc in _parse_scenes(raw_scenes, default_home_id=hid or ""):
                     seen_scenes.setdefault(sc.id, sc)
             snap.scenes = list(seen_scenes.values())
 
         ble = [d.did for d in snap.devices if _is_ble(d)]
-        for did, key in await asyncio.gather(*(self._bindkey(d, snap.warnings) for d in ble)):
-            if key:
-                snap.ble_bindkeys[did] = key
+        if ble:
+            # Probe the first BLE device alone so an HTTP 404 (e.g. ha.api.io.mi.com without
+            # blt_get_beaconkey) stops immediately instead of firing N parallel 404 requests.
+            first_404 = False
+            try:
+                first_key = await self.api.ble_bindkey(ble[0])
+                if first_key:
+                    snap.ble_bindkeys[ble[0]] = first_key
+            except TransportError as e:
+                if getattr(e, "status", None) == 404:
+                    first_404 = True
+                else:
+                    snap.warnings.append(f"bindkey {ble[0]}: {e}")
+            if not first_404 and len(ble) > 1:
+                for did, key in await asyncio.gather(*(self._bindkey(d, snap.warnings) for d in ble[1:])):
+                    if key:
+                        snap.ble_bindkeys[did] = key
 
         if self.want_central_cert:
             if self.api.style != "oauth":

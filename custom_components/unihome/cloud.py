@@ -195,28 +195,56 @@ def _default_login_manager(region: str, token_store: Any) -> Any:
     return LoginManager(make_legacy=lambda: LegacyAuth(endpoints, token_store))
 
 
-async def _default_sync(api: Any, region: str, client_id: str = "") -> Any:
+async def _default_sync(api: Any, region: str, client_id: str = "", want_central_cert: bool = True) -> Any:
     from unihome.transports.cloud import sync_account
 
-    kw = {"device_id": client_id} if client_id else {}
+    kw: dict[str, Any] = {"want_central_cert": want_central_cert}
+    if client_id:
+        kw["device_id"] = client_id
     return await sync_account(api, region=region, **kw)
 
 
-def _accepts_client_id(fn: Any) -> bool:
-    import inspect
-
+def _accepts_kw(fn: Any, name: str) -> bool:
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    return "client_id" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
+    return name in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
 
 
-def _default_restore(region: str, token_store: Any) -> Any:
-    """API object from a saved session token. No network until the first request."""
-    from unihome.transports.cloud import CloudEndpoints, LegacyApi, LegacyAuth
+def _accepts_client_id(fn: Any) -> bool:
+    return _accepts_kw(fn, "client_id")
 
-    return LegacyApi(LegacyAuth(CloudEndpoints.for_region(region), token_store))
+
+def _default_restore(region: str, token_store: Any, token_data: Mapping[str, Any] | None = None) -> Any:
+    """API object from a saved session token (OAuth2 or legacy). No network until the first request."""
+    from unihome.transports.cloud import CloudEndpoints, LegacyApi, LegacyAuth, OAuthApi, OAuthClient
+
+    ep = CloudEndpoints.for_region(region)
+    if isinstance(token_data, Mapping) and token_data.get("kind") == "oauth":
+        from .import_xh import DEFAULT_HA_OAUTH_CLIENT_ID, DEFAULT_HA_OAUTH_REDIRECT
+
+        client = OAuthClient(
+            ep,
+            token_store,
+            client_id=str(token_data.get("client_id") or DEFAULT_HA_OAUTH_CLIENT_ID),
+            redirect_uri=str(token_data.get("redirect_uri") or DEFAULT_HA_OAUTH_REDIRECT),
+            device_id=str(token_data.get("device_id") or "") or None,
+        )
+        return OAuthApi(client)
+    return LegacyApi(LegacyAuth(ep, token_store))
+
+
+def _call_restore(fn: Any, region: str, token_store: Any, token_data: Mapping[str, Any] | None) -> Any:
+    try:
+        params = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return fn(region, token_store)
+    has_var = any(p.kind is p.VAR_POSITIONAL for p in params)
+    pos = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    if has_var or len(pos) >= 3:
+        return fn(region, token_store, token_data)
+    return fn(region, token_store)
 
 
 class CloudAccountManager:
@@ -265,12 +293,71 @@ class CloudAccountManager:
 
     async def async_load(self) -> None:
         self.data = dict(await self._snap_store.async_load() or {})
-        if self.data and self.api is None and self._restore is not None:
-            if await self.token_store.load():
-                try:
-                    self.api = self._restore(self.data.get("region", "cn"), self.token_store)
-                except Exception as exc:
-                    _LOG.warning("cloud session could not be restored: %s", type(exc).__name__)
+        tok = await self.token_store.load()
+        if self.data and self.api is None and self._restore is not None and tok:
+            try:
+                self.api = _call_restore(self._restore, self.data.get("region", "cn"), self.token_store, tok)
+            except Exception as exc:
+                _LOG.warning("cloud session could not be restored: %s", type(exc).__name__)
+        if not self.data and self.api is None and self.hass is not None:
+            await self.async_import_xiaomi_home()
+
+    async def async_import_xiaomi_home(self, *, sync: bool = True) -> bool:
+        """Import OAuth credentials & central cert from an existing HA ``xiaomi_home`` install."""
+        if self._restore is None:
+            return False
+        from .import_xh import async_import_from_ha
+
+        imported = await async_import_from_ha(self.hass)
+        if imported is None:
+            return False
+        tok = imported.token_record()
+        await self.token_store.save(tok)
+        try:
+            api = _call_restore(self._restore, imported.region, self.token_store, tok)
+        except Exception as exc:
+            _LOG.warning("imported xiaomi_home session could not be restored: %s", type(exc).__name__)
+            return False
+
+        if imported.central_client_id:
+            self.client_id = imported.central_client_id
+        central_rec = imported.central_record()
+        self.api = api
+        self.data = {
+            "region": imported.region,
+            "auth_style": "oauth",
+            "user_id": imported.user_id,
+            "devices": [],
+            "scenes": [],
+            "bindkeys": {},
+            "central": central_rec,
+            "warnings": [],
+            "fetched_at": time.time(),
+        }
+        if sync:
+            from unihome.transports.cloud.account import cert_needs_renewal
+
+            keep_existing = bool(central_rec and not cert_needs_renewal(central_rec.get("cert_pem")))
+            try:
+                snap = await self._run_sync(api, imported.region, want_central_cert=not keep_existing)
+            except Exception as exc:
+                _LOG.warning("initial cloud sync after xiaomi_home import failed: %s", type(exc).__name__)
+            else:
+                merged = snapshot_to_dict(snap)
+                if not merged.get("user_id"):
+                    merged["user_id"] = imported.user_id
+                if central_rec is not None:
+                    cur_c = merged.get("central")
+                    if not cur_c or keep_existing:
+                        merged["central"] = central_rec
+                    elif not cur_c.get("ca_pem") and central_rec.get("ca_pem"):
+                        cur_c["ca_pem"] = central_rec["ca_pem"]
+                self.data = merged
+        await self._snap_store.async_save(self.data)
+        self._auth_restored()
+        _LOG.info("imported Xiaomi cloud credentials from existing HA xiaomi_home (%d device(s))",
+                  len(self.data.get("devices") or ()))
+        return True
 
     def report_auth_error(self, exc: BaseException) -> None:
         """A cloud call was rejected for the session (not for the request)."""
@@ -348,7 +435,8 @@ class CloudAccountManager:
     def cloud(self) -> Mapping[str, Any] | None:
         if self.api is None:
             return None
-        return {"api": self._live, "oauth": None, "region": self.data.get("region", "cn")}
+        oauth = getattr(self.api, "auth", None) if getattr(self.api, "style", "") == "oauth" else None
+        return {"api": self._live, "oauth": oauth, "region": self.data.get("region", "cn")}
 
     def central_cert(self) -> Any | None:
         c = self.data.get("central") or {}
@@ -584,21 +672,31 @@ class CloudAccountManager:
         if self.api is None:
             raise LoginError("not logged in to the Xiaomi cloud")
         region = self.data.get("region", "cn")
+        old_central = dict(self.data.get("central") or {})
         try:
             snap = await self._run_sync(self.api, region)
         except Exception as exc:
             if is_auth_error(exc):
                 self.report_auth_error(exc)
             raise LoginError(f"account sync failed: {type(exc).__name__}") from exc
-        self.data = snapshot_to_dict(snap)
+        merged = snapshot_to_dict(snap)
+        if old_central:
+            if not merged.get("central"):
+                merged["central"] = old_central
+            elif not merged["central"].get("ca_pem") and old_central.get("ca_pem"):
+                merged["central"]["ca_pem"] = old_central["ca_pem"]
+        self.data = merged
         await self._snap_store.async_save(self.data)
         self._auth_restored()
         return self.summary()
 
-    async def _run_sync(self, api: Any, region: str) -> Any:
+    async def _run_sync(self, api: Any, region: str, *, want_central_cert: bool = True) -> Any:
+        kw: dict[str, Any] = {}
         if self.client_id and _accepts_client_id(self._sync):
-            return await self._sync(api, region, client_id=self.client_id)
-        return await self._sync(api, region)
+            kw["client_id"] = self.client_id
+        if not want_central_cert and _accepts_kw(self._sync, "want_central_cert"):
+            kw["want_central_cert"] = False
+        return await self._sync(api, region, **kw)
 
     async def async_close(self) -> None:
         if self._renewer is not None:
