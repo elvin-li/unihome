@@ -92,6 +92,7 @@ class UniHomeRuntime:
         self.pins: dict[str, str] = {}
         self.latency_history: dict[str, collections.deque[float]] = {}
         self._sample_handle: asyncio.TimerHandle | None = None
+        self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
         self.filters = flt.stored(entry.options)
@@ -327,6 +328,10 @@ class UniHomeRuntime:
         the spec are removed from the entity registry."""
         # PARITY(xh): P1-12 refresh spec from the panel or a service, one or all devices
         loader = getattr(self.hub, "specs", None)
+        try:
+            await sa.async_reload_spec_patches(loader)       # P1-3: edited patch files count on refresh
+        except Exception as e:
+            _LOG.warning("spec patches could not be reloaded: %s", type(e).__name__)
         targets = [d for d in (dids or list(self.hub.devices)) if self.hub.device(d) is not None
                    and d not in self.excluded]
         done_urns: dict[str, Any] = {}
@@ -476,6 +481,7 @@ class UniHomeRuntime:
         if key is None or getattr(pv, "code", 0) != 0:
             return
         self.supervisor.reads.note_push(key.did)
+        self.last_seen[key.did] = time.time()
         # call_soon: the core Hub may be subscribed after us; let it store first
         self.hass.loop.call_soon(self._notify, key.did, "prop", (key.siid, key.piid))
 
@@ -485,6 +491,7 @@ class UniHomeRuntime:
         if did is None or not self.supervisor.events.admit(ev):
             return
         self.supervisor.reads.note_push(did)
+        self.last_seen[did] = time.time()
         self._notify(did, "event", ev)
 
     @callback
@@ -629,6 +636,7 @@ class UniHomeRuntime:
                 "last_error": str(getattr(h, "last_error", "") or "")[:200],
                 "devices": n,
                 "push": bool(getattr(t, "supports_push", False)),
+                "host": _host_of(t),
                 "enabled": d.get("enabled", True), "source": d.get("source", "auto"),
                 "reason": d.get("reason", ""), "built": True,
             })
@@ -666,7 +674,8 @@ class UniHomeRuntime:
         hosts = [str(h.get("host") or "") for h in opts.get("central_hosts") or []]
         exp_fn = getattr(self.account, "central_cert_expires", None)
         cert_exp = exp_fn() if callable(exp_fn) else None
-        central = [{"name": r["name"], "host": hosts[i] if i < len(hosts) else "", "state": r["state"],
+        central = [{"name": r["name"], "host": r.get("host") or (hosts[i] if i < len(hosts) else ""),
+                    "state": r["state"],
                     "rtt_ms": r["rtt_ms"], "devices": r["devices"],
                     "cert_expires": int(cert_exp) if cert_exp else None}
                    for i, r in enumerate(built.get("central_mips") or [])]
@@ -939,6 +948,13 @@ class UniHomeRuntime:
 
 _PRIORITY = {k: i for i, k in enumerate(
     ("xiaomihub", "gateway_root", "central_mips", "miio_lan", "cloud_mqtt", "cloud_http"))}
+
+
+def _host_of(t: Any) -> str:
+    """The host a path talks to, when it has exactly one (central hub, gateway)."""
+    cfg = getattr(t, "config", None)
+    host = getattr(cfg, "host", None) or (getattr(t, "endpoint", None) or (None,))[0]
+    return str(host) if isinstance(host, str) else ""
 
 
 def sources_by_priority(sources: list[str]) -> list[str]:

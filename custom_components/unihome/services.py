@@ -25,6 +25,7 @@ from .const import (
     CLOUD_API_ALLOW,
     DOMAIN,
     SERVICE_CALL_ACTION,
+    SERVICE_GATEWAY_CONTROL,
     SERVICE_GET_BINDKEY,
     SERVICE_GET_PROPERTY,
     SERVICE_GET_TOKEN,
@@ -53,9 +54,14 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_GET_BINDKEY: vol.Schema({_DID: str, vol.Optional("reveal", default=False): bool}),
     SERVICE_RENEW_DEVICES: vol.Schema({}),
     SERVICE_REFRESH_SPEC: vol.Schema({vol.Optional("did"): vol.Any(str, [str])}),
-    SERVICE_INTELLIGENT_SPEAKER: vol.Schema({_DID: str, vol.Required("text"): str,
-                                             vol.Optional("mode", default="play"): vol.In(("play", "execute")),
+    SERVICE_INTELLIGENT_SPEAKER: vol.Schema({_DID: str, vol.Optional("text", default=""): str,
+                                             vol.Optional("mode", default="play"): vol.In(("play", "execute", "wake_up")),
                                              vol.Optional("silent", default=False): bool}),
+    SERVICE_GATEWAY_CONTROL: vol.Schema({
+        vol.Required("action"): vol.In(("pair", "pair_stop", "remove", "reboot")),
+        vol.Optional("gateway"): str, vol.Optional("device"): str,
+        vol.Optional("seconds", default=60): int, vol.Optional("dry_run", default=True): bool,
+        vol.Optional("confirm"): str, vol.Optional("root_word"): str}),
 }
 MAX_SPEAKER_TEXT = 500
 _RPC_SUFFIX = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -270,6 +276,11 @@ def speaker_call(spec: Any, text: str, mode: str, silent: bool) -> tuple[int, in
     """
     # PARITY(xh): P1-8 hass-xiaomi-miot style intelligent_speaker service, picked per model spec
     svcs = spec.services_named("intelligent-speaker") if spec is not None else []
+    if mode == "wake_up":       # PARITY P1-5 XiaoAI helpers: wake the assistant, no text
+        wake = next((a for s in svcs for a in s.actions.values() if a.name == "wake-up"), None)
+        if wake is None:
+            raise HomeAssistantError("this device has no intelligent-speaker wake-up action")
+        return wake.siid, wake.aiid, []
     play = next((a for s in svcs for a in s.actions.values() if a.name == "play-text"), None)
     execute = next((a for s in svcs for a in s.actions.values() if a.name == "execute-text-directive"), None)
     if mode == "play" and play is not None:
@@ -294,15 +305,60 @@ async def _intelligent_speaker(hass: HomeAssistant, call: ServiceCall) -> dict[s
     rt = get_runtime(hass)
     did = _device(rt, call.data)
     text = str(call.data.get("text") or "").strip()
-    if not text or len(text) > MAX_SPEAKER_TEXT:
-        raise HomeAssistantError(f"text must be 1..{MAX_SPEAKER_TEXT} characters")
     mode = call.data.get("mode") or "play"
-    if mode not in ("play", "execute"):
-        raise HomeAssistantError("mode must be play or execute")
+    if mode not in ("play", "execute", "wake_up"):
+        raise HomeAssistantError("mode must be play, execute or wake_up")
+    if mode != "wake_up" and (not text or len(text) > MAX_SPEAKER_TEXT):
+        raise HomeAssistantError(f"text must be 1..{MAX_SPEAKER_TEXT} characters")
     await rt.hub.ensure_spec(did)
     siid, aiid, params = speaker_call(rt.hub.spec_for(did), text, mode, call.data.get("silent") is True)
     res = await rt.async_action(did, siid, aiid, tuple(params))
     return {"did": did, "siid": siid, "aiid": aiid, "mode": mode, "result": _jsonable(res)}
+
+
+def _gateway_transport(rt: Any, gateway: str | None) -> Any:
+    """The rooted-gateway path for ``gateway`` (host, or the gateway's did); the only one if
+    there is exactly one."""
+    gws = [t for t in getattr(rt.stack, "transports", None) or ()
+           if sa.kind_str(getattr(t, "kind", "")) == "gateway_root" and callable(getattr(t, "control", None))]
+    if gateway:
+        info = rt.hub.device(gateway)
+        host = getattr(info, "ip", None) if info is not None else gateway
+        gws = [t for t in gws if getattr(getattr(t, "config", None), "host", None) == host]
+    if len(gws) != 1:
+        raise HomeAssistantError("name the rooted gateway (host or did)" if gws else "no rooted gateway path")
+    return gws[0]
+
+
+def _shell_factory(hass: HomeAssistant) -> Any:
+    inj = (hass.data.get(DOMAIN) or {}).get("gateway_shell")
+    if inj is not None:
+        return inj
+    from unihome.transports.gateway_root import TelnetShell
+
+    return TelnetShell
+
+
+async def _gateway_control(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    """PARITY P1-2: pair / stop / remove / reboot on a rooted gateway. Dry run by default: the
+    response is the plan. A real run needs ``dry_run: false`` and ``confirm`` = the action."""
+    await _require_admin(hass, call)
+    rt = get_runtime(hass)
+    t = _gateway_transport(rt, call.data.get("gateway"))
+    action = call.data["action"]
+    from unihome.transports.gateway_root.control import ControlError
+
+    shell = _shell_factory(hass)(t.config.host) if action == "reboot" and call.data.get("dry_run") is False else None
+    try:
+        res = await t.control(action, did=call.data.get("device"), seconds=int(call.data.get("seconds") or 60),
+                              dry_run=call.data.get("dry_run", True) is not False,
+                              confirm=call.data.get("confirm"), root_word=call.data.get("root_word"),
+                              shell=shell)
+    except ControlError as e:
+        raise HomeAssistantError(str(e)) from e
+    if res.get("ran"):
+        _LOG.info("gateway %s: %s sent", action, "ok" if all(r["ok"] for r in res["results"]) else "with errors")
+    return _jsonable(res)
 
 
 HANDLERS = {
@@ -316,6 +372,7 @@ HANDLERS = {
     SERVICE_RENEW_DEVICES: (_renew_devices, SupportsResponse.OPTIONAL),
     SERVICE_REFRESH_SPEC: (_refresh_spec, SupportsResponse.OPTIONAL),
     SERVICE_INTELLIGENT_SPEAKER: (_intelligent_speaker, SupportsResponse.OPTIONAL),
+    SERVICE_GATEWAY_CONTROL: (_gateway_control, SupportsResponse.OPTIONAL),
 }
 
 

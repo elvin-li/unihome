@@ -68,10 +68,14 @@ def _poke_central(stack: Any) -> None:
             poke()
 
 
-def _spec_loader(hass: HomeAssistant) -> Any:
+async def _spec_loader(hass: HomeAssistant) -> Any:
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-    return sa.default_spec_loader(async_get_clientsession(hass), hass.config.path(".storage", "unihome_spec"))
+    session = async_get_clientsession(hass)
+    # the spec patch files are read while the loader is built: off the event loop
+    return await hass.async_add_executor_job(
+        sa.default_spec_loader, session, hass.config.path(".storage", "unihome_spec"),
+        hass.config.path("unihome_spec_patches.json"))
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -91,7 +95,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not getattr(account, "client_id", True):
         account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
     await account.async_load()
-    spec_loader = data.get(INJECT_SPEC_LOADER) or _spec_loader(hass)
+    spec_loader = data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass)
     try:
         providers = sa.make_providers(account=account, options=options, spec_loader=spec_loader,
                                       config_dir=getattr(getattr(hass, "config", None), "config_dir", None),

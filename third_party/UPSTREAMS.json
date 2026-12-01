@@ -16,7 +16,7 @@
       "branch": "master",
       "license": "Apache-2.0",
       "mode": "vendor",
-      "watch": ["custom_components/xiaomi_miot/core/device_customizes.py", "custom_components/xiaomi_miot/core/miot_spec.py", "custom_components/xiaomi_miot/core/xiaomi_cloud.py", "custom_components/xiaomi_miot/core/converters.py"],
+      "watch": ["custom_components/xiaomi_miot/core/device_customizes.py", "custom_components/xiaomi_miot/core/miot_spec.py", "custom_components/xiaomi_miot/core/xiaomi_cloud.py", "custom_components/xiaomi_miot/core/converters.py", "custom_components/xiaomi_miot/core/miio2miot_specs.py"],
       "maps_to": ["third_party/miot/", "unihome/core/entities.py", "unihome/transports/cloud/"],
       "synced_sha": "8ac4df7005aefb6a92ae5f66f53fa56e2e548c16"
     },
@@ -28,7 +28,7 @@
       "mode": "clean-room",
       "note": "Track changes for protocol facts only. Never copy code, comments or structure. A human or a clean-room agent reads the change and writes original code.",
       "watch": ["custom_components/xiaomi_home/miot/miot_lan.py", "custom_components/xiaomi_home/miot/miot_mips.py", "custom_components/xiaomi_home/miot/miot_cloud.py", "custom_components/xiaomi_home/miot/specs/", "custom_components/xiaomi_home/miot/const.py"],
-      "maps_to": ["unihome/transports/central_mips/", "unihome/transports/cloud/", "unihome/core/spec.py"],
+      "maps_to": ["unihome/transports/central_mips/", "unihome/transports/cloud/", "unihome/core/spec.py", "unihome/core/customizes/data/spec_patches.json"],
       "synced_sha": "75b3acb6325a3a8d295688b13904737d6738a6a5"
     }
   ]

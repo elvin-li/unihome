@@ -26,9 +26,11 @@ SERVICE_GET_BINDKEY = "get_bindkey"
 SERVICE_RENEW_DEVICES = "renew_devices"
 SERVICE_REFRESH_SPEC = "refresh_spec"
 SERVICE_INTELLIGENT_SPEAKER = "intelligent_speaker"
+SERVICE_GATEWAY_CONTROL = "gateway_control"
 SERVICES = (SERVICE_SEND_COMMAND, SERVICE_CALL_ACTION, SERVICE_SET_PROPERTY,
             SERVICE_GET_PROPERTY, SERVICE_REQUEST_API, SERVICE_GET_TOKEN, SERVICE_GET_BINDKEY,
-            SERVICE_RENEW_DEVICES, SERVICE_REFRESH_SPEC, SERVICE_INTELLIGENT_SPEAKER)
+            SERVICE_RENEW_DEVICES, SERVICE_REFRESH_SPEC, SERVICE_INTELLIGENT_SPEAKER,
+            SERVICE_GATEWAY_CONTROL)
 
 # request_api: only these Xiaomi cloud API paths (exact) or prefixes (ending in "/")
 CLOUD_API_ALLOW: tuple[str, ...] = (
@@ -74,6 +76,7 @@ PLATFORMS: tuple[str, ...] = (
     "time",
     "notify",
     "alarm_control_panel",
+    "device_tracker",
 )
 
 TRANSPORT_KINDS: tuple[str, ...] = (
@@ -106,6 +109,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "filters": {},
     # PARITY(xh): P1-11 per-entity display options {unique_id: {...}}, see display.py
     "display": {},
+    # PARITY P1-7 link statistics: per-device diagnostic sensors (last seen, path, latency,
+    # failed requests, RSSI where known). Off by default: 4-5 extra entities per device.
+    "link_stats": False,
 }
 
 # changing only these keys does not rebuild the stack (applied live)

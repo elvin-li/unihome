@@ -303,3 +303,33 @@ device round trips of 5 to 30 ms that is under 3%, and it buys the p99 drop from
 23 ms on a stalling path. Turn `hedge_reads` off for a large polled fleet on a weak CPU.
 `candidates()` with 1 path dropped from 1.4 to 0.6 us (single-path fast order). Re-run on a
 quiet box before quoting the overhead numbers.
+
+## 7. Same-host load in one HA install vs ha_xiaomi_home (backlog P1-13)
+
+Run: `.venv/bin/python -m bench.ha_load --sizes 50,500 --seconds 20 --json bench/results/r5-ha-load.json`
+(2026-12-01, macOS arm64, Python 3.12, other lanes' test runs on the same machine).
+Each size is its own process: the UniHome integration under the `tests/ha` offline harness
+(HA stubs, the real UniHome stack, fake transports, no sockets), half lights and half plugs on
+one fake xiaomihub path, 60 s safety poll on. Windows are 20 s.
+
+| Devices (entities) | RSS MB | CPU s per min, idle | CPU s per min, 1 push/device/min | Loop wakeups/s, idle | Loop wakeups/s, pushes | xh idle timer wakeups/s (model) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 50 (250) | 59.5 | 0.007 | 0.068 | 1.0 | 11.7 | 2.5 steady, 4.5 after start |
+| 500 (2500) | 69.5 | 0.026 | 0.134 | 1.1 | 19.0 | 7.0 steady, 27 after start |
+
+How to read it:
+
+* UniHome's idle wakeups do not grow with the device count: no per-device timer exists; the
+  only periodic work is the safety poll and the supervisor tick.
+* ha_xiaomi_home was **not run**. It needs a real HA core and a cloud login, and the lane rules
+  forbid running it against devices. Its column is a lower bound computed from its timer
+  constants in v0.5.0: a 1 s MQTT loop timer per MIPS client (cloud MQTT and one central hub
+  assumed, so 2/s), plus one keepalive per LAN device that starts at 10 s and backs off to 50 s
+  (half the devices assumed on LAN). It counts timers only; message handling, its separate
+  internal event loop thread and HA state writes come on top. RSS and CPU for xh are left
+  empty on purpose rather than guessed.
+* Push wakeups include HA-side fan-out (one entity state write per changed property) and the
+  bench's own pacing is subtracted; the stub HA has no recorder or frontend, so a real HA adds
+  its own cost per state write for both integrations alike.
+* `setup_s` in the JSON (2.5 s and 17 s) is dominated by the stub's `async_block_till_done`
+  waits, not by UniHome; use `bench startup` for start-up timing.

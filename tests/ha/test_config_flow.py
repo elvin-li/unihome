@@ -25,13 +25,21 @@ async def test_form_has_single_mode_field(hass):
     assert [getattr(k, "key", k) for k in res["data_schema"].schema] == ["mode"]
 
 
-@pytest.mark.parametrize("mode", ["cloud", "local"])
-async def test_create_entry(hass, mode):
-    res = await make_flow(hass).async_step_user({"mode": mode})
+async def test_create_entry_local(hass):
+    res = await make_flow(hass).async_step_user({"mode": "local"})
     assert res["type"] == "create_entry"
-    assert res["data"] == {"mode": mode}
+    assert res["data"] == {"mode": "local"}
     assert res["options"] == {}
     assert res["unique_id"] == DOMAIN
+
+
+async def test_cloud_goes_to_qr_step(hass):
+    # R5 P1-5: cloud mode shows the QR login next (tests/xd/test_flow_login.py covers it)
+    flow = make_flow(hass)
+    flow._login_account = object()          # start fails: form with cannot_connect, no crash
+    res = await flow.async_step_user({"mode": "cloud"})
+    assert res["type"] == "form" and res["step_id"] == "cloud_qr"
+    assert res["errors"] == {"base": "cannot_connect"}
 
 
 async def test_invalid_mode(hass):
@@ -95,7 +103,8 @@ def test_manifest_and_strings():
         doc = json.loads((base / name).read_text(encoding="utf-8"))
         assert set(doc["services"]) == {"send_command", "call_action", "set_property",
                                         "get_property", "request_api", "get_token", "get_bindkey",
-                                        "renew_devices", "refresh_spec", "intelligent_speaker"}
+                                        "renew_devices", "refresh_spec", "intelligent_speaker",
+                                        "gateway_control"}
         assert "user" in doc["config"]["step"]
 
 
