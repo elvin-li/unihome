@@ -40,6 +40,8 @@ MessageHandler = Callable[[str, bytes, int, bool], Any]
 Credentials = Callable[[], Awaitable[tuple[str | None, str | None]]]
 
 
+MAX_PACKET = 1 << 20  # 1 MiB cap on one broker packet (cloud pushes are small)
+
 class MqttError(Exception):
     pass
 
@@ -88,6 +90,8 @@ async def read_packet(reader: asyncio.StreamReader) -> tuple[int, int, bytes]:
         mult *= 128
     else:
         raise MqttError("malformed remaining length")
+    if length > MAX_PACKET:
+        raise MqttError("packet too large")
     body = await reader.readexactly(length) if length else b""
     return h[0] >> 4, h[0] & 0x0F, body
 

@@ -30,6 +30,12 @@ _PINGREQ = 0xC0
 _PINGRESP = 0xD0
 _DISCONNECT = 0xE0
 
+MAX_PACKET = 1 << 20  # 1 MiB: far above any gateway message, bounds buffering
+
+
+class MqttProtocolError(ConnectionError):
+    """Malformed or oversized packet from the broker; the connection is dropped."""
+
 
 @runtime_checkable
 class MqttClient(Protocol):
@@ -158,16 +164,19 @@ class AsyncMqttClient:
     async def _read_remaining_length(self) -> int:
         mult = 1
         value = 0
-        while True:
+        for _ in range(4):  # MQTT allows at most 4 length bytes
             b = (await self._read_exact(1))[0]
             value += (b & 0x7F) * mult
             if not (b & 0x80):
                 return value
             mult *= 128
+        raise MqttProtocolError("malformed remaining length")
 
     async def _read_packet(self) -> tuple[int, bytes]:
         head = (await self._read_exact(1))[0]
         length = await self._read_remaining_length()
+        if length > MAX_PACKET:
+            raise MqttProtocolError("packet too large")
         body = await self._read_exact(length) if length else b""
         return head, body
 
@@ -189,7 +198,11 @@ class AsyncMqttClient:
 
     async def _dispatch_publish(self, head: int, body: bytes) -> None:
         qos = (head & 0x06) >> 1
+        if len(body) < 2:
+            return
         tlen = int.from_bytes(body[:2], "big")
+        if 2 + tlen > len(body):
+            return  # truncated topic: drop the packet
         topic = body[2 : 2 + tlen].decode("utf-8", "replace")
         offset = 2 + tlen
         if qos > 0:
