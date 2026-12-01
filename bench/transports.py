@@ -17,7 +17,7 @@ from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, PropKey, PropValue
 
-from .common import measure, summarize, until
+from .common import idle_probe, measure, summarize, until
 
 
 class Sizes:
@@ -69,6 +69,9 @@ async def bench_xiaomihub(sz: Sizes) -> dict[str, Any]:
     await t.start()
     start_ms = (time.perf_counter() - t0) * 1000.0
     try:
+        t.register_dids(["5001"])
+        hub.state("5001", {"rssi": -50, "s2_p1": False, "s2_p2": 0})
+        await asyncio.sleep(0.05)
         k = PropKey("5001", 2, 1)
         i = {"v": 0}
 
@@ -97,6 +100,7 @@ async def bench_xiaomihub(sz: Sizes) -> dict[str, Any]:
         res["push_to_bus"] = summarize(await _push_latency(
             bus, trig, sz.n, match=lambda pv: pv.key == PropKey("5001", 2, 2)))
         res["start_ms"] = round(start_ms, 1)
+        res["idle_1s"] = await idle_probe(0.5 if sz.n < 50 else 1.0)
         return res
     finally:
         await t.stop()
@@ -165,6 +169,7 @@ async def bench_gateway_root(sz: Sizes) -> dict[str, Any]:
         res["push_to_bus"] = summarize(await _push_latency(
             bus, trig, sz.n, match=lambda pv: pv.key == PropKey("lumi.a", 9, 9)))
         res["start_ms"] = round(start_ms, 1)
+        res["idle_1s"] = await idle_probe(0.5 if sz.n < 50 else 1.0)
         return res
     finally:
         await t.stop()
@@ -227,6 +232,7 @@ async def bench_central_mips(sz: Sizes) -> dict[str, Any]:
 
         res["push_to_bus"] = summarize(await _push_latency(
             bus, trig, sz.n, match=lambda pv: pv.key == PropKey("1001", 2, 1)))
+        res["idle_1s"] = await idle_probe(0.5 if sz.n < 50 else 1.0)
         res["start_ms"] = round(start_ms, 1)
         res["test_pki_gen_ms"] = round(pki_ms, 1)
         res["tls"] = "TLS 1.2+ loopback, ECDSA P-256 certs"
@@ -290,6 +296,7 @@ async def bench_miio_lan(sz: Sizes) -> dict[str, Any]:
         res["udp_requests_sent"] = len(dev.requests) - req0
         res["first_request_with_handshake_ms"] = round(first_ms, 3)
         res["start_ms"] = round(start_ms, 1)
+        res["idle_1s"] = await idle_probe(0.5 if sz.n < 50 else 1.0)
         return res
     finally:
         await t.stop()
@@ -351,6 +358,7 @@ async def bench_cloud_http(sz: Sizes) -> dict[str, Any]:
             "start_ms": round(start_ms, 1),
             "note": "loopback HTTP, no TLS, no real cloud latency; adds only client-side cost",
         }
+        res["idle_1s"] = await idle_probe(0.5 if sz.n < 50 else 1.0)
         return res
     finally:
         await t.stop()
@@ -389,6 +397,7 @@ async def bench_cloud_mqtt(sz: Sizes) -> dict[str, Any]:
 
         res = {"push_to_bus": summarize(await _push_latency(bus, trig, sz.n)),
                "start_ms": round(start_ms, 1)}
+        res["idle_1s"] = await idle_probe(0.5 if sz.n < 50 else 1.0)
         return res
     finally:
         await t.stop()
