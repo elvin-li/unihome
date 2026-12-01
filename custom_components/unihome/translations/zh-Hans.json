@@ -171,6 +171,28 @@
           "description": "设备 ID；不填 = 全部设备"
         }
       }
+    },
+    "intelligent_speaker": {
+      "name": "音箱：播报或执行文字",
+      "description": "让小爱音箱播报文字(play)或把文字当作语音指令执行(execute)。UniHome 按音箱规格选择正确的动作。",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "音箱设备 ID"
+        },
+        "text": {
+          "name": "文字",
+          "description": "要播报或执行的内容"
+        },
+        "mode": {
+          "name": "模式",
+          "description": "play = 播报文字，execute = 作为语音指令执行"
+        },
+        "silent": {
+          "name": "静默",
+          "description": "执行时不播报回复(音箱支持时)"
+        }
+      }
     }
   },
   "exceptions": {

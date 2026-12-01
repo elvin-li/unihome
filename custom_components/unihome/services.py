@@ -28,6 +28,7 @@ from .const import (
     SERVICE_GET_BINDKEY,
     SERVICE_GET_PROPERTY,
     SERVICE_GET_TOKEN,
+    SERVICE_INTELLIGENT_SPEAKER,
     SERVICE_REFRESH_SPEC,
     SERVICE_RENEW_DEVICES,
     SERVICE_REQUEST_API,
@@ -52,7 +53,11 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_GET_BINDKEY: vol.Schema({_DID: str, vol.Optional("reveal", default=False): bool}),
     SERVICE_RENEW_DEVICES: vol.Schema({}),
     SERVICE_REFRESH_SPEC: vol.Schema({vol.Optional("did"): vol.Any(str, [str])}),
+    SERVICE_INTELLIGENT_SPEAKER: vol.Schema({_DID: str, vol.Required("text"): str,
+                                             vol.Optional("mode", default="play"): vol.In(("play", "execute")),
+                                             vol.Optional("silent", default=False): bool}),
 }
+MAX_SPEAKER_TEXT = 500
 _RPC_SUFFIX = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
@@ -255,6 +260,51 @@ async def _refresh_spec(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any
     return await rt.async_refresh_spec(dids)
 
 
+def speaker_call(spec: Any, text: str, mode: str, silent: bool) -> tuple[int, int, list[Any]]:
+    """(siid, aiid, params) for one speaker, chosen from its own spec.
+
+    * ``play``: ``play-text`` (speak the text). Without it, ``execute-text-directive`` with the
+      text and silent off makes the speaker answer aloud, which is the closest the model can do.
+    * ``execute``: ``execute-text-directive`` (run the text as a voice command). Models whose
+      action takes a second, boolean input get ``silent``; single-input models just run it.
+    """
+    # PARITY(xh): P1-8 hass-xiaomi-miot style intelligent_speaker service, picked per model spec
+    svcs = spec.services_named("intelligent-speaker") if spec is not None else []
+    play = next((a for s in svcs for a in s.actions.values() if a.name == "play-text"), None)
+    execute = next((a for s in svcs for a in s.actions.values() if a.name == "execute-text-directive"), None)
+    if mode == "play" and play is not None:
+        return play.siid, play.aiid, [text]
+    act = execute
+    if act is None:
+        raise HomeAssistantError("this device has no intelligent-speaker text action")
+    params: list[Any] = [text]
+    svc = spec.service(act.siid)
+    for piid in act.in_[1:]:
+        p = svc.properties.get(piid) if svc is not None else None
+        if p is not None and p.is_bool:
+            params.append(bool(silent) if mode == "execute" else False)
+        elif p is not None and p.is_numeric:
+            params.append(1 if (silent and mode == "execute") else 0)
+        else:
+            raise HomeAssistantError("this device's text action needs inputs UniHome does not know")
+    return act.siid, act.aiid, params
+
+
+async def _intelligent_speaker(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    rt = get_runtime(hass)
+    did = _device(rt, call.data)
+    text = str(call.data.get("text") or "").strip()
+    if not text or len(text) > MAX_SPEAKER_TEXT:
+        raise HomeAssistantError(f"text must be 1..{MAX_SPEAKER_TEXT} characters")
+    mode = call.data.get("mode") or "play"
+    if mode not in ("play", "execute"):
+        raise HomeAssistantError("mode must be play or execute")
+    await rt.hub.ensure_spec(did)
+    siid, aiid, params = speaker_call(rt.hub.spec_for(did), text, mode, call.data.get("silent") is True)
+    res = await rt.async_action(did, siid, aiid, tuple(params))
+    return {"did": did, "siid": siid, "aiid": aiid, "mode": mode, "result": _jsonable(res)}
+
+
 HANDLERS = {
     SERVICE_SET_PROPERTY: (_set_property, SupportsResponse.OPTIONAL),
     SERVICE_GET_PROPERTY: (_get_property, SupportsResponse.ONLY),
@@ -265,6 +315,7 @@ HANDLERS = {
     SERVICE_GET_BINDKEY: (_get_bindkey, SupportsResponse.ONLY),
     SERVICE_RENEW_DEVICES: (_renew_devices, SupportsResponse.OPTIONAL),
     SERVICE_REFRESH_SPEC: (_refresh_spec, SupportsResponse.OPTIONAL),
+    SERVICE_INTELLIGENT_SPEAKER: (_intelligent_speaker, SupportsResponse.OPTIONAL),
 }
 
 

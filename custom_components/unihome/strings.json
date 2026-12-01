@@ -171,6 +171,28 @@
           "description": "Device id; empty = every device"
         }
       }
+    },
+    "intelligent_speaker": {
+      "name": "Speaker: say or run text",
+      "description": "Make a Xiaomi smart speaker speak the text (mode play) or run it as a voice command (mode execute). UniHome picks the right action from the speaker's spec.",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "Speaker device id"
+        },
+        "text": {
+          "name": "Text",
+          "description": "What to say or run"
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "play = speak the text, execute = run it as a voice command"
+        },
+        "silent": {
+          "name": "Silent",
+          "description": "Execute without speaking the answer, where the speaker supports it"
+        }
+      }
     }
   },
   "exceptions": {
