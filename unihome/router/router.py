@@ -320,6 +320,28 @@ class TransportRouter:
                 self._bump(t, did, "skipped_open")
             return None
 
+        if not hedge:
+            # perf H3: without hedging only one attempt runs at a time, so await it inline
+            # instead of paying for a task and asyncio.wait per attempt
+            while True:
+                t = next_path()
+                if t is None:
+                    break
+                try:
+                    return await self._attempt(t, did, fn), t
+                except asyncio.CancelledError:
+                    self._bump(t, did, "cancelled")
+                    raise
+                except NotSupported:
+                    unsupported += 1
+                    continue
+                except Exception as exc:
+                    errors.append((t, exc))
+                    _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
+                    if isinstance(exc, _AttemptTimeout) and not timeout_failover:
+                        break
+            return self._route_failed(op, did, errors, skipped)
+
         running: dict[asyncio.Task, tuple[Transport, bool]] = {}
 
         def launch(t: Transport, is_hedge: bool) -> None:
@@ -371,6 +393,10 @@ class TransportRouter:
                     task.cancel()
                     self._bump(t, did, "cancelled")
 
+        return self._route_failed(op, did, errors, skipped)
+
+    def _route_failed(self, op: str, did: str, errors: list[tuple[Transport, BaseException]],
+                      skipped: int) -> Any:
         if errors:
             detail = ", ".join(f"{self.name_of(t)}: {type(e).__name__}" for t, e in errors)
             raise TransportError(f"{op} {did}: all paths failed ({detail})") from errors[-1][1]

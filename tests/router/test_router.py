@@ -519,3 +519,38 @@ def test_pathstats_sort_cache_invalidated_on_new_sample():
     s.add_latency(0.1)                               # window 4 drops the 5.0
     assert s.p95() == 3.0 and s.p50() == 0.5
     assert s.snapshot()["samples"] == 4
+
+
+async def test_inline_route_cancel_counts_and_releases_probe(bus):
+    clock = FakeClockLocal()
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.05}), clock=clock)
+    br = r._breaker(hub, "d1")
+    br.force_open()
+    clock.t += 3600                                  # cooldown over: half-open, one probe
+    task = asyncio.ensure_future(r.call_action(ActionCall("d1", 3, 1)))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert r.metrics("d1")["xiaomihub"]["cancelled"] == 1
+    assert br.acquire()                              # probe slot was released
+
+
+async def test_inline_route_fails_over_in_order(bus):
+    r, (hub, miio, cloud) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), (K.CLOUD_HTTP, {}))
+    hub.fail = NotSupported
+    miio.fail = TransportError
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.CLOUD_HTTP
+    assert [len(t.calls) for t in (hub, miio, cloud)] == [1, 1, 1]
+    cloud.fail = TransportError
+    with pytest.raises(TransportError, match="all paths failed"):
+        await r.get_props([KEY])
+
+
+class FakeClockLocal:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
