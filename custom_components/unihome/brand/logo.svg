@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400">
+  <!-- UniHome logo: icon + wordmark (original artwork). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12b5a6"/>
+      <stop offset="1" stop-color="#3b4fd8"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(40 40) scale(0.625)">
+    <rect x="16" y="16" width="480" height="480" rx="120" fill="url(#bg)"/>
+    <path d="M256 92 L420 226 L420 404 Q420 420 404 420 L108 420 Q92 420 92 404 L92 226 Z" fill="none" stroke="#fff" stroke-width="30" stroke-linejoin="round"/>
+    <g stroke="#fff" stroke-width="16" stroke-linecap="round" opacity="0.9">
+      <line x1="256" y1="300" x2="166" y2="244"/><line x1="256" y1="300" x2="346" y2="244"/><line x1="256" y1="300" x2="256" y2="372"/>
+    </g>
+    <circle cx="166" cy="244" r="22" fill="#fff"/><circle cx="346" cy="244" r="22" fill="#fff"/><circle cx="256" cy="372" r="22" fill="#fff"/>
+    <circle cx="256" cy="300" r="36" fill="#fff"/><circle cx="256" cy="300" r="16" fill="#2f7fd0"/>
+  </g>
+  <text x="400" y="248" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="150" font-weight="600" fill="#1f2a44" letter-spacing="-2">Uni<tspan fill="#2f7fd0">Home</tspan></text>
+</svg>

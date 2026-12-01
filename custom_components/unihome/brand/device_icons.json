@@ -1,0 +1,52 @@
+{
+  "_comment": "Generated from frontend/unihome-panel.js. mdi icon per device type, device_class and transport kind.",
+  "type": {
+    "light": "mdi:lightbulb",
+    "switch": "mdi:toggle-switch",
+    "plug": "mdi:power-socket-eu",
+    "climate": "mdi:air-conditioner",
+    "fan": "mdi:fan",
+    "cover": "mdi:curtains",
+    "sensor": "mdi:thermometer",
+    "binary_sensor": "mdi:motion-sensor",
+    "vacuum": "mdi:robot-vacuum",
+    "lock": "mdi:lock",
+    "humidifier": "mdi:air-humidifier",
+    "media_player": "mdi:speaker",
+    "gateway": "mdi:router-wireless",
+    "camera": "mdi:camera-outline",
+    "number": "mdi:tune",
+    "select": "mdi:tune",
+    "button": "mdi:gesture-tap-button",
+    "event": "mdi:gesture-tap-button",
+    "other": "mdi:devices"
+  },
+  "device_class": {
+    "temperature": "mdi:thermometer",
+    "humidity": "mdi:water-percent",
+    "motion": "mdi:motion-sensor",
+    "occupancy": "mdi:motion-sensor",
+    "door": "mdi:door-open",
+    "window": "mdi:window-open-variant",
+    "smoke": "mdi:smoke-detector",
+    "battery": "mdi:battery-60",
+    "curtain": "mdi:curtains",
+    "shade": "mdi:blinds",
+    "outlet": "mdi:power-socket-eu",
+    "kettle": "mdi:kettle",
+    "washer": "mdi:washing-machine",
+    "fridge": "mdi:fridge-outline",
+    "heater": "mdi:water-boiler",
+    "tv": "mdi:television",
+    "printer": "mdi:printer-3d-nozzle-outline"
+  },
+  "transport": {
+    "xiaomihub": "mdi:home-import-outline",
+    "gateway_root": "mdi:router-wireless",
+    "central_mips": "mdi:hub",
+    "miio_lan": "mdi:lan-connect",
+    "cloud_mqtt": "mdi:cloud-check-outline",
+    "cloud_http": "mdi:cloud-outline",
+    "ble": "mdi:bluetooth"
+  }
+}
