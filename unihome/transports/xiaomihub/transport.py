@@ -142,6 +142,11 @@ class XiaomiHubTransport(Transport):
         }
 
     @property
+    def channel(self) -> str | None:
+        """``mqtt`` while connected, else None (the router keeps stats per channel)."""
+        return "mqtt" if self._connected else None
+
+    @property
     def _connected(self) -> bool:
         return self._client is not None and self._client.is_open
 

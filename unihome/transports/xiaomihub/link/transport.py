@@ -128,10 +128,15 @@ class LinkedXiaomiHubTransport(Transport):
 
     @property
     def channel(self) -> str | None:
-        """``link-unix`` / ``link-tcp`` / ``mqtt`` / None."""
-        if self._active == "link" and self._client is not None:
-            return f"link-{self._client.endpoint.kind}"
-        if self._active == "mqtt" and self._fallback is not None and self._fallback.health.connected:
+        """``link-unix`` / ``link-tcp`` / ``mqtt`` / None: the channel a request sent now uses.
+
+        The router keys its latency and failure windows by it (``TransportRouter.stats_name``),
+        so link and MQTT learn apart. A link that dropped but is not yet noticed by the session
+        loop already reports MQTT (or None), since requests go to the fallback then."""
+        link = self._link()
+        if link is not None:
+            return f"link-{link.endpoint.kind}"
+        if self._fb_connected() is not None:
             return "mqtt"
         return None
 

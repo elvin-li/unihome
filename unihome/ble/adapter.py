@@ -15,6 +15,10 @@ Sources (all feed the same pipeline):
 * :meth:`ingest_esphome_message` ESPHome Bluetooth proxy message payloads
 * :meth:`ingest_xiaomihub_state` xiaomihub MQTT state documents
 * :meth:`ingest_xiaomihub_datagram` xiaomihub scanner UDP JSON
+
+Published values carry ``source=TransportKind.BLE`` unless the caller names the path that
+relayed the frame (xiaomihub). The router counts them as push (``push_sources``), so a
+device that BLE keeps current is not polled over another path.
 """
 from __future__ import annotations
 
@@ -217,6 +221,7 @@ class BleAdapter:
 
     def _publish_objects(self, dev: _Dev, objs: Iterable[Any], rssi: int | None,
                          source: TransportKind | None, *, pdid: int | None = None) -> int:
+        source = source if source is not None else TransportKind.BLE
         n = 0
         for o in objs:
             for r in self._decode(dev, o.eid, o.data, pdid):
@@ -297,6 +302,8 @@ class BleAdapter:
         return n
 
     def _publish_mesh(self, node: MeshNode, m: meshmod.MeshMessage, source: TransportKind | None) -> int:
+        source = source if source is not None else TransportKind.BLE
+
         def prop(siid: int, piid: int, value: Any) -> int:
             self.bus.publish(busmod.PROP, PropValue(PropKey(node.did, siid, piid), value, source=source))
             return 1

@@ -148,6 +148,24 @@ class TransportRouter:
     def name_of(self, t: Transport) -> str:
         return self._names[id(t)]
 
+    @staticmethod
+    def channel_of(t: Transport) -> str | None:
+        """The channel a multi-channel path uses right now (``t.channel``, e.g. xiaomihub
+        ``link-unix`` / ``link-tcp`` / ``mqtt``), or None. Sync, I/O-free."""
+        try:
+            ch = getattr(t, "channel", None)
+        except Exception:
+            return None
+        return ch if isinstance(ch, str) and ch else None
+
+    def stats_name(self, t: Transport) -> str:
+        """Key of the latency / failure windows: the path name, plus ``@channel`` while a
+        multi-channel path reports one, so link and MQTT of one xiaomihub learn apart.
+        Pins, priorities and circuit breakers stay per path (``name_of``)."""
+        n = self._names[id(t)]
+        ch = self.channel_of(t)
+        return n if ch is None else f"{n}@{ch}"
+
     def _resolve_path(self, did: str, which: TransportKind | str) -> Transport:
         reach = [t for t in self._transports if self._reaches(t, did)]
         if isinstance(which, TransportKind):
@@ -208,15 +226,16 @@ class TransportRouter:
             self._breakers[k] = b
         return b
 
-    def _stats(self, t: Transport, did: str) -> PathStats:
-        k = (self.name_of(t), did)
+    def _stats(self, name: str | Transport, did: str) -> PathStats:
+        k = (name if isinstance(name, str) else self.stats_name(name), did)
         s = self._path_stats.get(k)
         if s is None:
             s = self._path_stats[k] = PathStats(window=self.config.latency_window)
         return s
 
-    def _nstats(self, t: Transport) -> PathStats:
-        n = self.name_of(t)
+    def _nstats(self, n: str | Transport) -> PathStats:
+        if not isinstance(n, str):
+            n = self.stats_name(n)
         s = self._name_stats.get(n)
         if s is None:
             s = self._name_stats[n] = PathStats(window=self.config.latency_window)
@@ -236,11 +255,12 @@ class TransportRouter:
             s = self._nop_stats[k] = PathStats(window=self.config.latency_window)
         return s
 
-    def _all_stats(self, t: Transport, did: str, op: str | None) -> tuple[PathStats, ...]:
+    def _all_stats(self, t: Transport, did: str, op: str | None,
+                   name: str | None = None) -> tuple[PathStats, ...]:
+        n = name or self.stats_name(t)
         if op is None:
-            return self._stats(t, did), self._nstats(t)
-        n = self.name_of(t)
-        return self._stats(t, did), self._nstats(t), self._ostats(n, did, op), self._nostats(n, op)
+            return self._stats(n, did), self._nstats(n)
+        return self._stats(n, did), self._nstats(n), self._ostats(n, did, op), self._nostats(n, op)
 
     def _bump(self, t: Transport, did: str, counter: str, n: int = 1, op: str | None = None) -> None:
         for s in self._all_stats(t, did, op):
@@ -255,7 +275,7 @@ class TransportRouter:
     def _latency_src(self, t: Transport, did: str, which: str = "p50",
                      op: str | None = None) -> tuple[float | None, str]:
         ms = self.config.min_samples
-        n = self.name_of(t)
+        n = self.stats_name(t)
         chain: list[tuple[PathStats | None, str]] = []
         if op is not None:
             chain.append((self._op_stats.get((n, did, op)), "device_op"))
@@ -270,14 +290,14 @@ class TransportRouter:
         return None, "none"
 
     def _fail_rate(self, t: Transport, did: str, op: str) -> float | None:
-        ps = self._op_stats.get((self.name_of(t), did, op))
+        ps = self._op_stats.get((self.stats_name(t), did, op))
         if ps is None:
             return None
         c = self.config
         return ps.fail_rate(self._clock(), c.failure_memory, c.demote_min_attempts)
 
     def _demoted(self, t: Transport, did: str, op: str) -> bool:
-        ps = self._op_stats.get((self.name_of(t), did, op))
+        ps = self._op_stats.get((self.stats_name(t), did, op))
         if ps is None or ps.last_fail is None or \
                 self._clock() - ps.last_fail > self.config.failure_memory:
             return False                     # cheap common case: no recent failure
@@ -421,7 +441,7 @@ class TransportRouter:
             if is_cloud(t.kind) or self._breaker(t, did).state is not BreakerState.CLOSED \
                     or self._demoted(t, did, "read"):
                 continue
-            ps = self._op_stats.get((self.name_of(t), did, "read"))
+            ps = self._op_stats.get((self.stats_name(t), did, "read"))
             if ps is None or ps.samples < self.config.min_samples or ps.last_ok is None \
                     or now - ps.last_ok > self.config.explore_stale_s:
                 self._bump(t, did, "explored", op="read")
@@ -464,11 +484,11 @@ class TransportRouter:
         cap = c.timeout_for(t.kind)
         if op != "read" or not has_next or not c.adaptive_read_timeout:
             return cap, "cap"
-        n = self.name_of(t)
+        n = self.stats_name(t)
         for ps in (self._op_stats.get((n, did, "read")), self._nop_stats.get((n, "read"))):
             if ps is not None and ps.samples >= c.timeout_min_samples:
                 p99 = ps.p99() or 0.0
-                adaptive = max(c.timeout_floor(t.kind, n), p99 * c.timeout_p99_mult / 1000.0)
+                adaptive = max(c.timeout_floor(t.kind, self.name_of(t)), p99 * c.timeout_p99_mult / 1000.0)
                 if cap is not None and cap <= adaptive:
                     return cap, "cap"
                 return adaptive, "measured"
@@ -479,6 +499,7 @@ class TransportRouter:
         br = self._breaker(t, did)
         if timeout == "cap":
             timeout = self.config.timeout_for(t.kind)
+        sname = self.stats_name(t)
         t0 = self._clock()
         try:
             if timeout is not None:
@@ -493,28 +514,37 @@ class TransportRouter:
             br.release()
             raise
         except TimeoutError as e:
-            self._failed(t, did, op, br, "timeout")
+            self._failed(t, did, op, br, "timeout", sname)
             raise _AttemptTimeout(f"{self.name_of(t)} timed out") from e
         except TransportError:
-            self._failed(t, did, op, br, "error")
+            self._failed(t, did, op, br, "error", sname)
             raise
         except Exception as e:
-            self._failed(t, did, op, br, "error")
+            self._failed(t, did, op, br, "error", sname)
             _LOG.warning("unexpected %s from %s", type(e).__name__, self.name_of(t))
             raise TransportError(f"{self.name_of(t)}: {type(e).__name__}") from e
         now = self._clock()
         ms = (now - t0) * 1000.0
         br.record_success()
-        for s in self._all_stats(t, did, op):
+        sname = self._end_name(t, sname)
+        for s in self._all_stats(t, did, op, sname):
             s.ok += 1
             s.add_latency(ms)
-        self._ostats(self.name_of(t), did, op).add_outcome(True, now)
+        self._ostats(sname, did, op).add_outcome(True, now)
         return res
 
-    def _failed(self, t: Transport, did: str, op: str, br: CircuitBreaker, counter: str) -> None:
+    def _end_name(self, t: Transport, start: str) -> str:
+        """Stats key for a finished attempt: the channel that answered (a transport may switch
+        channel inside one call), or the one it started on if it has none now."""
+        return self.stats_name(t) if self.channel_of(t) is not None else start
+
+    def _failed(self, t: Transport, did: str, op: str, br: CircuitBreaker, counter: str,
+                start: str | None = None) -> None:
         br.record_failure()
-        self._bump(t, did, counter, op=op)
-        self._ostats(self.name_of(t), did, op).add_outcome(False, self._clock())
+        sname = self._end_name(t, start or self.stats_name(t))
+        for s in self._all_stats(t, did, op, sname):
+            setattr(s, counter, getattr(s, counter) + 1)
+        self._ostats(sname, did, op).add_outcome(False, self._clock())
 
     # ------------------------------------------------------------ routing loop
     async def _route(
@@ -890,11 +920,12 @@ class TransportRouter:
         for did in dids:
             cands = self.candidates(did)
             best = cands[0] if cands else None
-            ps = self._path_stats.get((self.name_of(best), did)) if best else None
+            ps = self._path_stats.get((self.stats_name(best), did)) if best else None
             br = self._breakers.get((self.name_of(best), did)) if best else None
             out[did] = {
                 "path": self.name_of(best) if best else None,
                 "kind": best.kind.value if best else None,
+                "channel": self.channel_of(best) if best else None,
                 "p50_ms": ps.p50() if ps else (best.health.rtt_ms_ewma if best else None),
                 "p95_ms": ps.p95() if ps else None,
                 "circuit": (br.state.value if br else BreakerState.CLOSED.value) if best else None,
@@ -945,9 +976,10 @@ class TransportRouter:
                          and self._may_hedge(order[rank + 1][0]) and self._has_tail(t, did)
                          else None)
                 fr = self._fail_rate(t, did, op)
-                ps = self._op_stats.get((self.name_of(t), did, op))
+                ps = self._op_stats.get((self.stats_name(t), did, op))
                 rows.append({
-                    "name": self.name_of(t), "kind": t.kind.value, "local": not is_cloud(t.kind),
+                    "name": self.name_of(t), "kind": t.kind.value, "channel": self.channel_of(t),
+                    "local": not is_cloud(t.kind),
                     "rank": rank, "circuit": st.value, "why": list(codes),
                     "p50_ms": _r(p50), "p95_ms": _r(self._latency(t, did, "p95", op)),
                     "latency_from": src, "samples": ps.samples if ps else 0,
@@ -1000,38 +1032,55 @@ class TransportRouter:
 
         Without ``did``: aggregated per transport path name. With ``did``: that
         device's paths, including circuit state and ``ops`` (per operation counters,
-        latency and recent ``fail_rate``).
+        latency and recent ``fail_rate``). A multi-channel path (see ``stats_name``) shows
+        its current channel's numbers, ``channel``, and every channel it has used under
+        ``channels`` (same shape, keyed by channel).
         """
+        c = self.config
         if did is None:
             out: dict[str, Any] = {}
             for t in self._transports:
                 n = self.name_of(t)
-                s = self._name_stats.get(n) or PathStats(window=1)
+                s = self._name_stats.get(self.stats_name(t)) or PathStats(window=1)
                 snap = s.snapshot()
                 snap["open_circuits"] = sum(
                     1 for (bn, _), b in self._breakers.items()
                     if bn == n and b.state is not BreakerState.CLOSED)
+                chans = {k.partition("@")[2]: v.snapshot() for k, v in self._name_stats.items()
+                         if k.startswith(n + "@")}
+                if chans or self.channel_of(t) is not None:
+                    snap["channel"] = self.channel_of(t)
+                    snap["channels"] = chans
                 out[n] = snap
             return out
+        now = self._clock()
         dev: dict[str, Any] = {}
         for t in self._transports:
             n = self.name_of(t)
-            s = self._path_stats.get((n, did))
             b = self._breakers.get((n, did))
-            if s is None and b is None:
+            chans = sorted({k[0] for k in self._path_stats if k[1] == did and k[0].startswith(n + "@")})
+            sname = self.stats_name(t)
+            s = self._path_stats.get((sname, did))
+            if s is None and b is None and not chans:
                 continue
-            snap = (s or PathStats(window=1)).snapshot()
+
+            def one(name: str, s: PathStats | None) -> dict[str, Any]:
+                snap = (s or PathStats(window=1)).snapshot()
+                ops: dict[str, Any] = {}
+                for op in OPS:
+                    os_ = self._op_stats.get((name, did, op))
+                    if os_ is not None:
+                        o = os_.snapshot()
+                        o["fail_rate"] = os_.fail_rate(now, c.failure_memory, 1)
+                        ops[op] = o
+                snap["ops"] = ops
+                return snap
+
+            snap = one(sname, s)
             snap["circuit"] = (b.state.value if b else BreakerState.CLOSED.value)
-            now = self._clock()
-            c = self.config
-            ops: dict[str, Any] = {}
-            for op in OPS:
-                os_ = self._op_stats.get((n, did, op))
-                if os_ is not None:
-                    o = os_.snapshot()
-                    o["fail_rate"] = os_.fail_rate(now, c.failure_memory, 1)
-                    ops[op] = o
-            snap["ops"] = ops
+            if chans or self.channel_of(t) is not None:
+                snap["channel"] = self.channel_of(t)
+                snap["channels"] = {k.partition("@")[2]: one(k, self._path_stats.get((k, did))) for k in chans}
             dev[n] = snap
         return dev
 

@@ -59,7 +59,7 @@ def test_encrypted_publish_with_provider_key(bus):
     assert a.ingest_mibeacon(enc(1), -60) == 2
     assert rec.values() == {(2, 1): 25.4, (2, 2): 48.2}
     assert {p.key.did for p in rec.props} == {"ble_a4c138112233"}
-    assert all(p.source is None for p in rec.props)
+    assert all(p.source is TransportKind.BLE for p in rec.props)   # R6 t-e2e: was None
 
 
 def test_dedup_across_sources_and_new_counter(bus):
