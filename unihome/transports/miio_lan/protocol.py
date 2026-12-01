@@ -16,14 +16,13 @@ Nothing in this module logs or returns token material.
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
 from typing import Any
 
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from unihome.net.jsonwire import dumps_bytes
+from unihome.net.jsonwire import dumps_bytes, loads
 
 MAGIC = b"\x21\x31"
 HEADER_LEN = 32
@@ -155,12 +154,12 @@ def decode_json(plain: bytes) -> dict:
     """Parse a device reply. Tolerates trailing NULs and the ',,' quirk."""
     text = plain.rstrip(b"\x00").decode("utf-8", "replace").strip()
     try:
-        obj = json.loads(text)
+        obj = loads(text)
     except ValueError:
         # some firmwares emit ",," or a trailing comma inside arrays
         fixed = text.replace(",,", ",").replace(",]", "]").replace(",}", "}")
         try:
-            obj = json.loads(fixed)
+            obj = loads(fixed)
         except ValueError:
             raise FrameError("reply is not JSON") from None
     if not isinstance(obj, dict):
