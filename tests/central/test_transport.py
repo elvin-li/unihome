@@ -1,0 +1,278 @@
+import asyncio
+import logging
+
+import pytest
+
+from unihome.core import bus as B
+from unihome.core.bus import EventBus
+from unihome.core.types import ActionCall, PropKey, PropValue, TransportKind
+from unihome.transports.base import NotSupported, TransportError
+from unihome.transports.central_mips import (
+    CentralMipsConfig,
+    CentralMipsTransport,
+    CertSlot,
+    StaticCertProvider,
+)
+from unihome.transports.central_mips.transport import CODE_TIMEOUT
+
+from .dnsbuild import FakeBrowser, profile, response
+from .fakes import FakeHub, Pki
+
+FAST = {"request_timeout": 0.5, "connect_timeout": 2.0, "reconnect_min": 0.05,
+        "reconnect_max": 0.2, "keepalive": 0, "rediscover_interval": 0.1}
+
+
+@pytest.fixture(scope="module")
+def pki():
+    return Pki()
+
+
+@pytest.fixture
+async def hub(pki):
+    h = FakeHub(pki.server_context())
+    await h.start()
+    yield h
+    await h.stop()
+
+
+def browser_for(hub):
+    return FakeBrowser([response("hub", "xq.local", "127.0.0.1", hub.port, {"profile": profile(0x14, 777)})])
+
+
+@pytest.fixture
+async def tr(hub, pki):
+    bus = EventBus()
+    t = CentralMipsTransport(bus, FAST, cert_provider=StaticCertProvider(pki.client_bundle()),
+                             browser=browser_for(hub))
+    await t.start()
+    yield t
+    await t.stop()
+
+
+async def until(pred, timeout=2.0):
+    end = asyncio.get_running_loop().time() + timeout
+    while not pred():
+        if asyncio.get_running_loop().time() > end:
+            raise AssertionError("condition not met")
+        await asyncio.sleep(0.01)
+
+
+def test_config_defaults():
+    c = CentralMipsConfig.from_dict({})
+    assert c.enabled and c.host is None and c.client_id is None and c.request_timeout > 0
+    assert CentralMipsConfig.from_dict({"port": 1, "junk": 2, "host": None}).port == 1
+
+
+async def test_zero_config_waits_for_cert_then_connects(hub, pki):
+    """No fields at all; the cloud account sync fills the cert slot later."""
+    bus = EventBus()
+    browser = browser_for(hub)
+    t = CentralMipsTransport(bus, browser=browser)  # browse-only discovery is injected for the test
+    assert isinstance(t.cert_provider, CertSlot)
+    await t.start()
+    try:
+        assert t.state == "waiting_certs" and not t.connected and hub.connects == 0
+        assert browser.calls == 0  # no network until there is a cert
+        t.cert_provider.set(pki.client_bundle("900000042"))
+        await until(lambda: t.connected)
+        assert t.endpoint == ("127.0.0.1", hub.port)
+        assert hub.client_ids[-1] == "900000042"
+        assert t.can_reach("1001") and not t.can_reach("1002") and not t.can_reach("9")
+    finally:
+        await t.stop()
+
+
+async def test_default_constructor_has_no_required_fields():
+    t = CentralMipsTransport(EventBus())
+    assert t.kind is TransportKind.CENTRAL_MIPS and t.supports_push
+    assert t.config == CentralMipsConfig()
+
+
+async def test_disabled(pki, hub):
+    t = CentralMipsTransport(EventBus(), {"enabled": False},
+                             cert_provider=StaticCertProvider(pki.client_bundle()), browser=browser_for(hub))
+    await t.start()
+    assert t.state == "disabled" and hub.connects == 0
+    await t.stop()
+
+
+async def test_no_hub_found_then_appears(pki, hub):
+    browser = FakeBrowser([])
+    t = CentralMipsTransport(EventBus(), FAST, cert_provider=StaticCertProvider(pki.client_bundle()),
+                             browser=browser)
+    await t.start()
+    try:
+        assert t.state == "no_hub"
+        browser.packets = browser_for(hub).packets
+        await until(lambda: t.connected)
+    finally:
+        await t.stop()
+
+
+async def test_list_devices_and_bus(tr, hub):
+    seen = []
+    tr.bus.subscribe(B.DEVICES, seen.append)
+    devs = await tr.list_devices()
+    assert {d.did for d in devs} == {"1001", "1002"}
+    lamp = next(d for d in devs if d.did == "1001")
+    assert lamp.model == "yeelink.light.fake" and lamp.urn == "urn:fake:light:1" and lamp.online
+    assert seen and seen[0][0] is TransportKind.CENTRAL_MIPS
+    subs = next(iter(hub.subs.values()))
+    assert f"{tr.client_id}/reply" in subs
+    assert f"{tr.client_id}/appMsg/notify/iot/1001/property/#" in subs
+
+
+async def test_get_props(tr):
+    vals = await tr.get_props([PropKey("1001", 2, 1), PropKey("1001", 2, 2), PropKey("1001", 9, 9)])
+    assert [(v.value, v.code) for v in vals] == [(True, 0), (50, 0), (None, -704030013)]
+    assert all(v.source is TransportKind.CENTRAL_MIPS for v in vals)
+    assert tr.health.rtt_ms_ewma is not None and tr.health.rtt_ms_ewma < 1000
+
+
+async def test_set_props(tr, hub):
+    out = await tr.set_props([PropValue(PropKey("1001", 2, 1), False), PropValue(PropKey("1001", 5, 5), 1)])
+    assert [o.code for o in out] == [0, -704030013]
+    assert hub.props[("1001", 2, 1)] is False
+    method, payload = hub.requests[-1]
+    assert method == "proxy/set" and payload["rpc"]["method"] == "set_properties"
+    assert await tr.set_props([]) == []
+
+
+async def test_call_action(tr, hub):
+    res = await tr.call_action(ActionCall("1001", 3, 4, ("a", 1)))
+    assert res == {"code": 0, "out": [4, "a", 1]}
+    assert hub.requests[-1][0] == "proxy/rpcReq"
+
+
+async def test_unknown_device_not_supported(tr):
+    with pytest.raises(NotSupported):
+        await tr.get_props([PropKey("nope", 1, 1)])
+
+
+async def test_timeout(tr, hub):
+    hub.mute.add("proxy/get")
+    with pytest.raises(TransportError):
+        await tr.get_props([PropKey("1001", 2, 1)])
+    hub.mute.clear()
+    hub.mute.add("proxy/rpcReq")
+    with pytest.raises(TransportError):
+        await tr.call_action(ActionCall("1001", 1, 1))
+    assert tr.health.errors >= 2 and not tr._pending
+
+
+async def test_partial_timeout(tr, hub, monkeypatch):
+    orig = hub._answer
+    calls = {"n": 0}
+
+    async def handle_once(w, topic, raw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            return
+        await FakeHub._handle(hub, w, topic, raw)
+
+    monkeypatch.setattr(hub, "_handle", handle_once)
+    vals = await tr.get_props([PropKey("1001", 2, 1), PropKey("1001", 2, 2)])
+    assert sorted(v.code for v in vals) == [CODE_TIMEOUT, 0]
+    assert orig
+
+
+async def test_push_property_and_event(tr, hub):
+    props, events = [], []
+    tr.bus.subscribe(B.PROP, props.append)
+    tr.bus.subscribe(B.EVENT, events.append)
+    cid = tr.client_id
+    await hub.push(f"{cid}/appMsg/notify/iot/1001/property/2.1",
+                   {"params": {"did": "1001", "siid": 2, "piid": 1, "value": False}})
+    await hub.push(f"{cid}/appMsg/notify/iot/1001/event/4.1",
+                   {"payload": '{"did":"1001","siid":4,"eiid":1,"arguments":[{"piid":1,"value":3}]}'})
+    await hub.push(f"{cid}/appMsg/notify/iot/1001/property/bad", {"value": 1})
+    await until(lambda: props and events)
+    assert props[0].key == PropKey("1001", 2, 1) and props[0].value is False
+    assert props[0].source is TransportKind.CENTRAL_MIPS
+    assert (events[0].siid, events[0].eiid) == (4, 1) and events[0].args == [{"piid": 1, "value": 3}]
+    assert len(props) == 1
+
+
+async def test_devlist_change_refreshes(tr, hub):
+    avail = []
+    tr.bus.subscribe(B.AVAILABILITY, avail.append)
+    hub.devices["1003"] = {"name": "New", "model": "m.fake", "online": True}
+    hub.devices["1002"]["online"] = True
+    await hub.push(f"{tr.client_id}/appMsg/devListChange", {"devList": ["1003"]})
+    await until(lambda: tr.can_reach("1003"))
+    assert ("1003", True, TransportKind.CENTRAL_MIPS) in avail
+    assert ("1002", True, TransportKind.CENTRAL_MIPS) in avail
+    await until(lambda: any("1003/property" in f for f in next(iter(hub.subs.values()))))
+
+
+async def test_reconnect_after_link_loss(tr, hub):
+    avail = []
+    tr.bus.subscribe(B.AVAILABILITY, avail.append)
+    before = hub.connects
+    await hub.kick()
+    await until(lambda: ("1001", False, TransportKind.CENTRAL_MIPS) in avail)
+    await until(lambda: tr.connected and hub.connects > before, timeout=3)
+    vals = await tr.get_props([PropKey("1001", 2, 2)])
+    assert vals[0].value == 50
+
+
+async def test_not_connected_raises(pki):
+    t = CentralMipsTransport(EventBus(), {**FAST, "host": "127.0.0.1", "port": 1},
+                             cert_provider=StaticCertProvider(pki.client_bundle()))
+    await t.start()
+    try:
+        assert not t.connected and not t.can_reach("1001")
+        with pytest.raises(TransportError):
+            await t.get_props([PropKey("1001", 2, 1)])
+    finally:
+        await t.stop()
+
+
+async def test_untrusted_hub_rejected(pki):
+    other = Pki()  # different CA
+    h = FakeHub(other.server_context())
+    await h.start()
+    t = CentralMipsTransport(EventBus(), {**FAST, "host": "127.0.0.1", "port": h.port},
+                             cert_provider=StaticCertProvider(pki.client_bundle()))
+    try:
+        await t.start()
+        assert not t.connected and h.connects == 0
+    finally:
+        await t.stop()
+        await h.stop()
+
+
+async def test_other_home_hub_rejected(pki):
+    key, cert = pki.issue("mips.2999999.cccc.1")
+    h = FakeHub(pki.server_context(key, cert))
+    await h.start()
+    t = CentralMipsTransport(EventBus(), {**FAST, "host": "127.0.0.1", "port": h.port},
+                             cert_provider=StaticCertProvider(pki.client_bundle()))
+    try:
+        await t.start()
+        assert not t.connected and "another home" in t.health.last_error
+    finally:
+        await t.stop()
+        await h.stop()
+
+
+async def test_secrets_not_logged(hub, pki, caplog):
+    caplog.set_level(logging.DEBUG)
+    bundle = pki.client_bundle()
+    t = CentralMipsTransport(EventBus(), FAST, cert_provider=StaticCertProvider(bundle),
+                             browser=browser_for(hub))
+    await t.start()
+    await t.get_props([PropKey("1001", 2, 1)])
+    await t.stop()
+    text = caplog.text + repr(bundle)
+    assert "PRIVATE KEY" not in text and "BEGIN CERTIFICATE" not in text
+
+
+async def test_stop_fails_pending(tr, hub):
+    hub.mute.add("proxy/get")
+    task = asyncio.create_task(tr.get_props([PropKey("1001", 2, 1)]))
+    await asyncio.sleep(0.05)
+    await tr.stop()
+    with pytest.raises(TransportError):
+        await task
+    assert tr.state != "connected"
