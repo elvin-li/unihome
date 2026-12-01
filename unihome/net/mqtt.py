@@ -184,7 +184,8 @@ def build_publish(topic: str, payload: bytes, qos: int = 0, packet_id: int = 0,
 
 
 def valid_publish_topic(topic: str) -> bool:
-    return bool(topic) and not any(c in topic for c in "+#\x00")
+    """Not empty and no wildcard (the central hub path has always accepted anything else)."""
+    return bool(topic) and "+" not in topic and "#" not in topic
 
 
 def build_ack(kind: int, packet_id: int) -> bytes:
@@ -239,6 +240,8 @@ def parse_publish(header: int, body: bytes, version: int = 4) -> Publish:
         raise MqttError("short PUBLISH topic")
     topic = body[2:idx].decode("utf-8", "replace")
     qos = (header >> 1) & 0x03
+    if qos == 3:
+        raise MqttError("bad PUBLISH QoS 3")
     pid = None
     if qos:
         if len(body) < idx + 2:

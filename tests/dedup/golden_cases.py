@@ -185,7 +185,8 @@ async def central_codec() -> dict[str, Any]:
         (("cid", 30, None, "p"), {}), (("c", 65535, "u", "p"), {"version": 5})]]
     pubs = [(("a/b", b"x"), {}), (("a/b", b"x", 1, 7), {}), (("a/b", b"x", 2, 9), {"version": 5}),
             (("a", b"", 0, 0, True), {}), (("a", b"p", 1, 3, True), {"version": 5}),
-            (("a/+", b""), {}), (("#", b""), {}), (("", b""), {}), (("a", b"", 3), {}), (("a", b"", -1), {})]
+            (("a/+", b""), {}), (("#", b""), {}), (("", b""), {}), (("a", b"", 3), {}), (("a", b"", -1), {}),
+            (("a\x00b", b"x"), {})]
     res["publish"] = [call(c.build_publish, *a, **k, mod=c) for a, k in pubs]
     res["ack"] = [call(c.build_ack, k, p) for k in (c.PUBACK, c.PUBREC, c.PUBREL, c.PUBCOMP) for p in (1, 65535)]
     res["sub"] = [call(c.build_subscribe, p, f, v, mod=c) for p, f, v in [
@@ -249,6 +250,8 @@ async def xhub_codec() -> dict[str, Any]:
     res["topic"] = [x.topic_matches(f, t) for f, t in FILTER_MATRIX]
     res["read"] = await read_all(x.read_packet, x)
     res["auth"] = [issubclass(x.AuthError, x.MqttError), x.MqttError("m", code=3).code]
+    cl = x.MqttClient("127.0.0.1", 1, client_id="v")
+    res["publish_check"] = [await acall(cl.publish, t, b"", mod=x) for t in ["", "a+", "a/#", "a\x00", "ok"]]
     return res
 
 

@@ -111,7 +111,7 @@ class MqttClient:
             raise MqttError("subscription refused by broker")
 
     async def publish(self, topic: str, payload: bytes, *, retain: bool = False) -> None:
-        if not _n.valid_publish_topic(topic):
+        if not _n.valid_publish_topic(topic) or "\x00" in topic:
             raise ValueError("invalid publish topic")
         if not self.is_open:
             raise MqttError("not connected")

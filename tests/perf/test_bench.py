@@ -147,3 +147,21 @@ def test_best_of_merges_runs():
     m = common.best_of([a, b])
     assert m["lat"] == {"p50": 1.0, "p99": 30.0}      # whole summary from the best run
     assert m["per_s"] == 300.0 and m["candidates_us"] == 40.0 and m["note"] == "x"
+
+
+def test_scale_child_measures_setup_rss_and_idle():
+    from bench import scale
+
+    res = scale.run_sizes([10], idle=0.5)["10"]
+    assert "error" not in res, res.get("error")
+    assert res["devices"] == 10 and res["entities"] == 50          # 5 entities per fake device
+    assert 0 < res["start_cpu_ms"] < 30000 and res["ready_ms"] >= res["start_cpu_ms"] * 0.5
+    assert res["rss_after_setup_mb"] >= res["rss_after_imports_mb"] > 10
+    assert res["push_only_idle"]["loop_wakeups_per_s"] < 20
+    assert "profile_top" not in res
+
+
+def test_cli_knows_the_scale_group():
+    from bench.__main__ import GROUPS
+
+    assert "scale" in GROUPS

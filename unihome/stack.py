@@ -565,7 +565,12 @@ class Stack:
                     else:
                         self.router.add_transport(t, priority=prio)
                     if self.started:
-                        await t.start()
+                        try:
+                            await t.start()
+                        except Exception as exc:   # keep it, like router.start does
+                            _LOG.warning("transport %s failed to start: %s", t.kind.value,
+                                         type(exc).__name__)
+                            self.warnings.append(f"{t.kind.value} failed to start: {type(exc).__name__}")
                 added.append(t.kind)
             if self.ble is not None and hasattr(self.ble, "forget_cache"):
                 self.ble.forget_cache()
