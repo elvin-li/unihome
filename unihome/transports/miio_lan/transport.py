@@ -584,7 +584,12 @@ class MiioLanTransport(Transport):
         parallel = len(chunks) > 1 and self.max_inflight > 1 and dev.parallel_ok
         if not parallel:
             for chunk in chunks:
-                part = await self._get_chunk(dev, chunk)
+                try:
+                    part = await self._get_chunk(dev, chunk)
+                except TransportError:
+                    if len(chunk) > 4 and dev.last_hello is not None:
+                        dev.batch_size = 4
+                    raise
                 if part is None:
                     return await self._get_legacy(dev, uniq)
                 out.update(part)
@@ -612,10 +617,6 @@ class MiioLanTransport(Transport):
             if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_map:
                 dev.legacy = True
                 return None
-            raise
-        except TransportError:
-            if len(chunk) > 4 and dev.last_hello is not None:
-                dev.batch_size = 4
             raise
         dev.legacy = False
         return self._match(dev, chunk, result, with_value=True)
