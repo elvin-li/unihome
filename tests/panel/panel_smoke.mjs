@@ -59,7 +59,7 @@ el._setDevices({ devices, rooms: ["R"] });
 const F0 = { homes: ["H"], rooms: { mode: "include", items: ["R"] }, connection: { mode: "exclude", items: [] }, models: { mode: "exclude", items: [] }, devices: { mode: "exclude", items: ["2"] }, logic: "or" };
 el._s.flt = { saved: F0, draft: JSON.parse(JSON.stringify(F0)), preview: { total: 2, included: 1 },
   choices: { homes: [{ value: "H", count: 2 }], rooms: [{ value: "R", count: 1 }], connection: [{ value: "wifi", count: 1 }, { value: "ble", count: 1 }], models: [{ value: "<b>x</b>", count: 1 }], devices: [{ did: "1", name: "<b>x</b>", room: "R" }] } };
-for (const page of ["overview", "devices", "import", "hubs", "cloud", "keys", "logs", "settings"]) {
+for (const page of ["devices", "paths", "import", "hubs", "root", "cloud", "keys", "logs", "settings"]) {
   for (const lang of ["zh", "en"]) {
     el._s.langPref = lang;
     const html = el[`_p_${page}`]();
@@ -69,12 +69,36 @@ for (const page of ["overview", "devices", "import", "hubs", "cloud", "keys", "l
   }
 }
 el._s.expanded.add("1");
-assert.match(el._p_devices(), /data-a="pathset"/);
+assert.match(el._p_paths(), /data-a="pathset"/);
+// simple view: rooms -> cards, live controls only, one badge, no path picker
+const simple = el._p_devices();
+assert.doesNotMatch(simple, /data-a="pathset"|data-a="expand"|data-a="spec_refresh"/);
+assert.match(simple, /<section class="room"><h2>R</);
+assert.match(simple, /class="badge local" title="xiaomihub/);
+assert.match(simple, /class="badge none"/);
+el._s.devices[0].badge = { locality: "cloud", code: "local_down", why: "<script>x</script> lan timed out", order: ["cloud_http", "xiaomihub"] };
+const withWhy = el._p_devices();
+assert.match(withWhy, /class="badge cloud" title="xiaomihub: &lt;script&gt;x&lt;\/script&gt; lan timed out\nOrder tried: cloud_http → xiaomihub"/);
+el._s.langPref = "zh";
+assert.match(el._p_devices(), />云端</);
+el._s.devices[0].badge = { locality: "local", code: "pinned", order: [] };
+assert.match(el._p_devices(), /title="已手动固定到 xiaomihub\n尝试顺序: xiaomihub → cloud_http"/);
+el._s.langPref = "en";
+// routes: new and legacy paths
+assert.equal(P.viewFromPath("/devices"), "devices");
+assert.equal(P.viewFromPath("/advanced/logs"), "logs");
+assert.equal(P.viewFromPath("/advanced"), "paths");
+assert.equal(P.viewFromPath("/hubs"), "hubs");
+assert.equal(P.viewFromPath("/overview"), "paths");
+assert.equal(P.viewFromPath("/nope"), "");
+assert.equal(P.localityOf({ path: "cloud_http", kind: "cloud_http" }), "cloud");
+assert.equal(P.localityOf({ path: "miio_lan", kind: "miio_lan" }), "local");
+assert.equal(P.localityOf({}), "none");
 // wizard: execute stays disabled until the exact confirm word
 el._s.wiz = { step: 3, host: "h", model: "", det: null, plan: { confirm_token: "I-UNDERSTAND", steps: [] }, confirm: "i-understand", result: null };
-assert.match(el._p_hubs(), /data-a="wiz_exec" disabled/);
+assert.match(el._p_root(), /data-a="wiz_exec" disabled/);
 el._s.wiz.confirm = "I-UNDERSTAND";
-assert.doesNotMatch(el._p_hubs(), /data-a="wiz_exec" disabled/);
+assert.doesNotMatch(el._p_root(), /data-a="wiz_exec" disabled/);
 await el._act("wiz_exec", { dataset: {} });
 assert.deepEqual(sent, ["unihome/root_execute"]);
 el._s.wiz.confirm = "nope"; sent.length = 0;

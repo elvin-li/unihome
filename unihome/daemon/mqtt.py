@@ -161,7 +161,7 @@ class MqttClient:
         self._task = asyncio.create_task(self._run(), name="mqtt-client")
         try:
             await asyncio.wait_for(self._connected.wait(), timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             _LOG.warning("MQTT not connected after %.0fs; will keep retrying", timeout)
 
     async def stop(self) -> None:
@@ -207,7 +207,7 @@ class MqttClient:
             if fut is not None:
                 await asyncio.wait_for(fut, timeout)
             return True
-        except (OSError, asyncio.TimeoutError, MqttError):
+        except (TimeoutError, OSError, MqttError):
             return False
         finally:
             self._acks.pop(pid, None)
@@ -308,7 +308,7 @@ class MqttClient:
                         await reader_task
             except asyncio.CancelledError:
                 raise
-            except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, MqttError, ssl.SSLError) as exc:
+            except (TimeoutError, OSError, asyncio.IncompleteReadError, MqttError, ssl.SSLError) as exc:
                 if not self._stopping:
                     _LOG.warning("MQTT connection lost: %s", exc or type(exc).__name__)
             finally:
@@ -333,7 +333,7 @@ class MqttClient:
         try:
             await self._send(packet(SUBSCRIBE, 2, body))
             await asyncio.wait_for(fut, 5)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise MqttError("SUBACK timeout") from None
         finally:
             self._acks.pop(pid, None)

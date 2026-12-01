@@ -1,0 +1,94 @@
+"""Release packaging: versions agree, HACS files are valid, the zip is installable."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = ROOT / "custom_components" / "unihome" / "manifest.json"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def build():
+    return _load("build_release_zip")
+
+
+def test_versions_agree():
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(rf'^version = "{re.escape(manifest["version"])}"$', pyproject, re.M)
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert f"## [{manifest['version']}]" in changelog
+
+
+def test_manifest_has_what_hassfest_and_hacs_need():
+    m = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    for key in ("domain", "name", "codeowners", "documentation", "issue_tracker",
+                "iot_class", "version", "config_flow", "integration_type"):
+        assert key in m, key
+    keys = list(m)
+    assert keys[:2] == ["domain", "name"]
+    assert keys[2:] == sorted(keys[2:])  # hassfest wants sorted keys after domain, name
+    assert m["codeowners"] and all(c.startswith("@") for c in m["codeowners"])
+
+
+def test_hacs_json():
+    h = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
+    assert h["name"] == "UniHome"
+    assert h["zip_release"] is True and h["filename"] == "unihome.zip"
+    assert re.fullmatch(r"\d{4}\.\d+\.\d+", h["homeassistant"])
+    assert (ROOT / "info.md").is_file()
+    brand = ROOT / "custom_components" / "unihome" / "brand"
+    assert (brand / "icon.png").is_file() and (brand / "logo.png").is_file()
+
+
+def test_zip_layout_and_stamped_manifest(build, tmp_path):
+    version = build.manifest_version()
+    out = build.build(f"v{version}", tmp_path / "unihome.zip")
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+        assert "manifest.json" in names and "__init__.py" in names
+        assert not any(n.startswith(("custom_components", "/")) for n in names)
+        assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
+        stamped = json.loads(z.read("manifest.json"))
+    assert stamped["requirements"] == [
+        f"unihome @ https://github.com/elvin-li/unihome/archive/refs/tags/v{version}.zip"
+    ]
+    # the repository manifest stays unchanged
+    assert json.loads(MANIFEST.read_text(encoding="utf-8"))["requirements"] == []
+
+
+def test_zip_is_reproducible(build, tmp_path):
+    tag = f"v{build.manifest_version()}"
+    a = build.build(tag, tmp_path / "a.zip").read_bytes()
+    b = build.build(tag, tmp_path / "b.zip").read_bytes()
+    assert a == b
+
+
+def test_tag_must_match_manifest(build, tmp_path):
+    with pytest.raises(SystemExit):
+        build.build("v9.9.9", tmp_path / "x.zip")
+
+
+def test_changelog_section():
+    sec = _load("changelog_section")
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    body = sec.section("0.1.0", text)
+    assert body.startswith("First public version.")
+    assert "## [" not in body
+    with pytest.raises(SystemExit):
+        sec.section("9.9.9", text)

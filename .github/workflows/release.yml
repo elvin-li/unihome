@@ -1,0 +1,38 @@
+name: release
+# Runs when a version tag is pushed. It never creates the tag itself.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest pytest-asyncio cryptography aiohttp ruff==0.17.6
+      - name: Lint and test
+        run: |
+          ruff check .
+          python -m pytest -q
+      - name: Build zip and release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python scripts/build_release_zip.py --tag "$TAG" --out dist/unihome.zip
+          python scripts/changelog_section.py "${TAG#v}" > dist/notes.md
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/unihome.zip \
+            --title "UniHome $TAG" \
+            --notes-file dist/notes.md \
+            --verify-tag

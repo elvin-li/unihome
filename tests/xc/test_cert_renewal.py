@@ -24,7 +24,7 @@ FAST = {"request_timeout": 0.5, "connect_timeout": 2.0, "reconnect_min": 0.05,
 
 
 def pem_valid_for(seconds: float) -> str:
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     key = ec.generate_private_key(ec.SECP256R1())
     cert = (x509.CertificateBuilder().subject_name(_name("mips.1.x.2")).issuer_name(_name("mips.1.x.2"))
             .public_key(key.public_key()).serial_number(x509.random_serial_number())

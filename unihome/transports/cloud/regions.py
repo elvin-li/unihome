@@ -38,7 +38,7 @@ class CloudEndpoints:
     mqtt_tls: bool = True
 
     @classmethod
-    def for_region(cls, region: str) -> "CloudEndpoints":
+    def for_region(cls, region: str) -> CloudEndpoints:
         r = check_region(region)
         return cls(
             region=r,
@@ -48,5 +48,5 @@ class CloudEndpoints:
             mqtt_host=f"{r}-ha.mqtt.io.mi.com",
         )
 
-    def with_overrides(self, **kw) -> "CloudEndpoints":
+    def with_overrides(self, **kw) -> CloudEndpoints:
         return replace(self, **kw)

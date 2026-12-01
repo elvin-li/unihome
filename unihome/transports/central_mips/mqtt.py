@@ -269,7 +269,7 @@ class MqttClient:
                                              version=self.version))
             await self._writer.drain()
             hdr, body = await asyncio.wait_for(read_packet(self._reader), timeout)
-        except (OSError, asyncio.IncompleteReadError, ssl.SSLError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, OSError, asyncio.IncompleteReadError, ssl.SSLError) as exc:
             await self._abort()
             # TLS 1.3 servers check the client cert after the handshake: a refused cert then
             # shows up as an alert on the first read or as the link closing before CONNACK.
@@ -305,7 +305,7 @@ class MqttClient:
         try:
             await self._send(data)
             return await asyncio.wait_for(fut, self.ack_timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MqttError(f"ack timeout for packet {pid}") from exc
         finally:
             self._pending.pop((kind, pid), None)
@@ -429,6 +429,6 @@ class MqttClient:
             try:
                 self._writer.close()
                 await asyncio.wait_for(self._writer.wait_closed(), 1.0)
-            except (OSError, asyncio.TimeoutError, ssl.SSLError, RuntimeError):
+            except (TimeoutError, OSError, ssl.SSLError, RuntimeError):
                 pass
         self._writer = self._reader = None

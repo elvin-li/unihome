@@ -138,7 +138,7 @@ class MqttClient:
                                         password=self._pw, keepalive=self._keepalive))
             await self._w.drain()
             ptype, _, body = await asyncio.wait_for(read_packet(self._r), self._connect_timeout)
-        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ssl.SSLError) as exc:
+        except (TimeoutError, OSError, asyncio.IncompleteReadError, ssl.SSLError) as exc:
             await self._shutdown(exc)
             raise MqttError(f"connect failed: {type(exc).__name__}") from exc
         if ptype != 2 or len(body) < 2:
@@ -161,7 +161,7 @@ class MqttClient:
         try:
             await self._send(build_subscribe(pid, filters))
             codes = await asyncio.wait_for(fut, timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MqttError("SUBACK timeout") from exc
         finally:
             self._subacks.pop(pid, None)
@@ -178,7 +178,7 @@ class MqttClient:
             try:
                 self._w.write(b"\xe0\x00")
                 await asyncio.wait_for(self._w.drain(), 1.0)
-            except (OSError, asyncio.TimeoutError):
+            except (TimeoutError, OSError):
                 pass
         await self._shutdown(None)
 
@@ -209,7 +209,7 @@ class MqttClient:
             w.close()
             try:
                 await asyncio.wait_for(w.wait_closed(), 1.0)
-            except (OSError, asyncio.TimeoutError, ssl.SSLError):
+            except (TimeoutError, OSError, ssl.SSLError):
                 pass
 
     async def _read_loop(self) -> None:

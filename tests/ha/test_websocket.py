@@ -250,7 +250,7 @@ class _Status:
 
 
 class FakeLogin:
-    instances: list["FakeLogin"] = []
+    instances: list[FakeLogin] = []
 
     def __init__(self, region, store):
         self.region, self.store, self.state = region, store, "pending"
