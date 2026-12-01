@@ -1,0 +1,372 @@
+"""Lumi LAN protocol (UDP 9898) transport for hubs that offer it.
+
+Protocol facts (public Aqara/lumi "LAN communication protocol" document):
+
+* Hubs multicast ``heartbeat`` (with a rolling 16-char ``token``) and ``report``
+  frames to 224.0.0.50:9898. Commands go unicast to ``hub:9898``.
+* ``get_id_list`` (v1) / ``discovery`` (v2) list sub-device sids; ``read`` returns a
+  ``read_ack`` (``read_rsp`` in v2) with the device's attributes.
+* ``write`` needs ``key`` = hex(AES-128-CBC(key=hub LAN password, iv=fixed, token)).
+* ``whois`` to 224.0.0.50:4321 is answered by ``iam`` (used only by active discovery).
+
+The LAN password is a secret: it is only held in memory, never logged or put in
+``repr``/errors. Sockets are injected via :class:`LanSocket`, so tests never open one.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import socket
+import struct
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
+from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
+from unihome.transports.base import NotSupported, Transport, TransportError
+
+from .converters import LumiLanConverter, lan_attrs, lan_did, lan_sid
+
+_LOG = logging.getLogger(__name__)
+
+LAN_PORT = 9898
+MULTICAST_GROUP = "224.0.0.50"
+WHOIS_PORT = 4321
+_IV = bytes.fromhex("17996d093d28ddb3ba695a2e6f58562e")
+
+Addr = tuple[str, int]
+LanHandler = Callable[[dict[str, Any], Addr], None]
+
+#: The router has no Aqara kind yet (see docs/contract-requests/platforms.md);
+#: LAN UDP is closest to miio LAN in latency and priority.
+LAN_KIND = TransportKind.MIIO_LAN
+
+
+def lan_key(password: str, token: str) -> str:
+    """Write key for the current heartbeat token. Both inputs are 16 ASCII chars."""
+    pw = password.encode("ascii")
+    tk = token.encode("ascii")
+    if len(pw) != 16 or len(tk) != 16:
+        raise ValueError("LAN password and token must be 16 characters")
+    enc = Cipher(algorithms.AES(pw), modes.CBC(_IV)).encryptor()
+    return (enc.update(tk) + enc.finalize()).hex()
+
+
+def encode(msg: Mapping[str, Any]) -> bytes:
+    return json.dumps(msg, separators=(",", ":")).encode("utf-8")
+
+
+def decode(data: bytes) -> dict[str, Any] | None:
+    try:
+        obj = json.loads(data.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+class LanSocket(Protocol):
+    def on_message(self, handler: LanHandler) -> None: ...
+
+    async def open(self) -> None: ...
+
+    async def send(self, msg: Mapping[str, Any], addr: Addr) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+class _Proto(asyncio.DatagramProtocol):
+    def __init__(self, owner: UdpLanSocket) -> None:
+        self.owner = owner
+
+    def datagram_received(self, data: bytes, addr: Any) -> None:
+        msg = decode(data)
+        if msg is not None and self.owner.handler is not None:
+            self.owner.handler(msg, (addr[0], addr[1]))
+
+
+class UdpLanSocket:
+    """Real socket: bound to ``bind:9898`` and joined to the multicast group (receive only)."""
+
+    def __init__(self, bind_host: str = "0.0.0.0", port: int = LAN_PORT,
+                 *, join_multicast: bool = True) -> None:
+        self.bind_host = bind_host
+        self.port = port
+        self.join_multicast = join_multicast
+        self.handler: LanHandler | None = None
+        self._transport: asyncio.DatagramTransport | None = None
+
+    def on_message(self, handler: LanHandler) -> None:
+        self.handler = handler
+
+    async def open(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        sock.bind((self.bind_host, self.port))
+        if self.join_multicast:
+            mreq = struct.pack("4s4s", socket.inet_aton(MULTICAST_GROUP), socket.inet_aton("0.0.0.0"))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        sock.setblocking(False)
+        loop = asyncio.get_running_loop()
+        self._transport, _ = await loop.create_datagram_endpoint(lambda: _Proto(self), sock=sock)
+
+    async def send(self, msg: Mapping[str, Any], addr: Addr) -> None:
+        if self._transport is None:
+            raise TransportError("LAN socket not open")
+        self._transport.sendto(encode(msg), addr)
+
+    async def close(self) -> None:
+        if self._transport is not None:
+            self._transport.close()
+            self._transport = None
+
+
+@dataclass(slots=True)
+class AqaraLanConfig:
+    host: str = ""
+    port: int = LAN_PORT
+    password: str | None = field(default=None, repr=False)   # LAN key; secret
+    proto: str = "1"                       # "1" (get_id_list/read_ack) or "2" (discovery/read_rsp)
+    hub_model: str = ""
+    timeout: float = 2.0
+    read_on_start: bool = True
+
+    def __repr__(self) -> str:  # never show the password
+        return f"AqaraLanConfig(host={self.host!r}, port={self.port}, proto={self.proto!r})"
+
+
+class AqaraLanTransport(Transport):
+    kind = LAN_KIND
+
+    def __init__(self, bus: EventBus, config: AqaraLanConfig, *,
+                 converter: LumiLanConverter | None = None,
+                 sock: LanSocket | None = None) -> None:
+        super().__init__(bus)
+        if not config.host:
+            raise ValueError("aqara lan transport needs a host")
+        self.config = config
+        self.converter = converter or LumiLanConverter()
+        self.sock: LanSocket = sock or UdpLanSocket()
+        self.devices: dict[str, DeviceInfo] = {}
+        self.cache: dict[tuple[str, int, int], PropValue] = {}
+        self.hub_sid: str | None = None
+        self.token: str | None = None
+        self._waiters: dict[tuple[str, str], list[asyncio.Future]] = {}
+        self._started = False
+
+    # -- lifecycle ---------------------------------------------------------
+    async def start(self) -> None:
+        self.sock.on_message(self._on_message)
+        self.health.state = "connecting"
+        await self.sock.open()
+        self._started = True
+        try:
+            sids = await self._list_sids()
+            if self.config.read_on_start:
+                for sid in sids:
+                    try:
+                        await self._read(sid)
+                    except TransportError:
+                        _LOG.debug("aqara lan: no read reply for %s", sid)
+        except TransportError:
+            self._started = False
+            await self.sock.close()
+            self.health.state = "error"
+            raise
+        self.health.connected = True
+        self.health.state = "connected"
+        self.bus.publish(DEVICES, (self.kind, list(self.devices.values())))
+
+    async def stop(self) -> None:
+        self._started = False
+        for futs in self._waiters.values():
+            for f in futs:
+                if not f.done():
+                    f.cancel()
+        self._waiters.clear()
+        await self.sock.close()
+        self.health.connected = False
+        self.health.state = "idle"
+
+    # -- discovery ---------------------------------------------------------
+    async def list_devices(self) -> list[DeviceInfo]:
+        return list(self.devices.values())
+
+    def can_reach(self, did: str) -> bool:
+        return did in self.devices
+
+    # -- control -----------------------------------------------------------
+    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+        keys = list(keys)
+        self._require()
+        for did in dict.fromkeys(k.did for k in keys):
+            if did in self.devices:
+                try:
+                    await self._read(lan_sid(did))
+                except TransportError:
+                    pass
+        out = []
+        for k in keys:
+            pv = self.cache.get((k.did, k.siid, k.piid))
+            out.append(pv if pv is not None else PropValue(key=k, value=None, code=-1, source=self.kind))
+        return out
+
+    async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
+        values = list(values)
+        if not values:
+            return []
+        self._require()
+        if not self.config.password:
+            raise NotSupported("aqara lan: no LAN password configured; read-only")
+        if not self.token:
+            raise TransportError("aqara lan: no heartbeat token yet")
+        by_did: dict[str, list[PropValue]] = {}
+        for v in values:
+            by_did.setdefault(v.key.did, []).append(v)
+        out: dict[tuple[str, int, int], PropValue] = {}
+        for did, vs in by_did.items():
+            dev = self.devices.get(did)
+            msg = self.converter.encode_set(did, vs, device=dev)
+            key = lan_key(self.config.password, self.token)
+            if self.config.proto == "2":
+                frame = {"cmd": "write", "sid": msg["sid"], "key": key, "params": msg["params"]}
+            else:
+                data = dict(msg["data"])
+                data["key"] = key
+                frame = {"cmd": "write", "sid": msg["sid"], "data": json.dumps(data, separators=(",", ":"))}
+                if "model" in msg:
+                    frame["model"] = msg["model"]
+            ack_cmd = "write_rsp" if self.config.proto == "2" else "write_ack"
+            reply = await self._request(frame, ack_cmd, msg["sid"])
+            attrs = lan_attrs(reply)
+            err = attrs.get("error") or reply.get("error")
+            for v in vs:
+                tup = (v.key.did, v.key.siid, v.key.piid)
+                if err:
+                    out[tup] = PropValue(key=v.key, value=v.value, code=-1, source=self.kind)
+                else:
+                    out[tup] = self.cache.get(tup) or PropValue(key=v.key, value=v.value, source=self.kind)
+        return [out[(v.key.did, v.key.siid, v.key.piid)] for v in values]
+
+    async def call_action(self, call: ActionCall) -> dict:
+        raise NotSupported("aqara lan has no actions")
+
+    @property
+    def supports_push(self) -> bool:
+        return True
+
+    # -- internals ---------------------------------------------------------
+    def _require(self) -> None:
+        if not self._started:
+            raise TransportError("aqara lan transport not started")
+
+    @property
+    def _addr(self) -> Addr:
+        return (self.config.host, self.config.port)
+
+    async def _list_sids(self) -> list[str]:
+        if self.config.proto == "2":
+            reply = await self._request({"cmd": "discovery"}, "discovery_rsp", None)
+            sids = []
+            for item in reply.get("dev_list") or []:
+                if isinstance(item, Mapping) and isinstance(item.get("sid"), str):
+                    sids.append(item["sid"])
+                    self._register(item["sid"], item.get("model"))
+        else:
+            reply = await self._request({"cmd": "get_id_list"}, "get_id_list_ack", None)
+            data = reply.get("data")
+            if isinstance(data, str):
+                try:
+                    data = json.loads(data)
+                except json.JSONDecodeError:
+                    data = []
+            sids = [s for s in (data or []) if isinstance(s, str)]
+            for s in sids:
+                self._register(s, None)
+        if isinstance(reply.get("sid"), str):
+            self.hub_sid = reply["sid"]
+        if isinstance(reply.get("token"), str):
+            self.token = reply["token"]
+        return sids
+
+    async def _read(self, sid: str) -> dict[str, Any]:
+        ack = "read_rsp" if self.config.proto == "2" else "read_ack"
+        return await self._request({"cmd": "read", "sid": sid}, ack, sid)
+
+    async def _request(self, msg: Mapping[str, Any], ack: str, sid: str | None) -> dict[str, Any]:
+        key = (ack, sid or "*")
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._waiters.setdefault(key, []).append(fut)
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        try:
+            await self.sock.send(msg, self._addr)
+            reply = await asyncio.wait_for(fut, self.config.timeout)
+        except TimeoutError:
+            self.health.errors += 1
+            self.health.last_error = f"timeout waiting for {ack}"
+            raise TransportError(f"aqara lan: timeout waiting for {ack}") from None
+        finally:
+            lst = self._waiters.get(key)
+            if lst and fut in lst:
+                lst.remove(fut)
+                if not lst:
+                    self._waiters.pop(key, None)
+        rtt = (loop.time() - t0) * 1000
+        h = self.health
+        h.rtt_ms_ewma = rtt if h.rtt_ms_ewma is None else h.rtt_ms_ewma * 0.8 + rtt * 0.2
+        h.last_ok = loop.time()
+        return reply
+
+    def _register(self, sid: str, short_model: Any) -> DeviceInfo:
+        did = lan_did(sid)
+        dev = self.devices.get(did)
+        full = self.converter.model_of({"model": short_model}, dev) if short_model else ""
+        if dev is None:
+            dev = DeviceInfo(did=did, model=full, parent_did=lan_did(self.hub_sid) if self.hub_sid else None,
+                             protocol="zigbee", online=None, extra={"lan_sid": sid})
+            self.devices[did] = dev
+        elif full and not dev.model:
+            dev.model = full
+        return dev
+
+    def _on_message(self, msg: dict[str, Any], addr: Addr) -> None:
+        cmd = msg.get("cmd")
+        sid = msg.get("sid") if isinstance(msg.get("sid"), str) else None
+        # Only trust frames from our hub (multicast is shared by every hub on the LAN).
+        if addr[0] != self.config.host:
+            return
+        # Only the hub's own heartbeat carries a token; sub-device heartbeats do not.
+        if cmd == "heartbeat" and isinstance(msg.get("token"), str):
+            if self.hub_sid is None and sid:
+                self.hub_sid = sid
+            if sid is None or sid == self.hub_sid:
+                self.token = msg["token"]
+        for key in ((str(cmd), sid or "*"), (str(cmd), "*")):
+            for fut in self._waiters.get(key, ()):
+                if not fut.done():
+                    fut.set_result(msg)
+        if sid and sid != self.hub_sid and cmd in ("report", "read_ack", "read_rsp", "heartbeat",
+                                                  "write_ack", "write_rsp"):
+            self._ingest(sid, msg)
+
+    def _ingest(self, sid: str, msg: dict[str, Any]) -> None:
+        dev = self._register(sid, msg.get("model"))
+        attrs = lan_attrs(msg)
+        attrs.pop("key", None)
+        if attrs:
+            dev.extra.setdefault("lan_attrs", {}).update(attrs)
+        props, events = self.converter.decode(msg, device=dev)
+        if dev.online is not True:
+            dev.online = True
+            self.bus.publish(AVAILABILITY, (dev.did, True, self.kind))
+        for pv in props:
+            self.cache[(pv.key.did, pv.key.siid, pv.key.piid)] = pv
+            self.bus.publish(PROP, pv)
+        for ev in events:
+            self.bus.publish(EVENT, ev)
