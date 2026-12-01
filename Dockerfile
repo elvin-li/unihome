@@ -16,10 +16,9 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     UNIHOME_HTTP_HOST=0.0.0.0
 RUN useradd --system --uid 10001 --user-group --no-create-home unihome \
-    && mkdir -p /config /usr/share/unihome \
+    && mkdir -p /config \
     && chown unihome:unihome /config
 COPY --from=build /install /usr/local
-COPY unihome/daemon/config.example.yaml /usr/share/unihome/config.example.yaml
 USER 10001:10001
 WORKDIR /config
 VOLUME /config
@@ -27,4 +26,4 @@ EXPOSE 8099
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD ["python", "-c", "import os,sys,urllib.request as u; sys.exit(0 if u.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('UNIHOME_HTTP_PORT','8099'), timeout=4).status==200 else 1)"]
 ENTRYPOINT ["unihome"]
-CMD ["run", "--config", "/config/unihome.yaml"]
+CMD ["run", "--config", "/config/unihome.json"]

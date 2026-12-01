@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 import aiohttp
 
-from unihome.daemon.config import ConfigError, load_config
+from unihome.daemon.config import ConfigError, default_path, load_config
 
 DEFAULT_URL = "http://127.0.0.1:8099"
 EXIT_OK, EXIT_API, EXIT_USAGE = 0, 1, 2
@@ -44,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
         return sp
 
     r = sub.add_parser("run", help="start the daemon")
-    r.add_argument("-c", "--config", help="config file (.yaml/.yml/.json); defaults plus env if omitted")
+    r.add_argument("-c", "--config", help="JSON config file (default: $UNIHOME_CONFIG, /config/unihome.json or ./unihome.json; missing file = defaults plus env)")
     r.add_argument("--demo", action="store_true", help="use in-memory fake devices; touches nothing real")
     r.add_argument("--log-level", help="override log_level")
 
@@ -160,7 +160,7 @@ GENERIC_PLAN = (
     "Enable shell access using the gateway_root tool. This is a separate command that defaults to dry-run "
     "and needs --i-understand. UniHome never does it on startup.",
     "Install the in-gateway MQTT bridge and point it at your broker.",
-    "Add a 'gateway_root' entry under 'transports:' in the UniHome config with the gateway address.",
+    "Add a 'gateway_root' entry under \"transports\" in the UniHome JSON config with the gateway address.",
     "Verify with `unihome devices` and `unihome latency`.",
 )
 
@@ -191,7 +191,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from unihome.daemon.app import Daemon
     from unihome.daemon.demo import demo_stack_factory
 
-    cfg = load_config(args.config)
+    cfg = load_config(args.config or default_path())
     if args.log_level:
         cfg.log_level = args.log_level.upper()
     logging.basicConfig(level=getattr(logging, cfg.log_level, logging.INFO),
