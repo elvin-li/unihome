@@ -57,8 +57,15 @@ class RouterConfig:
 
     # adaptive read timeout: when another path is left to try, a read gives up on a path
     # after max(floor, timeout_p99_mult x its measured read p99), capped by the timeout
-    # above. Writes keep the cap: a write cut short can still land after the next one.
+    # above.
     adaptive_read_timeout: bool = True
+    # adaptive write timeout: the same for ``set_props`` (never actions), from the path's
+    # measured *write* p99 (per device, else per path) with at least ``write_timeout_floor``.
+    # A write cut short can still land after the next one, so after a cut the router keeps
+    # later writes for that device off the cut path and re-sends the newest values once
+    # the cut path's cap window has passed (see ``TransportRouter`` "ordering guard").
+    adaptive_write_timeout: bool = True
+    write_timeout_floor: float = 1.5
     timeout_p99_mult: float = 4.0
     timeout_min_samples: int = 20
     timeout_floor_by_kind: dict[TransportKind, float] = field(

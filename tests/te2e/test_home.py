@@ -192,13 +192,16 @@ async def test_hub_hangs_mid_write_fails_over_within_the_timeout(hass, home):
     assert home.world.state[("1001", 2, 2)] == 77
     assert calls(home, "gateway_root", "set", "1001") == 1
     assert 300 <= ms < 300 + once_ms("gateway_root"), ms
-    # each write pays one attempt timeout until the circuit opens (3 failures), then none
-    slow = [await timed(rt.async_set("1001", {(2, 2): v})) for v in (78, 79)]
-    assert all(300 <= x < 300 + once_ms("gateway_root") for x in slow), slow
-    fast = await timed(rt.async_set("1001", {(2, 2): 80}))
-    record("hub_hangs_after_circuit_open", write_ms=round(fast, 2), slow_ms=[round(x, 1) for x in slow])
-    assert home.world.state[("1001", 2, 2)] == 80 and fast < once_ms("gateway_root"), fast
-    assert rt.stack.router.explain("1001")["ops"]["write"]["paths"][-1]["circuit"] == "open"
+    # R8 ordering guard: inside the hub's cap window later writes skip the cut hub, so they
+    # pay no second timeout and cannot be overtaken by the cut write landing late
+    later = [await timed(rt.async_set("1001", {(2, 2): v})) for v in (78, 79, 80)]
+    record("hub_hangs_after_cut", write_ms=[round(x, 2) for x in later])
+    assert home.world.state[("1001", 2, 2)] == 80
+    assert all(x < once_ms("gateway_root") for x in later), later
+    assert calls(home, "xiaomihub", "set", "1001") == 2      # the first write and the cut one
+    hub_row = next(p for p in rt.stack.router.explain("1001")["ops"]["write"]["paths"]
+                   if p["name"] == "xiaomihub")
+    assert "write_guard" in hub_row["why"] and hub_row["rank"] > 0
 
 
 async def test_hub_hangs_mid_action_is_not_repeated_elsewhere(hass, home):

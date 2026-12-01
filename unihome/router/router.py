@@ -13,8 +13,21 @@ Semantics callers can rely on:
   after the working paths until the failures are ``failure_memory`` seconds old.
   Every ``explore_every``-th read tries an unmeasured or stale local path first.
 * Reads with another path left time out at max(kind floor, 4 x measured p99) and are
-  hedged into the next local path at the first path's measured p95. Writes and actions
-  use the configured cap and are never hedged.
+  hedged into the next local path at the first path's measured p95. Writes with another
+  path left time out at max(1.5 s, kind floor, 4 x measured write p99) once 20 writes are
+  measured (per device, else per path), never above the cap. Actions use the cap. Writes
+  and actions are never hedged.
+* Ordering guard: when a write times out on path A and then lands on path B, later writes
+  for that device skip A until A answers for the device again or A's cap window (cut time
+  + cap) has passed. A cut write can still land late on A; if a newer write changed the
+  same keys inside the window, the newest values are re-sent once when the window ends,
+  unless a push or read seen after the newer write reports the newest value or a third
+  value (a physical change). A report of the cut value itself (the late landing) does not
+  stop the re-send.
+* Stall signal: a measured path with an attempt pending past its adaptive timeout, or
+  whose last attempt was cut there, goes after the working and demoted paths for every
+  device until it completes an attempt (or its cap has passed), so a hung hub costs one
+  stall in total rather than one per device.
 * ``explain(did)`` returns the order per op and why, plus a local/cloud badge.
 * ``NotSupported`` skips a path silently. Any other ``TransportError``, a
   timeout or an unexpected exception counts against the path's circuit breaker
@@ -61,6 +74,7 @@ _LOG = logging.getLogger(__name__)
 T = TypeVar("T")
 
 ROUTER_ERROR = -1  # PropValue.code for a prop the router could not get/set
+_NO_CAP_HOLD = 10.0  # guard / stall hold (s) for a path without a timeout cap
 
 #: Operations the router learns separately. ``event`` is observed on the bus, never routed.
 OPS = ("read", "write", "action", "event")
@@ -73,6 +87,18 @@ class NoRoute(TransportError):
 
 class _AttemptTimeout(TransportError):
     pass
+
+
+@dataclass(eq=False)
+class _WriteGuard:
+    """Ordering guard for one (device, path) after a write was cut on that path."""
+    did: str
+    path: str
+    until: float                                   # end of the cap window (router clock)
+    cut: dict[PropKey, Any]                        # values of the write that was cut
+    newest: dict[PropKey, tuple[Any, float]] = field(default_factory=dict)  # landed later
+    seen: dict[PropKey, tuple[Any, float]] = field(default_factory=dict)    # push / read
+    handle: asyncio.TimerHandle | None = None
 
 
 @dataclass(eq=False)
@@ -115,6 +141,11 @@ class TransportRouter:
         self._read_count: dict[str, int] = {}           # did -> routed reads (exploration)
         self._push: dict[tuple[TransportKind, str], tuple[float, int]] = {}  # (kind, did) -> (last, n)
         self._recent_events: dict[tuple[str, int, int], tuple[float, set]] = {}
+        self._guards: dict[str, dict[str, _WriteGuard]] = {}         # did -> path -> guard
+        self._inflight: dict[str, dict[int, tuple[float, float]]] = {}  # path -> (t0, threshold)
+        self._stall: dict[str, float] = {}             # path -> time an attempt was cut
+        self._seq = 0
+        self.resent_writes = 0                         # writes re-sent by the ordering guard
         unsubs = [bus.subscribe(AVAILABILITY, self._on_availability),
                   bus.subscribe(PROP, self._on_prop),
                   bus.subscribe(EVENT, self._on_event)]
@@ -210,6 +241,11 @@ class TransportRouter:
         pending = [b.done for b in self._last_batch.values() if not b.done.done()]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        for gs in self._guards.values():
+            for g in gs.values():
+                if g.handle is not None:
+                    g.handle.cancel()
+        self._guards.clear()
         self._unsub()
         res = await asyncio.gather(*(t.stop() for t in self._transports), return_exceptions=True)
         for t, r in zip(self._transports, res):
@@ -341,7 +377,11 @@ class TransportRouter:
         pushy: list[Transport] = []
         usable: list[Transport] = []
         demoted: list[Transport] = []
+        stalled: list[Transport] = []
+        guarded: list[Transport] = []
         blocked: list[Transport] = []
+        guards = self._guards.get(did) if op == "write" else None
+        check_stall = bool(self._stall or self._inflight)
         for t in reach:
             st = sts[id(t)]
             if st is BreakerState.OPEN:
@@ -357,6 +397,14 @@ class TransportRouter:
                 pushy.append(t)
                 if why is not None:
                     why[id(t)].append("push_fresh")
+            elif guards and self.name_of(t) in guards:
+                guarded.append(t)               # writes skip it (``_route``); shown last
+                if why is not None:
+                    why[id(t)].append("write_guard")
+            elif check_stall and self._stalled(t):
+                stalled.append(t)
+                if why is not None:
+                    why[id(t)].append("stalled")
             elif self._demoted(t, did, op):
                 demoted.append(t)
                 if why is not None:
@@ -366,8 +414,26 @@ class TransportRouter:
 
         ordered = pinned + self._by_latency(pushy, did, op, sts, why) \
             + self._by_latency(usable, did, op, sts, why) \
-            + self._by_latency(demoted, did, op, sts, why)
+            + self._by_latency(demoted, did, op, sts, why) \
+            + self._by_latency(stalled, did, op, sts, why) + guarded
         return [(t, sts[id(t)]) for t in ordered + blocked]
+
+    def _stalled(self, t: Transport) -> bool:
+        """True while ``t`` has an attempt pending past its adaptive timeout, or its last
+        attempt was cut at it and it has not completed one since (at most its cap)."""
+        name = self.name_of(t)
+        now = self._clock()
+        since = self._stall.get(name)
+        if since is not None:
+            if now - since <= (self.config.timeout_for(t.kind) or _NO_CAP_HOLD):
+                return True
+            del self._stall[name]
+        fl = self._inflight.get(name)
+        if fl:
+            for t0, th in fl.values():
+                if now - t0 > th:
+                    return True
+        return False
 
     def _by_latency(self, group: list[Transport], did: str, op: str,
                     sts: dict[int, BreakerState], why: dict[int, list[str]] | None) -> list[Transport]:
@@ -480,19 +546,41 @@ class TransportRouter:
 
     def _timeout_src(self, t: Transport, did: str, op: str,
                      has_next: bool) -> tuple[float | None, str]:
-        c = self.config
-        cap = c.timeout_for(t.kind)
-        if op != "read" or not has_next or not c.adaptive_read_timeout:
+        cap = self.config.timeout_for(t.kind)
+        if not has_next:
             return cap, "cap"
+        adaptive = self._adaptive(t, did, op)
+        if adaptive is None or (cap is not None and cap <= adaptive):
+            return cap, "cap"
+        return adaptive, "measured"
+
+    def _adaptive(self, t: Transport, did: str, op: str) -> float | None:
+        """Measured timeout (s) for a read or write on ``t``, uncapped, or None while the op
+        has fewer than ``timeout_min_samples`` samples (device window, then path window),
+        for actions, or when turned off."""
+        c = self.config
+        if op == "read":
+            if not c.adaptive_read_timeout:
+                return None
+            floor = c.timeout_floor(t.kind, self.name_of(t))
+        elif op == "write":
+            if not c.adaptive_write_timeout:
+                return None
+            floor = max(c.write_timeout_floor, c.timeout_floor(t.kind, self.name_of(t)))
+        else:
+            return None
         n = self.stats_name(t)
-        for ps in (self._op_stats.get((n, did, "read")), self._nop_stats.get((n, "read"))):
+        for ps in (self._op_stats.get((n, did, op)), self._nop_stats.get((n, op))):
             if ps is not None and ps.samples >= c.timeout_min_samples:
-                p99 = ps.p99() or 0.0
-                adaptive = max(c.timeout_floor(t.kind, self.name_of(t)), p99 * c.timeout_p99_mult / 1000.0)
-                if cap is not None and cap <= adaptive:
-                    return cap, "cap"
-                return adaptive, "measured"
-        return cap, "cap"
+                return max(floor, (ps.p99() or 0.0) * c.timeout_p99_mult / 1000.0)
+        return None
+
+    def _stall_threshold(self, t: Transport, did: str, op: str) -> float | None:
+        a = self._adaptive(t, did, op)
+        if a is None:
+            return None
+        cap = self.config.timeout_for(t.kind)
+        return a if cap is None else min(a, cap)
 
     async def _attempt(self, t: Transport, did: str, fn: Callable[[Transport], Awaitable[T]],
                        op: str = "read", timeout: float | None | str = "cap") -> T:
@@ -500,7 +588,14 @@ class TransportRouter:
         if timeout == "cap":
             timeout = self.config.timeout_for(t.kind)
         sname = self.stats_name(t)
+        name = self.name_of(t)
         t0 = self._clock()
+        th = self._stall_threshold(t, did, op)
+        tok = 0
+        if th is not None:
+            self._seq += 1
+            tok = self._seq
+            self._inflight.setdefault(name, {})[tok] = (t0, th)
         try:
             if timeout is not None:
                 res = await asyncio.wait_for(fn(t), timeout)
@@ -515,6 +610,8 @@ class TransportRouter:
             raise
         except TimeoutError as e:
             self._failed(t, did, op, br, "timeout", sname)
+            if th is not None:
+                self._stall[name] = self._clock()   # cut at (or past) its threshold
             raise _AttemptTimeout(f"{self.name_of(t)} timed out") from e
         except TransportError:
             self._failed(t, did, op, br, "error", sname)
@@ -523,9 +620,22 @@ class TransportRouter:
             self._failed(t, did, op, br, "error", sname)
             _LOG.warning("unexpected %s from %s", type(e).__name__, self.name_of(t))
             raise TransportError(f"{self.name_of(t)}: {type(e).__name__}") from e
+        finally:
+            if tok:
+                fl = self._inflight.get(name)
+                if fl is not None:
+                    fl.pop(tok, None)
+                    if not fl:
+                        del self._inflight[name]
         now = self._clock()
         ms = (now - t0) * 1000.0
         br.record_success()
+        if self._stall:
+            self._stall.pop(name, None)
+        if self._guards:
+            g = self._guards.get(did, {}).get(name)
+            if g is not None:
+                self._end_guard(g)                 # the cut path answers again
         sname = self._end_name(t, sname)
         for s in self._all_stats(t, did, op, sname):
             s.ok += 1
@@ -555,11 +665,18 @@ class TransportRouter:
         *,
         hedge: bool = False,
         timeout_failover: bool = True,
+        cuts: list[tuple[Transport, float]] | None = None,
     ) -> tuple[T, Transport]:
         kind_op = _OP_OF.get(op, "read")
         cands = self.candidates(did, kind_op)
         if not cands:
             raise NoRoute(f"{op} {did}: no transport can reach it")
+        if kind_op == "write" and self._guards:
+            gs = self._guards.get(did)
+            if gs:
+                kept = [t for t in cands if self.name_of(t) not in gs]
+                if kept:                              # ordering guard: skip the cut path
+                    cands = kept
         if kind_op == "read" and len(cands) > 1 and self.config.explore_every > 0:
             cands = self._explore(did, cands)
         queue = list(cands)
@@ -599,6 +716,8 @@ class TransportRouter:
                 except Exception as exc:
                     errors.append((t, exc))
                     _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
+                    if cuts is not None and _is_timeout(exc):
+                        cuts.append((t, self._clock()))
                     if not timeout_failover and _is_timeout(exc):
                         break
             return self._route_failed(op, did, errors, skipped)
@@ -718,7 +837,12 @@ class TransportRouter:
     async def _read(self, did: str, keys: list[PropKey]) -> list[PropValue]:
         res, t = await self._route(did, "get_props", lambda tr: tr.get_props(keys),
                                    hedge=self.config.hedge_reads)
-        return _align(keys, res, t.kind)
+        out = _align(keys, res, t.kind)
+        if self._guards and did in self._guards:
+            for pv in out:
+                if pv.code == 0:
+                    self._guard_seen(pv)
+        return out
 
     # ------------------------------------------------------------ writes
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
@@ -790,8 +914,11 @@ class TransportRouter:
                 for v in vals:
                     merged[v.key] = v
             send = list(merged.values())
+            cuts: list[tuple[Transport, float]] = []
+            sent_at = self._clock()
             try:
-                res, t = await self._route(b.did, "set_props", lambda tr: tr.set_props(send))
+                res, t = await self._route(b.did, "set_props", lambda tr: tr.set_props(send),
+                                           cuts=cuts)
             except BaseException as e:  # incl. CancelledError (R1 R1)
                 for _, f in items:
                     if not f.done():
@@ -802,6 +929,7 @@ class TransportRouter:
                 if not isinstance(e, Exception):
                     raise
                 return
+            self._guard_landed(b.did, send, res, t, cuts, sent_at)
             by_key = {pv.key: pv for pv in res}
             for vals, f in items:
                 if f.done():
@@ -829,6 +957,76 @@ class TransportRouter:
         last = self._last_batch.get(did)
         if last is not None and not last.done.done():
             await asyncio.shield(last.done)
+
+    # ------------------------------------------------------------ ordering guard
+    def _guard_landed(self, did: str, send: list[PropValue], res: list[PropValue],
+                      t: Transport, cuts: list[tuple[Transport, float]], sent_at: float) -> None:
+        """Bookkeeping after a write for ``did`` (routed at ``sent_at``) landed on ``t``."""
+        now = self._clock()
+        ok = {pv.key for pv in res if pv.code == 0}
+        gs = self._guards.get(did)
+        if gs:
+            for g in gs.values():
+                if now > g.until:
+                    continue
+                for v in send:
+                    if v.key in g.cut and v.key in ok:
+                        g.newest[v.key] = (v.value, sent_at)   # reports from here count
+        for ct, ts in cuts:
+            if ct is t:
+                continue
+            name = self.name_of(ct)
+            until = ts + (self.config.timeout_for(ct.kind) or _NO_CAP_HOLD)
+            gs = self._guards.setdefault(did, {})
+            g = gs.get(name)
+            if g is None:
+                g = gs[name] = _WriteGuard(did=did, path=name, until=until,
+                                           cut={v.key: v.value for v in send})
+            else:
+                g.until = max(g.until, until)
+                g.cut.update({v.key: v.value for v in send})
+                for v in send:
+                    g.newest.pop(v.key, None)
+            if g.handle is not None:
+                g.handle.cancel()
+            g.handle = asyncio.get_running_loop().call_later(
+                max(0.0, g.until - self._clock()), self._end_guard, g)
+
+    def _guard_seen(self, pv: PropValue) -> None:
+        gs = self._guards.get(pv.key.did)
+        if not gs:
+            return
+        now = self._clock()
+        for g in gs.values():
+            if pv.key in g.cut:
+                g.seen[pv.key] = (pv.value, now)
+
+    def _end_guard(self, g: _WriteGuard) -> None:
+        """Lift the guard; re-send the newest values the cut write could have clobbered."""
+        gs = self._guards.get(g.did)
+        if gs is None or gs.get(g.path) is not g:
+            return
+        del gs[g.path]
+        if not gs:
+            del self._guards[g.did]
+        if g.handle is not None:
+            g.handle.cancel()
+            g.handle = None
+        resend: list[PropValue] = []
+        for k, (val, ts) in g.newest.items():
+            old = g.cut.get(k)
+            if val == old:
+                continue                     # a late landing writes the same value
+            seen = g.seen.get(k)
+            if seen is not None and seen[1] >= ts and seen[0] != old:
+                continue                     # device already shows newest, or a physical change
+            resend.append(PropValue(key=k, value=val))
+        if not resend:
+            return
+        self.resent_writes += 1
+        _LOG.debug("re-sending %d value(s) to %s after a cut write on %s", len(resend), g.did, g.path)
+        fut = self._enqueue_write(g.did, resend)
+        fut.add_done_callback(lambda f: f.cancelled() or f.exception())
 
     # ------------------------------------------------------------ actions
     async def call_action(self, call: ActionCall) -> dict:
@@ -869,6 +1067,8 @@ class TransportRouter:
     def _on_prop(self, pv: Any) -> None:
         if isinstance(pv, PropValue):
             self._seen_push(pv.source, pv.key.did)
+            if self._guards and pv.code == 0:
+                self._guard_seen(pv)
 
     def _on_event(self, ev: Any) -> None:
         if not isinstance(ev, Event):
@@ -952,7 +1152,8 @@ class TransportRouter:
         A path row has ``name kind local rank circuit why p50_ms p95_ms latency_from
         samples fail_rate timeout_s timeout_from hedge_s push``. ``why`` codes: ``pinned``,
         ``push_fresh``, ``faster`` (moved ahead by the 2x rule), ``demoted_failures``,
-        ``circuit_open``, ``priority`` (kept its place), ``unmeasured``. A source row has
+        ``stalled`` (attempt pending past its adaptive timeout), ``write_guard`` (writes skip
+        it after a cut write), ``circuit_open``, ``priority`` (kept its place), ``unmeasured``. A source row has
         ``name kind local events late_p50_ms late_p95_ms last_age_s``. Sync, I/O-free.
         """
         c = self.config
