@@ -1,0 +1,267 @@
+"""Per-model BLE (MiBeacon) and Mesh catalogs (PARITY P1-1).
+
+Model data is the XG3 device catalog (:mod:`unihome.transports.gateway_root.converters.catalog`,
+MIT data, UniHome code). This module adds the BLE view of it:
+
+* :func:`decode_for_model` decodes one MiBeacon object the way the model's catalog entry says,
+  onto UniHome's fixed virtual BLE spec (:mod:`.objects`). Models or object ids the catalog does
+  not cover return ``None`` so the caller falls back to the generic decoder.
+* :func:`ble_entities` / :func:`mesh_entities` give per-model HA entity sets
+  (:class:`unihome.core.entities.EntityDesc`). BLE entities point at the virtual spec; Mesh
+  devices and Mesh groups speak MIoT, so their entities use the real ``(siid, piid)``.
+* :func:`ble_models` / :func:`mesh_models` list the catalog for the panel.
+
+Lookup accepts the product id (``1371``, ``"1371"``) or the MIoT model
+(``"miaomiaoce.sensor_ht.t2"``). Unknown Mesh models use the catalog's default Mesh entry
+(one switch on ``2.p.1``).
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from typing import Any
+
+from unihome.core.entities import EntityDesc, EventRef, Platform, PropRef
+from unihome.transports.gateway_root.converters import catalog as _cat
+from unihome.transports.gateway_root.converters import semantics as _sem
+
+from .objects import EVENTS, PROPS, Reading
+
+# catalog attribute -> virtual spec key (see objects.PROPS)
+ATTR_KEYS: dict[str, str] = {
+    "temperature": "temperature",
+    "humidity": "humidity",
+    "illuminance": "illuminance",
+    "moisture": "soil_moisture",
+    "conductivity": "conductivity",
+    "battery": "battery",
+    "formaldehyde": "formaldehyde",
+    "supply": "consumable",
+    "water_leak": "moisture_leak",
+    "smoke": "smoke",
+    "gas": "gas",
+    "idle_time": "no_motion_seconds",
+    "light": "bright",
+    "contact": "door_open",
+    "door": "door_open",
+    "opening": "door_open",
+    "lock": "locked",
+    "motion": "motion",
+    "occupancy": "motion",
+    "rssi": "rssi",
+    "power": "switch",
+    "sleep": "sleep",
+}
+# upstream convention is "on = unlocked"; the virtual spec says "locked"
+INVERTED = {"lock"}
+BINARY_KEYS = {"moisture_leak", "smoke", "gas", "bright", "door_open", "locked", "motion",
+               "switch", "sleep", "armed"}
+BINARY_CLASS = {"moisture_leak": "moisture", "smoke": "smoke", "gas": "gas", "bright": "light",
+                "door_open": "door", "locked": "lock", "motion": "motion", "switch": "power",
+                "sleep": None}
+SENSOR_ATTR = {"soil_moisture": "moisture", "consumable": "supply", "no_motion_seconds": "idle_time"}
+
+
+def lookup(model: str | int | None, *kinds: str) -> _cat.Profile | None:
+    hit = _cat.load().lookup(model)
+    if hit is None:
+        return None
+    prof, info = hit
+    if kinds and info.kind not in kinds:
+        return None
+    return prof
+
+
+def ble_profile(model: str | int | None) -> _cat.Profile | None:
+    return lookup(model, "ble")
+
+
+def mesh_profile(model: str | int | None, *, default: bool = True) -> _cat.Profile | None:
+    prof = lookup(model, "mesh", "mesh_group")
+    if prof is None and default:
+        prof = _cat.load().default("mesh")
+    return prof
+
+
+def is_mesh_group(model: str | int | None) -> bool:
+    return lookup(model, "mesh_group") is not None
+
+
+def ble_models() -> Iterator[_cat.ModelInfo]:
+    return _cat.load().models("ble")
+
+
+def mesh_models(*, groups: bool = True) -> Iterator[_cat.ModelInfo]:
+    yield from _cat.load().models("mesh")
+    if groups:
+        yield from _cat.load().models("mesh_group")
+
+
+# ------------------------------------------------------------------ decoding
+
+def _convs_for(prof: _cat.Profile, eid: int) -> list[_cat.Conv]:
+    return [c for c in prof.spec if c.mi == eid]
+
+
+def decode_for_model(model: str | int | None, eid: int, data: bytes) -> list[Reading] | None:
+    """Decode one object with the model's catalog entry; ``None`` when the catalog has none."""
+    prof = ble_profile(model)
+    if prof is None:
+        return None
+    convs = _convs_for(prof, eid)
+    if not convs:
+        return None
+    out: list[Reading] = []
+    seen: set[str] = set()
+    hexdata = data.hex()
+    for conv in convs:
+        attrs = _sem.decode(conv, hexdata)
+        action = attrs.pop("action", None)
+        if action is not None:
+            out.append(Reading("action", {"action": str(action)}, "event"))
+        if conv.attr == "action":
+            continue
+        for attr, value in attrs.items():
+            key = ATTR_KEYS.get(attr)
+            if key is None or key in seen or value is None:
+                continue
+            if attr in INVERTED and isinstance(value, bool):
+                value = not value
+            if key in BINARY_KEYS and not isinstance(value, bool):
+                continue
+            seen.add(key)
+            out.append(Reading(key, value, "prop"))
+            if key == "no_motion_seconds" and isinstance(value, (int, float)) and value > 0 \
+                    and "motion" not in seen:
+                seen.add("motion")
+                out.append(Reading("motion", False, "prop"))
+    return out
+
+
+# ------------------------------------------------------------------ entities
+
+def _ref(key: str) -> PropRef:
+    return PropRef(*PROPS[key])
+
+
+def _virtual_entities(prof: _cat.Profile) -> tuple[list[EntityDesc], set[str]]:
+    out: list[EntityDesc] = []
+    attrs: set[str] = set()
+    keys: set[str] = set()
+    for conv in prof.spec:
+        if not isinstance(conv.mi, int):
+            continue
+        produced = [conv.attr]
+        if conv.conv == "BLETempHumi":
+            produced = ["temperature", "humidity"]
+        elif conv.conv == "BLEKettle":
+            produced = ["power", "temperature"]
+        elif conv.conv == "BLEDoor":
+            produced = ["contact"]
+        for attr in produced:
+            key = ATTR_KEYS.get(attr)
+            if key is None or key in keys or key == "rssi":
+                continue
+            keys.add(key)
+            attrs.add(attr)
+            disabled = (conv.entity or {}).get("enabled") is False
+            if key in BINARY_KEYS:
+                dc = BINARY_CLASS.get(key)
+                # HA "lock" on = unlocked, virtual "locked" true = locked
+                inv = key == "locked"
+                out.append(EntityDesc(Platform.BINARY_SENSOR, attr, attr.replace("_", " ").capitalize(),
+                                      PROPS[key][0], props={"value": _ref(key)}, device_class=dc,
+                                      options={"invert": inv, "xg3": conv.conv}, disabled=disabled))
+            else:
+                name = SENSOR_ATTR.get(key, attr)
+                dc, unit, sc = _sem.SENSOR_CLASSES.get(name, (None, None, None))
+                opts: dict[str, Any] = {"xg3": conv.conv}
+                if sc:
+                    opts["state_class"] = sc
+                out.append(EntityDesc(Platform.SENSOR, attr, attr.replace("_", " ").capitalize(),
+                                      PROPS[key][0], props={"value": _ref(key)}, device_class=dc,
+                                      unit=unit, options=opts, disabled=disabled))
+    return out, attrs
+
+
+def _virtual_actions(prof: _cat.Profile) -> list[str]:
+    types: list[str] = []
+    for conv in prof.spec:
+        if not isinstance(conv.mi, int):
+            continue
+        if not (_sem.is_action(conv) or conv.attr == "action"):
+            continue
+        for t in _sem.event_types(conv):
+            if t not in types:
+                types.append(t)
+    return types
+
+
+def ble_entities(model: str | int | None) -> list[EntityDesc]:
+    """Entity set for a BLE model; ``[]`` when the catalog does not know it."""
+    prof = ble_profile(model)
+    if prof is None:
+        return []
+    out, attrs = _virtual_entities(prof)
+    # MIoT-addressed items (MiBeacon v2 devices that also report spec properties)
+    miot = replace(prof, spec=tuple(c for c in prof.spec
+                                    if not isinstance(c.mi, int) and c.attr not in attrs))
+    keys = {e.key for e in out}
+    out.extend(e for e in _sem.build_entities(miot) if e.key not in keys and e.platform is not Platform.EVENT)
+    act = _merge_actions(_virtual_actions(prof), _sem.action_entity(miot))
+    if act is not None:
+        out.append(act)
+    return out
+
+
+def _merge_actions(virtual: list[str], miot: EntityDesc | None) -> EntityDesc | None:
+    if not virtual and miot is None:
+        return None
+    events: dict[str, EventRef] = {}
+    event_map: dict[str, list[str]] = {}
+    types: list[str] = []
+    if virtual:
+        ref = EventRef(*EVENTS["action"])
+        events["event"] = ref
+        event_map[f"{ref.siid}.{ref.eiid}"] = list(virtual)
+        types.extend(virtual)
+    if miot is not None:
+        for ref in miot.events.values():
+            events["event" if not events else f"e{len(events)}"] = ref
+        for tag, ts in miot.options.get("event_map", {}).items():
+            event_map.setdefault(tag, []).extend(t for t in ts if t not in event_map[tag])
+            types.extend(t for t in ts if t not in types)
+    first = next(iter(events.values()))
+    opts: dict[str, Any] = {"event_types": types, "event_map": event_map, "event_type": types[0]}
+    if virtual:
+        opts["type_arg"] = 1   # (6, 2) args: piid 1 = action name
+    return EntityDesc(Platform.EVENT, "action", "Action", first.siid, events=events, options=opts)
+
+
+def mesh_entities(model: str | int | None, *, default: bool = True) -> list[EntityDesc]:
+    """Entity set for a Mesh device or Mesh group (MIoT addressed)."""
+    prof = mesh_profile(model, default=default)
+    if prof is None:
+        return []
+    ents = _sem.build_entities(prof)
+    if is_mesh_group(model):
+        for e in ents:
+            e.options.setdefault("group", True)
+    return ents
+
+
+def entities_for(model: str | int | None, protocol: str = "") -> list[EntityDesc]:
+    """Dispatch by protocol (``ble`` / ``mesh``) or, when empty, by the catalog kind."""
+    if protocol == "ble":
+        return ble_entities(model)
+    if protocol == "mesh":
+        return mesh_entities(model)
+    hit = _cat.load().lookup(model)
+    if hit is None:
+        return []
+    kind = hit[1].kind
+    if kind == "ble":
+        return ble_entities(model)
+    if kind in ("mesh", "mesh_group"):
+        return mesh_entities(model)
+    return []

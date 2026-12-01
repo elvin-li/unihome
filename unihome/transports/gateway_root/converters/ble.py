@@ -53,12 +53,20 @@ _EVENT: dict[int, tuple[int, int, Callable[[bytes], list[dict[str, Any]]]]] = {
 }
 
 
-def decode_ble_event(payload: bytes | str | dict) -> tuple[list[PropValue], list[Event]]:
+def decode_ble_event(payload: bytes | str | dict, *, model: str | int | None = None
+                     ) -> tuple[list[PropValue], list[Event]]:
     """Decode one ``miio/report`` ble_event frame.
 
     Returns ``(props, events)``. Unknown object ids are skipped (logged at
     debug), never guessed.
+
+    With ``model`` (MIoT model or BLE product id) the frame is decoded through the per-model
+    catalog (:mod:`unihome.ble.catalog`) onto the same virtual BLE spec the passive BLE adapter
+    uses (:mod:`unihome.ble.objects`), so one device has one set of keys whichever path saw it.
+    Objects the catalog does not cover then use the generic MiBeacon decoder.
     """
+    if model is not None and model != "":
+        return _decode_virtual(payload, model)
     data = _as_dict(payload)
     if data.get("method") != "_async.ble_event":
         return [], []
@@ -99,6 +107,38 @@ def decode_ble_event(payload: bytes | str | dict) -> tuple[list[PropValue], list
             )
         else:
             _LOG.debug("ble: unmapped object id %#06x on %s", eid, did)
+    return props, events
+
+
+def _decode_virtual(payload: bytes | str | dict, model: str | int) -> tuple[list[PropValue], list[Event]]:
+    from unihome.ble.catalog import decode_for_model
+    from unihome.ble.objects import decode_object, event_args
+
+    data = _as_dict(payload)
+    if data.get("method") != "_async.ble_event":
+        return [], []
+    params = data.get("params") or {}
+    did = (params.get("dev") or {}).get("did")
+    if not isinstance(did, str) or not did:
+        return [], []
+    props: list[PropValue] = []
+    events: list[Event] = []
+    for entry in params.get("evt", []) or []:
+        eid = entry.get("eid") if isinstance(entry, dict) else None
+        raw = _hex(entry.get("edata")) if isinstance(entry, dict) else None
+        if not isinstance(eid, int) or raw is None:
+            continue
+        readings = decode_for_model(model, eid, raw)
+        if readings is None:
+            readings = decode_object(eid, raw)
+        for r in readings:
+            s, i = r.spec_id
+            if r.kind == "prop":
+                props.append(PropValue(key=PropKey(did=did, siid=s, piid=i), value=r.value,
+                                       source=TransportKind.GATEWAY_ROOT))
+            else:
+                events.append(Event(did=did, siid=s, eiid=i, args=event_args(r.value, r.key),
+                                    source=TransportKind.GATEWAY_ROOT))
     return props, events
 
 
