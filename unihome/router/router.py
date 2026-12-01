@@ -421,7 +421,7 @@ class TransportRouter:
         for ps in (self._op_stats.get((n, did, "read")), self._nop_stats.get((n, "read"))):
             if ps is not None and ps.samples >= c.timeout_min_samples:
                 p99 = ps.p99() or 0.0
-                adaptive = max(c.timeout_floor(t.kind), p99 * c.timeout_p99_mult / 1000.0)
+                adaptive = max(c.timeout_floor(t.kind, n), p99 * c.timeout_p99_mult / 1000.0)
                 if cap is not None and cap <= adaptive:
                     return cap, "cap"
                 return adaptive, "measured"

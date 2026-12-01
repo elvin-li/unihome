@@ -340,3 +340,12 @@ async def test_snapshot_carries_badge(bus):
     await r.get_props([KEY])
     snap = r.snapshot()["d1"]
     assert snap["badge"] == "local" and snap["reason"]["code"] == "local_first"
+
+
+def test_timeout_floor_by_instance_name(bus):
+    cfg = RouterConfig(timeout_floor_by_name={"miio_lan#2": 0.3})
+    r, (hub, m1, m2) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), (K.MIIO_LAN, {}), config=cfg)
+    for t in (m1, m2):
+        _feed(r, t, "d1", "read", 1.0, n=20)
+    assert r.attempt_timeout(m1, "d1", "read", True) == 1.0
+    assert r.attempt_timeout(m2, "d1", "read", True) == 0.3

@@ -56,6 +56,8 @@ class RouterConfig:
     timeout_min_samples: int = 20
     timeout_floor_by_kind: dict[TransportKind, float] = field(
         default_factory=lambda: dict(DEFAULT_TIMEOUT_FLOOR))
+    # per-instance floor by router name ("miio_lan#2" for an Aqara LAN hub); wins over kind
+    timeout_floor_by_name: dict[str, float] = field(default_factory=dict)
 
     # hedged reads: when the first path has not answered after its measured read p95,
     # the next path is asked too and the first answer wins. Never for writes or actions.
@@ -82,7 +84,10 @@ class RouterConfig:
     def timeout_for(self, kind: TransportKind) -> float | None:
         return self.attempt_timeout_by_kind.get(kind, self.attempt_timeout)
 
-    def timeout_floor(self, kind: TransportKind) -> float:
+    def timeout_floor(self, kind: TransportKind, name: str = "") -> float:
+        f = self.timeout_floor_by_name.get(name)
+        if f is not None:
+            return f
         return self.timeout_floor_by_kind.get(kind, 1.0)
 
 
