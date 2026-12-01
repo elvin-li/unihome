@@ -1,10 +1,13 @@
 """Rooted-gateway wizard behind the panel: detect (read-only), plan (dry run), execute (gated).
 
-* ``detect`` lists gateways UniHome already knows (hub registry / cloud account) whose model
-  has a rooting plan. It sends nothing to the network.
-* ``plan`` returns the gwroot lane's :class:`RootPlan` with the token masked. Pure, no I/O.
-* ``execute`` runs only when the user typed the confirm word; on success the gateway is added
-  to the ``gateways`` setting so the gateway_root transport turns on after the reload.
+* ``detect`` and ``plan`` return the gwroot lane's panel dicts
+  (:mod:`unihome.transports.gateway_root.panel`). They send nothing to the network: the model
+  comes from UniHome's own device registry or from the user's hint.
+* ``execute`` re-checks the confirm word and rebuilds the plan **server side** from the host and
+  model through :meth:`RootManager.enable`, which injects the real token only at run time. The
+  ``plan`` dict the client sends back is only read for ``host``/``model``/``did``/``model_class``;
+  its commands are never used. On success the gateway is added to the ``gateways`` setting so the
+  gateway_root transport turns on after the reload.
 """
 from __future__ import annotations
 
@@ -14,10 +17,20 @@ from collections.abc import Callable
 from typing import Any
 
 from .const import ROOT_CONFIRM_WORD
+from .runtime import scrub
 
 _LOG = logging.getLogger(__name__)
 
 RunnerFactory = Callable[[str, str], Any]   # (method, host) -> ShellRunner
+MAX_OUTPUT = 2000
+
+# one representative model per gwroot class, for hosts UniHome does not know yet
+CLASS_MODEL = {
+    "multimode_gw1": "lumi.gateway.mgl03",
+    "multimode_gw2": "lumi.gateway.mcn001",
+    "aqara_hub": "lumi.gateway.aqcn02",
+    "router_rd08": "xiaomi.router.rd08",
+}
 
 
 class WizardError(Exception):
@@ -32,6 +45,12 @@ def _root_manager() -> Any:
     return RootManager()
 
 
+def _panel() -> Any:
+    from unihome.transports.gateway_root import panel
+
+    return panel
+
+
 def default_runner(method: str, host: str) -> Any:
     from unihome.transports.gateway_root import SshShell, TelnetShell
 
@@ -42,17 +61,8 @@ def default_runner(method: str, host: str) -> Any:
     return None
 
 
-def _plan_dict(plan: Any) -> dict[str, Any]:
-    return {
-        "model_class": plan.model_class,
-        "method": plan.method,
-        "auto_runnable": bool(plan.auto_runnable),
-        "reaches_hub": bool(getattr(plan, "reaches_hub", False)),
-        "steps": [{"description": s.description, "command": s.command, "manual": s.manual}
-                  for s in plan.steps],
-        "warnings": list(plan.warnings),
-        "dry_run": True,
-    }
+def _str(v: Any, limit: int = 64) -> str:
+    return v.strip()[:limit] if isinstance(v, str) else ""
 
 
 def _default_host_runner():
@@ -64,66 +74,94 @@ def _default_host_runner():
 class RootWizard:
     def __init__(self, devices: Callable[[], list[Any]], *,
                  manager_factory: Callable[[], Any] = _root_manager,
-                 runner_factory: RunnerFactory = default_runner) -> None:
+                 runner_factory: RunnerFactory = default_runner,
+                 panel_module: Callable[[], Any] = _panel) -> None:
         self._devices = devices
         self._manager_factory = manager_factory
         self._runner_factory = runner_factory
+        self._panel = panel_module
         self._host_runner_factory: Callable[[], Any] = _default_host_runner
 
-    def _find(self, host: str, model: str | None) -> Any:
+    def _known(self, host: str) -> Any:
+        return next((d for d in self._devices() if d.ip == host), None)
+
+    def _device(self, host: str, model: str, did: str) -> Any:
+        """Registry device for the host (with its token) or a bare one for an unknown host."""
         from unihome.core.types import DeviceInfo
 
-        for d in self._devices():
-            if d.ip == host and (not model or d.model == model):
-                return d
-        return DeviceInfo(did=f"gw_{host}", model=model or "", ip=host)
+        known = self._known(host)
+        if known is not None and (not model or known.model == model):
+            return known
+        return DeviceInfo(did=did or f"gwroot:{host}", model=model, ip=host)
 
-    def detect(self) -> dict[str, Any]:
-        mgr = self._manager_factory()
-        out = []
-        for d in self._devices():
-            klass = mgr.classify(d)
-            if klass == "unknown":
-                continue
-            out.append({"did": d.did, "host": d.ip or "", "model": d.model, "name": d.name,
-                        "model_class": klass, "has_token": bool(d.token)})
-        out.sort(key=lambda r: (r["host"] == "", r["name"] or r["did"]))
-        return {"gateways": out}
+    async def detect(self, host: Any, model: Any = None) -> dict[str, Any]:
+        host = _check_host(host)
+        hint = _str(model) or getattr(self._known(host), "model", "") or None
+        did = getattr(self._known(host), "did", None)
+        return await self._panel().detect(host, model=hint, did=did)
 
-    def plan(self, host: str, model: str | None) -> dict[str, Any]:
-        _check_host(host)
-        plan = self._manager_factory().plan(self._find(host, model))
-        return _plan_dict(plan)
+    async def plan(self, host: Any, profile: Any = None) -> dict[str, Any]:
+        host = _check_host(host)
+        if profile is not None and not isinstance(profile, (str, dict)):
+            raise WizardError("invalid_profile", "profile must be the detect result")
+        if isinstance(profile, dict):
+            profile = {k: _str(profile.get(k)) for k in ("model", "did", "profile")}
+        known = self._known(host)
+        res = await self._panel().plan(host, profile, model=getattr(known, "model", None) or None,
+                                       did=getattr(known, "did", None))
+        # what execute needs to rebuild the same plan server side
+        model = (profile or {}).get("model") if isinstance(profile, dict) else None
+        res["model"] = model or getattr(known, "model", "") or ""
+        res["did"] = ((profile or {}).get("did") if isinstance(profile, dict) else None) or getattr(known, "did", "")
+        res["confirm_token"] = ROOT_CONFIRM_WORD
+        res["dry_run"] = True
+        return res
 
-    async def execute(self, host: str, model: str | None, confirm: str) -> dict[str, Any]:
-        _check_host(host)
+    async def execute(self, host: Any, plan: dict[str, Any], confirm: str) -> dict[str, Any]:
+        host = _check_host(host)
         if confirm != ROOT_CONFIRM_WORD:
             raise WizardError("confirm_required", f"type {ROOT_CONFIRM_WORD} to run the plan")
+        model = _str(plan.get("model")) or CLASS_MODEL.get(_str(plan.get("model_class")), "")
+        device = self._device(host, model, _str(plan.get("did")))
         mgr = self._manager_factory()
-        device = self._find(host, model)
-        plan = mgr.plan(device)
-        runner = self._runner_factory(plan.method, host)
+        built = mgr.plan(device)
+        if not built.auto_runnable:
+            raise WizardError("manual_only", "this plan has no automatic steps; follow it by hand")
+        runner = self._runner_factory(built.method, host)
         if runner is None:
             raise WizardError("manual_only", "this plan has no automatic steps; follow it by hand")
-        _LOG.warning("root plan execution confirmed by the user (%s)", plan.model_class)
+        _LOG.warning("root plan execution confirmed by the user (%s)", built.model_class)
         res = await mgr.enable(device, dry_run=False, confirm=confirm, runner=runner,
                                host_runner=self._host_runner_factory())
+        steps = [s for s in res.plan.steps if s.command and not s.manual]
+        results = []
+        for i, r in enumerate(res.results):
+            results.append({
+                "description": steps[i].description if i < len(steps) else "",
+                "ok": bool(r.ok), "exit_code": r.exit_code,
+                "stdout": scrub(str(getattr(r, "stdout", "") or ""))[:MAX_OUTPUT],
+                "stderr": scrub(str(getattr(r, "stderr", "") or ""))[:MAX_OUTPUT],
+            })
         return {
             "executed": bool(res.executed),
             "ok": bool(res.executed and res.message == "ok"),
+            "host": host,
             "message": res.message,
-            "plan": _plan_dict(res.plan) | {"dry_run": False},
-            "results": [{"ok": bool(r.ok), "exit_code": r.exit_code} for r in res.results],
+            "plan": {"model_class": res.plan.model_class, "method": res.plan.method, "dry_run": False},
+            "results": results,
         }
 
 
-def _check_host(host: str) -> None:
+def _check_host(host: Any) -> str:
+    if not isinstance(host, str):
+        raise WizardError("invalid_host", "give the gateway's IP address")
     try:
-        ip = ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(host.strip())
     except ValueError:
         raise WizardError("invalid_host", "give the gateway's IP address") from None
-    if ip.is_loopback or ip.is_multicast or ip.is_unspecified:
+    if ip.is_loopback or ip.is_multicast or ip.is_unspecified or ip.is_link_local:
         raise WizardError("invalid_host", "not a gateway address")
+    return str(ip)
 
 
 def gateway_entry(host: str, plan: dict[str, Any]) -> dict[str, Any]:
@@ -131,4 +169,4 @@ def gateway_entry(host: str, plan: dict[str, Any]) -> dict[str, Any]:
     return {"host": host, "port": 1883, "model_class": plan.get("model_class", "")}
 
 
-__all__ = ["RootWizard", "WizardError", "gateway_entry", "default_runner"]
+__all__ = ["RootWizard", "WizardError", "gateway_entry", "default_runner", "CLASS_MODEL"]

@@ -5,7 +5,7 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigFlow
+from homeassistant.config_entries import ConfigFlow, OptionsFlow
 
 from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH
 
@@ -36,8 +36,26 @@ def _central_from_discovery(info: Any) -> dict[str, Any] | None:
     return {"host": str(host), "port": int(port)}
 
 
+class UniHomeOptionsFlow(OptionsFlow):
+    """Settings live in the panel; "Configure" only points there and keeps the options as they are."""
+
+    def __init__(self, entry: Any = None) -> None:
+        self._entry = entry
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> Any:
+        entry = self._entry or getattr(self, "config_entry", None)
+        if user_input is not None:
+            return self.async_create_entry(title="", data=dict(getattr(entry, "options", None) or {}))
+        return self.async_show_form(step_id="init", data_schema=vol.Schema({}),
+                                    description_placeholders={"panel": f"/{PANEL_URL_PATH}"})
+
+
 class UniHomeConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+
+    @staticmethod
+    def async_get_options_flow(config_entry: Any) -> UniHomeOptionsFlow:
+        return UniHomeOptionsFlow(config_entry)
 
     def __init__(self) -> None:
         self._central: list[dict[str, Any]] = []

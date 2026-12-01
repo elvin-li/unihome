@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "UniHome",
-        "description": "选择 UniHome 如何发现你的设备。其余设置都在侧边栏的 UniHome 面板里完成（{panel}）。",
+        "description": "选择 UniHome 如何发现你的设备。其余设置都在侧边栏的 UniHome 面板里完成({panel})。",
         "data": {
           "mode": "接入方式"
         }
@@ -19,10 +19,18 @@
       "no_host": "发现的中枢网关没有提供地址。"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "UniHome",
+        "description": "所有设置（中枢、连接方式、云端登录、蓝牙密钥、日志）都在侧边栏的 UniHome 面板里：{panel}。点“提交”关闭此窗口，不会改动任何设置。"
+      }
+    }
+  },
   "selector": {
     "mode": {
       "options": {
-        "cloud": "米家账号登录（在面板里扫码）：自动导入设备、房间和密钥",
+        "cloud": "米家账号登录（在面板里扫码）:自动导入设备、房间和密钥",
         "local": "仅本地：不使用云端账号"
       }
     }
@@ -30,77 +38,77 @@
   "services": {
     "set_property": {
       "name": "设置属性",
-      "description": "通过最快的通道写入一个 MIoT 属性。",
+      "description": "通过最快的连接方式写入一个 MIoT 属性。",
       "fields": {
         "did": {
           "name": "设备 ID",
-          "description": "MIoT 设备 did。"
+          "description": "MIoT 设备 ID(did)。"
         },
         "siid": {
           "name": "服务 ID",
-          "description": "MIoT siid。"
+          "description": "MIoT siid."
         },
         "piid": {
           "name": "属性 ID",
-          "description": "MIoT piid。"
+          "description": "MIoT piid."
         },
         "value": {
           "name": "值",
-          "description": "要写入的值,会按设备规格校验。"
+          "description": "要写入的值，会按设备规格检查。"
         }
       }
     },
     "get_property": {
       "name": "读取属性",
-      "description": "读取一个 MIoT 属性并作为响应返回。",
+      "description": "读取一个 MIoT 属性，结果作为响应返回。",
       "fields": {
         "did": {
           "name": "设备 ID",
-          "description": "MIoT 设备 did。"
+          "description": "MIoT 设备 ID(did)。"
         },
         "siid": {
           "name": "服务 ID",
-          "description": "MIoT siid。"
+          "description": "MIoT siid."
         },
         "piid": {
           "name": "属性 ID",
-          "description": "MIoT piid。"
+          "description": "MIoT piid."
         }
       }
     },
     "call_action": {
-      "name": "调用动作",
+      "name": "执行动作",
       "description": "执行一个 MIoT 动作。",
       "fields": {
         "did": {
           "name": "设备 ID",
-          "description": "MIoT 设备 did。"
+          "description": "MIoT 设备 ID(did)。"
         },
         "siid": {
           "name": "服务 ID",
-          "description": "MIoT siid。"
+          "description": "MIoT siid."
         },
         "aiid": {
           "name": "动作 ID",
-          "description": "MIoT aiid。"
+          "description": "MIoT aiid."
         },
         "params": {
           "name": "参数",
-          "description": "按规格顺序的输入值列表。"
+          "description": "按规格顺序排列的输入值列表。"
         }
       }
     },
     "send_command": {
       "name": "发送原始命令",
-      "description": "在局域网内向设备发送原始 miio 方法。",
+      "description": "仅管理员：向局域网内的设备发送原始 miio 方法。",
       "fields": {
         "did": {
           "name": "设备 ID",
-          "description": "MIoT 设备 did。"
+          "description": "MIoT 设备 ID(did)。"
         },
         "method": {
           "name": "方法",
-          "description": "miio 方法,例如 miIO.info。"
+          "description": "miio 方法，例如 miIO.info。"
         },
         "params": {
           "name": "参数",
@@ -110,17 +118,60 @@
     },
     "request_api": {
       "name": "云端 API 请求",
-      "description": "仅管理员:向已登录账号的小米云 API 发送原始请求。",
+      "description": "仅管理员：用已登录账号请求小米云 API,只允许白名单里的路径。",
       "fields": {
         "path": {
           "name": "路径",
-          "description": "API 路径,例如 /home/device_list。"
+          "description": "API 路径，例如 /home/device_list。"
         },
         "data": {
           "name": "数据",
           "description": "请求体。"
         }
       }
+    },
+    "get_token": {
+      "name": "获取设备 token",
+      "description": "返回设备的 miio token,默认打码。",
+      "fields": {
+        "did": {
+          "name": "设备 ID",
+          "description": "MIoT 设备 ID(did)。"
+        },
+        "reveal": {
+          "name": "显示明文",
+          "description": "返回完整值（仅管理员）;默认只返回打码后的值。"
+        }
+      }
+    },
+    "get_bindkey": {
+      "name": "获取蓝牙密钥",
+      "description": "返回蓝牙设备的 bindkey,默认打码。",
+      "fields": {
+        "did": {
+          "name": "设备 ID",
+          "description": "MIoT 设备 ID(did)。"
+        },
+        "reveal": {
+          "name": "显示明文",
+          "description": "返回完整值（仅管理员）;默认只返回打码后的值。"
+        }
+      }
+    },
+    "renew_devices": {
+      "name": "刷新设备列表",
+      "description": "仅管理员：用已保存的登录重新同步云端设备、房间、token 和密钥，然后重新加载。"
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "UniHome 尚未加载"
+    },
+    "not_logged_in": {
+      "message": "尚未登录小米云"
+    },
+    "unknown_device": {
+      "message": "未知的 UniHome 设备"
     }
   }
 }

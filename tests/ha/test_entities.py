@@ -36,7 +36,7 @@ async def test_push_updates_entity_state(hass, loaded):
 
 async def test_push_only_wakes_entities_using_that_prop(hass, loaded):
     entry, ents, t = loaded
-    sw, ind = ents["1002_switch_2"], ents["1002_switch_4_1"]
+    sw, ind = ents["1002_switch_2"], ents["1002_light_4"]  # customizes: indicator-light is a light
     w_sw, w_ind = sw.writes, ind.writes
     t.emit("1002", 2, 1, True)
     await asyncio.sleep(0)

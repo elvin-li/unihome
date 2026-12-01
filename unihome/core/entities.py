@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import enum
 import fnmatch
+import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from unihome.core.spec import DeviceSpec, SpecAction, SpecEvent, SpecProperty, SpecService
+
+_LOG = logging.getLogger(__name__)
 
 
 class Platform(str, enum.Enum):
@@ -36,6 +39,11 @@ class Platform(str, enum.Enum):
     HUMIDIFIER = "humidifier"
     MEDIA_PLAYER = "media_player"
     EVENT = "event"
+    WATER_HEATER = "water_heater"
+    TEXT = "text"
+    TIME = "time"
+    NOTIFY = "notify"
+    ALARM_CONTROL_PANEL = "alarm_control_panel"
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,8 +81,11 @@ class EntityDesc:
     * lock: state, locked; actions lock, unlock
     * media_player: volume, mute, playing_state; actions play, pause, next,
       previous, power_on, power_off
-    * generic (sensor, binary_sensor, number, select, switch): value
+    * water_heater: on, target_temperature, current_temperature, mode
+    * alarm_control_panel: mode (arming mode); options["arm_states"] maps value -> HA state
+    * generic (sensor, binary_sensor, number, select, switch, text, time): value
     * button: press   * event: event
+    * notify: action "notify" with options["inputs"] (string piids, in order)
     """
 
     platform: Platform
@@ -120,6 +131,8 @@ _PRIMARY_SERVICES: dict[str, Platform] = {
     "speaker": Platform.MEDIA_PLAYER,
     "television": Platform.MEDIA_PLAYER,
     "play-control": Platform.MEDIA_PLAYER,
+    "water-heater": Platform.WATER_HEATER,
+    "arming": Platform.ALARM_CONTROL_PANEL,
 }
 
 # services whose content is never exposed
@@ -129,30 +142,78 @@ _SKIP_SERVICES = {"device-information"}
 _SENSOR_CLASS: dict[str, str] = {
     "temperature": "temperature",
     "indoor-temperature": "temperature",
+    "outdoor-temperature": "temperature",
+    "water-temperature": "temperature",
     "relative-humidity": "humidity",
     "humidity": "humidity",
+    "pm1": "pm1",
+    "pm1-density": "pm1",
     "pm2.5-density": "pm25",
+    "pm2.5": "pm25",
     "pm10-density": "pm10",
+    "pm10": "pm10",
     "co2-density": "carbon_dioxide",
+    "co2": "carbon_dioxide",
+    "co-density": "carbon_monoxide",
     "tvoc-density": "volatile_organic_compounds",
+    "hcho-density": "volatile_organic_compounds",
     "battery-level": "battery",
     "illumination": "illuminance",
     "electric-power": "power",
     "power": "power",
     "power-consumption": "energy",
+    "electric-quantity": "energy",
     "electric-current": "current",
     "voltage": "voltage",
     "atmospheric-pressure": "pressure",
+    "signal-strength": "signal_strength",
+    "rssi": "signal_strength",
+    "noise-decibel": "sound_pressure",
+    "water-flow": "volume_flow_rate",
 }
+
+# value units that must agree with a device class, else the class is dropped
+_CLASS_UNITS: dict[str, frozenset[str]] = {
+    "temperature": frozenset({"°C", "°F", "K"}),
+    "humidity": frozenset({"%"}),
+    "battery": frozenset({"%"}),
+    "illuminance": frozenset({"lx"}),
+    "power": frozenset({"W", "kW"}),
+    "energy": frozenset({"Wh", "kWh"}),
+    "current": frozenset({"A", "mA"}),
+    "voltage": frozenset({"V", "mV"}),
+    "pressure": frozenset({"Pa", "kPa", "hPa", "bar", "mbar"}),
+    "pm1": frozenset({"µg/m³"}),
+    "pm25": frozenset({"µg/m³"}),
+    "pm10": frozenset({"µg/m³"}),
+    "carbon_dioxide": frozenset({"ppm"}),
+    "carbon_monoxide": frozenset({"ppm"}),
+    "volatile_organic_compounds": frozenset({"µg/m³"}),
+    "signal_strength": frozenset({"dB", "dBm"}),
+    "sound_pressure": frozenset({"dB"}),
+    "volume_flow_rate": frozenset({"L/min", "m³/h"}),
+}
+
+# counters that only go up
+_TOTAL_INCREASING = frozenset({"power-consumption", "electric-quantity", "filter-used-time"})
 
 _BINARY_CLASS: dict[str, str] = {
     "contact-state": "door",
+    "door-state": "door",
+    "window-state": "window",
     "motion-state": "motion",
     "occupancy-status": "occupancy",
+    "presence-status": "presence",
     "submersion-state": "moisture",
+    "water-leak": "moisture",
     "smoke-status": "smoke",
     "gas-status": "gas",
     "charging-state": "battery_charging",
+    "low-battery": "battery",
+    "fault": "problem",
+    "tamper-alarm": "tamper",
+    "vibration-state": "vibration",
+    "co-status": "carbon_monoxide",
 }
 
 _UNIT_MAP = {
@@ -163,18 +224,44 @@ _UNIT_MAP = {
     "lux": "lx",
     "watt": "W",
     "kWh": "kWh",
+    "kilowatt": "kW",
     "ampere": "A",
     "volt": "V",
     "mA": "mA",
+    "mV": "mV",
     "pascal": "Pa",
     "kPa": "kPa",
+    "hPa": "hPa",
     "hours": "h",
     "minutes": "min",
     "seconds": "s",
+    "ms": "ms",
     "days": "d",
     "μg/m3": "µg/m³",
+    "ug/m3": "µg/m³",
     "ppm": "ppm",
+    "ppb": "ppb",
     "mg/m3": "mg/m³",
+    "arcdegrees": "°",
+    "rgb": None,
+    "none": None,
+    "dB": "dB",
+    "dBm": "dBm",
+    "metre": "m",
+    "meter": "m",
+    "cm": "cm",
+    "mm": "mm",
+    "km": "km",
+    "kg": "kg",
+    "kilogram": "kg",
+    "g": "g",
+    "gram": "g",
+    "L": "L",
+    "liter": "L",
+    "mL": "mL",
+    "L/min": "L/min",
+    "m3/h": "m³/h",
+    "rpm": "rpm",
 }
 
 
@@ -182,6 +269,29 @@ def ha_unit(unit: str | None) -> str | None:
     if not unit:
         return None
     return _UNIT_MAP.get(unit, unit)
+
+
+def sensor_class(name: str, unit: str | None) -> str | None:
+    """HA sensor device class for a property name, only when its unit agrees."""
+    dc = _SENSOR_CLASS.get(name)
+    if dc is None:
+        return None
+    allowed = _CLASS_UNITS.get(dc)
+    if allowed is not None and unit is not None and unit not in allowed:
+        return None
+    return dc
+
+
+STANDARD_NAMESPACES = frozenset({"miot-spec-v2", "miot-spec"})
+
+
+def is_standard(urn: Any) -> bool:
+    """True for elements defined by the public MIoT spec, False for vendor extensions.
+
+    Vendor elements (``urn:<vendor>-spec:...``) are often undocumented debug knobs, so
+    their generic entities start disabled (the user can enable them in HA)."""
+    ns = getattr(urn, "namespace", "") or ""
+    return not ns or ns in STANDARD_NAMESPACES
 
 
 # --------------------------------------------------------------- overrides
@@ -239,9 +349,10 @@ def _merge(ovs: Iterable[Mapping[str, Any]]) -> _Merged:
 
 
 class _Builder:
-    def __init__(self, spec: DeviceSpec, ov: _Merged) -> None:
+    def __init__(self, spec: DeviceSpec, ov: _Merged, hide_non_standard: bool = True) -> None:
         self.spec = spec
         self.ov = ov
+        self.hide_non_standard = hide_non_standard
         self.used_props: set[tuple[int, int]] = set()
         self.used_actions: set[tuple[int, int]] = set()
         self.entities: list[EntityDesc] = []
@@ -477,6 +588,43 @@ class _Builder:
                         self.take_action(s, ent, role, role)
         return True
 
+    def _p_water_heater(self, svc: SpecService, ent: EntityDesc) -> bool:
+        self.take(svc, ent, "on", "on")
+        tt = self.take(svc, ent, "target_temperature", "target-temperature")
+        if not (tt or "on" in ent.props):
+            return False
+        if tt and tt.value_range:
+            ent.options["temp_range"] = (tt.value_range.min, tt.value_range.max, tt.value_range.step)
+        ent.unit = ha_unit(tt.unit if tt else None) or "°C"
+        self.take(svc, ent, "current_temperature", "temperature", "water-temperature")
+        m = self.take(svc, ent, "mode", "mode")
+        if m and m.value_list:
+            ent.options["modes"] = [i.description for i in m.value_list]
+        return True
+
+    def _p_alarm_control_panel(self, svc: SpecService, ent: EntityDesc) -> bool:
+        m = self.take(svc, ent, "mode", "arming-mode", "mode")
+        if m is None or not m.value_list:
+            if m is not None:
+                self.used_props.discard((m.siid, m.piid))
+                ent.props.pop("mode", None)
+            return False
+        states: dict[Any, str] = {}
+        for item in m.value_list:
+            d = f"{item.description} {item.value}".lower()
+            if "home" in d or "stay" in d:
+                states[item.value] = "armed_home"
+            elif "away" in d:
+                states[item.value] = "armed_away"
+            elif "sleep" in d or "night" in d:
+                states[item.value] = "armed_night"
+            elif "basic" in d or "disarm" in d or "off" in d:
+                states[item.value] = "disarmed"
+        if "disarmed" not in states.values():
+            return False
+        ent.options["arm_states"] = states
+        return True
+
     # -- generic
 
     def generic_prop(self, svc: SpecService, p: SpecProperty) -> None:
@@ -498,31 +646,63 @@ class _Builder:
             unit=ha_unit(p.unit),
         )
         if platform is Platform.SENSOR:
-            ent.device_class = _SENSOR_CLASS.get(p.name)
+            ent.device_class = sensor_class(p.name, ent.unit)
             if p.value_list:
                 ent.device_class = "enum"
                 ent.options["values"] = {i.value: i.description for i in p.value_list}
             elif p.is_numeric:
-                ent.options["state_class"] = "total_increasing" if p.name == "power-consumption" else "measurement"
+                ent.options["state_class"] = "total_increasing" if p.name in _TOTAL_INCREASING else "measurement"
         elif platform is Platform.BINARY_SENSOR:
             ent.device_class = _BINARY_CLASS.get(p.name)
+        elif platform is Platform.TEXT:
+            if p.value_range:
+                ent.options["max_length"] = int(p.value_range.max)
+        elif platform is Platform.TIME:
+            ent.options["time_format"] = self._time_format(p)
         elif platform is Platform.SELECT:
             ent.options["values"] = {i.value: i.description for i in p.value_list}
         elif platform is Platform.NUMBER and p.value_range:
             r = p.value_range
             ent.options.update(min=r.min, max=r.max, step=r.step or 1)
+        if self.hide_non_standard and not (is_standard(p.urn) and is_standard(svc.urn)):
+            ent.disabled = True
         self.used_props.add((p.siid, p.piid))
         self.add(ent)
 
+    def notify_inputs(self, svc: SpecService, a: SpecAction) -> list[int] | None:
+        """piids of an action whose inputs are all strings (play-text, execute-text ...)."""
+        out = []
+        for piid in a.in_:
+            p = svc.properties.get(piid)
+            if p is None or p.format != "string" or p.value_list:
+                return None
+            out.append(piid)
+        return out or None
+
     @staticmethod
-    def _generic_platform(p: SpecProperty) -> Platform | None:
+    def _time_format(p: SpecProperty) -> str | None:
+        """``hhmm`` for "HH:MM" strings, ``minutes`` for minute-of-day numbers."""
+        if not p.name.endswith("-time") or p.value_list:
+            return None
+        if p.format == "string":
+            return "hhmm"
+        if p.is_numeric and p.unit == "minutes" and p.value_range and p.value_range.max <= 1440:
+            return "minutes"
+        return None
+
+    @classmethod
+    def _generic_platform(cls, p: SpecProperty) -> Platform | None:
         if p.writable:
             if p.is_bool:
                 return Platform.SWITCH
+            if cls._time_format(p):
+                return Platform.TIME
             if p.value_list:
                 return Platform.SELECT
             if p.is_numeric and p.value_range:
                 return Platform.NUMBER
+            if p.format == "string":
+                return Platform.TEXT
             if p.readable:
                 return Platform.SENSOR
             return None  # write-only, no shape (e.g. action input)
@@ -552,16 +732,35 @@ class _Builder:
                 if (p.siid, p.piid) in action_inputs and not p.readable:
                     continue
                 self.generic_prop(svc, p)
+            vendor_svc = not is_standard(svc.urn)
             for a in svc.actions.values():
-                if not self.ok_action(a) or a.in_:
+                if not self.ok_action(a):
+                    continue
+                name = f"{self.svc_label(svc)} {a.description or a.name}".strip()
+                hidden = self.hide_non_standard and (vendor_svc or not is_standard(a.urn))
+                if a.in_:
+                    inputs = self.notify_inputs(svc, a)
+                    if inputs is None:
+                        continue   # structured input: reachable through the call_action service
+                    self.used_actions.add((a.siid, a.aiid))
+                    self.add(EntityDesc(
+                        platform=Platform.NOTIFY,
+                        key=f"notify_{a.siid}_{a.aiid}",
+                        name=name,
+                        siid=a.siid,
+                        actions={"notify": ActionRef(a.siid, a.aiid)},
+                        options={"inputs": inputs},
+                        disabled=hidden,
+                    ))
                     continue
                 self.used_actions.add((a.siid, a.aiid))
                 self.add(EntityDesc(
                     platform=Platform.BUTTON,
                     key=f"button_{a.siid}_{a.aiid}",
-                    name=f"{self.svc_label(svc)} {a.description or a.name}".strip(),
+                    name=name,
                     siid=a.siid,
                     actions={"press": ActionRef(a.siid, a.aiid)},
+                    disabled=hidden,
                 ))
             for e in svc.events.values():
                 if not self.ok_event(e):
@@ -573,6 +772,7 @@ class _Builder:
                     siid=e.siid,
                     events={"event": EventRef(e.siid, e.eiid)},
                     options={"event_type": e.name, "arguments": list(e.arguments)},
+                    disabled=self.hide_non_standard and (vendor_svc or not is_standard(e.urn)),
                 ))
         return self.entities
 
@@ -581,10 +781,43 @@ def build_entities(
     spec: DeviceSpec,
     model: str = "",
     overrides: Overrides | None = None,
+    *,
+    customizes: bool = True,
+    hide_non_standard: bool = True,
 ) -> list[EntityDesc]:
     """Return entity descriptions for one device.
 
-    ``overrides`` defaults to :data:`MODEL_OVERRIDES`.
+    With ``overrides=None`` (what :class:`unihome.core.hub.Hub` passes by default) and a known
+    ``model``, the per-model customizations in :mod:`unihome.core.customizes` are applied on
+    top of the spec rules. Hand written :data:`MODEL_OVERRIDES` for the model take precedence
+    over the customizations. Explicit ``overrides`` (a mapping, may be empty) run the spec
+    rules with exactly those overrides and nothing else.
+
+    ``hide_non_standard`` disables (but still describes) generic entities whose element or
+    service comes from a vendor namespace instead of ``miot-spec-v2``.
     """
-    ovs = _matching_overrides(model, MODEL_OVERRIDES if overrides is None else overrides) if model else []
-    return _Builder(spec, _merge(ovs)).build()
+    if overrides is None:
+        hand = _matching_overrides(model, MODEL_OVERRIDES) if model else []
+        if model and customizes and not hand:
+            ents = _with_customizes(spec, model)
+            if ents is not None:
+                if not hide_non_standard:
+                    for e in ents:
+                        e.disabled = False
+                return ents
+        return _Builder(spec, _merge(hand), hide_non_standard).build()
+    ovs = _matching_overrides(model, overrides) if model else []
+    return _Builder(spec, _merge(ovs), hide_non_standard).build()
+
+
+def _with_customizes(spec: DeviceSpec, model: str) -> list[EntityDesc] | None:
+    """Spec rules plus the shipped per-model data; ``None`` when that data is unusable."""
+    try:
+        from unihome.core.customizes.apply import build_entities_for_model
+    except ImportError:
+        return None
+    try:
+        return build_entities_for_model(spec, model)
+    except Exception:  # bad data must never cost the user the device
+        _LOG.exception("customizations failed for %s; using plain spec rules", model)
+        return None

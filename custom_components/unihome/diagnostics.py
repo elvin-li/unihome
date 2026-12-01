@@ -1,6 +1,14 @@
-"""Diagnostics download with secret redaction."""
+"""Diagnostics download (entry and device) with secret redaction and router per-path stats.
+
+Redaction: every key in :data:`SECRET_KEYS`, and every key that looks secret
+(:data:`_SECRET_RE`) whose value is text, becomes ``**REDACTED**``. MAC
+addresses are dropped, IP addresses keep only their network part, and free text is scrubbed
+for token-like strings. The result is meant to be pasted into a public issue.
+"""
 from __future__ import annotations
 
+import ipaddress
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -10,35 +18,86 @@ from .runtime import scrub
 
 REDACTED = "**REDACTED**"
 SECRET_KEYS = frozenset({
-    "token", "password", "bindkey", "bindkeys", "beaconkey", "key", "secret",
+    "token", "password", "bindkey", "bindkeys", "ble_bindkeys", "beaconkey", "key", "secret",
     "access_token", "refresh_token", "service_token", "servicetoken", "ssecurity",
     "passtoken", "cookie", "cookies", "cert", "certificate", "client_cert", "private_key",
     "ca", "ca_pem", "cert_pem", "key_pem", "psk", "mac", "user_id", "userid", "session", "api",
-    "stok", "serviceToken".lower(),
+    "stok", "oauth", "oauth_state",
 })
+_SECRET_RE = re.compile(r"(?i)(token|secret|passw|bindkey|beaconkey|cookie|ssecurity|_pem$|private|^cert)")
+_IP_KEYS = frozenset({"ip", "host", "localip", "local_ip"})
+_MAC_RE = re.compile(r"\b[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}\b")
+
+
+def _mask_ip(v: str) -> str:
+    try:
+        ip = ipaddress.ip_address(v)
+    except ValueError:
+        return v
+    if ip.version == 4:
+        return ".".join(str(ip).split(".")[:3] + ["x"])
+    return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address) + "x"
+
+
+def _secret_key(k: str, v: Any) -> bool:
+    if v in (None, "", {}, []):
+        return False
+    lk = k.lower()
+    if lk in SECRET_KEYS:
+        return True
+    return isinstance(v, (str, bytes)) and bool(_SECRET_RE.search(lk))
 
 
 def redact(obj: Any) -> Any:
     if isinstance(obj, dict):
-        return {k: (REDACTED if str(k).lower() in SECRET_KEYS and v not in (None, "", {}, [])
-                    else redact(v)) for k, v in obj.items()}
+        out = {}
+        for k, v in obj.items():
+            ks = str(k)
+            if _secret_key(ks, v):
+                out[k] = REDACTED
+            elif ks.lower() in _IP_KEYS and isinstance(v, str):
+                out[k] = _mask_ip(v)
+            else:
+                out[k] = redact(v)
+        return out
     if isinstance(obj, (list, tuple)):
         return [redact(v) for v in obj]
     if isinstance(obj, str):
-        return scrub(obj)
+        return _MAC_RE.sub(REDACTED, scrub(obj))
     return obj
 
 
-def _device_row(rt: Any, did: str) -> dict[str, Any]:
+def _customizes(spec: Any, model: str) -> dict[str, Any] | None:
+    if spec is None or not model:
+        return None
+    try:
+        from unihome.core.customizes import Report, build_entities_for_model
+
+        rep = Report(model=model)
+        build_entities_for_model(spec, model, report=rep)
+        return {"matched": rep.matched, "forced": rep.forced, "excluded": rep.excluded,
+                "unmatched": rep.unmatched, "notes": rep.notes[:20]}
+    except Exception as e:
+        return {"error": type(e).__name__}
+
+
+def _device_row(rt: Any, did: str, *, detail: bool = False) -> dict[str, Any]:
     info = rt.hub.device(did)
-    row = {
+    row: dict[str, Any] = {
         "did": did, "model": info.model, "name": info.name, "urn": info.urn,
         "protocol": info.protocol, "online": info.online, "parent_did": info.parent_did,
         "ip": info.ip, "mac": info.mac, "token": info.token, "extra": dict(info.extra or {}),
         "sources": sorted(sa.kind_str(s) for s in rt.hub.sources(did)),
         "has_spec": rt.hub.spec_for(did) is not None,
         "entities": rt.manager.by_device.get(did, 0),
+        "route": rt.route(did),
+        "path_metrics": rt.path_metrics(did),
     }
+    if detail:
+        # "key" is a secret name for redact(); entity keys are not secrets
+        row["entity_list"] = [{("entity_key" if k == "key" else k): v for k, v in e.items()}
+                              for e in rt.manager.entity_rows(did)]
+        row["customizes"] = _customizes(rt.hub.spec_for(did), info.model)
     return row
 
 
@@ -49,6 +108,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Any) ->
     }
     if rt is not None:
         out["status"] = rt.status()
+        out["paths"] = rt.transport_rows()
         snap = getattr(rt.stack, "snapshot", None)
         if callable(snap):
             try:
@@ -68,7 +128,7 @@ async def async_get_device_diagnostics(hass: HomeAssistant, entry: Any, device: 
 
     for dom, did in getattr(device, "identifiers", set()):
         if dom == DOMAIN and rt.hub.device(did) is not None:
-            row = _device_row(rt, did)
+            row = _device_row(rt, did, detail=True)
             row["state"] = {f"{s}.{p}": v for (s, p), v in rt.hub.state(did).items()}
             return redact(row)
     return {}

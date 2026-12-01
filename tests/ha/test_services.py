@@ -1,4 +1,4 @@
-"""Services: set_property, get_property, call_action, send_command, request_api."""
+"""Services: set/get property, call_action, send_command, request_api, get_token/get_bindkey, renew_devices."""
 from __future__ import annotations
 
 import pytest
@@ -7,7 +7,9 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from unihome.core.types import TransportKind
 
-from .conftest import DOMAIN, light_info, plug_info
+from .conftest import DOMAIN, FAKE_TOKEN, light_info, plug_info
+
+FAKE_BINDKEY = "ffeeddccbbaa99887766554433221100"
 
 
 @pytest.fixture
@@ -21,7 +23,8 @@ async def loaded(hass, harness):
 
 async def test_all_services_registered(hass, loaded):
     names = {s for (d, s) in hass.services.services if d == DOMAIN}
-    assert names == {"send_command", "call_action", "set_property", "get_property", "request_api"}
+    assert names == {"send_command", "call_action", "set_property", "get_property", "request_api",
+                     "get_token", "get_bindkey", "renew_devices"}
 
 
 async def test_set_property(hass, loaded):
@@ -102,6 +105,87 @@ async def test_request_api_admin_only(hass, loaded):
     assert api.calls == [("/home/device_list", {"a": 1})]
     with pytest.raises(HomeAssistantError, match="path"):
         await hass.services.async_call(DOMAIN, "request_api", {"path": "https://evil.example/x"})
+    with pytest.raises(HomeAssistantError, match="allow list"):
+        await hass.services.async_call(DOMAIN, "request_api", {"path": "/v2/device/blt_get_beaconkey"})
+    await hass.services.async_call(DOMAIN, "request_api", {"path": "/home/rpc/1002"})
+    with pytest.raises(HomeAssistantError, match="allow list"):
+        await hass.services.async_call(DOMAIN, "request_api", {"path": "/home/rpc/1002/x"})
+    assert [c[0] for c in api.calls] == ["/home/device_list", "/home/rpc/1002"]
+
+
+async def test_send_command_admin_only(hass, loaded):
+    hass.auth.users["kid"] = User("kid", is_admin=False)
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(DOMAIN, "send_command", {"did": "1002", "method": "miIO.info"},
+                                       context=Context(user_id="kid"))
+
+
+@pytest.fixture
+async def secrets(hass, harness):
+    harness.add(TransportKind.XIAOMIHUB, [
+        light_info(token=FAKE_TOKEN), plug_info(),
+        plug_info(did="blt.1", mac="A4:C1:38:00:00:02", protocol="ble")])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    entry = await harness.setup(options={"ble_bindkeys": {"a4:c1:38:00:00:02": FAKE_BINDKEY}})
+    hass.auth.users["admin"] = User("admin", is_admin=True)
+    hass.auth.users["kid"] = User("kid", is_admin=False)
+    return entry
+
+
+async def test_get_token_masked_unless_revealed_by_admin(hass, secrets):
+    res = await hass.services.async_call(DOMAIN, "get_token", {"did": "1001"}, context=Context(user_id="kid"))
+    assert res["masked"] is True and res["source"] == "device"
+    assert res["token"] != FAKE_TOKEN and res["token"].startswith(FAKE_TOKEN[:4])
+    assert res["token"].endswith(FAKE_TOKEN[-4:]) and FAKE_TOKEN[4:-4] not in res["token"]
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(DOMAIN, "get_token", {"did": "1001", "reveal": True},
+                                       context=Context(user_id="kid"))
+    res = await hass.services.async_call(DOMAIN, "get_token", {"did": "1001", "reveal": True},
+                                         context=Context(user_id="admin"))
+    assert res == {"did": "1001", "token": FAKE_TOKEN, "source": "device", "masked": False}
+    res = await hass.services.async_call(DOMAIN, "get_token", {"did": "blt.1"})
+    assert res["token"] is None
+
+
+async def test_get_bindkey_from_manual_key(hass, secrets):
+    res = await hass.services.async_call(DOMAIN, "get_bindkey", {"did": "blt.1"})
+    assert res["source"] == "manual" and res["masked"] and FAKE_BINDKEY not in str(res)
+    res = await hass.services.async_call(DOMAIN, "get_bindkey", {"did": "blt.1", "reveal": True},
+                                         context=Context(user_id="admin"))
+    assert res["bindkey"] == FAKE_BINDKEY
+
+
+async def test_get_secrets_from_cloud_account(hass, secrets):
+    acc = secrets.runtime_data.account
+    acc.data = {"devices": [{"did": "1002", "token": "aa" * 16}], "bindkeys": {"1002": "bb" * 16}}
+    res = await hass.services.async_call(DOMAIN, "get_token", {"did": "1002", "reveal": True})
+    assert res["token"] == "aa" * 16 and res["source"] == "cloud"
+    res = await hass.services.async_call(DOMAIN, "get_bindkey", {"did": "1002"})
+    assert res["source"] == "cloud" and res["masked"]
+
+
+async def test_renew_devices(hass, secrets):
+    with pytest.raises(HomeAssistantError, match="not logged in"):
+        await hass.services.async_call(DOMAIN, "renew_devices", {})
+    from unihome.core.types import DeviceInfo
+    from unihome.transports.cloud import AccountSnapshot
+
+    acc = secrets.runtime_data.account
+    acc.data = {"region": "cn", "devices": []}
+    acc.api = object()
+
+    async def sync(api, region):
+        return AccountSnapshot(region=region, auth_style="legacy", user_id="1",
+                               devices=[DeviceInfo(did="5", model="fake.plug.v1", token=FAKE_TOKEN)],
+                               homes=[], miio_tokens={}, ble_bindkeys={})
+
+    acc._sync = sync
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(DOMAIN, "renew_devices", {}, context=Context(user_id="kid"))
+    res = await hass.services.async_call(DOMAIN, "renew_devices", {}, return_response=True)
+    assert res["devices"] == 1 and res["with_token"] == 1 and FAKE_TOKEN not in str(res)
+    await hass.async_block_till_done()
+    assert hass.config_entries.reloads == 1
 
 
 async def test_services_fail_cleanly_when_not_loaded(hass, harness):

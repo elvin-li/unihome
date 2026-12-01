@@ -1,12 +1,19 @@
-"""HA services: set_property, get_property, call_action, send_command, request_api.
+"""HA services with responses.
 
-Every service goes through the running stack (core Hub -> router -> fastest transport), except
-``send_command`` (raw miio method on a transport that offers ``request``) and ``request_api``
-(raw cloud API call, admins only). Results come back as service responses.
+* ``set_property`` / ``get_property`` / ``call_action``: through the running stack
+  (core Hub -> router -> fastest transport), spec checked.
+* ``send_command``: raw miio method on a transport that offers ``request`` (admins only).
+* ``request_api``: one allow-listed Xiaomi cloud API path (admins only).
+* ``get_token`` / ``get_bindkey``: masked unless ``reveal: true`` (revealing needs an admin).
+* ``renew_devices``: re-run the cloud account sync and reload the entry (admins only).
+
+A service called by HA itself (automation, script; no user in the context) counts as trusted.
+Secrets are never logged.
 """
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -15,9 +22,13 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from . import stack_adapter as sa
 from .const import (
+    CLOUD_API_ALLOW,
     DOMAIN,
     SERVICE_CALL_ACTION,
+    SERVICE_GET_BINDKEY,
     SERVICE_GET_PROPERTY,
+    SERVICE_GET_TOKEN,
+    SERVICE_RENEW_DEVICES,
     SERVICE_REQUEST_API,
     SERVICE_SEND_COMMAND,
     SERVICE_SET_PROPERTY,
@@ -36,7 +47,11 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_SEND_COMMAND: vol.Schema({_DID: str, vol.Required("method"): str,
                                       vol.Optional("params"): object}),
     SERVICE_REQUEST_API: vol.Schema({vol.Required("path"): str, vol.Optional("data", default={}): dict}),
+    SERVICE_GET_TOKEN: vol.Schema({_DID: str, vol.Optional("reveal", default=False): bool}),
+    SERVICE_GET_BINDKEY: vol.Schema({_DID: str, vol.Optional("reveal", default=False): bool}),
+    SERVICE_RENEW_DEVICES: vol.Schema({}),
 }
+_RPC_SUFFIX = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def get_runtime(hass: HomeAssistant) -> Any:
@@ -108,7 +123,32 @@ async def _call_action(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]
     return {"did": did, "siid": siid, "aiid": aiid, "result": _jsonable(res)}
 
 
+async def _require_admin(hass: HomeAssistant, call: ServiceCall) -> None:
+    user_id = getattr(call.context, "user_id", None)
+    if user_id is not None:
+        user = await hass.auth.async_get_user(user_id)
+        if user is None or not user.is_admin:
+            raise Unauthorized()
+
+
+def mask_secret(v: str) -> str:
+    """First and last four characters only."""
+    v = str(v)
+    return v[:4] + "*" * max(4, len(v) - 8) + v[-4:] if len(v) > 8 else "*" * len(v)
+
+
+def api_path_allowed(path: str) -> bool:
+    for allowed in CLOUD_API_ALLOW:
+        if allowed.endswith("/"):
+            if path.startswith(allowed) and _RPC_SUFFIX.match(path[len(allowed):]):
+                return True
+        elif path == allowed:
+            return True
+    return False
+
+
 async def _send_command(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    await _require_admin(hass, call)
     rt = get_runtime(hass)
     did = _device(rt, call.data)
     method = str(call.data.get("method") or "").strip()
@@ -126,11 +166,7 @@ async def _send_command(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any
 
 
 async def _request_api(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
-    user_id = getattr(call.context, "user_id", None)
-    if user_id is not None:
-        user = await hass.auth.async_get_user(user_id)
-        if user is None or not user.is_admin:
-            raise Unauthorized()
+    await _require_admin(hass, call)
     rt = get_runtime(hass)
     session = rt.account.cloud() if rt.account is not None else None
     api = (session or {}).get("api")
@@ -139,6 +175,8 @@ async def _request_api(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]
     path = str(call.data.get("path") or "")
     if not path.startswith("/") or ".." in path or "://" in path or len(path) > 200:
         raise HomeAssistantError("path must be an API path such as /home/device_list")
+    if not api_path_allowed(path):
+        raise HomeAssistantError(f"path {path} is not on the allow list ({', '.join(CLOUD_API_ALLOW)})")
     data = call.data.get("data") or {}
     if not isinstance(data, dict):
         raise HomeAssistantError("data must be an object")
@@ -152,12 +190,66 @@ async def _request_api(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]
     return {"path": path, "result": _jsonable(res)}
 
 
+async def _secret(hass: HomeAssistant, call: ServiceCall, what: str) -> dict[str, Any]:
+    rt = get_runtime(hass)
+    did = _device(rt, call.data)
+    reveal = call.data.get("reveal") is True
+    if reveal:
+        await _require_admin(hass, call)
+    acc = rt.account
+    value, source = None, None
+    if what == "token":
+        info = rt.hub.device(did)
+        if info is not None and info.token:
+            value, source = info.token, "device"
+        elif acc is not None and hasattr(acc, "tokens") and acc.tokens().get(did):
+            value, source = acc.tokens()[did], "cloud"
+    else:
+        info = rt.hub.device(did)
+        manual = {k.upper(): v for k, v in (rt.options.get("ble_bindkeys") or {}).items()}
+        if info is not None and info.mac and manual.get(info.mac.upper()):
+            value, source = manual[info.mac.upper()], "manual"
+        elif acc is not None and hasattr(acc, "bindkeys") and acc.bindkeys().get(did):
+            value, source = acc.bindkeys()[did], "cloud"
+    if value is None:
+        return {"did": did, what: None, "source": None, "masked": True}
+    return {"did": did, what: str(value) if reveal else mask_secret(value), "source": source,
+            "masked": not reveal}
+
+
+async def _get_token(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    return await _secret(hass, call, "token")
+
+
+async def _get_bindkey(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    return await _secret(hass, call, "bindkey")
+
+
+async def _renew_devices(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    await _require_admin(hass, call)
+    rt = get_runtime(hass)
+    if rt.account is None or not getattr(rt.account, "logged_in", False):
+        raise HomeAssistantError("not logged in to the Xiaomi cloud")
+    try:
+        summary = await rt.account.async_renew()
+    except Exception as e:
+        raise HomeAssistantError(f"UniHome: {e}" if type(e).__name__ == "LoginError"
+                                 else f"device sync failed: {type(e).__name__}") from e
+    rt.reload_scheduled = True
+    hass.async_create_task(hass.config_entries.async_reload(rt.entry.entry_id))
+    return {"devices": summary.get("devices", 0), "with_token": summary.get("with_token", 0),
+            "bindkeys": summary.get("bindkeys", 0), "rooms": summary.get("rooms", [])}
+
+
 HANDLERS = {
     SERVICE_SET_PROPERTY: (_set_property, SupportsResponse.OPTIONAL),
     SERVICE_GET_PROPERTY: (_get_property, SupportsResponse.ONLY),
     SERVICE_CALL_ACTION: (_call_action, SupportsResponse.OPTIONAL),
     SERVICE_SEND_COMMAND: (_send_command, SupportsResponse.OPTIONAL),
     SERVICE_REQUEST_API: (_request_api, SupportsResponse.OPTIONAL),
+    SERVICE_GET_TOKEN: (_get_token, SupportsResponse.ONLY),
+    SERVICE_GET_BINDKEY: (_get_bindkey, SupportsResponse.ONLY),
+    SERVICE_RENEW_DEVICES: (_renew_devices, SupportsResponse.OPTIONAL),
 }
 
 

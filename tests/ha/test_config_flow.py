@@ -94,5 +94,15 @@ def test_manifest_and_strings():
     for name in ("strings.json", "translations/en.json", "translations/zh-Hans.json"):
         doc = json.loads((base / name).read_text(encoding="utf-8"))
         assert set(doc["services"]) == {"send_command", "call_action", "set_property",
-                                        "get_property", "request_api"}
+                                        "get_property", "request_api", "get_token", "get_bindkey",
+                                        "renew_devices"}
         assert "user" in doc["config"]["step"]
+
+
+async def test_options_flow_points_to_panel_and_changes_nothing(hass):
+    entry = ConfigEntry(DOMAIN, data={"mode": "local"}, options={"poll_interval": 30})
+    flow = UniHomeConfigFlow.async_get_options_flow(entry)
+    res = await flow.async_step_init()
+    assert res["type"] == "form" and res["description_placeholders"] == {"panel": "/unihome"}
+    res = await flow.async_step_init({})
+    assert res["type"] == "create_entry" and res["data"] == {"poll_interval": 30}

@@ -13,7 +13,7 @@ MODE_LOCAL = "local"
 PANEL_URL_PATH = "unihome"
 PANEL_ELEMENT = "unihome-panel"
 PANEL_STATIC_URL = "/unihome_static"
-PANEL_ICON = "mdi:home-lightning-bolt"
+PANEL_ICON = "mdi:home-automation"   # docs/ui.md
 PANEL_TITLE = "UniHome"
 
 SERVICE_SEND_COMMAND = "send_command"
@@ -21,8 +21,32 @@ SERVICE_CALL_ACTION = "call_action"
 SERVICE_SET_PROPERTY = "set_property"
 SERVICE_GET_PROPERTY = "get_property"
 SERVICE_REQUEST_API = "request_api"
+SERVICE_GET_TOKEN = "get_token"
+SERVICE_GET_BINDKEY = "get_bindkey"
+SERVICE_RENEW_DEVICES = "renew_devices"
 SERVICES = (SERVICE_SEND_COMMAND, SERVICE_CALL_ACTION, SERVICE_SET_PROPERTY,
-            SERVICE_GET_PROPERTY, SERVICE_REQUEST_API)
+            SERVICE_GET_PROPERTY, SERVICE_REQUEST_API, SERVICE_GET_TOKEN, SERVICE_GET_BINDKEY,
+            SERVICE_RENEW_DEVICES)
+
+# request_api: only these Xiaomi cloud API paths (exact) or prefixes (ending in "/")
+CLOUD_API_ALLOW: tuple[str, ...] = (
+    "/home/device_list",
+    "/home/device_list_page",
+    "/v2/home/device_list_page",
+    "/homeroom/gethome",
+    "/v2/homeroom/gethome",
+    "/v2/homeroom/gethome_merged",
+    "/home/profile",
+    "/miotspec/prop/get",
+    "/miotspec/prop/set",
+    "/miotspec/action",
+    "/user/get_user_device_data",
+    "/v2/user/get_user_device_data",
+    "/scene/list",
+    "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList",
+    "/appgateway/miot/appsceneservice/AppSceneService/RunScene",
+    "/home/rpc/",
+)
 
 # gwroot lane: real root runs need this exact word typed by the user
 ROOT_CONFIRM_WORD = "I-UNDERSTAND"
@@ -42,6 +66,12 @@ PLATFORMS: tuple[str, ...] = (
     "vacuum",
     "humidifier",
     "event",
+    "media_player",
+    "water_heater",
+    "text",
+    "time",
+    "notify",
+    "alarm_control_panel",
 )
 
 TRANSPORT_KINDS: tuple[str, ...] = (
@@ -66,13 +96,15 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "central_hosts": [],                        # filled by HA zeroconf discovery (browse only)
     "gateways": [],                             # rooted gateways, filled by the root wizard
     "ble_local_radio": False,                   # scan with this host's own BLE adapter (bleak)
-    "bindkeys": {},                             # mac -> hex key (secret)
+    "ble_bindkeys": {},                         # MAC -> hex key (secret, never echoed)
+    "hide_non_standard": True,                  # vendor-namespace entities start disabled
     "log_level": "info",
+    "pins": {},                                 # did -> router path name (panel "Switch path")
 }
 
-# settings_set accepts only these keys; types checked in websocket.py
-SETTING_KEYS = tuple(DEFAULT_OPTIONS)
-SECRET_SETTING_KEYS = ("bindkeys",)
+# changing only these keys does not rebuild the stack (applied live)
+LIVE_KEYS = frozenset({"pins"})
+SECRET_SETTING_KEYS = ("ble_bindkeys",)
 
 LOG_BUFFER = 500
 PUSH_COALESCE_S = 0.25
@@ -81,7 +113,11 @@ PUSH_COALESCE_S = 0.25
 def merged_options(options: dict[str, Any] | None) -> dict[str, Any]:
     """Defaults deep-merged with stored options (one level for dict settings)."""
     out = copy.deepcopy(DEFAULT_OPTIONS)
-    for k, v in (options or {}).items():
+    options = dict(options or {})
+    legacy = options.pop("bindkeys", None)       # R1 name of ble_bindkeys
+    if isinstance(legacy, dict) and not options.get("ble_bindkeys"):
+        options["ble_bindkeys"] = legacy
+    for k, v in options.items():
         if isinstance(out.get(k), dict) and isinstance(v, dict):
             if k == "transports":
                 for kind, tv in v.items():

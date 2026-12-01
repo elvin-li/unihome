@@ -16,6 +16,9 @@ from . import stack_adapter as sa
 from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, merged_options
 from .entity import EntityManager
 
+HISTORY = 60                 # latency samples kept per path (panel sparkline)
+SAMPLE_S = 10.0              # how often a latency sample is taken while the panel is open
+
 _LOG = logging.getLogger(__name__)
 
 DeviceCb = Callable[[str, Any], None]
@@ -43,7 +46,7 @@ class LogBuffer(logging.Handler):
             msg = scrub(record.getMessage())
         except Exception:
             msg = "(unformattable log record)"
-        row = {"ts": record.created, "level": record.levelname.lower(), "name": record.name, "msg": msg[:2000]}
+        row = {"ts": record.created, "level": record.levelname.lower(), "logger": record.name, "msg": msg[:2000]}
         self.records.append(row)
         for cb in tuple(self.listeners):
             try:
@@ -80,6 +83,10 @@ class UniHomeRuntime:
         self._dirty: set[str] = set()
         self._flush_handle: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task] = set()
+        self.applied_options: dict[str, Any] = dict(entry.options)
+        self.pins: dict[str, str] = {}
+        self.latency_history: dict[str, collections.deque[float]] = {}
+        self._sample_handle: asyncio.TimerHandle | None = None
 
     @property
     def options(self) -> dict[str, Any]:
@@ -134,6 +141,9 @@ class UniHomeRuntime:
             logging.getLogger(name).removeHandler(self.logs)
         if self._flush_handle is not None:
             self._flush_handle.cancel()
+        if self._sample_handle is not None:
+            self._sample_handle.cancel()
+            self._sample_handle = None
         if self._poll_task is not None:
             self._poll_task.cancel()
             self._poll_task = None
@@ -229,9 +239,15 @@ class UniHomeRuntime:
     # ---------------------------------------------------------------- panel
 
     def panel_subscribe(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+        """Push ``{event, data}`` messages (docs/ui.md, ``unihome/subscribe``) to ``cb``."""
         self._panel_subs.append(cb)
-        self.logs.listeners.append(lambda row: cb({"type": "log", "log": row}))
-        log_cb = self.logs.listeners[-1]
+
+        def log_cb(row: dict[str, Any]) -> None:
+            cb({"event": "log", "data": row})
+
+        self.logs.listeners.append(log_cb)
+        if self._sample_handle is None:
+            self._sample_handle = self.hass.loop.call_later(SAMPLE_S, self._sample)
 
         def _unsub() -> None:
             if cb in self._panel_subs:
@@ -241,45 +257,235 @@ class UniHomeRuntime:
 
         return _unsub
 
-    @callback
-    def _flush_panel(self) -> None:
-        self._flush_handle = None
-        dids, self._dirty = self._dirty, set()
-        devs = [self.device_payload(d) for d in dids if self.hub.device(d) is not None]
-        if not devs:
-            return
-        msg = {"type": "devices", "devices": devs}
+    def panel_push(self, event: str, data: Any) -> None:
+        msg = {"event": event, "data": data}
         for cb in tuple(self._panel_subs):
             try:
                 cb(msg)
             except Exception:
                 _LOG.debug("panel push failed")
 
-    def device_payload(self, did: str) -> dict[str, Any]:
-        info = self.hub.device(did)
-        sources = sorted(sa.kind_str(s) for s in self.hub.sources(did))
-        lat = {r["kind"]: r["rtt_ms"] for r in sa.health_rows(self.stack)}
-        route = self.route(did)
-        path = sources_by_priority(sources)
-        if route.get("path"):
-            path = [route["path"], *[p for p in route.get("fallbacks") or [] if p != route["path"]]]
-        latency = {s: lat.get(s) for s in sources}
-        if route.get("kind") and route.get("p50_ms") is not None:
-            latency[route["kind"]] = route["p50_ms"]
+    @callback
+    def _flush_panel(self) -> None:
+        self._flush_handle = None
+        dids, self._dirty = self._dirty, set()
+        for did in sorted(dids):
+            if self.hub.device(did) is None:
+                self.panel_push("device", {"did": did, "removed": True})
+            else:
+                self.panel_push("device", self.device_payload(did))
+
+    def sample_latency(self) -> list[tuple[str, float]]:
+        """Record one p50 sample per path; returns what was recorded."""
+        out = []
+        for row in self.transport_rows():
+            v = row.get("rtt_ms")
+            if v is None:
+                continue
+            h = self.latency_history.setdefault(row["name"], collections.deque(maxlen=HISTORY))
+            h.append(round(float(v), 2))
+            out.append((row["name"], h[-1]))
+        return out
+
+    @callback
+    def _sample(self) -> None:
+        self._sample_handle = None
+        if not self._panel_subs:
+            return
+        for name, v in self.sample_latency():
+            self.panel_push("latency", {"path": name, "p50_ms": v})
+        self.panel_push("status", {"counts": self.counts(), "transports": self.transport_rows()})
+        self._sample_handle = self.hass.loop.call_later(SAMPLE_S, self._sample)
+
+    # ------------------------------------------------------------ panel data
+
+    def _router_transports(self) -> list[tuple[str, Any]]:
+        router = self.stack.router
+        name_of = getattr(router, "name_of", None)
+        out = []
+        for t in getattr(self.stack, "transports", None) or []:
+            try:
+                name = name_of(t) if callable(name_of) else sa.kind_str(t.kind)
+            except Exception:
+                name = sa.kind_str(t.kind)
+            out.append((name, t))
+        return out
+
+    def counts(self) -> dict[str, int]:
+        devs = list(self.hub.devices.values())
+        online = sum(1 for d in devs if d.online is not False)
+        return {"devices": len(devs), "online": online, "offline": len(devs) - online,
+                "entities": len(self.manager.known)}
+
+    def transport_rows(self) -> list[dict[str, Any]]:
+        """``status.transports``: one row per router path, plus decision rows for paths not built."""
+        decisions = {r["kind"]: r for r in sa.health_rows(self.stack)}
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        dids = list(self.hub.devices)
+        for name, t in self._router_transports():
+            kind = sa.kind_str(t.kind)
+            seen.add(kind)
+            h = getattr(t, "health", None)
+            d = decisions.get(kind, {})
+            try:
+                n = sum(1 for did in dids if t.can_reach(did))
+            except Exception:
+                n = 0
+            rows.append({
+                "name": name, "label": name, "kind": kind,
+                "state": str(getattr(h, "state", "") or ("connected" if getattr(h, "connected", False) else "idle")),
+                "connected": bool(getattr(h, "connected", False)),
+                "rtt_ms": getattr(h, "rtt_ms_ewma", None),
+                "errors": int(getattr(h, "errors", 0) or 0),
+                "last_error": str(getattr(h, "last_error", "") or "")[:200],
+                "devices": n,
+                "push": bool(getattr(t, "supports_push", False)),
+                "enabled": d.get("enabled", True), "source": d.get("source", "auto"),
+                "reason": d.get("reason", ""), "built": True,
+            })
+        for kind, d in decisions.items():
+            if kind in seen:
+                continue
+            rows.append({"name": kind, "label": kind, "kind": kind,
+                         "state": "disabled" if d.get("enabled") is False else (d.get("state") or "idle"),
+                         "connected": False, "rtt_ms": None, "errors": 0,
+                         "last_error": str(d.get("error") or "")[:200], "devices": 0, "push": False,
+                         "enabled": d.get("enabled"), "source": d.get("source"), "reason": d.get("reason", ""),
+                         "built": False})
+        return rows
+
+    def cloud_payload(self) -> dict[str, Any]:
+        acc = self.account
+        summ = acc.summary() if acc is not None else {}
+        region = summ.get("region") or self.options["cloud_region"]
+        methods = acc.methods(self.options["cloud_region"]) if acc is not None and hasattr(acc, "methods") else []
+        return {"logged_in": bool(summ.get("logged_in")), "user": summ.get("user") or "",
+                "region": region, "devices": summ.get("devices", 0),
+                "last_sync": int(summ["fetched_at"]) if summ.get("fetched_at") else None,
+                "methods": methods if acc is not None else []}
+
+    def hubs_payload(self, rows: list[dict[str, Any]]) -> dict[str, Any]:
+        opts = self.options
+        built: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            if r.get("built"):
+                built.setdefault(r["kind"], []).append(r)
+        xr = (built.get("xiaomihub") or [None])[0]
+        xh = {"found": xr is not None, "name": "xiaomihub", "host": opts["xiaomihub"].get("host") or "",
+              "state": xr["state"] if xr else "searching",
+              "rtt_ms": xr["rtt_ms"] if xr else None, "devices": xr["devices"] if xr else None}
+        hosts = [str(h.get("host") or "") for h in opts.get("central_hosts") or []]
+        central = [{"name": r["name"], "host": hosts[i] if i < len(hosts) else "", "state": r["state"],
+                    "rtt_ms": r["rtt_ms"], "devices": r["devices"]}
+                   for i, r in enumerate(built.get("central_mips") or [])]
+        gw_rows = built.get("gateway_root") or []
+        gateways = []
+        for i, g in enumerate(opts.get("gateways") or []):
+            r = gw_rows[i] if i < len(gw_rows) else {}
+            model = next((d.model for d in self.hub.devices.values() if d.ip == g.get("host") and d.model), "")
+            gateways.append({"host": g.get("host"), "name": g.get("model_class") or g.get("host"),
+                             "model": model, "rooted": True, "state": r.get("state") or "idle",
+                             "devices": r.get("devices")})
+        return {"xiaomihub": xh, "central": central, "gateways": gateways}
+
+    def status_payload(self) -> dict[str, Any]:
+        """``unihome/status`` (docs/ui.md)."""
+        rows = self.transport_rows()
+        if not self.latency_history:
+            self.sample_latency()
         return {
+            "version": integration_version(),
+            "counts": self.counts(),
+            "transports": rows,
+            "latency_history": {k: list(v) for k, v in self.latency_history.items()},
+            "cloud": self.cloud_payload(),
+            "hubs": self.hubs_payload(rows),
+            "mode": self.entry.data.get("mode"),
+            "warnings": list(getattr(self.stack, "warnings", None) or []),
+            "uptime_s": round(time.time() - self.started),
+        }
+
+    def rooms(self) -> list[str]:
+        rooms = {r for r in (self.account.summary().get("rooms") or [])} if self.account is not None else set()
+        rooms |= {r for r in (room_of(d) for d in self.hub.devices.values()) if r}
+        return sorted(rooms)
+
+    def devices_payload(self) -> dict[str, Any]:
+        return {"devices": [self.device_payload(d) for d in self.hub.devices], "rooms": self.rooms()}
+
+    def _bindkey(self, info: Any) -> tuple[str, str | None] | None:
+        if info.protocol not in ("ble", "mesh") and not info.mac:
+            return None
+        manual = {k.upper() for k in (self.options.get("ble_bindkeys") or {})}
+        if info.mac and info.mac.upper() in manual:
+            return "set", "manual"
+        src = self.account.bindkey_source(info.did) if self.account is not None and hasattr(
+            self.account, "bindkey_source") else None
+        if src:
+            return "set", src
+        if info.protocol in ("ble", "mesh"):
+            return "missing", None
+        return None
+
+    def device_payload(self, did: str) -> dict[str, Any]:
+        """One ``unihome/devices`` row (docs/ui.md). Never carries tokens or keys."""
+        info = self.hub.device(did)
+        route = self.route(did)
+        metrics = self.path_metrics(did)
+        paths = []
+        for name, t in self._router_transports():
+            try:
+                if not t.can_reach(did):
+                    continue
+            except Exception:
+                continue
+            m = metrics.get(name) or {}
+            p50 = m.get("p50_ms")
+            if p50 is None:
+                p50 = getattr(getattr(t, "health", None), "rtt_ms_ewma", None)
+            paths.append({"name": name, "kind": sa.kind_str(t.kind), "p50_ms": p50,
+                          "available": bool(getattr(getattr(t, "health", None), "connected", False))
+                          and m.get("circuit") != "open"})
+        pinned = route.get("pinned", self.pins.get(did))
+        row: dict[str, Any] = {
             "did": did,
             "name": info.name or info.model or did,
             "model": info.model,
-            "protocol": info.protocol,
-            "parent_did": info.parent_did,
             "room": room_of(info),
-            "online": info.online,
-            "sources": sources,
-            "path": path,
-            "route": route,
-            "latency_ms": latency,
-            "entities": self.manager.by_device.get(did, 0),
+            "protocol": info.protocol,
+            "online": info.online is not False,
+            "parent_did": info.parent_did,
+            "path": route.get("path") or (paths[0]["name"] if paths else None),
+            "kind": route.get("kind") or (paths[0]["kind"] if paths else None),
+            "p50_ms": route.get("p50_ms"),
+            "p95_ms": route.get("p95_ms"),
+            "circuit": route.get("circuit"),
+            "fallbacks": list(route.get("fallbacks") or [p["name"] for p in paths[1:]]),
+            "pinned": pinned or None,
+            "paths": paths,
+            "sources": sorted(sa.kind_str(s) for s in self.hub.sources(did)),
+            "entities": self.manager.entity_rows(did),
         }
+        if info.ip:
+            row["ip"] = info.ip
+        if info.mac:
+            row["mac"] = info.mac.upper()
+        bk = self._bindkey(info)
+        if bk is not None:
+            row["bindkey"] = bk[0]
+            if bk[1]:
+                row["bindkey_source"] = bk[1]
+        return row
+
+    def path_metrics(self, did: str) -> dict[str, Any]:
+        fn = getattr(self.stack.router, "metrics", None)
+        if not callable(fn):
+            return {}
+        try:
+            return dict(fn(did) or {})
+        except Exception:
+            return {}
 
     def route(self, did: str) -> dict[str, Any]:
         fn = getattr(self.stack.router, "snapshot", None)
@@ -291,26 +497,60 @@ class UniHomeRuntime:
             return {}
 
     def status(self) -> dict[str, Any]:
+        """Compact status for diagnostics (secret free)."""
         st = self.stack
-        logged = getattr(st, "cloud_logged_in", None)
-        metrics = getattr(st, "metrics", None)
-        account = self.account.summary() if self.account is not None else None
-        if account is not None:
-            logged = account["logged_in"]
+        metrics = getattr(st.router, "metrics", None)
         snap = getattr(st, "snapshot", None)
+        try:
+            router = (snap() or {}).get("router") if callable(snap) else None
+        except Exception:
+            router = None
         return {
             "mode": self.entry.data.get("mode"),
-            "cloud_logged_in": bool(logged() if callable(logged) else logged),
-            "account": account,
+            "cloud_logged_in": self.cloud_payload()["logged_in"],
+            "account": self.account.summary() if self.account is not None else None,
             "warnings": list(getattr(st, "warnings", None) or []),
-            "router": (snap() or {}).get("router") if callable(snap) else None,
+            "router": router,
+            "router_metrics": _safe(metrics),
             "ble": getattr(getattr(st, "ble", None), "stats", None),
-            "transports": sa.health_rows(st),
+            "transports": self.transport_rows(),
             "devices": len(self.hub.devices),
             "entities": len(self.manager.known),
             "uptime_s": round(time.time() - self.started),
-            "metrics": metrics() if callable(metrics) else None,
         }
+
+    # ---------------------------------------------------------------- pins
+
+    def apply_pins(self) -> dict[str, str]:
+        """Push the stored path pins (options ``pins``) into the router."""
+        want = {str(k): str(v) for k, v in (self.options.get("pins") or {}).items() if v}
+        for did in set(self.pins) - set(want):
+            self._router_pin(did, None)
+        for did, name in want.items():
+            if self.pins.get(did) != name:
+                self._router_pin(did, name)
+        self.pins = want
+        return want
+
+    def path_kind(self, name: str) -> Any:
+        for n, t in self._router_transports():
+            if n == name:
+                return t.kind
+        return None
+
+    def _router_pin(self, did: str, name: str | None) -> bool:
+        pin = getattr(self.stack.router, "pin", None)
+        if not callable(pin):
+            return False
+        try:
+            pin(did, self.path_kind(name) if name else None)
+            return True
+        except Exception as e:
+            _LOG.warning("router pin for one device failed: %s", type(e).__name__)
+            return False
+
+    def can_pin(self) -> bool:
+        return callable(getattr(self.stack.router, "pin", None))
 
     # -------------------------------------------------------------- control
 
@@ -395,6 +635,25 @@ _PRIORITY = {k: i for i, k in enumerate(
 
 def sources_by_priority(sources: list[str]) -> list[str]:
     return sorted(sources, key=lambda s: _PRIORITY.get(s, 99))
+
+
+def _safe(fn: Any) -> Any:
+    if not callable(fn):
+        return None
+    try:
+        return fn()
+    except Exception as e:
+        return {"error": type(e).__name__}
+
+
+def integration_version() -> str:
+    import json
+    from pathlib import Path
+
+    try:
+        return str(json.loads((Path(__file__).parent / "manifest.json").read_text())["version"])
+    except Exception:
+        return "0"
 
 
 def room_of(info: Any) -> str | None:

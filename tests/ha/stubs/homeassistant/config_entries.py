@@ -68,3 +68,16 @@ class ConfigFlow:
 
 
 ConfigFlowResult = dict
+
+
+class OptionsFlow:
+    hass: Any = None
+    config_entry: Any = None
+
+    def async_show_form(self, *, step_id: str, data_schema: Any = None, errors: dict | None = None,
+                        description_placeholders: dict | None = None) -> dict:
+        return {"type": "form", "step_id": step_id, "data_schema": data_schema,
+                "errors": errors or {}, "description_placeholders": description_placeholders}
+
+    def async_create_entry(self, *, title: str = "", data: dict) -> dict:
+        return {"type": "create_entry", "title": title, "data": data}
