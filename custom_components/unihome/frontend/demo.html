@@ -1,0 +1,217 @@
+<!doctype html>
+<!-- UniHome panel demo: mocks hass + the unihome/* websocket commands. All data is fake.
+     Serve this folder on 127.0.0.1 and open demo.html?page=devices&theme=dark&lang=en&narrow=1 -->
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UniHome panel demo</title>
+<style>
+  html, body { margin: 0; }
+  body.light {
+    --primary-color: #03a9f4; --primary-background-color: #fafafa; --card-background-color: #ffffff;
+    --primary-text-color: #212121; --secondary-text-color: #727272; --divider-color: rgba(0,0,0,.12);
+    --app-header-background-color: #03a9f4; --app-header-text-color: #fff; --state-active-color: #ffc107;
+    --success-color: #43a047; --warning-color: #ffa600; --error-color: #db4437; background: #fafafa;
+  }
+  body.dark {
+    --primary-color: #03a9f4; --primary-background-color: #111111; --card-background-color: #1c1c1c;
+    --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b; --divider-color: rgba(225,225,225,.12);
+    --app-header-background-color: #101e24; --app-header-text-color: #e1e1e1; --state-active-color: #ffc107;
+    --success-color: #45a148; --warning-color: #ffa600; --error-color: #ef5350; background: #111;
+  }
+  #demo-bar { position: fixed; right: 8px; bottom: 8px; z-index: 99; display: flex; gap: 6px; font: 12px sans-serif; }
+  #demo-bar button { padding: 4px 8px; border-radius: 6px; border: 1px solid #8884; background: #fff8; cursor: pointer; }
+  body.shot #demo-bar { display: none; }
+</style>
+</head>
+<body class="light">
+<unihome-panel></unihome-panel>
+<div id="demo-bar"><button id="b-theme">theme</button><button id="b-lang">中/EN</button></div>
+<script type="module">
+import "./unihome-panel.js";
+
+const qs = new URLSearchParams(location.search);
+if (qs.get("frame")) {
+  // phone-size preview: reload this page inside an iframe of that width
+  const w = qs.get("frame"); qs.delete("frame");
+  document.body.innerHTML = `<iframe src="?${qs}" style="width:${w}px;height:100vh;border:0;display:block"></iframe>`;
+  throw new Error("framed");
+}
+const theme = qs.get("theme") || "light";
+document.body.className = theme + (qs.has("shot") ? " shot" : "");
+const now = () => Date.now() / 1000;
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+const TRANSPORTS = [
+  { name: "xiaomihub", label: "xiaomihub", kind: "xiaomihub", state: "connected", connected: true, rtt_ms: 6.2, errors: 0, base: 6 },
+  { name: "gateway_root:10.0.0.20", label: "多模网关 (root)", kind: "gateway_root", state: "connected", connected: true, rtt_ms: 11.5, errors: 0, base: 11 },
+  { name: "central_mips", label: "米家中枢网关", kind: "central_mips", state: "connected", connected: true, rtt_ms: 18.4, errors: 1, base: 18 },
+  { name: "miio_lan", label: "miio LAN", kind: "miio_lan", state: "connected", connected: true, rtt_ms: 24.0, errors: 3, base: 24, last_error: "timeout 10.0.0.57" },
+  { name: "ble", label: "BLE", kind: "ble", state: "searching", connected: false, rtt_ms: null, errors: 0, base: null },
+  { name: "cloud_mqtt", label: "Cloud MQTT", kind: "cloud_mqtt", state: "connected", connected: true, rtt_ms: 96, errors: 0, base: 96 },
+  { name: "cloud_http", label: "Cloud HTTP", kind: "cloud_http", state: "connected", connected: true, rtt_ms: 182, errors: 0, base: 180 },
+];
+const hist = {};
+for (const tr of TRANSPORTS) if (tr.base) hist[tr.name] = Array.from({ length: 60 }, (_, i) => +(tr.base * (0.8 + 0.4 * Math.random()) + (i % 17 === 0 ? tr.base * 0.8 : 0)).toFixed(1));
+
+let n = 0;
+const ent = (platform, name, state, attributes = {}, extra = {}) => ({
+  key: `${platform}_${++n}`, platform, name, primary: !extra.secondary, entity_id: `${platform}.demo_${n}`,
+  device_class: extra.device_class || null, unit: extra.unit || null, _state: state, _attr: attributes,
+});
+const paths = (...ps) => ps.map(([name, p50]) => ({ name, kind: TRANSPORTS.find((t) => t.name === name).kind, p50_ms: p50, available: true, history: hist[name] ? hist[name].slice(-20) : [] }));
+const D = (did, name, model, room, protocol, path, p50, entities, more = {}) => ({
+  did, name, model, room, protocol, online: more.online ?? true, path, kind: path ? TRANSPORTS.find((t) => t.name === path).kind : null,
+  p50_ms: p50, p95_ms: p50 ? +(p50 * 1.9).toFixed(1) : null, circuit: more.circuit || "closed",
+  fallbacks: more.fallbacks || [], paths: more.paths || (path ? paths([path, p50]) : []), entities, pinned: more.pinned || null,
+  ip: more.ip || null, mac: more.mac || null, bindkey: more.bindkey, bindkey_source: more.bindkey_source,
+});
+const DEVICES = [
+  D("100001", "客厅吸顶灯", "yeelink.light.ceiling22", "客厅", "wifi", "xiaomihub", 5.8, [ent("light", "灯", "on", { brightness: 178 })], { fallbacks: ["miio_lan", "cloud_http"], paths: paths(["xiaomihub", 5.8], ["miio_lan", 21.4], ["cloud_http", 176]), ip: "10.0.0.41" }),
+  D("100002", "客厅空调", "xiaomi.aircondition.mt0", "客厅", "wifi", "central_mips", 17.9, [ent("climate", "空调", "cool", { current_temperature: 26.5, temperature: 24 }), ent("sensor", "室内湿度", "52", { unit_of_measurement: "%" }, { secondary: true })], { fallbacks: ["miio_lan", "cloud_http"], paths: paths(["central_mips", 17.9], ["miio_lan", 26.1], ["cloud_http", 190]) }),
+  D("100003", "客厅窗帘", "lumi.curtain.hagl05", "客厅", "zigbee", "gateway_root:10.0.0.20", 10.7, [ent("cover", "窗帘", "open", { current_position: 80 })], { fallbacks: ["central_mips", "cloud_http"], paths: paths(["gateway_root:10.0.0.20", 10.7], ["central_mips", 19.0], ["cloud_http", 201]) }),
+  D("100004", "温湿度计", "miaomiaoce.sensor_ht.t2", "卧室", "ble", "xiaomihub", 7.0, [ent("sensor", "温度", "23.4", { unit_of_measurement: "°C" }, { device_class: "temperature" }), ent("sensor", "湿度", "48", { unit_of_measurement: "%" }, { secondary: true, device_class: "humidity" })], { mac: "A4:C1:38:00:00:01", bindkey: "set", bindkey_source: "cloud" }),
+  D("100005", "床头灯", "yeelink.light.bslamp2", "卧室", "wifi", "miio_lan", 23.2, [ent("light", "灯", "off")], { fallbacks: ["cloud_http"], ip: "10.0.0.57", paths: paths(["miio_lan", 23.2], ["cloud_http", 170]) }),
+  D("100006", "卧室插座", "cuco.plug.v3", "卧室", "wifi", "central_mips", 16.4, [ent("switch", "插座", "on"), ent("sensor", "功率", "12.6", { unit_of_measurement: "W" }, { secondary: true })], { pinned: "central_mips", fallbacks: ["miio_lan"], paths: paths(["central_mips", 16.4], ["miio_lan", 22.8]) }),
+  D("100007", "人体传感器", "lumi.motion.agl04", "走廊", "zigbee", "gateway_root:10.0.0.20", 9.8, [ent("binary_sensor", "有人", "off", {}, { device_class: "motion" })]),
+  D("100008", "门窗传感器", "lumi.magnet.agl02", "走廊", "zigbee", "gateway_root:10.0.0.20", 12.1, [ent("binary_sensor", "门", "on", {}, { device_class: "door" })]),
+  D("100009", "扫地机器人", "roborock.vacuum.a15", "客厅", "wifi", "cloud_mqtt", 92, [ent("vacuum", "扫地机", "docked", { battery_level: 87 })], { fallbacks: ["miio_lan", "cloud_http"], paths: paths(["cloud_mqtt", 92], ["miio_lan", 31], ["cloud_http", 188]) }),
+  D("100010", "智能门锁", "loock.lock.v6", "玄关", "ble", "xiaomihub", 8.4, [ent("lock", "门锁", "locked")], { mac: "E8:00:00:00:00:02", bindkey: "set", bindkey_source: "cloud" }),
+  D("100011", "加湿器", "deerma.humidifier.jsq5", "卧室", "wifi", null, null, [ent("humidifier", "加湿器", "unavailable")], { online: false, circuit: "open" }),
+  D("100012", "小爱音箱", "xiaomi.wifispeaker.l05c", "书房", "wifi", "cloud_http", 177, [ent("media_player", "音箱", "playing")]),
+  D("100013", "书房台灯", "philips.light.lite", "书房", "mesh", "xiaomihub", 6.5, [ent("light", "台灯", "on", { brightness: 90 })], { mac: "50:EC:00:00:00:03", bindkey: "set", bindkey_source: "cloud" }),
+  D("100014", "花园温度计", "cgllc.sensor_ht.qpg1", null, "ble", null, null, [ent("sensor", "温度", "unknown", { unit_of_measurement: "°C" }, { device_class: "temperature" })], { online: false, mac: "58:2D:00:00:00:04", bindkey: "missing" }),
+  D("100015", "多模网关", "lumi.gateway.mcn001", "书房", "wifi", "gateway_root:10.0.0.20", 9.1, [ent("sensor", "子设备", "6")], { ip: "10.0.0.20" }),
+];
+
+const states = {};
+for (const d of DEVICES) for (const e of d.entities) { states[e.entity_id] = { entity_id: e.entity_id, state: e._state, attributes: e._attr }; delete e._state; delete e._attr; }
+
+let options = {
+  xiaomihub_enabled: true, central_enabled: true, cloud_enabled: true, miio_lan_enabled: true, ble_enabled: true,
+  xiaomihub_host: "", poll_interval: 30, hedge_after_ms: 150, prefer_local: true, log_level: "INFO", ble_bindkeys: {},
+};
+const L = (zh, en) => ({ zh, en });
+const SCHEMA = [
+  { key: "prefer_local", type: "bool", default: true, section: "routing", section_label: L("链路选择", "Routing"), label: L("优先本地链路", "Prefer local paths"), help: L("云端只作为最后的备用", "Use the cloud only as the last fallback") },
+  { key: "hedge_after_ms", type: "int", default: 150, min: 0, max: 5000, section: "routing", label: L("备用链路抢答 (毫秒)", "Hedge after (ms)"), help: L("首选链路超过这个时间没回应时，同时尝试下一条", "Fire the next path when the first is slower than this") },
+  { key: "poll_interval", type: "int", default: 30, min: 5, max: 3600, section: "routing", label: L("无推送设备轮询间隔 (秒)", "Poll interval for devices without push (s)") },
+  { key: "xiaomihub_enabled", type: "bool", default: true, section: "transports", section_label: L("链路", "Transports"), label: L("xiaomihub 本地中枢", "xiaomihub local hub") },
+  { key: "xiaomihub_host", type: "str", default: "", placeholder: "auto", section: "transports", label: L("xiaomihub 地址", "xiaomihub host"), help: L("留空自动发现", "Empty = auto-detect") },
+  { key: "central_enabled", type: "bool", default: true, section: "transports", label: L("米家中枢网关", "Xiaomi central hub") },
+  { key: "miio_lan_enabled", type: "bool", default: true, section: "transports", label: L("miio 局域网", "miio LAN") },
+  { key: "ble_enabled", type: "bool", default: true, section: "transports", label: L("蓝牙被动监听", "Passive BLE") },
+  { key: "cloud_enabled", type: "bool", default: true, section: "transports", label: L("云端备用", "Cloud fallback") },
+  { key: "log_level", type: "select", default: "INFO", options: ["DEBUG", "INFO", "WARNING", "ERROR"], section: "advanced", section_label: L("高级", "Advanced"), label: L("日志级别", "Log level") },
+];
+
+const LOGGERS = ["unihome.router", "unihome.xiaomihub", "unihome.central_mips", "unihome.miio_lan", "unihome.cloud", "unihome.ble"];
+const MSGS = [["INFO", "route 100001 -> xiaomihub 5.8 ms"], ["DEBUG", "push prop 100004 2.1 = 23.4"], ["INFO", "central_mips connected (tls)"], ["WARNING", "miio_lan timeout 10.0.0.57, hedging cloud_http"], ["INFO", "cloud sync: 15 devices, 6 rooms"], ["ERROR", "100011 circuit open after 5 failures"], ["DEBUG", "ble adv 58:2D:00:00:00:04 ignored: no bindkey"]];
+const logs = Array.from({ length: 80 }, (_, i) => { const [level, msg] = MSGS[i % MSGS.length]; return { ts: now() - (80 - i) * 13, level, logger: LOGGERS[i % LOGGERS.length], msg }; });
+
+const status = () => ({
+  version: "0.1.0-demo",
+  counts: { devices: DEVICES.length, online: DEVICES.filter((d) => d.online).length, offline: DEVICES.filter((d) => !d.online).length, entities: DEVICES.reduce((a, d) => a + d.entities.length, 0) },
+  transports: TRANSPORTS.map(({ base, ...t }) => ({ ...t, devices: DEVICES.filter((d) => d.path === t.name).length })),
+  latency_history: hist,
+  cloud: cloudState,
+  hubs: {
+    xiaomihub: { found: true, name: "xiaomihub", host: "10.0.0.5", state: options.xiaomihub_enabled ? "connected" : "disabled", rtt_ms: 6.2, devices: 4 },
+    central: [{ did: "central-1", name: "米家中枢网关", host: "10.0.0.8", state: options.central_enabled ? "connected" : "disabled", rtt_ms: 18.4, devices: 2 }],
+    gateways: [{ host: "10.0.0.20", name: "多模网关", model: "lumi.gateway.mcn001", rooted: true, state: "connected", devices: 4 }],
+  },
+});
+let cloudState = { logged_in: qs.get("cloud") !== "0", user: "demo-user (1234****)", region: "cn", devices: 15, last_sync: now() - 420, methods: ["qr", "oauth"] };
+
+const PNG_QR = "data:image/svg+xml;utf8," + encodeURIComponent(qrPlaceholder());
+function qrPlaceholder() {
+  // decorative fake QR pattern (not a real code), deterministic
+  let s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges"><rect width="29" height="29" fill="#fff"/>';
+  let x = 7;
+  for (let r = 0; r < 29; r++) for (let c = 0; c < 29; c++) { x = (x * 1103515245 + 12345) & 0x7fffffff; if ((x >> 16) & 1) s += `<rect x="${c}" y="${r}" width="1" height="1"/>`; }
+  for (const [a, b] of [[0, 0], [22, 0], [0, 22]]) s += `<rect x="${a}" y="${b}" width="7" height="7" fill="#000"/><rect x="${a + 1}" y="${b + 1}" width="5" height="5" fill="#fff"/><rect x="${a + 2}" y="${b + 2}" width="3" height="3" fill="#000"/>`;
+  return s + "</svg>";
+}
+let flow = null;
+
+const subs = new Set();
+const push = (event, data) => subs.forEach((cb) => cb({ event, data }));
+
+const HANDLERS = {
+  "unihome/status": () => status(),
+  "unihome/devices": () => ({ devices: JSON.parse(JSON.stringify(DEVICES)), rooms: ["客厅", "卧室", "书房", "走廊", "玄关"] }),
+  "unihome/settings_get": () => ({ options: { ...options }, schema: SCHEMA }),
+  "unihome/settings_set": (m) => { options = { ...options, ...m.options }; return { options: { ...options } }; },
+  "unihome/logs": (m) => ({ lines: logs.slice(-(m.limit || 500)) }),
+  "unihome/path_set": (m) => { const d = DEVICES.find((x) => x.did === m.did); d.pinned = m.path; if (m.path) { d.path = m.path; d.kind = TRANSPORTS.find((t) => t.name === m.path).kind; d.p50_ms = d.paths.find((p) => p.name === m.path).p50_ms; } return { did: m.did, path: m.path }; },
+  "unihome/cloud_login_start": (m) => { flow = { flow_id: "demo-flow", method: m.method || "qr", url: "https://example.invalid/login", qr_image_url: PNG_QR, expires_in: 120, polls: 0 }; return { ...flow }; },
+  "unihome/cloud_login_poll": (m) => { if (!flow) return { flow_id: m.flow_id, state: "expired", error: "" }; flow.polls++; const done = qs.get("cloudflow") !== "hold" && flow.polls > 4; if (done) cloudState = { ...cloudState, logged_in: true, last_sync: now() }; return { flow_id: flow.flow_id, method: flow.method, state: done ? "done" : "pending", error: "" }; },
+  "unihome/root_detect": (m) => ({ host: m.host, did: `gwroot:${m.host}`, model: m.model || "lumi.gateway.mgl03", profile: "mgl03", method: "telnet", reaches_hub: true, recognised: true }),
+  "unihome/root_plan": (m) => ({ host: m.host, model_class: "mgl03", method: "telnet", reaches_hub: true, auto_runnable: true, requires_confirm: true, confirm_token: "I-UNDERSTAND",
+    warnings: ["演示数据：不会连接任何设备 / demo data: nothing is contacted"],
+    steps: [
+      { description: "通过 miIO 打开 telnet (需要 token)", command: "miio enable_telnet_service", manual: false },
+      { description: "登录 telnet 并检查固件版本", command: "cat /etc/build.prop | grep version", manual: false },
+      { description: "启动网关内 MQTT 并只监听本机", command: "mosquitto -d -c /tmp/uh-mqtt.conf", manual: false },
+      { description: "若固件过新，先按说明降级 (手动)", command: "", manual: true },
+    ] }),
+  "unihome/root_execute": (m) => m.confirm !== "I-UNDERSTAND" ? { executed: false, host: m.plan.host, message: 'not executed: type the confirm word "I-UNDERSTAND" to run', results: [] }
+    : { executed: true, host: m.plan.host, message: "ok", results: m.plan.steps.filter((s) => !s.manual).map((s) => ({ description: s.description, stdout: "(demo) ok\n", stderr: "", exit_code: 0, ok: true })) },
+};
+
+const connection = {
+  async sendMessagePromise(msg) {
+    await new Promise((r) => setTimeout(r, 60));
+    const h = HANDLERS[msg.type];
+    if (!h) throw { code: "unknown_command", message: `Unknown command ${msg.type}` };
+    return h(msg);
+  },
+  async subscribeMessage(cb, msg) {
+    if (msg.type !== "unihome/subscribe") throw { code: "unknown_command" };
+    subs.add(cb);
+    return async () => subs.delete(cb);
+  },
+};
+
+const lang = qs.get("lang") || "zh-Hans";
+const hass = { language: lang, locale: { language: lang }, states, connection, callService };
+const panel = document.querySelector("unihome-panel");
+panel.panel = { url_path: "unihome" };
+panel.narrow = qs.has("narrow") || innerWidth < 870;
+panel.hass = hass;
+if (qs.get("page")) panel.route = { path: "/" + qs.get("page") };
+
+function setHass() { panel.hass = { ...hass, states: { ...states } }; }
+async function callService(domain, service, data) {
+  const st = states[data.entity_id]; if (!st) return;
+  const map = { turn_on: "on", turn_off: "off", open_cover: "open", close_cover: "closed", stop_cover: st.state, start: "cleaning", pause: "paused", return_to_base: "returning", lock: "locked", unlock: "unlocked", press: st.state };
+  states[data.entity_id] = { ...st, state: domain === "climate" && service === "turn_on" ? "cool" : map[service] ?? st.state, attributes: { ...st.attributes, ...(data.brightness_pct ? { brightness: Math.round(data.brightness_pct * 2.55) } : {}), ...(service === "turn_on" && domain === "light" && !st.attributes.brightness ? { brightness: 128 } : {}) } };
+  setHass();
+}
+
+if (!qs.has("shot")) setInterval(() => {
+  for (const t of TRANSPORTS) if (t.base) { const v = +(t.base * rnd(0.8, 1.25)).toFixed(1); t.rtt_ms = v; push("latency", { path: t.name, p50_ms: v }); }
+  const [level, msg] = MSGS[Math.floor(Math.random() * MSGS.length)];
+  const line = { ts: now(), level, logger: LOGGERS[Math.floor(Math.random() * LOGGERS.length)], msg }; logs.push(line); push("log", line);
+  push("status", status());
+}, 2500);
+
+// demo-only helpers for screenshots
+if (qs.get("expand")) panel._s.expanded.add(qs.get("expand"));
+if (qs.get("wizard")) setTimeout(async () => {
+  const step = +qs.get("wizard");
+  await panel._act("wiz_open", document.body);
+  panel._s.wiz.host = "10.0.0.30";
+  if (step >= 1) await panel._act("wiz_detect", document.body);
+  if (step >= 2) await panel._act("wiz_plan", document.body);
+  if (step >= 3) { panel._s.wiz.step = 3; panel._s.wiz.confirm = "I-UNDERSTAND"; panel._render(); }
+  if (step >= 4) await panel._act("wiz_exec", document.body);
+}, 300);
+if (qs.get("cloudflow")) setTimeout(() => panel._act("cloud_start", document.body), 300);
+
+document.getElementById("b-theme").onclick = () => { document.body.classList.toggle("dark"); document.body.classList.toggle("light"); };
+document.getElementById("b-lang").onclick = () => { hass.language = hass.language.startsWith("zh") ? "en" : "zh-Hans"; hass.locale = { language: hass.language }; setHass(); panel._render(); };
+</script>
+</body>
+</html>

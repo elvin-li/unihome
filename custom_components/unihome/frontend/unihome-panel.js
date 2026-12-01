@@ -1,0 +1,848 @@
+// UniHome sidebar panel for Home Assistant.
+// Vanilla web component, no build step. Talks to the websocket commands the
+// integration registers (see docs/ui.md). Uses HA theme CSS variables only.
+import { MDI } from "./mdi-icons.js";
+import { STR, pickLang } from "./i18n.js";
+
+export const WS = {
+  STATUS: "unihome/status",
+  DEVICES: "unihome/devices",
+  CLOUD_START: "unihome/cloud_login_start",
+  CLOUD_POLL: "unihome/cloud_login_poll",
+  ROOT_DETECT: "unihome/root_detect",
+  ROOT_PLAN: "unihome/root_plan",
+  ROOT_EXECUTE: "unihome/root_execute",
+  SETTINGS_GET: "unihome/settings_get",
+  SETTINGS_SET: "unihome/settings_set",
+  LOGS: "unihome/logs",
+  SUBSCRIBE: "unihome/subscribe",
+  PATH_SET: "unihome/path_set", // requested from lane ha, see docs/contract-requests/panel.md
+};
+
+// mdi icon per device type (also used by the ha lane for entity icons).
+export const TYPE_ICONS = {
+  light: "lightbulb", switch: "toggle-switch", plug: "power-socket-eu",
+  climate: "air-conditioner", fan: "fan", cover: "curtains", sensor: "thermometer",
+  binary_sensor: "motion-sensor", vacuum: "robot-vacuum", lock: "lock",
+  humidifier: "air-humidifier", media_player: "speaker", gateway: "router-wireless",
+  camera: "camera-outline", number: "tune", select: "tune", button: "gesture-tap-button",
+  event: "gesture-tap-button", other: "devices",
+};
+// finer hints by device_class / model word, checked before the platform.
+export const CLASS_ICONS = {
+  temperature: "thermometer", humidity: "water-percent", motion: "motion-sensor",
+  occupancy: "motion-sensor", door: "door-open", window: "window-open-variant",
+  smoke: "smoke-detector", battery: "battery-60", curtain: "curtains", shade: "blinds",
+  outlet: "power-socket-eu", kettle: "kettle", washer: "washing-machine",
+  fridge: "fridge-outline", heater: "water-boiler", tv: "television", printer: "printer-3d-nozzle-outline",
+};
+export const KIND_ICONS = {
+  xiaomihub: "home-import-outline", gateway_root: "router-wireless", central_mips: "hub",
+  miio_lan: "lan-connect", cloud_mqtt: "cloud-check-outline", cloud_http: "cloud-outline",
+  ble: "bluetooth",
+};
+
+const PLATFORM_TO_TYPE = {
+  light: "light", switch: "switch", climate: "climate", fan: "fan", cover: "cover",
+  sensor: "sensor", binary_sensor: "binary_sensor", vacuum: "vacuum", lock: "lock",
+  humidifier: "humidifier", media_player: "media_player", button: "button", event: "event",
+  number: "other", select: "other",
+};
+
+export function deviceType(dev) {
+  if (dev.type && TYPE_ICONS[dev.type]) return dev.type;
+  const m = (dev.model || "").toLowerCase();
+  if (/gateway|hub|\.gw/.test(m)) return "gateway";
+  if (/plug|outlet/.test(m)) return "plug";
+  if (/camera|\.cam/.test(m)) return "camera";
+  const p = primaryEntity(dev);
+  return (p && PLATFORM_TO_TYPE[p.platform]) || "other";
+}
+
+export function deviceIcon(dev) {
+  const p = primaryEntity(dev);
+  const t = deviceType(dev);
+  if (p && p.device_class && CLASS_ICONS[p.device_class] && t !== "light") return CLASS_ICONS[p.device_class];
+  return TYPE_ICONS[t] || "devices";
+}
+
+function primaryEntity(dev) {
+  const es = dev.entities || [];
+  return es.find((e) => e.primary) || es[0] || null;
+}
+
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtMs = (v) => (v == null || isNaN(v) ? "–" : v < 10 ? Number(v).toFixed(1) : Math.round(v));
+
+export function icon(name, size = 20, cls = "") {
+  const d = MDI[name] || MDI["help-circle-outline"];
+  return `<svg class="mdi ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+
+export function sparkline(values, w = 120, h = 32) {
+  const v = (values || []).filter((x) => x != null && !isNaN(x));
+  if (v.length < 2) return `<svg class="spark" width="${w}" height="${h}"></svg>`;
+  const max = Math.max(...v), min = Math.min(...v), span = max - min || 1;
+  const pts = v.map((y, i) => `${((i / (v.length - 1)) * (w - 2) + 1).toFixed(1)},${(h - 2 - ((y - min) / span) * (h - 4)).toFixed(1)}`);
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${pts.join(" ")}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/><polygon points="1,${h} ${pts.join(" ")} ${w - 1},${h}" fill="currentColor" opacity=".12"/></svg>`;
+}
+
+const PAGES = [
+  ["overview", "view-dashboard-outline"], ["devices", "devices"], ["hubs", "server-network"],
+  ["cloud", "cloud-outline"], ["keys", "shield-key-outline"], ["logs", "text-box-outline"],
+  ["settings", "cog-outline"],
+];
+const REGIONS = ["cn", "de", "i2", "ru", "sg", "us"];
+const LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"];
+const HISTORY = 60;
+
+const CSS = `
+:host{display:block;min-height:100vh;background:var(--primary-background-color,#fafafa);color:var(--primary-text-color,#212121);font-family:var(--paper-font-body1_-_font-family,Roboto,"Noto Sans SC","PingFang SC",sans-serif);
+ --uh-card:var(--ha-card-background,var(--card-background-color,#fff));--uh-radius:var(--ha-card-border-radius,12px);--uh-div:var(--divider-color,rgba(0,0,0,.12));
+ --uh-pri:var(--primary-color,#03a9f4);--uh-sec:var(--secondary-text-color,#727272);--uh-ok:var(--success-color,#43a047);--uh-warn:var(--warning-color,#ffa600);--uh-err:var(--error-color,#db4437);
+ --uh-soft:color-mix(in srgb,var(--uh-pri) 12%,transparent)}
+*{box-sizing:border-box}
+a{color:var(--uh-pri)}
+.mdi{fill:currentColor;flex:none;vertical-align:middle}
+header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;height:var(--header-height,56px);padding:0 12px;background:var(--app-header-background-color,var(--uh-pri));color:var(--app-header-text-color,#fff);border-bottom:var(--app-header-border-bottom,none)}
+header h1{font-size:20px;font-weight:400;margin:0 8px 0 4px;white-space:nowrap}
+header .sub{opacity:.75;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header .sp{flex:1}
+.ib{background:none;border:0;color:inherit;width:40px;height:40px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.ib:hover{background:rgba(127,127,127,.18)}
+nav{position:sticky;top:var(--header-height,56px);z-index:2;display:flex;gap:4px;overflow-x:auto;padding:8px 12px;background:var(--primary-background-color,#fafafa);border-bottom:1px solid var(--uh-div);scrollbar-width:none}
+nav button{display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--uh-sec);padding:8px 12px;border-radius:999px;font:inherit;font-size:14px;cursor:pointer;white-space:nowrap}
+nav button:hover{background:var(--uh-soft)}
+nav button.on{background:var(--uh-soft);color:var(--uh-pri);font-weight:500}
+main{max-width:1280px;margin:0 auto;padding:16px}
+.grid{display:grid;gap:16px}
+.g4{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.g2{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+.gd{grid-template-columns:repeat(auto-fill,minmax(280px,1fr));align-items:start}
+.card{background:var(--uh-card);border-radius:var(--uh-radius);box-shadow:var(--ha-card-box-shadow,none);border:1px solid var(--ha-card-border-color,var(--uh-div));padding:16px;min-width:0}
+.card h2{font-size:16px;font-weight:500;margin:0 0 12px;display:flex;align-items:center;gap:8px}
+.card h2 .sp{flex:1}
+.tile{display:flex;align-items:center;gap:14px}
+.tile .ic{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:var(--uh-soft);color:var(--uh-pri)}
+.tile .n{font-size:28px;font-weight:500;line-height:1}
+.tile .l{color:var(--uh-sec);font-size:13px;margin-top:4px}
+.ok{color:var(--uh-ok)}.warn{color:var(--uh-warn)}.err{color:var(--uh-err)}.muted{color:var(--uh-sec)}
+.ic.ok{background:color-mix(in srgb,var(--uh-ok) 14%,transparent);color:var(--uh-ok)}
+.ic.err{background:color-mix(in srgb,var(--uh-err) 14%,transparent);color:var(--uh-err)}
+.row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--uh-div)}
+.row:first-of-type{border-top:0}
+.row .name{flex:1;min-width:0}
+.row .name b{font-weight:500;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .name small{color:var(--uh-sec)}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:1;padding:4px 8px;border-radius:999px;background:rgba(127,127,127,.14);color:var(--uh-sec);white-space:nowrap}
+.pill.ok{background:color-mix(in srgb,var(--uh-ok) 15%,transparent);color:var(--uh-ok)}
+.pill.warn{background:color-mix(in srgb,var(--uh-warn) 18%,transparent);color:var(--uh-warn)}
+.pill.err{background:color-mix(in srgb,var(--uh-err) 15%,transparent);color:var(--uh-err)}
+.pill.pri{background:var(--uh-soft);color:var(--uh-pri)}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.spark{color:var(--uh-pri);display:block}
+.bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:rgba(127,127,127,.12);margin:8px 0 12px}
+.bar i{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--uh-sec)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}
+input,select,textarea{font:inherit;font-size:14px;color:var(--primary-text-color);background:var(--uh-card);border:1px solid var(--uh-div);border-radius:8px;padding:8px 10px;min-height:38px}
+input:focus,select:focus{outline:2px solid var(--uh-pri);outline-offset:-1px;border-color:transparent}
+.search{flex:1;min-width:200px;position:relative}
+.search input{width:100%;padding-left:36px}
+.search .mdi{position:absolute;left:10px;top:9px;color:var(--uh-sec)}
+.btn{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:14px;font-weight:500;border-radius:8px;padding:8px 14px;min-height:36px;border:1px solid var(--uh-div);background:var(--uh-card);color:var(--uh-pri);cursor:pointer}
+.btn:hover{background:var(--uh-soft)}
+.btn.pri{background:var(--uh-pri);color:var(--text-primary-color,#fff);border-color:transparent}
+.btn.pri:hover{filter:brightness(1.08)}
+.btn.danger{background:var(--uh-err);color:#fff;border-color:transparent}
+.btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
+.btn.sm{padding:4px 10px;min-height:30px;font-size:13px}
+.dev{display:flex;flex-direction:column;gap:10px;transition:box-shadow .15s}
+.dev.off{opacity:.62}
+.dev .top{display:flex;align-items:center;gap:12px}
+.dev .di{width:42px;height:42px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(127,127,127,.12);color:var(--uh-sec);flex:none}
+.dev .di.act{background:color-mix(in srgb,var(--state-active-color,var(--uh-warn)) 18%,transparent);color:var(--state-active-color,var(--uh-warn))}
+.dev .t{flex:1;min-width:0}
+.dev .t b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dev .t small{color:var(--uh-sec);font-size:12px}
+.dev .st{font-size:15px;font-weight:500;white-space:nowrap}
+.dev .meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dev .ctl{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.dev .ctl input[type=range]{flex:1;min-width:100px;padding:0;border:0;accent-color:var(--uh-pri);background:none}
+.dev .x{border-top:1px solid var(--uh-div);padding-top:10px;font-size:13px;display:grid;gap:6px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px}
+.kv span:nth-child(odd){color:var(--uh-sec)}
+.tog{position:relative;width:44px;height:24px;border-radius:12px;border:0;background:rgba(127,127,127,.35);cursor:pointer;flex:none;transition:background .15s}
+.tog::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.tog.on{background:var(--uh-pri)}
+.tog.on::after{left:23px}
+.tog[disabled]{opacity:.4;cursor:not-allowed}
+.empty{text-align:center;color:var(--uh-sec);padding:48px 16px}
+.empty .mdi{opacity:.4}
+.banner{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:10px;background:var(--uh-soft);color:var(--primary-text-color);font-size:14px;margin-bottom:16px}
+.banner .mdi{color:var(--uh-pri);margin-top:1px}
+.banner.warn{background:color-mix(in srgb,var(--uh-warn) 14%,transparent)}.banner.warn .mdi{color:var(--uh-warn)}
+.banner.err{background:color-mix(in srgb,var(--uh-err) 12%,transparent)}.banner.err .mdi{color:var(--uh-err)}
+.steps{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}
+.steps span{font-size:13px;padding:6px 12px;border-radius:999px;background:rgba(127,127,127,.12);color:var(--uh-sec)}
+.steps span.on{background:var(--uh-pri);color:var(--text-primary-color,#fff)}
+.steps span.done{background:var(--uh-soft);color:var(--uh-pri)}
+ol.plan{margin:0;padding-left:22px;display:grid;gap:10px}
+ol.plan li{padding-left:4px}
+code,pre{font-family:var(--code-font-family,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12.5px}
+pre{background:rgba(127,127,127,.1);border-radius:8px;padding:8px 10px;margin:6px 0 0;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto}
+.form{display:grid;gap:12px;max-width:520px}
+.form label{display:grid;gap:4px;font-size:13px;color:var(--uh-sec)}
+.qr{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div)}
+.qr .ph{display:flex;align-items:center;justify-content:center;color:var(--uh-sec)}
+.logs{font-family:var(--code-font-family,ui-monospace,Menlo,monospace);font-size:12.5px;line-height:1.55;max-height:calc(100vh - 260px);min-height:300px;overflow:auto;padding:8px 0}
+.logs div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px;white-space:pre-wrap;word-break:break-word}
+.logs div:hover{background:rgba(127,127,127,.08)}
+.logs .lv{font-weight:600;width:58px}
+.lv.DEBUG{color:var(--uh-sec)}.lv.INFO{color:var(--uh-pri)}.lv.WARNING{color:var(--uh-warn)}.lv.ERROR{color:var(--uh-err)}
+.set{display:grid;grid-template-columns:1fr minmax(160px,260px) auto;gap:8px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--uh-div)}
+.set:first-of-type{border-top:0}
+.set b{font-weight:500;font-size:14px}
+.set small{display:block;color:var(--uh-sec);font-size:12px;margin-top:2px}
+.set input:not([type=checkbox]),.set select{width:100%}
+.dirty{color:var(--uh-warn);font-size:13px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;z-index:9;box-shadow:0 3px 10px rgba(0,0,0,.3)}
+.spin{animation:uhspin 1s linear infinite}@keyframes uhspin{to{transform:rotate(360deg)}}
+@media (max-width:600px){main{padding:10px}.grid{gap:10px}.g2,.gd{grid-template-columns:1fr}.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}header .sub{display:none}}
+`;
+
+const PATH_COLORS = ["var(--uh-pri)", "#26a69a", "#7e57c2", "#ef6c00", "#8d6e63", "#5c6bc0", "#78909c"];
+
+class UniHomePanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._s = {
+      page: "overview", status: null, devices: null, rooms: [], err: "",
+      q: "", room: "", online: "", expanded: new Set(),
+      hist: {}, logs: [], logLevel: "INFO", logQ: "", follow: true,
+      settings: null, schema: [], draft: {},
+      wiz: null, cloud: null, keyDraft: {}, toast: "",
+      langPref: (typeof localStorage !== "undefined" && localStorage.getItem("unihome.lang")) || "auto",
+    };
+    this._busy = new Set();
+    this._unsub = null;
+    this._raf = 0;
+    this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
+    this.shadowRoot.addEventListener("input", (e) => this._onInput(e));
+    this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
+    this.shadowRoot.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target.dataset && e.target.dataset.enter) this._act(e.target.dataset.enter, e.target);
+    });
+  }
+
+  // ---------------------------------------------------------------- HA hooks
+  set hass(h) {
+    const first = !this._hass;
+    const oldConn = this._hass && this._hass.connection;
+    this._hass = h;
+    if (first || (oldConn && oldConn !== h.connection)) this._init();
+    else if (this._s.page === "devices" || this._s.page === "overview") {
+      // do not repaint under an open dropdown or a slider being dragged
+      const a = this.shadowRoot.activeElement;
+      if (a && (a.tagName === "SELECT" || a.type === "range")) return;
+      this._render();
+    }
+  }
+  get hass() { return this._hass; }
+  set narrow(v) { this._narrow = v; this._render(); }
+  set panel(p) { this._panel = p; }
+  set route(r) {
+    const page = r && r.path ? r.path.replace(/^\//, "").split("/")[0] : "";
+    if (page && PAGES.some(([p]) => p === page) && page !== this._s.page) this._go(page, false);
+  }
+
+  connectedCallback() { this._render(); }
+  disconnectedCallback() { this._stop(); }
+
+  get t() { return STR[pickLang(this._s.langPref, this._hass && (this._hass.locale?.language || this._hass.language))]; }
+
+  async _ws(type, extra = {}) {
+    return this._hass.connection.sendMessagePromise({ type, ...extra });
+  }
+
+  async _init() {
+    this._stop();
+    this._s.err = "";
+    try {
+      const [status, devs] = await Promise.all([this._ws(WS.STATUS), this._ws(WS.DEVICES)]);
+      this._setStatus(status);
+      this._setDevices(devs);
+    } catch (e) {
+      this._s.err = (e && (e.message || e.code)) || String(e);
+    }
+    try {
+      this._unsub = await this._hass.connection.subscribeMessage((m) => this._onPush(m), { type: WS.SUBSCRIBE });
+    } catch (e) { /* panel still works without live updates */ }
+    this._render();
+    if (this._s.page !== "overview") this._loadPage(this._s.page);
+  }
+
+  _stop() {
+    if (this._unsub) { try { const u = this._unsub; this._unsub = null; Promise.resolve(u()).catch(() => {}); } catch (e) {} }
+    clearTimeout(this._pollT);
+  }
+
+  _setStatus(st) {
+    this._s.status = st || {};
+    const lh = (st && st.latency_history) || {};
+    for (const [k, arr] of Object.entries(lh)) this._s.hist[k] = arr.slice(-HISTORY);
+  }
+
+  _setDevices(res) {
+    this._s.devices = (res && res.devices) || [];
+    const rooms = new Set((res && res.rooms) || []);
+    for (const d of this._s.devices) if (d.room) rooms.add(d.room);
+    this._s.rooms = [...rooms].sort();
+  }
+
+  _onPush(m) {
+    if (!m) return;
+    const d = m.data || {};
+    switch (m.event) {
+      case "status": this._setStatus({ ...this._s.status, ...d, latency_history: undefined }); break;
+      case "latency": {
+        const a = (this._s.hist[d.path] = this._s.hist[d.path] || []);
+        a.push(d.p50_ms); if (a.length > HISTORY) a.shift(); break;
+      }
+      case "device": {
+        const list = this._s.devices || (this._s.devices = []);
+        const i = list.findIndex((x) => x.did === d.did);
+        if (d.removed) { if (i >= 0) list.splice(i, 1); }
+        else if (i >= 0) list[i] = { ...list[i], ...d };
+        else list.push(d);
+        break;
+      }
+      case "devices": this._setDevices(d); break;
+      case "log": {
+        this._s.logs.push(d); if (this._s.logs.length > 2000) this._s.logs.splice(0, 500);
+        if (this._s.page !== "logs") return; break;
+      }
+      case "cloud": if (this._s.status) this._s.status.cloud = d; break;
+      default: return;
+    }
+    this._render();
+  }
+
+  // ---------------------------------------------------------------- navigation
+  _go(page, push = true) {
+    this._s.page = page;
+    if (push && this._panel && this._panel.url_path && typeof history !== "undefined") {
+      history.replaceState(null, "", `/${this._panel.url_path}/${page}`);
+    }
+    this._loadPage(page);
+    this._render();
+    const m = this.shadowRoot.querySelector("main"); if (m) window.scrollTo(0, 0);
+  }
+
+  async _loadPage(page) {
+    if (!this._hass) return;
+    try {
+      if (page === "logs") {
+        const r = await this._ws(WS.LOGS, { limit: 500 });
+        this._s.logs = (r && r.lines) || [];
+      } else if (page === "settings" || page === "keys" || page === "hubs") {
+        const r = await this._ws(WS.SETTINGS_GET);
+        this._s.settings = (r && r.options) || {};
+        this._s.schema = (r && r.schema) || [];
+        if (page === "settings") this._s.draft = {};
+      } else if (page === "overview" || page === "devices" || page === "cloud") {
+        const [st, dv] = await Promise.all([this._ws(WS.STATUS), this._ws(WS.DEVICES)]);
+        this._setStatus(st); this._setDevices(dv);
+      }
+    } catch (e) { this._toast(this._errText(e)); }
+    this._render();
+    if (page === "logs" && this._s.follow) this._scrollLogs();
+  }
+
+  _errText(e) { return `${this.t.error}: ${(e && (e.message || e.code)) || e}`; }
+  _toast(msg) {
+    this._s.toast = msg; this._render();
+    clearTimeout(this._toastT); this._toastT = setTimeout(() => { this._s.toast = ""; this._render(); }, 2600);
+  }
+
+  // ---------------------------------------------------------------- events
+  _onClick(e) {
+    const el = e.target.closest("[data-a]");
+    if (!el || el.disabled) return;
+    this._act(el.dataset.a, el);
+  }
+  _onInput(e) {
+    const el = e.target, k = el.dataset.bind;
+    if (!k) return;
+    if (k === "q" || k === "logQ") { this._s[k] = el.value; this._render(); }
+    else if (k.startsWith("wiz.")) { this._s.wiz[k.slice(4)] = el.value; this._render(); }
+    else if (k.startsWith("key.")) { this._s.keyDraft[k.slice(4)] = el.value; this._render(); }
+    else if (k.startsWith("set.")) { this._setDraft(k.slice(4), el); }
+  }
+  _onChange(e) {
+    const el = e.target, k = el.dataset.bind;
+    if (el.dataset.a === "bright") return this._act("bright", el);
+    if (el.dataset.a === "pathset") return this._act("pathset", el);
+    if (!k) return;
+    if (k === "room" || k === "online" || k === "logLevel") { this._s[k] = el.value; this._render(); }
+    else if (k === "lang") { this._s.langPref = el.value; try { localStorage.setItem("unihome.lang", el.value); } catch (x) {} this._render(); }
+    else if (k === "region") { this._s.cloudRegion = el.value; }
+    else if (k.startsWith("set.")) this._setDraft(k.slice(4), el);
+  }
+
+  _setDraft(key, el) {
+    const f = this._s.schema.find((x) => x.key === key) || {};
+    let v = el.type === "checkbox" ? el.checked : el.value;
+    if (f.type === "int") v = v === "" ? null : parseInt(v, 10);
+    if (f.type === "float") v = v === "" ? null : parseFloat(v);
+    if (JSON.stringify(v) === JSON.stringify(this._s.settings[key])) delete this._s.draft[key];
+    else this._s.draft[key] = v;
+    this._render();
+  }
+
+  async _act(a, el) {
+    const ds = el.dataset;
+    const s = this._s;
+    try {
+      switch (a) {
+        case "nav": return this._go(ds.p);
+        case "menu": return this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
+        case "reload": return this._init();
+        case "expand": s.expanded.has(ds.did) ? s.expanded.delete(ds.did) : s.expanded.add(ds.did); return this._render();
+        case "svc": {
+          if (ds.confirm && !window.confirm(this.t[ds.confirm])) return;
+          await this._hass.callService(ds.domain, ds.svc, { entity_id: ds.eid });
+          return;
+        }
+        case "bright": {
+          await this._hass.callService("light", "turn_on", { entity_id: ds.eid, brightness_pct: Number(el.value) });
+          return;
+        }
+        case "pathset": {
+          const path = el.value || null;
+          await this._ws(WS.PATH_SET, { did: ds.did, path });
+          const d = (s.devices || []).find((x) => x.did === ds.did);
+          if (d) { d.pinned = path; if (path) d.path = path; }
+          this._toast(this.t.saved); return;
+        }
+        // ---- root wizard
+        case "wiz_open": s.wiz = { step: 1, host: "", model: "", det: null, plan: null, confirm: "", result: null }; return this._render();
+        case "wiz_close": s.wiz = null; return this._render();
+        case "wiz_back": s.wiz.step = Math.max(1, s.wiz.step - 1); s.wiz.confirm = ""; return this._render();
+        case "wiz_detect": {
+          if (!s.wiz.host.trim()) return;
+          this._busy.add("wiz"); this._render();
+          const q = { host: s.wiz.host.trim() }; if (s.wiz.model.trim()) q.model = s.wiz.model.trim();
+          s.wiz.det = await this._ws(WS.ROOT_DETECT, q).finally(() => this._busy.delete("wiz"));
+          return this._render();
+        }
+        case "wiz_plan": {
+          this._busy.add("wiz"); this._render();
+          s.wiz.plan = await this._ws(WS.ROOT_PLAN, { host: s.wiz.det.host, profile: s.wiz.det }).finally(() => this._busy.delete("wiz"));
+          s.wiz.step = 2; return this._render();
+        }
+        case "wiz_to_confirm": s.wiz.step = 3; s.wiz.result = null; return this._render();
+        case "wiz_exec": {
+          const p = s.wiz.plan;
+          if (!p || s.wiz.confirm !== p.confirm_token) return;
+          this._busy.add("wiz"); this._render();
+          s.wiz.result = await this._ws(WS.ROOT_EXECUTE, { plan: p, confirm: s.wiz.confirm }).finally(() => this._busy.delete("wiz"));
+          return this._render();
+        }
+        // ---- cloud login
+        case "cloud_start": {
+          const method = ds.method || "qr";
+          this._busy.add("cloud"); this._render();
+          const r = await this._ws(WS.CLOUD_START, { method, region: s.cloudRegion || (s.status?.cloud?.region) || "cn" }).finally(() => this._busy.delete("cloud"));
+          s.cloud = { ...r, state: "pending", t0: Date.now() };
+          if (method === "oauth" && r.url) window.open(r.url, "_blank", "noopener");
+          this._render(); this._pollCloud(); return;
+        }
+        case "cloud_cancel": clearTimeout(this._pollT); s.cloud = null; return this._render();
+        // ---- keys
+        case "key_save": {
+          const mac = ds.mac, v = (s.keyDraft[mac] || "").trim().toLowerCase();
+          if (!/^[0-9a-f]{32}$/.test(v)) return this._toast(this.t.key_invalid);
+          const cur = (s.settings && s.settings.ble_bindkeys) || {};
+          const r = await this._ws(WS.SETTINGS_SET, { options: { ble_bindkeys: { ...cur, [mac]: v } } });
+          s.settings = (r && r.options) || s.settings; delete s.keyDraft[mac];
+          const d = (s.devices || []).find((x) => x.mac === mac); if (d) { d.bindkey = "set"; d.bindkey_source = "manual"; }
+          this._toast(this.t.saved); return;
+        }
+        // ---- hubs / settings
+        case "set_toggle": {
+          const r = await this._ws(WS.SETTINGS_SET, { options: { [ds.key]: !(s.settings && s.settings[ds.key]) } });
+          s.settings = (r && r.options) || s.settings; this._toast(this.t.saved);
+          return this._loadPage("hubs");
+        }
+        case "set_default": {
+          const f = s.schema.find((x) => x.key === ds.key);
+          if (f) { if (JSON.stringify(f.default) === JSON.stringify(s.settings[f.key])) delete s.draft[f.key]; else s.draft[f.key] = f.default; }
+          return this._render();
+        }
+        case "set_save": {
+          const r = await this._ws(WS.SETTINGS_SET, { options: s.draft });
+          s.settings = (r && r.options) || { ...s.settings, ...s.draft }; s.draft = {};
+          return this._toast(this.t.saved);
+        }
+        case "set_discard": s.draft = {}; return this._render();
+        // ---- logs
+        case "log_follow": s.follow = !s.follow; this._render(); if (s.follow) this._scrollLogs(); return;
+        case "log_copy": {
+          const txt = this._filteredLogs().map((l) => `${l.ts || ""} ${l.level} ${l.logger || ""} ${l.msg}`).join("\n");
+          await navigator.clipboard.writeText(txt); return this._toast(this.t.copied);
+        }
+        case "log_reload": return this._loadPage("logs");
+      }
+    } catch (e) {
+      this._toast(this._errText(e));
+    }
+  }
+
+  async _pollCloud() {
+    clearTimeout(this._pollT);
+    const c = this._s.cloud;
+    if (!c || c.state !== "pending") return;
+    try {
+      const r = await this._ws(WS.CLOUD_POLL, { flow_id: c.flow_id });
+      if (this._s.cloud !== c) return;
+      c.state = r.state; c.error = r.error || "";
+      if (r.state === "done") { setTimeout(() => this._loadPage("cloud"), 800); }
+      this._render();
+    } catch (e) { c.state = "error"; c.error = String(e.message || e); this._render(); }
+    if (c.state === "pending") this._pollT = setTimeout(() => this._pollCloud(), 2000);
+  }
+
+  _scrollLogs() {
+    requestAnimationFrame(() => { const l = this.shadowRoot.querySelector(".logs"); if (l) l.scrollTop = l.scrollHeight; });
+  }
+
+  // ---------------------------------------------------------------- render
+  _render() {
+    if (this._raf) return;
+    this._raf = requestAnimationFrame(() => { this._raf = 0; this._paint(); });
+  }
+
+  _paint() {
+    const root = this.shadowRoot, t = this.t, s = this._s;
+    const act = root.activeElement;
+    const focus = act && act.dataset && act.dataset.bind ? { k: act.dataset.bind, a: act.selectionStart, b: act.selectionEnd } : null;
+    const logEl = root.querySelector(".logs");
+    const logScroll = logEl ? logEl.scrollTop : 0;
+    let body;
+    if (!this._hass) body = `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;
+    else if (s.err && !s.status) body = `<div class="banner err">${icon("alert-circle-outline")}<div>${esc(t.error)}: ${esc(s.err)} <button class="btn sm" data-a="reload">${t.retry}</button></div></div>`;
+    else if (!s.status) body = `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;
+    else body = this[`_p_${s.page}`]();
+    const narrow = this._narrow;
+    root.innerHTML = `<style>${CSS}</style>
+<header>${narrow ? `<button class="ib" data-a="menu" title="menu">${icon("menu", 24)}</button>` : ""}
+${icon("home-automation", 26)}<h1>${t.title}</h1><span class="sub">${t.subtitle}</span><span class="sp"></span>
+<button class="ib" data-a="reload" title="${t.refresh}">${icon("refresh", 22)}</button></header>
+<nav>${PAGES.map(([p, ic]) => `<button class="${s.page === p ? "on" : ""}" data-a="nav" data-p="${p}">${icon(ic, 18)}${t["nav_" + p]}</button>`).join("")}</nav>
+<main>${body}</main>${s.toast ? `<div class="toast">${esc(s.toast)}</div>` : ""}`;
+    if (focus) {
+      const el = root.querySelector(`[data-bind="${focus.k}"]`);
+      if (el) { el.focus(); try { if (focus.a != null) el.setSelectionRange(focus.a, focus.b); } catch (e) {} }
+    }
+    const nl = root.querySelector(".logs");
+    if (nl) nl.scrollTop = s.follow ? nl.scrollHeight : logScroll;
+  }
+
+  _stateLabel(st) { return this.t["state_" + st] || st || this.t.unknown; }
+  _stateCls(st) { return { connected: "ok", error: "err", waiting_login: "warn", connecting: "warn", searching: "warn" }[st] || ""; }
+
+  // ---- overview
+  _p_overview() {
+    const t = this.t, s = this._s, st = s.status, devs = s.devices || [];
+    const c = st.counts || {};
+    const n = c.devices ?? devs.length, on = c.online ?? devs.filter((d) => d.online).length;
+    const off = c.offline ?? (n - on), ents = c.entities ?? devs.reduce((a, d) => a + (d.entities || []).length, 0);
+    const tiles = [["devices", n, t.devices, ""], ["check", on, t.online, "ok"], ["alert-outline", off, t.offline, off ? "err" : ""], ["toggle-switch", ents, t.entities, ""]];
+    const trs = st.transports || [];
+    const byPath = {};
+    for (const d of devs) { const k = d.path || "-"; byPath[k] = (byPath[k] || 0) + 1; }
+    const order = trs.map((x) => x.name).filter((x) => byPath[x]).concat(Object.keys(byPath).filter((k) => !trs.some((x) => x.name === k)));
+    const total = devs.length || 1;
+    const allHist = this._mergedHistory();
+    const cloud = st.cloud || {};
+    return `
+${!cloud.logged_in ? `<div class="banner warn">${icon("cloud-outline")}<div>${t.not_logged_in}. ${t.cloud_fills} <button class="btn sm" data-a="nav" data-p="cloud">${t.cloud_login}</button></div></div>` : ""}
+<div class="grid g4">${tiles.map(([ic, v, l, cls]) => `<div class="card tile"><div class="ic ${cls}">${icon(ic, 24)}</div><div><div class="n num">${v}</div><div class="l">${l}</div></div></div>`).join("")}</div>
+<div class="grid g2" style="margin-top:16px">
+<div class="card"><h2>${icon("lan-connect")}${t.path_health}</h2>
+${trs.length ? trs.map((x) => `<div class="row">${icon(KIND_ICONS[x.kind] || "lan-connect", 22, "muted")}<div class="name"><b>${esc(x.label || x.name)}</b><small>${x.devices ?? 0} ${t.devices}${x.errors ? ` · <span class="err">${x.errors} ${t.errors}</span>` : ""}${x.last_error ? ` · ${esc(x.last_error)}` : ""}</small></div>
+<span class="muted">${sparkline(s.hist[x.name], 90, 28)}</span><span class="num" style="width:60px;text-align:right">${fmtMs(x.rtt_ms)} ${t.ms}</span><span class="pill ${this._stateCls(x.state)}">${this._stateLabel(x.state)}</span></div>`).join("") : `<div class="empty">${t.no_path}</div>`}
+</div>
+<div class="card"><h2>${icon("timer-outline")}${t.latency_trend}<span class="sp"></span><span class="num muted">${fmtMs(allHist[allHist.length - 1])} ${t.ms}</span></h2>
+${sparkline(allHist, 600, 90).replace('width="600"', 'width="100%"').replace("<svg ", '<svg preserveAspectRatio="none" ')}
+<h2 style="margin-top:16px">${icon("swap-horizontal")}${t.by_path}</h2>
+<div class="bar">${order.map((k, i) => `<i style="width:${(byPath[k] / total) * 100}%;background:${k === "-" ? "var(--uh-err)" : PATH_COLORS[i % PATH_COLORS.length]}" title="${esc(k)}"></i>`).join("")}</div>
+<div class="legend">${order.map((k, i) => `<span><i style="background:${k === "-" ? "var(--uh-err)" : PATH_COLORS[i % PATH_COLORS.length]}"></i>${esc(k === "-" ? t.no_path : this._pathLabel(k))} <b class="num">${byPath[k]}</b></span>`).join("")}</div>
+</div></div>`;
+  }
+
+  _mergedHistory() {
+    // device-weighted mean of each path's p50 series, aligned from the end.
+    const s = this._s, trs = (s.status && s.status.transports) || [];
+    const w = {}; for (const d of s.devices || []) if (d.path) w[d.path] = (w[d.path] || 0) + 1;
+    const series = trs.filter((x) => s.hist[x.name] && s.hist[x.name].length && w[x.name]);
+    const len = Math.max(0, ...series.map((x) => s.hist[x.name].length));
+    const out = [];
+    for (let i = 0; i < len; i++) {
+      let sum = 0, ws = 0;
+      for (const x of series) { const a = s.hist[x.name], v = a[a.length - len + i]; if (v != null) { sum += v * w[x.name]; ws += w[x.name]; } }
+      out.push(ws ? sum / ws : null);
+    }
+    return out;
+  }
+
+  _pathLabel(name) {
+    const tr = ((this._s.status && this._s.status.transports) || []).find((x) => x.name === name);
+    return (tr && (tr.label || tr.name)) || name;
+  }
+
+  // ---- devices
+  _filteredDevices() {
+    const s = this._s, q = s.q.trim().toLowerCase();
+    return (s.devices || []).filter((d) =>
+      (!s.room || (s.room === "-" ? !d.room : d.room === s.room)) &&
+      (!s.online || (s.online === "on" ? d.online : !d.online)) &&
+      (!q || [d.name, d.model, d.did, d.room, d.ip, d.path].some((v) => v && String(v).toLowerCase().includes(q))))
+      .sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || String(a.room || "~").localeCompare(String(b.room || "~")) || String(a.name).localeCompare(String(b.name)));
+  }
+
+  _p_devices() {
+    const t = this.t, s = this._s, list = this._filteredDevices();
+    return `<div class="toolbar"><div class="search">${icon("magnify")}<input type="search" data-bind="q" placeholder="${t.search}" value="${esc(s.q)}"></div>
+<select data-bind="room"><option value="">${t.all_rooms}</option>${s.rooms.map((r) => `<option ${s.room === r ? "selected" : ""} value="${esc(r)}">${esc(r)}</option>`).join("")}<option value="-" ${s.room === "-" ? "selected" : ""}>${t.no_room}</option></select>
+<select data-bind="online"><option value="">${t.all_status}</option><option value="on" ${s.online === "on" ? "selected" : ""}>${t.only_online}</option><option value="off" ${s.online === "off" ? "selected" : ""}>${t.only_offline}</option></select>
+<span class="muted num">${list.length} / ${(s.devices || []).length}</span></div>
+${list.length ? `<div class="grid gd">${list.map((d) => this._devCard(d)).join("")}</div>` : `<div class="empty">${icon("devices", 48)}<p>${t.no_devices}</p></div>`}`;
+  }
+
+  _entState(e) {
+    const hs = e.entity_id && this._hass.states && this._hass.states[e.entity_id];
+    return hs || { state: e.state ?? "unknown", attributes: e.attributes || {} };
+  }
+
+  _devCard(d) {
+    const t = this.t, p = primaryEntity(d), type = deviceType(d), open = this._s.expanded.has(d.did);
+    const st = p ? this._entState(p) : { state: "unknown", attributes: {} };
+    const active = ["on", "open", "opening", "cleaning", "heat", "cool", "auto", "dry", "fan_only", "unlocked", "playing"].includes(st.state);
+    const circuitOpen = d.circuit === "open";
+    const pathPill = d.path
+      ? `<span class="pill ${circuitOpen ? "err" : d.pinned ? "pri" : ""}" title="${t.path}">${icon(KIND_ICONS[d.kind] || "lan-connect", 14)}${esc(this._pathLabel(d.path))} · <span class="num">${fmtMs(d.p50_ms)} ${t.ms}</span>${d.pinned ? ` · ${t.path_pinned}` : ""}</span>`
+      : `<span class="pill err">${icon("lan-disconnect", 14)}${t.no_path}</span>`;
+    const stateTxt = this._stateText(p, st);
+    return `<div class="card dev ${d.online ? "" : "off"}">
+<div class="top"><div class="di ${active && d.online ? "act" : ""}">${icon(deviceIcon(d), 24)}</div>
+<div class="t"><b title="${esc(d.name)}">${esc(d.name || d.did)}</b><small>${esc(d.room || t.no_room)} · ${t["type_" + type] || type}</small></div>
+${stateTxt ? `<span class="st">${stateTxt}</span>` : ""}</div>
+<div class="meta">${d.online ? `<span class="pill ok">${t.online}</span>` : `<span class="pill err">${t.offline}</span>`}${pathPill}</div>
+${d.online && p ? `<div class="ctl">${this._controls(p, st)}</div>` : ""}
+${open ? this._devDetail(d) : ""}
+<div><button class="btn sm" data-a="expand" data-did="${esc(d.did)}">${icon(open ? "chevron-up" : "chevron-down", 16)}${open ? t.less : t.more}</button></div>
+</div>`;
+  }
+
+  _stateText(e, st) {
+    if (!e) return "";
+    const t = this.t, a = st.attributes || {};
+    if (st.state === "unknown" || st.state === "unavailable") return `<span class="muted">–</span>`;
+    if (e.platform === "sensor") return `${esc(st.state)}${a.unit_of_measurement || e.unit ? ` <small class="muted">${esc(a.unit_of_measurement || e.unit)}</small>` : ""}`;
+    if (e.platform === "binary_sensor") return st.state === "on" ? `<span class="warn">${icon("alert-outline", 18)}</span>` : `<span class="muted">${icon("check", 18)}</span>`;
+    if (e.platform === "climate" && a.current_temperature != null) return `${esc(a.current_temperature)}°`;
+    if (e.platform === "cover" && a.current_position != null) return `${esc(a.current_position)}%`;
+    if (e.platform === "vacuum" && a.battery_level != null) return `${icon("battery-60", 16)} ${esc(a.battery_level)}%`;
+    if (e.platform === "lock") return st.state === "locked" ? icon("lock", 20) : `<span class="warn">${icon("lock-open-variant", 20)}</span>`;
+    return "";
+  }
+
+  _controls(e, st) {
+    const t = this.t, eid = esc(e.entity_id || ""), dis = e.entity_id ? "" : "disabled";
+    const svc = (domain, s, label, ic, extra = "") => `<button class="btn sm" ${dis} data-a="svc" data-domain="${domain}" data-svc="${s}" data-eid="${eid}" ${extra}>${ic ? icon(ic, 16) : ""}${label}</button>`;
+    const toggle = (domain) => {
+      const on = st.state !== "off" && st.state !== "unavailable" && st.state !== "unknown";
+      return `<button class="tog ${on ? "on" : ""}" ${dis} aria-pressed="${on}" title="${on ? t.turn_off : t.turn_on}" data-a="svc" data-domain="${domain}" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${eid}"></button>`;
+    };
+    switch (e.platform) {
+      case "light": {
+        const b = st.attributes && st.attributes.brightness != null ? Math.round((st.attributes.brightness / 255) * 100) : null;
+        return `${toggle("light")}${b != null && st.state === "on" ? `${icon("brightness-6", 18, "muted")}<input type="range" min="1" max="100" value="${b}" data-a="bright" data-eid="${eid}" title="${t.brightness}"><span class="num muted">${b}%</span>` : ""}`;
+      }
+      case "switch": case "fan": case "humidifier": case "media_player": return toggle(e.platform);
+      case "climate": return `${toggle("climate")}${st.attributes && st.attributes.temperature != null ? `<span class="pill">${icon("thermometer", 14)}${esc(st.attributes.temperature)}°</span>` : ""}${st.state && st.state !== "off" ? `<span class="pill pri">${esc(st.state)}</span>` : ""}`;
+      case "cover": return svc("cover", "open_cover", t.open, "arrow-up") + svc("cover", "stop_cover", t.stop, "stop") + svc("cover", "close_cover", t.close_cover, "arrow-down");
+      case "vacuum": return svc("vacuum", "start", t.start, "play") + svc("vacuum", "pause", t.pause, "pause") + svc("vacuum", "return_to_base", t.dock, "home-import-outline");
+      case "lock": return st.state === "locked" ? svc("lock", "unlock", t.unlock, "lock-open-variant", 'data-confirm="confirm_unlock"') : svc("lock", "lock", t.lock, "lock");
+      case "button": return svc("button", "press", t.press, "gesture-tap-button");
+      default: return "";
+    }
+  }
+
+  _devDetail(d) {
+    const t = this.t, paths = d.paths || [];
+    const opts = [`<option value="">${t.path_auto}</option>`].concat(paths.map((p) => `<option value="${esc(p.name)}" ${d.pinned === p.name ? "selected" : ""} ${p.available === false ? "disabled" : ""}>${esc(this._pathLabel(p.name))} · ${fmtMs(p.p50_ms)} ${t.ms}</option>`));
+    return `<div class="x"><div class="kv"><span>DID</span><span><code>${esc(d.did)}</code></span><span>${t.model}</span><span><code>${esc(d.model)}</code></span>
+<span>${t.protocol}</span><span>${esc(d.protocol || "–")}</span>${d.ip ? `<span>IP</span><span><code>${esc(d.ip)}</code></span>` : ""}
+<span>${t.latency}</span><span class="num">p50 ${fmtMs(d.p50_ms)} · p95 ${fmtMs(d.p95_ms)} ${t.ms}${d.circuit === "open" ? ` · <span class="err">${t.circuit_open}</span>` : ""}</span>
+${(d.fallbacks || []).length ? `<span>${t.fallbacks}</span><span>${d.fallbacks.map((f) => esc(this._pathLabel(f))).join(" → ")}</span>` : ""}</div>
+${paths.length ? `<div>${paths.map((p) => `<div class="row" style="padding:6px 0">${icon(KIND_ICONS[p.kind] || "lan-connect", 16, "muted")}<div class="name">${esc(this._pathLabel(p.name))}</div><span class="muted">${sparkline(p.history, 70, 20)}</span><span class="num">${fmtMs(p.p50_ms)} ${t.ms}</span>${p.name === d.path ? `<span class="pill ok">${icon("radiobox-marked", 12)}</span>` : ""}</div>`).join("")}</div>` : ""}
+<label class="muted" style="display:grid;gap:4px">${t.switch_path}<select data-a="pathset" data-did="${esc(d.did)}">${opts.join("")}</select></label>
+${(d.entities || []).length > 1 ? `<div class="kv">${d.entities.filter((e) => !e.primary).map((e) => { const s2 = this._entState(e); return `<span>${esc(e.name)}</span><span>${esc(s2.state)}${s2.attributes && s2.attributes.unit_of_measurement ? " " + esc(s2.attributes.unit_of_measurement) : e.unit ? " " + esc(e.unit) : ""}</span>`; }).join("")}</div>` : ""}
+</div>`;
+  }
+
+  // ---- hubs
+  _p_hubs() {
+    const t = this.t, s = this._s, h = (s.status && s.status.hubs) || {}, xh = h.xiaomihub || {}, so = s.settings || {};
+    const hubRow = (ic, name, sub, st, right = "") => `<div class="row">${icon(ic, 22, "muted")}<div class="name"><b>${esc(name)}</b><small>${sub}</small></div>${right}<span class="pill ${this._stateCls(st)}">${this._stateLabel(st)}</span></div>`;
+    const togKey = (key) => key in so ? `<button class="tog ${so[key] ? "on" : ""}" data-a="set_toggle" data-key="${key}" title="${t.enabled}"></button>` : "";
+    if (s.wiz) return this._wizard();
+    return `<div class="banner">${icon("information-outline")}<div>${t.hubs_hint}</div></div>
+<div class="grid g2">
+<div class="card"><h2>${icon("home-import-outline")}${t.hubs_xiaomihub}</h2>
+${hubRow("home-import-outline", xh.name || "xiaomihub", xh.found ? `${t.hub_host}: <code>${esc(xh.host)}</code>${xh.rtt_ms != null ? ` · ${fmtMs(xh.rtt_ms)} ${t.ms}` : ""}${xh.devices != null ? ` · ${xh.devices} ${t.devices}` : ""}` : t.hub_not_found, xh.state || (xh.found ? "idle" : "searching"), togKey("xiaomihub_enabled"))}
+</div>
+<div class="card"><h2>${icon("hub")}${t.hubs_central}</h2>
+${(h.central || []).length ? h.central.map((c) => hubRow("hub", c.name || c.did || c.host, `${t.hub_host}: <code>${esc(c.host)}</code>${c.rtt_ms != null ? ` · ${fmtMs(c.rtt_ms)} ${t.ms}` : ""}${c.devices != null ? ` · ${c.devices} ${t.devices}` : ""}`, c.state)).join("") + `<div style="margin-top:6px">${togKey("central_enabled")}</div>` : `<div class="empty" style="padding:20px">${t.hub_not_found}</div>`}
+</div></div>
+<div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}${t.hubs_gateways}<span class="sp"></span><button class="btn pri sm" data-a="wiz_open">${icon("plus", 16)}${t.add_gateway}</button></h2>
+${(h.gateways || []).length ? h.gateways.map((g) => hubRow("router-wireless", g.name || g.model || g.host, `<code>${esc(g.host)}</code> · ${esc(g.model || "")} · ${g.rooted ? `<span class="ok">${t.rooted}</span>` : t.not_rooted}${g.devices != null ? ` · ${g.devices} ${t.devices}` : ""}`, g.state)).join("") : `<div class="empty" style="padding:20px">${icon("router-wireless", 36)}<p>${t.hub_not_found}</p></div>`}
+</div>`;
+  }
+
+  _wizard() {
+    const t = this.t, w = this._s.wiz, busy = this._busy.has("wiz");
+    const stepCls = (n) => (w.step === n ? "on" : w.step > n ? "done" : "");
+    const spin = busy ? icon("refresh", 16, "spin") : "";
+    let body = "";
+    if (w.step === 1) {
+      const det = w.det;
+      body = `<div class="form"><label>${t.wiz_host}<input data-bind="wiz.host" data-enter="wiz_detect" value="${esc(w.host)}" placeholder="10.0.0.20" inputmode="decimal" autocomplete="off"></label>
+<label>${t.wiz_model_hint}<input data-bind="wiz.model" data-enter="wiz_detect" value="${esc(w.model)}" autocomplete="off"></label>
+<div><button class="btn" data-a="wiz_detect" ${busy || !w.host.trim() ? "disabled" : ""}>${spin || icon("magnify", 16)}${t.wiz_detect}</button></div></div>
+${det ? `<div class="card" style="margin-top:16px"><div class="kv"><span>${t.wiz_host}</span><span><code>${esc(det.host)}</code></span><span>${t.wiz_model}</span><span><code>${esc(det.model || "–")}</code></span><span>${t.wiz_profile}</span><span>${esc(det.profile)}</span><span>${t.wiz_method}</span><span>${esc(det.method)}</span></div>
+${det.recognised ? "" : `<div class="banner warn" style="margin:12px 0 0">${icon("alert-outline")}<div>${t.wiz_unrecognised}</div></div>`}
+<div style="margin-top:12px"><button class="btn pri" data-a="wiz_plan" ${busy ? "disabled" : ""}>${spin}${t.wiz_make_plan}${icon("chevron-right", 16)}</button></div></div>` : ""}`;
+    } else if (w.step === 2) {
+      const p = w.plan || {};
+      body = `<div class="banner">${icon("information-outline")}<div>${t.wiz_plan_note}</div></div>
+${(p.warnings || []).map((x) => `<div class="banner warn">${icon("alert-outline")}<div>${esc(x)}</div></div>`).join("")}
+<div class="card"><div class="kv" style="margin-bottom:12px"><span>${t.wiz_profile}</span><span>${esc(p.model_class)}</span><span>${t.wiz_method}</span><span>${esc(p.method)}</span></div>
+<ol class="plan">${(p.steps || []).map((st) => `<li>${esc(st.description)} ${st.manual ? `<span class="pill warn">${t.wiz_manual}</span>` : ""}${st.command ? `<pre>${esc(st.command)}</pre>` : ""}</li>`).join("")}</ol></div>
+<div style="display:flex;gap:8px;margin-top:16px"><button class="btn" data-a="wiz_back">${t.back}</button>
+${p.auto_runnable ? `<button class="btn pri" data-a="wiz_to_confirm">${t.next}${icon("chevron-right", 16)}</button>` : `<span class="pill warn">${t.wiz_not_auto}</span>`}</div>`;
+    } else {
+      const p = w.plan || {}, r = w.result, ok = w.confirm === p.confirm_token;
+      body = `<div class="banner err">${icon("alert-circle-outline")}<div><p style="margin:0 0 6px">${t.wiz_safety}</p>${t.wiz_confirm_hint} <code><b>${esc(p.confirm_token)}</b></code></div></div>
+<div class="form"><input data-bind="wiz.confirm" value="${esc(w.confirm)}" autocomplete="off" spellcheck="false" placeholder="${esc(p.confirm_token)}">
+<div style="display:flex;gap:8px"><button class="btn" data-a="wiz_back">${t.back}</button><button class="btn danger" data-a="wiz_exec" ${!ok || busy ? "disabled" : ""}>${spin || icon("console", 16)}${t.wiz_execute}</button></div></div>
+${r ? `<div class="card" style="margin-top:16px"><h2>${r.executed && r.message === "ok" ? `<span class="ok">${icon("check")}</span>${t.wiz_done}` : `<span class="err">${icon("alert-circle-outline")}</span>${t.wiz_failed}`}</h2><p class="muted">${esc(r.message)}</p>
+${(r.results || []).map((x) => `<div class="row" style="display:block"><b class="${x.ok ? "ok" : "err"}">${x.ok ? "✓" : "✗"} ${esc(x.description)}</b>${x.stdout || x.stderr ? `<pre>${esc(x.stdout)}${esc(x.stderr)}</pre>` : ""}</div>`).join("")}</div>` : ""}`;
+    }
+    return `<div class="card"><h2>${icon("router-wireless")}${t.wiz_title}<span class="sp"></span><button class="ib" data-a="wiz_close" title="${t.close}">${icon("close")}</button></h2>
+<div class="steps"><span class="${stepCls(1)}">${t.wiz_step_detect}</span><span class="${stepCls(2)}">${t.wiz_step_plan}</span><span class="${stepCls(3)}">${t.wiz_step_confirm}</span></div>${body}</div>`;
+  }
+
+  // ---- cloud
+  _p_cloud() {
+    const t = this.t, s = this._s, c = (s.status && s.status.cloud) || {}, f = s.cloud, busy = this._busy.has("cloud");
+    const region = s.cloudRegion || c.region || "cn";
+    let flow = "";
+    if (f) {
+      const left = Math.max(0, Math.round((f.expires_in || 0) - (Date.now() - f.t0) / 1000));
+      if (f.state === "pending" && f.method !== "oauth") {
+        flow = `<div class="qr">${f.qr_image_url ? `<img src="${esc(f.qr_image_url)}" alt="QR" referrerpolicy="no-referrer">` : `<div class="ph">${icon("qrcode", 80)}</div>`}
+<div><p style="font-size:16px;margin:0 0 8px">${t.cloud_scan}</p><p class="muted">${icon("refresh", 16, "spin")} ${t.cloud_waiting}${left ? ` <span class="num">${left}s</span>` : ""}</p>
+${f.url ? `<p><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${t.cloud_open_link}</a></p>` : ""}<button class="btn sm" data-a="cloud_cancel">${t.cancel}</button></div></div>`;
+      } else if (f.state === "pending") {
+        flow = `<p class="muted">${icon("refresh", 16, "spin")} ${t.cloud_oauth_hint}</p>${f.url ? `<p><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${t.cloud_open_link}</a></p>` : ""}<button class="btn sm" data-a="cloud_cancel">${t.cancel}</button>`;
+      } else if (f.state === "done") flow = `<div class="banner">${icon("check")}<div>${t.cloud_ok}</div></div>`;
+      else flow = `<div class="banner err">${icon("alert-circle-outline")}<div>${f.state === "expired" ? t.cloud_expired : esc(f.error || t.error)}</div></div><button class="btn pri" data-a="cloud_start">${icon("qrcode", 16)}${t.cloud_login}</button>`;
+    }
+    return `<div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2>
+<div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>
+${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${this._ago(c.last_sync)}</span>` : ""}</div>
+<p class="muted" style="font-size:13px">${t.cloud_fills}</p></div>
+<div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>
+${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${REGIONS.map((r) => `<option ${r === region ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>
+${(c.methods || []).includes("oauth") ? `<button class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div></div>`}
+</div></div>`;
+  }
+
+  _ago(ts) {
+    const t = this.t;
+    if (!ts) return t.never;
+    const sec = Math.max(0, Date.now() / 1000 - ts);
+    if (sec < 60) return `${Math.round(sec)} ${t.ago_s}`;
+    if (sec < 3600) return `${Math.round(sec / 60)} ${t.ago_m}`;
+    return `${Math.round(sec / 3600)} ${t.ago_h}`;
+  }
+
+  // ---- keys
+  _p_keys() {
+    const t = this.t, s = this._s;
+    const ble = (s.devices || []).filter((d) => d.protocol === "ble" || d.protocol === "mesh" || d.bindkey);
+    return `<div class="banner">${icon("shield-key-outline")}<div>${t.keys_hint}</div></div>
+<div class="card"><h2>${icon("bluetooth")}${t.keys_title}<span class="sp"></span><span class="muted num">${ble.filter((d) => d.bindkey === "set").length} / ${ble.length}</span></h2>
+${ble.length ? ble.map((d) => {
+      const has = d.bindkey === "set", v = s.keyDraft[d.mac] || "";
+      return `<div class="row">${icon(deviceIcon(d), 22, "muted")}<div class="name"><b>${esc(d.name || d.did)}</b><small>${esc(d.model)} · ${t.mac} <code>${esc(d.mac || "–")}</code> · ${esc(d.protocol)}</small></div>
+${has ? `<span class="pill ok">${icon("key-variant", 14)}${t.key_set} · ${d.bindkey_source === "manual" ? t.key_source_manual : t.key_source_cloud}</span>`
+        : d.mac ? `<input data-bind="key.${esc(d.mac)}" value="${esc(v)}" placeholder="${t.key_input}" maxlength="32" spellcheck="false" autocomplete="off" style="width:280px;max-width:40vw;font-family:var(--code-font-family,monospace)"><button class="btn sm" data-a="key_save" data-mac="${esc(d.mac)}" ${/^[0-9a-fA-F]{32}$/.test(v) ? "" : "disabled"}>${t.save}</button>` : `<span class="pill err">${t.key_missing}</span>`}</div>`;
+    }).join("") : `<div class="empty">${icon("bluetooth", 40)}<p>${t.no_ble}</p></div>`}</div>`;
+  }
+
+  // ---- logs
+  _filteredLogs() {
+    const s = this._s, min = LEVELS.indexOf(s.logLevel), q = s.logQ.trim().toLowerCase();
+    return s.logs.filter((l) => LEVELS.indexOf(l.level) >= min && (!q || `${l.logger} ${l.msg}`.toLowerCase().includes(q)));
+  }
+  _p_logs() {
+    const t = this.t, s = this._s, ls = this._filteredLogs().slice(-1000);
+    const fmtT = (ts) => { if (!ts) return ""; const d = new Date(ts * 1000); return isNaN(d) ? esc(ts) : d.toTimeString().slice(0, 8); };
+    return `<div class="toolbar"><select data-bind="logLevel" title="${t.logs_level}">${LEVELS.map((l) => `<option ${s.logLevel === l ? "selected" : ""}>${l}</option>`).join("")}</select>
+<div class="search">${icon("magnify")}<input type="search" data-bind="logQ" placeholder="${t.logs_filter}" value="${esc(s.logQ)}"></div>
+<button class="btn sm ${s.follow ? "pri" : ""}" data-a="log_follow">${icon("chevron-right", 16)}${t.logs_follow}</button>
+<button class="btn sm" data-a="log_copy">${t.logs_copy}</button><button class="btn sm" data-a="log_reload">${icon("refresh", 16)}</button></div>
+<div class="card" style="padding:0"><div class="logs">${ls.length ? ls.map((l) => `<div><span class="muted">${fmtT(l.ts)}</span><span class="lv ${esc(l.level)}">${esc(l.level)}</span><span><span class="muted">${esc(l.logger || "")}</span> ${esc(l.msg)}</span></div>`).join("") : `<p class="empty">${t.logs_empty}</p>`}</div></div>`;
+  }
+
+  // ---- settings
+  _p_settings() {
+    const t = this.t, s = this._s, so = s.settings, lang = pickLang(s.langPref, this._hass.locale?.language || this._hass.language);
+    if (!so) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;
+    const sections = {};
+    for (const f of s.schema) (sections[f.section || "general"] = sections[f.section || "general"] || []).push(f);
+    const dirty = Object.keys(s.draft).length;
+    const field = (f) => {
+      const v = f.key in s.draft ? s.draft[f.key] : so[f.key] ?? f.default;
+      const label = (f.label && (f.label[lang] || f.label.en || f.label.zh)) || f.key;
+      const help = f.help && (f.help[lang] || f.help.en || f.help.zh);
+      let input;
+      if (f.type === "bool") input = `<input type="checkbox" data-bind="set.${f.key}" ${v ? "checked" : ""} style="width:20px;height:20px;min-height:0;accent-color:var(--uh-pri)">`;
+      else if (f.type === "select") input = `<select data-bind="set.${f.key}">${(f.options || []).map((o) => { const ov = typeof o === "object" ? o.value : o, ol = typeof o === "object" ? (o.label && (o.label[lang] || o.label.en)) || o.value : o; return `<option value="${esc(ov)}" ${String(ov) === String(v) ? "selected" : ""}>${esc(ol)}</option>`; }).join("")}</select>`;
+      else input = `<input type="${f.type === "int" || f.type === "float" ? "number" : f.secret ? "password" : "text"}" data-bind="set.${f.key}" value="${esc(v ?? "")}" ${f.min != null ? `min="${f.min}"` : ""} ${f.max != null ? `max="${f.max}"` : ""} ${f.type === "float" ? 'step="any"' : ""} ${f.placeholder ? `placeholder="${esc(f.placeholder)}"` : ""} autocomplete="off">`;
+      const isDef = JSON.stringify(v) === JSON.stringify(f.default);
+      return `<div class="set"><div><b>${esc(label)}${f.key in s.draft ? ' <span class="dirty">●</span>' : ""}</b>${help ? `<small>${esc(help)}</small>` : ""}</div><div>${input}</div>
+<button class="ib" data-a="set_default" data-key="${f.key}" title="${t.reset_default}: ${esc(JSON.stringify(f.default))}" ${isDef ? 'style="visibility:hidden"' : ""}>${icon("refresh", 18)}</button></div>`;
+    };
+    const secTitle = (k) => { const f = s.schema.find((x) => (x.section || "general") === k && x.section_label); return (f && (f.section_label[lang] || f.section_label.en)) || k; };
+    return `<div class="banner">${icon("information-outline")}<div>${t.settings_hint}</div></div>
+<div class="grid" style="grid-template-columns:1fr">
+${Object.entries(sections).map(([k, fs]) => `<div class="card"><h2>${esc(secTitle(k))}</h2>${fs.map(field).join("")}</div>`).join("")}
+<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang"><option value="auto" ${s.langPref === "auto" ? "selected" : ""}>${t.lang_auto}</option><option value="zh" ${s.langPref === "zh" ? "selected" : ""}>中文</option><option value="en" ${s.langPref === "en" ? "selected" : ""}>English</option></select></div><span></span></div></div>
+</div>
+${dirty ? `<div class="card" style="position:sticky;bottom:12px;margin-top:16px;display:flex;align-items:center;gap:12px"><span class="dirty">● ${t.changed} (${dirty})</span><span style="flex:1"></span><button class="btn" data-a="set_discard">${t.cancel}</button><button class="btn pri" data-a="set_save">${t.save}</button></div>` : ""}`;
+  }
+}
+
+if (!customElements.get("unihome-panel")) customElements.define("unihome-panel", UniHomePanel);
+export { UniHomePanel };
