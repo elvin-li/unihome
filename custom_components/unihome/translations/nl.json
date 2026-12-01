@@ -1,0 +1,297 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "UniHome",
+        "description": "Kies hoe UniHome je apparaten vindt. Al het andere stel je later in via het UniHome-paneel in de zijbalk ({panel}).",
+        "data": {
+          "mode": "Installatie"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Opnieuw inloggen bij Xiaomi",
+        "description": "De Xiaomi-cloud heeft de opgeslagen aanmelding geweigerd. Scan deze code met de Mi Home-app, bevestig in de app en klik op Verzenden. Lokale apparaten blijven ondertussen werken.\n\n![QR-code]({qr})\n\nGeen camera bij de hand? Open {url} op de telefoon met Mi Home."
+      },
+      "cloud_qr": {
+        "title": "Inloggen met Mi Home",
+        "description": "Scan deze code met de Mi Home-app, bevestig in de app en klik op Verzenden.\n\n![QR-code]({qr})\n\nGeen camera bij de hand? Open {url} op de telefoon met Mi Home, of vink „Later inloggen via het paneel” aan.",
+        "data": {
+          "region": "Serverregio van account",
+          "skip_login": "Later inloggen via het paneel"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "Kies een van de opties.",
+      "scan_pending": "Nog niet bevestigd. Scan de code, bevestig in Mi Home en klik opnieuw op Verzenden.",
+      "qr_expired": "De code is verlopen. Er wordt een nieuwe code getoond.",
+      "login_failed": "Het inloggen is niet gelukt. Er wordt een nieuwe code getoond.",
+      "cannot_connect": "De Xiaomi-accountserver is niet bereikbaar. Controleer de regio of vink Later inloggen aan."
+    },
+    "abort": {
+      "single_instance_allowed": "UniHome is al ingesteld. Open het UniHome-paneel in de zijbalk.",
+      "already_configured": "UniHome is al ingesteld.",
+      "no_host": "De gevonden hub heeft geen adres gemeld.",
+      "reauth_successful": "Opnieuw ingelogd. Cloudpaden zijn weer actief.",
+      "reauth_not_loaded": "UniHome draait niet en kan nu niet opnieuw inloggen. Herlaad de integratie en probeer het opnieuw.",
+      "cannot_connect": "De Xiaomi-accountserver is niet bereikbaar. Probeer het later opnieuw."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "UniHome",
+        "description": "Alle instellingen (hubs, verbindingspaden, cloudlogin, BLE-sleutels, logboeken) staan in het UniHome-paneel in de zijbalk: {panel}. Verzenden sluit dit venster zonder iets te wijzigen."
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "cloud": "Xiaomi-accountlogin (scan een QR-code in de volgende stap): vult apparaten, kamers en sleutels in",
+        "local": "Alleen lokaal: geen cloudaccount"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "Vasteland van China",
+        "de": "Europa",
+        "sg": "Singapore",
+        "us": "Verenigde Staten",
+        "ru": "Rusland",
+        "i2": "India"
+      }
+    }
+  },
+  "services": {
+    "set_property": {
+      "name": "Eigenschap instellen",
+      "description": "Schrijft een MIoT-eigenschap via het snelste pad.",
+      "fields": {
+        "did": {
+          "name": "Apparaat-ID",
+          "description": "MIoT-apparaat-ID (did)."
+        },
+        "siid": {
+          "name": "Service-ID",
+          "description": "MIoT siid."
+        },
+        "piid": {
+          "name": "Eigenschap-ID",
+          "description": "MIoT piid."
+        },
+        "value": {
+          "name": "Waarde",
+          "description": "Te schrijven waarde; gecontroleerd aan de hand van de apparaatspecificatie."
+        }
+      }
+    },
+    "get_property": {
+      "name": "Eigenschap lezen",
+      "description": "Leest een MIoT-eigenschap en geeft deze terug als antwoord.",
+      "fields": {
+        "did": {
+          "name": "Apparaat-ID",
+          "description": "MIoT-apparaat-ID (did)."
+        },
+        "siid": {
+          "name": "Service-ID",
+          "description": "MIoT siid."
+        },
+        "piid": {
+          "name": "Eigenschap-ID",
+          "description": "MIoT piid."
+        }
+      }
+    },
+    "call_action": {
+      "name": "Actie uitvoeren",
+      "description": "Voert een MIoT-actie uit.",
+      "fields": {
+        "did": {
+          "name": "Apparaat-ID",
+          "description": "MIoT-apparaat-ID (did)."
+        },
+        "siid": {
+          "name": "Service-ID",
+          "description": "MIoT siid."
+        },
+        "aiid": {
+          "name": "Actie-ID",
+          "description": "MIoT aiid."
+        },
+        "params": {
+          "name": "Parameters",
+          "description": "Lijst met invoerwaarden in de volgorde van de specificatie."
+        }
+      }
+    },
+    "send_command": {
+      "name": "Ruwe opdracht verzenden",
+      "description": "Alleen beheerders: stuurt een ruwe miio-methode naar een apparaat op het lokale netwerk.",
+      "fields": {
+        "did": {
+          "name": "Apparaat-ID",
+          "description": "MIoT-apparaat-ID (did)."
+        },
+        "method": {
+          "name": "Methode",
+          "description": "miio-methode, bijvoorbeeld miIO.info."
+        },
+        "params": {
+          "name": "Parameters",
+          "description": "Parameters van de methode."
+        }
+      }
+    },
+    "request_api": {
+      "name": "Cloud-API-verzoek",
+      "description": "Alleen beheerders: roept de Xiaomi-cloud-API aan met het ingelogde account; alleen toegestane paden.",
+      "fields": {
+        "path": {
+          "name": "Pad",
+          "description": "API-pad, bijvoorbeeld /home/device_list."
+        },
+        "data": {
+          "name": "Gegevens",
+          "description": "Inhoud van het verzoek."
+        }
+      }
+    },
+    "get_token": {
+      "name": "Apparaattoken ophalen",
+      "description": "Geeft het miio-token van het apparaat terug, standaard gemaskeerd.",
+      "fields": {
+        "did": {
+          "name": "Apparaat-ID",
+          "description": "MIoT-apparaat-ID (did)."
+        },
+        "reveal": {
+          "name": "Tonen",
+          "description": "Geeft de volledige waarde terug (alleen beheerders); standaard gemaskeerd."
+        }
+      }
+    },
+    "get_bindkey": {
+      "name": "BLE-sleutel ophalen",
+      "description": "Geeft de bindkey van een BLE-apparaat terug, standaard gemaskeerd.",
+      "fields": {
+        "did": {
+          "name": "Apparaat-ID",
+          "description": "MIoT-apparaat-ID (did)."
+        },
+        "reveal": {
+          "name": "Tonen",
+          "description": "Geeft de volledige waarde terug (alleen beheerders); standaard gemaskeerd."
+        }
+      }
+    },
+    "renew_devices": {
+      "name": "Apparaten vernieuwen",
+      "description": "Alleen beheerders: synchroniseert apparaten, kamers, tokens en sleutels opnieuw vanuit de cloud met de opgeslagen aanmelding en herlaadt."
+    },
+    "refresh_spec": {
+      "name": "Specificatie vernieuwen",
+      "description": "Alleen beheerders: downloadt de MIoT-specificatie en vertalingen opnieuw voor één apparaat (of alle als dit leeg blijft) en bouwt de entiteiten opnieuw op met dezelfde ID's.",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "Apparaat-ID; leeg = alle apparaten"
+        }
+      }
+    },
+    "intelligent_speaker": {
+      "name": "Speaker: tekst uitspreken of uitvoeren",
+      "description": "Laat een slimme Xiaomi-speaker de tekst uitspreken (play) of als spraakopdracht uitvoeren (execute). UniHome kiest de juiste actie uit de specificatie.",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "Apparaat-ID van de speaker"
+        },
+        "text": {
+          "name": "Tekst",
+          "description": "Wat moet worden uitgesproken of uitgevoerd (niet nodig voor wake_up)"
+        },
+        "mode": {
+          "name": "Modus",
+          "description": "play = tekst uitspreken, execute = uitvoeren als spraakopdracht, wake_up = assistent wekken (geen tekst)"
+        },
+        "silent": {
+          "name": "Stil",
+          "description": "Uitvoeren zonder gesproken antwoord, indien door de speaker ondersteund"
+        }
+      }
+    },
+    "gateway_control": {
+      "name": "Gateway: koppelen, verwijderen, herstarten",
+      "description": "Bedient een geroote Xiaomi/Aqara-gateway. Draait standaard als proefrun en toont wat er verzonden zou worden; schakel proefrun uit en typ de actienaam bij bevestigen om echt te verzenden (herstarten vereist ook het root-bevestigingswoord).",
+      "fields": {
+        "action": {
+          "name": "Actie",
+          "description": "pair = Zigbee-koppeling openen, pair_stop = sluiten, remove = Zigbee-subapparaat verwijderen, reboot = gateway herstarten"
+        },
+        "gateway": {
+          "name": "Gateway",
+          "description": "Host of did van de geroote gateway (optioneel bij één gateway)"
+        },
+        "device": {
+          "name": "Apparaat",
+          "description": "did van het te verwijderen Zigbee-subapparaat"
+        },
+        "seconds": {
+          "name": "Seconden",
+          "description": "Hoelang koppelen geopend blijft"
+        },
+        "dry_run": {
+          "name": "Proefrun",
+          "description": "Alleen het plan tonen (standaard)"
+        },
+        "confirm": {
+          "name": "Bevestigen",
+          "description": "Typ de actienaam om echt te verzenden"
+        },
+        "root_word": {
+          "name": "Root-bevestigingswoord",
+          "description": "Nodig voor herstarten (shell)"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "UniHome is niet geladen"
+    },
+    "not_logged_in": {
+      "message": "Niet ingelogd bij de Xiaomi-cloud"
+    },
+    "unknown_device": {
+      "message": "Onbekend UniHome-apparaat"
+    }
+  },
+  "issues": {
+    "login_expired": {
+      "title": "Xiaomi-aanmelding verlopen",
+      "description": "De Xiaomi-cloud accepteert de opgeslagen aanmelding niet meer, waardoor apparaten die alleen via de cloud werken niet meer worden bijgewerkt. Lokale paden blijven werken. Open Instellingen > Apparaten en diensten en volg de melding voor opnieuw verifiëren bij UniHome om een nieuwe QR-code te scannen."
+    },
+    "central_unreachable": {
+      "title": "Xiaomi centrale hub onbereikbaar",
+      "description": "UniHome heeft de Xiaomi centrale hub al meer dan een minuut niet kunnen bereiken ({count} hub(s)). Apparaten via deze hub vallen zo mogelijk terug op andere paden. Controleer de stroom en netwerkverbinding. Deze melding verdwijnt vanzelf zodra de hub terug is."
+    },
+    "cert_renewal_failed": {
+      "title": "Certificaat van centrale hub kon niet worden vernieuwd",
+      "description": "UniHome kon het clientcertificaat voor de Xiaomi centrale hub niet vernieuwen ({error}). De hub weigert de verbinding zodra het huidige certificaat verloopt. Controleer of de Xiaomi-aanmelding nog geldig is; deze melding verdwijnt vanzelf na een geslaagde vernieuwing."
+    }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "Geladen",
+      "version": "Versie",
+      "cloud": "Xiaomi-cloud",
+      "paths_up": "Actieve paden",
+      "paths": "Verbonden paden",
+      "devices_online": "Apparaten online",
+      "entities": "Entiteiten"
+    }
+  }
+}

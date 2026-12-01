@@ -1,0 +1,297 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "UniHome",
+        "description": "UniHome'un cihazlarınızı nasıl bulacağını seçin. Diğer tüm ayarlar daha sonra kenar çubuğundaki UniHome panelinden yapılır ({panel}).",
+        "data": {
+          "mode": "Kurulum"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Xiaomi'ye yeniden giriş yapın",
+        "description": "Xiaomi bulutu kayıtlı oturumu reddetti. Bu kodu Mi Home uygulamasıyla tarayın, uygulamada onaylayın ve Gönder'e basın. Bu sırada yerel cihazlar çalışmaya devam eder.\n\n![QR kodu]({qr})\n\nKamera yok mu? Mi Home yüklü telefonda {url} adresini açın."
+      },
+      "cloud_qr": {
+        "title": "Mi Home ile giriş yapın",
+        "description": "Bu kodu Mi Home uygulamasıyla tarayın, uygulamada onaylayın ve Gönder'e basın.\n\n![QR kodu]({qr})\n\nKamera yok mu? Mi Home yüklü telefonda {url} adresini açın veya «Panelden daha sonra giriş yap» kutusunu işaretleyin.",
+        "data": {
+          "region": "Hesap sunucu bölgesi",
+          "skip_login": "Panelden daha sonra giriş yap"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "Seçeneklerden birini seçin.",
+      "scan_pending": "Henüz onaylanmadı. Kodu tarayın, Mi Home'da onaylayın ve tekrar Gönder'e basın.",
+      "qr_expired": "Kodun süresi doldu. Yeni bir kod gösteriliyor.",
+      "login_failed": "Giriş tamamlanamadı. Yeni bir kod gösteriliyor.",
+      "cannot_connect": "Xiaomi hesap sunucusuna ulaşılamadı. Bölgeyi kontrol edin veya Daha sonra giriş yap seçeneğini işaretleyin."
+    },
+    "abort": {
+      "single_instance_allowed": "UniHome zaten kurulu. Kenar çubuğundan UniHome panelini açın.",
+      "already_configured": "UniHome zaten kurulu.",
+      "no_host": "Bulunan hub bir adres bildirmedi.",
+      "reauth_successful": "Yeniden giriş yapıldı. Bulut yolları tekrar aktif.",
+      "reauth_not_loaded": "UniHome şu anda çalışmadığı için yeniden giriş yapamıyor. Entegrasyonu yeniden yükleyip tekrar deneyin.",
+      "cannot_connect": "Xiaomi hesap sunucusuna ulaşılamadı. Daha sonra tekrar deneyin."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "UniHome",
+        "description": "Tüm ayarlar (hub'lar, bağlantı yolları, bulut girişi, BLE anahtarları, günlükler) kenar çubuğundaki UniHome panelindedir: {panel}. Gönder'e basmak bu pencereyi hiçbir şey değiştirmeden kapatır."
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "cloud": "Xiaomi hesap girişi (sonraki adımda QR kod tarayın): cihazları, odaları ve anahtarları doldurur",
+        "local": "Yalnızca yerel: bulut hesabı yok"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "Çin anakarası",
+        "de": "Avrupa",
+        "sg": "Singapur",
+        "us": "Amerika Birleşik Devletleri",
+        "ru": "Rusya",
+        "i2": "Hindistan"
+      }
+    }
+  },
+  "services": {
+    "set_property": {
+      "name": "Özellik ayarla",
+      "description": "En hızlı yol üzerinden bir MIoT özelliği yazar.",
+      "fields": {
+        "did": {
+          "name": "Cihaz Kimliği",
+          "description": "MIoT cihaz kimliği (did)."
+        },
+        "siid": {
+          "name": "Servis Kimliği",
+          "description": "MIoT siid."
+        },
+        "piid": {
+          "name": "Özellik Kimliği",
+          "description": "MIoT piid."
+        },
+        "value": {
+          "name": "Değer",
+          "description": "Yazılacak değer; cihaz spesifikasyonuna göre denetlenir."
+        }
+      }
+    },
+    "get_property": {
+      "name": "Özellik oku",
+      "description": "Bir MIoT özelliğini okur ve yanıt olarak döndürür.",
+      "fields": {
+        "did": {
+          "name": "Cihaz Kimliği",
+          "description": "MIoT cihaz kimliği (did)."
+        },
+        "siid": {
+          "name": "Servis Kimliği",
+          "description": "MIoT siid."
+        },
+        "piid": {
+          "name": "Özellik Kimliği",
+          "description": "MIoT piid."
+        }
+      }
+    },
+    "call_action": {
+      "name": "Eylem çalıştır",
+      "description": "Bir MIoT eylemi çalıştırır.",
+      "fields": {
+        "did": {
+          "name": "Cihaz Kimliği",
+          "description": "MIoT cihaz kimliği (did)."
+        },
+        "siid": {
+          "name": "Servis Kimliği",
+          "description": "MIoT siid."
+        },
+        "aiid": {
+          "name": "Eylem Kimliği",
+          "description": "MIoT aiid."
+        },
+        "params": {
+          "name": "Parametreler",
+          "description": "Spesifikasyon sırasına göre girdi değerleri listesi."
+        }
+      }
+    },
+    "send_command": {
+      "name": "Ham komut gönder",
+      "description": "Yalnızca yöneticiler: yerel ağdaki bir cihaza ham miio yöntemi gönderir.",
+      "fields": {
+        "did": {
+          "name": "Cihaz Kimliği",
+          "description": "MIoT cihaz kimliği (did)."
+        },
+        "method": {
+          "name": "Yöntem",
+          "description": "miio yöntemi, örneğin miIO.info."
+        },
+        "params": {
+          "name": "Parametreler",
+          "description": "Yöntem parametreleri."
+        }
+      }
+    },
+    "request_api": {
+      "name": "Bulut API isteği",
+      "description": "Yalnızca yöneticiler: giriş yapılmış hesapla Xiaomi bulut API'sine istek atar; yalnızca izinli yollar kabul edilir.",
+      "fields": {
+        "path": {
+          "name": "Yol",
+          "description": "API yolu, örneğin /home/device_list."
+        },
+        "data": {
+          "name": "Veri",
+          "description": "İstek gövdesi."
+        }
+      }
+    },
+    "get_token": {
+      "name": "Cihaz belirtecini al",
+      "description": "Cihazın miio belirtecini varsayılan olarak maskeli döndürür.",
+      "fields": {
+        "did": {
+          "name": "Cihaz Kimliği",
+          "description": "MIoT cihaz kimliği (did)."
+        },
+        "reveal": {
+          "name": "Göster",
+          "description": "Tam değeri döndürür (yalnızca yöneticiler); varsayılan olarak maskelenir."
+        }
+      }
+    },
+    "get_bindkey": {
+      "name": "BLE anahtarını al",
+      "description": "Bir BLE cihazının bindkey değerini varsayılan olarak maskeli döndürür.",
+      "fields": {
+        "did": {
+          "name": "Cihaz Kimliği",
+          "description": "MIoT cihaz kimliği (did)."
+        },
+        "reveal": {
+          "name": "Göster",
+          "description": "Tam değeri döndürür (yalnızca yöneticiler); varsayılan olarak maskelenir."
+        }
+      }
+    },
+    "renew_devices": {
+      "name": "Cihazları yenile",
+      "description": "Yalnızca yöneticiler: kayıtlı oturumla cihazları, odaları, belirteçleri ve anahtarları buluttan yeniden senkronize eder ve yeniden yükler."
+    },
+    "refresh_spec": {
+      "name": "Spesifikasyonu yenile",
+      "description": "Yalnızca yöneticiler: tek bir cihaz (veya boş bırakılırsa tümü) için MIoT spesifikasyonunu ve çevirilerini yeniden indirip varlıkları kimlikleri değişmeden yeniden oluşturur.",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "Cihaz kimliği; boş = tüm cihazlar"
+        }
+      }
+    },
+    "intelligent_speaker": {
+      "name": "Hoparlör: metni oku veya çalıştır",
+      "description": "Akıllı Xiaomi hoparlörünün metni seslendirmesini (play) veya sesli komut olarak çalıştırmasını (execute) sağlar. UniHome doğru eylemi spesifikasyondan seçer.",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "Hoparlör cihaz kimliği"
+        },
+        "text": {
+          "name": "Metin",
+          "description": "Okunacak veya çalıştırılacak metin (wake_up için gerekmez)"
+        },
+        "mode": {
+          "name": "Mod",
+          "description": "play = metni seslendir, execute = sesli komut olarak çalıştır, wake_up = asistanı uyandır (metinsiz)"
+        },
+        "silent": {
+          "name": "Sessiz",
+          "description": "Hoparlör destekliyorsa sesli yanıt vermeden çalıştır"
+        }
+      }
+    },
+    "gateway_control": {
+      "name": "Ağ geçidi: eşle, kaldır, yeniden başlat",
+      "description": "Root erişimli Xiaomi/Aqara ağ geçidini kontrol eder. Varsayılan olarak deneme çalışması yapar ve gönderilecekleri gösterir; gerçekten göndermek için deneme çalışmasını kapatın ve onay alanına eylem adını yazın (yeniden başlatma için root onay kelimesi de gerekir).",
+      "fields": {
+        "action": {
+          "name": "Eylem",
+          "description": "pair = Zigbee eşleşmesini aç, pair_stop = kapat, remove = Zigbee alt cihazını kaldır, reboot = ağ geçidini yeniden başlat"
+        },
+        "gateway": {
+          "name": "Ağ geçidi",
+          "description": "Root'lu ağ geçidinin adresi veya did değeri (tek ağ geçidi varsa isteğe bağlı)"
+        },
+        "device": {
+          "name": "Cihaz",
+          "description": "Kaldırılacak Zigbee alt cihazının did değeri"
+        },
+        "seconds": {
+          "name": "Saniye",
+          "description": "Eşleşmenin açık kalacağı süre"
+        },
+        "dry_run": {
+          "name": "Deneme çalışması",
+          "description": "Yalnızca planı göster (varsayılan)"
+        },
+        "confirm": {
+          "name": "Onay",
+          "description": "Gerçekten göndermek için eylem adını yazın"
+        },
+        "root_word": {
+          "name": "Root onay kelimesi",
+          "description": "Yeniden başlatma (kabuk) için gereklidir"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "UniHome yüklenmedi"
+    },
+    "not_logged_in": {
+      "message": "Xiaomi bulutuna giriş yapılmadı"
+    },
+    "unknown_device": {
+      "message": "Bilinmeyen UniHome cihazı"
+    }
+  },
+  "issues": {
+    "login_expired": {
+      "title": "Xiaomi oturumu süresi doldu",
+      "description": "Xiaomi bulutu kayıtlı oturumu artık kabul etmiyor, bu yüzden yalnızca bulut cihazları güncellenmiyor. Yerel yollar çalışmaya devam eder. Ayarlar > Cihazlar ve hizmetler bölümünü açın ve yeni bir QR kod taramak için UniHome yeniden doğrulama istemini izleyin."
+    },
+    "central_unreachable": {
+      "title": "Xiaomi merkezi hub'a ulaşılamıyor",
+      "description": "UniHome bir dakikadan uzun süredir Xiaomi merkezi hub'a ulaşamadı ({count} hub). Hizmet verdiği cihazlar varsa diğer yollara geçer. Hub'ın gücünü ve aynı ağda olduğunu kontrol edin. Hub geri geldiğinde bu bildirim kendiliğinden silinir."
+    },
+    "cert_renewal_failed": {
+      "title": "Merkezi hub sertifikası yenilenemedi",
+      "description": "UniHome, Xiaomi merkezi hub için istemci sertifikasını yenileyemedi ({error}). Mevcut sertifika sona erdiğinde hub bağlantıyı reddeder. Xiaomi girişinin geçerli olduğundan emin olun; yenileme başarılı olunca bu bildirim kendiliğinden silinir."
+    }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "Yüklendi",
+      "version": "Sürüm",
+      "cloud": "Xiaomi bulutu",
+      "paths_up": "Aktif yollar",
+      "paths": "Bağlı yollar",
+      "devices_online": "Çevrimiçi cihazlar",
+      "entities": "Varlıklar"
+    }
+  }
+}

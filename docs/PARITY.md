@@ -252,7 +252,7 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 
 | | XG3 | miot | xiaomi_home | UniHome today | Gap | Target |
 | --- | --- | --- | --- | --- | --- | --- |
-| UI languages | 9 | 17 | 13 | 2 (en, zh-Hans) for HA strings and the panel | the other 11 of xh's 13 | `ha`, `panel` |
+| UI languages | 9 | 17 | 13 | 13 (de, en, es, fr, it, ja, nl, pt, pt-BR, ru, tr, zh-Hans, zh-Hant) for HA strings and the panel | remaining 8 of the 21-code union | `ha`, `panel` |
 | Spec value translation | N | zh dictionary | vendor translations from cloud | Y vendor multiLanguage per instance, cached with the spec | - | `core/spec.py` |
 
 Union of codes: cs, de, el, en, es, fr, hu, it, ja, ko, nl, pl, pt, pt-BR, ro, ru, tr, uk, vi,

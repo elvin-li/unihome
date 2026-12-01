@@ -1,0 +1,297 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "UniHome",
+        "description": "Escolha como o UniHome encontra os seus dispositivos. Todas as restantes definições são feitas no painel UniHome na barra lateral ({panel}).",
+        "data": {
+          "mode": "Configuração"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Iniciar sessão novamente na Xiaomi",
+        "description": "A nuvem Xiaomi rejeitou a sessão guardada. Leia este código com a aplicação Mi Home, confirme na aplicação e prima Submeter. Os dispositivos locais continuam a funcionar entretanto.\n\n![Código QR]({qr})\n\nSem câmara à mão? Abra {url} no telemóvel com a aplicação Mi Home."
+      },
+      "cloud_qr": {
+        "title": "Iniciar sessão com o Mi Home",
+        "description": "Leia este código com a aplicação Mi Home, confirme na aplicação e prima Submeter.\n\n![Código QR]({qr})\n\nSem câmara à mão? Abra {url} no telemóvel com o Mi Home ou assinale «Iniciar sessão mais tarde no painel».",
+        "data": {
+          "region": "Região do servidor da conta",
+          "skip_login": "Iniciar sessão mais tarde no painel"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "Escolha uma das opções.",
+      "scan_pending": "Ainda não confirmado. Leia o código, confirme no Mi Home e prima Submeter novamente.",
+      "qr_expired": "O código expirou. É apresentado um novo código.",
+      "login_failed": "O início de sessão falhou. É apresentado um novo código.",
+      "cannot_connect": "Não foi possível contactar o servidor de conta Xiaomi. Verifique a região ou assinale Iniciar sessão mais tarde."
+    },
+    "abort": {
+      "single_instance_allowed": "O UniHome já está configurado. Abra o painel UniHome na barra lateral.",
+      "already_configured": "O UniHome já está configurado.",
+      "no_host": "O hub detetado não comunicou um endereço.",
+      "reauth_successful": "Sessão iniciada novamente. Os caminhos da nuvem voltaram a funcionar.",
+      "reauth_not_loaded": "O UniHome não está em execução e não pode iniciar sessão agora. Recarregue a integração e tente novamente.",
+      "cannot_connect": "Não foi possível contactar o servidor de conta Xiaomi. Tente mais tarde."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "UniHome",
+        "description": "Todas as definições (hubs, caminhos de ligação, início de sessão na nuvem, chaves BLE, registos) encontram-se no painel UniHome na barra lateral: {panel}. Premir Submeter fecha esta janela sem alterações."
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "cloud": "Início de sessão na conta Xiaomi (leia um código QR no passo seguinte): preenche dispositivos, divisões e chaves",
+        "local": "Apenas local: sem conta na nuvem"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "China continental",
+        "de": "Europa",
+        "sg": "Singapura",
+        "us": "Estados Unidos",
+        "ru": "Rússia",
+        "i2": "Índia"
+      }
+    }
+  },
+  "services": {
+    "set_property": {
+      "name": "Definir propriedade",
+      "description": "Escreve uma propriedade MIoT pelo caminho mais rápido.",
+      "fields": {
+        "did": {
+          "name": "ID do dispositivo",
+          "description": "ID do dispositivo MIoT (did)."
+        },
+        "siid": {
+          "name": "ID do serviço",
+          "description": "siid MIoT."
+        },
+        "piid": {
+          "name": "ID da propriedade",
+          "description": "piid MIoT."
+        },
+        "value": {
+          "name": "Valor",
+          "description": "Valor a escrever; validado segundo a especificação do dispositivo."
+        }
+      }
+    },
+    "get_property": {
+      "name": "Ler propriedade",
+      "description": "Lê uma propriedade MIoT e devolve-a na resposta.",
+      "fields": {
+        "did": {
+          "name": "ID do dispositivo",
+          "description": "ID do dispositivo MIoT (did)."
+        },
+        "siid": {
+          "name": "ID do serviço",
+          "description": "siid MIoT."
+        },
+        "piid": {
+          "name": "ID da propriedade",
+          "description": "piid MIoT."
+        }
+      }
+    },
+    "call_action": {
+      "name": "Executar ação",
+      "description": "Executa uma ação MIoT.",
+      "fields": {
+        "did": {
+          "name": "ID do dispositivo",
+          "description": "ID do dispositivo MIoT (did)."
+        },
+        "siid": {
+          "name": "ID do serviço",
+          "description": "siid MIoT."
+        },
+        "aiid": {
+          "name": "ID da ação",
+          "description": "aiid MIoT."
+        },
+        "params": {
+          "name": "Parâmetros",
+          "description": "Lista de valores de entrada pela ordem da especificação."
+        }
+      }
+    },
+    "send_command": {
+      "name": "Enviar comando em bruto",
+      "description": "Apenas administradores: envia um método miio em bruto a um dispositivo na rede local.",
+      "fields": {
+        "did": {
+          "name": "ID do dispositivo",
+          "description": "ID do dispositivo MIoT (did)."
+        },
+        "method": {
+          "name": "Método",
+          "description": "Método miio, por exemplo miIO.info."
+        },
+        "params": {
+          "name": "Parâmetros",
+          "description": "Parâmetros do método."
+        }
+      }
+    },
+    "request_api": {
+      "name": "Pedido à API da nuvem",
+      "description": "Apenas administradores: consulta a API da nuvem Xiaomi com a conta autenticada; apenas caminhos permitidos.",
+      "fields": {
+        "path": {
+          "name": "Caminho",
+          "description": "Caminho da API, por exemplo /home/device_list."
+        },
+        "data": {
+          "name": "Dados",
+          "description": "Corpo do pedido."
+        }
+      }
+    },
+    "get_token": {
+      "name": "Obter token do dispositivo",
+      "description": "Devolve o token miio do dispositivo, ocultado por predefinição.",
+      "fields": {
+        "did": {
+          "name": "ID do dispositivo",
+          "description": "ID do dispositivo MIoT (did)."
+        },
+        "reveal": {
+          "name": "Revelar",
+          "description": "Devolve o valor completo (apenas administradores); por predefinição é ocultado."
+        }
+      }
+    },
+    "get_bindkey": {
+      "name": "Obter chave BLE",
+      "description": "Devolve a bindkey de um dispositivo BLE, ocultada por predefinição.",
+      "fields": {
+        "did": {
+          "name": "ID do dispositivo",
+          "description": "ID do dispositivo MIoT (did)."
+        },
+        "reveal": {
+          "name": "Revelar",
+          "description": "Devolve o valor completo (apenas administradores); por predefinição é ocultada."
+        }
+      }
+    },
+    "renew_devices": {
+      "name": "Renovar dispositivos",
+      "description": "Apenas administradores: volta a sincronizar dispositivos, divisões, tokens e chaves a partir da nuvem com a sessão guardada e recarrega."
+    },
+    "refresh_spec": {
+      "name": "Atualizar especificação",
+      "description": "Apenas administradores: transfere novamente a especificação MIoT e as respetivas traduções para um dispositivo (ou todos se ficar vazio) e reconstrói as entidades mantendo os IDs.",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "ID do dispositivo; vazio = todos os dispositivos"
+        }
+      }
+    },
+    "intelligent_speaker": {
+      "name": "Coluna: falar ou executar texto",
+      "description": "Faz uma coluna inteligente Xiaomi dizer o texto (play) ou executá-lo como comando de voz (execute). O UniHome escolhe a ação certa pela especificação.",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "ID da coluna"
+        },
+        "text": {
+          "name": "Texto",
+          "description": "Texto a dizer ou executar (dispensado em wake_up)"
+        },
+        "mode": {
+          "name": "Modo",
+          "description": "play = dizer o texto, execute = executar como comando de voz, wake_up = acordar o assistente (sem texto)"
+        },
+        "silent": {
+          "name": "Silencioso",
+          "description": "Executar sem resposta falada, quando suportado pela coluna"
+        }
+      }
+    },
+    "gateway_control": {
+      "name": "Gateway: emparelhar, remover, reiniciar",
+      "description": "Controlo de gateway Xiaomi/Aqara com root. Por predefinição funciona em simulação; para enviar mesmo, desative a simulação e escreva o nome da ação em confirmar (reiniciar requer também a palavra de confirmação root).",
+      "fields": {
+        "action": {
+          "name": "Ação",
+          "description": "pair = abrir emparelhamento Zigbee, pair_stop = fechar, remove = remover subdispositivo Zigbee, reboot = reiniciar o gateway"
+        },
+        "gateway": {
+          "name": "Gateway",
+          "description": "Endereço ou did do gateway com root (opcional com um único gateway)"
+        },
+        "device": {
+          "name": "Dispositivo",
+          "description": "did do subdispositivo Zigbee a remover"
+        },
+        "seconds": {
+          "name": "Segundos",
+          "description": "Duração durante a qual o emparelhamento fica aberto"
+        },
+        "dry_run": {
+          "name": "Simulação",
+          "description": "Mostrar apenas o plano (predefinição)"
+        },
+        "confirm": {
+          "name": "Confirmar",
+          "description": "Escreva o nome da ação para enviar mesmo"
+        },
+        "root_word": {
+          "name": "Palavra de confirmação root",
+          "description": "Necessária para reiniciar (shell)"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "O UniHome não está carregado"
+    },
+    "not_logged_in": {
+      "message": "Sem sessão iniciada na nuvem Xiaomi"
+    },
+    "unknown_device": {
+      "message": "Dispositivo UniHome desconhecido"
+    }
+  },
+  "issues": {
+    "login_expired": {
+      "title": "Sessão Xiaomi expirada",
+      "description": "A nuvem Xiaomi deixou de aceitar a sessão guardada, pelo que os dispositivos apenas de nuvem deixam de atualizar. Os caminhos locais continuam a funcionar. Abra Definições > Dispositivos e serviços e siga o aviso de reautenticação do UniHome para ler um novo código QR."
+    },
+    "central_unreachable": {
+      "title": "Hub central Xiaomi inacessível",
+      "description": "O UniHome não conseguiu contactar o hub central Xiaomi há mais de um minuto ({count} hub(s)). Os dispositivos que dele dependem passam para outros caminhos disponíveis. Verifique a alimentação e a rede. Esta mensagem desaparece sozinha quando o hub voltar."
+    },
+    "cert_renewal_failed": {
+      "title": "Não foi possível renovar o certificado do hub central",
+      "description": "O UniHome não conseguiu renovar o certificado cliente para o hub central Xiaomi ({error}). O hub recusará a ligação assim que o certificado atual expirar. Confirme que a sessão Xiaomi está válida; esta mensagem desaparece sozinha após renovação bem-sucedida."
+    }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "Carregado",
+      "version": "Versão",
+      "cloud": "Nuvem Xiaomi",
+      "paths_up": "Caminhos ativos",
+      "paths": "Caminhos ligados",
+      "devices_online": "Dispositivos online",
+      "entities": "Entidades"
+    }
+  }
+}
