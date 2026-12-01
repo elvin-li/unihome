@@ -18,3 +18,6 @@ class UnitOfTemperature(StrEnum):
 class Platform(StrEnum):
     SWITCH = "switch"
     LIGHT = "light"
+
+STATE_OFF = "off"
+STATE_ON = "on"

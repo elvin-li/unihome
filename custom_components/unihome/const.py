@@ -42,6 +42,12 @@ PLATFORMS: tuple[str, ...] = (
     "vacuum",
     "humidifier",
     "event",
+    "media_player",
+    "water_heater",
+    "text",
+    "time",
+    "notify",
+    "alarm_control_panel",
 )
 
 TRANSPORT_KINDS: tuple[str, ...] = (

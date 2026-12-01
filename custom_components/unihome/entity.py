@@ -92,6 +92,16 @@ class UniHomeEntity(Entity):
             return [(k, str(v)) for k, v in vals.items()]
         return []
 
+    def prange(self, role: str) -> tuple[float, float, float | None] | None:
+        """(min, max, step) of a role's spec value range, if the spec has one."""
+        ref = role_ref(self.desc, role)
+        spec = self.rt.hub.spec_for(self.did) if ref is not None else None
+        p = spec.prop(*ref) if spec is not None else None
+        r = getattr(p, "value_range", None)
+        if r is None:
+            return None
+        return float(r.min), float(r.max), (float(r.step) if r.step else None)
+
     def describe(self, role: str, value: Any) -> str | None:
         for v, d in self.vlist(role):
             if v == value:
@@ -167,7 +177,7 @@ class EntityManager:
         for desc in descs:
             platform = kind_str(desc.platform)
             if platform not in PLATFORMS:
-                continue  # e.g. media_player: not exposed yet
+                continue  # a platform this HA build has no module for
             uid = f"{did}_{desc.key}"
             if uid in self.known:
                 continue
