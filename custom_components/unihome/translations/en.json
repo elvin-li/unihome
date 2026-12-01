@@ -211,11 +211,11 @@
         },
         "text": {
           "name": "Text",
-          "description": "What to say or run"
+          "description": "What to say or run (not needed for wake_up)"
         },
         "mode": {
           "name": "Mode",
-          "description": "play = speak the text, execute = run it as a voice command"
+          "description": "play = speak the text, execute = run it as a voice command, wake_up = wake the assistant (no text)"
         },
         "silent": {
           "name": "Silent",

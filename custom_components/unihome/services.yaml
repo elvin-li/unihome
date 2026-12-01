@@ -136,7 +136,7 @@ intelligent_speaker:
       selector:
         text:
     text:
-      required: true
+      required: false
       example: "Turn on the living room light"
       selector:
         text:
@@ -148,6 +148,7 @@ intelligent_speaker:
           options:
             - play
             - execute
+            - wake_up
     silent:
       required: false
       default: false

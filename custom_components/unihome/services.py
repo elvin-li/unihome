@@ -54,8 +54,8 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_GET_BINDKEY: vol.Schema({_DID: str, vol.Optional("reveal", default=False): bool}),
     SERVICE_RENEW_DEVICES: vol.Schema({}),
     SERVICE_REFRESH_SPEC: vol.Schema({vol.Optional("did"): vol.Any(str, [str])}),
-    SERVICE_INTELLIGENT_SPEAKER: vol.Schema({_DID: str, vol.Required("text"): str,
-                                             vol.Optional("mode", default="play"): vol.In(("play", "execute")),
+    SERVICE_INTELLIGENT_SPEAKER: vol.Schema({_DID: str, vol.Optional("text", default=""): str,
+                                             vol.Optional("mode", default="play"): vol.In(("play", "execute", "wake_up")),
                                              vol.Optional("silent", default=False): bool}),
     SERVICE_GATEWAY_CONTROL: vol.Schema({
         vol.Required("action"): vol.In(("pair", "pair_stop", "remove", "reboot")),
@@ -276,6 +276,11 @@ def speaker_call(spec: Any, text: str, mode: str, silent: bool) -> tuple[int, in
     """
     # PARITY(xh): P1-8 hass-xiaomi-miot style intelligent_speaker service, picked per model spec
     svcs = spec.services_named("intelligent-speaker") if spec is not None else []
+    if mode == "wake_up":       # PARITY P1-5 XiaoAI helpers: wake the assistant, no text
+        wake = next((a for s in svcs for a in s.actions.values() if a.name == "wake-up"), None)
+        if wake is None:
+            raise HomeAssistantError("this device has no intelligent-speaker wake-up action")
+        return wake.siid, wake.aiid, []
     play = next((a for s in svcs for a in s.actions.values() if a.name == "play-text"), None)
     execute = next((a for s in svcs for a in s.actions.values() if a.name == "execute-text-directive"), None)
     if mode == "play" and play is not None:
@@ -300,11 +305,11 @@ async def _intelligent_speaker(hass: HomeAssistant, call: ServiceCall) -> dict[s
     rt = get_runtime(hass)
     did = _device(rt, call.data)
     text = str(call.data.get("text") or "").strip()
-    if not text or len(text) > MAX_SPEAKER_TEXT:
-        raise HomeAssistantError(f"text must be 1..{MAX_SPEAKER_TEXT} characters")
     mode = call.data.get("mode") or "play"
-    if mode not in ("play", "execute"):
-        raise HomeAssistantError("mode must be play or execute")
+    if mode not in ("play", "execute", "wake_up"):
+        raise HomeAssistantError("mode must be play, execute or wake_up")
+    if mode != "wake_up" and (not text or len(text) > MAX_SPEAKER_TEXT):
+        raise HomeAssistantError(f"text must be 1..{MAX_SPEAKER_TEXT} characters")
     await rt.hub.ensure_spec(did)
     siid, aiid, params = speaker_call(rt.hub.spec_for(did), text, mode, call.data.get("silent") is True)
     res = await rt.async_action(did, siid, aiid, tuple(params))

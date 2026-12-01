@@ -211,11 +211,11 @@
         },
         "text": {
           "name": "文字",
-          "description": "要播报或执行的内容"
+          "description": "要朗读或执行的文字（wake_up 不需要）"
         },
         "mode": {
           "name": "模式",
-          "description": "play = 播报文字，execute = 作为语音指令执行"
+          "description": "play = 朗读文字，execute = 当作语音指令执行，wake_up = 唤醒小爱（不需要文字）"
         },
         "silent": {
           "name": "静默",
