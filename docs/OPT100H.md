@@ -43,7 +43,11 @@ Started 2026-12-01 ~12:40 CST. User: 「MQTT这些要用户没有感知的直接
 | B13 | Security review: secrets redaction, root wizard confirm, no mDNS advertise, TLS verify | review | todo |
 | B14 | HACS packaging: hacs.json, manifest, translations, README zh/en, CI workflow, ruff | release | todo |
 | B15 | End-to-end test: fake devices on every transport -> HA entities -> panel commands | e2e | todo |
-| B16 | Create private repo elvin-li/unihome and push main (after B1-B3 green) | release | todo |
+| B16 | Create private repo elvin-li/unihome and push main | release | done R0 (user asked to push now) |
+| B17 | Upstream sync: scripts/upstream_sync.py + daily CI issue; vendor updates for XG3/miot, clean-room notes for xiaomi_home | sync | done R0 (base) |
+| B18 | Platform plugin API: `unihome/platforms/<name>/` = transports + device catalog, so new ecosystems plug in without touching core | platforms | todo |
+| B19 | Aqara: local Aqara hubs (M1S/M2/M3/E1, LAN API + rooted mosquitto like XG3), Aqara cloud fallback | aqara | todo |
+| B20 | More ecosystems via the plugin API: Matter (via HA matter server), Tuya local, Yeelight LAN, Zigbee2MQTT/ZHA import, ESPHome BLE proxy | platforms | todo |
 
 ## Round log
 | Round | Time | Lanes | Result |

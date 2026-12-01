@@ -1,0 +1,41 @@
+name: upstream-sync
+on:
+  schedule:
+    - cron: "17 1 * * *"   # daily 09:17 CST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compare upstreams
+        id: sync
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          python scripts/upstream_sync.py --out report.md
+          code=$?
+          set -e
+          if [ "$code" = 1 ]; then exit 1; fi
+          echo "changed=$([ "$code" = 10 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - name: Open or update issue
+        if: steps.sync.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          n=$(gh issue list --label upstream-sync --state open --json number --jq '.[0].number')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body-file report.md
+          else
+            gh label create upstream-sync --color 0e8a16 2>/dev/null || true
+            gh issue create --title "Upstream changes to review" --label upstream-sync --body-file report.md
+          fi
