@@ -236,7 +236,7 @@ class EntityManager:
         return self.rt.apply_display(did, descs)
 
     async def _raw_descriptions(self, did: str) -> list[Any]:
-        if self.rt.options.get("hide_non_standard", True):
+        if self.rt.option("hide_non_standard", True):
             return await self.rt.hub.entities(did)
         # show vendor-namespace entities too: same rules, nothing disabled for being non-standard
         await self.rt.hub.ensure_spec(did)
@@ -280,7 +280,7 @@ class EntityManager:
         if not descs and self.rt.hub.spec_for(did) is None:
             # PARITY(xh): P1-10 xh skips a device without a spec; we keep it with a diagnostic
             descs = [spec_missing_desc()]
-        if self.rt.options.get("link_stats"):
+        if self.rt.option("link_stats"):
             descs = list(descs) + link_descs(info)
         by_platform: dict[str, list[Entity]] = {}
         primary_done = False
