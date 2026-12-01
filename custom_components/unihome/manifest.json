@@ -19,6 +19,8 @@
   "single_config_entry": true,
   "version": "0.1.0",
   "zeroconf": [
-    "_miot-central._tcp.local."
+    "_miot-central._tcp.local.",
+    "_aqara._tcp.local.",
+    "_aqara-setup._tcp.local."
   ]
 }

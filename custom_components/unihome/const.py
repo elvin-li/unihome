@@ -112,12 +112,18 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # PARITY P1-7 link statistics: per-device diagnostic sensors (last seen, path, latency,
     # failed requests, RSSI where known). Off by default: 4-5 extra entities per device.
     "link_stats": False,
+    # router tuning, RouterConfig field overrides (panel "Routing"; only non-default values)
+    "router": {},
+    # Aqara hubs (panel "Local hubs"); detected ones land in aqara_hubs, see aqara.py
+    "aqara": {"enabled": None, "hosts": [], "lan_password": ""},
+    "aqara_hubs": [],                           # filled by HA zeroconf discovery (browse only)
+    "platforms": {},                            # raw build_stack platform options (plugins)
 }
 
 # changing only these keys does not rebuild the stack (applied live)
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id (P0-9)
 LIVE_KEYS = frozenset({"pins", "filters", "display", CONF_CENTRAL_CLIENT_ID})
-SECRET_SETTING_KEYS = ("ble_bindkeys",)
+SECRET_SETTING_KEYS = ("ble_bindkeys", "aqara_lan_password")
 
 LOG_BUFFER = 500
 PUSH_COALESCE_S = 0.25

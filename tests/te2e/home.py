@@ -327,6 +327,7 @@ class Home(Harness):
                            ("gateway_root", "central_mips", "miio_lan", "cloud_mqtt", "cloud_http",
                             "xiaomihub")},
             "gateways": [{"host": GW_A}, {"host": GW_B}],
+            **({"aqara": {"hosts": [AQARA_HOST]}} if "miio_lan#2" in self.layout else {}),
             **(extra or {}),
         }
 
@@ -340,11 +341,9 @@ class Home(Harness):
         home = self
 
         async def factory(options, bus, providers, parts=None):
-            # HA does not pass platforms / router tuning to the stack (see open questions in
-            # docs/perf.md); the fake home adds them here
+            # Aqara comes from the entry options (see options()); router knobs the panel does
+            # not offer (failure_memory, ...) are added here for the fast test timings
             opts = dict(options)
-            if "miio_lan#2" in home.layout:
-                opts["platforms"] = {"aqara": {"transports": {"lan": {"host": AQARA_HOST}}}}
             if home.router_options:
                 opts["router"] = dict(home.router_options)
             home.build_count += 1
