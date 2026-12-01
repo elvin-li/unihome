@@ -81,7 +81,9 @@ async def test_spec_event_entity(hass, loaded, harness):
     assert ev._attr_event_types == ["click"]
     t.bus.publish(topics.EVENT, Event("4001", 2, 1, [{"piid": 3, "value": 1}]))
     await hass.async_block_till_done()
-    assert ev.last_event == ("click", {"arguments": [{"piid": 3, "value": 1}], "arg_3": 1})
+    etype, attrs = ev.last_event
+    assert attrs.pop("received_at")        # receive time (R4 P1-7)
+    assert (etype, attrs) == ("click", {"arguments": [{"piid": 3, "value": 1}], "arg_3": 1})
 
 
 async def test_catalog_action_triggers(hass, loaded):

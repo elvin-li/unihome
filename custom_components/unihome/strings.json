@@ -8,15 +8,25 @@
         "data": {
           "mode": "Setup"
         }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to Xiaomi again",
+        "description": "The Xiaomi cloud rejected the saved login. Scan this code with the Mi Home app, confirm in the app, then press Submit. Local devices keep working meanwhile.\n\n![QR code]({qr})\n\nNo camera at hand? Open {url} on the phone that has Mi Home."
       }
     },
     "error": {
-      "invalid_mode": "Choose one of the options."
+      "invalid_mode": "Choose one of the options.",
+      "scan_pending": "Not confirmed yet. Scan the code, confirm in Mi Home, then press Submit again.",
+      "qr_expired": "The code expired. A new one is shown.",
+      "login_failed": "The login did not go through. A new code is shown."
     },
     "abort": {
       "single_instance_allowed": "UniHome is already set up. Open the UniHome panel in the sidebar.",
       "already_configured": "UniHome is already set up.",
-      "no_host": "The discovered hub did not report an address."
+      "no_host": "The discovered hub did not report an address.",
+      "reauth_successful": "Signed in again. Cloud paths are back.",
+      "reauth_not_loaded": "UniHome is not running, so it cannot sign in again now. Reload the integration and retry.",
+      "cannot_connect": "The Xiaomi account server could not be reached. Try again later."
     }
   },
   "options": {
@@ -172,6 +182,20 @@
     },
     "unknown_device": {
       "message": "Unknown UniHome device"
+    }
+  },
+  "issues": {
+    "login_expired": {
+      "title": "Xiaomi login expired",
+      "description": "The Xiaomi cloud no longer accepts the saved login, so cloud-only devices stop updating. Local paths keep working. Open Settings > Devices & services and follow the re-authenticate prompt on UniHome to scan a new QR code."
+    },
+    "central_unreachable": {
+      "title": "Xiaomi central hub unreachable",
+      "description": "UniHome has not reached the Xiaomi central hub for more than a minute ({count} hub(s)). Devices it serves fall back to other paths where they have one. Check that the hub has power and is on the same network. This message goes away by itself when the hub is back."
+    },
+    "cert_renewal_failed": {
+      "title": "Central hub certificate could not be renewed",
+      "description": "UniHome could not renew its client certificate for the Xiaomi central hub ({error}). The hub will refuse the connection once the current certificate runs out. Make sure the Xiaomi login is valid; this message goes away by itself after a successful renewal."
     }
   }
 }

@@ -15,6 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 from . import stack_adapter as sa
 from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, merged_options
 from .entity import EntityManager
+from .supervisor import ISSUE_LOGIN, Supervisor
 
 HISTORY = 60                 # latency samples kept per path (panel sparkline)
 SAMPLE_S = 10.0              # how often a latency sample is taken while the panel is open
@@ -87,6 +88,8 @@ class UniHomeRuntime:
         self.pins: dict[str, str] = {}
         self.latency_history: dict[str, collections.deque[float]] = {}
         self._sample_handle: asyncio.TimerHandle | None = None
+        self.supervisor = Supervisor(self, DOMAIN)
+        self.reauth_started = False
 
     @property
     def options(self) -> dict[str, Any]:
@@ -104,6 +107,53 @@ class UniHomeRuntime:
         ]
         for name in ("unihome", "custom_components.unihome"):
             logging.getLogger(name).addHandler(self.logs)
+        if self.account is not None:
+            self.account.on_auth_error = self._on_auth_error
+            self.account.on_auth_ok = self._on_auth_ok
+        self.supervisor.start()
+
+    # ------------------------------------------------------------ cloud auth
+
+    @callback
+    def _on_auth_error(self, exc: BaseException) -> None:
+        """The cloud rejected the saved session: repair issue + HA reauth (QR). Local paths keep going."""
+        # PARITY(xh): P0-1 -- xh also starts a reauth on an expired token; ours shows a QR code
+        self.supervisor.issues.raise_issue(ISSUE_LOGIN)
+        if self.reauth_started:
+            return
+        self.reauth_started = True
+        start = getattr(self.entry, "async_start_reauth", None)
+        if callable(start):
+            try:
+                start(self.hass)
+            except Exception:
+                _LOG.exception("could not start the reauth flow")
+
+    @callback
+    def _on_auth_ok(self) -> None:
+        self.reauth_started = False
+        self.supervisor.issues.clear(ISSUE_LOGIN)
+        self._spawn(self.async_cloud_resumed())
+
+    async def async_cloud_resumed(self) -> int:
+        """A fresh session is in place: add cloud paths that were missing, refresh the cloud ones."""
+        try:
+            await sa.maybe_await(self.stack.rescan())
+        except Exception as e:
+            _LOG.warning("rescan after cloud login failed: %s", type(e).__name__)
+        n = 0
+        for _name, t in self._router_transports():
+            if sa.kind_str(t.kind) not in ("cloud_http", "cloud_mqtt"):
+                continue
+            lister = getattr(t, "list_devices", None)
+            if sa.kind_str(t.kind) == "cloud_http" and callable(lister):
+                try:
+                    await lister()
+                except Exception as e:
+                    _LOG.debug("cloud device list after login failed: %s", type(e).__name__)
+            self.supervisor.on_path_back(t)
+            n += 1
+        return n
 
     def start_polling(self) -> None:
         """Refresh devices that have no push transport every ``poll_interval`` s (0 = off)."""
@@ -131,6 +181,11 @@ class UniHomeRuntime:
         return n
 
     async def async_stop(self) -> None:
+        self.supervisor.stop()
+        self.supervisor.issues.clear_all()
+        if self.account is not None:
+            self.account.on_auth_error = None
+            self.account.on_auth_ok = None
         for u in self._unsubs:
             try:
                 u()
@@ -181,7 +236,9 @@ class UniHomeRuntime:
 
     async def _initial_refresh(self, did: str) -> None:
         try:
-            await self.hub.refresh(did)
+            res = await self.hub.refresh(did)
+            if any(getattr(pv, "code", -1) == 0 for pv in res or ()):
+                self.supervisor.reads.mark_read(did)    # a path coming up right after skips it
         except Exception as e:
             _LOG.debug("initial read of %s failed: %s", did, type(e).__name__)
         self._notify(did, "prop", None)
@@ -193,14 +250,17 @@ class UniHomeRuntime:
         key = getattr(pv, "key", None)
         if key is None or getattr(pv, "code", 0) != 0:
             return
+        self.supervisor.reads.note_push(key.did)
         # call_soon: the core Hub may be subscribed after us; let it store first
         self.hass.loop.call_soon(self._notify, key.did, "prop", (key.siid, key.piid))
 
     @callback
     def _on_event(self, ev: Any) -> None:
         did = getattr(ev, "did", None)
-        if did is not None:
-            self._notify(did, "event", ev)
+        if did is None or not self.supervisor.events.admit(ev):
+            return
+        self.supervisor.reads.note_push(did)
+        self._notify(did, "event", ev)
 
     @callback
     def _on_avail(self, payload: Any) -> None:
@@ -598,6 +658,9 @@ class UniHomeRuntime:
             "manufacturer": manufacturer(info.model),
             "configuration_url": f"homeassistant://{PANEL_URL_PATH}",
         }
+        sw = sw_version(info)
+        if sw:
+            kw["sw_version"] = sw
         room = room_of(info)
         if room:
             kw["suggested_area"] = room
@@ -660,6 +723,28 @@ def room_of(info: Any) -> str | None:
     extra = getattr(info, "extra", None) or {}
     room = extra.get("room") or extra.get("room_name")
     return str(room) if room else None
+
+
+_FW_KEYS = ("fw_version", "cloud_fw_version", "fw_ver", "firmware_version", "firmware")
+
+
+def version_key(v: str) -> tuple[int, ...]:
+    """``"1.4.1_0012"`` -> ``(1, 4, 1, 12)`` for ordering firmware versions."""
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:8])
+
+
+def sw_version(info: Any) -> str | None:
+    """Newest firmware version any source reported (cloud list, central hub, LAN info)."""
+    extra = getattr(info, "extra", None) or {}
+    found: list[str] = []
+    for src in (extra, extra.get("extra") if isinstance(extra.get("extra"), Mapping) else {}):
+        for k in _FW_KEYS:
+            v = src.get(k)
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip():
+                found.append(str(v).strip()[:64])
+    if not found:
+        return None
+    return max(found, key=version_key)     # max keeps the first of equal keys
 
 
 def manufacturer(model: str | None) -> str:
