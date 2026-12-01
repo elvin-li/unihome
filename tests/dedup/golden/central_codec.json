@@ -1,0 +1,866 @@
+{
+ "ack": [
+  {
+   "hex": "40020001"
+  },
+  {
+   "hex": "4002ffff"
+  },
+  {
+   "hex": "50020001"
+  },
+  {
+   "hex": "5002ffff"
+  },
+  {
+   "hex": "62020001"
+  },
+  {
+   "hex": "6202ffff"
+  },
+  {
+   "hex": "70020001"
+  },
+  {
+   "hex": "7002ffff"
+  }
+ ],
+ "ack_codes": [
+  [
+   0
+  ],
+  [
+   0,
+   1,
+   128
+  ],
+  [
+   2
+  ],
+  [
+   0
+  ],
+  [],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  }
+ ],
+ "ack_reason": [
+  0,
+  0,
+  135
+ ],
+ "auth_tls": [
+  true,
+  true,
+  false,
+  false,
+  false,
+  false,
+  true
+ ],
+ "connect": [
+  {
+   "hex": "100f00044d5154540402003c0003636964"
+  },
+  {
+   "hex": "101000044d5154540502003c000003636964"
+  },
+  {
+   "hex": "101200044d515454048200000003636964000175"
+  },
+  {
+   "hex": "101500044d51545404c0001e0003636964000175000170"
+  },
+  {
+   "hex": "100f00044d5154540402001e0003636964"
+  },
+  {
+   "hex": "101400044d51545405c2ffff00000163000175000170"
+  }
+ ],
+ "consts": [
+  16,
+  32,
+  48,
+  64,
+  80,
+  96,
+  112,
+  128,
+  144,
+  160,
+  176,
+  192,
+  208,
+  224,
+  4194304,
+  {
+   "hex": "00"
+  }
+ ],
+ "err": [
+  [
+   "m",
+   false,
+   true
+  ]
+ ],
+ "packet": [
+  {
+   "hex": "3000"
+  },
+  {
+   "hex": "82026162"
+  },
+  {
+   "hex": "30820178787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"
+  }
+ ],
+ "parse": [
+  [
+   "a/b",
+   0,
+   0,
+   {
+    "hex": "78"
+   }
+  ],
+  [
+   "a/b",
+   1,
+   7,
+   {
+    "hex": "78"
+   }
+  ],
+  [
+   "a/b",
+   2,
+   9,
+   {
+    "hex": "78"
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": ""
+   }
+  ],
+  [
+   "a",
+   1,
+   3,
+   {
+    "hex": "70"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": ""
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": ""
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "62"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "62"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "00"
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": ""
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "00"
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": ""
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "0007"
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "07"
+   }
+  ],
+  [
+   "a",
+   1,
+   7,
+   {
+    "hex": ""
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   2,
+   7,
+   {
+    "hex": ""
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "0007"
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "07"
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "0007706179"
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "07706179"
+   }
+  ],
+  [
+   "a",
+   1,
+   7,
+   {
+    "hex": "706179"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   2,
+   7,
+   {
+    "hex": "706179"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "0007706179"
+   }
+  ],
+  [
+   "a",
+   0,
+   0,
+   {
+    "hex": "07706179"
+   }
+  ],
+  [
+   "a/b",
+   0,
+   0,
+   {
+    "hex": "78797a"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a/b",
+   1,
+   30841,
+   {
+    "hex": "7a"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a/b",
+   2,
+   30841,
+   {
+    "hex": "7a"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   "a/b",
+   0,
+   0,
+   {
+    "hex": "78797a"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  }
+ ],
+ "publish": [
+  {
+   "hex": "30060003612f6278"
+  },
+  {
+   "hex": "32080003612f62000778"
+  },
+  {
+   "hex": "34090003612f6200090078"
+  },
+  {
+   "hex": "3103000161"
+  },
+  {
+   "hex": "330700016100030070"
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  }
+ ],
+ "read": [
+  [
+   48,
+   {
+    "hex": ""
+   }
+  ],
+  [
+   48,
+   {
+    "hex": "000161"
+   }
+  ],
+  [
+   208,
+   {
+    "hex": ""
+   }
+  ],
+  [
+   32,
+   {
+    "hex": "0000"
+   }
+  ],
+  [
+   48,
+   {
+    "hex": "0001617878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  }
+ ],
+ "rl": [
+  {
+   "hex": "00"
+  },
+  {
+   "hex": "01"
+  },
+  {
+   "hex": "7f"
+  },
+  {
+   "hex": "8001"
+  },
+  {
+   "hex": "ff7f"
+  },
+  {
+   "hex": "808001"
+  },
+  {
+   "hex": "ffff7f"
+  },
+  {
+   "hex": "80808001"
+  },
+  {
+   "hex": "ffffff7f"
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  }
+ ],
+ "skip": [
+  1,
+  3,
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  3,
+  {
+   "raises": [
+    "MqttError"
+   ]
+  }
+ ],
+ "sub": [
+  {
+   "hex": "820800010003612f2300"
+  },
+  {
+   "hex": "820d000200000161010003622f2b02"
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  },
+  {
+   "hex": "82020004"
+  }
+ ],
+ "topic": [
+  true,
+  true,
+  true,
+  true,
+  true,
+  false,
+  true,
+  false,
+  true,
+  false,
+  false,
+  true,
+  false,
+  true,
+  true,
+  true
+ ],
+ "unsub": [
+  {
+   "hex": "a2050001000161"
+  },
+  {
+   "hex": "a209000200000161000162"
+  },
+  {
+   "hex": "a2020003"
+  }
+ ],
+ "varint": [
+  [
+   0,
+   1
+  ],
+  [
+   127,
+   1
+  ],
+  [
+   128,
+   2
+  ],
+  [
+   268435455,
+   4
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  [
+   5,
+   3
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  }
+ ]
+}

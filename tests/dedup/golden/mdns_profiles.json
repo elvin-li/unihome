@@ -1,0 +1,728 @@
+{
+ "profiles": [
+  [
+   {
+    "dc": "HubProfile",
+    "did": "9172837805248883573",
+    "flags": 72,
+    "mid": {
+     "hex": "47a513e859319b54"
+    },
+    "priority": 11043274,
+    "role": 14,
+    "suite_mqtt": true
+   },
+   "549b3159e813a547",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "1047262138786237614",
+    "flags": 225,
+    "mid": {
+     "hex": "5b9cfa3d4fc0a5cb"
+    },
+    "priority": 6056792,
+    "role": 8,
+    "suite_mqtt": true
+   },
+   "cba5c04f3dfa9c5b",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "4724818169068272424",
+    "flags": 119,
+    "mid": {
+     "hex": "a563aa34a7f03ae2"
+    },
+    "priority": 8225511,
+    "role": 6,
+    "suite_mqtt": false
+   },
+   "e23af0a734aa63a5",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "3772442253256778971",
+    "flags": 129,
+    "mid": {
+     "hex": "262da4acf4f8ac47"
+    },
+    "priority": 6256944,
+    "role": 2,
+    "suite_mqtt": false
+   },
+   "47acf8f4aca42d26",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "11102750636244196450",
+    "flags": 251,
+    "mid": {
+     "hex": "dd7e79cabe7fa641"
+    },
+    "priority": 11900457,
+    "role": 7,
+    "suite_mqtt": false
+   },
+   "41a67fbeca797edd",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "689221948022687108",
+    "flags": 134,
+    "mid": {
+     "hex": "ff1f2966d236a8a9"
+    },
+    "priority": 8517059,
+    "role": 8,
+    "suite_mqtt": false
+   },
+   "a9a836d266291fff",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "17211140540355708343",
+    "flags": 197,
+    "mid": {
+     "hex": "f98f395fd5efadc3"
+    },
+    "priority": 8109663,
+    "role": 4,
+    "suite_mqtt": false
+   },
+   "c3adefd55f398ff9",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "11810905492688182344",
+    "flags": 50,
+    "mid": {
+     "hex": "a3b2b9b60417bb59"
+    },
+    "priority": 6699092,
+    "role": 13,
+    "suite_mqtt": false
+   },
+   "59bb1704b6b9b2a3",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "11500925493097895248",
+    "flags": 109,
+    "mid": {
+     "hex": "e5981d2028171d62"
+    },
+    "priority": 10898245,
+    "role": 11,
+    "suite_mqtt": true
+   },
+   "621d1728201d98e5",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "974621783849011275",
+    "flags": 198,
+    "mid": {
+     "hex": "6c88462c637447c0"
+    },
+    "priority": 10323200,
+    "role": 15,
+    "suite_mqtt": false
+   },
+   "c04774632c46886c",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "15196803343164819692",
+    "flags": 143,
+    "mid": {
+     "hex": "884a19fd43a059bc"
+    },
+    "priority": 6138077,
+    "role": 3,
+    "suite_mqtt": true
+   },
+   "bc59a043fd194a88",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "4496290893025323995",
+    "flags": 90,
+    "mid": {
+     "hex": "e3e66d465d4241fb"
+    },
+    "priority": 9462116,
+    "role": 4,
+    "suite_mqtt": false
+   },
+   "fb41425d466de6e3",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "1864873985029303167",
+    "flags": 126,
+    "mid": {
+     "hex": "dd87fe47f8523ef1"
+    },
+    "priority": 702468,
+    "role": 13,
+    "suite_mqtt": true
+   },
+   "f13e52f847fe87dd",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "9545607235650701285",
+    "flags": 183,
+    "mid": {
+     "hex": "2d14236be436c8a9"
+    },
+    "priority": 3446338,
+    "role": 7,
+    "suite_mqtt": false
+   },
+   "a9c836e46b23142d",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "11425492746115320190",
+    "flags": 118,
+    "mid": {
+     "hex": "59e2d1c8ba09ca40"
+    },
+    "priority": 5507810,
+    "role": 1,
+    "suite_mqtt": false
+   },
+   "40ca09bac8d1e259",
+   true,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "2726311173002949496",
+    "flags": 126,
+    "mid": {
+     "hex": "c6c0fcf84a46c73e"
+    },
+    "priority": 7115651,
+    "role": 14,
+    "suite_mqtt": true
+   },
+   "3ec7464af8fcc0c6",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "13588275405919679660",
+    "flags": 231,
+    "mid": {
+     "hex": "59f59fb13de92f3c"
+    },
+    "priority": 7316286,
+    "role": 3,
+    "suite_mqtt": false
+   },
+   "3c2fe93db19ff559",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "16613875511272800067",
+    "flags": 174,
+    "mid": {
+     "hex": "fbb9c6c4f3e37c8b"
+    },
+    "priority": 13808640,
+    "role": 13,
+    "suite_mqtt": false
+   },
+   "8b7ce3f3c4c6b9fb",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "3018410524509146490",
+    "flags": 39,
+    "mid": {
+     "hex": "27b1f3cccf69cce3"
+    },
+    "priority": 8319165,
+    "role": 11,
+    "suite_mqtt": true
+   },
+   "e3cc69cfccf3b127",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "8301933276738489586",
+    "flags": 39,
+    "mid": {
+     "hex": "1ea0df3357ad7d06"
+    },
+    "priority": 6771516,
+    "role": 12,
+    "suite_mqtt": false
+   },
+   "067dad5733dfa01e",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "17542826995597642332",
+    "flags": 227,
+    "mid": {
+     "hex": "11c5d4005083ac60"
+    },
+    "priority": 5588698,
+    "role": 8,
+    "suite_mqtt": true
+   },
+   "60ac835000d4c511",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "2026109731109535661",
+    "flags": 178,
+    "mid": {
+     "hex": "d81b985a9cac5d3b"
+    },
+    "priority": 5665495,
+    "role": 14,
+    "suite_mqtt": true
+   },
+   "3b5dac9c5a981bd8",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "2838910334296658372",
+    "flags": 68,
+    "mid": {
+     "hex": "c48f18e74c152295"
+    },
+    "priority": 15881323,
+    "role": 14,
+    "suite_mqtt": true
+   },
+   "9522154ce7188fc4",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "4311103473437655568",
+    "flags": 22,
+    "mid": {
+     "hex": "dc6110507610c0ab"
+    },
+    "priority": 3215564,
+    "role": 5,
+    "suite_mqtt": true
+   },
+   "abc01076501061dc",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "6361083771078985032",
+    "flags": 4,
+    "mid": {
+     "hex": "68bfcfb27b662201"
+    },
+    "priority": 14152396,
+    "role": 7,
+    "suite_mqtt": false
+   },
+   "0122667bb2cfbf68",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "6657934986116692205",
+    "flags": 79,
+    "mid": {
+     "hex": "72173f649f9fde87"
+    },
+    "priority": 9782754,
+    "role": 15,
+    "suite_mqtt": false
+   },
+   "87de9f9f643f1772",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "954849891546489259",
+    "flags": 11,
+    "mid": {
+     "hex": "4d4cceabf80f9091"
+    },
+    "priority": 1551607,
+    "role": 6,
+    "suite_mqtt": false
+   },
+   "91900ff8abce4c4d",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "9882330218570224807",
+    "flags": 243,
+    "mid": {
+     "hex": "b0c5ea2117e97a2c"
+    },
+    "priority": 7014975,
+    "role": 2,
+    "suite_mqtt": true
+   },
+   "2c7ae91721eac5b0",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "18141947837779432767",
+    "flags": 87,
+    "mid": {
+     "hex": "ca4e01f18d354cce"
+    },
+    "priority": 1399647,
+    "role": 5,
+    "suite_mqtt": true
+   },
+   "ce4c358df1014eca",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "10762931762592483716",
+    "flags": 23,
+    "mid": {
+     "hex": "5be7d87b73bb9b13"
+    },
+    "priority": 7981686,
+    "role": 8,
+    "suite_mqtt": true
+   },
+   "139bbb737bd8e75b",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "4259680941435942994",
+    "flags": 28,
+    "mid": {
+     "hex": "14d56fc390c322a2"
+    },
+    "priority": 16532721,
+    "role": 7,
+    "suite_mqtt": false
+   },
+   "a222c390c36fd514",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "9189716363412484657",
+    "flags": 206,
+    "mid": {
+     "hex": "4f8b6a76d4b4247f"
+    },
+    "priority": 7316649,
+    "role": 6,
+    "suite_mqtt": true
+   },
+   "7f24b4d4766a8b4f",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "6609869945694569334",
+    "flags": 99,
+    "mid": {
+     "hex": "fd1cce4b8395cc6c"
+    },
+    "priority": 3005555,
+    "role": 11,
+    "suite_mqtt": true
+   },
+   "6ccc95834bce1cfd",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "8989804834252825767",
+    "flags": 51,
+    "mid": {
+     "hex": "1dad142b0e11d56d"
+    },
+    "priority": 4359274,
+    "role": 12,
+    "suite_mqtt": true
+   },
+   "6dd5110e2b14ad1d",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "7054809191935645107",
+    "flags": 27,
+    "mid": {
+     "hex": "c6dc1f77f9421aac"
+    },
+    "priority": 14166527,
+    "role": 0,
+    "suite_mqtt": false
+   },
+   "ac1a42f9771fdcc6",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "8773483864068245838",
+    "flags": 132,
+    "mid": {
+     "hex": "a73afa0392df2e05"
+    },
+    "priority": 4037393,
+    "role": 11,
+    "suite_mqtt": false
+   },
+   "052edf9203fa3aa7",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "17752063470290021531",
+    "flags": 109,
+    "mid": {
+     "hex": "bb68f55946367ccf"
+    },
+    "priority": 3122836,
+    "role": 10,
+    "suite_mqtt": true
+   },
+   "cf7c364659f568bb",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "4370650112292168217",
+    "flags": 204,
+    "mid": {
+     "hex": "566012aca2373e1d"
+    },
+    "priority": 744277,
+    "role": 10,
+    "suite_mqtt": false
+   },
+   "1d3e37a2ac126056",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "13944226305964099650",
+    "flags": 63,
+    "mid": {
+     "hex": "eb6943f805134580"
+    },
+    "priority": 8269612,
+    "role": 6,
+    "suite_mqtt": false
+   },
+   "80451305f84369eb",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "15691934028384297762",
+    "flags": 40,
+    "mid": {
+     "hex": "c75126876e3c8d32"
+    },
+    "priority": 10237858,
+    "role": 9,
+    "suite_mqtt": false
+   },
+   "328d3c6e872651c7",
+   false,
+   false
+  ],
+  null,
+  [
+   {
+    "dc": "HubProfile",
+    "did": "12796862931394618693",
+    "flags": 14,
+    "mid": {
+     "hex": "cb7b932ac81863e3"
+    },
+    "priority": 3497689,
+    "role": 6,
+    "suite_mqtt": false
+   },
+   "e36318c82a937bcb",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "12463836416045552900",
+    "flags": 214,
+    "mid": {
+     "hex": "c30c6292f51bde9f"
+    },
+    "priority": 6006853,
+    "role": 11,
+    "suite_mqtt": true
+   },
+   "9fde1bf592620cc3",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "811486766365621499",
+    "flags": 67,
+    "mid": {
+     "hex": "767398981cbe4d23"
+    },
+    "priority": 1159447,
+    "role": 15,
+    "suite_mqtt": true
+   },
+   "234dbe1c98987376",
+   false,
+   false
+  ],
+  null,
+  null,
+  null,
+  [
+   {
+    "dc": "HubProfile",
+    "did": "0",
+    "flags": 0,
+    "mid": {
+     "hex": "0000000000000000"
+    },
+    "priority": 0,
+    "role": 0,
+    "suite_mqtt": false
+   },
+   "0000000000000000",
+   false,
+   false
+  ],
+  [
+   {
+    "dc": "HubProfile",
+    "did": "18446744073709551615",
+    "flags": 255,
+    "mid": {
+     "hex": "ffffffffffffffff"
+    },
+    "priority": 16777215,
+    "role": 15,
+    "suite_mqtt": true
+   },
+   "ffffffffffffffff",
+   false,
+   false
+  ]
+ ]
+}

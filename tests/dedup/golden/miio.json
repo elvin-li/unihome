@@ -1,0 +1,286 @@
+{
+ "consts": [
+  {
+   "hex": "2131"
+  },
+  32,
+  54321,
+  {
+   "hex": "2131"
+  },
+  32
+ ],
+ "decode_json": [
+  {
+   "id": 1
+  },
+  {
+   "id": 1
+  },
+  {
+   "a": [
+    1,
+    2
+   ]
+  },
+  {
+   "a": [
+    1
+   ]
+  },
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  },
+  {
+   "x": "�"
+  }
+ ],
+ "frames": [
+  [
+   {
+    "hex": "21310030000000000000000100000002c324091fa63ee1bdfe867b35fab19153d83f2070bfb4052b59ef00b860beab3a"
+   },
+   [
+    1,
+    2,
+    {
+     "hex": "7b7d"
+    }
+   ]
+  ],
+  [
+   {
+    "hex": "213100500000000012345678ffffffff7051aa319b6a9112939ad4834c69c38aa5516ec6151955dc2bb2d43e7c84c183d0323c1dc33c264cbefa960d6d193588ef657f1d0088f0816528deb09e175081"
+   },
+   [
+    305419896,
+    4294967295,
+    {
+     "hex": "7b226964223a312c226d6574686f64223a226765745f70726f70657274696573222c22706172616d73223a5b5d7d"
+    }
+   ]
+  ],
+  [
+   {
+    "hex": "21310090000000000000000500000007a4acae7599da78c6ff61d538f67087f6fc2fdb55e44dbf4e32ee3632a9b2c48e2b094c8798c6e4481e3b948c9216c2f13148fced1419ff21a0134a0032a6ec3a1f513962979aa1a065bc1f54522223fb19c2e3eee7e5231e5070b1b579d73904da6364fd720d79bb518a15789aef40a00451077b082471c0e2b31a2a3270b9f6"
+   },
+   [
+    5,
+    7,
+    {
+     "hex": "78787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"
+    }
+   ]
+  ],
+  [
+   {
+    "hex": "21310030000000000000000000000000136268df9b0d9c6c029373e94ea60efc5419fbde6b2ec6161ec20f8772d0882b"
+   },
+   [
+    0,
+    0,
+    {
+     "hex": ""
+    }
+   ]
+  ]
+ ],
+ "hello": {
+  "hex": "21310020ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+ },
+ "hello_reply": [
+  {
+   "hex": "21310020000000000000000100000002ffffffffffffffffffffffffffffffff"
+  },
+  {
+   "hex": "2131002000000000ffffffff00000000ffffffffffffffffffffffffffffffff"
+  },
+  {
+   "hex": "21310020000000000001e240000003e7ffffffffffffffffffffffffffffffff"
+  }
+ ],
+ "is_hello": [
+  true,
+  false,
+  false,
+  true,
+  false
+ ],
+ "is_probe": [
+  true,
+  true,
+  true,
+  true,
+  true,
+  false,
+  false
+ ],
+ "parse_hello": [
+  {
+   "dc": "HelloReply",
+   "did": 1,
+   "stamp": 2,
+   "token_present": false
+  },
+  {
+   "dc": "HelloReply",
+   "did": 4294967295,
+   "stamp": 0,
+   "token_present": false
+  },
+  {
+   "dc": "HelloReply",
+   "did": 123456,
+   "stamp": 999,
+   "token_present": false
+  },
+  {
+   "dc": "HelloReply",
+   "did": 4294967295,
+   "stamp": 4294967295,
+   "token_present": false
+  },
+  null,
+  null,
+  null,
+  null,
+  {
+   "dc": "HelloReply",
+   "did": 5,
+   "stamp": 6,
+   "token_present": true
+  }
+ ],
+ "probe": [
+  {
+   "hex": "21310020ffffffffffffffffffffffff4d444944000000000000000000000000"
+  },
+  {
+   "hex": "21310020ffffffffffffffffffffffff4d444944000000000000000100000000"
+  },
+  {
+   "hex": "21310020ffffffffffffffffffffffff4d444944ffffffffffffffff00000000"
+  },
+  {
+   "hex": "21310020ffffffffffffffffffffffff4d444944000000000000000300000000"
+  }
+ ],
+ "probe_reply": [
+  {
+   "hex": "21310020000000000000000100000002ffffffffffffffffffffffffffffffff"
+  },
+  {
+   "hex": "213100200000000000000007000000084d5355426553f10050554201fe000000"
+  },
+  {
+   "hex": "213100200000000000000001000000034d535542000000005055420400000000"
+  }
+ ],
+ "request": [
+  {
+   "hex": "7b226964223a312c226d6574686f64223a226765745f70726f70657274696573222c22706172616d73223a5b7b22646964223a2231222c2273696964223a322c2270696964223a317d5d7d"
+  },
+  {
+   "hex": "7b226964223a322c226d6574686f64223a226d69494f2e696e666f222c22706172616d73223a5b5d7d"
+  },
+  {
+   "hex": "7b226964223a332c226d6574686f64223a2278222c22706172616d73223a7b225c7530306539223a317d7d"
+  }
+ ],
+ "sub_status": [
+  null,
+  {
+   "dc": "SubStatus",
+   "state": 1,
+   "update_ts": 1700000000,
+   "wildcard": true
+  },
+  {
+   "dc": "SubStatus",
+   "state": 4,
+   "update_ts": 0,
+   "wildcard": false
+  },
+  null,
+  null
+ ],
+ "token": [
+  {
+   "hex": "00112233445566778899aabbccddeeff"
+  },
+  {
+   "hex": "00112233445566778899aabbccddeeff"
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  },
+  {
+   "hex": "00000000000000000000000000000000"
+  },
+  {
+   "raises": [
+    "ValueError"
+   ]
+  }
+ ],
+ "unpack_bad": [
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  },
+  {
+   "raises": [
+    "ValueError",
+    "FrameError"
+   ]
+  }
+ ]
+}

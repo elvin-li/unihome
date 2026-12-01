@@ -56,7 +56,8 @@ def encode_connect(client_id: str, username: str | None, password: str | None,
 
 def encode_publish(topic: str, payload: bytes, qos: int, retain: bool, pid: int | None,
                    dup: bool = False) -> bytes:
-    return _n.build_publish(topic, payload, qos, pid or 0, retain, dup=dup)
+    # a QoS 1/2 publish without an id is a caller error (struct.error), as it always was
+    return _n.build_publish(topic, payload, qos, pid if qos else 0, retain, dup=dup)
 
 
 def decode_publish(flags: int, body: bytes) -> tuple[str, bytes, int, bool, bool, int | None]:

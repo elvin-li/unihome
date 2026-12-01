@@ -307,7 +307,7 @@ class MqttSession:
                  ack_timeout: float = 5.0, max_packet: int = MAX_PACKET,
                  ping_tick: float | None = None, ping_idle: float | None = None,
                  dead_after: float | None = None,
-                 reserved_pid: Callable[[int], bool] | None = None,
+                 pid_alloc: Callable[[Callable[[int], bool]], int] | None = None,
                  on_ack: Callable[[int, int, bytes], bool] | None = None,
                  name: str = "mqtt") -> None:
         if version not in (4, 5):
@@ -319,7 +319,7 @@ class MqttSession:
         self.ping_tick = ping_tick if ping_tick is not None else max(1.0, keepalive / 2)
         self.ping_idle, self.dead_after = ping_idle, dead_after
         self.name = name
-        self._reserved_pid = reserved_pid
+        self._pid_alloc = pid_alloc
         self._on_ack = on_ack
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
@@ -342,15 +342,19 @@ class MqttSession:
     def connected(self) -> bool:
         return not self._closed
 
+    def pid_busy(self, pid: int) -> bool:
+        return any(k[1] == pid for k in self._pending)
+
     def next_pid(self) -> int:
+        """A packet id not in flight. With ``pid_alloc`` the owner hands out ids, so one
+        counter covers both its publishes and this session's subscribes (MQTT wants every
+        in-flight id unique, whatever the packet type)."""
+        if self._pid_alloc is not None:
+            return self._pid_alloc(self.pid_busy)
         for _ in range(0xFFFF):
             self._next_id = self._next_id % 0xFFFF + 1
-            pid = self._next_id
-            if any(k[1] == pid for k in self._pending):
-                continue
-            if self._reserved_pid is not None and self._reserved_pid(pid):
-                continue
-            return pid
+            if not self.pid_busy(self._next_id):
+                return self._next_id
         raise MqttError("no free packet id")
 
     # -- open / close
@@ -695,11 +699,16 @@ class MqttClient:
         self._acks.clear()
 
     # ---- operations
-    def _next_pid(self) -> int:
+    def _next_pid(self, busy: Callable[[int], bool] | None = None) -> int:
+        if busy is None and self.session is not None:
+            busy = self.session.pid_busy
         for _ in range(0xFFFF):
             self._pid = self._pid % 0xFFFF + 1
-            if self._pid not in self._acks and self._pid not in self._inflight:
-                return self._pid
+            if self._pid in self._acks or self._pid in self._inflight:
+                continue
+            if busy is not None and busy(self._pid):
+                continue
+            return self._pid
         raise MqttError("no free packet id")
 
     async def send(self, data: bytes) -> None:
@@ -786,7 +795,7 @@ class MqttClient:
             self.client_id, keepalive=self.keepalive, clean=self.clean_session, will=self.will,
             on_message=self._deliver, ack_timeout=self.ack_timeout, max_packet=self.max_packet,
             ping_tick=tick, ping_idle=idle, dead_after=dead,
-            reserved_pid=lambda p: p in self._acks or p in self._inflight,
+            pid_alloc=self._next_pid,
             on_ack=self._on_ack, name=self.name)
 
     async def _creds(self) -> tuple[str | None, str | None]:
