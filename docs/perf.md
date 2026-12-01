@@ -235,3 +235,71 @@ return_exceptions=True)`.
 * The 3000-sample proposals run and the fan-out run were taken at load average 5 to 9; p99 can
   move by a factor of 2 to 3 on a noisier machine, p50 by 10 to 30%.
 * xiaomihub `set_props` waits for the hub echo (`confirm_timeout_s`); the fake echoes at once.
+
+## 7. R5: routing per device and per operation (lane `route`)
+
+What changed in `unihome/router/`:
+
+* Latency, failures and counters are kept per (path, device, op) with op in read, write,
+  action, plus `event` observed on the bus. Ordering uses the op's own window first.
+* A path with 30% or more failed attempts among its last 5+ for (device, op) in 60 s is
+  demoted behind the working paths, and returns once the failures age out.
+* Reads prefer a path that pushed state for the device in the last 10 min (its cache is
+  current; no device traffic). `push_sources(did)` tells a poller it can back off.
+* Every 16th read of a device goes first to a local path that is unmeasured or whose read
+  sample is older than 5 min, so a faster path is found without operator input.
+* A timed-out action never fails over, whether the router, a `TimeoutError` in the cause
+  chain or the transport's own "timeout" error reported it. `failover_actions_on_timeout`
+  was removed.
+* `explain(did)` gives the order per op with reason codes, timeouts, hedge delays, push
+  sources and a local/cloud badge with an en/zh tooltip line (also in `snapshot()`).
+
+### Per-path tuning
+
+| Path (kind) | Read timeout when another path is left | Hedge reads into it | Writes / actions |
+| --- | --- | --- | --- |
+| xiaomihub (link or MQTT, one learned window) | max(0.75 s, 4 x p99) | yes | cap 10 s |
+| gateway_root | max(0.75 s, 4 x p99) | yes | cap 10 s |
+| central_mips | max(1.0 s, 4 x p99) | yes | cap 10 s |
+| miio_lan (incl. LAN push), Aqara LAN (`miio_lan#n`) | max(1.0 s, 4 x p99); per-instance floor via `timeout_floor_by_name` | yes | cap 10 s |
+| ble (adapter, push only) | n/a (not a router path) | n/a | n/a |
+| cloud_mqtt (push only) | n/a (`can_reach` is false) | n/a | n/a |
+| cloud_http, Aqara cloud | max(2.0 s, 4 x p99) | no (`hedge_to_cloud=False`) | cap 10 s |
+
+The adaptive timeout needs 20 read samples and never applies to the last path, so a device
+with one path keeps the transport's own retries. Writes keep the cap because a write that
+is cut short can still land after the next write and leave the device in the older state.
+Hedge delay is the first path's read p95 for the device, clamped to 5 ms to 1 s; 50 ms
+before it is measured. With 5% of reads past p95, hedging adds about 5% extra reads.
+
+### Before / after (`python -m bench routing router --best-of 3`)
+
+Both runs on the same box minutes apart, before = commit 1c957e1 extracted to scratch.
+The box was heavily loaded (load average 70 to 130), so absolute router overhead numbers
+are inflated 3 to 5x against section 2; compare the routing rows, which are dominated by
+the fakes' sleeps. Raw: `bench/results/r5-before.json`, `bench/results/r5-after.json`.
+
+| Scenario (fake latencies) | Metric | Before | After |
+| --- | --- | --- | --- |
+| split_ops: hub read 30 ms / write 2 ms, miio read 3 ms / write 25 ms | read mean / p50 | 34.0 / 32.6 ms | **11.1 / 6.7 ms** |
+| | write mean / p50 | 4.1 / 3.2 ms | 4.3 / 3.5 ms (hub kept for writes) |
+| | reads on miio | 0 of 300 | 255 of 300 |
+| flaky: hub fails 40% fast, miio 8 ms | read mean | 12.7 ms | 13.6 ms |
+| | attempts sent to the failing hub | 22 | **6** |
+| read_tail: gateway 2 ms, 5% stall 500 ms; miio 10 ms | read p99 / mean | 503 / 30.4 ms | **22.8 / 5.3 ms** (19 hedges) |
+| write_tail: gateway 2 ms, 5% stall 1.5 s; miio 10 ms | write p99 | 1505 ms | 1505 ms (unchanged by design, see above) |
+
+Router CPU per read (`time.process_time`, 3 inline fakes, best of 5 x 3000, same load):
+
+| Config | Before | After |
+| --- | --- | --- |
+| default | 265 us | 399 us (hedged reads now on: one task + timed wait per read) |
+| `hedge_reads=False` | 237 us | 268 us |
+| `hedge_reads=False, explore_every=0` | | 324 us (noise; same code path as above) |
+
+Reading: the per-op windows and the extra bookkeeping cost about 30 us of CPU per read; the
+hedged-read task costs about 130 us more when a device has two or more local paths. Against
+device round trips of 5 to 30 ms that is under 3%, and it buys the p99 drop from 503 ms to
+23 ms on a stalling path. Turn `hedge_reads` off for a large polled fleet on a weak CPU.
+`candidates()` with 1 path dropped from 1.4 to 0.6 us (single-path fast order). Re-run on a
+quiet box before quoting the overhead numbers.

@@ -30,7 +30,12 @@ class PathStats:
     hedged: int = 0            # times this path was fired as a hedge
     hedge_wins: int = 0        # hedge answered first
     cancelled: int = 0         # lost a hedge race
+    explored: int = 0          # read sent here first to measure this path
     lat_ms: deque = field(default_factory=deque)
+    # (monotonic ts, ok) of recent attempts; feeds fail_rate() for path demotion
+    outcomes: deque = field(default_factory=lambda: deque(maxlen=32))
+    last_fail: float | None = None   # ts of the newest failed outcome (fast "no recent failure")
+    last_ok: float | None = None     # ts of the newest successful outcome
     # sorted copy of lat_ms, rebuilt on the first read after a new sample (perf H2)
     _sorted: list | None = field(default=None, repr=False, compare=False)
 
@@ -59,11 +64,33 @@ class PathStats:
     def p95(self) -> float | None:
         return self._pct(95)
 
+    def p99(self) -> float | None:
+        return self._pct(99)
+
+    def add_outcome(self, ok: bool, now: float) -> None:
+        self.outcomes.append((now, ok))
+        if ok:
+            self.last_ok = now
+        else:
+            self.last_fail = now
+
+    def fail_rate(self, now: float, memory: float, min_n: int) -> float | None:
+        """Share of failed attempts in the last ``memory`` seconds, or None below ``min_n``."""
+        n = bad = 0
+        since = now - memory
+        for ts, ok in self.outcomes:
+            if ts >= since:
+                n += 1
+                bad += not ok
+        if n < min_n:
+            return None
+        return bad / n
+
     def snapshot(self) -> dict[str, Any]:
         return {
             "ok": self.ok, "error": self.error, "timeout": self.timeout,
             "unsupported": self.unsupported, "skipped_open": self.skipped_open,
             "hedged": self.hedged, "hedge_wins": self.hedge_wins,
-            "cancelled": self.cancelled, "samples": self.samples,
+            "cancelled": self.cancelled, "explored": self.explored, "samples": self.samples,
             "p50_ms": self.p50(), "p95_ms": self.p95(),
         }
