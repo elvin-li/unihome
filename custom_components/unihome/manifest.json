@@ -1,14 +1,24 @@
 {
   "domain": "unihome",
   "name": "UniHome",
-  "codeowners": [],
+  "codeowners": [
+    "@elvin-li"
+  ],
   "config_flow": true,
-  "dependencies": ["http", "frontend", "panel_custom", "websocket_api"],
+  "dependencies": [
+    "http",
+    "frontend",
+    "panel_custom",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/elvin-li/unihome",
   "integration_type": "hub",
   "iot_class": "local_push",
+  "issue_tracker": "https://github.com/elvin-li/unihome/issues",
   "requirements": [],
   "single_config_entry": true,
   "version": "0.1.0",
-  "zeroconf": ["_miot-central._tcp.local."]
+  "zeroconf": [
+    "_miot-central._tcp.local."
+  ]
 }
