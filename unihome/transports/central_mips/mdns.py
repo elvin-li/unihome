@@ -170,18 +170,24 @@ def parse_message(buf: bytes) -> list[Record]:
     return recs
 
 
+# Layout of the base64 "profile" TXT value (docs/central-protocol.md, mDNS section):
+# [0] flags | [1:9] did, u64 BE | [9:17] home group id, reversed | [17:20] priority, BE |
+# [20] role in the high nibble (1 = primary) | [21] unused | [22] suites, bit 1 = MQTT
+_FLAGS, _DID, _MID, _PRIO, _ROLE, _SUITES = 0, slice(1, 9), slice(9, 17), slice(17, 20), 20, 22
+_SUITE_MQTT = 0x02
+_PROFILE_LEN = 23
+
+
 def decode_profile(value: str) -> HubProfile | None:
     try:
         raw = base64.b64decode(value, validate=True)
     except (ValueError, TypeError):
         return None
-    if len(raw) < 23:
+    if len(raw) < _PROFILE_LEN:
         return None
-    # PARITY(xh): central-mdns  profile layout
-    did = int.from_bytes(raw[1:9], "big")
-    prio = int.from_bytes(raw[17:20], "big")
-    return HubProfile(role=raw[20] >> 4, did=str(did), mid=raw[9:17], priority=prio,
-                      suite_mqtt=bool((raw[22] >> 1) & 1), flags=raw[0])
+    return HubProfile(role=raw[_ROLE] >> 4, did=str(int.from_bytes(raw[_DID], "big")),
+                      mid=raw[_MID], priority=int.from_bytes(raw[_PRIO], "big"),
+                      suite_mqtt=bool(raw[_SUITES] & _SUITE_MQTT), flags=raw[_FLAGS])
 
 
 def services_from_records(recs: list[Record], service: str = SERVICE) -> list[CentralService]:

@@ -25,6 +25,7 @@ from .const import (
     CLOUD_API_ALLOW,
     DOMAIN,
     SERVICE_CALL_ACTION,
+    SERVICE_GATEWAY_CONTROL,
     SERVICE_GET_BINDKEY,
     SERVICE_GET_PROPERTY,
     SERVICE_GET_TOKEN,
@@ -36,6 +37,7 @@ from .const import (
     SERVICE_SET_PROPERTY,
     SERVICES,
 )
+from .redact import mask_middle
 
 _LOG = logging.getLogger(__name__)
 
@@ -53,9 +55,14 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_GET_BINDKEY: vol.Schema({_DID: str, vol.Optional("reveal", default=False): bool}),
     SERVICE_RENEW_DEVICES: vol.Schema({}),
     SERVICE_REFRESH_SPEC: vol.Schema({vol.Optional("did"): vol.Any(str, [str])}),
-    SERVICE_INTELLIGENT_SPEAKER: vol.Schema({_DID: str, vol.Required("text"): str,
-                                             vol.Optional("mode", default="play"): vol.In(("play", "execute")),
+    SERVICE_INTELLIGENT_SPEAKER: vol.Schema({_DID: str, vol.Optional("text", default=""): str,
+                                             vol.Optional("mode", default="play"): vol.In(("play", "execute", "wake_up")),
                                              vol.Optional("silent", default=False): bool}),
+    SERVICE_GATEWAY_CONTROL: vol.Schema({
+        vol.Required("action"): vol.In(("pair", "pair_stop", "remove", "reboot")),
+        vol.Optional("gateway"): str, vol.Optional("device"): str,
+        vol.Optional("seconds", default=60): int, vol.Optional("dry_run", default=True): bool,
+        vol.Optional("confirm"): str, vol.Optional("root_word"): str}),
 }
 MAX_SPEAKER_TEXT = 500
 _RPC_SUFFIX = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -141,7 +148,7 @@ async def _require_admin(hass: HomeAssistant, call: ServiceCall) -> None:
 def mask_secret(v: str) -> str:
     """First and last four characters only."""
     v = str(v)
-    return v[:4] + "*" * max(4, len(v) - 8) + v[-4:] if len(v) > 8 else "*" * len(v)
+    return mask_middle(v, 4, 4) if len(v) > 8 else "*" * len(v)
 
 
 def api_path_allowed(path: str) -> bool:
@@ -268,13 +275,20 @@ def speaker_call(spec: Any, text: str, mode: str, silent: bool) -> tuple[int, in
     * ``execute``: ``execute-text-directive`` (run the text as a voice command). Models whose
       action takes a second, boolean input get ``silent``; single-input models just run it.
     """
-    # PARITY(xh): P1-8 hass-xiaomi-miot style intelligent_speaker service, picked per model spec
     svcs = spec.services_named("intelligent-speaker") if spec is not None else []
-    play = next((a for s in svcs for a in s.actions.values() if a.name == "play-text"), None)
-    execute = next((a for s in svcs for a in s.actions.values() if a.name == "execute-text-directive"), None)
-    if mode == "play" and play is not None:
+
+    def action(name: str) -> Any:
+        return next((a for s in svcs for a in s.actions.values() if a.name == name), None)
+
+    if mode == "wake_up":       # XiaoAI helper: wake the assistant, no text
+        wake = action("wake-up")
+        if wake is None:
+            raise HomeAssistantError("this device has no intelligent-speaker wake-up action")
+        return wake.siid, wake.aiid, []
+    play = action("play-text") if mode == "play" else None
+    if play is not None:
         return play.siid, play.aiid, [text]
-    act = execute
+    act = action("execute-text-directive")
     if act is None:
         raise HomeAssistantError("this device has no intelligent-speaker text action")
     params: list[Any] = [text]
@@ -294,15 +308,60 @@ async def _intelligent_speaker(hass: HomeAssistant, call: ServiceCall) -> dict[s
     rt = get_runtime(hass)
     did = _device(rt, call.data)
     text = str(call.data.get("text") or "").strip()
-    if not text or len(text) > MAX_SPEAKER_TEXT:
-        raise HomeAssistantError(f"text must be 1..{MAX_SPEAKER_TEXT} characters")
     mode = call.data.get("mode") or "play"
-    if mode not in ("play", "execute"):
-        raise HomeAssistantError("mode must be play or execute")
+    if mode not in ("play", "execute", "wake_up"):
+        raise HomeAssistantError("mode must be play, execute or wake_up")
+    if mode != "wake_up" and (not text or len(text) > MAX_SPEAKER_TEXT):
+        raise HomeAssistantError(f"text must be 1..{MAX_SPEAKER_TEXT} characters")
     await rt.hub.ensure_spec(did)
     siid, aiid, params = speaker_call(rt.hub.spec_for(did), text, mode, call.data.get("silent") is True)
     res = await rt.async_action(did, siid, aiid, tuple(params))
     return {"did": did, "siid": siid, "aiid": aiid, "mode": mode, "result": _jsonable(res)}
+
+
+def _gateway_transport(rt: Any, gateway: str | None) -> Any:
+    """The rooted-gateway path for ``gateway`` (host, or the gateway's did); the only one if
+    there is exactly one."""
+    gws = [t for t in getattr(rt.stack, "transports", None) or ()
+           if sa.kind_str(getattr(t, "kind", "")) == "gateway_root" and callable(getattr(t, "control", None))]
+    if gateway:
+        info = rt.hub.device(gateway)
+        host = getattr(info, "ip", None) if info is not None else gateway
+        gws = [t for t in gws if getattr(getattr(t, "config", None), "host", None) == host]
+    if len(gws) != 1:
+        raise HomeAssistantError("name the rooted gateway (host or did)" if gws else "no rooted gateway path")
+    return gws[0]
+
+
+def _shell_factory(hass: HomeAssistant) -> Any:
+    inj = (hass.data.get(DOMAIN) or {}).get("gateway_shell")
+    if inj is not None:
+        return inj
+    from unihome.transports.gateway_root import TelnetShell
+
+    return TelnetShell
+
+
+async def _gateway_control(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    """PARITY P1-2: pair / stop / remove / reboot on a rooted gateway. Dry run by default: the
+    response is the plan. A real run needs ``dry_run: false`` and ``confirm`` = the action."""
+    await _require_admin(hass, call)
+    rt = get_runtime(hass)
+    t = _gateway_transport(rt, call.data.get("gateway"))
+    action = call.data["action"]
+    from unihome.transports.gateway_root.control import ControlError
+
+    shell = _shell_factory(hass)(t.config.host) if action == "reboot" and call.data.get("dry_run") is False else None
+    try:
+        res = await t.control(action, did=call.data.get("device"), seconds=int(call.data.get("seconds") or 60),
+                              dry_run=call.data.get("dry_run", True) is not False,
+                              confirm=call.data.get("confirm"), root_word=call.data.get("root_word"),
+                              shell=shell)
+    except ControlError as e:
+        raise HomeAssistantError(str(e)) from e
+    if res.get("ran"):
+        _LOG.info("gateway %s: %s sent", action, "ok" if all(r["ok"] for r in res["results"]) else "with errors")
+    return _jsonable(res)
 
 
 HANDLERS = {
@@ -316,6 +375,7 @@ HANDLERS = {
     SERVICE_RENEW_DEVICES: (_renew_devices, SupportsResponse.OPTIONAL),
     SERVICE_REFRESH_SPEC: (_refresh_spec, SupportsResponse.OPTIONAL),
     SERVICE_INTELLIGENT_SPEAKER: (_intelligent_speaker, SupportsResponse.OPTIONAL),
+    SERVICE_GATEWAY_CONTROL: (_gateway_control, SupportsResponse.OPTIONAL),
 }
 
 

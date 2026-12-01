@@ -27,12 +27,12 @@ a model; with one, the catalog's action name is added.
 """
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, Event, PropKey, PropValue, TransportKind
+from unihome.net.jsonwire import dumps_bytes, loads_object
 
 from . import catalog as _catalog
 from . import semantics as _sem
@@ -276,16 +276,7 @@ def entities_for(model: str) -> list:
 
 # -- helpers ---------------------------------------------------------------
 def _as_dict(payload: bytes | str | dict) -> dict:
-    if isinstance(payload, dict):
-        return payload
-    if isinstance(payload, (bytes, bytearray)):
-        payload = payload.decode("utf-8", "replace")
-    try:
-        obj = json.loads(payload)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return obj if isinstance(obj, dict) else {}
+    return loads_object(payload, {})
 
 
-def _dump(obj: dict) -> bytes:
-    return json.dumps(obj, separators=(",", ":")).encode("utf-8")
+_dump = dumps_bytes

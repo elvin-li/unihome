@@ -16,8 +16,7 @@ import re
 from typing import Any
 
 from .const import CLOUD_REGIONS, LOG_LEVELS, TRANSPORT_KINDS, merged_options
-
-MASK = "***"
+from .redact import MASK
 _HOSTNAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\.?$")
 _MAC = re.compile(r"^[0-9A-Fa-f]{2}([:-]?[0-9A-Fa-f]{2}){5}$")
 _HEX32 = re.compile(r"^[0-9A-Fa-f]{32}$")

@@ -102,6 +102,7 @@ class SpecProperty:
     value_range: ValueRange | None = None
     value_list: tuple[ValueListItem, ...] = ()
     service_name: str = ""
+    transform: dict[str, Any] | None = None     # read-side value fix from a spec patch (P1-3)
 
     @property
     def name(self) -> str:
@@ -295,6 +296,7 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
         value_range=rng,
         value_list=vl,
         service_name=sname,
+        transform=dict(d["x-unihome-transform"]) if isinstance(d.get("x-unihome-transform"), dict) else None,
     )
 
 
@@ -382,7 +384,11 @@ class SpecLoader:
         cache_dir: str | os.PathLike[str] | None = None,
         *,
         index_ttl: float = 7 * 86400,
+        patches: Any = None,
     ) -> None:
+        #: :class:`unihome.core.customizes.spec_patch.SpecPatches` applied to every instance
+        #: document before it is parsed (cached documents stay unpatched on disk)
+        self.patches = patches
         self._fetcher = fetcher
         self._dir = Path(cache_dir) if cache_dir else None
         self._index_ttl = index_ttl
@@ -399,11 +405,25 @@ class SpecLoader:
 
     def add(self, doc_or_spec: dict[str, Any] | DeviceSpec, model: str | None = None) -> DeviceSpec:
         """Register a spec directly (tests, bundled specs)."""
-        spec = doc_or_spec if isinstance(doc_or_spec, DeviceSpec) else parse_spec(doc_or_spec)
+        spec = doc_or_spec if isinstance(doc_or_spec, DeviceSpec) else self._parse(doc_or_spec)
         self._specs[spec.type] = spec
         if model:
             self._model_urn[model] = spec.type
         return spec
+
+    def _parse(self, doc: dict[str, Any]) -> DeviceSpec:
+        if self.patches is not None:
+            try:
+                doc = self.patches.apply(doc)
+            except Exception as e:      # a bad patch never costs the device its spec
+                _LOG.warning("spec patch for %s failed: %s", doc.get("type"), type(e).__name__)
+        return parse_spec(doc)
+
+    def set_patches(self, patches: Any) -> None:
+        """New patch data (start, "refresh spec"); parsed instances are dropped so the next
+        ``get`` re-parses them from the disk cache with the new patches."""
+        self.patches = patches
+        self._specs.clear()
 
     def cached(self, urn: str) -> DeviceSpec | None:
         return self._specs.get(urn)
@@ -454,7 +474,7 @@ class SpecLoader:
         raise SpecError("need urn or model")
 
     # -- translations (backlog P0-10)
-    # PARITY(xh): P0-10 per-instance translations from miot-spec multiLanguage, cached on disk
+    # Backlog P0-10: per-instance translations from miot-spec multiLanguage, cached on disk
     # next to the instance and read back on the next start.
 
     async def translations(self, urn: str, lang: str | None) -> dict[str, str]:
@@ -521,7 +541,7 @@ class SpecLoader:
             raise
         except Exception as e:
             raise SpecError(f"fetch {urn!r} failed: {e}") from e
-        spec = parse_spec(doc)
+        spec = self._parse(doc)
         path = self._instance_path(urn)
         if path is not None:
             await asyncio.to_thread(_write_json, path, doc)
@@ -544,7 +564,7 @@ class SpecLoader:
             doc = await asyncio.to_thread(_read_json, path)
             if doc is not None:
                 try:
-                    return parse_spec(doc)
+                    return self._parse(doc)
                 except SpecError:
                     _LOG.warning("ignoring corrupt spec cache for %s", urn)
         if self._fetcher is None:
@@ -555,7 +575,7 @@ class SpecLoader:
             raise
         except Exception as e:
             raise SpecError(f"fetch {urn!r} failed: {e}") from e
-        spec = parse_spec(doc)
+        spec = self._parse(doc)
         if path is not None:
             await asyncio.to_thread(_write_json, path, doc)
         return spec

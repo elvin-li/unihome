@@ -44,6 +44,7 @@ class Platform(str, enum.Enum):
     TIME = "time"
     NOTIFY = "notify"
     ALARM_CONTROL_PANEL = "alarm_control_panel"
+    DEVICE_TRACKER = "device_tracker"
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +87,7 @@ class EntityDesc:
     * generic (sensor, binary_sensor, number, select, switch, text, time): value
     * button: press   * event: event
     * notify: action "notify" with options["inputs"] (string piids, in order)
+    * device_tracker: latitude, longitude, accuracy, address; options["coord_type"]
     """
 
     platform: Platform
@@ -225,22 +227,6 @@ _UNIT_MAP = {
     "kelvin": "K",
     "percentage": "%",
     "lux": "lx",
-    "watt": "W",
-    "kWh": "kWh",
-    "kilowatt": "kW",
-    # PARITY(xh): P1-6 every spelling of W / kW / Wh / kWh seen in specs, one HA unit each
-    "w": "W",
-    "W": "W",
-    "kw": "kW",
-    "KW": "kW",
-    "kW": "kW",
-    "wh": "Wh",
-    "Wh": "Wh",
-    "watt-hour": "Wh",
-    "kwh": "kWh",
-    "KWH": "kWh",
-    "KWh": "kWh",
-    "kilowatt-hour": "kWh",
     "mWh": "mWh",
     "mwh": "mWh",
     "ampere": "A",
@@ -283,10 +269,20 @@ _UNIT_MAP = {
 }
 
 
+# Power and energy: specs write these in any letter case (w, KW, KWh, watt-hour ...).
+# Matched without case, so "MWh" (mega) is not among them and "mWh" stays exact above.
+_POWER_ENERGY = {
+    "w": "W", "watt": "W",
+    "kw": "kW", "kilowatt": "kW",
+    "wh": "Wh", "watt-hour": "Wh",
+    "kwh": "kWh", "kilowatt-hour": "kWh",
+}
+
+
 def ha_unit(unit: str | None) -> str | None:
     if not unit:
         return None
-    return _UNIT_MAP.get(unit, unit)
+    return _POWER_ENERGY.get(unit.lower()) or _UNIT_MAP.get(unit, unit)
 
 
 def step_precision(step: float | None) -> int | None:
@@ -744,12 +740,28 @@ class _Builder:
             return Platform.SENSOR
         return None
 
+    def tracker(self, svc: SpecService) -> None:
+        """Watches, trackers, car mirrors: a service with latitude and longitude (P1-14)."""
+        # PARITY(xh): P1-14 xh has no device_tracker; miot makes one from these properties
+        lat, lon = svc.prop("latitude"), svc.prop("longitude")
+        if lat is None or lon is None or not self.ok_prop(lat) or not self.ok_prop(lon):
+            return
+        ent = EntityDesc(platform=Platform.DEVICE_TRACKER, key=f"tracker_{svc.siid}",
+                         name=self.svc_label(svc), siid=svc.siid)
+        self.take(svc, ent, "latitude", "latitude")
+        self.take(svc, ent, "longitude", "longitude")
+        self.take(svc, ent, "accuracy", "location-accuracy", "accuracy", "radius")
+        self.take(svc, ent, "address", "current-address", "address")
+        self.add(ent)
+
     def build(self) -> list[EntityDesc]:
         services = [s for s in self.spec.services.values() if not self.excluded_service(s)]
         for svc in services:
             pf = self.primary_platform(svc)
             if pf is not None:
                 self.build_primary(svc, pf)
+        for svc in services:
+            self.tracker(svc)
         # props only used as action input are not entities
         action_inputs = {
             (a.siid, piid)

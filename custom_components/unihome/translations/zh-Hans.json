@@ -12,13 +12,22 @@
       "reauth_confirm": {
         "title": "重新登录小米账号",
         "description": "小米云不再接受已保存的登录。请用米家 App 扫描下面的二维码并在 App 里确认，然后点提交。这期间本地设备照常工作。\n\n![二维码]({qr})\n\n手边没有摄像头？在装了米家的手机上打开 {url}。"
+      },
+      "cloud_qr": {
+        "title": "用米家扫码登录",
+        "description": "用米家 App 扫描下面的二维码并在 App 里确认，然后点提交。\n\n![二维码]({qr})\n\n手边没有相机？在装了米家的手机上打开 {url}。也可以勾选“稍后登录”，以后在 UniHome 面板里登录。",
+        "data": {
+          "region": "账号服务器地区",
+          "skip_login": "稍后在面板里登录"
+        }
       }
     },
     "error": {
       "invalid_mode": "请选择一个选项。",
       "scan_pending": "还没有确认。请扫码并在米家里确认后再点提交。",
       "qr_expired": "二维码已过期，已换成新的。",
-      "login_failed": "登录没有成功，已换成新的二维码。"
+      "login_failed": "登录没有成功，已换成新的二维码。",
+      "cannot_connect": "连不上小米账号服务器。检查地区，或勾选“稍后在面板里登录”。"
     },
     "abort": {
       "single_instance_allowed": "UniHome 已经添加过了，请打开侧边栏的 UniHome 面板。",
@@ -40,8 +49,18 @@
   "selector": {
     "mode": {
       "options": {
-        "cloud": "米家账号登录（在面板里扫码）:自动导入设备、房间和密钥",
+        "cloud": "米家账号登录（下一步扫码）:自动导入设备、房间和密钥",
         "local": "仅本地：不使用云端账号"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "中国大陆",
+        "de": "欧洲",
+        "sg": "新加坡",
+        "us": "美国",
+        "ru": "俄罗斯",
+        "i2": "印度"
       }
     }
   },
@@ -192,15 +211,49 @@
         },
         "text": {
           "name": "文字",
-          "description": "要播报或执行的内容"
+          "description": "要朗读或执行的文字（wake_up 不需要）"
         },
         "mode": {
           "name": "模式",
-          "description": "play = 播报文字，execute = 作为语音指令执行"
+          "description": "play = 朗读文字，execute = 当作语音指令执行，wake_up = 唤醒小爱（不需要文字）"
         },
         "silent": {
           "name": "静默",
           "description": "执行时不播报回复(音箱支持时)"
+        }
+      }
+    },
+    "gateway_control": {
+      "name": "网关：配对、移除、重启",
+      "description": "控制已 root 的小米/Aqara 网关。默认只演练，返回将要发送的内容；要真正执行，关闭演练并在确认里输入动作名（重启还需要 root 确认词）。",
+      "fields": {
+        "action": {
+          "name": "动作",
+          "description": "pair = 打开 Zigbee 配对，pair_stop = 关闭配对，remove = 移除一个 Zigbee 子设备，reboot = 重启网关"
+        },
+        "gateway": {
+          "name": "网关",
+          "description": "已 root 网关的地址或 did（只有一个网关时可不填）"
+        },
+        "device": {
+          "name": "设备",
+          "description": "要移除的 Zigbee 子设备 did"
+        },
+        "seconds": {
+          "name": "秒数",
+          "description": "配对保持打开的时间"
+        },
+        "dry_run": {
+          "name": "演练",
+          "description": "只显示计划（默认）"
+        },
+        "confirm": {
+          "name": "确认",
+          "description": "输入动作名才会真正发送"
+        },
+        "root_word": {
+          "name": "root 确认词",
+          "description": "重启（shell）时需要"
         }
       }
     }
@@ -228,6 +281,17 @@
     "cert_renewal_failed": {
       "title": "中枢网关证书续期失败",
       "description": "UniHome 没能为小米中枢网关续期客户端证书（{error}）。当前证书到期后网关会拒绝连接。请确认小米账号登录仍然有效；续期成功后这条提示会自动消失。"
+    }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "已加载",
+      "version": "版本",
+      "cloud": "小米云",
+      "paths_up": "在线通道",
+      "paths": "已连接的通道",
+      "devices_online": "在线设备",
+      "entities": "实体数"
     }
   }
 }

@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
 from unihome.core.types import (
@@ -30,6 +30,7 @@ from unihome.core.types import (
     TransportHealth,
     TransportKind,
 )
+from unihome.net.backoff import Backoff
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .converters import ble as ble_conv
@@ -139,9 +140,9 @@ class MqttBridge:
                 self._reconnect([d.did for d in was_online]))
 
     async def _reconnect(self, restore: list[str]) -> None:
-        delay = self.config.reconnect_min
+        backoff = Backoff(self.config.reconnect_min, self.config.reconnect_max, jitter="spread")
         while not self._stopping:
-            await asyncio.sleep(delay * (0.8 + 0.4 * random.random()))
+            await asyncio.sleep(backoff.current())
             if self._stopping:
                 return
             try:
@@ -152,7 +153,7 @@ class MqttBridge:
                 await self._open()
             except Exception as exc:
                 _LOG.info("gateway_root reconnect failed: %s", type(exc).__name__)
-                delay = min(delay * 2, self.config.reconnect_max)
+                backoff.failed()
                 continue
             self.reconnects += 1
             for did in restore:
@@ -249,6 +250,19 @@ class GatewayRootTransport(Transport):
         await self.bridge.stop()
         self.health.connected = False
         self.health.state = "idle"
+
+    # -- gateway control (PARITY P1-2) --------------------------------------
+    async def control(self, action: str, *, did: str | None = None, seconds: int = 60,
+                      dry_run: bool = True, confirm: str | None = None, root_word: str | None = None,
+                      shell: Any = None) -> dict[str, Any]:
+        """Pair / stop pairing / remove a child / reboot; a plan unless confirmed (see .control)."""
+        from . import control as ctl
+
+        p = ctl.plan(action, self.config.host, did=did, seconds=seconds,
+                     zigbee_send_topic=self.config.zigbee_send_topic)
+        publish = self.bridge.publish if self.bridge.connected else None
+        return await ctl.execute(p, dry_run=dry_run, confirm=confirm, root_word=root_word,
+                                 publish=publish, shell=shell)
 
     # -- discovery ---------------------------------------------------------
     async def list_devices(self) -> list[DeviceInfo]:

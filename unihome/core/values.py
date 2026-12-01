@@ -177,6 +177,16 @@ def coerce_action_params(
 
 def decode_value(prop: SpecProperty, value: Any) -> Any:
     """Lenient decode of a value received from a device (never raises)."""
+    out = _decode(prop, value)
+    t = getattr(prop, "transform", None)
+    if t:
+        from unihome.core.customizes.spec_patch import apply_transform
+
+        return apply_transform(t, out)
+    return out
+
+
+def _decode(prop: SpecProperty, value: Any) -> Any:
     try:
         if prop.format == "bool":
             return _to_bool(prop, value)

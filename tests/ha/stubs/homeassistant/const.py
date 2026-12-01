@@ -21,3 +21,8 @@ class Platform(StrEnum):
 
 STATE_OFF = "off"
 STATE_ON = "on"
+
+
+class EntityCategory(StrEnum):
+    CONFIG = "config"
+    DIAGNOSTIC = "diagnostic"

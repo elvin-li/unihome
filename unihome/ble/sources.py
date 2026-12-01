@@ -17,6 +17,8 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from unihome.net.jsonwire import loads_object
+
 from .ad import Advertisement
 from .mibeacon import FE95_UUID128, is_mac, normalize_mac
 
@@ -96,11 +98,8 @@ def parse_xiaomihub_state(
     parts = topic.split("/")
     if len(parts) != 3 or parts[0] != topic_prefix or parts[2] != "state" or not parts[1].startswith("xh_"):
         return None
-    try:
-        doc = json.loads(payload if isinstance(payload, str) else payload.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if not isinstance(doc, dict):
+    doc = loads_object(payload, lossy=False)
+    if doc is None:
         return None
     objs: list[tuple[int, bytes]] = []
     for k, v in doc.items():

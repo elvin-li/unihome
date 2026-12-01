@@ -18,6 +18,7 @@ from . import filters as flt
 from . import stack_adapter as sa
 from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, merged_options
 from .entity import EntityManager
+from .redact import scrub
 from .supervisor import ISSUE_LOGIN, Supervisor
 
 HISTORY = 60                 # latency samples kept per path (panel sparkline)
@@ -26,16 +27,6 @@ SAMPLE_S = 10.0              # how often a latency sample is taken while the pan
 _LOG = logging.getLogger(__name__)
 
 DeviceCb = Callable[[str, Any], None]
-
-_HEX_SECRET = re.compile(r"\b[0-9a-fA-F]{24,}\b")
-_KV_SECRET = re.compile(r"(?i)\b(token|password|bindkey|key|secret|ssecurity|cookie)(\W{1,3})(\S+)")
-
-
-def scrub(text: str) -> str:
-    """Remove token-like strings from a log line."""
-    text = _KV_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}**REDACTED**", text)
-    return _HEX_SECRET.sub("**REDACTED**", text)
-
 
 class LogBuffer(logging.Handler):
     """Ring buffer of recent ``unihome`` log records for the panel (scrubbed)."""
@@ -92,6 +83,7 @@ class UniHomeRuntime:
         self.pins: dict[str, str] = {}
         self.latency_history: dict[str, collections.deque[float]] = {}
         self._sample_handle: asyncio.TimerHandle | None = None
+        self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
         self.filters = flt.stored(entry.options)
@@ -122,7 +114,7 @@ class UniHomeRuntime:
     @callback
     def _on_auth_error(self, exc: BaseException) -> None:
         """The cloud rejected the saved session: repair issue + HA reauth (QR). Local paths keep going."""
-        # PARITY(xh): P0-1 -- xh also starts a reauth on an expired token; ours shows a QR code
+        # Backlog P0-1: a rejected session starts a reauth; the user scans a QR code
         self.supervisor.issues.raise_issue(ISSUE_LOGIN)
         if self.reauth_started:
             return
@@ -264,8 +256,8 @@ class UniHomeRuntime:
         return localize(spec, descs, tr)
 
     # ------------------------------------------------------------ display options (P1-11)
-    # PARITY(xh): P1-11 binary sensor as text/bool, cover dead zone and reverse; ours are
-    # per entity instead of one switch for the whole entry, and applied without a reload.
+    # Backlog P1-11: binary sensor as text/bool, cover dead zone and reverse, set per entity
+    # and applied without a reload.
 
     def display(self, unique_id: str, platform: str) -> dict[str, Any]:
         return disp.effective(platform, disp.stored(self.entry.options).get(unique_id))
@@ -325,8 +317,12 @@ class UniHomeRuntime:
         """Re-fetch the spec (and its translations) for some or all devices, then rebuild their
         entities. Keys are spec iids, so unique ids stay the same; entities whose element left
         the spec are removed from the entity registry."""
-        # PARITY(xh): P1-12 refresh spec from the panel or a service, one or all devices
+        # Backlog P1-12: refresh spec from the panel or a service, one or all devices
         loader = getattr(self.hub, "specs", None)
+        try:
+            await sa.async_reload_spec_patches(loader)       # P1-3: edited patch files count on refresh
+        except Exception as e:
+            _LOG.warning("spec patches could not be reloaded: %s", type(e).__name__)
         targets = [d for d in (dids or list(self.hub.devices)) if self.hub.device(d) is not None
                    and d not in self.excluded]
         done_urns: dict[str, Any] = {}
@@ -476,6 +472,7 @@ class UniHomeRuntime:
         if key is None or getattr(pv, "code", 0) != 0:
             return
         self.supervisor.reads.note_push(key.did)
+        self.last_seen[key.did] = time.time()
         # call_soon: the core Hub may be subscribed after us; let it store first
         self.hass.loop.call_soon(self._notify, key.did, "prop", (key.siid, key.piid))
 
@@ -485,6 +482,7 @@ class UniHomeRuntime:
         if did is None or not self.supervisor.events.admit(ev):
             return
         self.supervisor.reads.note_push(did)
+        self.last_seen[did] = time.time()
         self._notify(did, "event", ev)
 
     @callback
@@ -497,7 +495,7 @@ class UniHomeRuntime:
 
     @callback
     def _on_device(self, info: Any, is_new: bool) -> None:
-        # PARITY(xh): P0-5 an excluded device is not added and gets no entity updates
+        # Backlog P0-5: an excluded device is not added and gets no entity updates
         self._spawn(self.async_add_device(info.did))
         self._notify(info.did, "device", None)
 
@@ -629,6 +627,7 @@ class UniHomeRuntime:
                 "last_error": str(getattr(h, "last_error", "") or "")[:200],
                 "devices": n,
                 "push": bool(getattr(t, "supports_push", False)),
+                "host": _host_of(t),
                 "enabled": d.get("enabled", True), "source": d.get("source", "auto"),
                 "reason": d.get("reason", ""), "built": True,
             })
@@ -666,7 +665,8 @@ class UniHomeRuntime:
         hosts = [str(h.get("host") or "") for h in opts.get("central_hosts") or []]
         exp_fn = getattr(self.account, "central_cert_expires", None)
         cert_exp = exp_fn() if callable(exp_fn) else None
-        central = [{"name": r["name"], "host": hosts[i] if i < len(hosts) else "", "state": r["state"],
+        central = [{"name": r["name"], "host": r.get("host") or (hosts[i] if i < len(hosts) else ""),
+                    "state": r["state"],
                     "rtt_ms": r["rtt_ms"], "devices": r["devices"],
                     "cert_expires": int(cert_exp) if cert_exp else None}
                    for i, r in enumerate(built.get("central_mips") or [])]
@@ -939,6 +939,13 @@ class UniHomeRuntime:
 
 _PRIORITY = {k: i for i, k in enumerate(
     ("xiaomihub", "gateway_root", "central_mips", "miio_lan", "cloud_mqtt", "cloud_http"))}
+
+
+def _host_of(t: Any) -> str:
+    """The host a path talks to, when it has exactly one (central hub, gateway)."""
+    cfg = getattr(t, "config", None)
+    host = getattr(cfg, "host", None) or (getattr(t, "endpoint", None) or (None,))[0]
+    return str(host) if isinstance(host, str) else ""
 
 
 def sources_by_priority(sources: list[str]) -> list[str]:

@@ -7,3 +7,4 @@ secrets*
 .DS_Store
 docs/OPT100H.md
 docs/lanes/
+.coverage

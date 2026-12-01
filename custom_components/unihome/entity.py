@@ -18,12 +18,42 @@ _LOG = logging.getLogger(__name__)
 
 EntityFactory = Callable[["UniHomeRuntime", Any, Any, bool], Entity]
 
+SPEC_MISSING_KEY = "spec_missing"
+
+
+def spec_missing_desc() -> Any:
+    """Diagnostic sensor for a device whose spec could not be fetched (backlog P1-10).
+
+    The device keeps its HA device entry and availability; this entity says why it has no
+    other entities and carries the model and urn a user needs for a report.
+    """
+    from unihome.core.entities import EntityDesc, Platform
+
+    return EntityDesc(platform=Platform.SENSOR, key=SPEC_MISSING_KEY, name="Spec missing", siid=0,
+                      options={"diagnostic": SPEC_MISSING_KEY})
+
 
 def role_ref(desc: Any, role: str) -> tuple[int, int] | None:
     r = (getattr(desc, "props", None) or {}).get(role)
     if r is None:
         return None
     return int(r.siid), int(r.piid)
+
+
+LINK_STATS = ("last_seen", "path", "latency", "failed")
+
+
+def link_descs(info: Any) -> list[Any]:
+    """Diagnostic link statistics for one device (option ``link_stats``)."""
+    from unihome.core.entities import EntityDesc, Platform
+
+    names = {"last_seen": "Last seen", "path": "Active path", "latency": "Path latency",
+             "failed": "Failed requests", "rssi": "Signal strength"}
+    stats = list(LINK_STATS)
+    if isinstance((getattr(info, "extra", None) or {}).get("rssi"), (int, float)):
+        stats.append("rssi")
+    return [EntityDesc(platform=Platform.SENSOR, key=f"link_{k}", name=names[k], siid=0,
+                       options={"diagnostic": "link", "stat": k}) for k in stats]
 
 
 class UniHomeEntity(Entity):
@@ -102,7 +132,7 @@ class UniHomeEntity(Entity):
             return None
         return float(r.min), float(r.max), (float(r.step) if r.step else None)
 
-    # PARITY(xh): P0-10 value labels in the user's language (display only; rules use spec text)
+    # Backlog P0-10: value labels in the user's language (display only; rules use spec text)
     def labels(self, role: str = "value") -> list[tuple[Any, str]]:
         tr = self.desc_opts.get("value_labels") if role == "value" else None
         lst = self.vlist(role)
@@ -247,6 +277,11 @@ class EntityManager:
         except Exception:
             _LOG.exception("cannot build entities for %s", did)
             return 0
+        if not descs and self.rt.hub.spec_for(did) is None:
+            # PARITY(xh): P1-10 xh skips a device without a spec; we keep it with a diagnostic
+            descs = [spec_missing_desc()]
+        if self.rt.options.get("link_stats"):
+            descs = list(descs) + link_descs(info)
         by_platform: dict[str, list[Entity]] = {}
         primary_done = False
         added = 0
