@@ -154,6 +154,7 @@ const fltChoices = () => { const cnt = (k) => { const m = {}; for (const d of DE
 
 const HANDLERS = {
   "unihome/display_set": (m) => ({ did: m.did, key: m.key, display: m.options }),
+  "unihome/gateway_control": (m) => ({ plan: { action: m.action, gateway: m.gateway || "10.0.0.20", warning: m.action === "force_pair" ? "Local force pairing without cloud approval." : "", steps: [{ via: "mqtt", target: "zigbee/send", summary: `(demo) ${m.action}` }] }, ran: m.dry_run === false && m.confirm === m.action, dry_run: m.dry_run !== false, results: [] }),
   "unihome/spec_refresh": (m) => ({ devices: m.did ? 1 : DEVICES.length, entities: 0, failed: [], specs: 1 }),
   "unihome/filters_get": () => ({ filters: JSON.parse(JSON.stringify(filters)), choices: fltChoices(), preview: fltPreview(filters) }),
   "unihome/filters_preview": (m) => fltPreview(m.filters),

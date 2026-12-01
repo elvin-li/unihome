@@ -18,12 +18,15 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 RES_PAIR = "8.0.2109"
+RES_PAIR_DISCOVERED = "8.0.2110"
+RES_PAIR_CMD = "8.0.2111"
 RES_REMOVE = "8.0.2082"
+RES_PARENT = "8.0.2036"
 PAIR_SECONDS = 60
 GATEWAY_DID = "lumi.0"
 ROOT_CONFIRM = "I-UNDERSTAND"
 
-ACTIONS = ("pair", "pair_stop", "remove", "reboot")
+ACTIONS = ("pair", "pair_stop", "force_pair", "parent_scan", "remove", "reboot")
 _ZIGBEE_DID = re.compile(r"^lumi\.[0-9a-fA-F]{6,16}$")
 
 
@@ -52,7 +55,7 @@ class ControlPlan:
 
 
 def plan(action: str, gateway: str, *, did: str | None = None, seconds: int = PAIR_SECONDS,
-         zigbee_send_topic: str = "zigbee/send") -> ControlPlan:
+         zigbee_send_topic: str = "zigbee/send", children: tuple[str, ...] | list[str] = ()) -> ControlPlan:
     """What ``action`` would do on ``gateway``. Pure: nothing is sent."""
     if action not in ACTIONS:
         raise ControlError(f"unknown gateway action {action!r}; one of {', '.join(ACTIONS)}")
@@ -62,6 +65,20 @@ def plan(action: str, gateway: str, *, did: str | None = None, seconds: int = PA
         payload = {"cmd": "write", "did": GATEWAY_DID, "params": [{"res_name": RES_PAIR, "value": value}]}
         p.steps.append(ControlStep("mqtt", zigbee_send_topic, payload,
                                    "close Zigbee pairing" if value == 0 else f"open Zigbee pairing for {value} s"))
+    elif action == "force_pair":
+        value = max(1, min(int(seconds), 254))
+        payload = {"cmd": "write", "did": GATEWAY_DID, "params": [{"res_name": RES_PAIR, "value": value}]}
+        p.steps.append(ControlStep("mqtt", zigbee_send_topic, payload,
+                                   f"open local force Zigbee pairing for {value} s (auto-accept join without cloud)"))
+        p.warning = "Force pairing accepts joining Zigbee devices locally without Xiaomi cloud approval."
+    elif action == "parent_scan":
+        targets = [c for c in children if isinstance(c, str) and _ZIGBEE_DID.match(c)]
+        if not targets:
+            targets = [GATEWAY_DID]
+        for target in targets:
+            payload = {"cmd": "read", "did": target, "params": [{"res_name": RES_PARENT}]}
+            p.steps.append(ControlStep("mqtt", zigbee_send_topic, payload,
+                                       f"read Zigbee parent link ({RES_PARENT}) from {target}"))
     elif action == "remove":
         if not did or not _ZIGBEE_DID.match(did):
             raise ControlError("remove needs a Zigbee child did like lumi.158d000xxxxxxx")

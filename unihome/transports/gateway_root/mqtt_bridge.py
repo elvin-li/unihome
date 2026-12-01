@@ -34,6 +34,7 @@ from unihome.net.backoff import Backoff
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .converters import ble as ble_conv
+from .converters import mgl03 as mgl03_conv
 from .converters import zigbee as zigbee_conv
 from .mqtt import AsyncMqttClient, MqttClient
 
@@ -82,6 +83,8 @@ class MqttBridge:
         self.on_state: Callable[[bool], None] | None = None  # transport health hook
         self._stopping = False
         self._reconnect_task: asyncio.Task | None = None
+        self._force_pair_until: float = 0.0
+        self._bg_tasks: set[asyncio.Task] = set()
         self.reconnects = 0
 
     async def start(self) -> None:
@@ -101,6 +104,10 @@ class MqttBridge:
 
     async def stop(self) -> None:
         self._stopping = True
+        self._force_pair_until = 0.0
+        for bt in list(self._bg_tasks):
+            bt.cancel()
+        self._bg_tasks.clear()
         task, self._reconnect_task = self._reconnect_task, None
         if task is not None:
             task.cancel()
@@ -167,6 +174,13 @@ class MqttBridge:
     async def publish(self, topic: str, payload: bytes) -> None:
         await self.client.publish(topic, payload)
 
+    def arm_force_pair(self, seconds: int = 60) -> None:
+        """Accept joining Zigbee devices locally (8.0.2110 -> 8.0.2111) for ``seconds``."""
+        self._force_pair_until = self.clock() + max(1, min(int(seconds), 254))
+
+    def disarm_force_pair(self) -> None:
+        self._force_pair_until = 0.0
+
     # -- inbound -----------------------------------------------------------
     def _on_message(self, topic: str, payload: bytes) -> None:
         try:
@@ -177,7 +191,40 @@ class MqttBridge:
         except Exception:  # a bad frame must never kill the reader loop
             _LOG.exception("bridge failed to handle message on %s", topic)
 
+    def _maybe_force_pair(self, payload: bytes) -> None:
+        if self._force_pair_until <= self.clock():
+            return
+        from unihome.net.jsonwire import dumps_bytes, loads_object
+
+        from . import control as ctl
+
+        data = loads_object(payload)
+        if not isinstance(data, dict):
+            return
+        params = data.get("params")
+        if not isinstance(params, list):
+            return
+        for item in params:
+            if not isinstance(item, dict) or item.get("res_name") != ctl.RES_PAIR_DISCOVERED:
+                continue
+            mac_val = item.get("value")
+            if not mac_val:
+                continue
+            reply = {
+                "cmd": "write",
+                "did": ctl.GATEWAY_DID,
+                "params": [{"res_name": ctl.RES_PAIR_CMD, "value": mac_val}],
+            }
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            t = loop.create_task(self.publish(self.config.zigbee_send_topic, dumps_bytes(reply)))
+            self._bg_tasks.add(t)
+            t.add_done_callback(self._bg_tasks.discard)
+
     def _handle_zigbee(self, payload: bytes) -> None:
+        self._maybe_force_pair(payload)
         for pv in zigbee_conv.decode_report(payload, res_map=self.config.res_map):
             self._emit_prop(pv)
         for ev in zigbee_conv.decode_event(payload, res_map=self.config.res_map):
@@ -191,6 +238,9 @@ class MqttBridge:
         for ev in events:
             self._touch(ev.did)
             self.bus.publish(EVENT, ev)
+        gw_did = next((d.did for d in self.devices.values() if mgl03_conv.is_mgl03(d.model)), None)
+        for pv in mgl03_conv.decode_miio_props(payload, default_did=gw_did):
+            self._emit_prop(pv)
 
     def _emit_prop(self, pv: PropValue) -> None:
         tup = (pv.key.did, pv.key.siid, pv.key.piid)
@@ -234,6 +284,7 @@ class GatewayRootTransport(Transport):
             self.bridge = MqttBridge(bus, client, self.config)
         self.health = TransportHealth(kind=self.kind)
         self.bridge.on_state = self._on_bridge_state
+        self._miio_req_id = 1000
 
     def _on_bridge_state(self, connected: bool) -> None:
         self.health.connected = connected
@@ -255,14 +306,21 @@ class GatewayRootTransport(Transport):
     async def control(self, action: str, *, did: str | None = None, seconds: int = 60,
                       dry_run: bool = True, confirm: str | None = None, root_word: str | None = None,
                       shell: Any = None) -> dict[str, Any]:
-        """Pair / stop pairing / remove a child / reboot; a plan unless confirmed (see .control)."""
+        """Pair / force pair / parent scan / stop / remove / reboot; a plan unless confirmed."""
         from . import control as ctl
 
+        children = [d for d in self.bridge.devices if d.startswith("lumi.") and d != ctl.GATEWAY_DID]
         p = ctl.plan(action, self.config.host, did=did, seconds=seconds,
-                     zigbee_send_topic=self.config.zigbee_send_topic)
+                     zigbee_send_topic=self.config.zigbee_send_topic, children=children)
         publish = self.bridge.publish if self.bridge.connected else None
-        return await ctl.execute(p, dry_run=dry_run, confirm=confirm, root_word=root_word,
-                                 publish=publish, shell=shell)
+        res = await ctl.execute(p, dry_run=dry_run, confirm=confirm, root_word=root_word,
+                                publish=publish, shell=shell)
+        if res.get("ran"):
+            if action == "force_pair":
+                self.bridge.arm_force_pair(seconds)
+            elif action == "pair_stop":
+                self.bridge.disarm_force_pair()
+        return res
 
     # -- discovery ---------------------------------------------------------
     async def list_devices(self) -> list[DeviceInfo]:
@@ -306,8 +364,15 @@ class GatewayRootTransport(Transport):
         collector, unsub = self._start_collect(set(want), self.config.set_timeout)
         try:
             for did, vs in by_did.items():
-                await self.bridge.publish(
-                    self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
+                if self._is_gateway_miio(did):
+                    self._miio_req_id += 1
+                    await self.bridge.publish(
+                        self.config.miio_send_topic,
+                        mgl03_conv.encode_miio_set(did, vs, req_id=self._miio_req_id),
+                    )
+                else:
+                    await self.bridge.publish(
+                        self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
         except BaseException:
             unsub()
             collector.cancel()
@@ -344,6 +409,10 @@ class GatewayRootTransport(Transport):
         dev = self.bridge.devices.get(did)
         return bool(dev and (dev.protocol == "ble" or did.startswith("blt.")))
 
+    def _is_gateway_miio(self, did: str) -> bool:
+        dev = self.bridge.devices.get(did)
+        return bool(dev and mgl03_conv.is_mgl03(dev.model))
+
     async def _request_and_collect(
         self, keys: list[PropKey], timeout: float
     ) -> dict[tuple[str, int, int], PropValue]:
@@ -358,8 +427,15 @@ class GatewayRootTransport(Transport):
         collector, unsub = self._start_collect(want, timeout)
         try:
             for did, ks in by_did.items():
-                await self.bridge.publish(
-                    self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
+                if self._is_gateway_miio(did):
+                    self._miio_req_id += 1
+                    await self.bridge.publish(
+                        self.config.miio_send_topic,
+                        mgl03_conv.encode_miio_get(did, ks, req_id=self._miio_req_id),
+                    )
+                else:
+                    await self.bridge.publish(
+                        self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
         except BaseException:
             unsub()
             collector.cancel()

@@ -52,6 +52,8 @@ class FakeCloud:
                                     "roomlist": [{"id": "r1", "name": "Living", "dids": ["1001", "blt.3.abc"]}],
                                     "dids": ["1002"]}]}
         self.bindkeys = {"blt.3.abc": "00000000000000000000000000000fff"}
+        self.scenes: list[dict] = []
+        self.ran_scenes: list[dict] = []
         self.access_token = "fake-access-1"
         self.refresh_token = "fake-refresh-1"
         self.expires_in = 3600
@@ -219,6 +221,13 @@ class FakeCloud:
         if path in ("/device/blt_get_beaconkey", "/v2/device/blt_get_beaconkey"):
             key = self.bindkeys.get(payload["did"])
             return {"code": 0, "result": {"beaconkey": key} if key else {}}
+        if path in ("/appgateway/miot/appsceneservice/AppSceneService/GetSceneList", "/scene/list"):
+            hid = payload.get("home_id")
+            rows = [s for s in self.scenes if not hid or str(s.get("home_id") or "") in ("", str(hid))]
+            return {"code": 0, "result": {"scene_info_list": rows}}
+        if path == "/appgateway/miot/appsceneservice/AppSceneService/RunScene":
+            self.ran_scenes.append(dict(payload))
+            return {"code": 0, "result": {"ok": True}}
         return {"code": -1, "message": "unknown path " + path}
 
     # ---------- legacy (RC4) ----------

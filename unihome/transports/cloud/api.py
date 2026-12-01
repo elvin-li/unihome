@@ -160,6 +160,8 @@ class CloudApi(abc.ABC):
     # ---- account-level reads used by sync_account ----
     path_homes = "/v2/homeroom/gethome"
     path_beaconkey = "/v2/device/blt_get_beaconkey"
+    path_scenes_list = "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList"
+    path_scene_run = "/appgateway/miot/appsceneservice/AppSceneService/RunScene"
 
     def account_uid(self) -> str:
         """Xiaomi user id if the auth style knows it without a request."""
@@ -170,6 +172,31 @@ class CloudApi(abc.ABC):
                    "limit": 300, "app_ver": 7}
         res = _result(await self._call(self.path_homes, payload), "gethome") or {}
         return _rows(res.get("homelist") if isinstance(res, dict) else None)
+
+    async def list_scenes(self, home_id: str | None = None) -> list[dict[str, Any]]:
+        """Manual Mi Home scenes for one home (or the whole account when ``home_id`` is omitted)."""
+        payload: dict[str, Any] = {}
+        if home_id:
+            payload["home_id"] = str(home_id)
+        res = _result(await self._call(self.path_scenes_list, payload), "list_scenes")
+        if isinstance(res, list):
+            return _rows(res)
+        if isinstance(res, dict):
+            for key in ("scene_info_list", "list", "scenes"):
+                if isinstance(res.get(key), list):
+                    return _rows(res[key])
+        return []
+
+    async def run_scene(self, scene_id: str, *, home_id: str = "") -> dict[str, Any]:
+        """Trigger one manual Mi Home scene in the cloud."""
+        sid = str(scene_id or "").strip()
+        if not sid:
+            raise CloudError("run_scene: scene_id is required")
+        payload: dict[str, Any] = {"scene_id": sid, "trigger_key": "user.click"}
+        if home_id:
+            payload["home_id"] = str(home_id)
+        res = _result(await self._call(self.path_scene_run, payload), "run_scene")
+        return res if isinstance(res, dict) else {"result": res}
 
     async def ble_bindkey(self, did: str) -> str | None:
         res = _result(await self._call(self.path_beaconkey, {"did": did, "pdid": 1}), "beaconkey")

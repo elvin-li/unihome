@@ -45,6 +45,7 @@ class Platform(str, enum.Enum):
     NOTIFY = "notify"
     ALARM_CONTROL_PANEL = "alarm_control_panel"
     DEVICE_TRACKER = "device_tracker"
+    REMOTE = "remote"
 
 
 @dataclass(frozen=True, slots=True)
@@ -818,6 +819,32 @@ class _Builder:
                     disabled=self.hide_non_standard and (vendor_svc or not is_standard(e.urn)),
                 ))
         return self.entities
+
+
+IR_REMOTE_MODELS: tuple[str, ...] = (
+    "chuangmi.remote.",
+    "chuangmi.ir.",
+    "xiaomi.ir.",
+    "miir.",
+)
+
+
+def is_ir_remote_model(model: str) -> bool:
+    """True for universal IR blasters / miio IR hubs that speak ``miIO.ir_play`` / ``ir_learn``."""
+    m = (model or "").strip().lower()
+    return any(m.startswith(prefix) for prefix in IR_REMOTE_MODELS)
+
+
+def ir_remote_desc(name: str = "IR Remote") -> EntityDesc:
+    """Synthetic ``remote`` entity description for a miio IR blaster hub."""
+    return EntityDesc(
+        platform=Platform.REMOTE,
+        key="ir_remote",
+        name=name or "IR Remote",
+        siid=0,
+        primary=True,
+        options={"ir_remote": True},
+    )
 
 
 def build_entities(

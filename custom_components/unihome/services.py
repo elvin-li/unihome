@@ -59,7 +59,7 @@ SCHEMAS: dict[str, vol.Schema] = {
                                              vol.Optional("mode", default="play"): vol.In(("play", "execute", "wake_up")),
                                              vol.Optional("silent", default=False): bool}),
     SERVICE_GATEWAY_CONTROL: vol.Schema({
-        vol.Required("action"): vol.In(("pair", "pair_stop", "remove", "reboot")),
+        vol.Required("action"): vol.In(("pair", "pair_stop", "force_pair", "parent_scan", "remove", "reboot")),
         vol.Optional("gateway"): str, vol.Optional("device"): str,
         vol.Optional("seconds", default=60): int, vol.Optional("dry_run", default=True): bool,
         vol.Optional("confirm"): str, vol.Optional("root_word"): str}),
