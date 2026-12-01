@@ -33,6 +33,7 @@ import asyncio
 import dataclasses
 import logging
 import time
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
@@ -824,7 +825,8 @@ class TransportRouter:
         ``dids`` defaults to every device the router has routed so far.
         ``{did: {"path": name | None, "kind": str | None, "p50_ms", "p95_ms",
         "circuit": "closed"|"open"|"half_open"|None, "fallbacks": [names],
-        "pinned": name | None}}``. Pinned devices are always included.
+        "pinned": name | None, "badge": "local"|"cloud"|None, "reason": {...}}}``
+        (``badge`` / ``reason`` as in ``explain``). Pinned devices are always included.
         Sync and I/O-free, safe to call from a web handler.
         """
         if dids is None:
@@ -849,6 +851,91 @@ class TransportRouter:
                 "fallbacks": [self.name_of(t) for t in cands[1:]],
                 "pinned": self._pins.get(did),
             }
+            ex = self.explain(did)
+            out[did]["badge"] = ex["badge"]
+            out[did]["reason"] = ex["reason"]
+        return out
+
+    # ------------------------------------------------------------ explain
+    def explain(self, did: str) -> dict[str, Any]:
+        """Why the router picks what it picks for ``did``, per operation. For the panel badge.
+
+        Returns::
+
+            {"did", "pinned", "badge": "local" | "cloud" | None,
+             "path", "kind",            # first path for writes (control), else read, else push
+             "reason": {"code", "text_en", "text_zh"},
+             "ops": {"read" | "write" | "action": {"order": [name], "paths": [row]},
+                     "event": {"order": [name], "sources": [source row]}}}
+
+        A path row has ``name kind local rank circuit why p50_ms p95_ms latency_from
+        samples fail_rate timeout_s timeout_from hedge_s push``. ``why`` codes: ``pinned``,
+        ``push_fresh``, ``faster`` (moved ahead by the 2x rule), ``demoted_failures``,
+        ``circuit_open``, ``priority`` (kept its place), ``unmeasured``. A source row has
+        ``name kind local events late_p50_ms late_p95_ms last_age_s``. Sync, I/O-free.
+        """
+        c = self.config
+        now = self._clock()
+        ops: dict[str, Any] = {}
+        for op in ("read", "write", "action"):
+            why: dict[int, list[str]] = defaultdict(list)
+            order = self._order(did, op, why)
+            rows = []
+            for rank, (t, st) in enumerate(order):
+                codes = why[id(t)]
+                p50, src = self._latency_src(t, did, "p50", op)
+                if not codes:
+                    codes.append("priority")
+                if src == "none":
+                    codes.append("unmeasured")
+                has_next = rank < len(order) - 1
+                to, to_src = self._timeout_src(t, did, op, has_next)
+                hedge = (self._hedge_delay(t, did, op)
+                         if op == "read" and c.hedge_reads and has_next
+                         and self._may_hedge(order[rank + 1][0]) else None)
+                fr = self._fail_rate(t, did, op)
+                ps = self._op_stats.get((self.name_of(t), did, op))
+                rows.append({
+                    "name": self.name_of(t), "kind": t.kind.value, "local": not is_cloud(t.kind),
+                    "rank": rank, "circuit": st.value, "why": list(codes),
+                    "p50_ms": _r(p50), "p95_ms": _r(self._latency(t, did, "p95", op)),
+                    "latency_from": src, "samples": ps.samples if ps else 0,
+                    "fail_rate": None if fr is None else round(fr, 3),
+                    "timeout_s": None if to is None else round(to, 3), "timeout_from": to_src,
+                    "hedge_s": None if hedge is None else round(hedge, 4),
+                    "push": self._push_fresh(t, did) if op == "read" else self._is_push(t),
+                })
+            ops[op] = {"order": [r["name"] for r in rows], "paths": rows}
+        sources = []
+        for (k, d), (ts, n) in self._push.items():
+            if d != did:
+                continue
+            es = self._op_stats.get((k.value, did, "event"))
+            sources.append({
+                "name": k.value, "kind": k.value, "local": not is_cloud(k), "pushes": n,
+                "events": es.ok if es else 0,
+                "late_p50_ms": _r(es.p50()) if es else None,
+                "late_p95_ms": _r(es.p95()) if es else None,
+                "last_age_s": round(now - ts, 1),
+                "fresh": now - ts <= c.push_fresh_s,
+            })
+        sources.sort(key=lambda r: (not r["fresh"], r["late_p50_ms"] if r["late_p50_ms"] is not None
+                                    else 1e18, r["last_age_s"]))
+        ops["event"] = {"order": [r["name"] for r in sources], "sources": sources}
+
+        main, op_used = None, None
+        for op in ("write", "read"):
+            if ops[op]["paths"]:
+                main, op_used = ops[op]["paths"][0], op
+                break
+        if main is None and sources:
+            main, op_used = sources[0], "event"
+        out: dict[str, Any] = {"did": did, "pinned": self._pins.get(did), "ops": ops,
+                               "badge": None, "path": None, "kind": None,
+                               "reason": _reason("no_path", None, None)}
+        if main is not None:
+            out.update(badge="local" if main["local"] else "cloud", path=main["name"], kind=main["kind"],
+                       reason=_reason(op_used, main, ops))
         return out
 
     # ------------------------------------------------------------ metrics
@@ -891,6 +978,52 @@ class TransportRouter:
             snap["ops"] = ops
             dev[n] = snap
         return dev
+
+
+def _r(v: float | None) -> float | None:
+    return None if v is None else round(v, 3)
+
+
+_KIND_ZH = {
+    "xiaomihub": "本地网关", "gateway_root": "网关直连", "central_mips": "中枢网关",
+    "miio_lan": "局域网", "ble": "蓝牙", "cloud_mqtt": "云端推送", "cloud_http": "云端",
+}
+
+
+def _reason(op: str | None, main: dict[str, Any] | None, ops: dict[str, Any] | None) -> dict[str, str]:
+    """One short line for the badge tooltip, in English and Chinese."""
+    if main is None or ops is None:
+        return {"code": "no_path", "text_en": "No path can reach this device right now.",
+                "text_zh": "目前没有可用的连接路径。"}
+    name = main["name"]
+    zh = _KIND_ZH.get(main["kind"], main["kind"])
+    if op == "event":
+        return {"code": "push_only", "text_en": f"Push only, via {name}.",
+                "text_zh": f"仅接收推送,来自{zh}。"}
+    why = main.get("why") or []
+    rest = [p for p in ops[op]["paths"][1:]]
+    lat = main.get("p50_ms")
+    lat_en = f", {lat:g} ms typical" if lat is not None else ""
+    lat_zh = f",通常 {lat:g} 毫秒" if lat is not None else ""
+    if "pinned" in why:
+        code, en, z = "pinned", f"Pinned to {name} by the user", f"已手动固定为{zh}"
+    elif "circuit_open" in why:
+        code, en, z = "all_down", f"Every path is failing; next try {name}", f"所有路径都失败,下次尝试{zh}"
+    elif "demoted_failures" in why:
+        code, en, z = "fallback", f"{name}; better paths failed recently", f"{zh}(更优路径近期失败)"
+    elif "faster" in why:
+        code, en, z = "faster", f"{name} is the fastest measured", f"{zh}实测最快"
+    elif "push_fresh" in why:
+        code, en, z = "push", f"{name} pushes state for this device", f"{zh}实时推送状态"
+    elif main["local"]:
+        code, en, z = "local_first", f"Local path {name}", f"本地路径{zh}"
+    else:
+        code, en, z = "cloud_only", f"No local path works, using {name}", f"没有可用的本地路径,使用{zh}"
+    down = [p["name"] for p in rest if p["local"] and set(p["why"]) & {"circuit_open", "demoted_failures"}]
+    if not main["local"] and down:
+        en += f" (local {', '.join(down)} failing)"
+        z += f"(本地 {', '.join(down)} 故障)"
+    return {"code": code, "text_en": en + lat_en + ".", "text_zh": z + lat_zh + "。"}
 
 
 def _is_timeout(exc: BaseException) -> bool:

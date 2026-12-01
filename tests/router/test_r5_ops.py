@@ -264,3 +264,79 @@ async def test_timeout_still_applies_when_hedge_skipped(bus):
     r, (hub, cloud) = mk(bus, (K.XIAOMIHUB, {"delay": 1.0}), (K.CLOUD_HTTP, {}), config=cfg)
     (pv,) = await asyncio.wait_for(r.get_props([KEY]), 0.5)
     assert pv.source is K.CLOUD_HTTP
+
+
+# ---------------------------------------------------------------- explain
+async def test_explain_local_with_reasons(bus):
+    r, (hub, miio, cloud) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), (K.CLOUD_HTTP, {}))
+    for _ in range(3):
+        await r.get_props([KEY])
+    ex = r.explain("d1")
+    assert ex["badge"] == "local" and ex["path"] == "xiaomihub" and ex["pinned"] is None
+    assert ex["reason"]["code"] == "local_first"
+    assert ex["reason"]["text_zh"].startswith("本地路径")
+    rd = ex["ops"]["read"]
+    assert rd["order"] == ["xiaomihub", "miio_lan", "cloud_http"]
+    row = rd["paths"][0]
+    assert row["why"] == ["priority"] and row["latency_from"] == "device_op" and row["samples"] == 3
+    assert row["hedge_s"] is not None                   # miio is local: hedge allowed
+    assert rd["paths"][1]["hedge_s"] is None            # next is cloud: no hedge
+    assert rd["paths"][2]["timeout_from"] == "cap"
+    assert "unmeasured" in rd["paths"][1]["why"]
+    assert set(ex["ops"]) == {"read", "write", "action", "event"}
+
+
+def test_explain_faster_and_demoted_and_pinned(bus, clock):
+    cfg = RouterConfig(demote_min_attempts=2)
+    r, (hub, miio, cloud) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), (K.CLOUD_HTTP, {}),
+                               config=cfg, clock=clock)
+    _feed(r, hub, "d1", "write", 30.0)
+    _feed(r, miio, "d1", "write", 3.0)
+    ex = r.explain("d1")
+    assert ex["path"] == "miio_lan" and ex["reason"]["code"] == "faster"
+    assert "faster" in ex["ops"]["write"]["paths"][0]["why"]
+    for t in (hub, miio):
+        s = r._ostats(r.name_of(t), "d1", "write")
+        s.add_outcome(False, clock())
+        s.add_outcome(False, clock())
+    ex = r.explain("d1")
+    assert ex["badge"] == "cloud" and ex["path"] == "cloud_http"
+    assert ex["reason"]["code"] == "cloud_only"
+    assert "xiaomihub" in ex["reason"]["text_en"] and "本地" in ex["reason"]["text_zh"]
+    assert ex["ops"]["write"]["paths"][1]["fail_rate"] == 1.0
+    r.pin("d1", "miio_lan")
+    ex = r.explain("d1")
+    assert ex["pinned"] == "miio_lan" and ex["reason"]["code"] == "pinned"
+
+
+def test_explain_circuit_open_and_no_path(bus, clock):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}), clock=clock)
+    r._breaker(hub, "d1").force_open()
+    ex = r.explain("d1")
+    assert ex["reason"]["code"] == "all_down"
+    assert ex["ops"]["write"]["paths"][0]["circuit"] == "open"
+    ex = r.explain("nope")
+    assert ex["badge"] is None and ex["reason"]["code"] == "no_path"
+
+
+def test_explain_push_only_device(bus, clock):
+    from unihome.core.bus import EVENT, PROP
+    from unihome.core.types import Event
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"reach": []}), clock=clock)
+    bus.publish(PROP, PropValue(KEY, 1, source=K.BLE))
+    bus.publish(EVENT, Event("d1", 4, 1, source=K.CLOUD_MQTT))
+    clock.advance(0.1)
+    bus.publish(EVENT, Event("d1", 4, 1, source=K.BLE))
+    ex = r.explain("d1")
+    assert ex["badge"] == "cloud" and ex["reason"]["code"] == "push_only"
+    ev = ex["ops"]["event"]
+    assert ev["order"] == ["cloud_mqtt", "ble"]          # cloud delivered it first
+    assert ev["sources"][1]["late_p50_ms"] == 100.0
+    assert ev["sources"][0]["events"] == 1 and ev["sources"][1]["pushes"] == 2
+
+
+async def test_snapshot_carries_badge(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    await r.get_props([KEY])
+    snap = r.snapshot()["d1"]
+    assert snap["badge"] == "local" and snap["reason"]["code"] == "local_first"

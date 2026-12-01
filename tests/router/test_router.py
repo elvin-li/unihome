@@ -55,7 +55,7 @@ def test_faster_but_unhealthy_not_promoted(bus, clock):
 
 
 async def test_measured_latency_reorders(bus):
-    cfg = RouterConfig(min_samples=3)
+    cfg = RouterConfig(min_samples=3, hedge_reads=False)
     r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.04}), (K.MIIO_LAN, {"delay": 0.0}), config=cfg)
     for _ in range(3):
         await r.get_props([KEY])
@@ -64,7 +64,8 @@ async def test_measured_latency_reorders(bus):
     for _ in range(2):                      # 2 failures < threshold 3: still closed
         await r.get_props([KEY])
     hub.fail = None
-    for s in (r._stats(miio, "d1"), r._nstats(miio)):
+    # R5: reads are ranked on the read window first, so feed that one too
+    for s in (r._stats(miio, "d1"), r._nstats(miio), r._ostats("miio_lan", "d1", "read")):
         for _ in range(3):
             s.add_latency(1.0)
     assert r.candidates("d1")[0] is miio
