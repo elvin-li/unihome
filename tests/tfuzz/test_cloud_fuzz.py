@@ -99,7 +99,7 @@ def test_prop_get_and_set_never_raise(body):
 def test_prop_rows_with_bad_types_are_no_result(result):
     # regression: a non-list result raised TypeError; Infinity ids/codes raised OverflowError;
     # a bad "code" in prop/get raised ValueError/TypeError outside the per-row guard
-    body = json.loads('{"code":0,"result":%s}' % (result if isinstance(result, str) else json.dumps(result)))
+    body = json.loads('{"code":0,"result":' + (result if isinstance(result, str) else json.dumps(result)) + "}")
     api = FakeApi(body)
     got = _run(api.prop_get(KEYS, TransportKind.CLOUD_HTTP))
     assert [p.code for p in got] == [API.CODE_NO_RESULT] * 3
@@ -162,7 +162,7 @@ def test_device_list_raises_only_cloud_error(pages):
 @pytest.mark.parametrize("result", ['{"list":5}', '{"list":[5,"x",null]}', '[1,2]', '"abc"', "null", "0"])
 def test_device_list_wrong_types(result):
     # regression: a non-object result or non-list "list" raised AttributeError/TypeError
-    body = json.loads('{"code":0,"result":%s}' % result)
+    body = json.loads('{"code":0,"result":' + result + "}")
     for api in (_OAuthApiFake([body]), _LegacyApiFake(body)):
         out = _run(_cloud_or_error(api.device_list()))
         assert out in (None, [])
@@ -259,7 +259,7 @@ def test_token_refresh_raises_only_cloud_errors(text):
 def test_token_expires_in_is_sanitised(expires_in, want):
     # regression: "x"/null/[1] raised ValueError/TypeError; NaN never compared stale and
     # Infinity never expired, so the token was never refreshed
-    text = '{"code":0,"result":{"access_token":"fake-a","refresh_token":"fake-r","expires_in":%s}}' % expires_in
+    text = '{"code":0,"result":{"access_token":"fake-a","refresh_token":"fake-r","expires_in":' + expires_in + "}}"
     c = _oauth(text, token=dict(TOKEN))
     assert _run(c.access_token()) == "fake-a"
     assert c._token["expires_at"] == _Clock.t + want
