@@ -6,13 +6,13 @@ neutral description; ``coerce_entity`` accepts an :class:`EntitySpec`, or a plai
 """
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from unihome.core.types import ActionCall, PropKey
+from unihome.net.jsonwire import dumps_compact
 
 COMPONENTS = ("sensor", "binary_sensor", "switch", "light", "number", "select", "button")
 _OBJ_RE = re.compile(r"[^a-z0-9_]+")
@@ -148,7 +148,7 @@ def encode_plain(value: Any) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     if isinstance(value, (dict, list, tuple)):
-        return json.dumps(value, separators=(",", ":"))
+        return dumps_compact(value)
     return str(value)
 
 

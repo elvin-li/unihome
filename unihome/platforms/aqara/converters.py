@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.net.jsonwire import loads_object
 from unihome.transports.base import NotSupported
 from unihome.transports.gateway_root.converters import zigbee as zigbee_conv
 
@@ -250,10 +251,4 @@ def _by_wire(pmap: Mapping[str, AttrMap], attr: str) -> AttrMap | None:
 
 
 def _loads(payload: Any) -> dict[str, Any]:
-    if isinstance(payload, (bytes, bytearray)):
-        payload = payload.decode("utf-8", "replace")
-    try:
-        obj = json.loads(payload)
-    except (TypeError, json.JSONDecodeError):
-        return {}
-    return obj if isinstance(obj, dict) else {}
+    return loads_object(payload, {})

@@ -37,6 +37,7 @@ from .const import (
     SERVICE_SET_PROPERTY,
     SERVICES,
 )
+from .redact import mask_middle
 
 _LOG = logging.getLogger(__name__)
 
@@ -147,7 +148,7 @@ async def _require_admin(hass: HomeAssistant, call: ServiceCall) -> None:
 def mask_secret(v: str) -> str:
     """First and last four characters only."""
     v = str(v)
-    return v[:4] + "*" * max(4, len(v) - 8) + v[-4:] if len(v) > 8 else "*" * len(v)
+    return mask_middle(v, 4, 4) if len(v) > 8 else "*" * len(v)
 
 
 def api_path_allowed(path: str) -> bool:
@@ -274,18 +275,20 @@ def speaker_call(spec: Any, text: str, mode: str, silent: bool) -> tuple[int, in
     * ``execute``: ``execute-text-directive`` (run the text as a voice command). Models whose
       action takes a second, boolean input get ``silent``; single-input models just run it.
     """
-    # PARITY(xh): P1-8 hass-xiaomi-miot style intelligent_speaker service, picked per model spec
     svcs = spec.services_named("intelligent-speaker") if spec is not None else []
-    if mode == "wake_up":       # PARITY P1-5 XiaoAI helpers: wake the assistant, no text
-        wake = next((a for s in svcs for a in s.actions.values() if a.name == "wake-up"), None)
+
+    def action(name: str) -> Any:
+        return next((a for s in svcs for a in s.actions.values() if a.name == name), None)
+
+    if mode == "wake_up":       # XiaoAI helper: wake the assistant, no text
+        wake = action("wake-up")
         if wake is None:
             raise HomeAssistantError("this device has no intelligent-speaker wake-up action")
         return wake.siid, wake.aiid, []
-    play = next((a for s in svcs for a in s.actions.values() if a.name == "play-text"), None)
-    execute = next((a for s in svcs for a in s.actions.values() if a.name == "execute-text-directive"), None)
-    if mode == "play" and play is not None:
+    play = action("play-text") if mode == "play" else None
+    if play is not None:
         return play.siid, play.aiid, [text]
-    act = execute
+    act = action("execute-text-directive")
     if act is None:
         raise HomeAssistantError("this device has no intelligent-speaker text action")
     params: list[Any] = [text]

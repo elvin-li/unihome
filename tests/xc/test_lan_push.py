@@ -154,3 +154,10 @@ async def test_ha_poll_skips_only_pushed_devices(hass, harness):
     assert await rt.async_poll_once() == 1 and refreshed == ["1002"]
     opts = t.ctx_options
     assert opts["subscribe"] is True and opts["client_id"] == entry.options["central_client_id"]
+
+
+def test_subscriber_id_from_install_id():
+    assert PU.subscriber_id("123456789") == 123456789 and PU.subscriber_id(42) == 42
+    for bad in (None, "", "not-a-number"):
+        sid = PU.subscriber_id(bad)
+        assert isinstance(sid, int) and 0 <= sid < 2 ** 64

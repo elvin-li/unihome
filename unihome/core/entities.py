@@ -227,22 +227,6 @@ _UNIT_MAP = {
     "kelvin": "K",
     "percentage": "%",
     "lux": "lx",
-    "watt": "W",
-    "kWh": "kWh",
-    "kilowatt": "kW",
-    # PARITY(xh): P1-6 every spelling of W / kW / Wh / kWh seen in specs, one HA unit each
-    "w": "W",
-    "W": "W",
-    "kw": "kW",
-    "KW": "kW",
-    "kW": "kW",
-    "wh": "Wh",
-    "Wh": "Wh",
-    "watt-hour": "Wh",
-    "kwh": "kWh",
-    "KWH": "kWh",
-    "KWh": "kWh",
-    "kilowatt-hour": "kWh",
     "mWh": "mWh",
     "mwh": "mWh",
     "ampere": "A",
@@ -285,10 +269,20 @@ _UNIT_MAP = {
 }
 
 
+# Power and energy: specs write these in any letter case (w, KW, KWh, watt-hour ...).
+# Matched without case, so "MWh" (mega) is not among them and "mWh" stays exact above.
+_POWER_ENERGY = {
+    "w": "W", "watt": "W",
+    "kw": "kW", "kilowatt": "kW",
+    "wh": "Wh", "watt-hour": "Wh",
+    "kwh": "kWh", "kilowatt-hour": "kWh",
+}
+
+
 def ha_unit(unit: str | None) -> str | None:
     if not unit:
         return None
-    return _UNIT_MAP.get(unit, unit)
+    return _POWER_ENERGY.get(unit.lower()) or _UNIT_MAP.get(unit, unit)
 
 
 def step_precision(step: float | None) -> int | None:

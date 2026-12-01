@@ -16,12 +16,12 @@ may be remapped by the core spec engine per model.
 """
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 from collections.abc import Callable
 
 from unihome.core.types import Event, PropKey, PropValue, TransportKind
+from unihome.net.jsonwire import loads_object
 
 _LOG = logging.getLogger(__name__)
 
@@ -154,12 +154,4 @@ def _hex(s: Any) -> bytes | None:
 
 
 def _as_dict(payload: bytes | str | dict) -> dict:
-    if isinstance(payload, dict):
-        return payload
-    if isinstance(payload, (bytes, bytearray)):
-        payload = payload.decode("utf-8", "replace")
-    try:
-        obj = json.loads(payload)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return obj if isinstance(obj, dict) else {}
+    return loads_object(payload, {})

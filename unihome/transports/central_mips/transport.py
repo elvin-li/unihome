@@ -20,6 +20,7 @@ from unihome.core.types import (
     PropValue,
     TransportKind,
 )
+from unihome.net.backoff import Backoff
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from . import mdns, protocol as P
@@ -58,7 +59,7 @@ class CentralMipsConfig:
     home_mid_hex: str | None = None
     group_id: str | None = None       # cloud home group_id; picks this home's hub
     expected_uid: str | None = None
-    # PARITY(xh): central-protocol  timing as the hub path uses it
+    # Hub protocol fact (docs/central-protocol.md): timing as the hub path uses it
     request_timeout: float = P.REQUEST_TIMEOUT
     connect_timeout: float = 5.0
     keepalive: int = P.KEEPALIVE
@@ -158,7 +159,7 @@ class CentralMipsTransport(Transport):
         await self._drop("stopped", publish=True)
 
     async def _supervise(self) -> None:
-        delay = self._rmin
+        backoff = Backoff(self._rmin, self._rmax, jitter="spread")
         while not self._stopping:
             if self.connected:
                 if await self._wait_lost_or_cert():
@@ -170,7 +171,7 @@ class CentralMipsTransport(Transport):
                     except TransportError as exc:
                         _LOG.info("central_mips reconnect with renewed cert failed: %s", exc)
                     continue
-                delay = self._rmin
+                backoff.reset()
                 continue
             if self.state in ("waiting_certs", "no_hub", "cert_rejected"):
                 wait = {"no_hub": self._rediscover, "cert_rejected": self._rmax}.get(self.state)
@@ -180,13 +181,13 @@ class CentralMipsTransport(Transport):
                 else:
                     await asyncio.sleep(wait or self._rmax)
             else:
-                await asyncio.sleep(delay * (0.8 + 0.4 * random.random()))
+                await asyncio.sleep(backoff.current())
             try:
                 await self._connect_once()
-                delay = self._rmin
+                backoff.reset()
             except TransportError as exc:
                 _LOG.info("central_mips reconnect failed: %s", exc)
-                delay = min(self._rmax, delay * 2)
+                backoff.failed()
 
     async def _wait_lost_or_cert(self) -> bool:
         """Wait while connected. True when the provider now has a different cert."""
@@ -276,7 +277,7 @@ class CentralMipsTransport(Transport):
             await client.connect(host, port, ssl_ctx=ctx, timeout=self.connect_timeout)
         except MqttError as exc:
             if exc.auth:
-                # PARITY(xh): P0-9  a refused cert triggers a renewal instead of blind retries
+                # Backlog P0-9: a refused cert triggers a renewal instead of blind retries
                 self.state = "cert_rejected"
                 self._note_error("hub rejected the client certificate; renewing")
                 self._report_auth_failure()
@@ -451,7 +452,7 @@ class CentralMipsTransport(Transport):
             self._check(k.did)
 
         async def one(k: PropKey) -> PropValue | BaseException:
-            # PARITY(xh): central-protocol  reads are serialised per device
+            # Hub protocol fact (docs/central-protocol.md): reads are serialised per device
             lock = self._did_locks.setdefault(k.did, asyncio.Lock())
             try:
                 async with lock:
@@ -603,7 +604,7 @@ def _parse_devlist(result: Any) -> list[DeviceInfo]:
     for did, v in items:
         if not did:
             continue
-        # PARITY(xh): central-protocol  an entry without name/urn/model is not usable
+        # Hub protocol fact (docs/central-protocol.md): an entry without name/urn/model is not usable
         if any(v.get(k) is None for k in ("name", "urn", "model")):
             continue
         online = v.get("online")

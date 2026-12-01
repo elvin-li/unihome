@@ -18,6 +18,7 @@ from . import filters as flt
 from . import stack_adapter as sa
 from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, merged_options
 from .entity import EntityManager
+from .redact import scrub
 from .supervisor import ISSUE_LOGIN, Supervisor
 
 HISTORY = 60                 # latency samples kept per path (panel sparkline)
@@ -26,16 +27,6 @@ SAMPLE_S = 10.0              # how often a latency sample is taken while the pan
 _LOG = logging.getLogger(__name__)
 
 DeviceCb = Callable[[str, Any], None]
-
-_HEX_SECRET = re.compile(r"\b[0-9a-fA-F]{24,}\b")
-_KV_SECRET = re.compile(r"(?i)\b(token|password|bindkey|key|secret|ssecurity|cookie)(\W{1,3})(\S+)")
-
-
-def scrub(text: str) -> str:
-    """Remove token-like strings from a log line."""
-    text = _KV_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}**REDACTED**", text)
-    return _HEX_SECRET.sub("**REDACTED**", text)
-
 
 class LogBuffer(logging.Handler):
     """Ring buffer of recent ``unihome`` log records for the panel (scrubbed)."""
@@ -123,7 +114,7 @@ class UniHomeRuntime:
     @callback
     def _on_auth_error(self, exc: BaseException) -> None:
         """The cloud rejected the saved session: repair issue + HA reauth (QR). Local paths keep going."""
-        # PARITY(xh): P0-1 -- xh also starts a reauth on an expired token; ours shows a QR code
+        # Backlog P0-1: a rejected session starts a reauth; the user scans a QR code
         self.supervisor.issues.raise_issue(ISSUE_LOGIN)
         if self.reauth_started:
             return
@@ -265,8 +256,8 @@ class UniHomeRuntime:
         return localize(spec, descs, tr)
 
     # ------------------------------------------------------------ display options (P1-11)
-    # PARITY(xh): P1-11 binary sensor as text/bool, cover dead zone and reverse; ours are
-    # per entity instead of one switch for the whole entry, and applied without a reload.
+    # Backlog P1-11: binary sensor as text/bool, cover dead zone and reverse, set per entity
+    # and applied without a reload.
 
     def display(self, unique_id: str, platform: str) -> dict[str, Any]:
         return disp.effective(platform, disp.stored(self.entry.options).get(unique_id))
@@ -326,7 +317,7 @@ class UniHomeRuntime:
         """Re-fetch the spec (and its translations) for some or all devices, then rebuild their
         entities. Keys are spec iids, so unique ids stay the same; entities whose element left
         the spec are removed from the entity registry."""
-        # PARITY(xh): P1-12 refresh spec from the panel or a service, one or all devices
+        # Backlog P1-12: refresh spec from the panel or a service, one or all devices
         loader = getattr(self.hub, "specs", None)
         try:
             await sa.async_reload_spec_patches(loader)       # P1-3: edited patch files count on refresh
@@ -504,7 +495,7 @@ class UniHomeRuntime:
 
     @callback
     def _on_device(self, info: Any, is_new: bool) -> None:
-        # PARITY(xh): P0-5 an excluded device is not added and gets no entity updates
+        # Backlog P0-5: an excluded device is not added and gets no entity updates
         self._spawn(self.async_add_device(info.did))
         self._notify(info.did, "device", None)
 

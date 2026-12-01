@@ -1,0 +1,517 @@
+{
+ "env": {
+  "python": "3.12.16",
+  "platform": "macOS-27.0.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "cpus": "10",
+  "loadavg_at_start": "117.1, 136.9, 122.9"
+ },
+ "quick": false,
+ "ts": "2026-12-01 18:15:08",
+ "transports": {
+  "xiaomihub": {
+   "set_confirmed": {
+    "n": 300,
+    "min": 0.2188,
+    "p50": 0.361,
+    "p90": 0.7733,
+    "p99": 2.9228,
+    "max": 25.5564,
+    "mean": 0.5744
+   },
+   "get_cached": {
+    "n": 300,
+    "min": 0.0015,
+    "p50": 0.0016,
+    "p90": 0.0017,
+    "p99": 0.0084,
+    "max": 0.035,
+    "mean": 0.002
+   },
+   "action_publish": {
+    "n": 300,
+    "min": 0.0112,
+    "p50": 0.0158,
+    "p90": 0.0185,
+    "p99": 0.0224,
+    "max": 0.0258,
+    "mean": 0.0158
+   },
+   "push_to_bus": {
+    "n": 300,
+    "min": 0.0831,
+    "p50": 0.1575,
+    "p90": 0.4262,
+    "p99": 1.7145,
+    "max": 2.8522,
+    "mean": 0.2485
+   },
+   "start_ms": 1.8,
+   "idle_1s": {
+    "loop_wakeups_per_s": 0.0,
+    "cpu_ms": 0.11,
+    "seconds": 1.0
+   }
+  },
+  "gateway_root": {
+   "get_cold": {
+    "n": 300,
+    "min": 0.1635,
+    "p50": 0.3963,
+    "p90": 0.8145,
+    "p99": 1.8926,
+    "max": 6.9259,
+    "mean": 0.513
+   },
+   "get_cached": {
+    "n": 300,
+    "min": 0.001,
+    "p50": 0.0011,
+    "p90": 0.0012,
+    "p99": 0.0013,
+    "max": 0.0116,
+    "mean": 0.0012
+   },
+   "set_echoed": {
+    "n": 300,
+    "min": 0.1617,
+    "p50": 0.3505,
+    "p90": 1.0778,
+    "p99": 11.3997,
+    "max": 17.866,
+    "mean": 0.7114
+   },
+   "action_publish": {
+    "n": 300,
+    "min": 0.0092,
+    "p50": 0.0133,
+    "p90": 0.016,
+    "p99": 0.0178,
+    "max": 0.0187,
+    "mean": 0.0132
+   },
+   "push_to_bus": {
+    "n": 300,
+    "min": 0.0534,
+    "p50": 0.1108,
+    "p90": 0.3679,
+    "p99": 1.1053,
+    "max": 2.4231,
+    "mean": 0.1847
+   },
+   "start_ms": 1.1,
+   "idle_1s": {
+    "loop_wakeups_per_s": 0.0,
+    "cpu_ms": 0.08,
+    "seconds": 1.0
+   }
+  },
+  "central_mips": {
+   "get_1": {
+    "n": 300,
+    "min": 0.4413,
+    "p50": 1.1582,
+    "p90": 2.2544,
+    "p99": 55.6084,
+    "max": 93.2476,
+    "mean": 2.6374
+   },
+   "get_2": {
+    "n": 300,
+    "min": 0.8202,
+    "p50": 1.9592,
+    "p90": 4.8428,
+    "p99": 87.444,
+    "max": 177.455,
+    "mean": 5.1913
+   },
+   "set_1": {
+    "n": 300,
+    "min": 0.3854,
+    "p50": 0.861,
+    "p90": 1.8195,
+    "p99": 22.6886,
+    "max": 153.117,
+    "mean": 2.0983
+   },
+   "action": {
+    "n": 300,
+    "min": 0.3143,
+    "p50": 0.6049,
+    "p90": 1.2779,
+    "p99": 30.5845,
+    "max": 141.5323,
+    "mean": 2.194
+   },
+   "push_to_bus": {
+    "n": 300,
+    "min": 0.0789,
+    "p50": 0.1463,
+    "p90": 0.4169,
+    "p99": 1.9328,
+    "max": 4.8046,
+    "mean": 0.244
+   },
+   "idle_1s": {
+    "loop_wakeups_per_s": 5.0,
+    "cpu_ms": 0.18,
+    "seconds": 1.0
+   },
+   "start_ms": 6.5,
+   "test_pki_gen_ms": 0.5,
+   "tls": "TLS 1.2+ loopback, ECDSA P-256 certs"
+  },
+  "miio_lan": {
+   "get_1": {
+    "n": 300,
+    "min": 0.2645,
+    "p50": 0.4501,
+    "p90": 1.0591,
+    "p99": 2.4068,
+    "max": 4.1635,
+    "mean": 0.6098
+   },
+   "get_16_one_packet": {
+    "n": 300,
+    "min": 0.3236,
+    "p50": 0.5147,
+    "p90": 1.1904,
+    "p99": 2.119,
+    "max": 5.0533,
+    "mean": 0.6785
+   },
+   "get_40_three_packets": {
+    "n": 300,
+    "min": 0.6465,
+    "p50": 1.1274,
+    "p90": 2.2632,
+    "p99": 7.4576,
+    "max": 13.8102,
+    "mean": 1.4905
+   },
+   "set_1": {
+    "n": 300,
+    "min": 0.213,
+    "p50": 0.4856,
+    "p90": 1.4137,
+    "p99": 5.1244,
+    "max": 7.6694,
+    "mean": 0.7666
+   },
+   "action": {
+    "n": 300,
+    "min": 0.1324,
+    "p50": 0.2982,
+    "p90": 0.659,
+    "p99": 1.4294,
+    "max": 2.1427,
+    "mean": 0.3845
+   },
+   "udp_requests_sent": 2310,
+   "get_40_parallel_2": {
+    "n": 300,
+    "min": 0.6677,
+    "p50": 1.1636,
+    "p90": 1.9564,
+    "p99": 4.0079,
+    "max": 15.4924,
+    "mean": 1.3773
+   },
+   "get_40_rtt5ms_sequential": {
+    "n": 30,
+    "min": 17.6158,
+    "p50": 20.1046,
+    "p90": 27.8386,
+    "p99": 35.127,
+    "max": 36.0137,
+    "mean": 21.8586
+   },
+   "get_40_rtt5ms_parallel_2": {
+    "n": 30,
+    "min": 12.6316,
+    "p50": 14.4321,
+    "p90": 16.6361,
+    "p99": 21.2216,
+    "max": 22.0021,
+    "mean": 14.9541
+   },
+   "first_request_with_handshake_ms": 1.724,
+   "start_ms": 0.1,
+   "idle_1s": {
+    "loop_wakeups_per_s": 1.0,
+    "cpu_ms": 0.13,
+    "seconds": 1.0
+   }
+  },
+  "cloud_http": {
+   "get_1": {
+    "n": 300,
+    "min": 0.2188,
+    "p50": 0.5212,
+    "p90": 1.386,
+    "p99": 3.9249,
+    "max": 9.432,
+    "mean": 0.756
+   },
+   "get_2": {
+    "n": 300,
+    "min": 0.2395,
+    "p50": 0.5411,
+    "p90": 1.0296,
+    "p99": 7.3255,
+    "max": 45.6458,
+    "mean": 0.9731
+   },
+   "set_1": {
+    "n": 300,
+    "min": 0.1775,
+    "p50": 0.3974,
+    "p90": 0.8854,
+    "p99": 8.115,
+    "max": 213.0377,
+    "mean": 1.3899
+   },
+   "action": {
+    "n": 300,
+    "min": 0.1697,
+    "p50": 0.3551,
+    "p90": 0.8648,
+    "p99": 3.4179,
+    "max": 44.5057,
+    "mean": 0.6544
+   },
+   "start_ms": 0.0,
+   "note": "loopback HTTP, no TLS, no real cloud latency; adds only client-side cost",
+   "idle_1s": {
+    "loop_wakeups_per_s": 0.0,
+    "cpu_ms": 0.08,
+    "seconds": 1.0
+   }
+  },
+  "cloud_mqtt": {
+   "push_to_bus": {
+    "n": 300,
+    "min": 0.0791,
+    "p50": 0.1131,
+    "p90": 0.2754,
+    "p99": 0.6242,
+    "max": 1.0083,
+    "mean": 0.1593
+   },
+   "start_ms": 3.5,
+   "idle_1s": {
+    "loop_wakeups_per_s": 0.0,
+    "cpu_ms": 0.06,
+    "seconds": 1.0
+   }
+  }
+ },
+ "fanout": {
+  "bus_and_core_hub_only_5000": {
+   "offered_per_s": 5000,
+   "sent": 19996,
+   "send_wall_s": 4.0,
+   "achieved_per_s": 4993,
+   "daemon_cpu_pct_of_one_core": 5.3,
+   "daemon_cpu_us_per_prop": 10.67,
+   "loop_lag_ms": {
+    "n": 2124,
+    "min": 0.0423,
+    "p50": 0.4108,
+    "p90": 2.0013,
+    "p99": 7.3118,
+    "max": 24.9162,
+    "mean": 0.8788
+   },
+   "max_pending_bridge_tasks": 0,
+   "max_queued_state_topics": 0,
+   "rss_delta_mb": -0.2,
+   "core_hub_state_size": 1000
+  },
+  "bus_hub_bridge_mqtt_1000": {
+   "offered_per_s": 1000,
+   "sent": 3982,
+   "send_wall_s": 4.01,
+   "achieved_per_s": 993,
+   "daemon_cpu_pct_of_one_core": 5.5,
+   "daemon_cpu_us_per_prop": 55.69,
+   "drain_after_send_s": 0.05,
+   "delivered": 3982,
+   "lost_or_unfinished": 0,
+   "end_to_end_ms": {
+    "n": 3982,
+    "p50": 0.8733,
+    "p90": 8.5994,
+    "p99": 17.5149,
+    "max": 36.0894
+   },
+   "sink_cpu_s": 0.138,
+   "loop_lag_ms": {
+    "n": 1324,
+    "min": 0.0407,
+    "p50": 0.5218,
+    "p90": 4.552,
+    "p99": 22.8513,
+    "max": 58.2736,
+    "mean": 2.0426
+   },
+   "max_pending_bridge_tasks": 0,
+   "max_queued_state_topics": 55,
+   "rss_delta_mb": -1.7,
+   "core_hub_state_size": 1000
+  },
+  "bus_hub_bridge_mqtt_5000": {
+   "offered_per_s": 5000,
+   "sent": 19979,
+   "send_wall_s": 4.0,
+   "achieved_per_s": 4993,
+   "daemon_cpu_pct_of_one_core": 7.8,
+   "daemon_cpu_us_per_prop": 15.54,
+   "drain_after_send_s": 0.03,
+   "delivered": 19979,
+   "lost_or_unfinished": 0,
+   "end_to_end_ms": {
+    "n": 19979,
+    "p50": 1.518,
+    "p90": 15.6222,
+    "p99": 27.1269,
+    "max": 113.4758
+   },
+   "sink_cpu_s": 0.183,
+   "loop_lag_ms": {
+    "n": 1315,
+    "min": 0.0364,
+    "p50": 0.5392,
+    "p90": 4.0954,
+    "p99": 27.0564,
+    "max": 114.6215,
+    "mean": 2.0569
+   },
+   "max_pending_bridge_tasks": 0,
+   "max_queued_state_topics": 338,
+   "rss_delta_mb": -5.8,
+   "core_hub_state_size": 1000
+  },
+  "bus_hub_bridge_mqtt_10000": {
+   "offered_per_s": 10000,
+   "sent": 39983,
+   "send_wall_s": 4.0,
+   "achieved_per_s": 9984,
+   "daemon_cpu_pct_of_one_core": 8.5,
+   "daemon_cpu_us_per_prop": 8.51,
+   "drain_after_send_s": 17.66,
+   "delivered": 39602,
+   "lost_or_unfinished": 381,
+   "end_to_end_ms": {
+    "n": 39602,
+    "p50": 2.1234,
+    "p90": 17.4727,
+    "p99": 46.3345,
+    "max": 85.0426
+   },
+   "sink_cpu_s": 1.254,
+   "loop_lag_ms": {
+    "n": 6951,
+    "min": 0.027,
+    "p50": 0.6624,
+    "p90": 5.2475,
+    "p99": 19.184,
+    "max": 131.8005,
+    "mean": 2.1058
+   },
+   "max_pending_bridge_tasks": 0,
+   "max_queued_state_topics": 744,
+   "rss_delta_mb": -10.5,
+   "core_hub_state_size": 1000
+  },
+  "bus_hub_bridge_mqtt_20000": {
+   "offered_per_s": 20000,
+   "sent": 79898,
+   "send_wall_s": 4.0,
+   "achieved_per_s": 19969,
+   "daemon_cpu_pct_of_one_core": 14.2,
+   "daemon_cpu_us_per_prop": 7.13,
+   "drain_after_send_s": 18.58,
+   "delivered": 78579,
+   "lost_or_unfinished": 1319,
+   "end_to_end_ms": {
+    "n": 78579,
+    "p50": 2.1281,
+    "p90": 12.4382,
+    "p99": 33.0811,
+    "max": 94.0798
+   },
+   "sink_cpu_s": 2.624,
+   "loop_lag_ms": {
+    "n": 9809,
+    "min": 0.0345,
+    "p50": 0.5018,
+    "p90": 2.9205,
+    "p99": 11.4955,
+    "max": 100.1589,
+    "mean": 1.2945
+   },
+   "max_pending_bridge_tasks": 0,
+   "max_queued_state_topics": 1000,
+   "rss_delta_mb": 0.2,
+   "core_hub_state_size": 1000
+  },
+  "bus_hub_bridge_mqtt_40000": {
+   "offered_per_s": 40000,
+   "sent": 159935,
+   "send_wall_s": 4.01,
+   "achieved_per_s": 39918,
+   "daemon_cpu_pct_of_one_core": 22.7,
+   "daemon_cpu_us_per_prop": 5.69,
+   "drain_after_send_s": 28.54,
+   "delivered": 158979,
+   "lost_or_unfinished": 956,
+   "end_to_end_ms": {
+    "n": 158979,
+    "p50": 1.8757,
+    "p90": 6.442,
+    "p99": 15.6408,
+    "max": 21.8945
+   },
+   "sink_cpu_s": 5.683,
+   "loop_lag_ms": {
+    "n": 17109,
+    "min": 0.0309,
+    "p50": 0.444,
+    "p90": 1.892,
+    "p99": 7.067,
+    "max": 33.6178,
+    "mean": 0.8982
+   },
+   "max_pending_bridge_tasks": 0,
+   "max_queued_state_topics": 1000,
+   "rss_delta_mb": -20.9,
+   "core_hub_state_size": 1000
+  },
+  "burst_5000_events_at_once": {
+   "events": 5000,
+   "distinct_topics": 1000,
+   "sync_publish_loop_blocked_ms": 17.5,
+   "all_delivered_after_ms": 31.9,
+   "delivered": 1000,
+   "end_to_end_ms": {
+    "n": 1000,
+    "p50": 3.5171,
+    "p90": 3.9578,
+    "p99": 4.0492,
+    "max": 4.069
+   },
+   "loop_lag_ms": {
+    "n": 62,
+    "min": 0.1014,
+    "p50": 0.5499,
+    "p90": 3.4851,
+    "p99": 13.5892,
+    "max": 19.3596,
+    "mean": 1.4395
+   }
+  }
+ },
+ "best_of": 3,
+ "bench_process_peak_rss_mb": 66.8
+}

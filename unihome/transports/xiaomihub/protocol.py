@@ -15,10 +15,11 @@ topic, so the DID -> node id mapping is one way.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
+
+from unihome.net.jsonwire import dumps_bytes, loads_object
 
 BRIDGE_DEVICE_ID = "xiaomihub_bridge"
 NODE_ID_RE = re.compile(r"^xh_[0-9a-f]{10}$")
@@ -101,11 +102,8 @@ def parse_discovery(topic: Topics, mqtt_topic: str, payload: bytes) -> Discovery
     if parsed is None:
         return None
     comp, nid, key = parsed
-    try:
-        doc = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return None
-    if not isinstance(doc, dict):
+    doc = loads_object(payload, lossy=False)
+    if doc is None:
         return None
     dev = doc.get("device")
     if not isinstance(dev, dict) or dev.get("via_device") != BRIDGE_DEVICE_ID:
@@ -139,11 +137,8 @@ def _onoff(v: Any) -> Any:
 
 
 def parse_state(payload: bytes) -> StateUpdate | None:
-    try:
-        doc = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return None
-    if not isinstance(doc, dict):
+    doc = loads_object(payload, lossy=False)
+    if doc is None:
         return None
     upd = StateUpdate()
     for key, val in doc.items():
@@ -182,7 +177,7 @@ def build_set_command(*, nid: str, did: str | None, siid: int, piid: int, value:
     doc: dict[str, Any] = {"method": "set_properties", "node_id": nid, "siid": siid, "piid": piid, "value": value}
     if did:
         doc["did"] = did
-    return json.dumps(doc, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return dumps_bytes(doc, allow_nan=False)
 
 
 def build_action_command(*, nid: str, did: str | None, siid: int, aiid: int, params: tuple[Any, ...]) -> bytes:
@@ -191,4 +186,4 @@ def build_action_command(*, nid: str, did: str | None, siid: int, aiid: int, par
     doc: dict[str, Any] = {"method": "action", "node_id": nid, "siid": siid, "aiid": aiid, "in": list(params)[:16]}
     if did:
         doc["did"] = did
-    return json.dumps(doc, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return dumps_bytes(doc, allow_nan=False)

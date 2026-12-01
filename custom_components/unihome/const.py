@@ -105,9 +105,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "hide_non_standard": True,                  # vendor-namespace entities start disabled
     "log_level": "info",
     "pins": {},                                 # did -> router path name (panel "Switch path")
-    # PARITY(xh): P0-5 import filters + home picker, see filters.py (edited in the panel only)
+    # Backlog P0-5: import filters + home picker, see filters.py (edited in the panel only)
     "filters": {},
-    # PARITY(xh): P1-11 per-entity display options {unique_id: {...}}, see display.py
+    # Backlog P1-11: per-entity display options {unique_id: {...}}, see display.py
     "display": {},
     # PARITY P1-7 link statistics: per-device diagnostic sensors (last seen, path, latency,
     # failed requests, RSSI where known). Off by default: 4-5 extra entities per device.
