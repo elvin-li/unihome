@@ -18,6 +18,7 @@ from typing import Any
 import aiohttp
 
 from unihome.core.types import DeviceInfo
+from unihome.net.jsonwire import dumps_compact
 from unihome.transports.cloud import rc4
 from unihome.transports.cloud.api import (
     AuthError,
@@ -231,7 +232,7 @@ class LegacyApi(CloudApi):
         nonce = rc4.make_nonce(now, self.auth._rand)
         params, sn = rc4.encrypt_params(
             "POST", path, tok["ssecurity"], nonce,
-            {"data": json.dumps(payload, separators=(",", ":"))})
+            {"data": dumps_compact(payload)})
         headers = {
             "User-Agent": self.auth.user_agent,
             "Accept-Encoding": "identity",

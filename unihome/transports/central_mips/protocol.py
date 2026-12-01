@@ -26,6 +26,8 @@ import struct
 from dataclasses import dataclass
 from typing import Any
 
+from unihome.net.jsonwire import dumps_compact, loads_object
+
 # PARITY(xh): central-protocol  method names, topics and frame layout
 M_GET = "proxy/get"
 M_RPC = "proxy/rpcReq"
@@ -136,7 +138,7 @@ def event_filter(did: str) -> str:
 
 
 def encode_request(req_id: int, client_id: str, payload: dict[str, Any] | str) -> bytes:
-    text = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))
+    text = payload if isinstance(payload, str) else dumps_compact(payload)
     return pack_frame(req_id, text, ret_topic=reply_topic(client_id))
 
 
@@ -217,11 +219,8 @@ def parse_notify(client_id: str, topic: str, raw: bytes) -> Notify | None:
     fr = unpack_frame(raw)
     if fr is None or not fr.payload:
         return None
-    try:
-        obj = json.loads(fr.payload)
-    except ValueError:
-        return None
-    if not isinstance(obj, dict):
+    obj = loads_object(fr.payload)
+    if obj is None:
         return None
     # The body repeats did/siid/piid|eiid; trust it over the topic when present.
     try:

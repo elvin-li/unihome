@@ -23,6 +23,8 @@ from typing import Any
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from unihome.net.jsonwire import dumps_bytes
+
 MAGIC = b"\x21\x31"
 HEADER_LEN = 32
 PORT = 54321
@@ -146,8 +148,7 @@ class Codec:
 
 
 def encode_request(msg_id: int, method: str, params: Any) -> bytes:
-    return json.dumps({"id": msg_id, "method": method, "params": params},
-                      separators=(",", ":")).encode()
+    return dumps_bytes({"id": msg_id, "method": method, "params": params})
 
 
 def decode_json(plain: bytes) -> dict:

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import secrets
 import time
 from collections.abc import Callable
@@ -12,6 +11,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from unihome.core.types import DeviceInfo
+from unihome.net.jsonwire import dumps_compact
 from unihome.transports.cloud.api import AuthError, CloudApi, CloudError, _result, parse_device
 from unihome.transports.cloud.regions import CloudEndpoints
 from unihome.transports.cloud.tokens import TokenStore
@@ -107,7 +107,7 @@ class OAuthClient(_SessionOwner):
         url = self.endpoints.oauth_api_base + TOKEN_PATH
         try:
             async with self.session().get(
-                url, params={"data": json.dumps(data, separators=(",", ":"))},
+                url, params={"data": dumps_compact(data)},
                 headers={"content-type": "application/x-www-form-urlencoded"},
             ) as r:
                 if r.status in (401, 403):
