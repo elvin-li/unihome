@@ -170,7 +170,7 @@ async def profile_router(calls: int = 5000, transports: int = 3, top: int = 12) 
     prof.disable()
     st = pstats.Stats(prof)
     rows = []
-    for (fn, line, name), (cc, nc, tt, ct, _) in st.stats.items():  # type: ignore[attr-defined]
+    for (fn, line, name), (_cc, nc, tt, ct, _) in st.stats.items():  # type: ignore[attr-defined]
         rows.append({"fn": f"{fn.rsplit('/', 1)[-1]}:{line}({name})", "calls": nc,
                      "own_us_per_req": round(tt / calls * 1e6, 2), "cum_us_per_req": round(ct / calls * 1e6, 2)})
     rows.sort(key=lambda r: -r["own_us_per_req"])

@@ -47,7 +47,7 @@ class OneShotBrowser:
         try:
             query = build_ptr_query(service)
             gap = timeout / (self.repeats + 1)
-            for i in range(self.repeats):
+            for _ in range(self.repeats):
                 for t in self.targets:
                     try:
                         transport.sendto(query, t)
