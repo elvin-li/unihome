@@ -25,3 +25,36 @@ __all__ = [
     "MemoryTokenStore", "MqttClient", "MqttError", "OAuthApi", "OAuthClient", "REGIONS", "Room",
     "TokenStore", "TwoFactorRequired", "sync_account",
 ]
+
+
+def create_transport(kind, bus, options=None, providers=None):
+    """CLOUD_HTTP or CLOUD_MQTT from a cloud session.
+
+    The session is ``options["session"]`` (set by the stack's detection) or
+    ``providers.tokens.cloud()``: ``{"api": CloudApi, "oauth": OAuthApi|None, "region": str}``.
+    Cloud push needs the OAuth login; a QR (legacy) login only gives the HTTP API."""
+    from collections.abc import Mapping
+
+    from unihome.core.types import TransportKind
+
+    kind = TransportKind(kind)
+    o = dict(options or {})
+    session = o.get("session")
+    if not session and providers is not None and getattr(providers, "tokens", None) is not None:
+        session = providers.tokens.cloud()
+    if not isinstance(session, Mapping):
+        raise LookupError("not logged in to the cloud")
+    if kind is TransportKind.CLOUD_HTTP:
+        api = session.get("api")
+        if api is None:
+            raise LookupError("cloud session has no API object")
+        return CloudHttpTransport(bus, api)
+    if kind is TransportKind.CLOUD_MQTT:
+        oauth = session.get("oauth")
+        if oauth is None:
+            raise LookupError("cloud push needs an OAuth login")
+        return CloudMqttTransport(bus, oauth)
+    raise ValueError(f"cloud cannot build {kind}")
+
+
+__all__.append("create_transport")

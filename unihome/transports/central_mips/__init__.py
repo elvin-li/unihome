@@ -4,3 +4,45 @@ from .transport import CentralMipsConfig, CentralMipsTransport
 
 __all__ = ["CentralMipsTransport", "CentralMipsConfig", "CertBundle", "CertProvider",
            "CertSlot", "CertsUnavailable", "FileCertProvider", "StaticCertProvider"]
+
+
+class _SyncCertAdapter:
+    """Wraps a sync ``central_cert()`` provider (stack / HA account) as an async CertProvider."""
+
+    def __init__(self, provider) -> None:
+        self._p = provider
+
+    async def get_certs(self) -> CertBundle:
+        bundle = self._p.central_cert() if self._p is not None else None
+        if bundle is None:
+            raise CertsUnavailable("no central-hub client certificate yet")
+        return bundle
+
+    def __repr__(self) -> str:
+        return "CertProvider(<sync adapter>)"
+
+
+def create_transport(kind, bus, options=None, providers=None):
+    """CENTRAL_MIPS. ``options``: :class:`CentralMipsConfig` fields; ``hubs`` (from the stack's
+    mDNS browse) pins the first found hub when no ``host`` is set. The certificate comes from
+    ``providers.cert`` (async ``get_certs()`` or sync ``central_cert()``); without one an empty
+    :class:`CertSlot` is used and the transport waits for a login."""
+    from unihome.core.types import TransportKind
+
+    if TransportKind(kind) is not TransportKind.CENTRAL_MIPS:
+        raise ValueError(f"central_mips cannot build {kind}")
+    o = dict(options or {})
+    hubs = o.pop("hubs", None) or []
+    if hubs and not o.get("host"):
+        o["host"], o["port"] = hubs[0]["host"], hubs[0]["port"]
+    cert = getattr(providers, "cert", None) if providers is not None else None
+    if cert is None:
+        provider = CertSlot()
+    elif hasattr(cert, "get_certs"):
+        provider = cert
+    else:
+        provider = _SyncCertAdapter(cert)
+    return CentralMipsTransport(bus, CentralMipsConfig.from_dict(o), cert_provider=provider)
+
+
+__all__.append("create_transport")

@@ -145,13 +145,16 @@ TRANSPORT_MODULES: dict[TransportKind, str] = {
     TransportKind.CENTRAL_MIPS: "unihome.transports.central_mips",
     TransportKind.CLOUD_MQTT: "unihome.transports.cloud",
     TransportKind.CLOUD_HTTP: "unihome.transports.cloud",
+    TransportKind.MIIO_LAN: "unihome.transports.miio_lan",
 }
-
-_MIIO_KWARGS = {"bind_host", "timeout", "max_timeout", "retries", "retry_delay", "max_inflight", "offline_after"}
 
 
 class FactoryUnavailable(RuntimeError):
     """The lane that implements this transport is not installed (yet)."""
+
+
+class SourceUnavailable(FactoryUnavailable):
+    """The factory found its source gone (e.g. a cloud session without the OAuth part)."""
 
 
 def _import(modname: str) -> Any:
@@ -161,99 +164,25 @@ def _import(modname: str) -> Any:
         raise FactoryUnavailable(f"{modname} not available ({exc})") from None
 
 
-class _CertAdapter:
-    """Turns the sync :class:`CertProvider` into the central lane's async ``get_certs()``."""
-
-    def __init__(self, provider: CertProvider | None, unavailable: type[Exception]) -> None:
-        self._p = provider
-        self._unavailable = unavailable
-
-    async def get_certs(self) -> Any:
-        bundle = self._p.central_cert() if self._p is not None else None
-        if bundle is None:
-            raise self._unavailable("no central-hub client certificate yet")
-        return bundle
-
-
-def _build_xiaomihub(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.xiaomihub")
-    o = dict(ctx.options)
-    host, port = o.pop("host", ""), o.pop("port", None)
-    if host and host not in ("127.0.0.1", "localhost", "::1"):
-        o.setdefault("host", host)
-    if isinstance(port, int) and not isinstance(port, bool):
-        rest = tuple(p for p in (o.get("mqtt_ports") or (1883, 18883)) if p != port)
-        o["mqtt_ports"] = (port, *rest)     # the configured / detected port is tried first
-    return mod.XiaomiHubTransport(ctx.bus, mod.XhubConfig.from_dict(o))
-
-
-def _build_central(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.central_mips")
-    o = dict(ctx.options)
-    hubs = o.pop("hubs", None) or []
-    if hubs and not o.get("host"):
-        o["host"], o["port"] = hubs[0]["host"], hubs[0]["port"]
-    cert = ctx.providers.cert
-    if cert is not None and hasattr(cert, "get_certs"):
-        provider = cert
-    else:
-        provider = _CertAdapter(cert, mod.CertsUnavailable)
-    return mod.CentralMipsTransport(ctx.bus, mod.CentralMipsConfig.from_dict(o), cert_provider=provider)
-
-
-def _build_cloud_http(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.cloud")
-    session = ctx.options.get("session") or {}
-    api = session.get("api") if isinstance(session, Mapping) else None
-    if api is None:
-        raise FactoryUnavailable("cloud session has no API object")
-    return mod.CloudHttpTransport(ctx.bus, api)
-
-
-def _build_cloud_mqtt(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.cloud")
-    session = ctx.options.get("session") or {}
-    oauth = session.get("oauth") if isinstance(session, Mapping) else None
-    if oauth is None:
-        # cloud push needs the OAuth login; a QR (legacy) login only gives the HTTP API
-        raise FactoryUnavailable("cloud push needs an OAuth login")
-    return mod.CloudMqttTransport(ctx.bus, oauth)
-
-
-def _build_gateway_root(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.gateway_root")
-    gws = ctx.options.get("gateways") or []
-    gw = gws[0]
-    names = {f.name for f in dataclasses.fields(mod.GatewayRootConfig)}
-    kw = {k: v for k, v in gw.items() if k in names and k not in ("devices", "res_map", "subscribe_topics")}
-    return mod.GatewayRootTransport(ctx.bus, mod.GatewayRootConfig(**kw))
-
-
-#: Constructors for transport packages that do not (yet) expose ``create_transport``.
-BUILTIN_FACTORIES: dict[TransportKind, TransportFactory] = {
-    TransportKind.XIAOMIHUB: _build_xiaomihub,
-    TransportKind.CENTRAL_MIPS: _build_central,
-    TransportKind.CLOUD_HTTP: _build_cloud_http,
-    TransportKind.CLOUD_MQTT: _build_cloud_mqtt,
-    TransportKind.GATEWAY_ROOT: _build_gateway_root,
-}
-
-
 def default_factory(ctx: BuildContext) -> Any:
-    if ctx.kind is TransportKind.MIIO_LAN:
-        mod = _import("unihome.transports.miio_lan")
-        kw = {k: v for k, v in ctx.options.items() if k in _MIIO_KWARGS}
-        return mod.MiioLanTransport(ctx.bus, ctx.devices, **kw)
+    """Build one transport through its package's ``create_transport(kind, bus, options, providers)``.
+
+    A package that cannot be imported, or lacks ``create_transport``, raises
+    :class:`FactoryUnavailable`. ``LookupError`` from a factory (its source vanished, e.g. the
+    cloud session has no OAuth part) is reported the same way."""
     modname = TRANSPORT_MODULES.get(ctx.kind)
     if modname is None:
         raise FactoryUnavailable(f"no transport module for {ctx.kind.value}")
     create = getattr(_import(modname), "create_transport", None)
-    if callable(create):
-        return create(ctx.kind, ctx.bus, ctx.options, ctx.providers)
-    builtin = BUILTIN_FACTORIES.get(ctx.kind)
-    if builtin is None:
+    if not callable(create):
         raise FactoryUnavailable(f"{modname}.create_transport not available")
-    return builtin(ctx)
+    options = dict(ctx.options)
+    if ctx.kind is TransportKind.MIIO_LAN:
+        options["devices"] = list(ctx.devices)
+    try:
+        return create(ctx.kind, ctx.bus, options, ctx.providers)
+    except LookupError as exc:
+        raise SourceUnavailable(str(exc)) from None
 
 
 @dataclass(slots=True)
@@ -420,6 +349,9 @@ class Stack:
         factory = self.parts.factories.get(kind, default_factory)
         try:
             transport = await _maybe_await(factory(ctx))
+        except SourceUnavailable as exc:
+            st.enabled, st.source, st.reason, st.error = False, "none", str(exc), ""
+            return None
         except FactoryUnavailable as exc:
             st.enabled, st.source, st.reason, st.error = False, "none", "transport module not installed", str(exc)
             return None
