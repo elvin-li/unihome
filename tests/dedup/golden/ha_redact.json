@@ -1,0 +1,78 @@
+{
+ "scrub": [
+  "",
+  "plain line",
+  "token=**REDACTED** def",
+  "Token: '**REDACTED**",
+  "password = **REDACTED** more",
+  "bindkey->**REDACTED**",
+  "key:**REDACTED** secret:**REDACTED** ssecurity=**REDACTED** cookie=**REDACTED**",
+  "**REDACTED**",
+  "**REDACTED**",
+  "0123456789abcdef0123456",
+  "did 123456789 token=**REDACTED**",
+  "TOKEN===**REDACTED**",
+  "keyboard=1",
+  "monkey=2",
+  "ip 192.0.2.10 mac 01:23:45:67:89:ab"
+ ],
+ "mask_secret": [
+  "",
+  "*",
+  "**",
+  "****",
+  "*****",
+  "********",
+  "abcd****fghi",
+  "0123****89ab",
+  "xxxx********************************xxxx",
+  "1234****8901"
+ ],
+ "mask_user": [
+  "",
+  "a***",
+  "a***",
+  "a***",
+  "ab**de",
+  "ab****gh",
+  "ab*****hi",
+  "01********ab",
+  "xx************************************xx",
+  "12*******01",
+  "",
+  ""
+ ],
+ "diag": {
+  "token": "**REDACTED**",
+  "password": "",
+  "nested": {
+   "ssecurity": "**REDACTED**",
+   "list": [
+    {
+     "bindkey": "**REDACTED**"
+    },
+    "**REDACTED**"
+   ]
+  },
+  "host": "192.0.2.x",
+  "ip": "2001:db8::x",
+  "mac": "**REDACTED**",
+  "name": "x",
+  "access_token": null,
+  "cert_pem": "**REDACTED**",
+  "count": 3,
+  "msg": "token=**REDACTED**",
+  "flag": true,
+  "private_key": "**REDACTED**",
+  "tuple": [
+   "a",
+   {
+    "secret": "**REDACTED**"
+   }
+  ]
+ },
+ "consts": [
+  "***",
+  "**REDACTED**"
+ ]
+}
