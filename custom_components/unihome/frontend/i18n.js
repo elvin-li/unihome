@@ -1,4 +1,5 @@
-// UniHome panel strings. Chinese first, English second. Keys must match in both.
+// UniHome panel strings. zh and en are the reference sets; every other language must have exactly the
+// same keys and placeholders (tests/panel/test_i18n_parity.py). A missing key falls back to English.
 export const STR = {
   zh: {
     title: "UniHome",
@@ -140,9 +141,28 @@ export const STR = {
   },
 };
 
+// Native names for the language picker, in menu order. "zh" is Simplified Chinese.
+export const LANGS = [
+  ["zh", "中文"], ["en", "English"], ["zh-Hant", "繁體中文"], ["de", "Deutsch"], ["es", "Español"],
+  ["fr", "Français"], ["it", "Italiano"], ["ja", "日本語"], ["nl", "Nederlands"], ["pt", "Português"],
+  ["pt-BR", "Português (Brasil)"], ["ru", "Русский"], ["tr", "Türkçe"],
+];
+
+const TRADITIONAL = new Set(["zh-hant", "zh-tw", "zh-hk", "zh-mo"]);
+
 export function pickLang(pref, haLang) {
-  if (pref === "zh" || pref === "en") return pref;
-  const l = (haLang || "").toLowerCase();
-  if (l.startsWith("en") || (l && !l.startsWith("zh"))) return "en";
-  return "zh";
+  if (pref && pref !== "auto" && Object.prototype.hasOwnProperty.call(STR, pref)) return pref;
+  const l = (haLang || "").toLowerCase().replace(/_/g, "-");
+  if (!l) return "zh";
+  if (l.startsWith("zh")) return TRADITIONAL.has(l) || l.startsWith("zh-hant") ? "zh-Hant" : "zh";
+  if (l === "pt-br") return "pt-BR";
+  const base = l.split("-")[0];
+  return Object.prototype.hasOwnProperty.call(STR, base) ? base : "en";
+}
+
+const _merged = {};
+// Strings for one language with English filling any missing key.
+export function strings(lang) {
+  if (!_merged[lang]) _merged[lang] = Object.assign({}, STR.en, STR[lang] || {});
+  return _merged[lang];
 }

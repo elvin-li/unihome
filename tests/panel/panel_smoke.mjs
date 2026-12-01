@@ -7,14 +7,32 @@ import { readFileSync } from "node:fs";
 const dir = process.argv[2];
 const P = await import(pathToFileURL(`${dir}/unihome-panel.js`));
 const { MDI } = await import(pathToFileURL(`${dir}/mdi-icons.js`));
-const { STR, pickLang } = await import(pathToFileURL(`${dir}/i18n.js`));
+const { STR, pickLang, strings, LANGS } = await import(pathToFileURL(`${dir}/i18n.js`));
 
 // i18n parity
 assert.deepEqual(Object.keys(STR.zh).sort(), Object.keys(STR.en).sort(), "zh/en keys differ");
 assert.equal(pickLang("auto", "zh-Hans"), "zh");
 assert.equal(pickLang("auto", ""), "zh");
 assert.equal(pickLang("auto", "en-GB"), "en");
-assert.equal(pickLang("auto", "de"), "en");
+assert.equal(pickLang("auto", "de"), "de");
+assert.equal(pickLang("auto", "de-AT"), "de");
+assert.equal(pickLang("auto", "pt-BR"), "pt-BR");
+assert.equal(pickLang("auto", "pt_br"), "pt-BR");
+assert.equal(pickLang("auto", "pt-PT"), "pt");
+assert.equal(pickLang("auto", "zh-TW"), "zh-Hant");
+assert.equal(pickLang("auto", "zh-Hant"), "zh-Hant");
+assert.equal(pickLang("auto", "zh-CN"), "zh");
+assert.equal(pickLang("auto", "sv"), "en");
+assert.equal(pickLang("ja", "en"), "ja");
+assert.equal(pickLang("nonsense", "fr"), "fr");
+assert.equal(pickLang("toString", "en"), "en");
+assert.deepEqual(LANGS.map((x) => x[0]).sort(), Object.keys(STR).sort(), "picker lists every language");
+for (const l of Object.keys(STR)) assert.deepEqual(Object.keys(STR[l]).sort(), Object.keys(STR.en).sort(), `${l} keys differ from en`);
+// a missing key falls back to English
+const saved = STR.de.refresh; delete STR.de.refresh;
+assert.equal(strings("de").refresh, STR.en.refresh);
+assert.equal(strings("xx").refresh, STR.en.refresh);
+STR.de.refresh = saved;
 assert.equal(pickLang("zh", "en"), "zh");
 
 // every icon referenced exists
@@ -60,7 +78,7 @@ const F0 = { homes: ["H"], rooms: { mode: "include", items: ["R"] }, connection:
 el._s.flt = { saved: F0, draft: JSON.parse(JSON.stringify(F0)), preview: { total: 2, included: 1 },
   choices: { homes: [{ value: "H", count: 2 }], rooms: [{ value: "R", count: 1 }], connection: [{ value: "wifi", count: 1 }, { value: "ble", count: 1 }], models: [{ value: "<b>x</b>", count: 1 }], devices: [{ did: "1", name: "<b>x</b>", room: "R" }] } };
 for (const page of ["devices", "paths", "import", "hubs", "root", "cloud", "keys", "logs", "settings"]) {
-  for (const lang of ["zh", "en"]) {
+  for (const lang of Object.keys(STR)) {
     el._s.langPref = lang;
     const html = el[`_p_${page}`]();
     assert.ok(html.length > 100, page);
