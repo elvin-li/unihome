@@ -23,34 +23,43 @@ kept in `localStorage["unihome.lang"]`.
 
 ## Pages
 
-* **Overview**: device / online / offline / entity counts, one row per transport
-  path (state, RTT, errors, sparkline), the device-weighted p50 latency trend, and
-  a bar of how many devices use each path. A banner links to Cloud when not logged in.
-* **Devices**: search (name, model, DID, room, IP, path), room filter, online
-  filter. Live cards read state from `hass.states[entity_id]` and control through
-  normal HA services (`light.turn_on`, `cover.open_cover`, `vacuum.start`,
-  `lock.unlock` with a confirm, ...). Each card shows its current path and p50.
-  Details show DID, model, protocol, p50/p95, fallbacks, every path with latency,
-  and a **Switch path** select (`unihome/path_set`).
-* **Hubs & links**: xiaomihub, central hubs, rooted gateways. Read-only status plus
-  enable switches (`settings_set`). The rooted-gateway **wizard** is three steps:
-  1. detect (`root_detect`, host + optional model),
-  2. dry-run plan (`root_plan`), shown step by step with commands, manual steps and warnings,
-  3. confirm: the Run button stays disabled until the user types the exact
-     `confirm_token` from the plan; only then is `root_execute` sent.
-     Plans that are not `auto_runnable` stop at step 2.
-* **Cloud account**: status (user, region, device count, last sync), region
-  select, QR login (`cloud_login_start` then `cloud_login_poll` every 2 s) and
-  OAuth login (opens `url` in a new window) when `methods` includes `oauth`.
-* **BLE / Mesh keys**: every `ble`/`mesh` device with key present / missing and
-  its source. Keys are never shown. A missing key can be entered (32 hex digits),
-  saved through `settings_set` as `options.ble_bindkeys[mac]`.
-* **Logs**: level filter, text filter, follow, copy, live lines from the subscription.
-* **Settings**: form built from the `schema` that `settings_get` returns, grouped
-  by section, reset-to-default per field, one Save bar for all changes.
+Two top-level pages (R5, "simple panel"):
 
-Navigation uses the route sub-path (`/unihome/devices`), so a page can be linked.
-In narrow mode the header shows the HA menu button (`hass-toggle-menu`).
+* **设备 / Devices** (default, `/unihome/devices`): rooms, then device cards.
+  A card holds only the name, state, live controls (normal HA services:
+  `light.turn_on`, `cover.open_cover`, `vacuum.start`, `lock.unlock` with a
+  confirm, ...) and one small badge for the path in use: **本地** (green),
+  **云端** (amber) or **无链路** (red). Hovering the badge shows the reason and
+  the order the router tries (from `badge` in `unihome/devices`, which comes from
+  `router.explain(did)` when the router has it). Room chips and a search box
+  filter the cards. With no devices and no cloud login a banner offers the QR login.
+* **高级 / Advanced** (`/unihome/advanced/<tab>`), tabs:
+  * **paths**: device / online / offline / entity counts, one row per transport
+    path (state, RTT, errors, sparkline), the device-weighted p50 trend, devices
+    per path, then one row per device (path, p50, badge). Expanding a row shows
+    DID, model, protocol, p50/p95, fallbacks, every path with latency, the
+    **Switch path** select (`unihome/path_set`), display options and spec refresh.
+  * **hubs**: xiaomihub, central hubs, rooted gateways, status plus enable switches.
+  * **root**: the rooted-gateway wizard, three steps:
+    1. detect (`root_detect`, host + optional model),
+    2. dry-run plan (`root_plan`), shown step by step with commands, manual steps and warnings,
+    3. confirm: the Run button stays disabled until the user types the exact
+       `confirm_token` from the plan; only then is `root_execute` sent.
+       Plans that are not `auto_runnable` stop at step 2.
+  * **cloud**: status, region, QR login (`cloud_login_start` then
+    `cloud_login_poll` every 2 s) and OAuth when `methods` includes `oauth`.
+    Setup is meant to be one QR scan in the config flow (lane xd); until that
+    lands this tab is where the QR login lives.
+  * **import**: home picker and include/exclude filters.
+  * **keys**: every `ble`/`mesh` device with key present / missing and its source.
+    Keys are never shown. A missing key can be entered (32 hex digits).
+  * **logs**: level filter, text filter, follow, copy, live lines.
+  * **settings**: form built from the `settings_get` schema, reset per field,
+    one Save bar; panel language.
+
+Old links keep working: `/unihome/hubs` opens Advanced -> hubs, `/unihome/overview`
+opens Advanced -> paths. In narrow mode the header shows the HA menu button
+(`hass-toggle-menu`).
 
 ## Registration (lane ha)
 
@@ -119,6 +128,8 @@ p50 samples per path, oldest first. `last_sync` is unix seconds.
   "circuit": "closed", "fallbacks": ["miio_lan", "cloud_http"], "pinned": null,
   "paths": [{"name": "central_mips", "kind": "central_mips", "p50_ms": 17.9,
              "available": true, "history?": [18.1, 17.5]}],
+  "badge": {"locality": "local", "code": "best", "why": null,
+            "order": ["central_mips", "miio_lan", "cloud_http"], "p50_ms": 17.9},
   "bindkey?": "set", "bindkey_source?": "cloud",
   "entities": [{"key": "climate_2", "platform": "climate", "name": "空调",
                 "primary": true, "entity_id": "climate.living_ac",
@@ -130,6 +141,12 @@ p50 samples per path, oldest first. `last_sync` is unix seconds.
 `entities` are the core `EntityDesc` list plus the HA `entity_id`. Never send
 tokens or keys: `bindkey` is only `"set"` or `"missing"`. `type` is optional; the
 panel derives it from the model and primary platform.
+`badge` (`custom_components/unihome/badge.py`): `locality` is `local` / `cloud`
+(cloud_mqtt, cloud_http) / `none`; `code` is one of `pinned`, `no_path`,
+`only_path`, `local_down`, `circuit_open`, `best`, `router`; `why` is the
+router's own text from `explain(did)` (accepted shapes: `{order, why|reason}`,
+`{ops: {read: {...}}}`, `[{path, why}]`, or a string), else `null` and the panel
+words the `code`; `order` is the try order.
 
 ### Cloud login
 
@@ -212,12 +229,13 @@ python3 -m http.server 18934 --bind 127.0.0.1
 # open http://127.0.0.1:18934/demo.html
 ```
 
-Query options: `page=overview|devices|hubs|cloud|keys|logs|settings`,
+Query options: `page=devices|advanced/<tab>` (tab: paths, hubs, root, cloud, import, keys, logs, settings),
 `theme=dark`, `lang=en`, `narrow=1`, `frame=390` (phone width), `expand=<did>`,
 `wizard=1..4`, `cloud=0`, `cloudflow=hold`, `shot=1` (no live updates).
 All demo data is fake; nothing leaves the page.
 
-Screenshots in `docs/ui/`:
+Screenshots in `docs/ui/` (regenerate with `python scripts/ui_shots.py`, which
+serves the folder on 127.0.0.1 and drives Playwright's headless Chromium):
 
 | | |
 | --- | --- |
