@@ -34,7 +34,7 @@ def loopback_only() -> Iterator[None]:
     """Make every outgoing connect/send to a non-loopback address raise.
 
     Covers TCP connect and UDP sendto. Hard safety rule: benches never reach the
-    home LAN (192.168.1.0/24), the production hub or any device.
+    home LAN, the production hub or any device.
     """
     real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
     real_sendto = socket.socket.sendto

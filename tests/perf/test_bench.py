@@ -31,9 +31,9 @@ def test_loopback_guard_blocks_lan_and_names():
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             with pytest.raises(AssertionError):
-                s.sendto(b"x", ("192.168.1.202", 54321))
+                s.sendto(b"x", ("10.0.0.2", 54321))
             with pytest.raises(AssertionError):
-                s.connect(("192.168.1.1", 80))
+                s.connect(("10.0.0.1", 80))
             with pytest.raises(AssertionError):
                 s.connect_ex(("example.com", 80))
         finally:
