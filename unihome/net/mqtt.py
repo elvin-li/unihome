@@ -184,7 +184,8 @@ def build_publish(topic: str, payload: bytes, qos: int = 0, packet_id: int = 0,
 
 
 def valid_publish_topic(topic: str) -> bool:
-    return bool(topic) and not any(c in topic for c in "+#\x00")
+    """Not empty and no wildcard (the central hub path has always accepted anything else)."""
+    return bool(topic) and "+" not in topic and "#" not in topic
 
 
 def build_ack(kind: int, packet_id: int) -> bytes:
