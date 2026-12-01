@@ -95,7 +95,7 @@ def test_manifest_and_strings():
         doc = json.loads((base / name).read_text(encoding="utf-8"))
         assert set(doc["services"]) == {"send_command", "call_action", "set_property",
                                         "get_property", "request_api", "get_token", "get_bindkey",
-                                        "renew_devices"}
+                                        "renew_devices", "refresh_spec"}
         assert "user" in doc["config"]["step"]
 
 

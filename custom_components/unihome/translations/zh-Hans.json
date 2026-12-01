@@ -161,6 +161,16 @@
     "renew_devices": {
       "name": "刷新设备列表",
       "description": "仅管理员：用已保存的登录重新同步云端设备、房间、token 和密钥，然后重新加载。"
+    },
+    "refresh_spec": {
+      "name": "刷新规格",
+      "description": "仅管理员：重新下载一台设备(不填则全部设备)的 MIoT 规格和翻译，并重建实体。实体 ID 不变。",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "设备 ID；不填 = 全部设备"
+        }
+      }
     }
   },
   "exceptions": {

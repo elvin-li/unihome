@@ -58,6 +58,7 @@ export const STR = {
     flt_no_homes: "登录云账号后可按家庭筛选", flt_rooms: "房间", flt_connection: "连接方式", flt_models: "型号", flt_devices: "设备",
     flt_include: "只导入勾选的", flt_exclude: "不导入勾选的", flt_logic: "多个条件之间", flt_or: "满足任一(OR)", flt_and: "全部满足(AND)",
     flt_match: "台设备会被导入", flt_hint: "被排除的设备不会在 HA 中创建设备和实体，也不会被轮询或订阅。保存后立即生效，无需重启。",
+    spec_refresh: "刷新规格", spec_refresh_all: "全部刷新规格", spec_refreshed: "规格已刷新",
     conn_wifi: "Wi-Fi", conn_ble: "蓝牙", conn_mesh: "蓝牙 Mesh", conn_zigbee: "Zigbee", conn_subdevice: "子设备", conn_unknown: "未知",
   },
   en: {
@@ -118,6 +119,7 @@ export const STR = {
     flt_no_homes: "Log in to the cloud to filter by home", flt_rooms: "Rooms", flt_connection: "Connection", flt_models: "Models", flt_devices: "Devices",
     flt_include: "Only import ticked", flt_exclude: "Do not import ticked", flt_logic: "Between conditions", flt_or: "Any (OR)", flt_and: "All (AND)",
     flt_match: "devices will be imported", flt_hint: "Excluded devices get no HA device or entities and are neither polled nor subscribed. Applied on save, no restart.",
+    spec_refresh: "Refresh spec", spec_refresh_all: "Refresh all specs", spec_refreshed: "Spec refreshed",
     conn_wifi: "Wi-Fi", conn_ble: "Bluetooth", conn_mesh: "BLE Mesh", conn_zigbee: "Zigbee", conn_subdevice: "Sub-device", conn_unknown: "Unknown",
   },
 };

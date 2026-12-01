@@ -196,6 +196,71 @@ class UniHomeRuntime:
 
         return localize(spec, descs, tr)
 
+    # ------------------------------------------------------------ refresh spec (P1-12)
+
+    async def async_refresh_spec(self, dids: list[str] | None = None) -> dict[str, Any]:
+        """Re-fetch the spec (and its translations) for some or all devices, then rebuild their
+        entities. Keys are spec iids, so unique ids stay the same; entities whose element left
+        the spec are removed from the entity registry."""
+        # PARITY(xh): P1-12 refresh spec from the panel or a service, one or all devices
+        loader = getattr(self.hub, "specs", None)
+        targets = [d for d in (dids or list(self.hub.devices)) if self.hub.device(d) is not None
+                   and d not in self.excluded]
+        done_urns: dict[str, Any] = {}
+        failed: list[str] = []
+        rebuilt = 0
+        entities = 0
+        for did in targets:
+            info = self.hub.device(did)
+            urn = info.urn or getattr(self.hub.spec_for(did), "type", "")
+            try:
+                if urn not in done_urns:
+                    if urn and hasattr(loader, "refresh"):
+                        done_urns[urn] = await loader.refresh(urn)
+                    elif urn and hasattr(loader, "forget"):
+                        await loader.forget(urn)
+                        done_urns[urn] = await loader.get(urn)
+                    else:
+                        done_urns[urn] = None
+                spec = done_urns[urn]
+            except Exception as e:
+                _LOG.warning("spec refresh failed for one device: %s", type(e).__name__)
+                failed.append(did)
+                continue
+            if spec is not None:
+                self.hub.set_spec(did, spec)
+            entities += await self._rebuild_entities(did)
+            rebuilt += 1
+        self.panel_push("devices", self.devices_payload())
+        return {"devices": rebuilt, "entities": entities, "failed": failed, "specs": len(done_urns)}
+
+    async def _rebuild_entities(self, did: str) -> int:
+        old = {d.key: sa.kind_str(d.platform) for d in self.manager.descs.get(did, ())}
+        for ent in self.manager.forget(did):
+            remove = getattr(ent, "async_remove", None)
+            if callable(remove):
+                try:
+                    await remove(force_remove=True)
+                except Exception:
+                    _LOG.debug("entity removal during spec refresh failed")
+        n = await self.manager.async_add_device(did)
+        new = {d.key for d in self.manager.descs.get(did, ())}
+        gone = {k: p for k, p in old.items() if k not in new}
+        if gone:
+            self._forget_registry(did, gone)
+        return n
+
+    def _forget_registry(self, did: str, keys: dict[str, str]) -> None:
+        try:
+            from homeassistant.helpers import entity_registry as er
+        except ImportError:
+            return
+        reg = er.async_get(self.hass)
+        for key, platform in keys.items():
+            eid = reg.async_get_entity_id(platform, DOMAIN, f"{did}_{key}")
+            if eid:
+                reg.async_remove(eid)
+
     # ------------------------------------------------------------ import filters
 
     def load_filters(self) -> dict[str, Any]:

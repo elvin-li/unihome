@@ -161,6 +161,16 @@
     "renew_devices": {
       "name": "Renew devices",
       "description": "Admins only: sync devices, rooms, tokens and keys from the cloud again with the saved login, then reload."
+    },
+    "refresh_spec": {
+      "name": "Refresh spec",
+      "description": "Admins only: download the MIoT spec and its translations again for one device (or all when no device is given) and rebuild its entities. Entity ids stay the same.",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "Device id; empty = every device"
+        }
+      }
     }
   },
   "exceptions": {

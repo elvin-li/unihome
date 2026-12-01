@@ -24,9 +24,10 @@ SERVICE_REQUEST_API = "request_api"
 SERVICE_GET_TOKEN = "get_token"
 SERVICE_GET_BINDKEY = "get_bindkey"
 SERVICE_RENEW_DEVICES = "renew_devices"
+SERVICE_REFRESH_SPEC = "refresh_spec"
 SERVICES = (SERVICE_SEND_COMMAND, SERVICE_CALL_ACTION, SERVICE_SET_PROPERTY,
             SERVICE_GET_PROPERTY, SERVICE_REQUEST_API, SERVICE_GET_TOKEN, SERVICE_GET_BINDKEY,
-            SERVICE_RENEW_DEVICES)
+            SERVICE_RENEW_DEVICES, SERVICE_REFRESH_SPEC)
 
 # request_api: only these Xiaomi cloud API paths (exact) or prefixes (ending in "/")
 CLOUD_API_ALLOW: tuple[str, ...] = (

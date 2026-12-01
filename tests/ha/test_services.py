@@ -24,7 +24,7 @@ async def loaded(hass, harness):
 async def test_all_services_registered(hass, loaded):
     names = {s for (d, s) in hass.services.services if d == DOMAIN}
     assert names == {"send_command", "call_action", "set_property", "get_property", "request_api",
-                     "get_token", "get_bindkey", "renew_devices"}
+                     "get_token", "get_bindkey", "renew_devices", "refresh_spec"}
 
 
 async def test_set_property(hass, loaded):

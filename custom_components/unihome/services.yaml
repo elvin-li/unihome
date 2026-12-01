@@ -120,3 +120,11 @@ get_bindkey:
         boolean:
 
 renew_devices:
+
+refresh_spec:
+  fields:
+    did:
+      required: false
+      example: "123456789"
+      selector:
+        text:

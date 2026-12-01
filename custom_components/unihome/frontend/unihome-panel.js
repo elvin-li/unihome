@@ -20,6 +20,7 @@ export const WS = {
   FILTERS_GET: "unihome/filters_get",
   FILTERS_PREVIEW: "unihome/filters_preview",
   FILTERS_SET: "unihome/filters_set",
+  SPEC_REFRESH: "unihome/spec_refresh",
 };
 const FILTER_CATS = ["rooms", "connection", "models", "devices"];
 
@@ -522,6 +523,14 @@ class UniHomePanel extends HTMLElement {
           return this._toast(this.t.saved);
         }
         case "set_discard": s.draft = {}; return this._render();
+        case "spec_refresh": {
+          const key = "spec:" + (ds.did || "");
+          if (this._busy.has(key)) return;
+          this._busy.add(key); this._render();
+          const r = await this._ws(WS.SPEC_REFRESH, ds.did ? { did: ds.did } : {}).finally(() => this._busy.delete(key));
+          this._toast(`${this.t.spec_refreshed}: ${r.devices}${r.failed && r.failed.length ? ` · ${this.t.error} ${r.failed.length}` : ""}`);
+          return this._loadPage("devices");
+        }
         case "flt_save": {
           const r = await this._ws(WS.FILTERS_SET, { filters: s.flt.draft });
           s.flt.saved = r.filters; s.flt.draft = JSON.parse(JSON.stringify(r.filters)); s.flt.preview = r.preview;
@@ -659,7 +668,8 @@ ${sparkline(allHist, 600, 90).replace('width="600"', 'width="100%"').replace("<s
     return `<div class="toolbar"><div class="search">${icon("magnify")}<input type="search" data-bind="q" placeholder="${t.search}" value="${esc(s.q)}"></div>
 <select data-bind="room"><option value="">${t.all_rooms}</option>${s.rooms.map((r) => `<option ${s.room === r ? "selected" : ""} value="${esc(r)}">${esc(r)}</option>`).join("")}<option value="-" ${s.room === "-" ? "selected" : ""}>${t.no_room}</option></select>
 <select data-bind="online"><option value="">${t.all_status}</option><option value="on" ${s.online === "on" ? "selected" : ""}>${t.only_online}</option><option value="off" ${s.online === "off" ? "selected" : ""}>${t.only_offline}</option></select>
-<span class="muted num">${list.length} / ${(s.devices || []).length}</span></div>
+<span class="muted num">${list.length} / ${(s.devices || []).length}</span>
+<button class="btn sm" data-a="spec_refresh" title="${t.spec_refresh_all}" ${this._busy.has("spec:") ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:") ? "spin" : "")}${t.spec_refresh_all}</button></div>
 ${list.length ? `<div class="grid gd">${list.map((d) => this._devCard(d)).join("")}</div>` : `<div class="empty">${icon("devices", 48)}<p>${t.no_devices}</p></div>`}`;
   }
 
@@ -760,6 +770,7 @@ ${open ? this._devDetail(d) : ""}
 ${(d.fallbacks || []).length ? `<span>${t.fallbacks}</span><span>${d.fallbacks.map((f) => esc(this._pathLabel(f))).join(" → ")}</span>` : ""}</div>
 ${paths.length ? `<div>${paths.map((p) => `<div class="row" style="padding:6px 0">${icon(KIND_ICONS[p.kind] || "lan-connect", 16, "muted")}<div class="name">${esc(this._pathLabel(p.name))}</div><span class="muted">${sparkline(p.history, 70, 20)}</span><span class="num">${fmtMs(p.p50_ms)} ${t.ms}</span>${p.name === d.path ? `<span class="pill ok">${icon("radiobox-marked", 12)}</span>` : ""}</div>`).join("")}</div>` : ""}
 <label class="muted" style="display:grid;gap:4px">${t.switch_path}<select data-a="pathset" data-did="${esc(d.did)}">${opts.join("")}</select></label>
+<div><button class="btn sm" data-a="spec_refresh" data-did="${esc(d.did)}" ${this._busy.has("spec:" + d.did) ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:" + d.did) ? "spin" : "")}${t.spec_refresh}</button></div>
 ${(d.entities || []).length > 1 ? `<div class="kv">${d.entities.filter((e) => !e.primary).map((e) => { const s2 = this._entState(e); return `<span>${esc(e.name)}</span><span>${esc(s2.state)}${s2.attributes && s2.attributes.unit_of_measurement ? " " + esc(s2.attributes.unit_of_measurement) : e.unit ? " " + esc(e.unit) : ""}</span>`; }).join("")}</div>` : ""}
 </div>`;
   }

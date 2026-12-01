@@ -28,6 +28,7 @@ from .const import (
     SERVICE_GET_BINDKEY,
     SERVICE_GET_PROPERTY,
     SERVICE_GET_TOKEN,
+    SERVICE_REFRESH_SPEC,
     SERVICE_RENEW_DEVICES,
     SERVICE_REQUEST_API,
     SERVICE_SEND_COMMAND,
@@ -50,6 +51,7 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_GET_TOKEN: vol.Schema({_DID: str, vol.Optional("reveal", default=False): bool}),
     SERVICE_GET_BINDKEY: vol.Schema({_DID: str, vol.Optional("reveal", default=False): bool}),
     SERVICE_RENEW_DEVICES: vol.Schema({}),
+    SERVICE_REFRESH_SPEC: vol.Schema({vol.Optional("did"): vol.Any(str, [str])}),
 }
 _RPC_SUFFIX = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -241,6 +243,18 @@ async def _renew_devices(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
             "bindkeys": summary.get("bindkeys", 0), "rooms": summary.get("rooms", [])}
 
 
+async def _refresh_spec(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    """Re-fetch the spec of one device (``did``), several, or all of them; rebuild entities."""
+    await _require_admin(hass, call)
+    rt = get_runtime(hass)
+    raw = call.data.get("did")
+    dids = [raw] if isinstance(raw, str) and raw else list(raw) if isinstance(raw, (list, tuple)) else None
+    if dids is not None:
+        for did in dids:
+            _device(rt, {"did": did})
+    return await rt.async_refresh_spec(dids)
+
+
 HANDLERS = {
     SERVICE_SET_PROPERTY: (_set_property, SupportsResponse.OPTIONAL),
     SERVICE_GET_PROPERTY: (_get_property, SupportsResponse.ONLY),
@@ -250,6 +264,7 @@ HANDLERS = {
     SERVICE_GET_TOKEN: (_get_token, SupportsResponse.ONLY),
     SERVICE_GET_BINDKEY: (_get_bindkey, SupportsResponse.ONLY),
     SERVICE_RENEW_DEVICES: (_renew_devices, SupportsResponse.OPTIONAL),
+    SERVICE_REFRESH_SPEC: (_refresh_spec, SupportsResponse.OPTIONAL),
 }
 
 

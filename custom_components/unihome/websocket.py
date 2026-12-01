@@ -368,10 +368,34 @@ def ws_filters_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], {"filters": f, "preview": flt.preview(rt.hub.devices.values(), f)})
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/spec_refresh",
+    vol.Optional("did"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """P1-12: re-fetch the spec of one device (``did``) or of all devices and rebuild entities."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    did = msg.get("did")
+    if did is not None and (not isinstance(did, str) or not 0 < len(did) <= MAX_DID or rt.hub.device(did) is None):
+        connection.send_error(msg["id"], "not_found", "unknown device")
+        return
+    try:
+        res = await rt.async_refresh_spec([did] if did else None)
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
+    connection.send_result(msg["id"], res)
+
+
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
     ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
     ws_path_set, ws_filters_get, ws_filters_preview, ws_filters_set,
+    ws_spec_refresh,
 )
 
 
