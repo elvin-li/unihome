@@ -122,7 +122,7 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
                 return None
             import datetime as _dt
 
-            return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc)
+            return _dt.datetime.fromtimestamp(ts, _dt.UTC)
         if self.stat == "rssi":
             v = (getattr(rt.hub.device(did), "extra", None) or {}).get("rssi")
             return v if isinstance(v, (int, float)) else None
