@@ -36,6 +36,8 @@ _LOG = logging.getLogger(__name__)
 CENTRAL_SERVICE = "_miot-central._tcp.local."
 DEFAULT_XIAOMIHUB_HOST = "127.0.0.1"
 DEFAULT_XIAOMIHUB_PORT = 1883
+DEFAULT_LINK_SOCKETS = ("/var/run/xiaomihub/link.sock", "/tmp/xiaomihub/link.sock")
+DEFAULT_LINK_TCP_PORT = 18089
 
 #: Documented defaults. A missing key means exactly this value.
 DEFAULT_OPTIONS: dict[str, Any] = {
@@ -87,6 +89,15 @@ class ZeroconfBrowser(Protocol):
 ProbeFn = Callable[[str, int, float], Awaitable[bool]]
 
 
+def _unix_socket_present(path: str) -> bool:
+    import os
+    import stat
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 async def tcp_probe(host: str, port: int, timeout: float) -> bool:
     """Plain TCP connect, no payload. Used only for loopback or an explicitly configured host."""
     try:
@@ -108,6 +119,7 @@ class Providers:
     probe: ProbeFn | None = None         # defaults to tcp_probe
     spec_loader: Any | None = None       # unihome.core.spec.SpecLoader
     overrides: Any | None = None         # unihome.core.entities.Overrides
+    socket_present: Callable[[str], bool] | None = None   # xiaomihub link socket check (tests)
 
 
 # ---- status ------------------------------------------------------------------
@@ -276,6 +288,7 @@ class Stack:
         self.ble: Any = None
         self.ble_source: Any = None
         self.started = False
+        self.instance_priority: dict[int, int] = {}   # id(transport) -> priority, per instance
         self._lock = asyncio.Lock()
 
     # -- detection --------------------------------------------------------
@@ -304,10 +317,22 @@ class Stack:
                 return True, "cloud login present", {"session": session}, []
             return False, "not logged in to the cloud", {}, []
         if kind is TransportKind.XIAOMIHUB:
+            # Any of the hub's channels counts; the transport itself picks link first, MQTT as
+            # fallback. MQTT is probed first so the common case costs a single connect.
             host = str(o["xiaomihub"].get("host") or DEFAULT_XIAOMIHUB_HOST)
             port = int(o["xiaomihub"].get("port") or DEFAULT_XIAOMIHUB_PORT)
+            found_on = {"host": host, "port": port}
             if await self._probe(host, port):
-                return True, f"MQTT port open on {host}:{port}", {"host": host, "port": port}, []
+                return True, f"MQTT port open on {host}:{port}", found_on, []
+            topts = o["transports"].get(kind, {}).get("options", {})
+            if topts.get("link", True) is not False and topts.get("link_enabled", True) is not False:
+                present = p.socket_present or _unix_socket_present
+                for path in topts.get("link_socket_paths") or DEFAULT_LINK_SOCKETS:
+                    if present(str(path)):
+                        return True, f"link socket {path}", found_on, []
+                lport = int(topts.get("link_tcp_port") or DEFAULT_LINK_TCP_PORT)
+                if await self._probe(host, lport):
+                    return True, f"link port open on {host}:{lport}", found_on, []
             return False, f"nothing listening on {host}:{port}", {}, []
         if kind is TransportKind.CENTRAL_MIPS:
             if p.zeroconf is None:
@@ -329,7 +354,8 @@ class Stack:
             return False, "no rooted gateway configured (use the root wizard)", {}, []
         return False, "unsupported kind", {}, []
 
-    async def _build_transport(self, kind: TransportKind, *, only_new: bool) -> Any | None:
+    async def _build_transport(self, kind: TransportKind, *, only_new: bool) -> list[Any]:
+        """Build every instance of ``kind`` whose source was found (one per rooted gateway)."""
         cfg = self.options["transports"].get(kind, {})
         st = self.status.get(kind) or TransportStatus(kind)
         self.status[kind] = st
@@ -337,41 +363,57 @@ class Stack:
         explicit = cfg.get("enabled")
         if explicit is False:
             st.enabled, st.source, st.reason, st.error = False, "config", "switched off", ""
-            return None
+            return []
         if only_new and st.enabled and not st.error:
-            return None
+            return []
         found, reason, extra, devices = await self._detect(kind)
         if explicit is None and not found:
             st.enabled, st.source, st.reason, st.error = False, "none", reason, ""
-            return None
-        topts = {**cfg.get("options", {}), **extra}
-        ctx = BuildContext(kind, self.bus, topts, self.providers, devices)
+            return []
+        base = {**cfg.get("options", {}), **extra}
+        if kind is TransportKind.GATEWAY_ROOT and base.get("gateways"):
+            shared = {k: v for k, v in base.items() if k != "gateways"}
+            # each instance sees its own gateway flat and as ``gateways: [gw]`` (older factories)
+            instances = [{**shared, **dict(gw), "gateways": [dict(gw)]} for gw in base["gateways"]]
+        else:
+            instances = [base]
         factory = self.parts.factories.get(kind, default_factory)
-        try:
-            transport = await _maybe_await(factory(ctx))
-        except SourceUnavailable as exc:
-            st.enabled, st.source, st.reason, st.error = False, "none", str(exc), ""
-            return None
-        except FactoryUnavailable as exc:
-            st.enabled, st.source, st.reason, st.error = False, "none", "transport module not installed", str(exc)
-            return None
-        except Exception as exc:   # one broken transport must not stop the others
-            _LOG.warning("transport %s could not be built: %s", kind.value, type(exc).__name__)
-            st.enabled, st.source, st.reason, st.error = False, "none", reason, f"{type(exc).__name__}: {exc}"
-            return None
-        st.enabled, st.source, st.reason, st.error = True, ("config" if explicit else "auto"), reason, ""
-        return transport
+        built: list[Any] = []
+        errors: list[str] = []
+        unavailable: FactoryUnavailable | None = None
+        for topts in instances:
+            prio = topts.pop("priority", None) if kind is TransportKind.GATEWAY_ROOT else None
+            ctx = BuildContext(kind, self.bus, topts, self.providers, devices)
+            try:
+                transport = await _maybe_await(factory(ctx))
+            except FactoryUnavailable as exc:
+                unavailable = exc
+                continue
+            except Exception as exc:   # one broken transport must not stop the others
+                _LOG.warning("transport %s could not be built: %s", kind.value, type(exc).__name__)
+                errors.append(f"{type(exc).__name__}: {exc}")
+                continue
+            if isinstance(prio, int) and not isinstance(prio, bool):
+                self.instance_priority[id(transport)] = prio
+            built.append(transport)
+        if built:
+            st.enabled, st.source, st.reason = True, ("config" if explicit else "auto"), reason
+            st.error = "; ".join(errors)
+        elif errors:
+            st.enabled, st.source, st.reason, st.error = False, "none", reason, "; ".join(errors)
+        elif isinstance(unavailable, SourceUnavailable):
+            st.enabled, st.source, st.reason, st.error = False, "none", str(unavailable), ""
+        else:
+            st.enabled, st.source, st.reason = False, "none", "transport module not installed"
+            st.error = str(unavailable or "")
+        return built
 
     async def _build_all(self, *, only_new: bool) -> list[Any]:
         built = []
-        shared: dict[TransportKind, Any] = {}
         for kind in TransportKind:
             if kind is TransportKind.BLE:   # BLE is the adapter below, not a Transport
                 continue
-            t = await self._build_transport(kind, only_new=only_new)
-            if t is not None:
-                built.append(t)
-                shared[kind] = t
+            built.extend(await self._build_transport(kind, only_new=only_new))
         return built
 
     # -- lifecycle --------------------------------------------------------
