@@ -14,6 +14,7 @@ Nothing here logs a token, a key or a certificate. The user never types a secret
 from __future__ import annotations
 
 import base64
+import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -31,6 +32,55 @@ _DEVICE_FIELDS = ("did", "model", "name", "ip", "token", "mac", "parent_did", "p
 
 class LoginError(Exception):
     """Readable, secret-free login failure for the panel."""
+
+
+def is_auth_error(exc: BaseException | None) -> bool:
+    """True when ``exc`` (or anything in its cause chain) says the cloud session is dead.
+
+    The router wraps transport errors, so the chain is walked. Matching is by class name as
+    well, so a stack built without the cloud package still classifies correctly."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        for cls in type(exc).__mro__:
+            if cls.__name__ in ("AuthError", "TwoFactorRequired"):
+                return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+class LiveCloudApi:
+    """The API object handed to cloud transports: always the account's *current* session.
+
+    # PARITY(xh): P0-1 -- xh refreshes its token in place; we swap the session under the
+    # transports instead, so a reauth resumes them without rebuilding the stack.
+
+    Coroutine methods report an auth failure to the account before re-raising it."""
+
+    def __init__(self, account: CloudAccountManager) -> None:
+        object.__setattr__(self, "_account", account)
+
+    def __getattr__(self, name: str) -> Any:
+        api = self._account.api
+        if api is None:
+            raise AttributeError(name)
+        attr = getattr(api, name)
+        if not inspect.iscoroutinefunction(attr):
+            return attr
+        account = self._account
+
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await attr(*args, **kwargs)
+            except Exception as exc:
+                if is_auth_error(exc):
+                    account.report_auth_error(exc)
+                raise
+
+        return call
+
+    def __repr__(self) -> str:
+        return "LiveCloudApi(<session>)"
 
 
 class StoreTokenStore:
@@ -141,6 +191,11 @@ class CloudAccountManager:
         self.api: Any = None
         self._logins: dict[str, tuple[Any, str]] = {}    # flow id -> (manager, region)
         self._done: dict[str, dict[str, Any]] = {}
+        # set by the runtime: called once per failure streak when the session is rejected
+        self.on_auth_error: Callable[[BaseException], None] | None = None
+        self.on_auth_ok: Callable[[], None] | None = None
+        self.auth_failed = False
+        self._live = LiveCloudApi(self)
 
     # ---------------------------------------------------------------- persistence
 
@@ -152,6 +207,29 @@ class CloudAccountManager:
                     self.api = self._restore(self.data.get("region", "cn"), self.token_store)
                 except Exception as exc:
                     _LOG.warning("cloud session could not be restored: %s", type(exc).__name__)
+
+    def report_auth_error(self, exc: BaseException) -> None:
+        """A cloud call was rejected for the session (not for the request)."""
+        if self.auth_failed:
+            return
+        self.auth_failed = True
+        _LOG.warning("cloud session rejected (%s); a new QR login is needed", type(exc).__name__)
+        cb = self.on_auth_error
+        if cb is not None:
+            try:
+                cb(exc)
+            except Exception:
+                _LOG.exception("auth error listener failed")
+
+    def _auth_restored(self) -> None:
+        was = self.auth_failed
+        self.auth_failed = False
+        cb = self.on_auth_ok
+        if was and cb is not None:
+            try:
+                cb()
+            except Exception:
+                _LOG.exception("auth ok listener failed")
 
     async def async_logout(self) -> None:
         self.data, self.api = {}, None
@@ -177,6 +255,7 @@ class CloudAccountManager:
             "warnings": list(d.get("warnings") or ()),
             "fetched_at": d.get("fetched_at"),
             "user": mask_user(d.get("user_id")),
+            "needs_reauth": self.auth_failed,
         }
 
     # ------------------------------------------------------------------ providers
@@ -199,7 +278,7 @@ class CloudAccountManager:
     def cloud(self) -> Mapping[str, Any] | None:
         if self.api is None:
             return None
-        return {"api": self.api, "oauth": None, "region": self.data.get("region", "cn")}
+        return {"api": self._live, "oauth": None, "region": self.data.get("region", "cn")}
 
     def central_cert(self) -> Any | None:
         c = self.data.get("central") or {}
@@ -317,8 +396,16 @@ class CloudAccountManager:
             return {"flow_id": flow_id, "method": method, "state": "error",
                     "error": f"account sync failed: {type(exc).__name__}"}
         self.data = snapshot_to_dict(snap)
-        self.api = api
+        old, self.api = self.api, api
         await self._snap_store.async_save(self.data)
+        if old is not None and old is not api:
+            close = getattr(old, "close", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:
+                    pass
+        self._auth_restored()
         res = {"flow_id": flow_id, "method": method, "state": "done", "error": ""}
         self._done[flow_id] = res
         _LOG.info("cloud login done: %d device(s)", len(self.data["devices"]))
@@ -332,9 +419,12 @@ class CloudAccountManager:
         try:
             snap = await self._sync(self.api, region)
         except Exception as exc:
+            if is_auth_error(exc):
+                self.report_auth_error(exc)
             raise LoginError(f"account sync failed: {type(exc).__name__}") from exc
         self.data = snapshot_to_dict(snap)
         await self._snap_store.async_save(self.data)
+        self._auth_restored()
         return self.summary()
 
     async def async_close(self) -> None:

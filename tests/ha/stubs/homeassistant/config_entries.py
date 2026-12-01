@@ -8,6 +8,7 @@ from homeassistant.data_entry_flow import AbortFlow
 _ids = itertools.count(1)
 SOURCE_USER = "user"
 SOURCE_ZEROCONF = "zeroconf"
+SOURCE_REAUTH = "reauth"
 
 
 class ConfigEntry:
@@ -28,6 +29,9 @@ class ConfigEntry:
     def add_update_listener(self, listener):
         self._update_listeners.append(listener)
         return lambda: self._update_listeners.remove(listener)
+
+    def async_start_reauth(self, hass, context: dict | None = None, data: dict | None = None) -> None:
+        hass.data.setdefault("_reauth", []).append({"entry_id": self.entry_id, **(context or {})})
 
 
 class ConfigFlow:

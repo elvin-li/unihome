@@ -8,15 +8,25 @@
         "data": {
           "mode": "接入方式"
         }
+      },
+      "reauth_confirm": {
+        "title": "重新登录小米账号",
+        "description": "小米云不再接受已保存的登录。请用米家 App 扫描下面的二维码并在 App 里确认，然后点提交。这期间本地设备照常工作。\n\n![二维码]({qr})\n\n手边没有摄像头？在装了米家的手机上打开 {url}。"
       }
     },
     "error": {
-      "invalid_mode": "请选择一个选项。"
+      "invalid_mode": "请选择一个选项。",
+      "scan_pending": "还没有确认。请扫码并在米家里确认后再点提交。",
+      "qr_expired": "二维码已过期，已换成新的。",
+      "login_failed": "登录没有成功，已换成新的二维码。"
     },
     "abort": {
       "single_instance_allowed": "UniHome 已经添加过了，请打开侧边栏的 UniHome 面板。",
       "already_configured": "UniHome 已经添加过了。",
-      "no_host": "发现的中枢网关没有提供地址。"
+      "no_host": "发现的中枢网关没有提供地址。",
+      "reauth_successful": "已重新登录，云端通道已恢复。",
+      "reauth_not_loaded": "UniHome 当前没有运行，无法重新登录。请重新加载集成后再试。",
+      "cannot_connect": "连不上小米账号服务器，请稍后再试。"
     }
   },
   "options": {
@@ -172,6 +182,12 @@
     },
     "unknown_device": {
       "message": "未知的 UniHome 设备"
+    }
+  },
+  "issues": {
+    "login_expired": {
+      "title": "小米账号登录已过期",
+      "description": "小米云不再接受已保存的登录，只能走云端的设备会停止更新，本地通道照常工作。请到 设置 > 设备与服务，在 UniHome 上重新认证并扫描新的二维码。"
     }
   }
 }
