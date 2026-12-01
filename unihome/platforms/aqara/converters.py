@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -66,17 +67,23 @@ class LumiZigbeeConverter:
 
 def _num(scale: float) -> Callable[[Any], Any]:
     def f(v: Any) -> Any:
+        if isinstance(v, bool):
+            return None
         try:
-            return round(float(v) / scale, 2)
-        except (TypeError, ValueError):
+            x = float(v) / scale
+            return round(x, 2) if math.isfinite(x) else None
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
             return None
     return f
 
 
 def _int(v: Any) -> Any:
+    if isinstance(v, bool):
+        return None
     try:
-        return int(float(v))
-    except (TypeError, ValueError):
+        x = float(v)
+        return int(x) if math.isfinite(x) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -150,7 +157,7 @@ def lan_attrs(msg: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(data, str):
         try:
             data = json.loads(data)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             data = None
     if isinstance(data, Mapping):
         out.update(data)
