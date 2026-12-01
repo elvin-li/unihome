@@ -60,12 +60,12 @@ def _short(tag: str) -> str | None:
 
 def pick_language(raw: Mapping[str, Mapping[str, str]] | None, lang: str) -> dict[str, str]:
     """``{lang: {tag: text}}`` -> ``{short key: text}`` for ``lang`` (empty when absent)."""
-    if not raw:
+    if not raw or not isinstance(raw, Mapping):
         return {}
     lower = {str(k).lower(): v for k, v in raw.items()}
     body: Mapping[str, str] | None = None
-    for k in site_keys(lang):
-        if lower.get(k):
+    for k in site_keys(str(lang)):
+        if lower.get(k) and isinstance(lower[k], Mapping):
             body = lower[k]
             break
     out: dict[str, str] = {}
