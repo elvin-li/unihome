@@ -30,7 +30,7 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
     @property
     def options(self) -> Any:  # HA enum options (ENUM device class only)
         if getattr(self, "_enum", False):
-            return [d for _, d in self.vlist()]
+            return [d for _, d in self.labels()]
         return None
 
     @property
@@ -39,7 +39,7 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
         if v is None:
             return None
         if self._enum:
-            return self.describe("value", v) or str(v)
+            return self.label_of("value", v) or str(v)
         return v
 
 

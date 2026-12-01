@@ -170,6 +170,32 @@ class UniHomeRuntime:
             n += await self.async_add_device(did)
         return n
 
+    # ------------------------------------------------------------ names (P0-10)
+
+    @property
+    def language(self) -> str:
+        """Language for entity names: HA's own language (Settings > System > General)."""
+        lang = getattr(getattr(self.hass, "config", None), "language", None)
+        return str(lang or "en")
+
+    async def localize(self, did: str, descs: list[Any]) -> list[Any]:
+        """Entity names in the user's language; English (the spec text) when a key is missing."""
+        lang = self.language
+        loader = getattr(self.hub, "specs", None)
+        spec = self.hub.spec_for(did)
+        if not descs or spec is None or lang.lower().startswith("en") or not hasattr(loader, "translations"):
+            return descs
+        try:
+            tr = await loader.translations(spec.type, lang)
+        except Exception as e:
+            _LOG.debug("no translations for %s: %s", did, type(e).__name__)
+            return descs
+        if not tr:
+            return descs
+        from unihome.core.spec_i18n import localize
+
+        return localize(spec, descs, tr)
+
     # ------------------------------------------------------------ import filters
 
     def load_filters(self) -> dict[str, Any]:

@@ -102,6 +102,27 @@ class UniHomeEntity(Entity):
             return None
         return float(r.min), float(r.max), (float(r.step) if r.step else None)
 
+    # PARITY(xh): P0-10 value labels in the user's language (display only; rules use spec text)
+    def labels(self, role: str = "value") -> list[tuple[Any, str]]:
+        tr = self.desc_opts.get("value_labels") if role == "value" else None
+        lst = self.vlist(role)
+        if not tr:
+            return lst
+        return [(v, str(tr.get(v, d))) for v, d in lst]
+
+    def label_of(self, role: str, value: Any) -> str | None:
+        for v, d in self.labels(role):
+            if v == value:
+                return d
+        return None
+
+    def lookup_label(self, role: str, label: str) -> Any:
+        want = label.strip().lower()
+        for v, d in self.labels(role):
+            if d.strip().lower() == want:
+                return v
+        return self.lookup(role, label)
+
     def describe(self, role: str, value: Any) -> str | None:
         for v, d in self.vlist(role):
             if v == value:
@@ -176,6 +197,9 @@ class EntityManager:
         return out
 
     async def _descriptions(self, did: str) -> list[Any]:
+        return await self.rt.localize(did, await self._raw_descriptions(did))
+
+    async def _raw_descriptions(self, did: str) -> list[Any]:
         if self.rt.options.get("hide_non_standard", True):
             return await self.rt.hub.entities(did)
         # show vendor-namespace entities too: same rules, nothing disabled for being non-standard
