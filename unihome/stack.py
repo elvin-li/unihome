@@ -36,6 +36,8 @@ _LOG = logging.getLogger(__name__)
 CENTRAL_SERVICE = "_miot-central._tcp.local."
 DEFAULT_XIAOMIHUB_HOST = "127.0.0.1"
 DEFAULT_XIAOMIHUB_PORT = 1883
+DEFAULT_LINK_SOCKETS = ("/var/run/xiaomihub/link.sock", "/tmp/xiaomihub/link.sock")
+DEFAULT_LINK_TCP_PORT = 18089
 
 #: Documented defaults. A missing key means exactly this value.
 DEFAULT_OPTIONS: dict[str, Any] = {
@@ -43,7 +45,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "miio_devices": [],      # [{"did","ip","token","model","name"}] added to what the token provider knows
     "xiaomihub": {"host": DEFAULT_XIAOMIHUB_HOST, "port": DEFAULT_XIAOMIHUB_PORT},
     "gateways": [],          # rooted gateways, [{"host": ...}], filled by the root wizard
+    "platforms": {},         # {name: {"enabled", "transports": {...}}}, see unihome.platforms.builder
     "ble": {"enabled": True, "local_radio": False},   # plus BleSettings fields
+    "central": {"ca_pem": "", "pins": {}},   # hub CA; else TOFU pins {host: {ca_pem, sha256}}
     "router": {},            # RouterConfig field overrides, e.g. {"attempt_timeout": 5}
     "hub": {"validate": True},
     "probe_timeout": 0.5,
@@ -87,6 +91,15 @@ class ZeroconfBrowser(Protocol):
 ProbeFn = Callable[[str, int, float], Awaitable[bool]]
 
 
+def _unix_socket_present(path: str) -> bool:
+    import os
+    import stat
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 async def tcp_probe(host: str, port: int, timeout: float) -> bool:
     """Plain TCP connect, no payload. Used only for loopback or an explicitly configured host."""
     try:
@@ -108,6 +121,40 @@ class Providers:
     probe: ProbeFn | None = None         # defaults to tcp_probe
     spec_loader: Any | None = None       # unihome.core.spec.SpecLoader
     overrides: Any | None = None         # unihome.core.entities.Overrides
+    socket_present: Callable[[str], bool] | None = None   # xiaomihub link socket check (tests)
+    #: Aqara LAN passwords: ``{host: password}`` or ``host -> password | None`` (secret store)
+    aqara_lan_passwords: Mapping[str, str] | Callable[[str], str | None] | None = None
+    #: Aqara cloud API client, or a zero-argument callable returning one
+    aqara_cloud_api: Any | None = None
+    #: ``(key, value)`` -> None/awaitable: store a learned option (e.g. ``central_pins``)
+    persist: Callable[[str, Any], Any] | None = None
+    tls_fetch: Any | None = None         # central TOFU certificate fetch (tests)
+
+    @classmethod
+    def from_account(cls, account: Any, **kw: Any) -> "Providers":
+        """Providers fed by one cloud account (:class:`unihome.account_providers.AccountProviders`
+        or anything with ``devices/cloud/central_cert/key_provider``)."""
+        keys = kw.pop("bindkeys", None)
+        if keys is None and callable(getattr(account, "key_provider", None)):
+            try:
+                keys = account.key_provider()
+            except ImportError:
+                keys = None
+        return cls(tokens=account, cert=account, bindkeys=keys, **kw)
+
+    def aqara_lan_password(self, host: str) -> str | None:
+        """Hook used by the Aqara platform's ``lan`` transport. Never logged."""
+        src = self.aqara_lan_passwords
+        if src is None:
+            return None
+        if callable(src):
+            return src(host)
+        return src.get(host)
+
+    def aqara_cloud(self) -> Any | None:
+        """Hook used by the Aqara platform's ``cloud`` transport."""
+        api = self.aqara_cloud_api
+        return api() if callable(api) else api
 
 
 # ---- status ------------------------------------------------------------------
@@ -145,13 +192,16 @@ TRANSPORT_MODULES: dict[TransportKind, str] = {
     TransportKind.CENTRAL_MIPS: "unihome.transports.central_mips",
     TransportKind.CLOUD_MQTT: "unihome.transports.cloud",
     TransportKind.CLOUD_HTTP: "unihome.transports.cloud",
+    TransportKind.MIIO_LAN: "unihome.transports.miio_lan",
 }
-
-_MIIO_KWARGS = {"bind_host", "timeout", "max_timeout", "retries", "retry_delay", "max_inflight", "offline_after"}
 
 
 class FactoryUnavailable(RuntimeError):
     """The lane that implements this transport is not installed (yet)."""
+
+
+class SourceUnavailable(FactoryUnavailable):
+    """The factory found its source gone (e.g. a cloud session without the OAuth part)."""
 
 
 def _import(modname: str) -> Any:
@@ -161,99 +211,25 @@ def _import(modname: str) -> Any:
         raise FactoryUnavailable(f"{modname} not available ({exc})") from None
 
 
-class _CertAdapter:
-    """Turns the sync :class:`CertProvider` into the central lane's async ``get_certs()``."""
-
-    def __init__(self, provider: CertProvider | None, unavailable: type[Exception]) -> None:
-        self._p = provider
-        self._unavailable = unavailable
-
-    async def get_certs(self) -> Any:
-        bundle = self._p.central_cert() if self._p is not None else None
-        if bundle is None:
-            raise self._unavailable("no central-hub client certificate yet")
-        return bundle
-
-
-def _build_xiaomihub(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.xiaomihub")
-    o = dict(ctx.options)
-    host, port = o.pop("host", ""), o.pop("port", None)
-    if host and host not in ("127.0.0.1", "localhost", "::1"):
-        o.setdefault("host", host)
-    if isinstance(port, int) and not isinstance(port, bool):
-        rest = tuple(p for p in (o.get("mqtt_ports") or (1883, 18883)) if p != port)
-        o["mqtt_ports"] = (port, *rest)     # the configured / detected port is tried first
-    return mod.XiaomiHubTransport(ctx.bus, mod.XhubConfig.from_dict(o))
-
-
-def _build_central(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.central_mips")
-    o = dict(ctx.options)
-    hubs = o.pop("hubs", None) or []
-    if hubs and not o.get("host"):
-        o["host"], o["port"] = hubs[0]["host"], hubs[0]["port"]
-    cert = ctx.providers.cert
-    if cert is not None and hasattr(cert, "get_certs"):
-        provider = cert
-    else:
-        provider = _CertAdapter(cert, mod.CertsUnavailable)
-    return mod.CentralMipsTransport(ctx.bus, mod.CentralMipsConfig.from_dict(o), cert_provider=provider)
-
-
-def _build_cloud_http(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.cloud")
-    session = ctx.options.get("session") or {}
-    api = session.get("api") if isinstance(session, Mapping) else None
-    if api is None:
-        raise FactoryUnavailable("cloud session has no API object")
-    return mod.CloudHttpTransport(ctx.bus, api)
-
-
-def _build_cloud_mqtt(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.cloud")
-    session = ctx.options.get("session") or {}
-    oauth = session.get("oauth") if isinstance(session, Mapping) else None
-    if oauth is None:
-        # cloud push needs the OAuth login; a QR (legacy) login only gives the HTTP API
-        raise FactoryUnavailable("cloud push needs an OAuth login")
-    return mod.CloudMqttTransport(ctx.bus, oauth)
-
-
-def _build_gateway_root(ctx: BuildContext) -> Any:
-    mod = _import("unihome.transports.gateway_root")
-    gws = ctx.options.get("gateways") or []
-    gw = gws[0]
-    names = {f.name for f in dataclasses.fields(mod.GatewayRootConfig)}
-    kw = {k: v for k, v in gw.items() if k in names and k not in ("devices", "res_map", "subscribe_topics")}
-    return mod.GatewayRootTransport(ctx.bus, mod.GatewayRootConfig(**kw))
-
-
-#: Constructors for transport packages that do not (yet) expose ``create_transport``.
-BUILTIN_FACTORIES: dict[TransportKind, TransportFactory] = {
-    TransportKind.XIAOMIHUB: _build_xiaomihub,
-    TransportKind.CENTRAL_MIPS: _build_central,
-    TransportKind.CLOUD_HTTP: _build_cloud_http,
-    TransportKind.CLOUD_MQTT: _build_cloud_mqtt,
-    TransportKind.GATEWAY_ROOT: _build_gateway_root,
-}
-
-
 def default_factory(ctx: BuildContext) -> Any:
-    if ctx.kind is TransportKind.MIIO_LAN:
-        mod = _import("unihome.transports.miio_lan")
-        kw = {k: v for k, v in ctx.options.items() if k in _MIIO_KWARGS}
-        return mod.MiioLanTransport(ctx.bus, ctx.devices, **kw)
+    """Build one transport through its package's ``create_transport(kind, bus, options, providers)``.
+
+    A package that cannot be imported, or lacks ``create_transport``, raises
+    :class:`FactoryUnavailable`. ``LookupError`` from a factory (its source vanished, e.g. the
+    cloud session has no OAuth part) is reported the same way."""
     modname = TRANSPORT_MODULES.get(ctx.kind)
     if modname is None:
         raise FactoryUnavailable(f"no transport module for {ctx.kind.value}")
     create = getattr(_import(modname), "create_transport", None)
-    if callable(create):
-        return create(ctx.kind, ctx.bus, ctx.options, ctx.providers)
-    builtin = BUILTIN_FACTORIES.get(ctx.kind)
-    if builtin is None:
+    if not callable(create):
         raise FactoryUnavailable(f"{modname}.create_transport not available")
-    return builtin(ctx)
+    options = dict(ctx.options)
+    if ctx.kind is TransportKind.MIIO_LAN:
+        options["devices"] = list(ctx.devices)
+    try:
+        return create(ctx.kind, ctx.bus, options, ctx.providers)
+    except LookupError as exc:
+        raise SourceUnavailable(str(exc)) from None
 
 
 @dataclass(slots=True)
@@ -264,6 +240,7 @@ class StackParts:
     hub_factory: Callable[..., Any] | None = None        # (bus, router, providers, hub_options) -> hub
     ble_factory: Callable[..., Any] | None = None        # (bus, providers, ble_options) -> adapter
     ble_source_factory: Callable[..., Any] | None = None  # (adapter) -> source with async start/stop
+    platform_registry: Any | None = None                   # unihome.platforms.PlatformRegistry
 
 
 # ---- options -----------------------------------------------------------------
@@ -347,6 +324,8 @@ class Stack:
         self.ble: Any = None
         self.ble_source: Any = None
         self.started = False
+        self.instance_priority: dict[int, int] = {}   # id(transport) -> priority, per instance
+        self.platforms: list[dict[str, Any]] = []      # transports built from options["platforms"]
         self._lock = asyncio.Lock()
 
     # -- detection --------------------------------------------------------
@@ -375,10 +354,22 @@ class Stack:
                 return True, "cloud login present", {"session": session}, []
             return False, "not logged in to the cloud", {}, []
         if kind is TransportKind.XIAOMIHUB:
+            # Any of the hub's channels counts; the transport itself picks link first, MQTT as
+            # fallback. MQTT is probed first so the common case costs a single connect.
             host = str(o["xiaomihub"].get("host") or DEFAULT_XIAOMIHUB_HOST)
             port = int(o["xiaomihub"].get("port") or DEFAULT_XIAOMIHUB_PORT)
+            found_on = {"host": host, "port": port}
             if await self._probe(host, port):
-                return True, f"MQTT port open on {host}:{port}", {"host": host, "port": port}, []
+                return True, f"MQTT port open on {host}:{port}", found_on, []
+            topts = o["transports"].get(kind, {}).get("options", {})
+            if topts.get("link", True) is not False and topts.get("link_enabled", True) is not False:
+                present = p.socket_present or _unix_socket_present
+                for path in topts.get("link_socket_paths") or DEFAULT_LINK_SOCKETS:
+                    if present(str(path)):
+                        return True, f"link socket {path}", found_on, []
+                lport = int(topts.get("link_tcp_port") or DEFAULT_LINK_TCP_PORT)
+                if await self._probe(host, lport):
+                    return True, f"link port open on {host}:{lport}", found_on, []
             return False, f"nothing listening on {host}:{port}", {}, []
         if kind is TransportKind.CENTRAL_MIPS:
             if p.zeroconf is None:
@@ -400,7 +391,8 @@ class Stack:
             return False, "no rooted gateway configured (use the root wizard)", {}, []
         return False, "unsupported kind", {}, []
 
-    async def _build_transport(self, kind: TransportKind, *, only_new: bool) -> Any | None:
+    async def _build_transport(self, kind: TransportKind, *, only_new: bool) -> list[Any]:
+        """Build every instance of ``kind`` whose source was found (one per rooted gateway)."""
         cfg = self.options["transports"].get(kind, {})
         st = self.status.get(kind) or TransportStatus(kind)
         self.status[kind] = st
@@ -408,38 +400,96 @@ class Stack:
         explicit = cfg.get("enabled")
         if explicit is False:
             st.enabled, st.source, st.reason, st.error = False, "config", "switched off", ""
-            return None
+            return []
         if only_new and st.enabled and not st.error:
-            return None
+            return []
         found, reason, extra, devices = await self._detect(kind)
         if explicit is None and not found:
             st.enabled, st.source, st.reason, st.error = False, "none", reason, ""
-            return None
-        topts = {**cfg.get("options", {}), **extra}
-        ctx = BuildContext(kind, self.bus, topts, self.providers, devices)
+            return []
+        base = {**cfg.get("options", {}), **extra}
+        if kind is TransportKind.GATEWAY_ROOT and base.get("gateways"):
+            shared = {k: v for k, v in base.items() if k != "gateways"}
+            # each instance sees its own gateway flat and as ``gateways: [gw]`` (older factories)
+            instances = [{**shared, **dict(gw), "gateways": [dict(gw)]} for gw in base["gateways"]]
+        else:
+            instances = [base]
         factory = self.parts.factories.get(kind, default_factory)
+        providers = self._central_providers(base) if kind is TransportKind.CENTRAL_MIPS else self.providers
+        built: list[Any] = []
+        errors: list[str] = []
+        unavailable: FactoryUnavailable | None = None
+        for topts in instances:
+            prio = topts.pop("priority", None) if kind is TransportKind.GATEWAY_ROOT else None
+            ctx = BuildContext(kind, self.bus, topts, providers, devices)
+            try:
+                transport = await _maybe_await(factory(ctx))
+            except FactoryUnavailable as exc:
+                unavailable = exc
+                continue
+            except Exception as exc:   # one broken transport must not stop the others
+                _LOG.warning("transport %s could not be built: %s", kind.value, type(exc).__name__)
+                errors.append(f"{type(exc).__name__}: {exc}")
+                continue
+            if isinstance(prio, int) and not isinstance(prio, bool):
+                self.instance_priority[id(transport)] = prio
+            built.append(transport)
+        if built:
+            st.enabled, st.source, st.reason = True, ("config" if explicit else "auto"), reason
+            st.error = "; ".join(errors)
+        elif errors:
+            st.enabled, st.source, st.reason, st.error = False, "none", reason, "; ".join(errors)
+        elif isinstance(unavailable, SourceUnavailable):
+            st.enabled, st.source, st.reason, st.error = False, "none", str(unavailable), ""
+        else:
+            st.enabled, st.source, st.reason = False, "none", "transport module not installed"
+            st.error = str(unavailable or "")
+        return built
+
+    def _central_providers(self, topts: Mapping[str, Any]) -> Providers:
+        """Providers whose ``cert`` adds the hub CA: options, stored pin, or TOFU pin."""
         try:
-            transport = await _maybe_await(factory(ctx))
-        except FactoryUnavailable as exc:
-            st.enabled, st.source, st.reason, st.error = False, "none", "transport module not installed", str(exc)
-            return None
-        except Exception as exc:   # one broken transport must not stop the others
-            _LOG.warning("transport %s could not be built: %s", kind.value, type(exc).__name__)
-            st.enabled, st.source, st.reason, st.error = False, "none", reason, f"{type(exc).__name__}: {exc}"
-            return None
-        st.enabled, st.source, st.reason, st.error = True, ("config" if explicit else "auto"), reason, ""
-        return transport
+            from unihome.account_providers import PinningCertProvider
+        except ImportError:
+            return self.providers
+        central = self.options["central"]
+        pins = central.setdefault("pins", {})
+        ca = topts.get("ca_pem") or central.get("ca_pem") or None
+        user_persist = self.providers.persist
+
+        def persist(key: str, value: Any) -> Any:
+            central["pins"] = dict(value)
+            return user_persist(key, value) if user_persist is not None else None
+
+        cert = PinningCertProvider(self.providers.cert, hubs=topts.get("hubs") or (
+            [{"host": topts["host"], "port": topts.get("port")}] if topts.get("host") else []),
+            ca_pem=ca, pins=pins, persist=persist, fetch=self.providers.tls_fetch)
+        return dataclasses.replace(self.providers, cert=cert)
+
+    async def apply_account(self, snapshot: Any, session: Mapping[str, Any] | None = None) -> list[TransportKind]:
+        """A cloud account sync finished: refresh tokens / cert / BLE keys and add new transports."""
+        upd = getattr(self.providers.tokens, "update", None)
+        if callable(upd):
+            upd(snapshot, session)
+        if self.started:
+            self._seed_devices()
+        # running miio LAN transports learn new tokens / ips in place
+        tokens = self.providers.tokens
+        if tokens is not None:
+            fresh = [d for d in tokens.devices() or () if d.ip and d.token]
+            for t in self.transports:
+                add = getattr(t, "add_device", None)
+                if t.kind is TransportKind.MIIO_LAN and callable(add):
+                    for d in fresh:
+                        add(d)
+        return await self.rescan()
 
     async def _build_all(self, *, only_new: bool) -> list[Any]:
         built = []
-        shared: dict[TransportKind, Any] = {}
         for kind in TransportKind:
             if kind is TransportKind.BLE:   # BLE is the adapter below, not a Transport
                 continue
-            t = await self._build_transport(kind, only_new=only_new)
-            if t is not None:
-                built.append(t)
-                shared[kind] = t
+            built.extend(await self._build_transport(kind, only_new=only_new))
         return built
 
     # -- lifecycle --------------------------------------------------------
@@ -501,7 +551,11 @@ class Stack:
             for t in new:
                 self.transports.append(t)
                 if self.router is not None:
-                    self.router.add_transport(t)
+                    prio = self.instance_priority.get(id(t))
+                    if prio is None:
+                        self.router.add_transport(t)
+                    else:
+                        self.router.add_transport(t, priority=prio)
                     if self.started:
                         await t.start()
                 added.append(t.kind)
@@ -524,7 +578,8 @@ class Stack:
         rows = []
         for row in self.status_rows():
             rows.append({**row, **health.get(row["kind"], {})})
-        snap: dict[str, Any] = {"transports": rows, "warnings": list(self.warnings), "started": self.started}
+        snap: dict[str, Any] = {"transports": rows, "warnings": list(self.warnings), "started": self.started,
+                                "platforms": [dict(p) for p in self.platforms]}
         fn = getattr(self.router, "snapshot", None)
         if callable(fn):
             with contextlib.suppress(Exception):
@@ -537,13 +592,18 @@ class Stack:
 # ---- default collaborators (lazy imports of the other lanes) ------------------
 
 def _router_default(transports: list[Any], bus: EventBus, router_options: dict[str, Any],
-                    priorities: dict[TransportKind, int]) -> Any:
+                    priorities: dict[TransportKind, int],
+                    instance_priority: Mapping[int, int] | None = None) -> Any:
     mod = importlib.import_module("unihome.router")
     names = {f.name for f in dataclasses.fields(mod.RouterConfig)}
     kw = {k: v for k, v in router_options.items() if k in names and k != "priority"}
     cfg = mod.RouterConfig(**kw)
     cfg.priority = {**cfg.priority, **priorities}
-    return mod.TransportRouter(transports, bus, config=cfg)
+    router = mod.TransportRouter([], bus, config=cfg)
+    inst = instance_priority or {}
+    for t in transports:
+        router.add_transport(t, priority=inst.get(id(t)))
+    return router
 
 
 def _hub_default(bus: EventBus, router: Any, providers: Providers, hub_options: dict[str, Any]) -> Any:
@@ -562,6 +622,30 @@ def _ble_source_default(adapter: Any) -> Any:
     return mod.BleakSource(adapter) if mod.has_bleak() else None
 
 
+def _build_platforms(stack: Stack) -> list[Any]:
+    """Transports from ``options["platforms"]`` (Aqara and plugins), each with its own priority."""
+    popts = stack.options.get("platforms") or {}
+    if not popts:
+        return []
+    try:
+        mod = importlib.import_module("unihome.platforms")
+        registry = stack.parts.platform_registry or mod.default_registry()
+        rep = mod.build_platform_transports(registry, popts, stack.bus, stack.providers)
+    except ImportError as exc:
+        stack.warnings.append(f"platforms not installed: {exc}")
+        return []
+    out = []
+    for bt in rep.transports:
+        stack.instance_priority[id(bt.transport)] = bt.priority
+        stack.platforms.append({"platform": bt.platform, "transport": bt.spec.name,
+                                "kind": bt.spec.kind.value, "priority": bt.priority,
+                                "host": str(bt.options.get("host", ""))})
+        out.append(bt.transport)
+    stack.warnings.extend(f"platform {m}" for m in rep.errors)
+    stack.warnings.extend(f"platform {m}" for m in rep.skipped if "disabled" not in m)
+    return out
+
+
 async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
                       providers: Providers | None = None, *,
                       parts: StackParts | None = None) -> Stack:
@@ -577,10 +661,15 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
     stack.warnings.extend(warnings)
 
     stack.transports = await stack._build_all(only_new=False)
+    stack.transports.extend(_build_platforms(stack))
     priorities = {k: s.priority for k, s in stack.status.items()}
 
     try:
-        stack.router = (parts.router_factory or _router_default)(stack.transports, bus, opts["router"], priorities)
+        if parts.router_factory is None:
+            stack.router = _router_default(stack.transports, bus, opts["router"], priorities,
+                                           stack.instance_priority)
+        else:
+            stack.router = parts.router_factory(stack.transports, bus, opts["router"], priorities)
         stack.hub = (parts.hub_factory or _hub_default)(bus, stack.router, providers, opts["hub"])
     except ImportError as exc:
         raise RuntimeError(f"core/router modules are not installed: {exc}") from None

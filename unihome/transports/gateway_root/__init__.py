@@ -28,3 +28,30 @@ __all__ = [
     "SshShell",
     "TelnetShell",
 ]
+
+
+_SKIP = {"devices", "res_map", "subscribe_topics"}
+
+
+def create_transport(kind, bus, options=None, providers=None):
+    """GATEWAY_ROOT for ONE rooted gateway. ``options``: :class:`GatewayRootConfig` fields
+    (``host`` required; ``cache_ttl`` etc. pass through). ``gateways: [..]`` takes the first
+    entry, with top-level keys as defaults (the stack builds one transport per gateway)."""
+    import dataclasses
+
+    from unihome.core.types import TransportKind
+
+    if TransportKind(kind) is not TransportKind.GATEWAY_ROOT:
+        raise ValueError(f"gateway_root cannot build {kind}")
+    o = dict(options or {})
+    gws = o.pop("gateways", None) or []
+    if gws:
+        o = {**o, **dict(gws[0])}
+    if not o.get("host"):
+        raise LookupError("no rooted gateway host")
+    names = {f.name for f in dataclasses.fields(GatewayRootConfig)}
+    kw = {k: v for k, v in o.items() if k in names and k not in _SKIP}
+    return GatewayRootTransport(bus, GatewayRootConfig(**kw))
+
+
+__all__.append("create_transport")
