@@ -1,9 +1,16 @@
-"""Daemon configuration: YAML (subset) or JSON file, environment overrides, validation."""
+"""Daemon configuration.
+
+Zero required fields: an empty (or missing) config is valid. Settings are edited in the
+web panel and stored by the daemon in ONE JSON file (atomic write, mode 0600). Environment
+variables override file values at load time and are never written back.
+"""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +18,8 @@ from typing import Any
 
 from unihome.core.types import DEFAULT_PRIORITY, TransportKind
 
-from . import yamlmini
+DEFAULT_PATH = "/config/unihome.json"
+SECRET_MASK = "***"
 
 
 class ConfigError(ValueError):
@@ -21,12 +29,13 @@ class ConfigError(ValueError):
 _NODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _PREFIX_RE = re.compile(r"^[A-Za-z0-9_/-]{1,64}$")
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+LANGUAGES = ("zh", "en")
 
 
 @dataclass(slots=True)
 class MqttConfig:
-    enabled: bool = True
-    host: str = "127.0.0.1"
+    enabled: bool | None = None      # None = auto: on when a broker host is set or found
+    host: str = ""
     port: int = 1883
     username: str | None = None
     password: str | None = None
@@ -79,11 +88,14 @@ class DeviceOverride:
 class Config:
     node_id: str = "unihome"
     log_level: str = "INFO"
+    language: str = "zh"
     mqtt: MqttConfig = field(default_factory=MqttConfig)
     http: HttpConfig = field(default_factory=HttpConfig)
     transports: dict[TransportKind, TransportConfig] = field(default_factory=dict)
     devices: dict[str, DeviceOverride] = field(default_factory=dict)
     initial_refresh: bool = True
+    # runtime only (never persisted): how each running transport was enabled, "config" or "auto"
+    detected: dict[TransportKind, str] = field(default_factory=dict)
 
 
 def _as_map(value: Any, where: str) -> Mapping[str, Any]:
@@ -126,10 +138,10 @@ def _parse_mqtt(m: Mapping[str, Any]) -> MqttConfig:
     _unknown(m, {"enabled", "host", "port", "username", "password", "tls", "tls_insecure",
                  "ca_file", "client_id", "keepalive", "discovery_prefix", "base_topic"}, "mqtt")
     c = MqttConfig()
-    if "enabled" in m:
+    if m.get("enabled") is not None:
         c.enabled = _bool(m["enabled"], "mqtt.enabled")
-    if "host" in m:
-        c.host = _str(m["host"], "mqtt.host")
+    if "host" in m and m["host"] is not None:
+        c.host = _str(m["host"], "mqtt.host").strip()
     if "port" in m:
         c.port = _int(m["port"], "mqtt.port", 1, 65535)
     c.username = _opt_str(m.get("username"), "mqtt.username")
@@ -221,7 +233,7 @@ def _parse_devices(raw: Any) -> dict[str, DeviceOverride]:
 def parse_config(data: Mapping[str, Any] | None, env: Mapping[str, str] | None = None) -> Config:
     """Build a :class:`Config` from a decoded mapping and optional env overrides."""
     m = _as_map(data, "config")
-    _unknown(m, {"node_id", "log_level", "mqtt", "http", "transports", "devices",
+    _unknown(m, {"node_id", "log_level", "language", "mqtt", "http", "transports", "devices",
                  "initial_refresh"}, "config")
     cfg = Config(
         mqtt=_parse_mqtt(_as_map(m.get("mqtt"), "mqtt")),
@@ -233,6 +245,8 @@ def parse_config(data: Mapping[str, Any] | None, env: Mapping[str, str] | None =
         cfg.node_id = _str(m["node_id"], "node_id")
     if "log_level" in m:
         cfg.log_level = _str(m["log_level"], "log_level").upper()
+    if "language" in m:
+        cfg.language = _str(m["language"], "language").lower()
     if "initial_refresh" in m:
         cfg.initial_refresh = _bool(m["initial_refresh"], "initial_refresh")
     _apply_env(cfg, os.environ if env is None else env)
@@ -240,6 +254,8 @@ def parse_config(data: Mapping[str, Any] | None, env: Mapping[str, str] | None =
         raise ConfigError("node_id must match [A-Za-z0-9_-]{1,64}")
     if cfg.log_level not in LOG_LEVELS:
         raise ConfigError(f"log_level must be one of {', '.join(LOG_LEVELS)}")
+    if cfg.language not in LANGUAGES:
+        raise ConfigError(f"language must be one of {', '.join(LANGUAGES)}")
     return cfg
 
 
@@ -269,19 +285,111 @@ def _apply_env(cfg: Config, env: Mapping[str, str]) -> None:
         cfg.http.port = int(v)
     if (v := get("UNIHOME_LOG_LEVEL")):
         cfg.log_level = v.upper()
+    if (v := get("UNIHOME_LANGUAGE")):
+        cfg.language = v.lower()
+
+
+# ---- persistence -------------------------------------------------------------
+
+def default_path(env: Mapping[str, str] | None = None) -> Path:
+    """``UNIHOME_CONFIG``, else /config/unihome.json when /config exists, else ./unihome.json."""
+    e = os.environ if env is None else env
+    if e.get("UNIHOME_CONFIG"):
+        return Path(e["UNIHOME_CONFIG"])
+    return Path(DEFAULT_PATH) if Path(DEFAULT_PATH).parent.is_dir() else Path("unihome.json")
+
+
+def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge ``patch`` into a copy of ``base``. ``None`` deletes a key. Lists replace."""
+    out = copy.deepcopy(base)
+    for k, v in patch.items():
+        if v is None:
+            out.pop(k, None)
+        elif isinstance(v, Mapping) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _strip_masked(patch: Any) -> Any:
+    """Drop values equal to the secret mask so a round-tripped settings form never overwrites secrets."""
+    if isinstance(patch, Mapping):
+        return {k: _strip_masked(v) for k, v in patch.items() if v != SECRET_MASK}
+    return patch
+
+
+class ConfigStore:
+    """Owns ``raw`` (what is on disk) and the parsed :class:`Config` (raw + env overrides)."""
+
+    def __init__(self, path: str | os.PathLike[str] | None, env: Mapping[str, str] | None = None) -> None:
+        self.path = Path(path) if path else None
+        self.env = env
+        self.raw: dict[str, Any] = {}
+        self.cfg = Config()
+
+    @classmethod
+    def load(cls, path: str | os.PathLike[str] | None, env: Mapping[str, str] | None = None) -> ConfigStore:
+        store = cls(path, env)
+        if store.path is not None and store.path.exists():
+            try:
+                data = json.loads(store.path.read_text(encoding="utf-8"))
+            except OSError as exc:
+                raise ConfigError(f"cannot read config {store.path}: {exc.strerror}") from None
+            except ValueError as exc:
+                raise ConfigError(f"cannot parse {store.path.name}: {exc}") from None
+            if not isinstance(data, dict):
+                raise ConfigError("config file must contain a JSON object")
+            store.raw = data
+        store.cfg = parse_config(store.raw, env)
+        return store
+
+    def update(self, patch: Mapping[str, Any], *, persist: bool = True) -> Config:
+        """Validate ``raw + patch`` and write it. Nothing changes when validation fails."""
+        merged = _deep_merge(self.raw, _strip_masked(dict(patch)))
+        cfg = parse_config(merged, self.env)      # raises ConfigError before anything is written
+        if persist:
+            self._write(merged)
+        self.raw, self.cfg = merged, cfg
+        return cfg
+
+    def _write(self, data: Mapping[str, Any]) -> None:
+        if self.path is None:
+            return
+        text = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".unihome-", suffix=".tmp", dir=self.path.parent)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, self.path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except OSError as exc:
+            raise ConfigError(f"cannot write config {self.path}: {exc.strerror}") from None
+
+    def public(self) -> dict[str, Any]:
+        """The file contents with secrets masked, for the settings page."""
+        out = copy.deepcopy(self.raw)
+        for section, key in (("mqtt", "password"), ("http", "token")):
+            if isinstance(out.get(section), dict) and out[section].get(key):
+                out[section][key] = SECRET_MASK
+        for tc in out.get("transports", {}).values() if isinstance(out.get("transports"), dict) else []:
+            if isinstance(tc, dict) and isinstance(tc.get("options"), dict):
+                for k in list(tc["options"]):
+                    if re.search(r"token|secret|pass|key|cert", k, re.I) and tc["options"][k]:
+                        tc["options"][k] = SECRET_MASK
+        return out
 
 
 def load_config(path: str | os.PathLike[str] | None, env: Mapping[str, str] | None = None) -> Config:
-    """Load ``path`` (``.json`` or YAML subset). ``None`` means defaults plus env."""
-    if path is None:
-        return parse_config({}, env)
-    p = Path(path)
-    try:
-        text = p.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigError(f"cannot read config {p}: {exc.strerror}") from None
-    try:
-        data = json.loads(text) if p.suffix.lower() == ".json" else yamlmini.loads(text)
-    except (ValueError, yamlmini.YamlError) as exc:
-        raise ConfigError(f"cannot parse {p.name}: {exc}") from None
-    return parse_config(data, env)
+    """Convenience: parsed config only. ``None`` or a missing file means defaults plus env."""
+    return ConfigStore.load(path, env).cfg
