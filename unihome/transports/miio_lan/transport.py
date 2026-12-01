@@ -68,6 +68,7 @@ class _Dev:
     online: bool | None = None
     legacy: bool | None = None   # None = unknown, True = use get_prop
     legacy_map: dict[tuple[int, int], str] = field(default_factory=dict)
+    legacy_rules: dict[tuple[int, int], Any] = field(default_factory=dict)   # miio2miot (PARITY P1-8)
     parallel_ok: bool = True     # False after a parallel batched get timed out (perf H5)
     # LAN push (P1-4)
     subscribed: bool = False
@@ -236,6 +237,14 @@ class MiioLanTransport(Transport):
                    ids=itertools.count(random.randint(1, 1000)),
                    legacy=True if info.extra.get("miio_legacy") else None,
                    legacy_map=_legacy_map(info))
+        if not dev.legacy_map:
+            # PARITY P1-8: shipped miio -> MIoT map for this model (hass-xiaomi-miot data)
+            from unihome.core.customizes.miio2miot import for_model
+
+            mm = for_model(info.model)
+            if mm is not None:
+                dev.legacy_rules = dict(mm.rules)
+                dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
         self._devs[info.did] = dev
         self._by_addr[addr] = dev
         if self.subscribe:
@@ -601,7 +610,9 @@ class MiioLanTransport(Transport):
             values = result if isinstance(result, list) else []
             for j, k in enumerate(chunk):
                 if j < len(values):
-                    out[k] = PropValue(key=k, value=values[j], source=self.kind)
+                    rule = dev.legacy_rules.get((k.siid, k.piid))
+                    v = rule.decode(values[j]) if rule is not None else values[j]
+                    out[k] = PropValue(key=k, value=v, source=self.kind)
                 else:
                     out[k] = PropValue(key=k, value=None, code=CODE_MISSING, source=self.kind)
         return out
@@ -615,13 +626,19 @@ class MiioLanTransport(Transport):
 
         async def one(dev: _Dev, vals: list[PropValue]) -> list[PropValue]:
             if dev.legacy:
-                raise NotSupported(f"miio {dev.info.did}: legacy device, no MIoT set")
+                return await self._set_legacy(dev, vals)
             res: list[PropValue] = []
             for i in range(0, len(vals), BATCH):
                 chunk = vals[i:i + BATCH]
                 params = [{"did": dev.info.did, "siid": v.key.siid, "piid": v.key.piid,
                            "value": v.value} for v in chunk]
-                result = await self._request(dev, "set_properties", params)
+                try:
+                    result = await self._request(dev, "set_properties", params)
+                except MiioError as exc:
+                    if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_rules:
+                        dev.legacy = True          # first contact was a write: learn it here
+                        return await self._set_legacy(dev, vals)
+                    raise
                 got = self._match(dev, [v.key for v in chunk], result, with_value=False)
                 for v in chunk:
                     pv = got[v.key]
@@ -632,6 +649,30 @@ class MiioLanTransport(Transport):
         parts = await asyncio.gather(*(one(devs[d], vs) for d, vs in by_dev.items()))
         queue = {d: iter(p) for d, p in zip(by_dev, parts)}
         return [next(queue[v.key.did]) for v in values]
+
+    async def _set_legacy(self, dev: _Dev, vals: list[PropValue]) -> list[PropValue]:
+        """Legacy write through the model's miio setter (PARITY P1-8)."""
+        plans = []
+        for v in vals:
+            rule = dev.legacy_rules.get((v.key.siid, v.key.piid))
+            plans.append(rule.encode(v.value) if rule is not None else None)
+        if not any(plans):
+            raise NotSupported(f"miio {dev.info.did}: legacy device, no setter for these properties")
+        res: list[PropValue] = []
+        for v, plan in zip(vals, plans):
+            if plan is None:
+                res.append(PropValue(key=v.key, value=v.value, code=CODE_UNMAPPED, source=self.kind))
+                continue
+            method, params = plan
+            try:
+                result = await self._request(dev, method, params)
+            except TransportError as exc:
+                res.append(PropValue(key=v.key, value=v.value, code=getattr(exc, "code", None) or -1,
+                                     source=self.kind))
+                continue
+            ok = result == "ok" or (isinstance(result, list) and result[:1] == ["ok"]) or result == 0
+            res.append(PropValue(key=v.key, value=v.value, code=0 if ok else -1, source=self.kind))
+        return res
 
     async def call_action(self, call: ActionCall) -> dict:
         dev = self._devs_for([call.did])[call.did]
