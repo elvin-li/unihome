@@ -56,3 +56,32 @@ def test_redact_nested_and_free_text():
     assert FAKE_TOKEN not in out["msg"]
     assert out["central"]["key_pem"] == REDACTED
     assert out["empty_token"]["token"] is None
+
+
+async def test_diagnostics_include_router_stats_and_mask_ips(hass, harness):
+    harness.add(TransportKind.XIAOMIHUB, [light_info(token=FAKE_TOKEN)], state={("1001", 2, 1): True})
+    harness.probe_open.add(("127.0.0.1", 1883))
+    entry = await harness.setup(options={"ble_bindkeys": {"A4:C1:38:00:00:01": FAKE_BINDKEY}})
+    lamp = harness.entities(entry)["1001_light_2"]
+    await lamp.async_turn_on()                 # one routed write -> router metrics
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert FAKE_BINDKEY not in json.dumps(diag, default=str)
+    assert diag["entry"]["options"]["ble_bindkeys"] == REDACTED
+    assert any(p["name"] == "xiaomihub" for p in diag["paths"])
+    assert "xiaomihub" in diag["status"]["router_metrics"]
+    dev = diag["devices"][0]
+    assert dev["ip"] == "192.0.2.x"
+    assert dev["route"]["path"] == "xiaomihub"
+    assert dev["path_metrics"]["xiaomihub"]["ok"] >= 1
+    from homeassistant.helpers import device_registry as dr
+
+    d = dr.async_get(hass).async_get_device({(DOMAIN, "1001")})
+    one = await async_get_device_diagnostics(hass, entry, d)
+    assert one["customizes"]["matched"] in (True, False)
+    assert any(e["entity_key"] == "light_2" for e in one["entity_list"])
+
+
+def test_redact_counts_stay_and_macs_go():
+    out = redact({"with_token": 3, "note": "seen AA:BB:CC:00:11:22", "host": "10.1.2.3", "my_token": "abc"})
+    assert out["with_token"] == 3 and "AA:BB" not in out["note"]
+    assert out["host"] == "10.1.2.x" and out["my_token"] == REDACTED
