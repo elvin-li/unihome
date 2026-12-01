@@ -1,0 +1,94 @@
+"""Constants for the UniHome Home Assistant integration."""
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+DOMAIN = "unihome"
+
+CONF_MODE = "mode"
+MODE_CLOUD = "cloud"
+MODE_LOCAL = "local"
+
+PANEL_URL_PATH = "unihome"
+PANEL_ELEMENT = "unihome-panel"
+PANEL_STATIC_URL = "/unihome_static"
+PANEL_ICON = "mdi:home-lightning-bolt"
+PANEL_TITLE = "UniHome"
+
+SERVICE_SEND_COMMAND = "send_command"
+SERVICE_CALL_ACTION = "call_action"
+SERVICE_SET_PROPERTY = "set_property"
+SERVICE_GET_PROPERTY = "get_property"
+SERVICE_REQUEST_API = "request_api"
+SERVICES = (SERVICE_SEND_COMMAND, SERVICE_CALL_ACTION, SERVICE_SET_PROPERTY,
+            SERVICE_GET_PROPERTY, SERVICE_REQUEST_API)
+
+# gwroot lane: real root runs need this exact word typed by the user
+ROOT_CONFIRM_WORD = "I-UNDERSTAND"
+
+PLATFORMS: tuple[str, ...] = (
+    "switch",
+    "light",
+    "sensor",
+    "binary_sensor",
+    "climate",
+    "fan",
+    "cover",
+    "number",
+    "select",
+    "button",
+    "lock",
+    "vacuum",
+    "humidifier",
+    "event",
+)
+
+TRANSPORT_KINDS: tuple[str, ...] = (
+    "xiaomihub",
+    "gateway_root",
+    "central_mips",
+    "miio_lan",
+    "cloud_mqtt",
+    "cloud_http",
+)
+
+CLOUD_REGIONS: tuple[str, ...] = ("cn", "de", "sg", "us", "ru", "i2")
+LOG_LEVELS: tuple[str, ...] = ("debug", "info", "warning", "error")
+
+# Every setting has a default. Stored in ConfigEntry.options, edited only in the panel.
+DEFAULT_OPTIONS: dict[str, Any] = {
+    # enabled: None = auto (turns on when its source is found), True/False = forced
+    "transports": {k: {"enabled": None} for k in TRANSPORT_KINDS},
+    "cloud_region": "cn",
+    "poll_interval": 60,
+    "xiaomihub": {"host": "", "mqtt_port": 0},   # empty host / 0 port = auto
+    "central_hosts": [],                        # filled by HA zeroconf discovery (browse only)
+    "gateways": [],                             # rooted gateways, filled by the root wizard
+    "ble_local_radio": False,                   # scan with this host's own BLE adapter (bleak)
+    "bindkeys": {},                             # mac -> hex key (secret)
+    "log_level": "info",
+}
+
+# settings_set accepts only these keys; types checked in websocket.py
+SETTING_KEYS = tuple(DEFAULT_OPTIONS)
+SECRET_SETTING_KEYS = ("bindkeys",)
+
+LOG_BUFFER = 500
+PUSH_COALESCE_S = 0.25
+
+
+def merged_options(options: dict[str, Any] | None) -> dict[str, Any]:
+    """Defaults deep-merged with stored options (one level for dict settings)."""
+    out = copy.deepcopy(DEFAULT_OPTIONS)
+    for k, v in (options or {}).items():
+        if isinstance(out.get(k), dict) and isinstance(v, dict):
+            if k == "transports":
+                for kind, tv in v.items():
+                    if isinstance(tv, dict):
+                        out[k].setdefault(kind, {}).update(tv)
+            else:
+                out[k].update(v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out

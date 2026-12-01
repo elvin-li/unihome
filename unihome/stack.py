@@ -154,20 +154,106 @@ class FactoryUnavailable(RuntimeError):
     """The lane that implements this transport is not installed (yet)."""
 
 
+def _import(modname: str) -> Any:
+    try:
+        return importlib.import_module(modname)
+    except ImportError as exc:
+        raise FactoryUnavailable(f"{modname} not available ({exc})") from None
+
+
+class _CertAdapter:
+    """Turns the sync :class:`CertProvider` into the central lane's async ``get_certs()``."""
+
+    def __init__(self, provider: CertProvider | None, unavailable: type[Exception]) -> None:
+        self._p = provider
+        self._unavailable = unavailable
+
+    async def get_certs(self) -> Any:
+        bundle = self._p.central_cert() if self._p is not None else None
+        if bundle is None:
+            raise self._unavailable("no central-hub client certificate yet")
+        return bundle
+
+
+def _build_xiaomihub(ctx: BuildContext) -> Any:
+    mod = _import("unihome.transports.xiaomihub")
+    o = dict(ctx.options)
+    host, port = o.pop("host", ""), o.pop("port", None)
+    if host and host not in ("127.0.0.1", "localhost", "::1"):
+        o.setdefault("host", host)
+    if isinstance(port, int) and not isinstance(port, bool):
+        rest = tuple(p for p in (o.get("mqtt_ports") or (1883, 18883)) if p != port)
+        o["mqtt_ports"] = (port, *rest)     # the configured / detected port is tried first
+    return mod.XiaomiHubTransport(ctx.bus, mod.XhubConfig.from_dict(o))
+
+
+def _build_central(ctx: BuildContext) -> Any:
+    mod = _import("unihome.transports.central_mips")
+    o = dict(ctx.options)
+    hubs = o.pop("hubs", None) or []
+    if hubs and not o.get("host"):
+        o["host"], o["port"] = hubs[0]["host"], hubs[0]["port"]
+    cert = ctx.providers.cert
+    if cert is not None and hasattr(cert, "get_certs"):
+        provider = cert
+    else:
+        provider = _CertAdapter(cert, mod.CertsUnavailable)
+    return mod.CentralMipsTransport(ctx.bus, mod.CentralMipsConfig.from_dict(o), cert_provider=provider)
+
+
+def _build_cloud_http(ctx: BuildContext) -> Any:
+    mod = _import("unihome.transports.cloud")
+    session = ctx.options.get("session") or {}
+    api = session.get("api") if isinstance(session, Mapping) else None
+    if api is None:
+        raise FactoryUnavailable("cloud session has no API object")
+    return mod.CloudHttpTransport(ctx.bus, api)
+
+
+def _build_cloud_mqtt(ctx: BuildContext) -> Any:
+    mod = _import("unihome.transports.cloud")
+    session = ctx.options.get("session") or {}
+    oauth = session.get("oauth") if isinstance(session, Mapping) else None
+    if oauth is None:
+        # cloud push needs the OAuth login; a QR (legacy) login only gives the HTTP API
+        raise FactoryUnavailable("cloud push needs an OAuth login")
+    return mod.CloudMqttTransport(ctx.bus, oauth)
+
+
+def _build_gateway_root(ctx: BuildContext) -> Any:
+    mod = _import("unihome.transports.gateway_root")
+    gws = ctx.options.get("gateways") or []
+    gw = gws[0]
+    names = {f.name for f in dataclasses.fields(mod.GatewayRootConfig)}
+    kw = {k: v for k, v in gw.items() if k in names and k not in ("devices", "res_map", "subscribe_topics")}
+    return mod.GatewayRootTransport(ctx.bus, mod.GatewayRootConfig(**kw))
+
+
+#: Constructors for transport packages that do not (yet) expose ``create_transport``.
+BUILTIN_FACTORIES: dict[TransportKind, TransportFactory] = {
+    TransportKind.XIAOMIHUB: _build_xiaomihub,
+    TransportKind.CENTRAL_MIPS: _build_central,
+    TransportKind.CLOUD_HTTP: _build_cloud_http,
+    TransportKind.CLOUD_MQTT: _build_cloud_mqtt,
+    TransportKind.GATEWAY_ROOT: _build_gateway_root,
+}
+
+
 def default_factory(ctx: BuildContext) -> Any:
     if ctx.kind is TransportKind.MIIO_LAN:
-        try:
-            mod = importlib.import_module("unihome.transports.miio_lan")
-        except ImportError as exc:
-            raise FactoryUnavailable(f"unihome.transports.miio_lan not available ({exc})") from None
+        mod = _import("unihome.transports.miio_lan")
         kw = {k: v for k, v in ctx.options.items() if k in _MIIO_KWARGS}
         return mod.MiioLanTransport(ctx.bus, ctx.devices, **kw)
-    modname = TRANSPORT_MODULES[ctx.kind]
-    try:
-        create = importlib.import_module(modname).create_transport
-    except (ImportError, AttributeError) as exc:
-        raise FactoryUnavailable(f"{modname}.create_transport not available ({exc})") from None
-    return create(ctx.kind, ctx.bus, ctx.options, ctx.providers)
+    modname = TRANSPORT_MODULES.get(ctx.kind)
+    if modname is None:
+        raise FactoryUnavailable(f"no transport module for {ctx.kind.value}")
+    create = getattr(_import(modname), "create_transport", None)
+    if callable(create):
+        return create(ctx.kind, ctx.bus, ctx.options, ctx.providers)
+    builtin = BUILTIN_FACTORIES.get(ctx.kind)
+    if builtin is None:
+        raise FactoryUnavailable(f"{modname}.create_transport not available")
+    return builtin(ctx)
 
 
 @dataclass(slots=True)
@@ -348,6 +434,8 @@ class Stack:
         built = []
         shared: dict[TransportKind, Any] = {}
         for kind in TransportKind:
+            if kind is TransportKind.BLE:   # BLE is the adapter below, not a Transport
+                continue
             t = await self._build_transport(kind, only_new=only_new)
             if t is not None:
                 built.append(t)
@@ -362,6 +450,7 @@ class Stack:
             self.started = True
             if self.hub is not None:
                 await _maybe_await(self.hub.start())     # subscribe before transports publish devices
+                self._seed_devices()
             if self.router is not None:
                 await _maybe_await(self.router.start())
             if self.ble_source is not None:
@@ -371,6 +460,22 @@ class Stack:
                     self.warnings.append(f"local BLE radio not started: {type(exc).__name__}")
                     _LOG.info("local BLE radio not started: %s", type(exc).__name__)
                     self.ble_source = None
+
+    def _seed_devices(self) -> None:
+        """Known devices (name, room, parent) from the token provider, before any transport speaks.
+
+        Merged with no source, so every transport report outranks it. Tokens stay in DeviceInfo
+        only (never logged)."""
+        merge = getattr(self.hub, "merge_devices", None)
+        if self.providers.tokens is None or not callable(merge):
+            return
+        try:
+            devices = list(self.providers.tokens.devices() or ())
+        except Exception as exc:
+            self.warnings.append(f"token provider failed: {type(exc).__name__}")
+            return
+        if devices:
+            merge(None, devices)
 
     async def stop(self) -> None:
         async with self._lock:

@@ -1,0 +1,180 @@
+"""HA services: set_property, get_property, call_action, send_command, request_api.
+
+Every service goes through the running stack (core Hub -> router -> fastest transport), except
+``send_command`` (raw miio method on a transport that offers ``request``) and ``request_api``
+(raw cloud API call, admins only). Results come back as service responses.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
+
+from . import stack_adapter as sa
+from .const import (
+    DOMAIN,
+    SERVICE_CALL_ACTION,
+    SERVICE_GET_PROPERTY,
+    SERVICE_REQUEST_API,
+    SERVICE_SEND_COMMAND,
+    SERVICE_SET_PROPERTY,
+    SERVICES,
+)
+
+_LOG = logging.getLogger(__name__)
+
+_DID = vol.Required("did")
+SCHEMAS: dict[str, vol.Schema] = {
+    SERVICE_SET_PROPERTY: vol.Schema({_DID: str, vol.Required("siid"): int, vol.Required("piid"): int,
+                                      vol.Required("value"): object}),
+    SERVICE_GET_PROPERTY: vol.Schema({_DID: str, vol.Required("siid"): int, vol.Required("piid"): int}),
+    SERVICE_CALL_ACTION: vol.Schema({_DID: str, vol.Required("siid"): int, vol.Required("aiid"): int,
+                                     vol.Optional("params", default=[]): list}),
+    SERVICE_SEND_COMMAND: vol.Schema({_DID: str, vol.Required("method"): str,
+                                      vol.Optional("params"): object}),
+    SERVICE_REQUEST_API: vol.Schema({vol.Required("path"): str, vol.Optional("data", default={}): dict}),
+}
+
+
+def get_runtime(hass: HomeAssistant) -> Any:
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        rt = getattr(entry, "runtime_data", None)
+        if rt is not None:
+            return rt
+    raise HomeAssistantError("UniHome is not loaded")
+
+
+def _int(data: dict, key: str) -> int:
+    v = data.get(key)
+    if isinstance(v, bool):
+        raise HomeAssistantError(f"{key} must be an integer")
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        raise HomeAssistantError(f"{key} must be an integer") from None
+    if not 0 < n < 1000:
+        raise HomeAssistantError(f"{key} out of range")
+    return n
+
+
+def _device(rt: Any, data: dict) -> str:
+    did = str(data.get("did") or "")
+    if rt.hub.device(did) is None:
+        raise HomeAssistantError(f"unknown UniHome device {did!r}")
+    return did
+
+
+def _jsonable(v: Any) -> Any:
+    if isinstance(v, (str, int, float, bool)) or v is None:
+        return v
+    if isinstance(v, dict):
+        return {str(k): _jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_jsonable(x) for x in v]
+    return str(v)
+
+
+async def _set_property(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    rt = get_runtime(hass)
+    did = _device(rt, call.data)
+    siid, piid = _int(call.data, "siid"), _int(call.data, "piid")
+    await rt.async_set(did, {(siid, piid): call.data.get("value")})
+    return {"did": did, "siid": siid, "piid": piid, "code": 0}
+
+
+async def _get_property(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    rt = get_runtime(hass)
+    did = _device(rt, call.data)
+    siid, piid = _int(call.data, "siid"), _int(call.data, "piid")
+    try:
+        pv = (await rt.hub.get_props([sa.prop_key(did, siid, piid)]))[0]
+    except Exception as e:
+        raise HomeAssistantError(f"UniHome: read failed on {did}: {type(e).__name__}") from e
+    return {"did": did, "siid": siid, "piid": piid, "value": _jsonable(pv.value), "code": pv.code,
+            "source": sa.kind_str(pv.source) if pv.source is not None else None}
+
+
+async def _call_action(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    rt = get_runtime(hass)
+    did = _device(rt, call.data)
+    siid, aiid = _int(call.data, "siid"), _int(call.data, "aiid")
+    params = call.data.get("params") or []
+    if not isinstance(params, (list, tuple)):
+        raise HomeAssistantError("params must be a list")
+    res = await rt.async_action(did, siid, aiid, tuple(params))
+    return {"did": did, "siid": siid, "aiid": aiid, "result": _jsonable(res)}
+
+
+async def _send_command(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    rt = get_runtime(hass)
+    did = _device(rt, call.data)
+    method = str(call.data.get("method") or "").strip()
+    if not method or len(method) > 64:
+        raise HomeAssistantError("method is required")
+    for t in rt.stack.transports:
+        req = getattr(t, "request", None)
+        if callable(req) and t.can_reach(did):
+            try:
+                res = await req(did, method, call.data.get("params"))
+            except Exception as e:
+                raise HomeAssistantError(f"UniHome: {method} failed on {did}: {type(e).__name__}") from e
+            return {"did": did, "method": method, "via": sa.kind_str(t.kind), "result": _jsonable(res)}
+    raise HomeAssistantError(f"no transport can send raw commands to {did} (needs a miio token)")
+
+
+async def _request_api(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    user_id = getattr(call.context, "user_id", None)
+    if user_id is not None:
+        user = await hass.auth.async_get_user(user_id)
+        if user is None or not user.is_admin:
+            raise Unauthorized()
+    rt = get_runtime(hass)
+    session = rt.account.cloud() if rt.account is not None else None
+    api = (session or {}).get("api")
+    if api is None:
+        raise HomeAssistantError("not logged in to the Xiaomi cloud")
+    path = str(call.data.get("path") or "")
+    if not path.startswith("/") or ".." in path or "://" in path or len(path) > 200:
+        raise HomeAssistantError("path must be an API path such as /home/device_list")
+    data = call.data.get("data") or {}
+    if not isinstance(data, dict):
+        raise HomeAssistantError("data must be an object")
+    fn = getattr(api, "request", None) or getattr(api, "_call", None)
+    if not callable(fn):
+        raise HomeAssistantError("this cloud login does not support raw requests")
+    try:
+        res = await fn(path, data)
+    except Exception as e:
+        raise HomeAssistantError(f"cloud request failed: {type(e).__name__}") from e
+    return {"path": path, "result": _jsonable(res)}
+
+
+HANDLERS = {
+    SERVICE_SET_PROPERTY: (_set_property, SupportsResponse.OPTIONAL),
+    SERVICE_GET_PROPERTY: (_get_property, SupportsResponse.ONLY),
+    SERVICE_CALL_ACTION: (_call_action, SupportsResponse.OPTIONAL),
+    SERVICE_SEND_COMMAND: (_send_command, SupportsResponse.OPTIONAL),
+    SERVICE_REQUEST_API: (_request_api, SupportsResponse.OPTIONAL),
+}
+
+
+def async_register_services(hass: HomeAssistant) -> None:
+    if hass.services.has_service(DOMAIN, SERVICE_SET_PROPERTY):
+        return
+    for name in SERVICES:
+        func, supports = HANDLERS[name]
+
+        async def _handler(call: ServiceCall, _f=func, _name=name) -> Any:
+            res = await _f(hass, call)
+            return res if getattr(call, "return_response", False) else None
+
+        hass.services.async_register(DOMAIN, name, _handler, schema=SCHEMAS[name],
+                                     supports_response=supports)
+
+
+def async_unregister_services(hass: HomeAssistant) -> None:
+    for name in SERVICES:
+        hass.services.async_remove(DOMAIN, name)

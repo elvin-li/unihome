@@ -1,0 +1,98 @@
+"""One-step config flow (cloud login or local only) and browse-only zeroconf discovery."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import pytest
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.data_entry_flow import AbortFlow
+
+from custom_components.unihome.config_flow import UniHomeConfigFlow
+
+from .conftest import DOMAIN
+
+
+def make_flow(hass) -> UniHomeConfigFlow:
+    flow = UniHomeConfigFlow()
+    flow.hass = hass
+    flow.context = {}
+    return flow
+
+
+async def test_form_has_single_mode_field(hass):
+    res = await make_flow(hass).async_step_user()
+    assert res["type"] == "form" and res["step_id"] == "user"
+    assert [getattr(k, "key", k) for k in res["data_schema"].schema] == ["mode"]
+
+
+@pytest.mark.parametrize("mode", ["cloud", "local"])
+async def test_create_entry(hass, mode):
+    res = await make_flow(hass).async_step_user({"mode": mode})
+    assert res["type"] == "create_entry"
+    assert res["data"] == {"mode": mode}
+    assert res["options"] == {}
+    assert res["unique_id"] == DOMAIN
+
+
+async def test_invalid_mode(hass):
+    res = await make_flow(hass).async_step_user({"mode": "weird"})
+    assert res["errors"] == {"base": "invalid_mode"}
+
+
+async def test_single_instance(hass):
+    hass.config_entries.entries["x"] = ConfigEntry(DOMAIN, data={"mode": "local"}, unique_id=DOMAIN)
+    res = await make_flow(hass).async_step_user()
+    assert res == {"type": "abort", "reason": "single_instance_allowed"}
+
+
+@dataclass
+class Discovery:
+    host: str
+    port: int
+    name: str = "central._miot-central._tcp.local."
+
+
+async def test_zeroconf_adds_central_host_to_existing_entry(hass):
+    entry = ConfigEntry(DOMAIN, data={"mode": "local"}, unique_id=DOMAIN)
+    hass.config_entries.entries[entry.entry_id] = entry
+    res = await make_flow(hass).async_step_zeroconf(Discovery("192.0.2.30", 8883))
+    assert res["reason"] == "already_configured"
+    assert entry.options["central_hosts"] == [{"host": "192.0.2.30", "port": 8883}]
+    await make_flow(hass).async_step_zeroconf(Discovery("192.0.2.30", 8883))
+    assert len(entry.options["central_hosts"]) == 1
+
+
+async def test_zeroconf_new_install_shows_the_one_step_form(hass):
+    flow = make_flow(hass)
+    res = await flow.async_step_zeroconf(Discovery("192.0.2.30", 8883))
+    assert res["type"] == "form"
+    res = await flow.async_step_user({"mode": "local"})
+    assert res["options"] == {"central_hosts": [{"host": "192.0.2.30", "port": 8883}]}
+
+
+async def test_zeroconf_without_host(hass):
+    res = await make_flow(hass).async_step_zeroconf(Discovery("", 0))
+    assert res["reason"] == "no_host"
+
+
+async def test_unique_id_guard(hass):
+    flow = make_flow(hass)
+    hass.config_entries.entries["y"] = ConfigEntry(DOMAIN, unique_id=DOMAIN)
+    await flow.async_set_unique_id(DOMAIN)
+    with pytest.raises(AbortFlow):
+        flow._abort_if_unique_id_configured()
+
+
+def test_manifest_and_strings():
+    import json
+    from pathlib import Path
+
+    base = Path(__file__).parents[2] / "custom_components" / "unihome"
+    man = json.loads((base / "manifest.json").read_text())
+    assert man["config_flow"] is True and man["domain"] == DOMAIN
+    assert man["zeroconf"] == ["_miot-central._tcp.local."]
+    for name in ("strings.json", "translations/en.json", "translations/zh-Hans.json"):
+        doc = json.loads((base / name).read_text(encoding="utf-8"))
+        assert set(doc["services"]) == {"send_command", "call_action", "set_property",
+                                        "get_property", "request_api"}
+        assert "user" in doc["config"]["step"]
