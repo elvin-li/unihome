@@ -1,0 +1,122 @@
+{
+ "type": "urn:miot-spec-v2:device:curtain:0000A00C:fake-curtain1:1",
+ "description": "Curtain",
+ "services": [
+  {
+   "iid": 1,
+   "type": "urn:miot-spec-v2:service:device-information:00000001:fake:1",
+   "description": "Device Information",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:manufacturer:00000001:fake:1",
+     "description": "Manufacturer",
+     "format": "string",
+     "access": [
+      "read"
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:model:00000002:fake:1",
+     "description": "Model",
+     "format": "string",
+     "access": [
+      "read"
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 2,
+   "type": "urn:miot-spec-v2:service:curtain:00000002:fake:1",
+   "description": "Curtain",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:motor-control:00000001:fake:1",
+     "description": "Motor Control",
+     "format": "uint8",
+     "access": [
+      "write"
+     ],
+     "value-list": [
+      {
+       "value": 0,
+       "description": "Pause"
+      },
+      {
+       "value": 1,
+       "description": "Open"
+      },
+      {
+       "value": 2,
+       "description": "Close"
+      }
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:current-position:00000002:fake:1",
+     "description": "Current Position",
+     "format": "uint8",
+     "access": [
+      "read",
+      "notify"
+     ],
+     "unit": "percentage",
+     "value-range": [
+      0,
+      100,
+      1
+     ]
+    },
+    {
+     "iid": 3,
+     "type": "urn:miot-spec-v2:property:target-position:00000003:fake:1",
+     "description": "Target Position",
+     "format": "uint8",
+     "access": [
+      "read",
+      "write",
+      "notify"
+     ],
+     "unit": "percentage",
+     "value-range": [
+      0,
+      100,
+      1
+     ]
+    },
+    {
+     "iid": 4,
+     "type": "urn:miot-spec-v2:property:status:00000004:fake:1",
+     "description": "Status",
+     "format": "uint8",
+     "access": [
+      "read",
+      "notify"
+     ],
+     "value-list": [
+      {
+       "value": 0,
+       "description": "Stopped"
+      },
+      {
+       "value": 1,
+       "description": "Opening"
+      },
+      {
+       "value": 2,
+       "description": "Closing"
+      }
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  }
+ ]
+}
