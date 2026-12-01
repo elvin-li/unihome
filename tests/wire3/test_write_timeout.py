@@ -313,7 +313,19 @@ def three(bus, config):
     return mk(bus, (K.XIAOMIHUB, {"reach": dids}), (K.MIIO_LAN, {"reach": dids}), config=config)
 
 
-async def test_hung_hub_costs_one_stall_not_one_per_device(bus):
+K3 = PropKey("d3", 2, 1)
+
+
+async def _cut_reads(r, hub, *keys):
+    for k in keys:
+        feed(r, hub, k.did, "read", 1.0, n=5)
+    hub.delay = 30.0
+    for k in keys:
+        (pv,) = await r.get_props([k])
+        assert pv.source is K.MIIO_LAN
+
+
+async def test_hung_hub_costs_two_stalls_not_one_per_device(bus):
     r, (hub, miio) = three(bus, fast(attempt_timeout=2.0))
     for d in ("d1", "d2", "d3"):
         feed(r, hub, d, "write", 1.0, n=5)
@@ -322,38 +334,73 @@ async def test_hung_hub_costs_one_stall_not_one_per_device(bus):
     for d in ("d1", "d2", "d3"):
         (pv,) = await write(r, 1, key=PropKey(d, 2, 1))
         assert pv.source is K.MIIO_LAN
-    assert time.monotonic() - t0 < 0.2                         # one 0.05 s stall in total
-    assert len(sets(hub, "d1")) == 1 and sets(hub, "d2") == [] and sets(hub, "d3") == []
-    ex = r.explain("d2")["ops"]["read"]["paths"]
+    assert time.monotonic() - t0 < 0.2                         # two 0.05 s stalls in total
+    assert len(sets(hub, "d1")) == 1 and len(sets(hub, "d2")) == 1 and sets(hub, "d3") == []
+    ex = r.explain("d3")["ops"]["read"]["paths"]
     assert ex[-1]["name"] == "xiaomihub" and "stalled" in ex[-1]["why"]
 
 
-async def test_pending_attempt_past_threshold_puts_path_last(bus):
-    # d1 reaches only the hub, so its read is not cut: it stays pending at the cap
+async def test_one_quiet_device_does_not_push_a_shared_path_back(bus):
+    # miio LAN reaches every device directly: d1 going quiet says nothing about d2
+    r, (hub, miio) = three(bus, fast(attempt_timeout=2.0))
+    await _cut_reads(r, hub, KEY)
+    assert r.candidates("d2")[0] is hub                        # others keep the path
+    assert r.candidates("d1")[0] is miio                       # the quiet device moves on
+    ex = r.explain("d1")["ops"]["read"]["paths"]
+    assert ex[-1]["name"] == "xiaomihub" and "stalled" in ex[-1]["why"]
+
+
+async def test_devices_already_failing_do_not_stall_the_path(bus):
+    r, (hub, miio) = three(bus, fast(attempt_timeout=2.0))
+    for d in ("d1", "d3"):
+        r._breaker(hub, d).record_failure()                    # offline before this attempt
+    await _cut_reads(r, hub, KEY, K3)
+    assert r.candidates("d2")[0] is hub
+
+
+async def test_stall_min_devices_one_restores_the_single_device_rule(bus):
+    r, (hub, miio) = three(bus, fast(attempt_timeout=2.0, stall_min_devices=1))
+    await _cut_reads(r, hub, KEY)
+    assert r.candidates("d2")[0] is miio
+
+
+async def test_pending_attempts_past_threshold_put_path_last(bus):
+    # d1 and d3 reach only the hub, so their reads are not cut: they stay pending at the cap
     cfg = fast(attempt_timeout=2.0)
-    hub = FakeTransport(K.XIAOMIHUB, bus, reach=("d1", "d2"))
+    hub = FakeTransport(K.XIAOMIHUB, bus, reach=("d1", "d2", "d3"))
     miio = FakeTransport(K.MIIO_LAN, bus, reach=("d2",))
     r = TransportRouter([hub, miio], bus, config=cfg)
     feed(r, hub, "x", "read", 1.0, n=5, per_path=True)
     hub.delay = 30.0
-    pending = asyncio.ensure_future(r.get_props([KEY]))
+    pending = [asyncio.ensure_future(r.get_props([k])) for k in (KEY, K3)]
     await asyncio.sleep(0.01)
     assert r.candidates("d2")[0] is hub                        # not past its threshold yet
     await asyncio.sleep(0.08)
-    assert r.candidates("d2")[0] is miio                       # pending past 0.05 s
-    inner = list(r._reads.values())                             # the shared read task
-    for t in [pending, *inner]:
+    assert r.candidates("d2")[0] is miio                       # two pending past 0.05 s
+    inner = list(r._reads.values())                             # the shared read tasks
+    for t in [*pending, *inner]:
         t.cancel()
-    await asyncio.gather(pending, *inner, return_exceptions=True)
+    await asyncio.gather(*pending, *inner, return_exceptions=True)
     assert r._inflight == {} and r.candidates("d2")[0] is hub
+
+
+async def test_one_pending_attempt_moves_only_its_own_device(bus):
+    cfg = fast(attempt_timeout=2.0)
+    hub = FakeTransport(K.XIAOMIHUB, bus, reach=("d1", "d2"))
+    miio = FakeTransport(K.MIIO_LAN, bus, reach=("d1", "d2"))
+    r = TransportRouter([hub, miio], bus, config=cfg)
+    feed(r, hub, "x", "read", 1.0, n=5, per_path=True)
+    hub.delay = 30.0
+    task = asyncio.ensure_future(r._attempt(hub, "d1", lambda tr: tr.get_props([KEY])))
+    await asyncio.sleep(0.08)
+    assert r.candidates("d1")[0] is miio and r.candidates("d2")[0] is hub
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_stall_clears_when_the_path_completes_one(bus):
     r, (hub, miio) = three(bus, fast(attempt_timeout=5.0))
-    feed(r, hub, "d1", "read", 1.0, n=5)
-    hub.delay = 30.0
-    (pv,) = await r.get_props([KEY])
-    assert pv.source is K.MIIO_LAN
+    await _cut_reads(r, hub, KEY, K3)
     assert r.candidates("d2")[0] is miio
     hub.delay = 0.0
     hub.reach.add("d9")
@@ -364,9 +411,7 @@ async def test_stall_clears_when_the_path_completes_one(bus):
 
 async def test_stall_mark_expires_after_the_cap(bus):
     r, (hub, miio) = three(bus, fast())
-    feed(r, hub, "d1", "read", 1.0, n=5)
-    hub.delay = 30.0
-    await r.get_props([KEY])
+    await _cut_reads(r, hub, KEY, K3)
     assert r.candidates("d2")[0] is miio
     await asyncio.sleep(0.32)
     assert r.candidates("d2")[0] is hub and r._stall == {}

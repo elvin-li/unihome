@@ -24,10 +24,12 @@ Semantics callers can rely on:
   unless a push or read seen after the newer write reports the newest value or a third
   value (a physical change). A report of the cut value itself (the late landing) does not
   stop the re-send.
-* Stall signal: a measured path with an attempt pending past its adaptive timeout, or
-  whose last attempt was cut there, goes after the working and demoted paths for every
-  device until it completes an attempt (or its cap has passed), so a hung hub costs one
-  stall in total rather than one per device.
+* Stall signal: when a device's attempt on a measured path is pending past its adaptive
+  timeout, or was cut there, the path goes after the working and demoted paths for that
+  device; once ``stall_min_devices`` (2) devices that were healthy on the path are stuck, it
+  goes last for every device. This lasts until the path completes an attempt or the cut is
+  older than its cap, so a hung hub costs two short stalls rather than one per device, and
+  one quiet device on a direct LAN path never pushes that path back for the others.
 * ``explain(did)`` returns the order per op and why, plus a local/cloud badge.
 * ``NotSupported`` skips a path silently. Any other ``TransportError``, a
   timeout or an unexpected exception counts against the path's circuit breaker
@@ -142,8 +144,10 @@ class TransportRouter:
         self._push: dict[tuple[TransportKind, str], tuple[float, int]] = {}  # (kind, did) -> (last, n)
         self._recent_events: dict[tuple[str, int, int], tuple[float, set]] = {}
         self._guards: dict[str, dict[str, _WriteGuard]] = {}         # did -> path -> guard
-        self._inflight: dict[str, dict[int, tuple[float, float]]] = {}  # path -> (t0, threshold)
-        self._stall: dict[str, float] = {}             # path -> time an attempt was cut
+        # path -> token -> (t0, threshold, did, device was healthy on the path at t0)
+        self._inflight: dict[str, dict[int, tuple[float, float, str, bool]]] = {}
+        # path -> did -> (time an attempt was cut, device was healthy on the path before it)
+        self._stall: dict[str, dict[str, tuple[float, bool]]] = {}
         self._seq = 0
         self.resent_writes = 0                         # writes re-sent by the ordering guard
         unsubs = [bus.subscribe(AVAILABILITY, self._on_availability),
@@ -401,7 +405,7 @@ class TransportRouter:
                 guarded.append(t)               # writes skip it (``_route``); shown last
                 if why is not None:
                     why[id(t)].append("write_guard")
-            elif check_stall and self._stalled(t):
+            elif check_stall and self._stalled(t, did):
                 stalled.append(t)
                 if why is not None:
                     why[id(t)].append("stalled")
@@ -418,22 +422,39 @@ class TransportRouter:
             + self._by_latency(stalled, did, op, sts, why) + guarded
         return [(t, sts[id(t)]) for t in ordered + blocked]
 
-    def _stalled(self, t: Transport) -> bool:
-        """True while ``t`` has an attempt pending past its adaptive timeout, or its last
-        attempt was cut at it and it has not completed one since (at most its cap)."""
+    def _stalled(self, t: Transport, did: str) -> bool:
+        """True while ``t`` is stalled for ``did``: an attempt for ``did`` itself is pending
+        past its adaptive timeout or was cut there, or that holds for at least
+        ``stall_min_devices`` devices that were healthy on ``t`` when their attempt started
+        (a hung hub), until ``t`` completes an attempt or the cut is older than its cap.
+
+        One device going quiet on a path that reaches many devices directly (miio LAN)
+        therefore never pushes that path back for the others."""
         name = self.name_of(t)
         now = self._clock()
-        since = self._stall.get(name)
-        if since is not None:
-            if now - since <= (self.config.timeout_for(t.kind) or _NO_CAP_HOLD):
-                return True
-            del self._stall[name]
+        healthy: set[str] = set()
+        marks = self._stall.get(name)
+        if marks:
+            hold = self.config.timeout_for(t.kind) or _NO_CAP_HOLD
+            for d, (ts, ok) in list(marks.items()):
+                if now - ts > hold:
+                    del marks[d]
+                    continue
+                if d == did:
+                    return True
+                if ok:
+                    healthy.add(d)
+            if not marks:
+                del self._stall[name]
         fl = self._inflight.get(name)
         if fl:
-            for t0, th in fl.values():
+            for t0, th, d, ok in fl.values():
                 if now - t0 > th:
-                    return True
-        return False
+                    if d == did:
+                        return True
+                    if ok:
+                        healthy.add(d)
+        return len(healthy) >= max(1, self.config.stall_min_devices)
 
     def _by_latency(self, group: list[Transport], did: str, op: str,
                     sts: dict[int, BreakerState], why: dict[int, list[str]] | None) -> list[Transport]:
@@ -592,10 +613,13 @@ class TransportRouter:
         t0 = self._clock()
         th = self._stall_threshold(t, did, op)
         tok = 0
+        healthy = False
         if th is not None:
+            # a device that already failed on this path does not count toward a path stall
+            healthy = br.state is BreakerState.CLOSED and br.consecutive_failures == 0
             self._seq += 1
             tok = self._seq
-            self._inflight.setdefault(name, {})[tok] = (t0, th)
+            self._inflight.setdefault(name, {})[tok] = (t0, th, did, healthy)
         try:
             if timeout is not None:
                 res = await asyncio.wait_for(fn(t), timeout)
@@ -610,8 +634,8 @@ class TransportRouter:
             raise
         except TimeoutError as e:
             self._failed(t, did, op, br, "timeout", sname)
-            if th is not None:
-                self._stall[name] = self._clock()   # cut at (or past) its threshold
+            if th is not None:                       # cut at (or past) its threshold
+                self._stall.setdefault(name, {})[did] = (self._clock(), healthy)
             raise _AttemptTimeout(f"{self.name_of(t)} timed out") from e
         except TransportError:
             self._failed(t, did, op, br, "error", sname)

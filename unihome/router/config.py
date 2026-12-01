@@ -66,6 +66,10 @@ class RouterConfig:
     # the cut path's cap window has passed (see ``TransportRouter`` "ordering guard").
     adaptive_write_timeout: bool = True
     write_timeout_floor: float = 1.5
+    # stall signal: a path goes last for a device whose own attempt on it is stuck past the
+    # adaptive timeout, and for every device once this many devices that were healthy on it
+    # are stuck (a hung hub). One quiet device on a direct LAN path never pushes it back.
+    stall_min_devices: int = 2
     timeout_p99_mult: float = 4.0
     timeout_min_samples: int = 20
     timeout_floor_by_kind: dict[TransportKind, float] = field(

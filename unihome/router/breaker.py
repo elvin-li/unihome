@@ -57,6 +57,11 @@ class CircuitBreaker:
             return True
         return False
 
+    @property
+    def consecutive_failures(self) -> int:
+        """Failures since the last success (0 = the last verdict was a success)."""
+        return self._consecutive
+
     def release(self) -> None:
         """Attempt ended without a verdict (cancelled, NotSupported)."""
         self._probe_in_flight = False
