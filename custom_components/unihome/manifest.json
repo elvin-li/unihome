@@ -1,6 +1,9 @@
 {
   "domain": "unihome",
   "name": "UniHome",
+  "after_dependencies": [
+    "recorder"
+  ],
   "codeowners": [
     "@elvin-li"
   ],
