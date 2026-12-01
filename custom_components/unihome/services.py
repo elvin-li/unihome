@@ -36,6 +36,7 @@ from .const import (
     SERVICE_SET_PROPERTY,
     SERVICES,
 )
+from .redact import mask_middle
 
 _LOG = logging.getLogger(__name__)
 
@@ -141,7 +142,7 @@ async def _require_admin(hass: HomeAssistant, call: ServiceCall) -> None:
 def mask_secret(v: str) -> str:
     """First and last four characters only."""
     v = str(v)
-    return v[:4] + "*" * max(4, len(v) - 8) + v[-4:] if len(v) > 8 else "*" * len(v)
+    return mask_middle(v, 4, 4) if len(v) > 8 else "*" * len(v)
 
 
 def api_path_allowed(path: str) -> bool:

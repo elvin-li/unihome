@@ -20,6 +20,8 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
+from .redact import MASK, mask_middle
+
 _LOG = logging.getLogger(__name__)
 
 SNAPSHOT_KEY = "unihome.cloud_account"
@@ -548,7 +550,7 @@ def mask_user(user_id: Any) -> str:
     u = str(user_id or "")
     if not u:
         return ""
-    return u[:2] + "*" * max(2, len(u) - 4) + u[-2:] if len(u) > 4 else u[0] + "***"
+    return mask_middle(u, 2, 2) if len(u) > 4 else u[0] + MASK
 
 
 def make_qr_fetcher(session: Any) -> Callable[[str], Awaitable[str | None]]:

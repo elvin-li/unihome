@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .const import ROOT_CONFIRM_WORD
-from .runtime import scrub
+from .redact import scrub
 
 _LOG = logging.getLogger(__name__)
 

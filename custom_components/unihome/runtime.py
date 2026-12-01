@@ -17,6 +17,7 @@ from . import filters as flt
 from . import stack_adapter as sa
 from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, merged_options
 from .entity import EntityManager
+from .redact import scrub
 from .supervisor import ISSUE_LOGIN, Supervisor
 
 HISTORY = 60                 # latency samples kept per path (panel sparkline)
@@ -25,16 +26,6 @@ SAMPLE_S = 10.0              # how often a latency sample is taken while the pan
 _LOG = logging.getLogger(__name__)
 
 DeviceCb = Callable[[str, Any], None]
-
-_HEX_SECRET = re.compile(r"\b[0-9a-fA-F]{24,}\b")
-_KV_SECRET = re.compile(r"(?i)\b(token|password|bindkey|key|secret|ssecurity|cookie)(\W{1,3})(\S+)")
-
-
-def scrub(text: str) -> str:
-    """Remove token-like strings from a log line."""
-    text = _KV_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}**REDACTED**", text)
-    return _HEX_SECRET.sub("**REDACTED**", text)
-
 
 class LogBuffer(logging.Handler):
     """Ring buffer of recent ``unihome`` log records for the panel (scrubbed)."""
