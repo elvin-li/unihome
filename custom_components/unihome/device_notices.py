@@ -1,0 +1,280 @@
+"""Device added / removed notices (R8 wire3 item 2).
+
+After the device list changes (a cloud sync or a hub listing its devices), UniHome shows one
+HA persistent notification with the names and counts, and fires one HA bus event per device
+for automations:
+
+* ``unihome_device_added``   ``{entry_id, did, name, model, sources: [kind]}``
+* ``unihome_device_removed`` ``{entry_id, did, name, model}``
+
+How a change is detected: every transport publishes its full device list on the UniHome bus
+(``DEVICES``, ``(kind, [DeviceInfo])``). The devices seen so far, with the kinds that listed
+them, are kept in a small HA ``Store`` so a restart or reload does not announce the whole
+home again. A device is *added* when a list names it for the first time. It is *removed* when
+every kind that listed it has published a new, non-empty list without it. Nothing is ever
+judged removed because a path is slow to come up, because a list is empty, or from a kind
+that has several instances (two rooted gateways publish under the same kind, so one list
+leaving a device out says nothing). On the first run (no stored list) the first
+``seed_s`` seconds are taken as the starting list and announce nothing.
+
+Changes are collected for ``debounce_s`` after the last one (at most ``max_wait_s``), so a
+sync that adds 40 devices gives one notification. A device added and removed inside one
+window cancels out. Devices excluded by the import filters get no notice. No settings page:
+this follows the one-interface rule (docs/lanes/UI_CONFIG.md).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from typing import Any
+
+_LOG = logging.getLogger(__name__)
+
+EVENT_ADDED = "unihome_device_added"
+EVENT_REMOVED = "unihome_device_removed"
+STORE_VERSION = 1
+DEBOUNCE_S = 10.0
+MAX_WAIT_S = 60.0
+SEED_S = 120.0
+NAMES_SHOWN = 10
+
+
+def _kind(k: Any) -> str:
+    return str(getattr(k, "value", k))
+
+
+class DeviceNotices:
+    def __init__(self, rt: Any, *, store: Any = None, debounce_s: float = DEBOUNCE_S,
+                 max_wait_s: float = MAX_WAIT_S, seed_s: float = SEED_S,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.rt = rt
+        self.hass = rt.hass
+        self.entry_id = str(getattr(rt.entry, "entry_id", "") or "")
+        self._store = store
+        self.debounce_s = debounce_s
+        self.max_wait_s = max_wait_s
+        self.seed_s = seed_s
+        self._clock = clock
+        self.known: dict[str, dict[str, Any]] = {}     # did -> {name, model, sources}
+        self.loaded = False
+        self._seed_until: float | None = None          # first run: silent until then
+        self._buffer: list[Any] = []
+        self.added: dict[str, dict[str, Any]] = {}     # pending notice
+        self.removed: dict[str, dict[str, Any]] = {}
+        self._dirty = False
+        self._first_change: float | None = None
+        self._handle: asyncio.TimerHandle | None = None
+        self.notified = 0                              # notifications shown (diagnostics)
+
+    # ------------------------------------------------------------ lifecycle
+    def _get_store(self) -> Any:
+        if self._store is None:
+            from homeassistant.helpers.storage import Store
+
+            self._store = Store(self.hass, STORE_VERSION, f"unihome.{self.entry_id}.known_devices")
+        return self._store
+
+    async def async_start(self) -> None:
+        try:
+            data = await self._get_store().async_load()
+        except Exception:
+            _LOG.debug("known-device list could not be loaded")
+            data = None
+        devs = data.get("devices") if isinstance(data, dict) else None
+        if isinstance(devs, dict):
+            for did, rec in devs.items():
+                if isinstance(did, str) and isinstance(rec, dict):
+                    self.known[did] = {"name": rec.get("name"), "model": rec.get("model"),
+                                       "sources": [s for s in rec.get("sources") or []
+                                                   if isinstance(s, str)]}
+        else:
+            self._seed_until = self._clock() + self.seed_s
+            self._dirty = True
+        self.loaded = True
+        # lists published before the store was read, then what the hub already knows
+        hub = getattr(self.rt, "hub", None)
+        if hub is not None:
+            for did, info in dict(hub.devices).items():
+                for k in hub.sources(did) or ():
+                    self._listed(_kind(k), did, info)
+        buf, self._buffer = self._buffer, []
+        for payload in buf:
+            self.on_devices(payload)
+        if self._dirty:
+            self._schedule()
+
+    async def async_stop(self) -> None:
+        if self._handle is not None:
+            self._handle.cancel()
+            self._handle = None
+        if self.loaded:
+            await self._flush()
+
+    # ------------------------------------------------------------ input
+    def on_devices(self, payload: Any) -> None:
+        """Bus ``DEVICES`` subscriber: ``(kind, [DeviceInfo])``, the kind's full list."""
+        if not self.loaded:
+            self._buffer.append(payload)
+            return
+        try:
+            kind, infos = payload
+            infos = list(infos)
+        except (TypeError, ValueError):
+            return
+        k = _kind(kind)
+        listed: set[str] = set()
+        for info in infos:
+            did = getattr(info, "did", None)
+            if isinstance(did, str) and did:
+                listed.add(did)
+                self._listed(k, did, info)
+        if listed and not self._multi(k):
+            for did in [d for d, rec in self.known.items() if k in rec["sources"] and d not in listed]:
+                rec = self.known[did]
+                rec["sources"].remove(k)
+                self._dirty = True
+                if not rec["sources"]:
+                    del self.known[did]
+                    if self.added.pop(did, None) is None and not self._seeding():
+                        self.removed[did] = rec
+        if self._dirty:
+            self._schedule()
+
+    def _listed(self, kind: str, did: str, info: Any) -> None:
+        name = self._name(did, info)
+        model = getattr(info, "model", None) or None
+        rec = self.known.get(did)
+        if rec is None:
+            rec = self.known[did] = {"name": name, "model": model, "sources": [kind]}
+            self._dirty = True
+            if self.removed.pop(did, None) is None and not self._seeding() and not self._excluded(did):
+                self.added[did] = rec
+            return
+        if kind not in rec["sources"]:
+            rec["sources"].append(kind)
+            self._dirty = True
+        if name and name != did and rec.get("name") != name:
+            rec["name"] = name
+            self._dirty = True
+        if model and rec.get("model") != model:
+            rec["model"] = model
+            self._dirty = True
+
+    # ------------------------------------------------------------ helpers
+    def _seeding(self) -> bool:
+        if self._seed_until is None:
+            return False
+        if self._clock() < self._seed_until:
+            return True
+        self._seed_until = None
+        return False
+
+    def _name(self, did: str, info: Any) -> str:
+        hub = getattr(self.rt, "hub", None)
+        merged = hub.device(did) if hub is not None else None
+        for src in (merged, info):
+            n = getattr(src, "name", None)
+            if isinstance(n, str) and n.strip():
+                return n.strip()
+        return did
+
+    def _excluded(self, did: str) -> bool:
+        try:
+            return did in self.rt.excluded or bool(self.rt._judge(did))
+        except Exception:
+            return False
+
+    def _multi(self, kind: str) -> bool:
+        """True when several router paths share ``kind`` (their lists cannot be told apart)."""
+        try:
+            kinds = [_kind(t.kind) for _, t in self.rt._router_transports()]
+        except Exception:
+            return False
+        return kinds.count(kind) > 1
+
+    def _schedule(self) -> None:
+        now = self._clock()
+        if self._first_change is None:
+            self._first_change = now
+        delay = min(self.debounce_s, max(0.0, self._first_change + self.max_wait_s - now))
+        if self._handle is not None:
+            self._handle.cancel()
+        self._handle = self.hass.loop.call_later(delay, self._fire_flush)
+
+    def _fire_flush(self) -> None:
+        self._handle = None
+        t = self.hass.async_create_task(self._flush())
+        tasks = getattr(self.rt, "_tasks", None)
+        if isinstance(tasks, set):
+            tasks.add(t)
+            t.add_done_callback(tasks.discard)
+
+    # ------------------------------------------------------------ output
+    async def _flush(self) -> None:
+        self._first_change = None
+        added, self.added = self.added, {}
+        removed, self.removed = self.removed, {}
+        if added or removed:
+            self._announce(added, removed)
+        if self._dirty:
+            self._dirty = False
+            try:
+                await self._get_store().async_save({"devices": self.known})
+            except Exception:
+                _LOG.debug("known-device list could not be saved")
+
+    def _announce(self, added: dict[str, dict[str, Any]], removed: dict[str, dict[str, Any]]) -> None:
+        bus = getattr(self.hass, "bus", None)
+        fire = getattr(bus, "async_fire", None)
+        if callable(fire):
+            for did, rec in added.items():
+                fire(EVENT_ADDED, {"entry_id": self.entry_id, "did": did, "name": rec.get("name"),
+                                   "model": rec.get("model"), "sources": list(rec["sources"])})
+            for did, rec in removed.items():
+                fire(EVENT_REMOVED, {"entry_id": self.entry_id, "did": did,
+                                     "name": rec.get("name"), "model": rec.get("model")})
+        title, message = notice_text(added, removed, self._lang())
+        try:
+            from homeassistant.components import persistent_notification as pn
+
+            pn.async_create(self.hass, message, title=title,
+                            notification_id=f"unihome_devices_{self.entry_id}")
+            self.notified += 1
+        except Exception:
+            _LOG.debug("persistent notification could not be shown")
+
+    def _lang(self) -> str:
+        try:
+            return str(self.rt.language or "")
+        except Exception:
+            return ""
+
+
+def _names(recs: dict[str, dict[str, Any]], sep: str, more: Callable[[int], str]) -> str:
+    names = sorted(str(r.get("name") or d) for d, r in recs.items())
+    shown = sep.join(names[:NAMES_SHOWN])
+    rest = len(names) - NAMES_SHOWN
+    return shown + (more(rest) if rest > 0 else "")
+
+
+def notice_text(added: dict[str, dict[str, Any]], removed: dict[str, dict[str, Any]],
+                lang: str) -> tuple[str, str]:
+    """(title, message) of the notification; Chinese for zh*, else English."""
+    lines = []
+    if lang.lower().startswith("zh"):
+        if added:
+            lines.append(f"新增 {len(added)} 个设备:" + _names(added, "、", lambda n: f" 等(另有 {n} 个)"))
+        if removed:
+            lines.append(f"移除 {len(removed)} 个设备:" + _names(removed, "、", lambda n: f" 等(另有 {n} 个)"))
+        return "UniHome 设备变化", "\n".join(lines)
+    if added:
+        n = len(added)
+        lines.append(f"{n} device{'s' if n != 1 else ''} added: "
+                     + _names(added, ", ", lambda k: f" and {k} more"))
+    if removed:
+        n = len(removed)
+        lines.append(f"{n} device{'s' if n != 1 else ''} removed: "
+                     + _names(removed, ", ", lambda k: f" and {k} more"))
+    return "UniHome device changes", "\n".join(lines)
