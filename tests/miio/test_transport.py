@@ -1,0 +1,312 @@
+import asyncio
+import logging
+
+import pytest
+
+from unihome.core.bus import AVAILABILITY, PROP, EventBus
+from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
+from unihome.transports.base import NotSupported, TransportError
+from unihome.transports.miio_lan import AdaptivePoller, MiioError, MiioLanTransport, discover
+
+from .fake_device import FAKE_TOKEN, FakeDevice
+
+DID = "123456789"
+
+
+def info(dev: FakeDevice, did: str = DID, **extra) -> DeviceInfo:
+    return DeviceInfo(did=did, model="fake.miot.v1", token=FAKE_TOKEN, ip="127.0.0.1",
+                      extra={"miio_port": dev.port, **extra})
+
+
+@pytest.fixture
+async def fake():
+    dev = await FakeDevice.create()
+    dev.props = {(2, p): p * 10 for p in range(1, 41)}
+    yield dev
+    dev.close()
+
+
+@pytest.fixture
+def bus():
+    return EventBus()
+
+
+async def make(bus, *infos, **kw):
+    kw.setdefault("timeout", 0.2)
+    kw.setdefault("retry_delay", 0.01)
+    t = MiioLanTransport(bus, infos, bind_host="127.0.0.1", **kw)
+    await t.start()
+    return t
+
+
+async def test_batched_get_is_one_round_trip(bus, fake):
+    t = await make(bus, info(fake))
+    try:
+        keys = [PropKey(DID, 2, p) for p in range(1, 17)]
+        vals = await t.get_props(keys)
+        assert [v.value for v in vals] == [p * 10 for p in range(1, 17)]
+        assert all(v.code == 0 and v.source is TransportKind.MIIO_LAN for v in vals)
+        assert fake.hellos == 1 and len(fake.requests) == 1
+        # handshake is cached: the next batched get is exactly one packet
+        await t.get_props(keys)
+        assert fake.hellos == 1 and len(fake.requests) == 2
+        assert len(fake.requests[1]["params"]) == 16
+        assert t.health.rtt_ms_ewma is not None and t.health.last_ok is not None
+    finally:
+        await t.stop()
+
+
+async def test_more_than_16_is_split(bus, fake):
+    t = await make(bus, info(fake))
+    try:
+        keys = [PropKey(DID, 2, p) for p in range(1, 41)]
+        vals = await t.get_props(keys)
+        assert [v.value for v in vals] == [p * 10 for p in range(1, 41)]
+        assert [len(r["params"]) for r in fake.requests] == [16, 16, 8]
+    finally:
+        await t.stop()
+
+
+async def test_order_duplicates_and_missing(bus, fake):
+    t = await make(bus, info(fake))
+    try:
+        keys = [PropKey(DID, 2, 3), PropKey(DID, 9, 9), PropKey(DID, 2, 1), PropKey(DID, 2, 3)]
+        vals = await t.get_props(keys)
+        assert [v.key for v in vals] == keys
+        assert [v.value for v in vals] == [30, None, 10, 30]
+        assert vals[1].code == -4003
+        assert len(fake.requests[0]["params"]) == 3
+    finally:
+        await t.stop()
+
+
+async def test_msg_ids_increase(bus, fake):
+    t = await make(bus, info(fake))
+    try:
+        for _ in range(3):
+            await t.get_props([PropKey(DID, 2, 1)])
+        ids = [r["id"] for r in fake.requests]
+        assert ids == sorted(ids) and len(set(ids)) == 3
+    finally:
+        await t.stop()
+
+
+async def test_set_props_and_action(bus, fake):
+    t = await make(bus, info(fake))
+    try:
+        res = await t.set_props([PropValue(PropKey(DID, 2, 1), True),
+                                 PropValue(PropKey(DID, 7, 7), 1)])
+        assert [r.code for r in res] == [0, -4003]
+        assert res[0].value is True and fake.props[(2, 1)] is True
+        out = await t.call_action(ActionCall(DID, 3, 1, (2, 5)))
+        assert out == {"code": 0, "out": [7]}
+        assert fake.requests[-1]["params"] == {"did": DID, "siid": 3, "aiid": 1, "in": [2, 5]}
+    finally:
+        await t.stop()
+
+
+async def test_retry_after_drop(bus, fake):
+    t = await make(bus, info(fake), timeout=0.1, retries=2)
+    try:
+        fake.drop_next = 1
+        vals = await t.get_props([PropKey(DID, 2, 2)])
+        assert vals[0].value == 20
+        assert len(fake.requests) == 2
+        assert fake.hellos == 2          # re-handshake before retry
+        assert fake.requests[0]["id"] != fake.requests[1]["id"]
+        assert t.health.errors == 1
+    finally:
+        await t.stop()
+
+
+async def test_hello_drop_then_recover(bus, fake):
+    t = await make(bus, info(fake), timeout=0.1, retries=1)
+    try:
+        fake.drop_hellos = 1
+        vals = await t.get_props([PropKey(DID, 2, 2)])
+        assert vals[0].value == 20 and fake.hellos == 2
+    finally:
+        await t.stop()
+
+
+async def test_availability_on_bus(bus, fake):
+    seen = []
+    bus.subscribe(AVAILABILITY, seen.append)
+    t = await make(bus, info(fake), timeout=0.05, retries=0, offline_after=2)
+    try:
+        await t.get_props([PropKey(DID, 2, 1)])
+        assert seen == [(DID, True, TransportKind.MIIO_LAN)]
+        fake.silent = True
+        for _ in range(2):
+            with pytest.raises(TransportError):
+                await t.get_props([PropKey(DID, 2, 1)])
+        assert seen[-1] == (DID, False, TransportKind.MIIO_LAN)
+        assert t.health.last_error and t.health.errors == 2
+        assert (await t.list_devices())[0].online is False
+        fake.silent = False
+        await t.get_props([PropKey(DID, 2, 1)])
+        assert seen[-1] == (DID, True, TransportKind.MIIO_LAN) and len(seen) == 3
+    finally:
+        await t.stop()
+
+
+async def test_inflight_limit(bus, fake):
+    fake.delay = 0.05
+    t = await make(bus, info(fake), max_inflight=1, timeout=1.0)
+    try:
+        await t.get_props([PropKey(DID, 2, 1)])  # handshake
+        inflight = 0
+        peak = 0
+        orig = fake.datagram_received
+
+        def spy(data, addr):
+            nonlocal inflight, peak
+            if len(data) > 32:
+                inflight += 1
+                peak = max(peak, inflight)
+            orig(data, addr)
+
+        fake.datagram_received = spy
+        orig_recv = t._on_datagram
+
+        def on_reply(data, addr):
+            nonlocal inflight
+            if len(data) > 32:
+                inflight -= 1
+            orig_recv(data, addr)
+
+        t._on_datagram = on_reply
+        await asyncio.gather(*(t.get_props([PropKey(DID, 2, p)]) for p in range(1, 6)))
+        assert peak == 1
+    finally:
+        await t.stop()
+
+
+async def test_two_devices_in_parallel_share_one_socket(bus, fake):
+    other = await FakeDevice.create(did=0x55)
+    other.props = {(2, 1): "b"}
+    t = await make(bus, info(fake), info(other, did="999"))
+    try:
+        vals = await t.get_props([PropKey(DID, 2, 1), PropKey("999", 2, 1)])
+        assert [v.value for v in vals] == [10, "b"]
+        assert t.local_addr is not None
+    finally:
+        await t.stop()
+        other.close()
+
+
+async def test_legacy_fallback(bus):
+    dev = await FakeDevice.create(legacy=True)
+    dev.legacy_props = {"power": "on", "temp": 21}
+    t = await make(bus, info(dev, miio_legacy_map={"2.1": "power", "3.1": "temp"}))
+    try:
+        keys = [PropKey(DID, 2, 1), PropKey(DID, 3, 1), PropKey(DID, 4, 4)]
+        vals = await t.get_props(keys)
+        assert [v.value for v in vals] == ["on", 21, None]
+        assert vals[2].code != 0
+        assert [r["method"] for r in dev.requests] == ["get_properties", "get_prop"]
+        await t.get_props(keys[:1])
+        assert dev.requests[-1]["method"] == "get_prop"  # remembered
+        with pytest.raises(NotSupported):
+            await t.set_props([PropValue(keys[0], "off")])
+    finally:
+        await t.stop()
+        dev.close()
+
+
+async def test_error_reply_without_legacy_map_raises(bus):
+    dev = await FakeDevice.create(legacy=True)
+    t = await make(bus, info(dev))
+    try:
+        with pytest.raises(MiioError) as ei:
+            await t.get_props([PropKey(DID, 2, 1)])
+        assert ei.value.code == -32601
+    finally:
+        await t.stop()
+        dev.close()
+
+
+async def test_unknown_device_and_bad_config(bus, fake):
+    bad = DeviceInfo(did="x", model="m", token="nothex", ip="127.0.0.1")
+    noip = DeviceInfo(did="y", model="m", token=FAKE_TOKEN, ip="not-an-ip")
+    t = await make(bus, info(fake), bad, noip)
+    try:
+        assert t.can_reach(DID) and not t.can_reach("x") and not t.can_reach("y")
+        with pytest.raises(NotSupported):
+            await t.get_props([PropKey("nope", 2, 1)])
+        assert [d.did for d in await t.list_devices()] == [DID]
+    finally:
+        await t.stop()
+    assert not t.can_reach(DID)
+
+
+async def test_token_never_logged(bus, fake, caplog):
+    caplog.set_level(logging.DEBUG)
+    t = await make(bus, info(fake), DeviceInfo(did="b", model="m", token="zz", ip="127.0.0.1"),
+                   timeout=0.05, retries=0)
+    try:
+        await t.get_props([PropKey(DID, 2, 1)])
+        fake.silent = True
+        with pytest.raises(TransportError):
+            await t.get_props([PropKey(DID, 2, 1)])
+    finally:
+        await t.stop()
+    assert FAKE_TOKEN not in caplog.text and FAKE_TOKEN not in repr(t._devs)
+
+
+async def test_wrong_token_reply_dropped(bus, fake):
+    wrong = DeviceInfo(did=DID, model="m", token="ff" * 16, ip="127.0.0.1",
+                       extra={"miio_port": fake.port})
+    t = await make(bus, wrong, timeout=0.05, retries=0)
+    try:
+        with pytest.raises(TransportError):
+            await t.get_props([PropKey(DID, 2, 1)])
+        assert fake.bad_checksums == 1
+    finally:
+        await t.stop()
+
+
+async def test_discover_unicast_loopback(fake):
+    found = await discover("127.0.0.1", port=fake.port, timeout=0.2, bind_host="127.0.0.1")
+    assert len(found) == 1 and found[0].did == fake.hdr_did and found[0].stamp == fake.stamp
+    with pytest.raises(ValueError):
+        await discover("example.com")
+
+
+async def test_adaptive_poller(bus, fake):
+    t = await make(bus, info(fake))
+    pushed = []
+    bus.subscribe(PROP, pushed.append)
+    p = AdaptivePoller(t, min_interval=1.0, max_interval=4.0, factor=2.0)
+    try:
+        p._keys[DID] = [PropKey(DID, 2, 1), PropKey(DID, 2, 2)]
+        p._interval[DID] = 1.0
+        assert await p.poll_once(DID) is True and len(pushed) == 2
+        assert p.interval(DID) == 1.0
+        assert await p.poll_once(DID) is False and p.interval(DID) == 2.0
+        await p.poll_once(DID)
+        await p.poll_once(DID)
+        assert p.interval(DID) == 4.0      # capped
+        fake.props[(2, 1)] = 99
+        assert await p.poll_once(DID) is True and p.interval(DID) == 1.0
+        assert pushed[-1].value == 99 and len(pushed) == 3
+        assert len(fake.requests) == 5      # one packet per poll
+    finally:
+        await p.stop()
+        await t.stop()
+
+
+async def test_poller_task_and_poke(bus, fake):
+    t = await make(bus, info(fake))
+    p = AdaptivePoller(t, min_interval=0.05, max_interval=10.0, factor=100.0)
+    try:
+        p.watch(DID, [PropKey(DID, 2, 1)])
+        await asyncio.sleep(0.2)            # first poll, then a quiet poll -> long interval
+        n = len(fake.requests)
+        assert n >= 2 and p.interval(DID) >= 5.0
+        p.poke(DID)
+        await asyncio.sleep(0.05)
+        assert len(fake.requests) == n + 1
+    finally:
+        await p.stop()
+        await t.stop()

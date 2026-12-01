@@ -1,0 +1,431 @@
+"""miio LAN transport: one shared asyncio UDP socket for all configured devices."""
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import itertools
+import logging
+import random
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+from unihome.core.bus import AVAILABILITY, EventBus
+from unihome.core.types import (
+    ActionCall,
+    DeviceInfo,
+    PropKey,
+    PropValue,
+    TransportKind,
+)
+from unihome.transports.base import NotSupported, Transport, TransportError
+
+from .protocol import (
+    HEADER_LEN,
+    HELLO,
+    PORT,
+    Codec,
+    FrameError,
+    decode_json,
+    encode_request,
+    parse_hello_reply,
+)
+
+_LOG = logging.getLogger(__name__)
+
+BATCH = 16                       # MIoT props per packet
+HELLO_MAX_AGE = 60.0             # re-handshake after this many idle seconds
+METHOD_NOT_FOUND = (-32601, -9999, -10000)
+CODE_UNMAPPED = -4004            # prop has no legacy name
+CODE_MISSING = -4005             # device answer did not include this prop
+EWMA_ALPHA = 0.2
+
+
+class MiioError(TransportError):
+    """Device answered with an error object."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(f"miio error {code}: {message}")
+        self.code = code
+
+
+@dataclass(eq=False)
+class _Dev:
+    info: DeviceInfo
+    codec: Codec
+    addr: tuple[str, int]
+    sem: asyncio.Semaphore
+    hello_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    hdr_did: int = 0
+    dev_stamp: int = 0
+    stamp_base: float = 0.0
+    last_hello: float | None = None
+    ids: Any = None
+    fails: int = 0
+    online: bool | None = None
+    legacy: bool | None = None   # None = unknown, True = use get_prop
+    legacy_map: dict[tuple[int, int], str] = field(default_factory=dict)
+
+    def stamp(self, now: float) -> int:
+        return self.dev_stamp + int(now - self.stamp_base) + 1
+
+
+def _norm_ip(ip: str | None) -> str | None:
+    if not ip:
+        return None
+    try:
+        return str(ipaddress.ip_address(ip.strip()))
+    except ValueError:
+        return None
+
+
+def _legacy_map(info: DeviceInfo) -> dict[tuple[int, int], str]:
+    raw = info.extra.get("miio_legacy_map") or {}
+    out: dict[tuple[int, int], str] = {}
+    for k, name in raw.items():
+        if isinstance(k, tuple):
+            s, p = k
+        else:
+            s, _, p = str(k).partition(".")
+        out[(int(s), int(p))] = str(name)
+    return out
+
+
+class _Proto(asyncio.DatagramProtocol):
+    def __init__(self, owner: MiioLanTransport) -> None:
+        self.owner = owner
+
+    def datagram_received(self, data: bytes, addr: Any) -> None:
+        self.owner._on_datagram(data, (addr[0], addr[1]))
+
+    def error_received(self, exc: Exception) -> None:
+        _LOG.debug("miio socket error: %s", exc)
+
+
+class MiioLanTransport(Transport):
+    """MIoT over miio LAN.
+
+    Devices come from config: ``DeviceInfo`` with ``ip`` and ``token``.
+    Optional ``extra`` keys: ``miio_port`` (default 54321), ``miio_legacy``
+    (force legacy ``get_prop``), ``miio_legacy_map`` ({"siid.piid": name}).
+    """
+
+    kind = TransportKind.MIIO_LAN
+
+    def __init__(
+        self,
+        bus: EventBus,
+        devices: Iterable[DeviceInfo] = (),
+        *,
+        bind_host: str = "0.0.0.0",
+        timeout: float = 1.0,
+        max_timeout: float = 4.0,
+        retries: int = 2,
+        retry_delay: float = 0.1,
+        max_inflight: int = 1,
+        offline_after: int = 2,
+    ) -> None:
+        super().__init__(bus)
+        self.bind_host = bind_host
+        self.timeout = timeout
+        self.max_timeout = max_timeout
+        self.retries = retries
+        self.retry_delay = retry_delay
+        self.max_inflight = max(1, max_inflight)
+        self.offline_after = max(1, offline_after)
+        self._devs: dict[str, _Dev] = {}
+        self._by_addr: dict[tuple[str, int], _Dev] = {}
+        self._pending: dict[tuple[tuple[str, int], int], asyncio.Future] = {}
+        self._hello_wait: dict[tuple[str, int], asyncio.Future] = {}
+        self._udp: asyncio.DatagramTransport | None = None
+        self._configured = list(devices)
+
+    # ------------------------------------------------------------ lifecycle
+    async def start(self) -> None:
+        if self._udp is not None:
+            return
+        loop = asyncio.get_running_loop()
+        self._udp, _ = await loop.create_datagram_endpoint(
+            lambda: _Proto(self), local_addr=(self.bind_host, 0))
+        for info in self._configured:
+            self.add_device(info)
+        self._configured.clear()
+        self.health.connected = True
+
+    async def stop(self) -> None:
+        if self._udp is not None:
+            self._udp.close()
+            self._udp = None
+        for fut in itertools.chain(self._pending.values(), self._hello_wait.values()):
+            if not fut.done():
+                fut.set_exception(TransportError("transport stopped"))
+        self._pending.clear()
+        self._hello_wait.clear()
+        self.health.connected = False
+
+    @property
+    def local_addr(self) -> tuple[str, int] | None:
+        return self._udp.get_extra_info("sockname")[:2] if self._udp else None
+
+    # ------------------------------------------------------------ devices
+    def add_device(self, info: DeviceInfo) -> bool:
+        """Register a configured device. Returns False if ip/token unusable."""
+        if self._udp is None:
+            self._configured.append(info)
+            return True
+        ip = _norm_ip(info.ip)
+        if ip is None or not info.token:
+            return False
+        try:
+            codec = Codec(info.token)
+        except ValueError:
+            _LOG.warning("miio %s: invalid token (redacted)", info.did)
+            return False
+        self.remove_device(info.did)
+        addr = (ip, int(info.extra.get("miio_port", PORT)))
+        dev = _Dev(info=info, codec=codec, addr=addr,
+                   sem=asyncio.Semaphore(self.max_inflight),
+                   ids=itertools.count(random.randint(1, 1000)),
+                   legacy=True if info.extra.get("miio_legacy") else None,
+                   legacy_map=_legacy_map(info))
+        self._devs[info.did] = dev
+        self._by_addr[addr] = dev
+        return True
+
+    def remove_device(self, did: str) -> None:
+        dev = self._devs.pop(did, None)
+        if dev is not None:
+            self._by_addr.pop(dev.addr, None)
+
+    async def list_devices(self) -> list[DeviceInfo]:
+        out = []
+        for dev in self._devs.values():
+            dev.info.online = dev.online
+            out.append(dev.info)
+        return out
+
+    def can_reach(self, did: str) -> bool:
+        return did in self._devs and self._udp is not None
+
+    # ------------------------------------------------------------ socket
+    def _on_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
+        if len(data) == HEADER_LEN:
+            fut = self._hello_wait.get(addr)
+            reply = parse_hello_reply(data)
+            if fut is not None and reply is not None and not fut.done():
+                fut.set_result(reply)
+            return
+        dev = self._by_addr.get(addr)
+        if dev is None:
+            return
+        try:
+            _did, _stamp, plain = dev.codec.unpack(data)
+            msg = decode_json(plain)
+        except FrameError as exc:
+            _LOG.debug("miio %s: dropped frame (%s)", dev.info.did, exc)
+            return
+        fut = self._pending.get((addr, msg.get("id")))
+        if fut is not None and not fut.done():
+            fut.set_result(msg)
+
+    def _send(self, pkt: bytes, addr: tuple[str, int]) -> None:
+        if self._udp is None:
+            raise TransportError("transport not started")
+        self._udp.sendto(pkt, addr)
+
+    async def _hello(self, dev: _Dev, timeout: float) -> None:
+        async with dev.hello_lock:
+            loop = asyncio.get_running_loop()
+            if dev.last_hello is not None and loop.time() - dev.last_hello < HELLO_MAX_AGE:
+                return
+            fut = loop.create_future()
+            self._hello_wait[dev.addr] = fut
+            try:
+                t0 = loop.time()
+                self._send(HELLO, dev.addr)
+                reply = await asyncio.wait_for(fut, timeout)
+            finally:
+                if self._hello_wait.get(dev.addr) is fut:
+                    del self._hello_wait[dev.addr]
+            now = loop.time()
+            self._rtt(now - t0)
+            dev.hdr_did = reply.did
+            dev.dev_stamp = reply.stamp
+            dev.stamp_base = now
+            dev.last_hello = now
+
+    def _rtt(self, seconds: float) -> None:
+        ms = seconds * 1000.0
+        old = self.health.rtt_ms_ewma
+        self.health.rtt_ms_ewma = ms if old is None else old + EWMA_ALPHA * (ms - old)
+
+    def _mark(self, dev: _Dev, ok: bool, err: str = "") -> None:
+        if ok:
+            dev.fails = 0
+            self.health.last_ok = time.time()
+            if dev.online is not True:
+                dev.online = True
+                self.bus.publish(AVAILABILITY, (dev.info.did, True, self.kind))
+            return
+        dev.fails += 1
+        self.health.last_error = err
+        if dev.fails >= self.offline_after and dev.online is not False:
+            dev.online = False
+            self.bus.publish(AVAILABILITY, (dev.info.did, False, self.kind))
+
+    async def request(self, did: str, method: str, params: Any = None) -> Any:
+        """Send one miio RPC and return its ``result``. Retries on timeout."""
+        dev = self._devs.get(did)
+        if dev is None:
+            raise NotSupported(f"miio: unknown device {did}")
+        return await self._request(dev, method, [] if params is None else params)
+
+    async def _request(self, dev: _Dev, method: str, params: Any) -> Any:
+        loop = asyncio.get_running_loop()
+        timeout = self.timeout
+        last = "timeout"
+        async with dev.sem:
+            for attempt in range(self.retries + 1):
+                if attempt:
+                    await asyncio.sleep(self.retry_delay * (2 ** (attempt - 1)))
+                    dev.last_hello = None  # device may have rebooted: resync stamp
+                try:
+                    await self._hello(dev, timeout)
+                    mid = next(dev.ids) % 2_000_000_000 or 1
+                    pkt = dev.codec.pack(dev.hdr_did, dev.stamp(loop.time()),
+                                         encode_request(mid, method, params))
+                    key = (dev.addr, mid)
+                    fut = loop.create_future()
+                    self._pending[key] = fut
+                    try:
+                        t0 = loop.time()
+                        self._send(pkt, dev.addr)
+                        msg = await asyncio.wait_for(fut, timeout)
+                    finally:
+                        self._pending.pop(key, None)
+                    self._rtt(loop.time() - t0)
+                except (TimeoutError, OSError) as exc:
+                    last = f"{method}: {type(exc).__name__}"
+                    self.health.errors += 1
+                    timeout = min(timeout * 2, self.max_timeout)
+                    continue
+                self._mark(dev, True)
+                err = msg.get("error")
+                if err:
+                    if isinstance(err, dict):
+                        raise MiioError(int(err.get("code", -1)), str(err.get("message", "")))
+                    raise MiioError(-1, str(err))
+                return msg.get("result")
+        self._mark(dev, False, last)
+        raise TransportError(f"miio {dev.info.did}: no reply ({last})")
+
+    # ------------------------------------------------------------ MIoT
+    def _devs_for(self, dids: Iterable[str]) -> dict[str, _Dev]:
+        out = {}
+        for did in dids:
+            dev = self._devs.get(did)
+            if dev is None or self._udp is None:
+                raise NotSupported(f"miio: cannot reach {did}")
+            out[did] = dev
+        return out
+
+    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+        keys = list(keys)
+        devs = self._devs_for({k.did for k in keys})
+        by_dev: dict[str, list[PropKey]] = {}
+        for k in keys:
+            by_dev.setdefault(k.did, []).append(k)
+        parts = await asyncio.gather(*(self._get_dev(devs[d], ks) for d, ks in by_dev.items()))
+        found: dict[PropKey, PropValue] = {}
+        for part in parts:
+            found.update(part)
+        return [found[k] for k in keys]
+
+    async def _get_dev(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
+        uniq = list(dict.fromkeys(keys))
+        if dev.legacy:
+            return await self._get_legacy(dev, uniq)
+        out: dict[PropKey, PropValue] = {}
+        for i in range(0, len(uniq), BATCH):
+            chunk = uniq[i:i + BATCH]
+            params = [{"did": dev.info.did, "siid": k.siid, "piid": k.piid} for k in chunk]
+            try:
+                result = await self._request(dev, "get_properties", params)
+            except MiioError as exc:
+                if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_map:
+                    dev.legacy = True
+                    return await self._get_legacy(dev, uniq)
+                raise
+            dev.legacy = False
+            out.update(self._match(dev, chunk, result, with_value=True))
+        return out
+
+    def _match(self, dev: _Dev, chunk: list[PropKey], result: Any,
+               *, with_value: bool) -> dict[PropKey, PropValue]:
+        idx: dict[tuple[int, int], dict] = {}
+        for item in result if isinstance(result, list) else ():
+            if isinstance(item, dict) and "siid" in item and "piid" in item:
+                idx[(int(item["siid"]), int(item["piid"]))] = item
+        out = {}
+        for k in chunk:
+            item = idx.get((k.siid, k.piid))
+            if item is None:
+                out[k] = PropValue(key=k, value=None, code=CODE_MISSING, source=self.kind)
+            else:
+                out[k] = PropValue(key=k, value=item.get("value") if with_value else None,
+                                   code=int(item.get("code", 0)), source=self.kind)
+        return out
+
+    async def _get_legacy(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
+        out: dict[PropKey, PropValue] = {}
+        mapped = [k for k in keys if (k.siid, k.piid) in dev.legacy_map]
+        for k in keys:
+            if k not in mapped:
+                out[k] = PropValue(key=k, value=None, code=CODE_UNMAPPED, source=self.kind)
+        for i in range(0, len(mapped), BATCH):
+            chunk = mapped[i:i + BATCH]
+            names = [dev.legacy_map[(k.siid, k.piid)] for k in chunk]
+            result = await self._request(dev, "get_prop", names)
+            values = result if isinstance(result, list) else []
+            for j, k in enumerate(chunk):
+                if j < len(values):
+                    out[k] = PropValue(key=k, value=values[j], source=self.kind)
+                else:
+                    out[k] = PropValue(key=k, value=None, code=CODE_MISSING, source=self.kind)
+        return out
+
+    async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
+        values = list(values)
+        devs = self._devs_for({v.key.did for v in values})
+        by_dev: dict[str, list[PropValue]] = {}
+        for v in values:
+            by_dev.setdefault(v.key.did, []).append(v)
+
+        async def one(dev: _Dev, vals: list[PropValue]) -> list[PropValue]:
+            if dev.legacy:
+                raise NotSupported(f"miio {dev.info.did}: legacy device, no MIoT set")
+            res: list[PropValue] = []
+            for i in range(0, len(vals), BATCH):
+                chunk = vals[i:i + BATCH]
+                params = [{"did": dev.info.did, "siid": v.key.siid, "piid": v.key.piid,
+                           "value": v.value} for v in chunk]
+                result = await self._request(dev, "set_properties", params)
+                got = self._match(dev, [v.key for v in chunk], result, with_value=False)
+                for v in chunk:
+                    pv = got[v.key]
+                    res.append(PropValue(key=v.key, value=v.value, code=pv.code,
+                                         source=self.kind))
+            return res
+
+        parts = await asyncio.gather(*(one(devs[d], vs) for d, vs in by_dev.items()))
+        queue = {d: iter(p) for d, p in zip(by_dev, parts)}
+        return [next(queue[v.key.did]) for v in values]
+
+    async def call_action(self, call: ActionCall) -> dict:
+        dev = self._devs_for([call.did])[call.did]
+        params = {"did": call.did, "siid": call.siid, "aiid": call.aiid, "in": list(call.params)}
+        result = await self._request(dev, "action", params)
+        if isinstance(result, dict):
+            return result
+        return {"code": 0, "out": result if isinstance(result, list) else []}
