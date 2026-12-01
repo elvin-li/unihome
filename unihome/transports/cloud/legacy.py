@@ -194,6 +194,9 @@ class LegacyAuth(_SessionOwner):
                 continue  # normal: nobody scanned yet
             except aiohttp.ClientError as e:
                 raise CloudError(f"QR login poll failed: {type(e).__name__}") from e
+            if not body.get("location") or not body.get("ssecurity"):
+                await asyncio.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+                continue  # poll answered "not yet"
             async with self._lock:
                 await self._finish(body, hdr)
             return

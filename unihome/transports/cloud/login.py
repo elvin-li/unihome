@@ -65,11 +65,13 @@ class LoginManager:
         make_legacy: Callable[[], LegacyAuth] | None = None,
         make_oauth: Callable[[], OAuthClient] | None = None,
         ttl: float = 300.0,
+        qr_poll_timeout: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._make_legacy = make_legacy
         self._make_oauth = make_oauth
         self.ttl = ttl
+        self.qr_poll_timeout = qr_poll_timeout
         self._clock = clock
         self._flows: dict[str, _Flow] = {}
         self._oauth: dict[str, OAuthClient] = {}
@@ -121,7 +123,7 @@ class LoginManager:
         # translate our clock deadline into the monotonic one qr_wait uses
         deadline = time.monotonic() + max(0.0, flow.deadline - self._clock())
         try:
-            await auth.qr_wait(lp, deadline=deadline)
+            await auth.qr_wait(lp, deadline=deadline, poll_timeout=self.qr_poll_timeout)
         except asyncio.CancelledError:
             await auth.close()
             raise
