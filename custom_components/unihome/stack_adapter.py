@@ -57,6 +57,8 @@ def to_stack_options(options: Mapping[str, Any]) -> dict[str, Any]:
     """HA config-entry options (see const.DEFAULT_OPTIONS) -> ``build_stack`` options."""
     from unihome.stack import DEFAULT_XIAOMIHUB_HOST, DEFAULT_XIAOMIHUB_PORT
 
+    from .settings import router_overrides
+
     transports: dict[str, Any] = {}
     for kind, body in (options.get("transports") or {}).items():
         enabled = body.get("enabled") if isinstance(body, Mapping) else None
@@ -74,6 +76,7 @@ def to_stack_options(options: Mapping[str, Any]) -> dict[str, Any]:
                       "port": int(xh.get("mqtt_port") or DEFAULT_XIAOMIHUB_PORT)},
         "gateways": gateways,
         "ble": {"enabled": True, "local_radio": bool(options.get("ble_local_radio"))},
+        "router": router_overrides(dict(options)),
     }
 
 

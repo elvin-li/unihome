@@ -40,6 +40,7 @@ _SECTIONS = {
     "paths": _l("连接方式", "Connection paths"),
     "cloud": _l("小米云", "Xiaomi cloud"),
     "ble": _l("蓝牙", "Bluetooth"),
+    "routing": _l("路由", "Routing"),
     "entities": _l("实体", "Entities"),
     "general": _l("常规", "General"),
 }
@@ -64,6 +65,34 @@ _TRANSPORT_LABELS = {
     "miio_lan_enabled": (_l("局域网 miio", "miio over LAN"), "paths"),
     "cloud_mqtt_enabled": (_l("云端推送", "Cloud push"), "cloud"),
     "cloud_http_enabled": (_l("云端请求(兜底)", "Cloud requests (fallback)"), "cloud"),
+}
+
+
+# flat key -> (RouterConfig field, type, default, min, max). Stored under ``options["router"]``
+# only when it differs from the default, so a later router default change reaches every user.
+ROUTER_FIELDS: dict[str, tuple[str, str, Any, float | None, float | None]] = {
+    "router_attempt_timeout": ("attempt_timeout", "float", 10.0, 0.5, 60.0),
+    "router_prefer_push_reads": ("prefer_push_reads", "bool", True, None, None),
+    "router_hedge_reads": ("hedge_reads", "bool", True, None, None),
+    "router_hedge_to_cloud": ("hedge_to_cloud", "bool", False, None, None),
+    "router_breaker_failures": ("breaker_failures", "int", 3, 1, 20),
+    "router_breaker_cooldown": ("breaker_cooldown", "float", 5.0, 0.5, 600.0),
+}
+_ROUTER_LABELS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
+    "router_attempt_timeout": (_l("单次请求超时(秒)", "Request timeout (s)"),
+                               _l("一条路径最长等待多久再换下一条", "Longest wait on one path before the next")),
+    "router_prefer_push_reads": (_l("优先读推送过的路径", "Read from paths that push"),
+                                 _l("刚推送过状态的路径缓存最新,读取不打扰设备",
+                                    "A path that just pushed has current state; reading it costs no device traffic")),
+    "router_hedge_reads": (_l("慢读并发备选路径", "Hedge slow reads"),
+                           _l("第一条路径慢于平时时同时问下一条,先到先用",
+                              "Ask the next path too when the first is slower than usual; first answer wins")),
+    "router_hedge_to_cloud": (_l("并发读也可用云端", "Hedge into the cloud"),
+                              _l("会消耗云端调用额度", "Spends cloud request quota")),
+    "router_breaker_failures": (_l("连续失败几次后暂停路径", "Failures before a path pauses"),
+                                _l("暂停期间直接走其他路径", "While paused, other paths are used at once")),
+    "router_breaker_cooldown": (_l("路径暂停时长(秒)", "Path pause (s)"),
+                                _l("之后先试一次,成功就恢复", "Then one trial request; success resumes it")),
 }
 
 
@@ -92,6 +121,9 @@ SCHEMA: list[dict[str, Any]] = [
            options=list(CLOUD_REGIONS)),
     _field("ble_local_radio", "bool", False, "ble", _l("使用本机蓝牙", "Use this host's Bluetooth"),
            _l("用 Home Assistant 主机的蓝牙适配器扫描", "Scan with the Home Assistant host's adapter")),
+    *(_field(k, typ, dflt, "routing", _ROUTER_LABELS[k][0], _ROUTER_LABELS[k][1],
+             **({} if lo is None else {"min": lo, "max": hi}))
+      for k, (_n, typ, dflt, lo, hi) in ROUTER_FIELDS.items()),
     _field("hide_non_standard", "bool", True, "entities", _l("隐藏非标准实体", "Hide non-standard entities"),
            _l("厂商私有属性默认禁用,可在 HA 中手动启用",
               "Vendor-specific properties start disabled; enable them in HA if needed")),
@@ -116,6 +148,13 @@ def flat_options(stored: dict[str, Any] | None) -> dict[str, Any]:
     out["xiaomihub_port"] = int(o["xiaomihub"].get("mqtt_port") or 0)
     for k in ("poll_interval", "cloud_region", "ble_local_radio", "hide_non_standard", "log_level"):
         out[k] = o[k]
+    router = o.get("router") if isinstance(o.get("router"), dict) else {}
+    for key, (name, typ, dflt, lo, hi) in ROUTER_FIELDS.items():
+        v = router.get(name, dflt)
+        try:
+            out[key] = _typed(v, typ, lo, hi, key)
+        except SettingsError:
+            out[key] = dflt                 # a bad stored value shows (and runs) as the default
     out["ble_bindkeys"] = {mac: MASK for mac in (o.get("ble_bindkeys") or {})}
     return out
 
@@ -136,6 +175,35 @@ def _int(v: Any, lo: int, hi: int, what: str) -> int:
     if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
         raise SettingsError(f"{what} must be a whole number {lo}..{hi}")
     return v
+
+
+def _float(v: Any, lo: float, hi: float, what: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+        raise SettingsError(f"{what} must be a number {lo:g}..{hi:g}")
+    return float(v)
+
+
+def _typed(v: Any, typ: str, lo: float | None, hi: float | None, what: str) -> Any:
+    if typ == "bool":
+        return _bool(v, what)
+    if typ == "int":
+        return _int(v, int(lo or 0), int(hi or 0), what)
+    return _float(v, float(lo or 0), float(hi or 0), what)
+
+
+def router_overrides(stored: dict[str, Any] | None) -> dict[str, Any]:
+    """Valid ``RouterConfig`` overrides from the stored options (what the stack gets)."""
+    raw = merged_options(stored).get("router")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key, (name, typ, _d, lo, hi) in ROUTER_FIELDS.items():
+        if name in raw:
+            try:
+                out[name] = _typed(raw[name], typ, lo, hi, key)
+            except SettingsError:
+                continue
+    return out
 
 
 def _bool(v: Any, what: str) -> bool:
@@ -208,6 +276,14 @@ def apply_flat(new: Any, stored: dict[str, Any] | None) -> dict[str, Any]:
             if v not in LOG_LEVELS:
                 raise SettingsError("invalid log level")
             out[k] = v
+        elif k in ROUTER_FIELDS:
+            name, typ, dflt, lo, hi = ROUTER_FIELDS[k]
+            router = out["router"] = dict(out.get("router") if isinstance(out.get("router"), dict) else {})
+            val = _typed(v, typ, lo, hi, k)
+            if val == dflt:
+                router.pop(name, None)
+            else:
+                router[name] = val
         elif k == "ble_bindkeys":
             out[k] = _bindkeys(v, merged_options(stored).get("ble_bindkeys") or {})
     # keep only known transport kinds

@@ -112,6 +112,8 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # PARITY P1-7 link statistics: per-device diagnostic sensors (last seen, path, latency,
     # failed requests, RSSI where known). Off by default: 4-5 extra entities per device.
     "link_stats": False,
+    # router tuning, RouterConfig field overrides (panel "Routing"; only non-default values)
+    "router": {},
 }
 
 # changing only these keys does not rebuild the stack (applied live)
