@@ -78,7 +78,13 @@ export function deviceIcon(dev) {
 
 function primaryEntity(dev) {
   const es = dev.entities || [];
-  return es.find((e) => e.primary) || es[0] || null;
+  const main = es.filter((e) => e.entity_category !== "config" && e.entity_category !== "diagnostic");
+  return main.find((e) => e.primary) || main[0] || es.find((e) => e.primary) || es[0] || null;
+}
+
+function specLink(d) {
+  const u = d.spec_url && /^https:\/\/home\.miot-spec\.com\//.test(d.spec_url) ? d.spec_url : "";
+  return u ? `<a class="speclnk" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="home.miot-spec.com"><code>${esc(d.model)}</code> ↗</a>` : `<code>${esc(d.model)}</code>`;
 }
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -266,6 +272,7 @@ section.room h2{font-size:15px;font-weight:500;margin:0 0 10px 2px;display:flex;
 .prow .ib{width:32px;height:32px;color:var(--uh-sec)}
 .pdet{padding:0 0 10px 42px}
 .pdet .x{border-top:0;padding-top:0;font-size:13px;display:grid;gap:6px}
+.speclnk{color:inherit;text-decoration:none;border-bottom:1px dotted color-mix(in srgb,currentColor 45%,transparent)}.speclnk:hover{color:var(--uh-pri);border-bottom-color:var(--uh-pri)}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;z-index:9;box-shadow:0 3px 10px rgba(0,0,0,.3)}
 .spin{animation:uhspin 1s linear infinite}@keyframes uhspin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}}
@@ -927,7 +934,7 @@ ${dirty ? `<span class="dirty">● ${t.changed}</span><button class="btn" data-a
     const stateTxt = this._stateText(p, st);
     return `<div class="card dev ${d.online ? "" : "off"}">
 <div class="top"><div class="di ${active && d.online ? "act" : ""}">${icon(deviceIcon(d), 24)}</div>
-<div class="t"><b title="${esc(d.name)}">${esc(d.name || d.did)}</b><small>${d.online ? (t["type_" + type] || type) : `<span class="err">${t.offline}</span>`}</small></div>
+<div class="t"><b title="${esc(d.name)}">${esc(d.name || d.did)}</b><small>${d.online ? (t["type_" + type] || type) : `<span class="err">${t.offline}</span>`}${d.spec_url && /^https:\/\/home\.miot-spec\.com\//.test(d.spec_url) ? ` · <a class="speclnk" href="${esc(d.spec_url)}" target="_blank" rel="noopener noreferrer" title="home.miot-spec.com">Spec ↗</a>` : ""}</small></div>
 ${stateTxt ? `<span class="st">${stateTxt}</span>` : ""}${this._badge(d)}</div>
 ${d.online && p ? `<div class="ctl">${this._controls(p, st)}</div>` : ""}
 </div>`;
@@ -952,7 +959,7 @@ ${d.online && p ? `<div class="ctl">${this._controls(p, st)}</div>` : ""}
   _pathRow(d) {
     const t = this.t, open = this._s.expanded.has(d.did);
     return `<div class="row prow"><button class="ib" data-a="expand" data-did="${esc(d.did)}" aria-expanded="${open}" aria-label="${esc(open ? t.less : t.more)}" title="${open ? t.less : t.more}">${icon(open ? "chevron-up" : "chevron-down", 18)}</button>
-${icon(deviceIcon(d), 20, "muted")}<div class="name"><b>${esc(d.name || d.did)}</b><small>${esc(d.room || t.no_room)} · <code>${esc(d.model)}</code></small></div>
+${icon(deviceIcon(d), 20, "muted")}<div class="name"><b>${esc(d.name || d.did)}</b><small>${esc(d.room || t.no_room)} · ${specLink(d)}</small></div>
 ${d.path ? `<span class="pill ${d.circuit === "open" ? "err" : d.pinned ? "pri" : ""}">${icon(KIND_ICONS[d.kind] || "lan-connect", 14)}${esc(this._pathLabel(d.path))} · <span class="num">${fmtMs(d.p50_ms)} ${t.ms}</span>${d.pinned ? ` · ${t.path_pinned}` : ""}</span>` : `<span class="pill err">${t.no_path}</span>`}
 ${this._badge(d)}</div>${open ? `<div class="pdet">${this._devDetail(d)}</div>` : ""}`;
   }
@@ -1009,7 +1016,8 @@ ${this._badge(d)}</div>${open ? `<div class="pdet">${this._devDetail(d)}</div>` 
   _devDetail(d) {
     const t = this.t, paths = d.paths || [];
     const opts = [`<option value="">${t.path_auto}</option>`].concat(paths.map((p) => `<option value="${esc(p.name)}" ${d.pinned === p.name ? "selected" : ""} ${p.available === false ? "disabled" : ""}>${esc(this._pathLabel(p.name))} · ${fmtMs(p.p50_ms)} ${t.ms}</option>`));
-    return `<div class="x"><div class="kv"><span>DID</span><span><code>${esc(d.did)}</code></span><span>${t.model}</span><span><code>${esc(d.model)}</code></span>
+    return `<div class="x"><div class="kv"><span>DID</span><span><code>${esc(d.did)}</code></span><span>${t.model}</span><span>${specLink(d)}</span>
+${d.urn ? `<span>URN</span><span><code>${esc(d.urn)}</code></span>` : ""}${d.fw_version ? `<span>FW</span><span><code>${esc(d.fw_version)}</code></span>` : ""}
 <span>${t.protocol}</span><span>${esc(d.protocol || "–")}</span>${d.ip ? `<span>IP</span><span><code>${esc(d.ip)}</code></span>` : ""}
 <span>${t.latency}</span><span class="num">p50 ${fmtMs(d.p50_ms)} · p95 ${fmtMs(d.p95_ms)} ${t.ms}${d.circuit === "open" ? ` · <span class="err">${t.circuit_open}</span>` : ""}</span>
 ${(d.fallbacks || []).length ? `<span>${t.fallbacks}</span><span>${d.fallbacks.map((f) => esc(this._pathLabel(f))).join(" → ")}</span>` : ""}</div>

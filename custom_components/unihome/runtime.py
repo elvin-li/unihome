@@ -42,7 +42,7 @@ class LogBuffer(logging.Handler):
             msg = scrub(record.getMessage())
         except Exception:
             msg = "(unformattable log record)"
-        row = {"ts": record.created, "level": record.levelname.lower(), "logger": record.name, "msg": msg[:2000]}
+        row = {"ts": record.created, "level": record.levelname.lower(), "logger": record.name, "msg": msg[:500]}
         self.records.append(row)
         for cb in tuple(self.listeners):
             try:
@@ -87,6 +87,7 @@ class UniHomeRuntime:
         self.pending_pins: dict[str, str] = {}   # stored pins whose path cannot reach yet
         self.latency_history: dict[str, collections.deque[float]] = {}
         self._sample_handle: asyncio.TimerHandle | None = None
+        self._trim_handle: asyncio.TimerHandle | None = None
         self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
@@ -277,6 +278,9 @@ class UniHomeRuntime:
         if self._sample_handle is not None:
             self._sample_handle.cancel()
             self._sample_handle = None
+        if self._trim_handle is not None:
+            self._trim_handle.cancel()
+            self._trim_handle = None
         if self._poll_task is not None:
             self._poll_task.cancel()
             self._poll_task = None
@@ -298,10 +302,36 @@ class UniHomeRuntime:
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
 
+    def _schedule_memory_trim(self, delay_s: float = 45.0) -> None:
+        if self._trim_handle is not None:
+            self._trim_handle.cancel()
+            self._trim_handle = None
+        loop = getattr(self.hass, "loop", None)
+        if loop is not None:
+            self._trim_handle = loop.call_later(delay_s, self._trim_memory)
+
+    @callback
+    def _trim_memory(self) -> None:
+        self._trim_handle = None
+        loader = getattr(self.hub, "specs", None)
+        trim = getattr(loader, "trim_caches", None)
+        if callable(trim):
+            try:
+                trim()
+            except Exception:
+                pass
+        try:
+            from unihome.core.customizes.store import clear_shipped_cache
+
+            clear_shipped_cache()
+        except Exception:
+            pass
+
     async def async_add_all(self) -> int:
         n = 0
         for did in list(self.hub.devices):
             n += await self.async_add_device(did)
+        self._schedule_memory_trim()
         return n
 
     # ------------------------------------------------------------ names (P0-10)
@@ -323,12 +353,10 @@ class UniHomeRuntime:
             tr = await loader.translations(spec.type, lang)
         except Exception as e:
             _LOG.debug("no translations for %s: %s", did, type(e).__name__)
-            return descs
-        if not tr:
-            return descs
+            tr = {}
         from unihome.core.spec_i18n import localize
 
-        return localize(spec, descs, tr)
+        return localize(spec, descs, tr or {}, lang=lang)
 
     # ------------------------------------------------------------ display options (P1-11)
     # Backlog P1-11: binary sensor as text/bool, cover dead zone and reverse, set per entity
@@ -911,6 +939,16 @@ class UniHomeRuntime:
             row["ip"] = info.ip
         if info.mac:
             row["mac"] = info.mac.upper()
+        if info.urn:
+            row["urn"] = info.urn
+        sw = sw_version(info)
+        if sw:
+            row["fw_version"] = sw
+        from unihome.core.spec import spec_page_url
+
+        surl = spec_page_url(info.model, info.urn)
+        if surl:
+            row["spec_url"] = surl
         row["badge"] = bdg.route_badge(row, self.explain(did))
         bk = self._bindkey(info, _manual_keys=_manual_keys)
         if bk is not None:
@@ -1084,12 +1122,30 @@ class UniHomeRuntime:
         """Create / update the HA device; the cloud room becomes its area if it has none."""
         from homeassistant.helpers import area_registry as ar
         from homeassistant.helpers import device_registry as dr
+        from unihome.core.hub import is_placeholder_model, is_placeholder_name
 
         dev_reg = dr.async_get(self.hass)
         if info.parent_did and info.parent_did != info.did and info.parent_did not in self.excluded:
             parent = self.hub.device(info.parent_did)
             if parent is not None and dev_reg.async_get_device(identifiers={(DOMAIN, parent.did)}) is None:
                 self.async_register_device(parent)
+        existing = dev_reg.async_get_device(identifiers={(DOMAIN, info.did)})
+        if existing is not None:
+            # Never let a fast-connecting local transport's placeholder ("BLE 2038", "miot.ble.2038")
+            # clobber a previously synced real name/model in HA's persistent device registry;
+            # hydrate the in-memory Hub info instead until cloud/hub sends an updated real value.
+            if (
+                existing.name
+                and not is_placeholder_name(existing.name, did=info.did, model=existing.model or "")
+                and is_placeholder_name(info.name, did=info.did, model=info.model)
+            ):
+                info.name = existing.name
+            if (
+                existing.model
+                and not is_placeholder_model(existing.model)
+                and is_placeholder_model(info.model)
+            ):
+                info.model = existing.model
         kw = dict(self.device_info(info))
         kw.pop("suggested_area", None)
         dev = dev_reg.async_get_or_create(config_entry_id=self.entry.entry_id, **kw)

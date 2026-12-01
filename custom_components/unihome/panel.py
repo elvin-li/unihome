@@ -1,6 +1,7 @@
 """Sidebar panel: the single UniHome UI (vanilla web component, no build step)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -12,6 +13,7 @@ from .const import DOMAIN, PANEL_ELEMENT, PANEL_ICON, PANEL_STATIC_URL, PANEL_TI
 _LOG = logging.getLogger(__name__)
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 PANEL_FILE = "unihome-panel.js"
+_ASSET_FILES = (PANEL_FILE, "i18n.js", "mdi-icons.js")
 _VERSION: str | None = None
 
 
@@ -20,9 +22,20 @@ def _version() -> str:
     if _VERSION is not None:
         return _VERSION
     try:
-        _VERSION = str(json.loads((Path(__file__).parent / "manifest.json").read_text())["version"])
+        base = str(json.loads((Path(__file__).parent / "manifest.json").read_text())["version"])
     except Exception:
-        _VERSION = "0"
+        base = "0"
+    try:
+        h = hashlib.sha256()
+        found = False
+        for fname in _ASSET_FILES:
+            p = FRONTEND_DIR / fname
+            if p.is_file():
+                h.update(p.read_bytes())
+                found = True
+        _VERSION = f"{base}-{h.hexdigest()[:8]}" if found else base
+    except Exception:
+        _VERSION = base
     return _VERSION
 
 

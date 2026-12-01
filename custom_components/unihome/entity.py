@@ -70,6 +70,14 @@ class UniHomeEntity(Entity):
         self._attr_name = None if use_device_name else desc.name
         self._attr_device_info = rt.device_info(info)
         self._attr_entity_registry_enabled_default = not getattr(desc, "disabled", False)
+        cat = (getattr(desc, "options", None) or {}).get("entity_category")
+        if cat in ("config", "diagnostic"):
+            try:
+                from homeassistant.const import EntityCategory
+
+                self._attr_entity_category = EntityCategory(cat)
+            except Exception:
+                pass
         self._refs = {role_ref(desc, r) for r in (desc.props or {})}
         self._refs.discard(None)
         self._sorted_refs = tuple(sorted(self._refs))
@@ -242,6 +250,9 @@ class EntityManager:
                    "entity_id": getattr(ent, "entity_id", None) if ent is not None else None,
                    "device_class": d.device_class, "unit": d.unit,
                    "disabled": bool(getattr(d, "disabled", False))}
+            cat = (getattr(d, "options", None) or {}).get("entity_category")
+            if cat:
+                row["entity_category"] = cat
             disp = self.rt.display_row(did, d)
             if disp is not None:
                 row["display"] = disp
@@ -338,7 +349,8 @@ class EntityManager:
             uid = f"{did}_{desc.key}"
             if uid in self.known:
                 continue
-            use_dev = bool(getattr(desc, "primary", False)) and not primary_done
+            is_aux = (getattr(desc, "options", None) or {}).get("entity_category") in ("config", "diagnostic")
+            use_dev = bool(getattr(desc, "primary", False)) and not is_aux and not primary_done
             primary_done = primary_done or use_dev
             self.known.add(uid)
             self.descs.setdefault(did, []).append(desc)

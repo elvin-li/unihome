@@ -365,7 +365,9 @@ class LinkedXiaomiHubTransport(Transport):
                 continue
             ref, did, model, name, proto, online = rec[:6]
             extra = rec[6] if len(rec) > 6 and isinstance(rec[6], dict) else {}
+            raw_urn = extra.get("urn")
             info = DeviceInfo(did=did[:64], model=str(model or "xiaomi.unknown")[:128], name=str(name or "")[:128],
+                              urn=str(raw_urn)[:128] if isinstance(raw_urn, str) and raw_urn else "",
                               protocol=str(proto or "")[:16],
                               online=online if isinstance(online, bool) else None, extra=dict(extra))
             info.extra.setdefault("node_id", P.node_id_for_did(info.did))

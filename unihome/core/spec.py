@@ -15,7 +15,9 @@ import logging
 import math
 import os
 import re
+import sys
 import time
+import urllib.parse
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,9 +61,9 @@ class Urn:
             ver = int(parts[6])
         return cls(
             raw=raw,
-            namespace=parts[1],
-            kind=parts[2],
-            name=parts[3],
+            namespace=sys.intern(parts[1]),
+            kind=sys.intern(parts[2]),
+            name=sys.intern(parts[3]),
             value=parts[4] if len(parts) > 4 else "",
             vendor=parts[5] if len(parts) > 5 else "",
             version=ver,
@@ -529,6 +531,8 @@ class SpecLoader:
             if isinstance(doc, dict):
                 doc = _clean_translations(doc)
                 self._trans[urn] = doc
+                if len(self._trans) > 16 and self._dir is not None:
+                    self._trans.pop(next(iter(self._trans)), None)
                 return doc
         fetch = getattr(self._fetcher, "fetch_translations", None)
         if not callable(fetch) or time.time() - self._trans_failed.get(urn, -1e9) < TRANSLATION_RETRY_S:
@@ -541,9 +545,25 @@ class SpecLoader:
             return {}
         data = _clean_translations(data)
         self._trans[urn] = data
+        if len(self._trans) > 16 and self._dir is not None:
+            # Keep RAM footprint tiny: disk cache already stores every fetched lang file.
+            self._trans.pop(next(iter(self._trans)), None)
         if path is not None:
             await asyncio.to_thread(_write_json, path, data)
         return data
+
+    def trim_caches(self) -> int:
+        """Release transient disk-backed caches (translations & full model index) to reduce RAM."""
+        if self._dir is None:
+            return 0
+        dropped = len(self._trans)
+        self._trans.clear()
+        index_path = self._dir / "index.json"
+        if self._model_urn and index_path.is_file():
+            dropped += len(self._model_urn)
+            self._model_urn.clear()
+            self._index_loaded_at = None
+        return dropped
 
     async def forget(self, urn: str) -> None:
         """Drop the cached instance and translations of ``urn`` (memory and disk) so the next
@@ -754,3 +774,19 @@ class HttpSpecFetcher:
         if not isinstance(data, dict):
             raise SpecError("translation reply has no data")
         return data
+
+
+SPEC_SITE_BASE = "https://home.miot-spec.com"
+_PLACEHOLDER_SPEC_PREFIXES = ("miot.ble", "miot.mesh", "xiaomi.pdid.", "xiaomi.ble.", "xiaomi.mesh.")
+
+
+def spec_page_url(model: str | None = None, urn: str | None = None) -> str | None:
+    """Public https://home.miot-spec.com/ reference URL for a MIoT model or URN."""
+    m = (model or "").strip()
+    low = m.lower()
+    if m and "." in m and low != "xiaomi.unknown" and not low.startswith(_PLACEHOLDER_SPEC_PREFIXES):
+        return f"{SPEC_SITE_BASE}/spec/{urllib.parse.quote(m, safe='._-')}"
+    u = (urn or "").strip()
+    if u.startswith("urn:"):
+        return f"{SPEC_SITE_BASE}/spec?type={urllib.parse.quote(u, safe=':._-')}"
+    return None

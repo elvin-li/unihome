@@ -26,6 +26,14 @@ def _specificity(pattern: str, model: str) -> int | None:
     return None
 
 
+def _clone(v: Any) -> Any:
+    if isinstance(v, dict):
+        return {k: _clone(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_clone(x) for x in v]
+    return v
+
+
 def _union(a: list[Any], b: list[Any]) -> list[Any]:
     """``a`` then the items of ``b`` not already in it."""
     try:
@@ -35,7 +43,7 @@ def _union(a: list[Any], b: list[Any]) -> list[Any]:
         for x in (*a, *b):
             if x not in out:
                 out.append(x)
-        return json.loads(json.dumps(out))
+        return _clone(out)
 
 
 def _merge_opts(into: dict[str, Any], new: Mapping[str, Any]) -> None:
@@ -43,7 +51,7 @@ def _merge_opts(into: dict[str, Any], new: Mapping[str, Any]) -> None:
         if isinstance(v, list) and isinstance(into.get(k), list) and k not in _REPLACE_LISTS:
             into[k] = _union(into[k], v)
         else:
-            into[k] = json.loads(json.dumps(v)) if isinstance(v, (list, dict)) else v
+            into[k] = _clone(v) if isinstance(v, (list, dict)) else v
 
 
 @dataclass(slots=True)
@@ -134,7 +142,7 @@ class Customizes:
             else:
                 # user values replace shipped lists of the same key (explicit intent)
                 cur = models.setdefault(model, {})
-                cur.update(json.loads(json.dumps(clean)))
+                cur.update(_clone(clean))
         return Customizes(models, entities, self.global_converters, self.meta)
 
 
@@ -168,3 +176,8 @@ def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Cust
     """The shipped data, optionally with user overrides layered on top."""
     base = _shipped()
     return base.with_user(user) if user else base
+
+
+def clear_shipped_cache() -> None:
+    """Release the cached shipped customization table to reclaim RAM when idle."""
+    _shipped.cache_clear()

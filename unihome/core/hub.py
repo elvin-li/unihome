@@ -14,6 +14,7 @@ import dataclasses
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -63,17 +64,42 @@ _VIRTUAL_PROP_NAMES: dict[int, tuple[str, ...]] = {
 }
 
 
-def _is_placeholder_model(val: str | None) -> bool:
+_PLACEHOLDER_MODEL_PREFIXES = (
+    "miot.ble",
+    "miot.mesh",
+    "xiaomi.pdid.",
+    "xiaomi.ble.",
+    "xiaomi.mesh.",
+)
+_PLACEHOLDER_NAME_RE = re.compile(
+    r"^(?:"
+    r"(?:xiaomi[\s_.-]+)?(?:ble|mesh)[\s_.-]*(?:\d+|device)"
+    r"|xiaomi\s+\d+\s*\([^)]+\)"
+    r"|miot\s+ble/mesh\b.*"
+    r"|xh_[0-9a-f]{8,}"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def is_placeholder_model(val: str | None) -> bool:
     s = (val or "").strip().lower()
-    return not s or s == "xiaomi.unknown" or s.startswith(("miot.ble.", "miot.mesh.", "miot.ble", "miot.mesh"))
+    return not s or s == "xiaomi.unknown" or s.startswith(_PLACEHOLDER_MODEL_PREFIXES)
 
 
-def _is_placeholder_name(val: str | None) -> bool:
+def is_placeholder_name(val: str | None, *, did: str = "", model: str = "") -> bool:
     s = (val or "").strip()
     if not s:
         return True
-    head, _, tail = s.partition(" ")
-    return head in ("BLE", "Mesh") and (tail.isdigit() or tail == "Device")
+    if did and s == did:
+        return True
+    if model and s == model and is_placeholder_model(model):
+        return True
+    return bool(_PLACEHOLDER_NAME_RE.match(s))
+
+
+_is_placeholder_model = is_placeholder_model
+_is_placeholder_name = is_placeholder_name
 
 
 class Router(Protocol):
@@ -213,16 +239,27 @@ class Hub:
             cur = getattr(info, f)
             if not v or cur == v:
                 continue
-            if f == "model" and cur and not _is_placeholder_model(cur) and _is_placeholder_model(v):
+            if f == "model" and cur and not is_placeholder_model(cur) and is_placeholder_model(v):
                 continue
-            if f == "name" and cur and not _is_placeholder_name(cur) and _is_placeholder_name(v):
+            if (
+                f == "name"
+                and cur
+                and not is_placeholder_name(cur, did=new.did, model=info.model)
+                and is_placeholder_name(v, did=new.did, model=new.model)
+            ):
                 continue
             if f == "urn" and cur and cur != v:
                 self._dev_specs.pop(new.did, None)
             setattr(info, f, v)
             changed = True
         if new.extra:
+            extra_urn = new.extra.get("urn")
+            if not info.urn and isinstance(extra_urn, str) and extra_urn.strip():
+                info.urn = extra_urn.strip()
+                changed = True
             for k, v in new.extra.items():
+                if k == "room" and not v and info.extra.get("room"):
+                    continue
                 if info.extra.get(k) != v:
                     info.extra[k] = v
                     changed = True
@@ -483,4 +520,4 @@ class HubError(Exception):
     """Control call completed but the device reported failure."""
 
 
-__all__ = ["Hub", "HubError", "DeviceRecord", "Router"]
+__all__ = ["Hub", "HubError", "DeviceRecord", "Router", "is_placeholder_model", "is_placeholder_name"]

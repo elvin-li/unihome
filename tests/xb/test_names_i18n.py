@@ -164,3 +164,155 @@ async def test_ha_user_rename_is_not_overwritten(hass, zh_harness):
     ent = zh_harness.entities(entry)["1001_select_3_1"]
     assert ent.has_entity_name is True and ent._attr_name == "灯扩展默认上电状态"
     assert not hasattr(ent, "_attr_registry_name")
+
+
+def test_placeholder_name_and_model_guards():
+    from unihome.core.hub import Hub, is_placeholder_model, is_placeholder_name
+    from unihome.core.bus import EventBus
+    from unihome.core.types import DeviceInfo
+
+    for m in ("", "xiaomi.unknown", "miot.ble", "miot.ble.2038", "miot.mesh.3169", "xiaomi.pdid.2038", "xiaomi.ble.1"):
+        assert is_placeholder_model(m), m
+    assert not is_placeholder_model("yeelink.light.nl1")
+
+    for n in ("", "BLE 2038", "ble2038", "BLE2038", "BLE_2038", "Mesh 3169", "mesh3169",
+              "BLE Device", "Xiaomi 2038 (abcd)", "MIoT BLE/Mesh (PDID 2038)", "xh_deadbeef01"):
+        assert is_placeholder_name(n), n
+    assert is_placeholder_name("blt.3.abc", did="blt.3.abc")
+    assert is_placeholder_name("miot.ble.2038", model="miot.ble.2038")
+    assert not is_placeholder_name("走廊夜灯")
+
+    hub = Hub(EventBus(), object())  # type: ignore[arg-type]
+    hub.merge_devices(TransportKind.CLOUD_HTTP, [DeviceInfo(
+        did="blt.3.nl1", model="yeelink.light.nl1", name="走廊夜灯",
+        extra={"room": "走廊"},
+    )])
+    # Placeholder update from a local transport must not clobber real name, model, or room
+    hub.merge_devices(TransportKind.XIAOMIHUB, [DeviceInfo(
+        did="blt.3.nl1", model="xiaomi.pdid.2038", name="ble2038",
+        extra={"room": "", "urn": "urn:miot-spec-v2:device:night-light:0000A0AB:yeelink-nl1:1"},
+    )])
+    info = hub.device("blt.3.nl1")
+    assert info is not None
+    assert info.name == "走廊夜灯"
+    assert info.model == "yeelink.light.nl1"
+    assert info.extra["room"] == "走廊"
+    assert info.urn == "urn:miot-spec-v2:device:night-light:0000A0AB:yeelink-nl1:1"
+
+
+def test_localize_no_substring_collision_zh_fallback_and_clean_notes():
+    # Temperature Humidity Sensor + Illumination Sensor + missing zh_cn standard MIoT elements
+    ht_doc = {
+        "type": "urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:test-ht:1",
+        "description": "Temperature Humidity Sensor",
+        "services": [
+            {"iid": 1, "type": "urn:miot-spec-v2:service:device-information:00007801:test-ht:1", "properties": []},
+            {
+                "iid": 2,
+                "type": "urn:miot-spec-v2:service:temperature-humidity-sensor:0000780A:test-ht:1",
+                "description": "Temperature Humidity Sensor",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:temperature:00000020:test-ht:1",
+                     "description": "Temperature", "format": "float", "access": ["read", "notify"], "unit": "celsius"},
+                    {"iid": 2, "type": "urn:miot-spec-v2:property:relative-humidity:0000000C:test-ht:1",
+                     "description": "Relative Humidity", "format": "uint8", "access": ["read", "notify"], "unit": "percentage"},
+                ],
+            },
+            {
+                "iid": 3,
+                "type": "urn:miot-spec-v2:service:illumination-sensor:0000783D:test-ht:1",
+                "description": "Illumination Sensor",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:illumination:0000004E:test-ht:1",
+                     "description": "Illumination", "format": "uint16", "access": ["read", "notify"], "unit": "lux"},
+                ],
+            },
+            {
+                "iid": 4,
+                "type": "urn:miot-spec-v2:service:battery:00007805:test-ht:1",
+                "description": "Battery",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:ble-battery-level:00000014:test-ht:1",
+                     "description": "BLE Battery Level", "format": "uint8", "access": ["read", "notify"], "unit": "percentage"},
+                ],
+            },
+            {
+                "iid": 5,
+                "type": "urn:miot-spec-v2:service:switch-sensor:00007828:test-ht:1",
+                "description": "Switch Sensor",
+                "events": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:event:click:00005007:test-ht:1", "description": "Click"},
+                    {"iid": 2, "type": "urn:miot-spec-v2:event:double-click:00005008:test-ht:1", "description": "Double Click"},
+                ],
+            },
+        ],
+    }
+    spec = parse_spec(ht_doc)
+    descs = build_entities(spec, "test.ht.v1")
+    tr = {
+        "s:2": "温湿度传感器",
+        "p:2:1": "温度",
+        "p:2:2": "相对湿度",
+        # noisy vendor protocol note on illumination + missing s:3, s:4, s:5 in /i18n
+        "p:3:1": "光照度（1-暗；100-亮；不支持其他数值）",
+    }
+    out = localize(spec, descs, tr, lang="zh-Hans")
+    by = {d.key: d.name for d in out}
+    assert by["sensor_2_1"] == "温湿度传感器温度"
+    assert by["sensor_2_2"] == "温湿度传感器相对湿度"
+    assert by["sensor_3_1"] == "光照度"
+    assert by["sensor_4_1"] == "电量"
+    assert by["event_5_1"] == "开关传感器单击"
+    assert by["event_5_2"] == "开关传感器双击"
+
+    # Even with empty tr={} (e.g. yeelink.remote.remote), Chinese fallback applies
+    out_empty = localize(spec, descs, {}, lang="zh-Hans")
+    by_empty = {d.key: d.name for d in out_empty}
+    assert by_empty["event_5_1"] == "开关传感器单击"
+    assert by_empty["sensor_4_1"] == "电量"
+
+
+def test_inaccessible_indicator_light_skipped_and_spec_url_and_trim(tmp_path):
+    from unihome.core.spec import spec_page_url
+
+    doc = {
+        "type": "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:linp-es2:1",
+        "description": "Occupancy Sensor",
+        "services": [
+            {"iid": 1, "type": "urn:miot-spec-v2:service:device-information:00007801:linp-es2:1", "properties": []},
+            {
+                "iid": 3,
+                "type": "urn:miot-spec-v2:service:indicator-light:00007803:linp-es2:1",
+                "description": "Indicator Light",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:linp-es2:1",
+                     "description": "Switch Status", "format": "bool", "access": []},
+                ],
+            },
+        ],
+    }
+    spec = parse_spec(doc)
+    from unihome.core.customizes.apply import build_entities_for_model
+
+    ents = build_entities_for_model(spec, "linp.sensor_occupy.es2")
+    assert not any(e.key == "light_3" for e in ents)
+
+    assert spec_page_url("yeelink.light.nl1") == "https://home.miot-spec.com/spec/yeelink.light.nl1"
+    assert spec_page_url("miot.ble.2038", "urn:miot-spec-v2:device:night-light:0000A0AB:yeelink-nl1:1") == (
+        "https://home.miot-spec.com/spec?type=urn:miot-spec-v2:device:night-light:0000A0AB:yeelink-nl1:1"
+    )
+    assert spec_page_url("miot.ble.2038", None) is None
+
+    # SpecLoader.trim_caches releases transient translations when disk-backed
+    loader = SpecLoader(FakeFetcher(), tmp_path)
+    loader._trans[LIGHT] = {"zh_cn": {"s:2": "灯"}}
+    assert loader.trim_caches() >= 1
+    assert loader._trans == {}
+
+
+def test_panel_version_includes_asset_fingerprint():
+    from custom_components.unihome import panel
+
+    panel._VERSION = None
+    ver = panel._version()
+    assert "-" in ver and len(ver.rsplit("-", 1)[1]) == 8

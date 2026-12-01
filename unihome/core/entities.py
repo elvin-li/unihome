@@ -463,10 +463,12 @@ class _Builder:
         self.add(ent)
 
     def _p_switch(self, svc: SpecService, ent: EntityDesc) -> bool:
-        return self.take(svc, ent, "on", "on", "switch-status", "physical-controls-locked") is not None
+        p = self.take(svc, ent, "on", "on", "switch-status", "physical-controls-locked")
+        return p is not None and (p.writable or p.readable or p.notifiable)
 
     def _p_light(self, svc: SpecService, ent: EntityDesc) -> bool:
-        if not self.take(svc, ent, "on", "on"):
+        on = self.take(svc, ent, "on", "on")
+        if on is None or not (on.writable or on.readable or on.notifiable):
             return False
         b = self.take(svc, ent, "brightness", "brightness")
         if b and b.value_range:
