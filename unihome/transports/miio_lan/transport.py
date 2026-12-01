@@ -20,6 +20,7 @@ from unihome.core.types import (
     PropValue,
     TransportKind,
 )
+from unihome.net.backoff import capped_doubling
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .protocol import (
@@ -460,7 +461,7 @@ class MiioLanTransport(Transport):
             for attempt in range(self.retries + 1):
                 sent = False
                 if attempt:
-                    await asyncio.sleep(self.retry_delay * (2 ** (attempt - 1)))
+                    await asyncio.sleep(capped_doubling(self.retry_delay, float("inf"), attempt - 1))
                     dev.last_hello = None  # device may have rebooted: resync stamp
                 try:
                     await self._hello(dev, timeout)

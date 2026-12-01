@@ -20,6 +20,7 @@ from unihome.core.types import (
     PropValue,
     TransportKind,
 )
+from unihome.net.backoff import Backoff
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from . import mdns, protocol as P
@@ -158,7 +159,7 @@ class CentralMipsTransport(Transport):
         await self._drop("stopped", publish=True)
 
     async def _supervise(self) -> None:
-        delay = self._rmin
+        backoff = Backoff(self._rmin, self._rmax, jitter="spread")
         while not self._stopping:
             if self.connected:
                 if await self._wait_lost_or_cert():
@@ -170,7 +171,7 @@ class CentralMipsTransport(Transport):
                     except TransportError as exc:
                         _LOG.info("central_mips reconnect with renewed cert failed: %s", exc)
                     continue
-                delay = self._rmin
+                backoff.reset()
                 continue
             if self.state in ("waiting_certs", "no_hub", "cert_rejected"):
                 wait = {"no_hub": self._rediscover, "cert_rejected": self._rmax}.get(self.state)
@@ -180,13 +181,13 @@ class CentralMipsTransport(Transport):
                 else:
                     await asyncio.sleep(wait or self._rmax)
             else:
-                await asyncio.sleep(delay * (0.8 + 0.4 * random.random()))
+                await asyncio.sleep(backoff.current())
             try:
                 await self._connect_once()
-                delay = self._rmin
+                backoff.reset()
             except TransportError as exc:
                 _LOG.info("central_mips reconnect failed: %s", exc)
-                delay = min(self._rmax, delay * 2)
+                backoff.failed()
 
     async def _wait_lost_or_cert(self) -> bool:
         """Wait while connected. True when the provider now has a different cert."""

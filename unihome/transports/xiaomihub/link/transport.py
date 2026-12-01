@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -26,6 +25,7 @@ from typing import Any
 from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.net.backoff import Backoff
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .. import protocol as P
@@ -200,16 +200,15 @@ class LinkedXiaomiHubTransport(Transport):
 
     async def _link_loop(self) -> None:
         lc = self.link_cfg
-        backoff = lc.reconnect_min_s
+        backoff = Backoff(lc.reconnect_min_s, lc.reconnect_max_s, jitter="spread")
         while not self._stopping:
             client = await self._connect_link()
             if client is None:
                 if not self._stopping and self._fallback is None:
                     self._spawn_fallback()
-                await asyncio.sleep(backoff * random.uniform(0.8, 1.2))
-                backoff = min(backoff * 2, lc.reconnect_max_s)
+                await asyncio.sleep(backoff.next())
                 continue
-            backoff = lc.reconnect_min_s
+            backoff.reset()
             self._activate_link()
             await self._stop_fallback()
             await client.closed.wait()

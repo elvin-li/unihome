@@ -198,3 +198,14 @@ def test_backoff_styles():
     assert b.next() == 0.5
     with pytest.raises(ValueError):
         Backoff(1, 2, jitter="bogus")
+
+
+def test_backoff_current_failed_reset():
+    b = Backoff(1, 4, jitter="spread", spread=0.2, rng=lambda: 0.5)   # 0.5 -> factor 1.0
+    assert b.current() == 1 and b.current() == 1
+    b.failed()
+    b.failed()
+    b.failed()
+    assert b.current() == 4
+    b.reset()
+    assert b.current() == 1

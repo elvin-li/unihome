@@ -38,10 +38,18 @@ class Backoff:
             return base * (1 - self.spread + 2 * self.spread * self.rng())
         return base
 
+    def current(self) -> float:
+        """Delay for the current attempt (jitter drawn anew on every call)."""
+        return self.delay(self.attempt)
+
+    def failed(self) -> None:
+        """Count one more failed attempt: the next delay doubles."""
+        self.attempt += 1
+
     def next(self) -> float:
         """Delay for the current attempt, then count the attempt."""
-        d = self.delay(self.attempt)
-        self.attempt += 1
+        d = self.current()
+        self.failed()
         return d
 
     def reset(self) -> None:

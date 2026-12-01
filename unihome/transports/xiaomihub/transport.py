@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import secrets
 import ssl
 import time
@@ -30,6 +29,7 @@ from unihome.core.bus import EventBus
 from unihome.core.types import (
     ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind,
 )
+from unihome.net.backoff import Backoff
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from . import protocol as P
@@ -147,7 +147,7 @@ class XiaomiHubTransport(Transport):
 
     # ---- discovery / session loop ------------------------------------
     async def _run(self) -> None:
-        backoff = self.cfg.rediscover_min_s
+        backoff = Backoff(self.cfg.rediscover_min_s, self.cfg.rediscover_max_s, jitter="spread")
         while not self._stopping:
             try:
                 client = await self._find_and_connect()
@@ -160,10 +160,9 @@ class XiaomiHubTransport(Transport):
             if client is None:
                 if self._state != "auth_required":
                     self._state = "searching"
-                await asyncio.sleep(backoff * random.uniform(0.8, 1.2))
-                backoff = min(backoff * 2, self.cfg.rediscover_max_s)
+                await asyncio.sleep(backoff.next())
                 continue
-            backoff = self.cfg.rediscover_min_s
+            backoff.reset()
             await client.closed.wait()
             reason = client.close_reason
             self._client = None
