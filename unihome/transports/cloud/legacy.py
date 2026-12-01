@@ -1,0 +1,282 @@
+"""Legacy Xiaomi-account login and RC4-signed api.io.mi.com requests.
+
+Login is the three-step ``serviceLogin`` -> ``serviceLoginAuth2`` -> STS
+redirect that yields ``ssecurity`` and a ``serviceToken`` cookie. Requests are
+signed and encrypted with :mod:`unihome.transports.cloud.rc4`.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import secrets
+import string
+import time
+from collections.abc import Callable
+from typing import Any
+
+import aiohttp
+
+from unihome.core.types import DeviceInfo
+from unihome.transports.cloud import rc4
+from unihome.transports.cloud.api import (
+    AuthError,
+    CloudApi,
+    CloudError,
+    TwoFactorRequired,
+    _result,
+    parse_device,
+)
+from unihome.transports.cloud.oauth import _SessionOwner
+from unihome.transports.cloud.regions import CloudEndpoints
+from unihome.transports.cloud.tokens import TokenStore
+
+SID = "xiaomiio"
+STS_CALLBACK = "https://sts.api.io.mi.com/sts"
+_JSON_PREFIX = "&&&START&&&"
+_UA_ALPHABET = string.ascii_uppercase
+
+
+def _strip(text: str) -> dict[str, Any]:
+    if text.startswith(_JSON_PREFIX):
+        text = text[len(_JSON_PREFIX):]
+    try:
+        v = json.loads(text)
+    except ValueError as e:
+        raise CloudError("account server sent non-JSON reply") from e
+    if not isinstance(v, dict):
+        raise CloudError("account server sent unexpected reply")
+    return v
+
+
+class LegacyAuth(_SessionOwner):
+    """Session state for the legacy cloud. Password is held only in memory and
+    only if the caller passes it; the store keeps ``ssecurity`` + ``serviceToken``."""
+
+    def __init__(
+        self,
+        endpoints: CloudEndpoints,
+        store: TokenStore,
+        *,
+        username: str | None = None,
+        password: str | None = None,
+        session: aiohttp.ClientSession | None = None,
+        rand: Callable[[int], bytes] = secrets.token_bytes,
+    ) -> None:
+        super().__init__(session)
+        self.endpoints = endpoints
+        self.store = store
+        self.username = username
+        self._password = password
+        self._rand = rand
+        self._token: dict[str, Any] | None = None
+        self._loaded = False
+        self._lock = asyncio.Lock()
+        self.client_id = "".join(_UA_ALPHABET[b % 26] for b in rand(6))
+        self.user_agent = (
+            f"Android-7.1.1-1.0.0-ONEPLUS A3010-136-{self.client_id} APP/xiaomi.smarthome APPV/62830"
+        )
+
+    async def _load(self) -> None:
+        if not self._loaded:
+            data = await self.store.load()
+            if data and data.get("kind") == "legacy":
+                self._token = data
+            self._loaded = True
+
+    async def session_token(self, *, relogin: bool = False) -> dict[str, Any]:
+        async with self._lock:
+            await self._load()
+            if relogin or not self._token:
+                await self._login()
+            assert self._token is not None
+            return self._token
+
+    async def login(self) -> None:
+        async with self._lock:
+            await self._login()
+
+    async def _login(self) -> None:
+        if not self.username or not self._password:
+            raise AuthError("legacy cloud session expired and no credentials were supplied")
+        base = self.endpoints.account_base
+        s = self.session()
+        cookies = {"sdkVersion": "accountsdk-18.8.15", "deviceId": self.client_id, "userId": self.username}
+        hdr = {"User-Agent": self.user_agent}
+        try:
+            async with s.get(f"{base}/pass/serviceLogin", params={"sid": SID, "_json": "true"},
+                             headers=hdr, cookies=cookies) as r:
+                step1 = _strip(await r.text())
+            form = {
+                "sid": SID,
+                "hash": hashlib.md5(self._password.encode()).hexdigest().upper(),
+                "callback": STS_CALLBACK,
+                "qs": "%3Fsid%3Dxiaomiio%26_json%3Dtrue",
+                "user": self.username,
+                "_json": "true",
+            }
+            if step1.get("_sign"):
+                form["_sign"] = step1["_sign"]
+            async with s.post(f"{base}/pass/serviceLoginAuth2", data=form, headers=hdr,
+                              cookies=cookies) as r:
+                if r.status != 200:
+                    raise AuthError(f"account login HTTP {r.status}", status=r.status)
+                step2 = _strip(await r.text())
+            if step2.get("notificationUrl"):
+                url = step2["notificationUrl"]
+                if url.startswith("/"):
+                    url = base + url
+                raise TwoFactorRequired(url)
+            await self._finish(step2, hdr)
+        except aiohttp.ClientError as e:
+            raise CloudError(f"account login unreachable: {type(e).__name__}") from e
+
+    async def _finish(self, step2: dict[str, Any], hdr: dict[str, str]) -> None:
+        """Follow the STS ``location`` for a serviceToken and persist the session."""
+        if step2.get("code", 0) != 0 or not step2.get("ssecurity") or not step2.get("location"):
+            raise AuthError("account login rejected", code=step2.get("code"))
+        async with self.session().get(step2["location"], headers=hdr, allow_redirects=False) as r:
+            st = r.cookies.get("serviceToken")
+            if st is None or not st.value:
+                raise AuthError("STS step returned no serviceToken")
+            service_token = st.value
+        tok = {
+            "kind": "legacy",
+            "user_id": str(step2.get("userId", "")),
+            "c_user_id": str(step2.get("cUserId", "")),
+            "ssecurity": step2["ssecurity"],
+            "service_token": service_token,
+        }
+        self._token = tok
+        self._loaded = True
+        await self.store.save(tok)
+
+    # ---- QR-code login (scan with the Mi Home app) ----
+    async def qr_start(self) -> dict[str, str]:
+        """Ask the account server for a login QR. Returns ``qr`` (image URL),
+        ``login_url`` (what the QR encodes) and ``lp`` (long-poll URL)."""
+        base = self.endpoints.account_base
+        params = {
+            "_qrsize": "240", "qs": "%3Fsid%3Dxiaomiio%26_json%3Dtrue", "callback": STS_CALLBACK,
+            "_hasLogo": "false", "sid": SID, "serviceParam": "", "_locale": "en_GB",
+            "_dc": str(int(time.time() * 1000)),
+        }
+        try:
+            async with self.session().get(f"{base}/longPolling/loginUrl", params=params,
+                                          headers={"User-Agent": self.user_agent}) as r:
+                if r.status != 200:
+                    raise CloudError(f"QR login HTTP {r.status}", status=r.status)
+                body = _strip(await r.text())
+        except aiohttp.ClientError as e:
+            raise CloudError(f"QR login unreachable: {type(e).__name__}") from e
+        if body.get("code", 0) != 0 or not body.get("lp") or not body.get("loginUrl"):
+            raise CloudError("QR login: server sent no QR", code=body.get("code"))
+        return {"qr": str(body.get("qr") or ""), "login_url": str(body["loginUrl"]),
+                "lp": str(body["lp"])}
+
+    async def qr_wait(self, lp: str, *, deadline: float, poll_timeout: float = 30.0) -> None:
+        """Long-poll until the user confirms in the app or ``deadline`` (monotonic)."""
+        hdr = {"User-Agent": self.user_agent}
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise AuthError("QR login expired")
+            try:
+                async with self.session().get(
+                    lp, headers=hdr,
+                    timeout=aiohttp.ClientTimeout(total=min(poll_timeout, left)),
+                ) as r:
+                    if r.status != 200:
+                        await asyncio.sleep(min(1.0, max(0.0, left)))
+                        continue
+                    body = _strip(await r.text())
+            except asyncio.TimeoutError:
+                continue  # normal: nobody scanned yet
+            except aiohttp.ClientError as e:
+                raise CloudError(f"QR login poll failed: {type(e).__name__}") from e
+            if not body.get("location") or not body.get("ssecurity"):
+                await asyncio.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+                continue  # poll answered "not yet"
+            async with self._lock:
+                await self._finish(body, hdr)
+            return
+
+    async def close(self) -> None:
+        await self.close_session()
+
+    def __repr__(self) -> str:
+        return f"LegacyAuth(region={self.endpoints.region!r}, logged_in={self._token is not None})"
+
+
+class LegacyApi(CloudApi):
+    style = "legacy"
+    path_prop_get = "/miotspec/prop/get"
+    path_prop_set = "/miotspec/prop/set"
+    path_action = "/miotspec/action"
+    path_devices = "/home/device_list"
+
+    def __init__(self, auth: LegacyAuth, *, clock: Callable[[], float] | None = None) -> None:
+        self.auth = auth
+        self._clock = clock
+
+    async def close(self) -> None:
+        await self.auth.close()
+
+    def account_uid(self) -> str:
+        tok = self.auth._token or {}
+        return str(tok.get("user_id") or "")
+
+    async def _post(self, path: str, payload: dict[str, Any], tok: dict[str, Any]):
+        now = self._clock() if self._clock else None
+        nonce = rc4.make_nonce(now, self.auth._rand)
+        params, sn = rc4.encrypt_params(
+            "POST", path, tok["ssecurity"], nonce,
+            {"data": json.dumps(payload, separators=(",", ":"))})
+        headers = {
+            "User-Agent": self.auth.user_agent,
+            "Accept-Encoding": "identity",
+            "x-xiaomi-protocal-flag-cli": "PROTOCAL-HTTP2",
+            "MIOT-ENCRYPT-ALGORITHM": "ENCRYPT-RC4",
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        cookies = {
+            "userId": tok.get("user_id", ""),
+            "yetAnotherServiceToken": tok["service_token"],
+            "serviceToken": tok["service_token"],
+            "locale": "en_GB",
+            "timezone": "GMT+00:00",
+            "is_daylight": "0",
+            "dst_offset": "0",
+            "channel": "MI_APP_STORE",
+        }
+        url = self.auth.endpoints.legacy_api_base + path
+        async with self.auth.session().post(url, data=params, headers=headers, cookies=cookies) as r:
+            if r.status in (401, 403):
+                return r.status, None
+            if r.status != 200:
+                raise CloudError(f"{path}: HTTP {r.status}", status=r.status)
+            raw = await r.read()
+        try:
+            return 200, json.loads(rc4.decrypt(sn, raw))
+        except ValueError as e:
+            raise CloudError(f"{path}: undecodable reply") from e
+
+    async def _call(self, path: str, payload: dict[str, Any]) -> Any:
+        try:
+            status, body = await self._post(path, payload, await self.auth.session_token())
+            if status != 200:
+                status, body = await self._post(
+                    path, payload, await self.auth.session_token(relogin=True))
+                if status != 200:
+                    raise AuthError(f"{path}: session rejected after re-login", status=status)
+        except aiohttp.ClientError as e:
+            raise CloudError(f"{path}: {type(e).__name__}") from e
+        except asyncio.TimeoutError as e:
+            raise CloudError(f"{path}: timeout") from e
+        return body
+
+    async def device_list(self) -> list[DeviceInfo]:
+        payload = {"getVirtualModel": True, "getHuamiDevices": 1, "get_split_device": True,
+                   "support_smart_home": True}
+        res = _result(await self._call(self.path_devices, payload), "device_list") or {}
+        return [d for d in (parse_device(x) for x in res.get("list") or []) if d]

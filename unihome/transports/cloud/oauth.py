@@ -1,0 +1,225 @@
+"""OAuth2 authorization-code flow with refresh, plus the bearer-token MIoT API."""
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import time
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import urlencode
+
+import aiohttp
+
+from unihome.core.types import DeviceInfo
+from unihome.transports.cloud.api import AuthError, CloudApi, CloudError, _result, parse_device
+from unihome.transports.cloud.regions import CloudEndpoints
+from unihome.transports.cloud.tokens import TokenStore
+
+TOKEN_PATH = "/v2/ha/oauth/get_token"
+REFRESH_MARGIN_S = 300.0  # refresh this long before expiry
+
+
+class _SessionOwner:
+    def __init__(self, session: aiohttp.ClientSession | None) -> None:
+        self._session = session
+        self._own = session is None
+
+    def session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
+            self._own = True
+        return self._session
+
+    async def close_session(self) -> None:
+        if self._own and self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None if self._own else self._session
+
+
+class OAuthClient(_SessionOwner):
+    """Holds and refreshes the OAuth2 token. The ``store`` is the source of truth.
+
+    ``client_id`` / ``redirect_uri`` are the app registration values; there is
+    deliberately no built-in default.
+    """
+
+    def __init__(
+        self,
+        endpoints: CloudEndpoints,
+        store: TokenStore,
+        *,
+        client_id: str,
+        redirect_uri: str,
+        device_id: str | None = None,
+        session: aiohttp.ClientSession | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        super().__init__(session)
+        self.endpoints = endpoints
+        self.store = store
+        self.client_id = str(client_id)
+        self.redirect_uri = redirect_uri
+        self.device_id = device_id or f"unihome.{secrets.token_hex(8)}"
+        self._clock = clock
+        self._token: dict[str, Any] | None = None
+        self._loaded = False
+        self._state: str | None = None
+        self._lock = asyncio.Lock()
+
+    # ---- authorization code step (user opens the URL in a browser) ----
+    def authorize_url(self, *, state: str | None = None, skip_confirm: bool = False) -> str:
+        self._state = state or secrets.token_urlsafe(16)
+        q = {
+            "redirect_uri": self.redirect_uri,
+            "client_id": self.client_id,
+            "response_type": "code",
+            "device_id": self.device_id,
+            "state": self._state,
+            "skip_confirm": "true" if skip_confirm else "false",
+        }
+        return f"{self.endpoints.account_base}/oauth2/authorize?{urlencode(q)}"
+
+    async def exchange_code(self, code: str, *, state: str | None = None) -> None:
+        if self._state is not None and state is not None and state != self._state:
+            raise AuthError("OAuth state mismatch")
+        await self._token_request({"code": code})
+        self._state = None
+
+    # ---- token lifecycle ----
+    async def _load(self) -> None:
+        if not self._loaded:
+            data = await self.store.load()
+            if data and data.get("kind") == "oauth":
+                self._token = data
+            self._loaded = True
+
+    @property
+    def has_token(self) -> bool:
+        return bool(self._token and self._token.get("access_token"))
+
+    async def _token_request(self, extra: dict[str, str]) -> None:
+        data = {"client_id": self.client_id, "redirect_uri": self.redirect_uri,
+                "device_id": self.device_id, **extra}
+        url = self.endpoints.oauth_api_base + TOKEN_PATH
+        try:
+            async with self.session().get(
+                url, params={"data": json.dumps(data, separators=(",", ":"))},
+                headers={"content-type": "application/x-www-form-urlencoded"},
+            ) as r:
+                if r.status in (401, 403):
+                    raise AuthError("token endpoint rejected the grant", status=r.status)
+                if r.status != 200:
+                    raise CloudError(f"token endpoint HTTP {r.status}", status=r.status)
+                body = await r.json(content_type=None)
+        except aiohttp.ClientError as e:
+            raise CloudError(f"token endpoint unreachable: {type(e).__name__}") from e
+        try:
+            res = _result(body, "get_token")
+        except CloudError as e:
+            raise AuthError(str(e), code=e.code) from None
+        if not isinstance(res, dict) or not res.get("access_token") or not res.get("refresh_token"):
+            raise AuthError("token endpoint returned no token")
+        tok = {
+            "kind": "oauth",
+            "access_token": res["access_token"],
+            "refresh_token": res["refresh_token"],
+            "expires_at": self._clock() + float(res.get("expires_in", 3600)),
+        }
+        self._token = tok
+        self._loaded = True
+        await self.store.save(tok)
+
+    async def refresh(self) -> None:
+        async with self._lock:
+            await self._load()
+            if not self._token or not self._token.get("refresh_token"):
+                raise AuthError("no refresh token; run the OAuth login")
+            await self._token_request({"refresh_token": self._token["refresh_token"]})
+
+    async def access_token(self, *, force_refresh: bool = False) -> str:
+        async with self._lock:
+            await self._load()
+            if not self._token:
+                raise AuthError("not logged in; run the OAuth login")
+            stale = self._clock() >= float(self._token.get("expires_at", 0)) - REFRESH_MARGIN_S
+            if force_refresh or stale:
+                await self._token_request({"refresh_token": self._token["refresh_token"]})
+            return self._token["access_token"]
+
+    async def close(self) -> None:
+        await self.close_session()
+
+    def __repr__(self) -> str:
+        return f"OAuthClient(region={self.endpoints.region!r}, has_token={self.has_token})"
+
+
+class OAuthApi(CloudApi):
+    style = "oauth"
+    path_prop_get = "/v2/miotspec/prop/get"
+    path_prop_set = "/v2/miotspec/prop/set"
+    path_action = "/v2/miotspec/action"
+    path_devices = "/v2/home/device_list_page"
+    page_size = 200
+
+    def __init__(self, auth: OAuthClient) -> None:
+        self.auth = auth
+
+    async def close(self) -> None:
+        await self.auth.close()
+
+    async def _post(self, path: str, payload: dict[str, Any], token: str):
+        headers = {
+            "Content-Type": "application/json",
+            "X-Client-BizId": "haapi",
+            "X-Client-AppId": self.auth.client_id,
+            "Authorization": f"Bearer{token}",
+        }
+        url = self.auth.endpoints.oauth_api_base + path
+        async with self.auth.session().post(url, json=payload, headers=headers) as r:
+            if r.status == 401:
+                return 401, None
+            if r.status != 200:
+                raise CloudError(f"{path}: HTTP {r.status}", status=r.status)
+            return 200, await r.json(content_type=None)
+
+    async def _call(self, path: str, payload: dict[str, Any]) -> Any:
+        try:
+            status, body = await self._post(path, payload, await self.auth.access_token())
+            if status == 401:
+                status, body = await self._post(
+                    path, payload, await self.auth.access_token(force_refresh=True))
+                if status == 401:
+                    raise AuthError(f"{path}: token rejected after refresh", status=401)
+        except aiohttp.ClientError as e:
+            raise CloudError(f"{path}: {type(e).__name__}") from e
+        except asyncio.TimeoutError as e:
+            raise CloudError(f"{path}: timeout") from e
+        return body
+
+    path_central_crt = "/v2/ha/oauth/get_central_crt"
+
+    async def central_cert(self, csr_pem: bytes) -> str | None:
+        import base64
+        res = _result(await self._call(self.path_central_crt,
+                                       {"csr": base64.b64encode(csr_pem).decode()}), "central_crt")
+        cert = res.get("cert") if isinstance(res, dict) else None
+        return str(cert) if cert else None
+
+    async def device_list(self) -> list[DeviceInfo]:
+        out: list[DeviceInfo] = []
+        start: str | None = None
+        for _ in range(1000):  # hard stop against a looping cursor
+            payload: dict[str, Any] = {"limit": self.page_size, "get_split_device": True}
+            if start:
+                payload["start_did"] = start
+            res = _result(await self._call(self.path_devices, payload), "device_list") or {}
+            for d in res.get("list") or []:
+                dev = parse_device(d)
+                if dev:
+                    out.append(dev)
+            nxt = res.get("next_start_did")
+            if not res.get("has_more") or not nxt or nxt == start:
+                break
+            start = nxt
+        return out
