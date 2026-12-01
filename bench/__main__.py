@@ -1,4 +1,4 @@
-"""``python -m bench [--quick] [--json FILE] [--profile] [transports router proposals fanout startup]``"""
+"""``python -m bench [--quick] [--json FILE] [--profile] [transports router routing proposals fanout startup]``"""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ import time
 
 from .common import best_of, env_info, loopback_only, peak_rss_mb
 
-GROUPS = ("transports", "router", "proposals", "fanout", "startup")
+GROUPS = ("transports", "router", "routing", "proposals", "fanout", "startup")
 
 
 async def amain(args: argparse.Namespace) -> dict:
@@ -26,6 +26,9 @@ async def amain(args: argparse.Namespace) -> dict:
             if args.profile:
                 prof = [await router.profile_router(500 if args.quick else 5000) for _ in range(reps)]
                 out["router_profile_top"] = min(prof, key=lambda rows: sum(r["own_us_per_req"] for r in rows))
+        if "routing" in which:
+            from . import routing
+            out["routing"] = await routing.bench_routing(args.quick)
         if "proposals" in which:
             from . import proposals
             out["proposals"] = best_of([await proposals.bench_proposals(args.quick) for _ in range(reps)])

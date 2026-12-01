@@ -5,6 +5,22 @@ from dataclasses import dataclass, field
 
 from unihome.core.types import DEFAULT_PRIORITY, TransportKind
 
+K = TransportKind
+
+#: Lowest adaptive read timeout per path kind (s). Local MQTT paths answer from a cache or
+#: one hop away; miio and the central hub go to the device and may retry once inside the
+#: transport; cloud is a WAN round trip. A path never times out a read below its floor.
+DEFAULT_TIMEOUT_FLOOR: dict[TransportKind, float] = {
+    K.XIAOMIHUB: 0.75,
+    K.GATEWAY_ROOT: 0.75,
+    K.CENTRAL_MIPS: 1.0,
+    K.MIIO_LAN: 1.0,
+    K.BLE: 0.5,
+    K.CLOUD_MQTT: 2.0,
+    K.CLOUD_HTTP: 2.0,
+}
+_CLOUD = frozenset({K.CLOUD_HTTP, K.CLOUD_MQTT})
+
 
 @dataclass(slots=True)
 class RouterConfig:
@@ -15,12 +31,45 @@ class RouterConfig:
     faster_ratio: float = 2.0           # lower-priority path wins only if > ratio x faster
     min_samples: int = 3                # samples before a path's own latency is trusted
 
-    # per-attempt timeout (seconds); None disables. Per-kind overrides win.
+    # demotion: a path whose recent attempts for (device, op) fail this often goes after
+    # the paths that work, until its failures age out of ``failure_memory`` seconds
+    demote_fail_rate: float = 0.3
+    demote_min_attempts: int = 5
+    failure_memory: float = 60.0
+
+    # push: reads go first to paths that pushed state for the device within push_fresh_s,
+    # since their cache is current and a read there costs no device traffic
+    prefer_push_reads: bool = True
+    push_fresh_s: float = 600.0
+    event_dup_window: float = 2.0       # same event from two paths within this = one event
+
+    # exploration: a read path that is never first is never measured. Every
+    # ``explore_every``-th read of a device goes first to the next local, healthy path whose
+    # read latency for the device is unmeasured or older than ``explore_stale_s`` (normal
+    # failover order behind it). 0 disables.
+    explore_every: int = 16
+    explore_stale_s: float = 300.0
+
+    # per-attempt timeout (seconds); None disables. Per-kind overrides win. This is the cap
+    # for every op and the only timeout for writes, actions and the last path of a read.
     attempt_timeout: float | None = 10.0
     attempt_timeout_by_kind: dict[TransportKind, float] = field(default_factory=dict)
 
-    # hedged reads
-    hedge_reads: bool = False
+    # adaptive read timeout: when another path is left to try, a read gives up on a path
+    # after max(floor, timeout_p99_mult x its measured read p99), capped by the timeout
+    # above. Writes keep the cap: a write cut short can still land after the next one.
+    adaptive_read_timeout: bool = True
+    timeout_p99_mult: float = 4.0
+    timeout_min_samples: int = 20
+    timeout_floor_by_kind: dict[TransportKind, float] = field(
+        default_factory=lambda: dict(DEFAULT_TIMEOUT_FLOOR))
+    # per-instance floor by router name ("miio_lan#2" for an Aqara LAN hub); wins over kind
+    timeout_floor_by_name: dict[str, float] = field(default_factory=dict)
+
+    # hedged reads: when the first path has not answered after its measured read p95,
+    # the next path is asked too and the first answer wins. Never for writes or actions.
+    hedge_reads: bool = True
+    hedge_to_cloud: bool = False        # hedging into a cloud path spends cloud quota
     hedge_default_delay: float = 0.050  # used before p95 is known
     hedge_min_delay: float = 0.005
     hedge_max_delay: float = 1.0
@@ -37,10 +86,17 @@ class RouterConfig:
     coalesce_leading_edge: bool = True
     dedup_reads: bool = True
 
-    # failover of call_action after a timeout is ambiguous (the action may have run)
-    failover_actions_on_timeout: bool = False
-
     latency_window: int = 512           # samples kept per path
 
     def timeout_for(self, kind: TransportKind) -> float | None:
         return self.attempt_timeout_by_kind.get(kind, self.attempt_timeout)
+
+    def timeout_floor(self, kind: TransportKind, name: str = "") -> float:
+        f = self.timeout_floor_by_name.get(name)
+        if f is not None:
+            return f
+        return self.timeout_floor_by_kind.get(kind, 1.0)
+
+
+def is_cloud(kind: TransportKind) -> bool:
+    return kind in _CLOUD
