@@ -32,9 +32,10 @@ from typing import Any
 
 from unihome.core.types import Event, PropKey, PropValue, TransportKind
 
+from .protocol import HEADER_LEN, MAGIC, SHORT_PREFIX, header16
+
 # PARITY(xh): P1-4  constants of the LAN subscription protocol
-MAGIC = b"\x21\x31"
-PROBE_LEN = 32
+PROBE_LEN = HEADER_LEN
 MDID, MSUB, PUB = b"MDID", b"MSUB", b"PUB"
 WILDCARD = 0xFE
 RESUB_STATES = (0, 1, 4)
@@ -53,13 +54,13 @@ def new_subscriber_id() -> int:
 
 
 def build_probe(subscriber: int) -> bytes:
-    return (MAGIC + b"\x00\x20" + b"\xff" * 12 + MDID
+    return (SHORT_PREFIX + b"\xff" * 12 + MDID
             + struct.pack(">Q", subscriber & 0xFFFFFFFFFFFFFFFF) + b"\x00" * 4)
 
 
 def is_probe(data: bytes) -> bool:
     """A plain hello or an MDID probe (what a device answers to)."""
-    if len(data) != PROBE_LEN or bytes(data[:4]) != MAGIC + b"\x00\x20":
+    if len(data) != PROBE_LEN or bytes(data[:4]) != SHORT_PREFIX:
         return False
     return bytes(data[4:16]) == b"\xff" * 12 and (bytes(data[16:20]) in (MDID, b"\xff" * 4))
 
@@ -89,7 +90,7 @@ def parse_sub_status(data: bytes) -> SubStatus | None:
 
 def build_probe_reply(did: int, stamp: int, sub: SubStatus | None = None) -> bytes:
     """What a push-capable device answers to a probe (used by fakes and tests)."""
-    head = MAGIC + b"\x00\x20" + b"\x00" * 4 + struct.pack(">II", did & 0xFFFFFFFF, stamp & 0xFFFFFFFF)
+    head = header16(did, stamp)
     if sub is None:
         return head + b"\xff" * 16
     tail = (MSUB + struct.pack(">I", sub.update_ts) + PUB + bytes((sub.state,))
