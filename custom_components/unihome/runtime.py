@@ -91,6 +91,7 @@ class UniHomeRuntime:
         self.pins: dict[str, str] = {}
         self.latency_history: dict[str, collections.deque[float]] = {}
         self._sample_handle: asyncio.TimerHandle | None = None
+        self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
         self.filters = flt.stored(entry.options)
@@ -479,6 +480,7 @@ class UniHomeRuntime:
         if key is None or getattr(pv, "code", 0) != 0:
             return
         self.supervisor.reads.note_push(key.did)
+        self.last_seen[key.did] = time.time()
         # call_soon: the core Hub may be subscribed after us; let it store first
         self.hass.loop.call_soon(self._notify, key.did, "prop", (key.siid, key.piid))
 
@@ -488,6 +490,7 @@ class UniHomeRuntime:
         if did is None or not self.supervisor.events.admit(ev):
             return
         self.supervisor.reads.note_push(did)
+        self.last_seen[did] = time.time()
         self._notify(did, "event", ev)
 
     @callback

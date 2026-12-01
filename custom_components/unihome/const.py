@@ -109,6 +109,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "filters": {},
     # PARITY(xh): P1-11 per-entity display options {unique_id: {...}}, see display.py
     "display": {},
+    # PARITY P1-7 link statistics: per-device diagnostic sensors (last seen, path, latency,
+    # failed requests, RSSI where known). Off by default: 4-5 extra entities per device.
+    "link_stats": False,
 }
 
 # changing only these keys does not rebuild the stack (applied live)

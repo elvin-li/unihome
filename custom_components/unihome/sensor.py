@@ -93,7 +93,52 @@ class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
         }
 
 
+class UniHomeLinkStat(UniHomeEntity, SensorEntity):
+    """PARITY P1-7 link statistics: how this device is reached, from the router and the bus."""
+
+    _UNITS = {"latency": "ms", "rssi": "dBm"}
+    _CLASSES = {"last_seen": SensorDeviceClass.TIMESTAMP, "rssi": SensorDeviceClass.SIGNAL_STRENGTH}
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, False)
+        from homeassistant.const import EntityCategory
+
+        self.stat = self.desc_opts["stat"]
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self._attr_native_unit_of_measurement = self._UNITS.get(self.stat)
+        self._attr_device_class = self._CLASSES.get(self.stat)
+        if self.stat in ("latency", "failed", "rssi"):
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    def _on_push(self, kind, payload) -> None:
+        self.async_write_ha_state()          # any traffic of the device moves these numbers
+
+    @property
+    def native_value(self) -> Any:
+        rt, did = self.rt, self.did
+        if self.stat == "last_seen":
+            ts = rt.last_seen.get(did)
+            if ts is None:
+                return None
+            import datetime as _dt
+
+            return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc)
+        if self.stat == "rssi":
+            v = (getattr(rt.hub.device(did), "extra", None) or {}).get("rssi")
+            return v if isinstance(v, (int, float)) else None
+        route = rt.route(did)
+        if self.stat == "path":
+            return route.get("path")
+        if self.stat == "latency":
+            v = route.get("p50_ms")
+            return round(v, 1) if isinstance(v, (int, float)) else None
+        m = rt.path_metrics(did)
+        return sum(int(s.get("error", 0)) + int(s.get("timeout", 0)) for s in m.values() if isinstance(s, dict))
+
+
 def _factory(rt, info, desc, use_device_name=False):
+    if (getattr(desc, "options", None) or {}).get("diagnostic") == "link":
+        return UniHomeLinkStat(rt, info, desc)
     if (getattr(desc, "options", None) or {}).get("diagnostic") == "spec_missing":
         return UniHomeSpecMissing(rt, info, desc)
     if (getattr(desc, "options", None) or {}).get("binary_text"):

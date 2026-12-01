@@ -40,6 +40,22 @@ def role_ref(desc: Any, role: str) -> tuple[int, int] | None:
     return int(r.siid), int(r.piid)
 
 
+LINK_STATS = ("last_seen", "path", "latency", "failed")
+
+
+def link_descs(info: Any) -> list[Any]:
+    """Diagnostic link statistics for one device (option ``link_stats``)."""
+    from unihome.core.entities import EntityDesc, Platform
+
+    names = {"last_seen": "Last seen", "path": "Active path", "latency": "Path latency",
+             "failed": "Failed requests", "rssi": "Signal strength"}
+    stats = list(LINK_STATS)
+    if isinstance((getattr(info, "extra", None) or {}).get("rssi"), (int, float)):
+        stats.append("rssi")
+    return [EntityDesc(platform=Platform.SENSOR, key=f"link_{k}", name=names[k], siid=0,
+                       options={"diagnostic": "link", "stat": k}) for k in stats]
+
+
 class UniHomeEntity(Entity):
     """One HA entity backed by one core ``EntityDesc``."""
 
@@ -264,6 +280,8 @@ class EntityManager:
         if not descs and self.rt.hub.spec_for(did) is None:
             # PARITY(xh): P1-10 xh skips a device without a spec; we keep it with a diagnostic
             descs = [spec_missing_desc()]
+        if self.rt.options.get("link_stats"):
+            descs = list(descs) + link_descs(info)
         by_platform: dict[str, list[Entity]] = {}
         primary_done = False
         added = 0
