@@ -37,7 +37,7 @@ async def test_device_registry_gets_sw_version(hass, harness):
     harness.account_kw = {"restore": None}
     harness.add(TransportKind.XIAOMIHUB, [light_info()])
     harness.probe_open.add(("127.0.0.1", 1883))
-    entry = await harness.setup()
+    await harness.setup()
     await hass.async_block_till_done()
     dev = dr.async_get(hass).async_get_device({(DOMAIN, "1001")})
     assert dev.attrs["sw_version"] == "1.4.1_0012"

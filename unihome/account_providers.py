@@ -306,7 +306,7 @@ class PinningCertProvider:
                 host, port = str(hub["host"]), int(hub.get("port") or 8883)
                 try:
                     pem = await self._fetch(host, port, bundle, self._timeout)
-                except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+                except (TimeoutError, OSError, ssl.SSLError) as exc:
                     _LOG.info("central hub %s: certificate not fetched (%s)", host, type(exc).__name__)
                     continue
                 root = mijia_root_from(pem)

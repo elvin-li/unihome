@@ -389,7 +389,7 @@ class MqttClient:
                 err = e
                 if e.auth_failed and self.on_auth_failed:
                     await self._call(self.on_auth_failed)
-            except (OSError, MqttError, asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
+            except (TimeoutError, OSError, MqttError, asyncio.IncompleteReadError) as e:
                 err = e
             if err is None:
                 attempt = 0

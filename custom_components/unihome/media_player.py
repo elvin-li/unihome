@@ -1,7 +1,6 @@
 """Media player platform: speakers, TVs and anything with a play-control service."""
 from __future__ import annotations
 
-from typing import Any
 
 from homeassistant.components.media_player import (
     MediaPlayerDeviceClass,

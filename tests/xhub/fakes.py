@@ -9,7 +9,8 @@ import asyncio
 import hashlib
 import json
 import struct
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from aiohttp import web
 
@@ -33,7 +34,7 @@ class FakeBroker:
         self.port = 0
         self._server: asyncio.AbstractServer | None = None
 
-    async def start(self, port: int = 0) -> "FakeBroker":
+    async def start(self, port: int = 0) -> FakeBroker:
         self._server = await asyncio.start_server(self._client, "127.0.0.1", port)
         self.port = self._server.sockets[0].getsockname()[1]
         return self
@@ -222,7 +223,7 @@ class FakeHubHttp:
         self.port = 0
         self._runner: web.AppRunner | None = None
 
-    async def start(self) -> "FakeHubHttp":
+    async def start(self) -> FakeHubHttp:
         app = web.Application()
 
         @web.middleware

@@ -89,7 +89,7 @@ class LinkedXiaomiHubTransport(Transport):
             self._tasks.append(asyncio.create_task(self._link_loop(), name="xhub-link"))
             try:
                 await asyncio.wait_for(self._link_ready.wait(), self.link_cfg.first_wait_s)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
         if not self._link_ready.is_set():
             # MQTT first sweep is bounded by the fallback; a link that comes up meanwhile wins

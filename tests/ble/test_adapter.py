@@ -141,7 +141,7 @@ def test_xiaomihub_state_and_datagram(bus):
     assert rec.values() == {(2, 1): 30.1, (2, 2): 55.5}
     assert all(p.source is TransportKind.XIAOMIHUB for p in rec.props)
     assert a.ingest_xiaomihub_state("xiaomihub/xh_unknown00/state", json.dumps(doc)) == 0
-    assert a.ingest_xiaomihub_state("other/%s/state" % node, json.dumps(doc)) == 0
+    assert a.ingest_xiaomihub_state(f"other/{node}/state", json.dumps(doc)) == 0
     assert a.ingest_xiaomihub_state(f"xiaomihub/{node}/state", b"not json") == 0
     dg = json.dumps({"m": MAC, "p": 0x055B, "r": -61, "d": enc(9).hex()})
     assert a.ingest_xiaomihub_datagram(dg) == 2
@@ -252,7 +252,7 @@ def test_mesh_publishes_props_and_events(bus):
 
 def test_mesh_via_adv_and_without_decoder(bus):
     a = BleAdapter(bus)
-    rec = Rec(bus)
+    Rec(bus)
     pdu = mesh_pdu(m.OP_ONOFF_STATUS + b"\x01", 1)
     assert a.ingest_mesh_pdu(pdu) == 0
     a.set_mesh(m.MeshDecoder(NET, APP, own_address=1), [MeshNode("mesh_lamp", 0x10)])
