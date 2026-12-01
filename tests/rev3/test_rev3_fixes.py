@@ -184,10 +184,12 @@ def test_c2_device_tracker_rejects_infinity():
     hub = SimpleNamespace(get=lambda did, s, p: state.get((s, p)), spec_for=lambda did: None,
                           sources=lambda did: ())
     rt = SimpleNamespace(hub=hub, entry_id="e1", is_available=lambda did: True, route=lambda did: {},
-                         device_info=lambda info: {})
+                         device_info=lambda info: {}, value=lambda did, s, p: state.get((s, p)))
     ent = UniHomeTracker(rt, DeviceInfo(did="d1", model="x.y.z"), desc, False)
     assert ent.latitude is None
     assert ent.location_accuracy == 0
+    state[(2, 3)] = 12.7
+    assert ent.location_accuracy == 12
 
 
 # ---- C3 (M): _gateway_control validates seconds ----------------------------
@@ -314,8 +316,14 @@ async def test_l1_cloud_manager_closes_api_managers_and_bounds_dicts():
     # async_close closes active api + remaining managers
     await acc.async_close()
     assert active_api.closed is True
-    assert acc.api is None
     assert len(acc._logins) == 0
+
+    # async_logout closes api and clears reference
+    acc.api = _FakeApi()
+    logout_api = acc.api
+    await acc.async_logout()
+    assert logout_api.closed is True
+    assert acc.api is None
 
     # Failed sync closes the freshly taken api
     bad_api = _FakeApi()

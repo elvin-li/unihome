@@ -561,8 +561,7 @@ class CloudAccountManager:
         for mgr, _ in list(self._logins.values()):
             await _close_obj(mgr)
         self._logins.clear()
-        old, self.api = self.api, None
-        await _close_obj(old)
+        await _close_obj(self.api)
 
 
 def mask_user(user_id: Any) -> str:
