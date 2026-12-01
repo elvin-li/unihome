@@ -81,6 +81,13 @@ async def test_diagnostics_include_router_stats_and_mask_ips(hass, harness):
     assert any(e["entity_key"] == "light_2" for e in one["entity_list"])
 
 
+def test_redact_masks_host_lists_and_aqara_lan_key():
+    out = redact({"aqara": {"hosts": ["10.1.2.3", "hub.lan", 7], "lan_password": "fake-lan-key",
+                            "enabled": True}})
+    assert out["aqara"]["hosts"] == ["10.1.2.x", "hub.lan", 7]
+    assert out["aqara"]["lan_password"] == REDACTED and out["aqara"]["enabled"] is True
+
+
 def test_redact_counts_stay_and_macs_go():
     out = redact({"with_token": 3, "note": "seen AA:BB:CC:00:11:22", "host": "10.1.2.3", "my_token": "abc"})
     assert out["with_token"] == 3 and "AA:BB" not in out["note"]

@@ -25,6 +25,7 @@ SECRET_KEYS = frozenset({
 })
 _SECRET_RE = re.compile(r"(?i)(token|secret|passw|bindkey|beaconkey|cookie|ssecurity|_pem$|private|^cert)")
 _IP_KEYS = frozenset({"ip", "host", "localip", "local_ip"})
+_IP_LIST_KEYS = frozenset({"hosts", "ips"})
 _MAC_RE = re.compile(r"\b[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}\b")
 
 
@@ -56,6 +57,8 @@ def redact(obj: Any) -> Any:
                 out[k] = REDACTED
             elif ks.lower() in _IP_KEYS and isinstance(v, str):
                 out[k] = _mask_ip(v)
+            elif ks.lower() in _IP_LIST_KEYS and isinstance(v, (list, tuple)):
+                out[k] = [_mask_ip(x) if isinstance(x, str) else redact(x) for x in v]
             else:
                 out[k] = redact(v)
         return out
