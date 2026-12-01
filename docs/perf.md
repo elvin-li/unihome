@@ -430,7 +430,7 @@ first rooted gateway, 1003 the Aqara LAN path, 1004 miio LAN, 1005 (cloud + BLE 
 
 | scenario | result |
 | --- | --- |
-| cold boot, every path offline | setup succeeds, commands fail cleanly; when paths come up devices, entities and stored pins appear; first write 2 to 5 ms |
+| cold boot, every path offline | setup succeeds, commands fail cleanly; when paths come up, devices, entities and stored pins appear and the first write meets the single-sample budget |
 | cloud down | local devices unchanged; the cloud-only device's circuit opens after 3 failures, then fails in 0.11 to 0.15 ms with no request; half-open probe recovers it |
 | hub hangs mid write | write fails over to the rooted gateway in 307 ms (timeout + 5 ms); the next 2 writes pay the timeout again (306 ms), the 4th finds the circuit open: 4.6 to 5.4 ms |
 | hub hangs mid action | action fails after the timeout and is not sent to another path (it may have run); a refused action does fail over |
