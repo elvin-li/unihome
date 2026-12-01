@@ -135,13 +135,13 @@ def parse_uplink(did: str, msg: dict, kind: TransportKind) -> tuple[list[PropVal
                 continue
             try:
                 key = PropKey(did, int(p["siid"]), int(p["piid"]))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):   # JSON allows Infinity
                 continue
             props.append(PropValue(key=key, value=p["value"], source=kind))
     elif method in _EVENT_ALIASES and isinstance(params, dict):
         try:
             siid, eiid = int(params["siid"]), int(params["eiid"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return props, events
         args = params.get("arguments")
         events.append(Event(did=did, siid=siid, eiid=eiid,
