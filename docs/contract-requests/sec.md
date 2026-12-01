@@ -34,3 +34,18 @@ modules lane `sec` owns that other lanes must follow.
 
 `HttpApi.start()` raises `ConfigError` when `http.host` is not loopback and `http.token` is
 empty. Callers that bind `0.0.0.0` must set a token.
+
+## 3. Behaviour changes other lanes should know
+
+* S8: `OAuthClient.exchange_code(code, state=...)` now raises `AuthError` unless `state`
+  equals the one issued by the last `authorize_url()`; the state is single use.
+  `cloud/login.py` already passes it.
+* G1: `AsyncMqttClient.on_close(cb)` (gateway_root) fires once on an unexpected close.
+  `GatewayRootTransport.can_reach()` is False while the broker is down; devices get
+  `AVAILABILITY (did, False)` and come back `True` after the backoff reconnect.
+* G2: `GatewayRootTransport.set_props` returns `code=-704001` (timeout) when the gateway sends
+  no echo, instead of an optimistic `0`.
+* G3: `GatewayRootConfig.cache_ttl` (default 30 s, 0 disables the cache). Lane wire may pass it
+  from transport options in `unihome/stack.py`.
+* S9: `cloud/mqtt_client.py` got only a `MAX_PACKET` (1 MiB) check in `read_packet`; lane fix
+  owns the rest of that file.
