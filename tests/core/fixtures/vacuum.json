@@ -1,0 +1,143 @@
+{
+ "type": "urn:miot-spec-v2:device:vacuum:0000A006:fake-vac1:1",
+ "description": "Robot Cleaner",
+ "services": [
+  {
+   "iid": 1,
+   "type": "urn:miot-spec-v2:service:device-information:00000001:fake:1",
+   "description": "Device Information",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:manufacturer:00000001:fake:1",
+     "description": "Manufacturer",
+     "format": "string",
+     "access": [
+      "read"
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:model:00000002:fake:1",
+     "description": "Model",
+     "format": "string",
+     "access": [
+      "read"
+     ]
+    }
+   ],
+   "actions": [],
+   "events": []
+  },
+  {
+   "iid": 2,
+   "type": "urn:miot-spec-v2:service:vacuum:00000002:fake:1",
+   "description": "Vacuum",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:status:00000001:fake:1",
+     "description": "Status",
+     "format": "uint8",
+     "access": [
+      "read",
+      "notify"
+     ],
+     "value-list": [
+      {
+       "value": 1,
+       "description": "Sweeping"
+      },
+      {
+       "value": 2,
+       "description": "Idle"
+      },
+      {
+       "value": 3,
+       "description": "Paused"
+      },
+      {
+       "value": 5,
+       "description": "Charging"
+      }
+     ]
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:property:fan-level:00000002:fake:1",
+     "description": "Fan Level",
+     "format": "uint8",
+     "access": [
+      "read",
+      "write",
+      "notify"
+     ],
+     "value-list": [
+      {
+       "value": 0,
+       "description": "Silent"
+      },
+      {
+       "value": 1,
+       "description": "Standard"
+      },
+      {
+       "value": 2,
+       "description": "Strong"
+      }
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:action:start-sweep:00000001:fake:1",
+     "description": "Start Sweep",
+     "in": [],
+     "out": []
+    },
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:action:stop-sweeping:00000002:fake:1",
+     "description": "Stop Sweeping",
+     "in": [],
+     "out": []
+    }
+   ],
+   "events": []
+  },
+  {
+   "iid": 3,
+   "type": "urn:miot-spec-v2:service:battery:00000003:fake:1",
+   "description": "Battery",
+   "properties": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:property:battery-level:00000001:fake:1",
+     "description": "Battery Level",
+     "format": "uint8",
+     "access": [
+      "read",
+      "notify"
+     ],
+     "unit": "percentage",
+     "value-range": [
+      0,
+      100,
+      1
+     ]
+    }
+   ],
+   "actions": [
+    {
+     "iid": 1,
+     "type": "urn:miot-spec-v2:action:start-charge:00000001:fake:1",
+     "description": "Start Charge",
+     "in": [],
+     "out": []
+    }
+   ],
+   "events": []
+  }
+ ]
+}

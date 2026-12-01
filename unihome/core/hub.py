@@ -1,0 +1,375 @@
+"""Hub: device registry, state cache and spec-checked control on top of a router.
+
+``router`` is duck typed: any object with
+
+* ``async get_props(keys: Iterable[PropKey]) -> list[PropValue]``
+* ``async set_props(values: Iterable[PropValue]) -> list[PropValue]``
+* ``async call_action(call: ActionCall) -> dict``
+
+(``unihome.router.TransportRouter`` in production, fakes in tests).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from unihome.core import bus as topics
+from unihome.core.bus import EventBus
+from unihome.core.entities import EntityDesc, Overrides, build_entities
+from unihome.core.spec import DeviceSpec, SpecError, SpecLoader
+from unihome.core.types import (
+    DEFAULT_PRIORITY,
+    ActionCall,
+    DeviceInfo,
+    PropKey,
+    PropValue,
+    TransportKind,
+)
+from unihome.core.values import (
+    SpecValueError,
+    check_readable,
+    check_writable,
+    coerce_action_params,
+    coerce_value,
+    decode_value,
+)
+
+_LOG = logging.getLogger(__name__)
+
+# fields merged by source priority; everything else: non-empty wins, latest first
+_RANKED_FIELDS = ("ip", "token", "parent_did")
+_PLAIN_FIELDS = ("model", "name", "urn", "mac", "protocol")
+_UNRANKED = 1000
+
+
+class Router(Protocol):
+    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]: ...
+    async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]: ...
+    async def call_action(self, call: ActionCall) -> dict: ...
+
+
+def _rank(source: TransportKind | None) -> int:
+    return DEFAULT_PRIORITY.get(source, _UNRANKED) if source is not None else _UNRANKED
+
+
+@dataclass(slots=True)
+class DeviceRecord:
+    info: DeviceInfo
+    sources: set[TransportKind] = field(default_factory=set)
+    field_rank: dict[str, int] = field(default_factory=dict)
+    availability: dict[TransportKind | None, bool] = field(default_factory=dict)
+    last_seen: float = field(default_factory=time.monotonic)
+
+
+class Hub:
+    """Merges discovery from all transports and fronts control calls."""
+
+    def __init__(
+        self,
+        bus: EventBus,
+        router: Router,
+        *,
+        spec_loader: SpecLoader | None = None,
+        overrides: Overrides | None = None,
+        validate: bool = True,
+    ) -> None:
+        self.bus = bus
+        self.router = router
+        self.specs = spec_loader
+        self.overrides = overrides
+        self.validate = validate
+        self._devices: dict[str, DeviceRecord] = {}
+        self._state: dict[PropKey, PropValue] = {}
+        self._dev_specs: dict[str, DeviceSpec] = {}
+        self._device_listeners: list[Callable[[DeviceInfo, bool], None]] = []
+        self._unsubs: list[Callable[[], None]] = []
+
+    # ------------------------------------------------------------ lifecycle
+
+    def start(self) -> None:
+        if self._unsubs:
+            return
+        self._unsubs = [
+            self.bus.subscribe(topics.DEVICES, self._on_devices),
+            self.bus.subscribe(topics.PROP, self._on_prop),
+            self.bus.subscribe(topics.AVAILABILITY, self._on_avail),
+        ]
+
+    def stop(self) -> None:
+        for u in self._unsubs:
+            u()
+        self._unsubs.clear()
+
+    async def __aenter__(self) -> Hub:
+        self.start()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        self.stop()
+
+    # ------------------------------------------------------------- registry
+
+    def on_device(self, cb: Callable[[DeviceInfo, bool], None]) -> Callable[[], None]:
+        """``cb(info, is_new)`` after a device is added or changed."""
+        self._device_listeners.append(cb)
+
+        def _unsub() -> None:
+            if cb in self._device_listeners:
+                self._device_listeners.remove(cb)
+
+        return _unsub
+
+    @property
+    def devices(self) -> dict[str, DeviceInfo]:
+        return {did: r.info for did, r in self._devices.items()}
+
+    def device(self, did: str) -> DeviceInfo | None:
+        r = self._devices.get(did)
+        return r.info if r else None
+
+    def sources(self, did: str) -> set[TransportKind]:
+        r = self._devices.get(did)
+        return set(r.sources) if r else set()
+
+    def children(self, parent_did: str) -> list[DeviceInfo]:
+        return [r.info for r in self._devices.values() if r.info.parent_did == parent_did]
+
+    def merge_devices(self, source: TransportKind | None, infos: Iterable[DeviceInfo]) -> None:
+        for info in infos:
+            if not info.did:
+                continue
+            is_new, changed = self._merge_one(source, info)
+            if changed:
+                for cb in tuple(self._device_listeners):
+                    try:
+                        cb(self._devices[info.did].info, is_new)
+                    except Exception:
+                        _LOG.exception("device listener failed")
+
+    def _merge_one(self, source: TransportKind | None, new: DeviceInfo) -> tuple[bool, bool]:
+        rank = _rank(source)
+        rec = self._devices.get(new.did)
+        if rec is None:
+            info = DeviceInfo(did=new.did, model=new.model)
+            rec = DeviceRecord(info=info)
+            self._devices[new.did] = rec
+            is_new, changed = True, True
+        else:
+            is_new, changed = False, False
+        info = rec.info
+        if source is not None:
+            rec.sources.add(source)
+        rec.last_seen = time.monotonic()
+
+        for f in _RANKED_FIELDS:
+            v = getattr(new, f)
+            if not v:
+                continue
+            cur_rank = rec.field_rank.get(f)
+            if getattr(info, f) is None or cur_rank is None or rank <= cur_rank:
+                if getattr(info, f) != v:
+                    setattr(info, f, v)
+                    changed = True
+                rec.field_rank[f] = rank
+        for f in _PLAIN_FIELDS:
+            v = getattr(new, f)
+            if v and getattr(info, f) != v:
+                if f == "urn" and info.urn and info.urn != v:
+                    self._dev_specs.pop(new.did, None)
+                setattr(info, f, v)
+                changed = True
+        if new.extra:
+            for k, v in new.extra.items():
+                if info.extra.get(k) != v:
+                    info.extra[k] = v
+                    changed = True
+        if new.online is not None:
+            changed |= self._set_avail(rec, source, new.online)
+        return is_new, changed
+
+    def _set_avail(self, rec: DeviceRecord, source: TransportKind | None, online: bool) -> bool:
+        rec.availability[source] = online
+        merged = any(rec.availability.values())
+        if rec.info.online != merged:
+            rec.info.online = merged
+            return True
+        return False
+
+    # ------------------------------------------------------------ bus input
+
+    def _on_devices(self, payload: Any) -> None:
+        source, infos = payload
+        self.merge_devices(source, infos)
+
+    def _on_avail(self, payload: Any) -> None:
+        did, online, source = payload
+        rec = self._devices.get(did)
+        if rec is None:
+            return
+        if self._set_avail(rec, source, bool(online)):
+            for cb in tuple(self._device_listeners):
+                try:
+                    cb(rec.info, False)
+                except Exception:
+                    _LOG.exception("device listener failed")
+
+    def _on_prop(self, pv: Any) -> None:
+        if isinstance(pv, PropValue):
+            self._store(pv)
+
+    def _store(self, pv: PropValue) -> bool:
+        if pv.code != 0:
+            return False
+        cur = self._state.get(pv.key)
+        if cur is not None and cur.ts > pv.ts:
+            return False  # out of order: keep the newer value
+        spec = self._dev_specs.get(pv.key.did)
+        if spec is not None:
+            p = spec.prop(pv.key.siid, pv.key.piid)
+            if p is not None:
+                pv.value = decode_value(p, pv.value)
+        self._state[pv.key] = pv
+        return True
+
+    # ---------------------------------------------------------------- state
+
+    def cached(self, key: PropKey) -> PropValue | None:
+        return self._state.get(key)
+
+    def state(self, did: str) -> dict[tuple[int, int], Any]:
+        return {(k.siid, k.piid): v.value for k, v in self._state.items() if k.did == did}
+
+    # ----------------------------------------------------------------- spec
+
+    async def ensure_spec(self, did: str) -> DeviceSpec | None:
+        spec = self._dev_specs.get(did)
+        if spec is not None:
+            return spec
+        info = self.device(did)
+        if info is None or self.specs is None:
+            return None
+        try:
+            spec = await self.specs.resolve(info.urn or None, info.model or None)
+        except SpecError as e:
+            _LOG.warning("no spec for %s (%s): %s", did, info.model, e)
+            return None
+        if not info.urn:
+            info.urn = spec.type
+        self._dev_specs[did] = spec
+        return spec
+
+    def set_spec(self, did: str, spec: DeviceSpec) -> None:
+        self._dev_specs[did] = spec
+
+    def spec_for(self, did: str) -> DeviceSpec | None:
+        return self._dev_specs.get(did)
+
+    async def entities(self, did: str) -> list[EntityDesc]:
+        spec = await self.ensure_spec(did)
+        if spec is None:
+            return []
+        info = self.device(did)
+        return build_entities(spec, info.model if info else "", self.overrides)
+
+    # -------------------------------------------------------------- control
+
+    async def get_props(
+        self, keys: Iterable[PropKey], *, max_age: float | None = None
+    ) -> list[PropValue]:
+        """Read props. With ``max_age`` fresh enough cache entries skip the router."""
+        keys = list(keys)
+        now = time.monotonic()
+        result: dict[PropKey, PropValue] = {}
+        need: list[PropKey] = []
+        for k in keys:
+            cur = self._state.get(k)
+            if max_age is not None and cur is not None and now - cur.ts <= max_age:
+                result[k] = cur
+            else:
+                need.append(k)
+        if need:
+            if self.validate:
+                for k in need:
+                    spec = await self.ensure_spec(k.did)
+                    p = spec.prop(k.siid, k.piid) if spec else None
+                    if p is not None:
+                        check_readable(p)
+            for pv in await self.router.get_props(need):
+                self._store(pv)
+                result[pv.key] = self._state.get(pv.key, pv) if pv.code == 0 else pv
+        return [result.get(k) or PropValue(key=k, value=None, code=-1) for k in keys]
+
+    async def get(self, did: str, siid: int, piid: int, *, max_age: float | None = None) -> Any:
+        pv = (await self.get_props([PropKey(did, siid, piid)], max_age=max_age))[0]
+        if pv.code != 0:
+            raise HubError(f"get {did} {siid}.{piid} failed: code {pv.code}")
+        return pv.value
+
+    async def set_props(
+        self,
+        did: str,
+        values: Mapping[tuple[int, int], Any],
+        *,
+        clamp: bool = False,
+    ) -> list[PropValue]:
+        """Set ``{(siid, piid): value}`` on one device after spec validation."""
+        spec = await self.ensure_spec(did) if self.validate else None
+        out: list[PropValue] = []
+        for (siid, piid), v in values.items():
+            if spec is not None:
+                p = spec.prop(siid, piid)
+                if p is None:
+                    raise SpecValueError(f"{did}: no property {siid}.{piid} in spec")
+                check_writable(p)
+                v = coerce_value(p, v, clamp=clamp)
+            out.append(PropValue(key=PropKey(did, siid, piid), value=v))
+        if not out:
+            return []
+        res = await self.router.set_props(out)
+        sent = {pv.key: pv for pv in out}
+        for r in res:
+            if r.code == 0 and r.key in sent:
+                # optimistic: the device accepted the write
+                self._store(PropValue(key=r.key, value=sent[r.key].value, source=r.source))
+        return res
+
+    async def set(self, did: str, siid: int, piid: int, value: Any, *, clamp: bool = False) -> None:
+        res = await self.set_props(did, {(siid, piid): value}, clamp=clamp)
+        bad = [r for r in res if r.code != 0]
+        if bad or not res:
+            code = bad[0].code if bad else -1
+            raise HubError(f"set {did} {siid}.{piid} failed: code {code}")
+
+    async def action(
+        self, did: str, siid: int, aiid: int, params: Iterable[Any] = (), *, clamp: bool = False
+    ) -> dict:
+        params = tuple(params)
+        if self.validate:
+            spec = await self.ensure_spec(did)
+            if spec is not None:
+                a = spec.action(siid, aiid)
+                if a is None:
+                    raise SpecValueError(f"{did}: no action {siid}.{aiid} in spec")
+                params = coerce_action_params(spec, a, params, clamp=clamp)
+        return await self.router.call_action(ActionCall(did=did, siid=siid, aiid=aiid, params=params))
+
+    async def refresh(self, did: str, *, concurrency_keys: int = 16) -> list[PropValue]:
+        """Read every readable prop of a device, in batches of ``concurrency_keys``."""
+        spec = await self.ensure_spec(did)
+        if spec is None:
+            return []
+        keys = [PropKey(did, p.siid, p.piid) for p in spec.iter_props() if p.readable]
+        batches = [keys[i:i + concurrency_keys] for i in range(0, len(keys), concurrency_keys)]
+        results = await asyncio.gather(*(self.get_props(b) for b in batches))
+        return [pv for batch in results for pv in batch]
+
+
+class HubError(Exception):
+    """Control call completed but the device reported failure."""
+
+
+__all__ = ["Hub", "HubError", "DeviceRecord", "Router"]

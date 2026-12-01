@@ -1,0 +1,567 @@
+"""MIoT spec engine: parse miot-spec-v2 instance JSON and load it with a disk cache.
+
+The instance document layout is the public miot-spec format:
+``{"type": urn, "description": str, "services": [{"iid", "type", "description",
+"properties": [...], "actions": [...], "events": [...]}]}``.
+
+Network access is injected (``SpecFetcher``), so the engine itself never does I/O
+other than reading and writing its cache directory (off the event loop).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+_LOG = logging.getLogger(__name__)
+
+INT_FORMATS = frozenset(
+    {"uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64"}
+)
+NUMERIC_FORMATS = INT_FORMATS | {"float"}
+
+
+class SpecError(Exception):
+    """Spec document is malformed or could not be loaded."""
+
+
+# --------------------------------------------------------------------- urn
+
+
+@dataclass(frozen=True, slots=True)
+class Urn:
+    """``urn:<namespace>:<kind>:<name>:<value>[:<vendor>[:<version>]]``."""
+
+    raw: str
+    namespace: str = ""
+    kind: str = ""
+    name: str = ""
+    value: str = ""
+    vendor: str = ""
+    version: int | None = None
+
+    @classmethod
+    def parse(cls, raw: str) -> Urn:
+        parts = (raw or "").split(":")
+        if len(parts) < 4 or parts[0] != "urn":
+            return cls(raw=raw or "", name=raw or "")
+        ver: int | None = None
+        if len(parts) > 6 and parts[6].isdigit():
+            ver = int(parts[6])
+        return cls(
+            raw=raw,
+            namespace=parts[1],
+            kind=parts[2],
+            name=parts[3],
+            value=parts[4] if len(parts) > 4 else "",
+            vendor=parts[5] if len(parts) > 5 else "",
+            version=ver,
+        )
+
+    @property
+    def model_hint(self) -> str:
+        """For a device urn the vendor slot holds the model with '.' -> '-'.
+
+        Only a hint: model names may contain '-' themselves.
+        """
+        return self.vendor
+
+
+# --------------------------------------------------------------- elements
+
+
+@dataclass(frozen=True, slots=True)
+class ValueRange:
+    min: float
+    max: float
+    step: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ValueListItem:
+    value: Any
+    description: str = ""
+
+
+@dataclass(slots=True)
+class SpecProperty:
+    siid: int
+    piid: int
+    urn: Urn
+    description: str = ""
+    format: str = "string"
+    access: tuple[str, ...] = ()
+    unit: str | None = None
+    value_range: ValueRange | None = None
+    value_list: tuple[ValueListItem, ...] = ()
+    service_name: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.urn.name
+
+    @property
+    def readable(self) -> bool:
+        return "read" in self.access
+
+    @property
+    def writable(self) -> bool:
+        return "write" in self.access
+
+    @property
+    def notifiable(self) -> bool:
+        return "notify" in self.access
+
+    @property
+    def is_bool(self) -> bool:
+        return self.format == "bool"
+
+    @property
+    def is_numeric(self) -> bool:
+        return self.format in NUMERIC_FORMATS
+
+    def list_value(self, description: str) -> Any:
+        """Map a value-list description (case/space-insensitive) to its value."""
+        want = _norm(description)
+        for item in self.value_list:
+            if _norm(item.description) == want:
+                return item.value
+        raise KeyError(description)
+
+    def list_description(self, value: Any) -> str | None:
+        for item in self.value_list:
+            if item.value == value:
+                return item.description
+        return None
+
+
+@dataclass(slots=True)
+class SpecAction:
+    siid: int
+    aiid: int
+    urn: Urn
+    description: str = ""
+    in_: tuple[int, ...] = ()   # piids within the same service
+    out: tuple[int, ...] = ()
+    service_name: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.urn.name
+
+
+@dataclass(slots=True)
+class SpecEvent:
+    siid: int
+    eiid: int
+    urn: Urn
+    description: str = ""
+    arguments: tuple[int, ...] = ()  # piids
+    service_name: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.urn.name
+
+
+@dataclass(slots=True)
+class SpecService:
+    siid: int
+    urn: Urn
+    description: str = ""
+    properties: dict[int, SpecProperty] = field(default_factory=dict)
+    actions: dict[int, SpecAction] = field(default_factory=dict)
+    events: dict[int, SpecEvent] = field(default_factory=dict)
+
+    @property
+    def name(self) -> str:
+        return self.urn.name
+
+    def prop(self, name: str) -> SpecProperty | None:
+        for p in self.properties.values():
+            if p.name == name:
+                return p
+        return None
+
+    def action(self, name: str) -> SpecAction | None:
+        for a in self.actions.values():
+            if a.name == name:
+                return a
+        return None
+
+    def event(self, name: str) -> SpecEvent | None:
+        for e in self.events.values():
+            if e.name == name:
+                return e
+        return None
+
+
+@dataclass(slots=True)
+class DeviceSpec:
+    urn: Urn
+    description: str = ""
+    services: dict[int, SpecService] = field(default_factory=dict)
+
+    @property
+    def type(self) -> str:
+        return self.urn.raw
+
+    def service(self, key: int | str) -> SpecService | None:
+        if isinstance(key, int):
+            return self.services.get(key)
+        for s in self.services.values():
+            if s.name == key:
+                return s
+        return None
+
+    def services_named(self, name: str) -> list[SpecService]:
+        return [s for s in self.services.values() if s.name == name]
+
+    def prop(self, siid: int, piid: int) -> SpecProperty | None:
+        s = self.services.get(siid)
+        return s.properties.get(piid) if s else None
+
+    def action(self, siid: int, aiid: int) -> SpecAction | None:
+        s = self.services.get(siid)
+        return s.actions.get(aiid) if s else None
+
+    def event(self, siid: int, eiid: int) -> SpecEvent | None:
+        s = self.services.get(siid)
+        return s.events.get(eiid) if s else None
+
+    def find_prop(self, service: str, prop: str) -> SpecProperty | None:
+        for s in self.services_named(service):
+            p = s.prop(prop)
+            if p:
+                return p
+        return None
+
+    def iter_props(self) -> Iterable[SpecProperty]:
+        for s in self.services.values():
+            yield from s.properties.values()
+
+
+# ----------------------------------------------------------------- parsing
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[\s_\-]+", "", str(text)).lower()
+
+
+def _int(v: Any, what: str) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise SpecError(f"bad {what}: {v!r}") from None
+
+
+def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
+    piid = _int(d.get("iid"), "piid")
+    fmt = str(d.get("format") or "string")
+    vr = d.get("value-range")
+    rng: ValueRange | None = None
+    if isinstance(vr, (list, tuple)) and len(vr) >= 2:
+        try:
+            lo, hi = float(vr[0]), float(vr[1])
+            step = float(vr[2]) if len(vr) > 2 and vr[2] not in (None, 0) else None
+        except (TypeError, ValueError):
+            raise SpecError(f"bad value-range for {siid}.{piid}: {vr!r}") from None
+        if lo > hi:
+            lo, hi = hi, lo
+        rng = ValueRange(lo, hi, step)
+    vl = tuple(
+        ValueListItem(item.get("value"), str(item.get("description") or ""))
+        for item in d.get("value-list") or ()
+        if isinstance(item, dict)
+    )
+    unit = d.get("unit")
+    if unit in ("none", ""):
+        unit = None
+    return SpecProperty(
+        siid=siid,
+        piid=piid,
+        urn=Urn.parse(str(d.get("type") or "")),
+        description=str(d.get("description") or ""),
+        format=fmt,
+        access=tuple(str(a) for a in d.get("access") or ()),
+        unit=unit,
+        value_range=rng,
+        value_list=vl,
+        service_name=sname,
+    )
+
+
+def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
+    """Parse one miot-spec instance document."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("services"), list):
+        raise SpecError("spec document has no services list")
+    spec = DeviceSpec(
+        urn=Urn.parse(str(doc.get("type") or "")),
+        description=str(doc.get("description") or ""),
+    )
+    for sd in doc["services"]:
+        siid = _int(sd.get("iid"), "siid")
+        svc = SpecService(
+            siid=siid,
+            urn=Urn.parse(str(sd.get("type") or "")),
+            description=str(sd.get("description") or ""),
+        )
+        sname = svc.name
+        for pd in sd.get("properties") or ():
+            p = _parse_property(siid, sname, pd)
+            svc.properties[p.piid] = p
+        for ad in sd.get("actions") or ():
+            aiid = _int(ad.get("iid"), "aiid")
+            svc.actions[aiid] = SpecAction(
+                siid=siid,
+                aiid=aiid,
+                urn=Urn.parse(str(ad.get("type") or "")),
+                description=str(ad.get("description") or ""),
+                in_=tuple(_int(x, "action in") for x in ad.get("in") or ()),
+                out=tuple(_int(x, "action out") for x in ad.get("out") or ()),
+                service_name=sname,
+            )
+        for ed in sd.get("events") or ():
+            eiid = _int(ed.get("iid"), "eiid")
+            svc.events[eiid] = SpecEvent(
+                siid=siid,
+                eiid=eiid,
+                urn=Urn.parse(str(ed.get("type") or "")),
+                description=str(ed.get("description") or ""),
+                arguments=tuple(_int(x, "event argument") for x in ed.get("arguments") or ()),
+                service_name=sname,
+            )
+        spec.services[siid] = svc
+    return spec
+
+
+# ------------------------------------------------------------------ loader
+
+
+class SpecFetcher(Protocol):
+    """Injected network side. Implementations live in transports / daemon."""
+
+    async def fetch_instance(self, urn: str) -> dict[str, Any]:
+        """Return the instance JSON document for ``urn``."""
+
+    async def fetch_index(self) -> list[dict[str, Any]]:
+        """Return released instances: ``[{"model", "version", "type", "status"?}]``."""
+
+
+def _safe_name(urn: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", urn).strip("_") or "_"
+
+
+class SpecLoader:
+    """Async spec loader with an in-memory and on-disk cache.
+
+    * ``get(urn)`` / ``get_by_model(model)`` share in-flight loads.
+    * Cache files: ``<cache_dir>/instances/<urn>.json`` and ``<cache_dir>/index.json``.
+      Instances are immutable per urn version so they never expire; the index
+      expires after ``index_ttl`` seconds (a stale index is still used when the
+      fetcher fails).
+    """
+
+    def __init__(
+        self,
+        fetcher: SpecFetcher | None,
+        cache_dir: str | os.PathLike[str] | None = None,
+        *,
+        index_ttl: float = 7 * 86400,
+    ) -> None:
+        self._fetcher = fetcher
+        self._dir = Path(cache_dir) if cache_dir else None
+        self._index_ttl = index_ttl
+        self._specs: dict[str, DeviceSpec] = {}
+        self._inflight: dict[str, asyncio.Future[DeviceSpec]] = {}
+        self._model_urn: dict[str, str] = {}
+        self._index_loaded_at: float | None = None
+        self._index_lock = asyncio.Lock()
+
+    # -- public
+
+    def add(self, doc_or_spec: dict[str, Any] | DeviceSpec, model: str | None = None) -> DeviceSpec:
+        """Register a spec directly (tests, bundled specs)."""
+        spec = doc_or_spec if isinstance(doc_or_spec, DeviceSpec) else parse_spec(doc_or_spec)
+        self._specs[spec.type] = spec
+        if model:
+            self._model_urn[model] = spec.type
+        return spec
+
+    def cached(self, urn: str) -> DeviceSpec | None:
+        return self._specs.get(urn)
+
+    async def get(self, urn: str) -> DeviceSpec:
+        spec = self._specs.get(urn)
+        if spec is not None:
+            return spec
+        fut = self._inflight.get(urn)
+        if fut is None:
+            fut = asyncio.get_running_loop().create_future()
+            self._inflight[urn] = fut
+            try:
+                spec = await self._load(urn)
+            except Exception as e:
+                fut.set_exception(e)
+                fut.exception()  # mark retrieved for callers that never awaited
+                raise
+            except BaseException:
+                fut.cancel()
+                raise
+            else:
+                self._specs[urn] = spec
+                fut.set_result(spec)
+                return spec
+            finally:
+                self._inflight.pop(urn, None)
+        return await asyncio.shield(fut)
+
+    async def urn_for_model(self, model: str) -> str:
+        urn = self._model_urn.get(model)
+        if urn:
+            return urn
+        await self._ensure_index()
+        urn = self._model_urn.get(model)
+        if not urn:
+            raise SpecError(f"no spec instance for model {model!r}")
+        return urn
+
+    async def get_by_model(self, model: str) -> DeviceSpec:
+        return await self.get(await self.urn_for_model(model))
+
+    async def resolve(self, urn: str | None, model: str | None) -> DeviceSpec:
+        if urn:
+            return await self.get(urn)
+        if model:
+            return await self.get_by_model(model)
+        raise SpecError("need urn or model")
+
+    # -- internals
+
+    async def _load(self, urn: str) -> DeviceSpec:
+        path = self._instance_path(urn)
+        if path is not None:
+            doc = await asyncio.to_thread(_read_json, path)
+            if doc is not None:
+                try:
+                    return parse_spec(doc)
+                except SpecError:
+                    _LOG.warning("ignoring corrupt spec cache for %s", urn)
+        if self._fetcher is None:
+            raise SpecError(f"spec {urn!r} not cached and no fetcher")
+        try:
+            doc = await self._fetcher.fetch_instance(urn)
+        except SpecError:
+            raise
+        except Exception as e:
+            raise SpecError(f"fetch {urn!r} failed: {e}") from e
+        spec = parse_spec(doc)
+        if path is not None:
+            await asyncio.to_thread(_write_json, path, doc)
+        return spec
+
+    def _instance_path(self, urn: str) -> Path | None:
+        return self._dir / "instances" / f"{_safe_name(urn)}.json" if self._dir else None
+
+    async def _ensure_index(self) -> None:
+        async with self._index_lock:
+            now = time.time()
+            if self._index_loaded_at is not None and now - self._index_loaded_at < self._index_ttl:
+                return
+            index_path = self._dir / "index.json" if self._dir else None
+            cached: dict[str, Any] | None = None
+            if index_path is not None:
+                cached = await asyncio.to_thread(_read_json, index_path)
+            if cached and now - float(cached.get("fetched_at", 0)) < self._index_ttl:
+                self._apply_index(cached.get("instances") or [])
+                self._index_loaded_at = float(cached["fetched_at"])
+                return
+            if self._fetcher is not None:
+                try:
+                    items = await self._fetcher.fetch_index()
+                except Exception as e:  # fall back to stale cache
+                    _LOG.warning("spec index fetch failed: %s", e)
+                else:
+                    self._apply_index(items)
+                    self._index_loaded_at = now
+                    if index_path is not None:
+                        await asyncio.to_thread(
+                            _write_json, index_path, {"fetched_at": now, "instances": items}
+                        )
+                    return
+            if cached:
+                self._apply_index(cached.get("instances") or [])
+                self._index_loaded_at = now  # stale; retry after ttl
+
+    def _apply_index(self, items: list[dict[str, Any]]) -> None:
+        best: dict[str, tuple[int, str]] = {}
+        for it in items:
+            model, urn = it.get("model"), it.get("type")
+            if not model or not urn:
+                continue
+            status = it.get("status", "released")
+            if status not in ("released", None):
+                continue
+            try:
+                ver = int(it.get("version") or Urn.parse(urn).version or 0)
+            except (TypeError, ValueError):
+                ver = 0
+            if model not in best or ver > best[model][0]:
+                best[model] = (ver, urn)
+        for model, (_, urn) in best.items():
+            self._model_urn.setdefault(model, urn)
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        _LOG.warning("unreadable cache file %s", path.name)
+        return None
+
+
+def _write_json(path: Path, doc: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+class HttpSpecFetcher:
+    """aiohttp fetcher for the public miot-spec site. Not used by tests."""
+
+    BASE = "https://miot-spec.org/miot-spec-v2"
+
+    def __init__(self, session: Any, base: str | None = None, timeout: float = 15.0) -> None:
+        self._session = session  # aiohttp.ClientSession, owned by the caller
+        self._base = (base or self.BASE).rstrip("/")
+        self._timeout = timeout
+
+    async def _get(self, path: str, params: dict[str, str]) -> Any:
+        import aiohttp
+
+        async with self._session.get(
+            f"{self._base}/{path}",
+            params=params,
+            timeout=aiohttp.ClientTimeout(total=self._timeout),
+        ) as resp:
+            resp.raise_for_status()
+            return await resp.json(content_type=None)
+
+    async def fetch_instance(self, urn: str) -> dict[str, Any]:
+        return await self._get("instance", {"type": urn})
+
+    async def fetch_index(self) -> list[dict[str, Any]]:
+        doc = await self._get("instances", {"status": "released"})
+        return list(doc.get("instances") or [])
