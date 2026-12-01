@@ -227,8 +227,7 @@ async def bench_central_mips(sz: Sizes) -> dict[str, Any]:
 
         async def trig(_):
             j["v"] += 1
-            await hub.push(f"{t.client_id}/appMsg/notify/iot/1001/property/2.1",
-                           {"params": {"did": "1001", "siid": 2, "piid": 1, "value": j["v"]}})
+            await hub.notify("1001", "property", "2.1", {"did": "1001", "siid": 2, "piid": 1, "value": j["v"]})
 
         res["push_to_bus"] = summarize(await _push_latency(
             bus, trig, sz.n, match=lambda pv: pv.key == PropKey("1001", 2, 1)))

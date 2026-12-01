@@ -20,7 +20,22 @@ def test_publish_roundtrip():
     with pytest.raises(ValueError):
         M.build_publish("a/+", b"")
     with pytest.raises(ValueError):
-        M.build_publish("a", b"", qos=2)
+        M.build_publish("a", b"", qos=3)
+
+
+def test_v5_encoding():
+    c = M.build_connect("cid", 60, version=5)
+    body = c[2:]
+    assert body[:6] == b"\x00\x04MQTT" and body[6] == 5 and body[7] == 0x02
+    assert body[8:10] == b"\x00\x3c" and body[10] == 0  # empty property block
+    pkt = M.build_publish("t/x", b"p", qos=2, packet_id=9, version=5)
+    assert pkt[0] == 0x34
+    assert M.parse_publish(pkt[0], pkt[2:], version=5) == ("t/x", 2, 9, b"p")
+    sub = M.build_subscribe(3, [("a/#", 2)], version=5)
+    assert sub[2:5] == b"\x00\x03\x00" and sub[-1] == 2
+    # SUBACK with a property block, then reason codes
+    assert M.ack_codes(M.SUBACK, b"\x00\x03\x03\x1f\x00\x00\x02", 5) == [2]
+    assert M.build_ack(M.PUBREL, 5) == b"\x62\x02\x00\x05"
 
 
 def test_topic_match():

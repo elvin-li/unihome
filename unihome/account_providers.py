@@ -107,8 +107,9 @@ class AccountProviders:
             return None
         from unihome.transports.central_mips import CertBundle
 
+        # the MQTT client id is the install id the CN hashes, not the CN itself
         return CertBundle(ca_pem=self.ca_pem, cert_pem=_b(cert.cert_pem), key_pem=_b(cert.key_pem),
-                          client_id=str(cert.cn))
+                          client_id=str(getattr(cert, "client_id", "") or ""))
 
     # -- BLE KeyProvider --------------------------------------------------
     def key_entries(self) -> list[Any]:
@@ -320,6 +321,11 @@ class PinningCertProvider:
                         await res
                 return pem
         return b""
+
+    def report_auth_failure(self) -> Any:
+        """The hub refused the client cert: let the cert's owner renew it."""
+        hook = getattr(self._base, "report_auth_failure", None)
+        return hook() if callable(hook) else None
 
     def __repr__(self) -> str:
         return f"PinningCertProvider(pins={sorted(self.pins)})"

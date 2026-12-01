@@ -120,8 +120,12 @@ async def test_list_devices_and_bus(tr, hub):
     assert lamp.model == "yeelink.light.fake" and lamp.urn == "urn:fake:light:1" and lamp.online
     assert seen and seen[0][0] is TransportKind.CENTRAL_MIPS
     subs = next(iter(hub.subs.values()))
-    assert f"{tr.client_id}/reply" in subs
-    assert f"{tr.client_id}/appMsg/notify/iot/1001/property/#" in subs
+    assert f"{tr.client_id}/#" in subs and "master/appMsg/devListChange" in subs
+    assert "master/appMsg/notify/iot/1001/property/#" in subs
+    assert "master/appMsg/notify/iot/1001/event/#" in subs
+    assert hub.versions[-1] == 5 and hub.keepalives[-1] == 0  # FAST sets keepalive 0
+    method, payload = next(r for r in hub.requests if r[0] == "proxy/getDevList")
+    assert payload["info"] == ["name", "model", "urn", "online", "specV2Access", "pushAvailable"]
 
 
 async def test_get_props(tr):
@@ -135,8 +139,10 @@ async def test_set_props(tr, hub):
     out = await tr.set_props([PropValue(PropKey("1001", 2, 1), False), PropValue(PropKey("1001", 5, 5), 1)])
     assert [o.code for o in out] == [0, -704030013]
     assert hub.props[("1001", 2, 1)] is False
-    method, payload = hub.requests[-1]
-    assert method == "proxy/set" and payload["rpc"]["method"] == "set_properties"
+    sets = [r for r in hub.requests[-2:]]
+    assert all(m == "proxy/rpcReq" and p["rpc"]["method"] == "set_properties" for m, p in sets)
+    assert sets[0][1]["did"] == "1001" and len(sets[0][1]["rpc"]["params"]) == 1
+    assert set(hub.pub_qos) == {2}
     assert await tr.set_props([]) == []
 
 
@@ -183,11 +189,11 @@ async def test_push_property_and_event(tr, hub):
     tr.bus.subscribe(B.PROP, props.append)
     tr.bus.subscribe(B.EVENT, events.append)
     cid = tr.client_id
-    await hub.push(f"{cid}/appMsg/notify/iot/1001/property/2.1",
-                   {"params": {"did": "1001", "siid": 2, "piid": 1, "value": False}})
-    await hub.push(f"{cid}/appMsg/notify/iot/1001/event/4.1",
-                   {"payload": '{"did":"1001","siid":4,"eiid":1,"arguments":[{"piid":1,"value":3}]}'})
+    await hub.notify("1001", "property", "2.1", {"did": "1001", "siid": 2, "piid": 1, "value": False})
+    await hub.notify("1001", "event", "4.1",
+                     '{"did":"1001","siid":4,"eiid":1,"arguments":[{"piid":1,"value":3}]}')
     await hub.push(f"{cid}/appMsg/notify/iot/1001/property/bad", {"value": 1})
+    await hub.push(f"{cid}/appMsg/notify/iot/1001/property/2.2", {"did": "1001", "siid": 2, "piid": 2})
     await until(lambda: props and events)
     assert props[0].key == PropKey("1001", 2, 1) and props[0].value is False
     assert props[0].source is TransportKind.CENTRAL_MIPS
@@ -198,13 +204,21 @@ async def test_push_property_and_event(tr, hub):
 async def test_devlist_change_refreshes(tr, hub):
     avail = []
     tr.bus.subscribe(B.AVAILABILITY, avail.append)
-    hub.devices["1003"] = {"name": "New", "model": "m.fake", "online": True}
+    hub.devices["1003"] = {"name": "New", "model": "m.fake", "urn": "urn:x", "online": True,
+                           "specV2Access": True, "pushAvailable": True}
     hub.devices["1002"]["online"] = True
-    await hub.push(f"{tr.client_id}/appMsg/devListChange", {"devList": ["1003"]})
+    await hub.devlist_change(["1003", "1002"])
     await until(lambda: tr.can_reach("1003"))
     assert ("1003", True, TransportKind.CENTRAL_MIPS) in avail
     assert ("1002", True, TransportKind.CENTRAL_MIPS) in avail
+    method, payload = hub.requests[-1]
+    assert method == "proxy/getDevList" and sorted(payload["filter"]["did"]) == ["1002", "1003"]
     await until(lambda: any("1003/property" in f for f in next(iter(hub.subs.values()))))
+    # a named did that the hub no longer reports has left
+    del hub.devices["1003"]
+    await hub.devlist_change(["1003"])
+    await until(lambda: ("1003", False, TransportKind.CENTRAL_MIPS) in avail)
+    assert "1001" in tr._devices
 
 
 async def test_reconnect_after_link_loss(tr, hub):

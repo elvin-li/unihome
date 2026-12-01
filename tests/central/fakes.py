@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from unihome.transports.central_mips import mqtt as M
+from unihome.transports.central_mips import protocol as P
 from unihome.transports.central_mips.certs import CertBundle
 
 
@@ -82,24 +83,38 @@ class Pki:
 
 
 class FakeHub:
-    """Speaks just enough MQTT 3.1.1 + MIPS request/reply on 127.0.0.1."""
+    """Speaks the hub's MQTT 5 + MIPS frame protocol on 127.0.0.1 (fixture values only).
+
+    Mirrors the real hub's routing: requests on `master/<method>`, replies on the
+    frame's ret_topic, pushes on `<cid>/appMsg/...` only after the client has
+    subscribed the matching `master/appMsg/notify/iot/<did>/...` filter.
+    """
 
     def __init__(self, ssl_ctx: ssl.SSLContext, devices: dict | None = None) -> None:
         self.ssl_ctx = ssl_ctx
         self.devices = devices if devices is not None else {
-            "1001": {"name": "Lamp", "model": "yeelink.light.fake", "urn": "urn:fake:light:1", "online": True},
-            "1002": {"name": "Plug", "model": "cuco.plug.fake", "urn": "urn:fake:plug:1", "online": False},
+            "1001": {"name": "Lamp", "model": "yeelink.light.fake", "urn": "urn:fake:light:1", "online": True,
+                     "specV2Access": True, "pushAvailable": True},
+            "1002": {"name": "Plug", "model": "cuco.plug.fake", "urn": "urn:fake:plug:1", "online": False,
+                     "specV2Access": True, "pushAvailable": True},
         }
         self.props: dict[tuple[str, int, int], object] = {("1001", 2, 1): True, ("1001", 2, 2): 50}
+        self.scenes = [{"id": "s1", "name": "Movie"}]
         self.server: asyncio.base_events.Server | None = None
         self.port = 0
         self.clients: list[asyncio.StreamWriter] = []
         self.subs: dict[asyncio.StreamWriter, list[str]] = {}
+        self.cid: dict[asyncio.StreamWriter, str] = {}
         self.client_ids: list[str] = []
+        self.versions: list[int] = []
+        self.keepalives: list[int] = []
+        self.pub_qos: list[int] = []
         self.requests: list[tuple[str, dict]] = []
+        self.frames: list = []
         self.mute: set[str] = set()   # methods that never get a reply
         self.delay = 0.0
         self.connects = 0
+        self._pid = 0
 
     async def start(self) -> None:
         self.server = await asyncio.start_server(self._conn, "127.0.0.1", self.port, ssl=self.ssl_ctx)
@@ -127,35 +142,52 @@ class FakeHub:
                 kind = hdr & 0xF0
                 if kind == M.CONNECT:
                     plen = struct.unpack(">H", body[:2])[0]
-                    off = 2 + plen + 4
+                    off = 2 + plen
+                    version = body[off]
+                    self.versions.append(version)
+                    self.keepalives.append(struct.unpack(">H", body[off + 2:off + 4])[0])
+                    off += 4
+                    if version == 5:
+                        off = M.skip_props(body, off)
                     clen = struct.unpack(">H", body[off:off + 2])[0]
-                    self.client_ids.append(body[off + 2:off + 2 + clen].decode())
+                    cid = body[off + 2:off + 2 + clen].decode()
+                    self.client_ids.append(cid)
+                    self.cid[w] = cid
                     self.connects += 1
-                    w.write(M.packet(M.CONNACK, b"\x00\x00"))
+                    w.write(M.packet(M.CONNACK, b"\x00\x00\x00"))
                 elif kind == M.SUBSCRIBE:
                     pid = body[:2]
-                    i, granted = 2, b""
+                    i, granted = M.skip_props(body, 2), b""
                     while i < len(body):
                         ln = struct.unpack(">H", body[i:i + 2])[0]
                         self.subs[w].append(body[i + 2:i + 2 + ln].decode())
-                        granted += bytes((min(body[i + 2 + ln], 1),))
+                        granted += bytes((body[i + 2 + ln] & 0x03,))
                         i += 3 + ln
-                    w.write(M.packet(M.SUBACK, pid + granted))
+                    w.write(M.packet(M.SUBACK, pid + b"\x00" + granted))
                 elif kind == M.UNSUBSCRIBE:
                     pid = body[:2]
-                    i = 2
+                    i, codes = M.skip_props(body, 2), b""
                     while i < len(body):
                         ln = struct.unpack(">H", body[i:i + 2])[0]
                         f = body[i + 2:i + 2 + ln].decode()
                         if f in self.subs[w]:
                             self.subs[w].remove(f)
+                        codes += b"\x00"
                         i += 2 + ln
-                    w.write(M.packet(M.UNSUBACK, pid))
+                    w.write(M.packet(M.UNSUBACK, pid + b"\x00" + codes))
                 elif kind == M.PUBLISH:
-                    topic, qos, pid, payload = M.parse_publish(hdr, body)
-                    if qos:
-                        w.write(M.packet(M.PUBACK, struct.pack(">H", pid)))
+                    topic, qos, pid, payload = M.parse_publish(hdr, body, 5)
+                    self.pub_qos.append(qos)
+                    if qos == 1:
+                        w.write(M.build_ack(M.PUBACK, pid))
+                    elif qos == 2:
+                        w.write(M.build_ack(M.PUBREC, pid))
                     asyncio.get_running_loop().create_task(self._handle(w, topic, payload))
+                elif kind == M.PUBREL:
+                    w.write(M.build_ack(M.PUBCOMP, struct.unpack(">H", body[:2])[0]))
+                elif kind in (M.PUBREC, M.PUBCOMP, M.PUBACK):
+                    if kind == M.PUBREC:
+                        w.write(M.build_ack(M.PUBREL, struct.unpack(">H", body[:2])[0]))
                 elif kind == M.PINGREQ:
                     w.write(bytes((M.PINGRESP, 0)))
                 elif kind == M.DISCONNECT:
@@ -168,52 +200,78 @@ class FakeHub:
                 self.clients.remove(w)
             w.close()
 
-    async def _send(self, w: asyncio.StreamWriter, topic: str, obj) -> None:
+    async def _send(self, w: asyncio.StreamWriter, topic: str, data: bytes, qos: int = 2) -> None:
         if not any(M.topic_matches(f, topic) for f in self.subs.get(w, [])):
             return
-        data = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        self._pid = self._pid % 0xFFFF + 1
         try:
-            w.write(M.build_publish(topic, data))
+            w.write(M.build_publish(topic, data, qos=qos, packet_id=self._pid if qos else 0, version=5))
             await w.drain()
         except (ConnectionError, OSError):
             pass
 
+    @staticmethod
+    def frame(obj, mid: int = 0) -> bytes:
+        text = obj if isinstance(obj, str) else json.dumps(obj)
+        return P.pack_frame(mid, text, sender=None)
+
     async def push(self, topic: str, obj) -> None:
+        """Raw push: `topic` as given, obj wrapped in a frame unless it is bytes."""
+        data = obj if isinstance(obj, bytes) else self.frame(obj)
         for w in list(self.clients):
-            await self._send(w, topic, obj)
+            await self._send(w, topic, data)
+
+    async def notify(self, did: str, kind: str, ids: str, obj) -> None:
+        """Push like the hub: only to clients that enabled this device's push."""
+        for w in list(self.clients):
+            if any(M.topic_matches(f, f"master/appMsg/notify/iot/{did}/{kind}/{ids}") for f in self.subs[w]):
+                await self._send(w, f"{self.cid[w]}/appMsg/notify/iot/{did}/{kind}/{ids}", self.frame(obj))
+
+    async def devlist_change(self, dids: list[str]) -> None:
+        for w in list(self.clients):
+            if "master/appMsg/devListChange" in self.subs[w]:
+                await self._send(w, f"{self.cid[w]}/appMsg/devListChange", self.frame({"devList": dids}))
 
     async def _handle(self, w, topic: str, raw: bytes) -> None:
         if not topic.startswith("master/"):
             return
         method = topic[len("master/"):]
-        msg = json.loads(raw)
-        inner = json.loads(msg["payload"])
+        fr = P.unpack_frame(raw)
+        self.frames.append(fr)
+        inner = json.loads(fr.payload)
         self.requests.append((method, inner))
         if method in self.mute:
             return
         if self.delay:
             await asyncio.sleep(self.delay)
         res = self._answer(method, inner)
-        await self._send(w, msg["ret_topic"], {"id": msg["id"], "payload": json.dumps(res)})
+        await self._send(w, fr.ret_topic, self.frame(res, fr.mid))
 
     def _answer(self, method: str, p: dict):
         if method == "proxy/getDevList":
-            return {"devList": self.devices}
+            devs = self.devices
+            want = (p.get("filter") or {}).get("did")
+            if want is not None:
+                devs = {k: v for k, v in devs.items() if k in want}
+            return {"devList": {k: {f: v[f] for f in p.get("info", v) if f in v} for k, v in devs.items()}}
         if method == "proxy/get":
             k = (p["did"], p["siid"], p["piid"])
             return {"did": k[0], "siid": k[1], "piid": k[2], "value": self.props[k]} if k in self.props \
-                else {"code": -704030013}
-        if method == "proxy/set":
-            out = []
-            for it in p["rpc"]["params"]:
+                else {"error": {"code": -704030013, "message": "no prop"}}
+        if method == "proxy/rpcReq":
+            rpc = p["rpc"]
+            if rpc["method"] == "set_properties":
+                [it] = rpc["params"]
                 k = (it["did"], it["siid"], it["piid"])
                 if k in self.props:
                     self.props[k] = it["value"]
-                    out.append({**{x: it[x] for x in ("did", "siid", "piid")}, "code": 0})
-                else:
-                    out.append({**{x: it[x] for x in ("did", "siid", "piid")}, "code": -704030013})
-            return {"result": out}
-        if method == "proxy/rpcReq":
-            a = p["rpc"]["params"]
+                    return {"result": [{"did": it["did"], "code": 0}]}
+                return {"result": [{"did": it["did"], "code": -704030013}]}
+            a = rpc["params"]
             return {"result": {"code": 0, "out": [a["aiid"], *a["in"]]}}
-        return {"code": -1}
+        if method == "proxy/getMijiaActionGroupList":
+            return {"result": self.scenes}
+        if method == "proxy/execMijiaActionGroup":
+            return {"result": {"code": 0}} if any(s["id"] == p["id"] for s in self.scenes) \
+                else {"error": {"code": -1, "message": "no scene"}}
+        return {"error": {"code": -1, "message": "unknown"}}
