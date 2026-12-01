@@ -84,6 +84,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await rt.async_stop()
         raise ConfigEntryNotReady(f"UniHome stack failed to start: {type(e).__name__}") from e
 
+    from .migrate import async_migrate_unique_ids
+
+    try:
+        await async_migrate_unique_ids(hass, entry)
+    except Exception:
+        _LOG.exception("unique id migration failed; entities keep their old ids")
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await rt.async_add_all()
     rt.apply_pins()
