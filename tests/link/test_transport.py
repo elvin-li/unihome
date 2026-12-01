@@ -269,3 +269,10 @@ async def test_link_set_round_trip_p50_under_30ms(world):
         rtts.append((time.perf_counter() - t0) * 1000)
         assert r.code == 0
     assert statistics.median(rtts) < 30
+
+
+async def test_bench_smoke():
+    from .bench import run
+    res = await run(30)
+    assert set(res) == {"link-unix", "link-tcp", "mqtt-confirmed", "mqtt-published"}
+    assert statistics.median(res["link-unix"]) < 30 and statistics.median(res["link-tcp"]) < 30
