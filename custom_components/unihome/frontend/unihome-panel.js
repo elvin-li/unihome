@@ -820,7 +820,7 @@ ${!cloud.logged_in ? `<div class="banner warn">${icon("cloud-outline")}<div>${t.
 <div class="grid g2" style="margin-top:16px">
 <div class="card"><h2>${icon("lan-connect")}${t.path_health}</h2>
 ${trs.length ? trs.map((x) => `<div class="row">${icon(KIND_ICONS[x.kind] || "lan-connect", 22, "muted")}<div class="name"><b>${esc(x.label || x.name)}</b><small>${x.devices ?? 0} ${t.devices}${x.errors ? ` · <span class="err">${x.errors} ${t.errors}</span>` : ""}${x.last_error ? ` · ${esc(x.last_error)}` : ""}</small></div>
-<span class="muted">${sparkline(s.hist[x.name], 90, 28)}</span><span class="num" style="width:60px;text-align:right">${fmtMs(x.rtt_ms)} ${t.ms}</span><span class="pill ${this._stateCls(x.state)}">${this._stateLabel(x.state)}</span></div>`).join("") : `<div class="empty">${t.no_path}</div>`}
+${x.kind === "central_mips" ? `<button class="btn sm" data-a="nav" data-p="hubs" title="${esc(t.ssh_title)}">${icon("flash", 14)}SSH</button>` : ""}<span class="muted">${sparkline(s.hist[x.name], 90, 28)}</span><span class="num" style="width:60px;text-align:right">${fmtMs(x.rtt_ms)} ${t.ms}</span><span class="pill ${this._stateCls(x.state)}">${this._stateLabel(x.state)}</span></div>`).join("") : `<div class="empty">${t.no_path}</div>`}
 </div>
 <div class="card"><h2>${icon("timer-outline")}${t.latency_trend}<span class="sp"></span><span class="num muted">${fmtMs(allHist[allHist.length - 1])} ${t.ms}</span></h2>
 ${sparkline(allHist, 600, 90).replace('width="600"', 'width="100%"').replace("<svg ", '<svg preserveAspectRatio="none" ')}

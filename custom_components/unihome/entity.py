@@ -71,6 +71,8 @@ class UniHomeEntity(Entity):
         self._attr_device_info = rt.device_info(info)
         self._attr_entity_registry_enabled_default = not getattr(desc, "disabled", False)
         cat = (getattr(desc, "options", None) or {}).get("entity_category")
+        if cat == "config" and kind_str(getattr(desc, "platform", "")) in ("sensor", "binary_sensor", "event"):
+            cat = "diagnostic"
         if cat in ("config", "diagnostic"):
             try:
                 from homeassistant.const import EntityCategory

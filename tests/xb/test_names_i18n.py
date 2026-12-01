@@ -316,3 +316,20 @@ def test_panel_version_includes_asset_fingerprint():
     panel._VERSION = None
     ver = panel._version()
     assert "-" in ver and len(ver.rsplit("-", 1)[1]) == 8
+
+
+def test_readonly_sensor_config_category_normalized_to_diagnostic():
+    from types import SimpleNamespace
+    from unihome.core.entities import EntityDesc, Platform
+    from custom_components.unihome.entity import UniHomeEntity
+
+    rt = SimpleNamespace(device_info=lambda info: {"identifiers": {("unihome", info.did)}})
+    info = SimpleNamespace(did="d1", model="hfjh.fishbowl.m100", name="鱼缸")
+    s_desc = EntityDesc(platform=Platform.SENSOR, key="sensor_3_1", name="提示音", siid=3,
+                        options={"entity_category": "config"})
+    sw_desc = EntityDesc(platform=Platform.SWITCH, key="switch_3_1", name="提示音", siid=3,
+                         options={"entity_category": "config"})
+    s_ent = UniHomeEntity(rt, info, s_desc)
+    sw_ent = UniHomeEntity(rt, info, sw_desc)
+    assert str(getattr(s_ent, "_attr_entity_category", "")) in ("diagnostic", "EntityCategory.DIAGNOSTIC")
+    assert str(getattr(sw_ent, "_attr_entity_category", "")) in ("config", "EntityCategory.CONFIG")

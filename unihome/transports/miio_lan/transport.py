@@ -416,11 +416,17 @@ class MiioLanTransport(Transport):
             else:
                 if dev.subscribed:
                     _LOG.info("miio %s: no keepalive answer; LAN push off until it returns", dev.info.did)
+                was_offline = dev.online is False
                 dev.subscribed = False
                 dev.fails = max(dev.fails, self.offline_after - 1)
-                self._mark(dev, False, "keepalive: no answer")
-                interval = PU.KA_MIN / 2
-                await asyncio.sleep(PU.KA_MIN)
+                if not was_offline:
+                    self._mark(dev, False, "keepalive: no answer")
+                else:
+                    # Already offline: back off quietly up to 5 min instead of spamming health.errors
+                    if dev.last_seen == 0.0:
+                        dev.dead_until = max(dev.dead_until, time.monotonic() + 300.0)
+                interval = min(300.0, max(PU.KA_MIN, interval * 2)) if was_offline else PU.KA_MIN
+                await asyncio.sleep(interval)
 
     async def _hello(self, dev: _Dev, timeout: float) -> None:
         async with dev.hello_lock:
