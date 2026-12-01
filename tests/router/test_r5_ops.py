@@ -3,7 +3,7 @@ from unihome.core.types import ActionCall, PropValue, TransportKind as K
 from unihome.router import RouterConfig
 from unihome.transports.base import TransportError
 
-from .test_router import KEY, mk
+from .test_router import KEY, KEY2, mk
 
 
 def _feed(r, t, did, op, ms, n=5):
@@ -193,3 +193,74 @@ async def test_read_timeout_text_still_fails_over(bus):
     hub.fail = TransportError("get timed out")
     (pv,) = await r.get_props([KEY])
     assert pv.source is K.MIIO_LAN
+
+
+# ---------------------------------------------------------------- per-path tuning
+import asyncio  # noqa: E402
+import time  # noqa: E402
+
+
+def test_adaptive_read_timeout_from_measured_p99(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    assert r.attempt_timeout(hub, "d1", "read", has_next=True) == 10.0   # not measured yet
+    _feed(r, hub, "d1", "read", 50.0, n=20)
+    assert r.attempt_timeout(hub, "d1", "read", has_next=True) == 0.75   # floor beats 4 x 50 ms
+    _feed(r, hub, "d1", "read", 400.0, n=20)
+    assert r.attempt_timeout(hub, "d1", "read", has_next=True) == 1.6    # 4 x p99
+    assert r.attempt_timeout(hub, "d1", "read", has_next=False) == 10.0  # last path: full cap
+    assert r.attempt_timeout(hub, "d1", "write", has_next=True) == 10.0  # writes keep the cap
+    assert r.attempt_timeout(hub, "d1", "action", has_next=True) == 10.0
+    _feed(r, hub, "d1", "read", 9000.0, n=40)
+    assert r.attempt_timeout(hub, "d1", "read", has_next=True) == 10.0   # never above the cap
+
+
+def test_timeout_floor_per_kind(bus):
+    r, (hub, miio, cloud) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), (K.CLOUD_HTTP, {}))
+    for t in (hub, miio, cloud):
+        _feed(r, t, "d1", "read", 1.0, n=20)
+    got = [r.attempt_timeout(t, "d1", "read", True) for t in (hub, miio, cloud)]
+    assert got == [0.75, 1.0, 2.0]
+    r.config.adaptive_read_timeout = False
+    assert r.attempt_timeout(hub, "d1", "read", True) == 10.0
+
+
+async def test_stalled_read_fails_over_at_adaptive_timeout(bus):
+    cfg = RouterConfig(hedge_reads=False, timeout_floor_by_kind={K.GATEWAY_ROOT: 0.05})
+    r, (gw, miio) = mk(bus, (K.GATEWAY_ROOT, {}), (K.MIIO_LAN, {}), config=cfg)
+    for _ in range(20):
+        await r.get_props([KEY])
+    gw.delay = 2.0
+    t0 = time.monotonic()
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN
+    assert time.monotonic() - t0 < 0.5
+
+
+async def test_hedging_on_by_default_between_local_paths(bus):
+    r, (gw, miio) = mk(bus, (K.GATEWAY_ROOT, {}), (K.MIIO_LAN, {}))
+    assert r.config.hedge_reads
+    for _ in range(5):
+        await r.get_props([KEY])
+    gw.delay = 0.5                                   # p95 is ~0 ms -> hedge at the 5 ms floor
+    t0 = time.monotonic()
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN and time.monotonic() - t0 < 0.3
+    assert r.metrics("d1")["miio_lan"]["ops"]["read"]["hedge_wins"] == 1
+
+
+async def test_no_hedge_into_cloud_by_default(bus):
+    r, (hub, cloud) = mk(bus, (K.XIAOMIHUB, {"delay": 0.08}), (K.CLOUD_HTTP, {}))
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.XIAOMIHUB and cloud.calls == []
+    r.config.hedge_to_cloud = True
+    r.config.hedge_default_delay = 0.01
+    r._reads.clear()
+    (pv,) = await r.get_props([KEY2])
+    assert pv.source is K.CLOUD_HTTP
+
+
+async def test_timeout_still_applies_when_hedge_skipped(bus):
+    cfg = RouterConfig(attempt_timeout=0.05)
+    r, (hub, cloud) = mk(bus, (K.XIAOMIHUB, {"delay": 1.0}), (K.CLOUD_HTTP, {}), config=cfg)
+    (pv,) = await asyncio.wait_for(r.get_props([KEY]), 0.5)
+    assert pv.source is K.CLOUD_HTTP

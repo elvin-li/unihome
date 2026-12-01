@@ -42,7 +42,7 @@ from unihome.core.types import ActionCall, Event, PropKey, PropValue, TransportK
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .breaker import BreakerState, CircuitBreaker
-from .config import RouterConfig
+from .config import RouterConfig, is_cloud
 from .metrics import PathStats
 
 _LOG = logging.getLogger(__name__)
@@ -393,6 +393,9 @@ class TransportRouter:
             _LOG.warning("can_reach failed on %s", self.name_of(t), exc_info=True)
             return False
 
+    def _may_hedge(self, t: Transport) -> bool:
+        return self.config.hedge_to_cloud or not is_cloud(t.kind)
+
     def _hedge_delay(self, t: Transport, did: str, op: str = "read") -> float:
         c = self.config
         p95 = self._latency(t, did, "p95", op)
@@ -400,10 +403,34 @@ class TransportRouter:
         return min(max(d, c.hedge_min_delay), c.hedge_max_delay)
 
     # ------------------------------------------------------------ one attempt
+    def attempt_timeout(self, t: Transport, did: str, op: str = "read",
+                        has_next: bool = False) -> float | None:
+        """Timeout (s) for one attempt on ``t``. Reads with a path left to fail over to use
+        the adaptive timeout once ``timeout_min_samples`` reads are measured; everything
+        else uses the configured cap."""
+        return self._timeout_src(t, did, op, has_next)[0]
+
+    def _timeout_src(self, t: Transport, did: str, op: str,
+                     has_next: bool) -> tuple[float | None, str]:
+        c = self.config
+        cap = c.timeout_for(t.kind)
+        if op != "read" or not has_next or not c.adaptive_read_timeout:
+            return cap, "cap"
+        n = self.name_of(t)
+        for ps in (self._op_stats.get((n, did, "read")), self._nop_stats.get((n, "read"))):
+            if ps is not None and ps.samples >= c.timeout_min_samples:
+                p99 = ps.p99() or 0.0
+                adaptive = max(c.timeout_floor(t.kind), p99 * c.timeout_p99_mult / 1000.0)
+                if cap is not None and cap <= adaptive:
+                    return cap, "cap"
+                return adaptive, "measured"
+        return cap, "cap"
+
     async def _attempt(self, t: Transport, did: str, fn: Callable[[Transport], Awaitable[T]],
-                       op: str = "read") -> T:
+                       op: str = "read", timeout: float | None | str = "cap") -> T:
         br = self._breaker(t, did)
-        timeout = self.config.timeout_for(t.kind)
+        if timeout == "cap":
+            timeout = self.config.timeout_for(t.kind)
         t0 = self._clock()
         try:
             if timeout is not None:
@@ -470,6 +497,8 @@ class TransportRouter:
                 self._bump(t, did, "skipped_open", op=kind_op)
             return None
 
+        if hedge and not any(self._may_hedge(t) for t in cands[1:]):
+            hedge = False                    # nothing to hedge into: take the cheap path
         if not hedge:
             # perf H3: without hedging only one attempt runs at a time, so await it inline
             # instead of paying for a task and asyncio.wait per attempt
@@ -478,7 +507,8 @@ class TransportRouter:
                 if t is None:
                     break
                 try:
-                    return await self._attempt(t, did, fn, kind_op), t
+                    to = self.attempt_timeout(t, did, kind_op, bool(queue))
+                    return await self._attempt(t, did, fn, kind_op, to), t
                 except asyncio.CancelledError:
                     self._bump(t, did, "cancelled", op=kind_op)
                     raise
@@ -495,7 +525,8 @@ class TransportRouter:
         running: dict[asyncio.Task, tuple[Transport, bool]] = {}
 
         def launch(t: Transport, is_hedge: bool) -> None:
-            task = asyncio.ensure_future(self._attempt(t, did, fn, kind_op))
+            to = self.attempt_timeout(t, did, kind_op, bool(queue))
+            task = asyncio.ensure_future(self._attempt(t, did, fn, kind_op, to))
             running[task] = (t, is_hedge)
 
         first = next_path()
@@ -504,7 +535,7 @@ class TransportRouter:
         try:
             while running:
                 done: set[asyncio.Task]
-                if hedge and len(running) == 1 and queue:
+                if hedge and len(running) == 1 and queue and self._may_hedge(queue[0]):
                     (only_t, _), = running.values()
                     done, _ = await asyncio.wait(running, timeout=self._hedge_delay(only_t, did, kind_op),
                                                  return_when=asyncio.FIRST_COMPLETED)
