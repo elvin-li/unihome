@@ -146,3 +146,30 @@ async def test_ha_poll_skips_devices_with_fresh_push(hass, harness):
     refreshed.clear()
     assert rt.stack.router.push_sources("1001") == [TransportKind.BLE]
     assert await rt.async_poll_once() == 1 and refreshed == ["1002"]
+
+
+async def test_ble_beacons_count_as_push_for_the_router():
+    """Regression (R6 t-e2e): the BLE adapter published direct radio frames with
+    ``source=None``, so the router never saw BLE as a push source and pollers kept polling
+    BLE-fed devices over cloud or miio. They now carry ``TransportKind.BLE``."""
+    import struct
+
+    from unihome.ble import BleAdapter, BleKeyInfo, CachedKeyProvider
+    from unihome.ble.mibeacon import build_frame
+
+    mac, key = "A4:C1:38:11:22:33", bytes(range(16))          # fake key
+    bus = EventBus()
+    cloud = PushFake(K.CLOUD_HTTP, bus, push=False, reach=("blt.th1",))
+    r = TransportRouter([cloud], bus)
+    ble = BleAdapter(bus, CachedKeyProvider([BleKeyInfo.from_hex(mac, key.hex(), did="blt.th1",
+                                                                 model="lywsd03mmc")]))
+    frame = build_frame(version=5, product_id=0x055B, frame_cnt=1, mac=mac,
+                        objects=struct.pack("<HBhH", 0x100D, 4, 254, 482), bindkey=key, ext_cnt=1)
+    got = []
+    bus.subscribe(PROP, got.append)
+    assert ble.ingest_mibeacon(frame, -60) >= 2
+    assert {p.source for p in got} == {K.BLE}
+    assert r.push_sources("blt.th1") == [K.BLE]
+    p = AdaptivePoller(cloud, push_sources=r.push_sources)
+    assert p.pushed("blt.th1")
+    assert r.explain("blt.th1")["ops"]["event"]["order"] == ["ble"]
