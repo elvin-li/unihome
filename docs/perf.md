@@ -235,3 +235,64 @@ return_exceptions=True)`.
 * The 3000-sample proposals run and the fan-out run were taken at load average 5 to 9; p99 can
   move by a factor of 2 to 3 on a noisier machine, p50 by 10 to 30%.
 * xiaomihub `set_props` waits for the hub echo (`confirm_timeout_s`); the fake echoes at once.
+
+## R5 lane `dedup`: one MQTT client, shared wire helpers (before / after)
+
+What changed: the five MQTT 3.1.1 clients (cloud, central hub, daemon, rooted gateway,
+xiaomihub) now run on one implementation, `unihome/net/mqtt.py` (codec, one-link
+`MqttSession`, reconnecting `MqttClient`). The per-transport modules keep their names and
+call signatures as thin adapters: 1857 lines became 724 plus 873 shared. Reconnect and
+retry delays come from `unihome/net/backoff.py`, and wire JSON from `unihome/net/jsonwire.py`.
+
+How it was measured: `python -m bench --best-of 3 transports fanout`. The `before` run used
+a detached checkout of `a84d586` (the lane base) and the `after` run used this branch, run
+one after the other on the same machine, twice each. The table shows the smaller of the two
+runs. Files: `bench/results/r5-dedup-before.json`, `bench/results/r5-dedup-after.json`.
+
+**Caveat: the machine was under heavy load from other jobs** (load average 117 to 176 on
+10 cores during every run, against 5 to 9 in R1). p50 values moved by 20 to 40% between
+two runs of the same code, so only the `min` column, and differences much larger than
+that, mean anything.
+
+| transport | operation | min before | min after | p50 before | p50 after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| xiaomihub | set_confirmed | 0.153 | 0.167 | 0.398 | 0.361 |
+| xiaomihub | action_publish | 0.010 | 0.011 | 0.014 | 0.016 |
+| xiaomihub | push_to_bus | 0.051 | 0.053 | 0.093 | 0.125 |
+| gateway_root | get_cold | 0.156 | 0.164 | 0.329 | 0.378 |
+| gateway_root | set_echoed | 0.142 | 0.162 | 0.373 | 0.350 |
+| gateway_root | push_to_bus | 0.046 | 0.042 | 0.120 | 0.101 |
+| central_mips | get_1 | 0.371 | 0.421 | 0.958 | 1.034 |
+| central_mips | set_1 | 0.347 | 0.385 | 0.872 | 0.861 |
+| central_mips | action | 0.314 | 0.314 | 0.604 | 0.605 |
+| central_mips | push_to_bus | 0.085 | 0.078 | 0.154 | 0.146 |
+| miio_lan | get_16_one_packet | 0.255 | 0.286 | 0.578 | 0.515 |
+| miio_lan | get_40_three_packets | 0.648 | 0.646 | 1.540 | 1.127 |
+| cloud_mqtt | push_to_bus | 0.077 | 0.073 | 0.163 | 0.113 |
+
+All times are ms on loopback fakes. Fan-out (bus to hub to daemon bridge to broker): daemon
+CPU per prop was 9.3 to 11.4 µs before and 8.6 to 11.4 µs after at 10 000 props/s, and
+0 props were lost up to 5 000/s in all runs. At 10 000/s and above the "lost or unfinished"
+count changed from run to run in both versions (0 to 8 240 before, 0 to 21 832 after at
+20 000/s), which follows the machine load rather than the code. Peak RSS of the bench process
+was 62 to 64 MB before and 62 to 67 MB after.
+
+Regression found and fixed in this lane: the first version of the shared receive loop cost
+about 8 µs per inbound PUBLISH against 2 µs in the old xiaomihub client (20 000 QoS 0
+messages over loopback, 5 runs, minimum). It read the header and the length in separate
+awaits and handled each PUBLISH in its own coroutine. Reading header and first length byte
+in one `readexactly(2)` and handling PUBLISH inline brought it to 2.1 to 2.3 µs against 1.9
+to 2.0 µs before.
+
+Behaviour notes (no test changed its expectation):
+
+* Inbound QoS 1/2 is now acknowledged the same way on every link. Before, the xiaomihub
+  client dropped QoS 2 without PUBREC, the daemon answered QoS 2 with PUBACK, and the rooted
+  gateway client never acknowledged. None of them subscribes above QoS 0, so brokers do not
+  send these.
+* A truncated PUBLISH is dropped and the link stays up on every client; the central hub
+  client used to close the link.
+* The rooted-gateway client now waits for SUBACK, has a 10 s connect timeout, and sends a
+  password only together with a username (MQTT 3.1.1 rule).
+* Unit spellings: W, kW, Wh and kWh now match in any letter case, so "Watt" or "Kwh" map
+  too. "MWh" (mega) is still passed through unchanged.
