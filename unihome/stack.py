@@ -47,6 +47,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "gateways": [],          # rooted gateways, [{"host": ...}], filled by the root wizard
     "platforms": {},         # {name: {"enabled", "transports": {...}}}, see unihome.platforms.builder
     "ble": {"enabled": True, "local_radio": False},   # plus BleSettings fields
+    "central": {"ca_pem": "", "pins": {}},   # hub CA; else TOFU pins {host: {ca_pem, sha256}}
     "router": {},            # RouterConfig field overrides, e.g. {"attempt_timeout": 5}
     "hub": {"validate": True},
     "probe_timeout": 0.5,
@@ -125,6 +126,21 @@ class Providers:
     aqara_lan_passwords: Mapping[str, str] | Callable[[str], str | None] | None = None
     #: Aqara cloud API client, or a zero-argument callable returning one
     aqara_cloud_api: Any | None = None
+    #: ``(key, value)`` -> None/awaitable: store a learned option (e.g. ``central_pins``)
+    persist: Callable[[str, Any], Any] | None = None
+    tls_fetch: Any | None = None         # central TOFU certificate fetch (tests)
+
+    @classmethod
+    def from_account(cls, account: Any, **kw: Any) -> "Providers":
+        """Providers fed by one cloud account (:class:`unihome.account_providers.AccountProviders`
+        or anything with ``devices/cloud/central_cert/key_provider``)."""
+        keys = kw.pop("bindkeys", None)
+        if keys is None and callable(getattr(account, "key_provider", None)):
+            try:
+                keys = account.key_provider()
+            except ImportError:
+                keys = None
+        return cls(tokens=account, cert=account, bindkeys=keys, **kw)
 
     def aqara_lan_password(self, host: str) -> str | None:
         """Hook used by the Aqara platform's ``lan`` transport. Never logged."""
@@ -399,12 +415,13 @@ class Stack:
         else:
             instances = [base]
         factory = self.parts.factories.get(kind, default_factory)
+        providers = self._central_providers(base) if kind is TransportKind.CENTRAL_MIPS else self.providers
         built: list[Any] = []
         errors: list[str] = []
         unavailable: FactoryUnavailable | None = None
         for topts in instances:
             prio = topts.pop("priority", None) if kind is TransportKind.GATEWAY_ROOT else None
-            ctx = BuildContext(kind, self.bus, topts, self.providers, devices)
+            ctx = BuildContext(kind, self.bus, topts, providers, devices)
             try:
                 transport = await _maybe_await(factory(ctx))
             except FactoryUnavailable as exc:
@@ -428,6 +445,44 @@ class Stack:
             st.enabled, st.source, st.reason = False, "none", "transport module not installed"
             st.error = str(unavailable or "")
         return built
+
+    def _central_providers(self, topts: Mapping[str, Any]) -> Providers:
+        """Providers whose ``cert`` adds the hub CA: options, stored pin, or TOFU pin."""
+        try:
+            from unihome.account_providers import PinningCertProvider
+        except ImportError:
+            return self.providers
+        central = self.options["central"]
+        pins = central.setdefault("pins", {})
+        ca = topts.get("ca_pem") or central.get("ca_pem") or None
+        user_persist = self.providers.persist
+
+        def persist(key: str, value: Any) -> Any:
+            central["pins"] = dict(value)
+            return user_persist(key, value) if user_persist is not None else None
+
+        cert = PinningCertProvider(self.providers.cert, hubs=topts.get("hubs") or (
+            [{"host": topts["host"], "port": topts.get("port")}] if topts.get("host") else []),
+            ca_pem=ca, pins=pins, persist=persist, fetch=self.providers.tls_fetch)
+        return dataclasses.replace(self.providers, cert=cert)
+
+    async def apply_account(self, snapshot: Any, session: Mapping[str, Any] | None = None) -> list[TransportKind]:
+        """A cloud account sync finished: refresh tokens / cert / BLE keys and add new transports."""
+        upd = getattr(self.providers.tokens, "update", None)
+        if callable(upd):
+            upd(snapshot, session)
+        if self.started:
+            self._seed_devices()
+        # running miio LAN transports learn new tokens / ips in place
+        tokens = self.providers.tokens
+        if tokens is not None:
+            fresh = [d for d in tokens.devices() or () if d.ip and d.token]
+            for t in self.transports:
+                add = getattr(t, "add_device", None)
+                if t.kind is TransportKind.MIIO_LAN and callable(add):
+                    for d in fresh:
+                        add(d)
+        return await self.rescan()
 
     async def _build_all(self, *, only_new: bool) -> list[Any]:
         built = []
