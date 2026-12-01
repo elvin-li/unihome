@@ -17,7 +17,8 @@ __all__ = [
 ]
 
 
-_KWARGS = {"bind_host", "timeout", "max_timeout", "retries", "retry_delay", "max_inflight", "offline_after"}
+_KWARGS = {"bind_host", "timeout", "max_timeout", "retries", "retry_delay", "max_inflight", "offline_after",
+           "subscribe", "client_id"}
 
 
 def create_transport(kind, bus, options=None, providers=None):

@@ -82,11 +82,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except (sa.StackUnavailable, ImportError) as e:
         raise ConfigEntryNotReady(f"UniHome core not installed: {e}") from e
 
+    ensure_client_id(hass, entry)
     options = merged_options(dict(entry.options))
     options[CONF_MODE] = entry.data.get(CONF_MODE, MODE_LOCAL)
     logging.getLogger("unihome").setLevel(str(options["log_level"]).upper())
 
-    ensure_client_id(hass, entry)
     account = (data.get(INJECT_ACCOUNT) or _account)(hass, entry)
     if not getattr(account, "client_id", True):
         account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")

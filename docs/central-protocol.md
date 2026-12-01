@@ -118,3 +118,25 @@ See `unihome/transports/central_mips/certs.py` and `unihome/transports/cloud/acc
 | Issued by | cloud `get_central_cert` with the CSR |
 | Renewal | when less than 3 days (`3600*24*3` s) are left; the next check is scheduled at `remaining − 3 days` |
 | After renewal | the reference client keeps running hub clients; UniHome reconnects with the new cert (see `cert renewal` below) |
+
+## 7. miio LAN push (P1-4), for comparison
+
+Facts from the LAN path (`miot_lan.py`); UniHome's code is
+`unihome/transports/miio_lan/push.py` and `transport.py`.
+
+| Fact | Value |
+|---|---|
+| Probe | 32 bytes: `21 31 00 20`, 12 × `ff`, `MDID`, subscriber id u64 BE, 4 × `00` |
+| Scan | broadcast probe to 255.255.255.255:54321, every 5 s doubling to 45 s (UniHome does not broadcast; it probes the devices it knows) |
+| Probe reply with sub state | `[16:20]="MSUB"`, `[20:24]` u32 update_ts, `[24:27]="PUB"`, `[27]` state, `[28]=0xfe` wildcard support |
+| Re-subscribe when | wildcard and state in {0, 1, 4} and update_ts ≠ ours (UniHome also when it holds no subscription) |
+| Subscribe | `miIO.sub` `{"version":"2.0","did":"<subscriber id>","update_ts":<unix s>,"sub_method":"."}` → `result.code == 0` |
+| Unsubscribe | `miIO.unsub`, same params with the old ts |
+| Uplink | `properties_changed` (list of {did,siid,piid,value}); `event_occured` [sic] ({did,siid,eiid,arguments}) |
+| Ack | `{"id":<same>,"result":{"code":0}}`; (did,id) resent within 5 s is acked, not delivered |
+| Keepalive | 20 s, 40 s, then 50 s (±10 %) while answering; then 3 probes 5 s apart; silence = offline, push lapsed |
+| Header did | u64 at `[4:12]` (u32 `[8:12]` in practice) |
+| Packet source port | replies not from port 54321 are ignored upstream |
+| Subscriber id | the same persistent install id as the central hub client id |
+| Option | upstream default off ("enable subscribe"); UniHome HA option `lan_subscribe`, default on |
+| Not ported | upstream's "unstable device" damping (10 online/offline flips within 120 s delay the next online by 300 s) |
