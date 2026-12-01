@@ -110,7 +110,8 @@ async def test_fanout_delivers_everything_at_5000_per_s():
     assert full["lost_or_unfinished"] == 0 and full["delivered"] == full["sent"]
     assert full["end_to_end_ms"]["p99"] < 500
     b = res["burst_5000_events_at_once"]
-    assert b["delivered"] == b["events"]
+    # latest value per topic since R3 (H4): at least one message per topic, never more than sent
+    assert b["distinct_topics"] <= b["delivered"] <= b["events"]
 
 
 async def test_startup_children():
