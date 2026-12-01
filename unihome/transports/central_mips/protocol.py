@@ -28,7 +28,7 @@ from typing import Any
 
 from unihome.net.jsonwire import dumps_compact, loads_object
 
-# PARITY(xh): central-protocol  method names, topics and frame layout
+# Hub protocol fact (docs/central-protocol.md): method names, topics and frame layout
 M_GET = "proxy/get"
 M_RPC = "proxy/rpcReq"
 M_SET = M_RPC  # set_properties travels as an rpc; there is no proxy/set

@@ -59,7 +59,7 @@ class CentralMipsConfig:
     home_mid_hex: str | None = None
     group_id: str | None = None       # cloud home group_id; picks this home's hub
     expected_uid: str | None = None
-    # PARITY(xh): central-protocol  timing as the hub path uses it
+    # Hub protocol fact (docs/central-protocol.md): timing as the hub path uses it
     request_timeout: float = P.REQUEST_TIMEOUT
     connect_timeout: float = 5.0
     keepalive: int = P.KEEPALIVE
@@ -277,7 +277,7 @@ class CentralMipsTransport(Transport):
             await client.connect(host, port, ssl_ctx=ctx, timeout=self.connect_timeout)
         except MqttError as exc:
             if exc.auth:
-                # PARITY(xh): P0-9  a refused cert triggers a renewal instead of blind retries
+                # Backlog P0-9: a refused cert triggers a renewal instead of blind retries
                 self.state = "cert_rejected"
                 self._note_error("hub rejected the client certificate; renewing")
                 self._report_auth_failure()
@@ -452,7 +452,7 @@ class CentralMipsTransport(Transport):
             self._check(k.did)
 
         async def one(k: PropKey) -> PropValue | BaseException:
-            # PARITY(xh): central-protocol  reads are serialised per device
+            # Hub protocol fact (docs/central-protocol.md): reads are serialised per device
             lock = self._did_locks.setdefault(k.did, asyncio.Lock())
             try:
                 async with lock:
@@ -604,7 +604,7 @@ def _parse_devlist(result: Any) -> list[DeviceInfo]:
     for did, v in items:
         if not did:
             continue
-        # PARITY(xh): central-protocol  an entry without name/urn/model is not usable
+        # Hub protocol fact (docs/central-protocol.md): an entry without name/urn/model is not usable
         if any(v.get(k) is None for k in ("name", "urn", "model")):
             continue
         online = v.get("online")

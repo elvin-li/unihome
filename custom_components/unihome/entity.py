@@ -102,7 +102,7 @@ class UniHomeEntity(Entity):
             return None
         return float(r.min), float(r.max), (float(r.step) if r.step else None)
 
-    # PARITY(xh): P0-10 value labels in the user's language (display only; rules use spec text)
+    # Backlog P0-10: value labels in the user's language (display only; rules use spec text)
     def labels(self, role: str = "value") -> list[tuple[Any, str]]:
         tr = self.desc_opts.get("value_labels") if role == "value" else None
         lst = self.vlist(role)

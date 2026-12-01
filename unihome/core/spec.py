@@ -454,7 +454,7 @@ class SpecLoader:
         raise SpecError("need urn or model")
 
     # -- translations (backlog P0-10)
-    # PARITY(xh): P0-10 per-instance translations from miot-spec multiLanguage, cached on disk
+    # Backlog P0-10: per-instance translations from miot-spec multiLanguage, cached on disk
     # next to the instance and read back on the next start.
 
     async def translations(self, urn: str, lang: str | None) -> dict[str, str]:

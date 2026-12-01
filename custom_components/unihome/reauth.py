@@ -1,6 +1,6 @@
 """Reauth steps of the config flow: the saved cloud session was rejected, scan a new QR code.
 
-# PARITY(xh): P0-1 -- xh reauths through its OAuth web page; we reuse the panel's QR login.
+Backlog P0-1: the user scans a QR code, the same login the panel uses.
 
 The running entry is not reloaded. The account swaps in the new session, which every cloud
 transport reads through :class:`.cloud.LiveCloudApi`; local transports never notice.

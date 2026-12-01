@@ -24,7 +24,7 @@ from unihome.net.backoff import Backoff
 
 _LOG = logging.getLogger(__name__)
 
-# PARITY(xh): P0-9  renew margin 3 days; next check at (seconds left - margin)
+# Backlog P0-9: renew margin 3 days; next check at (seconds left - margin)
 RENEW_MARGIN = 3 * 24 * 3600
 MIN_CHECK = 60.0              # never re-check sooner than this
 RETRY_MIN, RETRY_MAX = 60.0, 3600.0
