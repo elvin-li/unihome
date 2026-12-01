@@ -278,3 +278,62 @@ async def test_stop_fails_pending(tr, hub):
     with pytest.raises(TransportError):
         await task
     assert tr.state != "connected"
+
+
+async def test_reconnect_reannounces_online(tr, hub):
+    """C1: after a link loss and reconnect, devices are announced online again."""
+    avail = []
+    tr.bus.subscribe(B.AVAILABILITY, avail.append)
+    before = hub.connects
+    await hub.kick()
+    await until(lambda: ("1001", False, TransportKind.CENTRAL_MIPS) in avail)
+    await until(lambda: hub.connects > before and tr.state == "connected", timeout=3)
+    last = [a for a in avail if a[0] == "1001"][-1]
+    assert last == ("1001", True, TransportKind.CENTRAL_MIPS)
+
+
+async def test_connected_false_until_setup_done(hub, pki, monkeypatch):
+    """C2: connected/can_reach stay False while session setup is still running."""
+    gate = asyncio.Event()
+    seen = []
+    t = CentralMipsTransport(EventBus(), FAST, cert_provider=StaticCertProvider(pki.client_bundle()),
+                             browser=browser_for(hub))
+    orig = t.list_devices
+
+    async def slow_list():
+        seen.append((t._mqtt is not None and t._mqtt.connected, t.connected, t.can_reach("1001")))
+        await gate.wait()
+        return await orig()
+
+    monkeypatch.setattr(t, "list_devices", slow_list)
+    task = asyncio.create_task(t.start())
+    try:
+        await until(lambda: seen)
+        assert seen[0] == (True, False, False)
+        gate.set()
+        await task
+        assert t.connected
+    finally:
+        gate.set()
+        await t.stop()
+
+
+async def test_stop_cancels_drop_task(tr, hub):
+    """C3: a drop task in flight when stop() runs must not publish afterwards."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    orig_drop = tr._drop
+
+    async def slow_drop(reason, *, publish):
+        if reason == "link lost":
+            started.set()
+            await release.wait()
+        return await orig_drop(reason, publish=publish)
+
+    tr._drop = slow_drop
+    await hub.kick()
+    await until(started.is_set)
+    task = tr._drop_task
+    await tr.stop()
+    assert task is not None and task.done()
+    assert tr._drop_task is None

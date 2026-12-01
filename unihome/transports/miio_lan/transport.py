@@ -225,7 +225,10 @@ class MiioLanTransport(Transport):
         except FrameError as exc:
             _LOG.debug("miio %s: dropped frame (%s)", dev.info.did, exc)
             return
-        fut = self._pending.get((addr, msg.get("id")))
+        mid = msg.get("id") if isinstance(msg, dict) else None
+        if not isinstance(mid, int) or isinstance(mid, bool):
+            return  # ids are ints we chose; anything else is noise or spoofed
+        fut = self._pending.get((addr, mid))
         if fut is not None and not fut.done():
             fut.set_result(msg)
 
@@ -281,12 +284,16 @@ class MiioLanTransport(Transport):
             raise NotSupported(f"miio: unknown device {did}")
         return await self._request(dev, method, [] if params is None else params)
 
-    async def _request(self, dev: _Dev, method: str, params: Any) -> Any:
+    async def _request(self, dev: _Dev, method: str, params: Any, *, retry: bool = True) -> Any:
+        """Send one RPC. With ``retry=False`` (non-idempotent calls such as
+        actions) the RPC itself is sent at most once; only the handshake that
+        precedes it may be retried, because nothing reached the device then."""
         loop = asyncio.get_running_loop()
         timeout = self.timeout
         last = "timeout"
         async with dev.sem:
             for attempt in range(self.retries + 1):
+                sent = False
                 if attempt:
                     await asyncio.sleep(self.retry_delay * (2 ** (attempt - 1)))
                     dev.last_hello = None  # device may have rebooted: resync stamp
@@ -300,6 +307,7 @@ class MiioLanTransport(Transport):
                     self._pending[key] = fut
                     try:
                         t0 = loop.time()
+                        sent = True
                         self._send(pkt, dev.addr)
                         msg = await asyncio.wait_for(fut, timeout)
                     finally:
@@ -309,6 +317,8 @@ class MiioLanTransport(Transport):
                     last = f"{method}: {type(exc).__name__}"
                     self.health.errors += 1
                     timeout = min(timeout * 2, self.max_timeout)
+                    if sent and not retry:
+                        break  # the device may have run it already: never resend
                     continue
                 self._mark(dev, True)
                 err = msg.get("error")
@@ -425,7 +435,7 @@ class MiioLanTransport(Transport):
     async def call_action(self, call: ActionCall) -> dict:
         dev = self._devs_for([call.did])[call.did]
         params = {"did": call.did, "siid": call.siid, "aiid": call.aiid, "in": list(call.params)}
-        result = await self._request(dev, "action", params)
+        result = await self._request(dev, "action", params, retry=False)
         if isinstance(result, dict):
             return result
         return {"code": 0, "out": result if isinstance(result, list) else []}
