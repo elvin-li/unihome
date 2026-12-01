@@ -99,6 +99,9 @@ class UniHomeRuntime:
         from .sgcc_hub import SgccHub
 
         self.sgcc = SgccHub(hass, self)
+        from unihome.core.customizes.store import set_user_customizes
+
+        set_user_customizes(self.option("customizes") or {})
         from .device_notices import DeviceNotices
 
         self.notices = DeviceNotices(self)        # device added / removed notices (R8 wire3)
@@ -475,6 +478,25 @@ class UniHomeRuntime:
             rebuilt += 1
         self.panel_push("devices", self.devices_payload())
         return {"devices": rebuilt, "entities": entities, "failed": failed, "specs": len(done_urns)}
+
+    async def async_apply_customizes(self, rules: dict[str, Any]) -> int:
+        """Apply user per-model customizes rules live and rebuild matching devices."""
+        from unihome.core.customizes.store import set_user_customizes
+
+        set_user_customizes(rules)
+        models = {str(k).partition(":")[0] for k in rules}
+        rebuilt = 0
+        for did in list(self.hub.devices):
+            if did in self.excluded:
+                continue
+            info = self.hub.device(did)
+            if info is not None and (not models or info.model in models or any(
+                any(ch in m for ch in "*?[") for m in models
+            )):
+                await self._rebuild_entities(did)
+                rebuilt += 1
+        self.panel_push("devices", self.devices_payload())
+        return rebuilt
 
     async def _rebuild_entities(self, did: str) -> int:
         old = {d.key: sa.kind_str(d.platform) for d in self.manager.descs.get(did, ())}
@@ -935,6 +957,18 @@ class UniHomeRuntime:
                           "available": bool(getattr(getattr(t, "health", None), "connected", False))
                           and m.get("circuit") != "open"})
         pinned = route.get("pinned", self.pins.get(did))
+        ent_rows = self.manager.entity_rows(did)
+        grp_counts = {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0}
+        for er in ent_rows:
+            ec = er.get("entity_category")
+            if ec in ("config", "diagnostic"):
+                grp_counts[ec] += 1
+            elif er.get("platform") in ("sensor", "binary_sensor"):
+                grp_counts["sensor"] += 1
+            else:
+                grp_counts["control"] += 1
+        primary = next((er for er in ent_rows if er.get("primary")), ent_rows[0] if ent_rows else None)
+        dev_cat = (primary.get("platform") if primary else None) or ("gateway" if "gateway" in (info.model or "") else "other")
         row: dict[str, Any] = {
             "did": did,
             "name": info.name or info.model or did,
@@ -943,6 +977,8 @@ class UniHomeRuntime:
             "protocol": info.protocol,
             "online": info.online is not False,
             "parent_did": info.parent_did,
+            "category": dev_cat,
+            "entity_groups": grp_counts,
             "path": route.get("path") or (paths[0]["name"] if paths else None),
             "kind": route.get("kind") or (paths[0]["kind"] if paths else None),
             "p50_ms": route.get("p50_ms"),
@@ -952,7 +988,7 @@ class UniHomeRuntime:
             "pinned": pinned or None,
             "paths": paths,
             "sources": sorted(sa.kind_str(s) for s in self.hub.sources(did)),
-            "entities": self.manager.entity_rows(did),
+            "entities": ent_rows,
             "excluded": did in self.excluded,
         }
         if info.ip:

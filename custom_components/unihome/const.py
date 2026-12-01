@@ -141,12 +141,13 @@ DEFAULT_OPTIONS: dict[str, Any] = {
         "fresh_hours": 8,
     },
     "haier": {"enabled": False, "devices": []},
+    "customizes": {},                           # per-model user customizes rules (device_customizes)
     "platforms": {},                            # raw build_stack platform options (plugins)
 }
 
 # changing only these keys does not rebuild the stack (applied live)
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id (P0-9)
-LIVE_KEYS = frozenset({"pins", "filters", "display", "esphome", "sgcc", "haier", CONF_CENTRAL_CLIENT_ID})
+LIVE_KEYS = frozenset({"pins", "filters", "display", "esphome", "sgcc", "haier", "customizes", CONF_CENTRAL_CLIENT_ID})
 SECRET_SETTING_KEYS = ("ble_bindkeys", "aqara_lan_password", "central_ssh_password", "sgcc_password", "haier_key")
 
 LOG_BUFFER = 500

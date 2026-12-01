@@ -839,6 +839,70 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], {"ok": True, "haier_lan": redact_haier_devices(devs)})
 
 
+@websocket_api.websocket_command({vol.Required("type"): "unihome/customizes_get"})
+@websocket_api.require_admin
+@callback
+def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Return shipped model catalog summary, loaded models with spec links, and user rules."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from unihome.core.customizes.store import get_user_customizes, load_customizes, shipped_summary
+    from unihome.core.spec import spec_page_url
+
+    summary = shipped_summary()
+    user = get_user_customizes() or dict(rt.option("customizes") or {})
+    cz = load_customizes(user)
+    by_model: dict[str, dict[str, Any]] = {}
+    for _did, info in rt.hub.devices.items():
+        model = str(getattr(info, "model", "") or "")
+        if not model:
+            continue
+        rec = by_model.setdefault(model, {
+            "model": model,
+            "name": str(getattr(info, "name", "") or model),
+            "count": 0,
+            "spec_url": spec_page_url(model, getattr(info, "urn", None)) or f"https://home.miot-spec.com/spec/{model}",
+            "has_shipped": model in set(summary["models"]) or cz.has_model(model),
+            "has_user": model in user or any(k.startswith(f"{model}:") for k in user),
+            "effective": cz.model_options(model),
+        })
+        rec["count"] += 1
+    connection.send_result(msg["id"], {
+        "shipped": summary,
+        "user": user,
+        "loaded_models": sorted(by_model.values(), key=lambda x: x["model"]),
+    })
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/customizes_set",
+    vol.Required("customizes"): dict,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_customizes_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Validate and apply per-model user customizes rules live."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    raw = msg.get("customizes")
+    if not isinstance(raw, dict) or len(raw) > 512:
+        connection.send_error(msg["id"], "invalid_settings", "customizes must be a mapping (<= 512 entries)")
+        return
+    clean: dict[str, dict[str, Any]] = {}
+    for k, v in raw.items():
+        key = str(k).strip()
+        if not key or len(key) > 128 or not isinstance(v, dict):
+            connection.send_error(msg["id"], "invalid_settings", f"invalid customizes rule for {k!r}")
+            return
+        if v:
+            clean[key] = dict(v)
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "customizes": clean})
+    rebuilt = await rt.async_apply_customizes(clean)
+    connection.send_result(msg["id"], {"ok": True, "user": clean, "rebuilt": rebuilt})
+
+
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
     ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
@@ -848,6 +912,7 @@ COMMANDS = (
     ws_ecosystems, ws_esphome_action,
     ws_sgcc_status, ws_sgcc_save, ws_sgcc_sync,
     ws_haier_probe, ws_haier_save,
+    ws_customizes_get, ws_customizes_set,
 )
 
 

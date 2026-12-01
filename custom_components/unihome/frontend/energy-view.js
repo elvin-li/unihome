@@ -97,9 +97,9 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
     : `<p class="muted">${esc(s.no_accts)}</p>`;
 
   return `
-<div class="card" style="margin-bottom:16px">
+<article class="card" style="margin-bottom:16px">
   <h2>${icon("flash", 20)}${esc(s.title)}<span class="sp"></span>
-    <span class="pill">${esc(s.budget)}: ${b.remaining ?? 0}/${b.budget ?? 2}</span>
+    <span class="pill pri">${esc(s.budget)}: ${b.remaining ?? 0}/${b.budget ?? 2}</span>
     <button class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="sync" ${isBusy ? "disabled" : ""}>${isBusy ? icon("refresh", 14, "spin") : icon("refresh", 14)}${esc(s.sync)}</button>
   </h2>
   <p class="muted" style="margin:0 0 12px;font-size:13px">${esc(s.hint)}</p>
@@ -128,7 +128,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
     <span class="sp"></span>
     <button class="btn sm" data-a="lazy" data-mod="energy" data-fn="save">${esc(s.save)}</button>
   </div>
-</div>
+</article>
 ${accts}`;
 }
 

@@ -148,8 +148,8 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft,
 
   const counts = data.counts || {};
   return `
-<div class="card" style="margin-bottom:16px">
-  <h2>${icon("power-socket-eu", 20)}${esc(s.esp_title)} <span class="pill">${counts.esphome_connected || 0} / ${counts.esphome || 0}</span><span class="sp"></span>
+<article class="card" style="margin-bottom:16px">
+  <h2>${icon("power-socket-eu", 20)}${esc(s.esp_title)} <span class="pill pri">${counts.esphome_connected || 0} / ${counts.esphome || 0}</span><span class="sp"></span>
     <button class="btn sm" data-a="esp_refresh">${icon("refresh", 15)}${esc(s.refresh)}</button>
   </h2>
   <p class="muted" style="margin:0 0 12px;font-size:13px">${esc(s.esp_hint)}</p>
@@ -159,11 +159,11 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft,
     <button class="btn sm pri" data-a="esp_save">${esc(s.save)}</button>
   </div>
   ${nodeCards}
-</div>
-<div class="card" style="margin-bottom:16px">
-  <h2>${icon("home-automation", 20)}${esc(s.appliances_title)} <span class="pill">${(data.appliances || []).length}</span></h2>
+</article>
+<article class="card" style="margin-bottom:16px">
+  <h2>${icon("home-automation", 20)}${esc(s.appliances_title)} <span class="pill pri">${(data.appliances || []).length}</span></h2>
   ${renderHaCards(data.appliances || [], s.no_appliances, "home-automation", { esc, icon })}
-  <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--uh-bd,rgba(127,127,127,.2))">
+  <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--uh-div,rgba(127,127,127,.2))">
     <div style="font-weight:600;margin-bottom:8px;display:flex;align-items:center;gap:8px">${icon("lan-connect", 16)}<span>${esc(s.haier_lan_title)}</span>
       ${savedHaier.host ? `<span class="pill ok"><code>${esc(savedHaier.host)}:${savedHaier.port}</code>${savedHaier.has_key ? " · 🔐" : ""}</span>` : ""}</div>
     <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
@@ -177,11 +177,11 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft,
     </div>
     ${haierProbe ? `<div class="banner ${haierProbe.reachable ? "" : "err"}" style="margin:6px 0 0">${icon(haierProbe.reachable ? "check" : "alert-circle-outline", 16)}<div>${haierProbe.reachable ? `${esc(s.haier_ok)}: <code>${esc(haierProbe.model)}</code>` : esc(haierProbe.error || "failed")}</div></div>` : ""}
   </div>
-</div>
-<div class="card">
-  <h2>${icon("camera-outline", 20)}${esc(s.cameras_title)} <span class="pill">${(data.cameras || []).length}</span></h2>
+</article>
+<article class="card">
+  <h2>${icon("camera-outline", 20)}${esc(s.cameras_title)} <span class="pill pri">${(data.cameras || []).length}</span></h2>
   ${renderHaCards(data.cameras || [], s.no_cameras, "camera-outline", { esc, icon })}
-</div>`;
+</article>`;
 }
 
 export async function handleAction({ fn, panel, WS }) {

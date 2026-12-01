@@ -167,6 +167,36 @@ def parse(doc: Mapping[str, Any]) -> Customizes:
     return Customizes(models=models, entities=entities, global_converters=gc, meta=meta)
 
 
+_USER_OVERRIDES: dict[str, dict[str, Any]] = {}
+
+
+def set_user_customizes(user: Mapping[str, Mapping[str, Any]] | None) -> dict[str, dict[str, Any]]:
+    """Store user model/entity customization overrides in process memory."""
+    _USER_OVERRIDES.clear()
+    if isinstance(user, Mapping):
+        for k, v in user.items():
+            if isinstance(v, Mapping):
+                _USER_OVERRIDES[str(k)] = dict(v)
+    return get_user_customizes()
+
+
+def get_user_customizes() -> dict[str, dict[str, Any]]:
+    """Return a shallow copy of current user customization overrides."""
+    return {k: dict(v) for k, v in _USER_OVERRIDES.items()}
+
+
+def shipped_summary() -> dict[str, Any]:
+    """Return metadata & known shipped model list without cloning full tables."""
+    base = _shipped()
+    return {
+        "model_count": len(base.known_models()),
+        "pattern_count": len(base.models),
+        "entity_pattern_count": len(base.entities),
+        "meta": dict(base.meta),
+        "models": base.known_models(),
+    }
+
+
 @lru_cache(maxsize=1)
 def _shipped() -> Customizes:
     return parse(json.loads(DATA_FILE.read_text(encoding="utf-8")))
@@ -175,7 +205,8 @@ def _shipped() -> Customizes:
 def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Customizes:
     """The shipped data, optionally with user overrides layered on top."""
     base = _shipped()
-    return base.with_user(user) if user else base
+    effective = user if user is not None else _USER_OVERRIDES
+    return base.with_user(effective) if effective else base
 
 
 def clear_shipped_cache() -> None:

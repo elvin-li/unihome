@@ -1,6 +1,3 @@
-// UniHome sidebar panel for Home Assistant.
-// Vanilla web component, no build step. Talks to the websocket commands the
-// integration registers (see docs/ui.md). Uses HA theme CSS variables only.
 import { MDI } from "./mdi-icons.js";
 import { LANGS, pickLang, strings } from "./i18n.js";
 
@@ -16,7 +13,7 @@ export const WS = {
   SETTINGS_SET: "unihome/settings_set",
   LOGS: "unihome/logs",
   SUBSCRIBE: "unihome/subscribe",
-  PATH_SET: "unihome/path_set", // requested from lane ha, see docs/contract-requests/panel.md
+  PATH_SET: "unihome/path_set",
   FILTERS_GET: "unihome/filters_get",
   FILTERS_PREVIEW: "unihome/filters_preview",
   FILTERS_SET: "unihome/filters_set",
@@ -33,10 +30,11 @@ export const WS = {
   SGCC_SYNC: "unihome/sgcc_sync",
   HAIER_PROBE: "unihome/haier_probe",
   HAIER_SAVE: "unihome/haier_save",
+  CUSTOMIZES_GET: "unihome/customizes_get",
+  CUSTOMIZES_SET: "unihome/customizes_set",
 };
 const FILTER_CATS = ["rooms", "connection", "models", "devices"];
 
-// mdi icon per device type (also used by the ha lane for entity icons).
 export const TYPE_ICONS = {
   light: "lightbulb", switch: "toggle-switch", plug: "power-socket-eu",
   climate: "air-conditioner", fan: "fan", cover: "curtains", sensor: "thermometer",
@@ -45,7 +43,6 @@ export const TYPE_ICONS = {
   camera: "camera-outline", number: "tune", select: "tune", button: "gesture-tap-button",
   event: "gesture-tap-button", other: "devices",
 };
-// finer hints by device_class / model word, checked before the platform.
 export const CLASS_ICONS = {
   temperature: "thermometer", humidity: "water-percent", motion: "motion-sensor",
   occupancy: "motion-sensor", door: "door-open", window: "window-open-variant",
@@ -110,13 +107,11 @@ export function sparkline(values, w = 120, h = 32) {
   return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${pts.join(" ")}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/><polygon points="1,${h} ${pts.join(" ")} ${w - 1},${h}" fill="currentColor" opacity=".12"/></svg>`;
 }
 
-// Two top-level pages: the simple device view and one "advanced" page whose tabs
-// hold everything else. Old links (/unihome/hubs, /unihome/overview) still work.
 const TOP = [["devices", "devices"], ["ecosystems", "hub"], ["energy", "flash"], ["advanced", "tune"]];
 const ADV = [
   ["paths", "lan-connect"], ["hubs", "server-network"], ["root", "router-wireless"],
-  ["cloud", "cloud-outline"], ["import", "view-dashboard-outline"], ["keys", "shield-key-outline"],
-  ["logs", "text-box-outline"], ["settings", "cog-outline"],
+  ["cloud", "cloud-outline"], ["import", "view-dashboard-outline"], ["customizes", "tune"],
+  ["keys", "shield-key-outline"], ["logs", "text-box-outline"], ["settings", "cog-outline"],
 ];
 const ADV_KEYS = ADV.map(([p]) => p);
 const TOP_VIEWS = new Set(["devices", "ecosystems", "energy"]);
@@ -141,24 +136,23 @@ const LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"];
 const HISTORY = 60;
 
 const CSS = `
-:host{display:block;min-height:100vh;color-scheme:light dark;container-type:inline-size;background:var(--primary-background-color,#fafafa);color:var(--primary-text-color,#212121);font-family:var(--paper-font-body1_-_font-family,Roboto,"Noto Sans SC","PingFang SC",sans-serif);
- --uh-card:var(--ha-card-background,var(--card-background-color,#fff));--uh-radius:var(--ha-card-border-radius,12px);--uh-div:var(--divider-color,rgba(0,0,0,.12));
+:host{display:block;min-height:100vh;color-scheme:light dark;container-type:inline-size;
+ --uh-s0:var(--primary-background-color,light-dark(#f6f7f9,#121417));--uh-s1:var(--ha-card-background,var(--card-background-color,light-dark(#fff,#1b1e23)));--uh-s2:var(--secondary-background-color,light-dark(#eef1f6,#252a32));
+ --uh-card:var(--uh-s1);--uh-radius:var(--ha-card-border-radius,14px);--uh-div:var(--divider-color,light-dark(rgba(0,0,0,.09),rgba(255,255,255,.1)));
  --uh-pri:var(--primary-color,#03a9f4);--uh-sec:var(--secondary-text-color,#727272);--uh-ok:var(--success-color,#43a047);--uh-warn:var(--warning-color,#ffa600);--uh-err:var(--error-color,#db4437);
- --uh-soft:color-mix(in srgb,var(--uh-pri) 12%,transparent);--uh-elev:0 2px 10px color-mix(in srgb,var(--primary-text-color,#212121) 8%,transparent)}
-*{box-sizing:border-box}
-a{color:var(--uh-pri)}
-:is(button,input,select,textarea,a):focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}
+ --uh-soft:color-mix(in srgb,var(--uh-pri) 12%,transparent);--uh-elev:0 2px 10px color-mix(in srgb,var(--primary-text-color,#212121) 8%,transparent);
+ background:var(--uh-s0);color:var(--primary-text-color,light-dark(#1e2329,#eef1f4));font-family:var(--paper-font-body1_-_font-family,Roboto,"Noto Sans SC","PingFang SC",sans-serif)}
+@media (prefers-color-scheme:dark){:host{background:var(--primary-background-color,#121417);color:var(--primary-text-color,#eef1f4);--uh-s1:var(--ha-card-background,var(--card-background-color,#1b1e23));--uh-s2:var(--secondary-background-color,#252a32)}}
+*{box-sizing:border-box}a{color:var(--uh-pri)}:is(button,input,select,textarea,a):focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}
 .mdi{fill:currentColor;flex:none;vertical-align:middle}
 header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;height:var(--header-height,56px);padding:0 12px;background:var(--app-header-background-color,var(--uh-pri));color:var(--app-header-text-color,#fff);border-bottom:var(--app-header-border-bottom,none)}
-header h1{font-size:20px;font-weight:500;margin:0 8px 0 4px;white-space:nowrap;letter-spacing:-.01em}
-header .sub{opacity:.8;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-header .sp{flex:1}
-.ib{background:none;border:0;color:inherit;width:40px;height:40px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .15s}
-.ib:hover{background:rgba(127,127,127,.18)}
-nav{position:sticky;top:var(--header-height,56px);z-index:2;display:flex;gap:4px;overflow-x:auto;padding:8px 12px;background:color-mix(in srgb,var(--primary-background-color,#fafafa) 90%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--uh-div);scrollbar-width:none}
-nav button{display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--uh-sec);padding:8px 14px;border-radius:999px;font:inherit;font-size:14px;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
-nav button:hover{background:var(--uh-soft)}
-nav button.on{background:var(--uh-soft);color:var(--uh-pri);font-weight:500}
+header h1{font-size:20px;font-weight:500;margin:0 8px 0 4px;white-space:nowrap;letter-spacing:-.01em}header .sub{opacity:.8;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}header .sp{flex:1}
+.ib{background:none;border:0;color:inherit;width:40px;height:40px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .15s}.ib:hover{background:rgba(127,127,127,.18)}
+nav,.logs{scrollbar-color:color-mix(in srgb,var(--uh-sec) 45%,transparent) transparent;scrollbar-width:thin}
+nav{position:sticky;top:var(--header-height,56px);z-index:2;display:flex;gap:4px;overflow-x:auto;padding:6px 12px;background:color-mix(in srgb,var(--uh-s0) 90%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--uh-div)}
+nav button{position:relative;display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--uh-sec);padding:8px 14px;border-radius:10px;font:inherit;font-size:14px;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+nav button:hover{background:var(--uh-soft)}nav button.on{background:var(--uh-soft);color:var(--uh-pri);font-weight:500}
+nav button.on::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:2px;border-radius:2px;background:var(--uh-pri)}
 main{max-width:1280px;margin:0 auto;padding:16px}
 .grid{display:grid;gap:16px}
 .g4{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
@@ -204,7 +198,8 @@ input:focus,select:focus{outline:2px solid var(--uh-pri);outline-offset:-1px;bor
 .btn.danger{background:var(--uh-err);color:#fff;border-color:transparent}
 .btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
 .btn.sm{padding:4px 10px;min-height:30px;font-size:13px}
-.dev{display:flex;flex-direction:column;gap:10px;transition:border-color .15s,box-shadow .15s}
+.dev{container-type:inline-size;content-visibility:auto;contain-intrinsic-size:auto 180px;display:flex;flex-direction:column;gap:10px;transition:border-color .15s,box-shadow .15s}
+@supports not (content-visibility:auto){.dev{contain:layout style paint}}
 .dev:hover{border-color:color-mix(in srgb,var(--uh-pri) 36%,var(--uh-div));box-shadow:var(--uh-elev)}
 .dev.off{opacity:.62}
 .dev .top{display:flex;align-items:center;gap:12px}
@@ -220,6 +215,8 @@ input:focus,select:focus{outline:2px solid var(--uh-pri);outline-offset:-1px;bor
 .dev .x{border-top:1px solid var(--uh-div);padding-top:10px;font-size:13px;display:grid;gap:6px}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px}
 .kv span:nth-child(odd){color:var(--uh-sec)}
+details.egrp{border:1px solid var(--uh-div);border-radius:10px;padding:6px 10px;background:var(--uh-s2)}
+details.egrp summary{cursor:pointer;font-size:13px;font-weight:500;display:flex;align-items:center;gap:6px}
 .tog{position:relative;width:44px;height:24px;border-radius:12px;border:0;background:rgba(127,127,127,.35);cursor:pointer;flex:none;transition:background .15s}
 .tog::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
 .tog.on{background:var(--uh-pri)}
@@ -297,7 +294,7 @@ class UniHomePanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._s = {
       page: "devices", sub: "paths", status: null, devices: null, rooms: [], err: "",
-      q: "", room: "", online: "", loc: "", expanded: new Set(),
+      q: "", room: "", online: "", loc: "", cat: "", expanded: new Set(),
       hist: {}, logs: [], logLevel: "INFO", logQ: "", follow: true,
       settings: null, schema: [], draft: {},
       wiz: null, cloud: null, keyDraft: {}, cssh: null, csshProbe: null, eco: null, espDraft: null, toast: "",
@@ -317,7 +314,6 @@ class UniHomePanel extends HTMLElement {
     });
   }
 
-  // ---------------------------------------------------------------- HA hooks
   set hass(h) {
     const first = !this._hass;
     const oldConn = this._hass && this._hass.connection;
@@ -327,8 +323,6 @@ class UniHomePanel extends HTMLElement {
     if (first || (oldConn && oldConn !== h.connection)) { this._lastLang = lang; this._init(); }
     else if (langChanged) { this._lastLang = lang; this._render(); }
     else if (this._view === "devices" || this._view === "paths") {
-      // do not repaint under an open dropdown or a slider being dragged,
-      // and skip HA ticks where no UniHome entity state changed
       const a = this.shadowRoot.activeElement;
       if (a && (a.tagName === "SELECT" || a.type === "range")) return;
       if (!this._hassDirty(h)) return;
@@ -452,7 +446,6 @@ class UniHomePanel extends HTMLElement {
     this._render();
   }
 
-  // ---------------------------------------------------------------- navigation
   _go(view, push = true) {
     if (view === "advanced") view = this._s.sub || "paths";
     view = LEGACY[view] || view;
@@ -485,6 +478,9 @@ class UniHomePanel extends HTMLElement {
       } else if (page === "energy") {
         const [, res] = await Promise.all([this._lazyMod("energy"), this._ws(WS.SGCC_STATUS)]);
         this._s.energy = res;
+      } else if (page === "customizes") {
+        const [, res] = await Promise.all([this._lazyMod("customizes"), this._ws(WS.CUSTOMIZES_GET)]);
+        this._s.customizes = res;
       } else if (page === "settings" || page === "keys" || page === "hubs") {
         const reqs = page === "hubs" ? [this._ws(WS.SETTINGS_GET), this._ws(WS.STATUS)] : [this._ws(WS.SETTINGS_GET)];
         const [r, st] = await Promise.all(reqs);
@@ -510,7 +506,6 @@ class UniHomePanel extends HTMLElement {
     clearTimeout(this._toastT); this._toastT = setTimeout(() => { this._s.toast = ""; this._render(); }, 2600);
   }
 
-  // ---------------------------------------------------------------- events
   _onClick(e) {
     const el = e.target.closest("[data-a]");
     if (!el || el.disabled) return;
@@ -554,7 +549,6 @@ class UniHomePanel extends HTMLElement {
     return this._s.cssh;
   }
 
-  // Backlog P0-5: home picker + include/exclude filters, live matching count before saving
   _fltChange(key, el) {
     const f = this._s.flt; if (!f) return;
     const d = f.draft;
@@ -594,6 +588,7 @@ class UniHomePanel extends HTMLElement {
         case "reload": return this._init();
         case "room": s.room = s.room === ds.v ? "" : ds.v; return this._render();
         case "loc": s.loc = s.loc === ds.v ? "" : ds.v; return this._render();
+        case "cat": s.cat = s.cat === ds.v ? "" : ds.v; return this._render();
         case "expand": s.expanded.has(ds.did) ? s.expanded.delete(ds.did) : s.expanded.add(ds.did); return this._render();
         case "svc": {
           if (ds.confirm && !window.confirm(this.t[ds.confirm])) return;
@@ -611,7 +606,6 @@ class UniHomePanel extends HTMLElement {
           if (d) { d.pinned = path; if (path) d.path = path; }
           this._toast(this.t.saved); return;
         }
-        // ---- root wizard
         case "wiz_open": s.wiz = this._newWiz(); return this._view === "root" ? this._render() : this._go("root");
         case "wiz_close": s.wiz = null; return this._go("hubs");
         case "wiz_back": s.wiz.step = Math.max(1, s.wiz.step - 1); s.wiz.confirm = ""; return this._render();
@@ -635,7 +629,6 @@ class UniHomePanel extends HTMLElement {
           s.wiz.result = await this._ws(WS.ROOT_EXECUTE, { plan: p, confirm: s.wiz.confirm }).finally(() => this._busy.delete("wiz"));
           return this._render();
         }
-        // ---- cloud login
         case "cloud_start": {
           const method = ds.method || "qr";
           this._busy.add("cloud"); this._render();
@@ -645,7 +638,6 @@ class UniHomePanel extends HTMLElement {
           this._render(); this._pollCloud(); return;
         }
         case "cloud_cancel": clearTimeout(this._pollT); s.cloud = null; return this._render();
-        // ---- keys
         case "key_save": {
           const mac = ds.mac, v = (s.keyDraft[mac] || "").trim().toLowerCase();
           if (!/^[0-9a-f]{32}$/.test(v)) return this._toast(this.t.key_invalid);
@@ -655,7 +647,6 @@ class UniHomePanel extends HTMLElement {
           const d = (s.devices || []).find((x) => x.mac === mac); if (d) { d.bindkey = "set"; d.bindkey_source = "manual"; }
           this._toast(this.t.saved); return;
         }
-        // ---- hubs / settings
         case "gw_ctl": {
           const r = await this._ws(WS.GATEWAY_CONTROL, { gateway: ds.host, action: ds.act, dry_run: true });
           s.gwCtl = { host: ds.host, action: ds.act, plan: r.plan };
@@ -719,7 +710,6 @@ class UniHomePanel extends HTMLElement {
         }
         case "set_discard": s.draft = {}; return this._render();
         case "dispset": {
-          // Backlog P1-11: per-entity display options, applied live
           const d = (s.devices || []).find((x) => x.did === ds.did);
           const e = d && (d.entities || []).find((x) => x.key === ds.key);
           if (!e) return;
@@ -744,7 +734,6 @@ class UniHomePanel extends HTMLElement {
           this._toast(this.t.saved); return this._loadPage("import");
         }
         case "flt_discard": s.flt.draft = JSON.parse(JSON.stringify(s.flt.saved)); return this._loadPage("import");
-        // ---- logs
         case "log_follow": s.follow = !s.follow; this._render(); if (s.follow) this._scrollLogs(); return;
         case "log_copy": {
           const txt = this._filteredLogs().map((l) => `${l.ts || ""} ${l.level} ${l.logger || ""} ${l.msg}`).join("\n");
@@ -806,7 +795,6 @@ class UniHomePanel extends HTMLElement {
     requestAnimationFrame(() => { const l = this.shadowRoot.querySelector(".logs"); if (l) l.scrollTop = l.scrollHeight; });
   }
 
-  // ---------------------------------------------------------------- render
   _render() {
     if (this._raf) return;
     this._raf = requestAnimationFrame(() => { this._raf = 0; this._paint(); });
@@ -855,7 +843,6 @@ ${s.page === "advanced" ? `<nav class="subnav" aria-label="${esc(t.nav_advanced)
   _stateLabel(st) { return this.t["state_" + st] || st || this.t.unknown; }
   _stateCls(st) { return { connected: "ok", error: "err", waiting_login: "warn", connecting: "warn", searching: "warn" }[st] || ""; }
 
-  // ---- overview
   _p_paths() {
     const t = this.t, s = this._s, st = s.status, devs = s.devices || [];
     const c = st.counts || {};
@@ -898,7 +885,6 @@ ${list.length ? list.map((d) => this._pathRow(d)).join("") : `<div class="empty"
   }
 
   _mergedHistory() {
-    // device-weighted mean of each path's p50 series, aligned from the end.
     const s = this._s, trs = (s.status && s.status.transports) || [];
     const w = {}; for (const d of s.devices || []) if (d.path) w[d.path] = (w[d.path] || 0) + 1;
     const series = trs.filter((x) => s.hist[x.name] && s.hist[x.name].length && w[x.name]);
@@ -917,39 +903,39 @@ ${list.length ? list.map((d) => this._pathRow(d)).join("") : `<div class="empty"
     return (tr && (tr.label || tr.name)) || name;
   }
 
-  // ---- devices
   _filteredDevices() {
     const s = this._s, q = s.q.trim().toLowerCase();
     return (s.devices || []).filter((d) =>
       (!s.room || (s.room === "-" ? !d.room : d.room === s.room)) &&
       (!s.online || (s.online === "on" ? d.online : !d.online)) &&
       (!s.loc || (s.loc === "off" ? !d.online : localityOf(d) === s.loc)) &&
+      (!s.cat || (d.category || deviceType(d)) === s.cat) &&
       (!q || [d.name, d.model, d.did, d.room, d.ip, d.path].some((v) => v && String(v).toLowerCase().includes(q))))
       .sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || String(a.room || "~").localeCompare(String(b.room || "~")) || String(a.name).localeCompare(String(b.name)));
   }
 
-  // Simple view: rooms -> device cards with live controls and one path badge.
   _p_devices() {
     const t = this.t, s = this._s, all = s.devices || [], list = this._filteredDevices(), cloud = (s.status && s.status.cloud) || {};
     const groups = new Map();
     for (const d of list) { const k = d.room || ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); }
     const keys = [...groups.keys()].sort((x, y) => (x === "") - (y === "") || x.localeCompare(y));
     const rooms = s.rooms.filter((r) => all.some((d) => d.room === r));
+    const cats = [...new Set(all.map((d) => d.category || deviceType(d)).filter(Boolean))].sort();
     const nLoc = all.filter((d) => localityOf(d) === "local").length;
     const nCld = all.filter((d) => localityOf(d) === "cloud").length;
     const nOff = all.filter((d) => !d.online).length;
-    const chip = (v, label) => `<button class="chip ${s.room === v ? "on" : ""}" aria-pressed="${s.room === v}" data-a="room" data-v="${esc(v)}">${esc(label)}</button>`;
+    const chip = (act, cur, v, label) => `<button class="chip ${cur === v ? "on" : ""}" aria-pressed="${cur === v}" data-a="${act}" data-v="${esc(v)}">${esc(label)}</button>`;
     const lchip = (v, label, n) => `<button class="chip ${s.loc === v ? "on" : ""}" aria-pressed="${s.loc === v}" data-a="loc" data-v="${v}">${esc(label)} <span class="num">${n}</span></button>`;
     return `${!cloud.logged_in && !all.length ? `<div class="banner warn">${icon("qrcode")}<div>${t.setup_hint} <button class="btn sm" data-a="nav" data-p="cloud">${t.cloud_login}</button></div></div>` : ""}
 <div class="toolbar"><div class="search">${icon("magnify")}<input type="search" data-bind="q" placeholder="${t.search_simple}" value="${esc(s.q)}" aria-label="${esc(t.search_simple)}"></div>
 ${all.length ? `<div class="loc-pills">${lchip("", t.loc_all, all.length)}${lchip("local", t.loc_local, nLoc)}${nCld ? lchip("cloud", t.loc_cloud, nCld) : ""}${nOff ? lchip("off", t.offline, nOff) : ""}</div>` : ""}</div>
-${rooms.length > 1 ? `<div class="chips rooms">${chip("", t.all_rooms)}${rooms.map((r) => chip(r, r)).join("")}${all.some((d) => !d.room) ? chip("-", t.no_room) : ""}</div>` : ""}
+${rooms.length > 1 ? `<div class="chips rooms">${chip("room", s.room, "", t.all_rooms)}${rooms.map((r) => chip("room", s.room, r, r)).join("")}${all.some((d) => !d.room) ? chip("room", s.room, "-", t.no_room) : ""}</div>` : ""}
+${cats.length > 1 ? `<div class="chips rooms">${chip("cat", s.cat, "", t.loc_all)}${cats.map((c) => chip("cat", s.cat, c, t["type_" + c] || c)).join("")}</div>` : ""}
 ${list.length ? keys.map((k) => `<section class="room"><h2>${esc(k || t.no_room)}<span class="muted num">${groups.get(k).length}</span></h2>
 <div class="grid gd">${groups.get(k).map((d) => this._devCard(d)).join("")}</div></section>`).join("")
       : `<div class="empty">${icon("devices", 48)}<p>${t.no_devices}</p></div>`}`;
   }
 
-  // ---- import filters
   _p_import() {
     const t = this.t, f = this._s.flt;
     if (!f) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;
@@ -987,15 +973,14 @@ ${dirty ? `<span class="dirty">● ${t.changed}</span><button class="btn" data-a
     const st = p ? this._entState(p) : { state: "unknown", attributes: {} };
     const active = ["on", "open", "opening", "cleaning", "heat", "cool", "auto", "dry", "fan_only", "unlocked", "playing"].includes(st.state);
     const stateTxt = this._stateText(p, st);
-    return `<div class="card dev ${d.online ? "" : "off"}">
+    return `<article class="card dev ${d.online ? "" : "off"}">
 <div class="top"><div class="di ${active && d.online ? "act" : ""}">${icon(deviceIcon(d), 24)}</div>
 <div class="t"><b title="${esc(d.name)}">${esc(d.name || d.did)}</b><small>${d.online ? (t["type_" + type] || type) : `<span class="err">${t.offline}</span>`}${d.spec_url && /^https:\/\/home\.miot-spec\.com\//.test(d.spec_url) ? ` · <a class="speclnk" href="${esc(d.spec_url)}" target="_blank" rel="noopener noreferrer" title="home.miot-spec.com">Spec ↗</a>` : ""}</small></div>
 ${stateTxt ? `<span class="st">${stateTxt}</span>` : ""}${this._badge(d)}</div>
 ${d.online && p ? `<div class="ctl">${this._controls(p, st)}</div>` : ""}
-</div>`;
+</article>`;
   }
 
-  // One small badge: 本地 / 云端, the reason from router.explain() on hover.
   _badge(d) {
     const t = this.t, loc = localityOf(d);
     return `<span class="badge ${loc}" title="${esc(this._why(d))}">${t["loc_" + loc]}</span>`;
@@ -1010,7 +995,6 @@ ${d.online && p ? `<div class="ctl">${this._controls(p, st)}</div>` : ""}
     return order.length > 1 ? `${why}\n${t.why_order}: ${order.join(" → ")}` : why;
   }
 
-  // Advanced -> paths: one compact row per device, details on expand.
   _pathRow(d) {
     const t = this.t, open = this._s.expanded.has(d.did);
     return `<div class="row prow"><button class="ib" data-a="expand" data-did="${esc(d.did)}" aria-expanded="${open}" aria-label="${esc(open ? t.less : t.more)}" title="${open ? t.less : t.more}">${icon(open ? "chevron-up" : "chevron-down", 18)}</button>
@@ -1080,11 +1064,27 @@ ${paths.length ? `<div>${paths.map((p) => `<div class="row" style="padding:6px 0
 <label class="muted" style="display:grid;gap:4px">${t.switch_path}<select data-a="pathset" data-did="${esc(d.did)}">${opts.join("")}</select></label>
 ${this._dispControls(d)}
 <div><button class="btn sm" data-a="spec_refresh" data-did="${esc(d.did)}" ${this._busy.has("spec:" + d.did) ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:" + d.did) ? "spin" : "")}${t.spec_refresh}</button></div>
-${(d.entities || []).length > 1 ? `<div class="kv">${d.entities.filter((e) => !e.primary).map((e) => { const s2 = this._entState(e); return `<span>${esc(e.name)}</span><span>${esc(s2.state)}${s2.attributes && s2.attributes.unit_of_measurement ? " " + esc(s2.attributes.unit_of_measurement) : e.unit ? " " + esc(e.unit) : ""}</span>`; }).join("")}</div>` : ""}
+${this._entityGroups(d)}
 </div>`;
   }
 
-  // ---- hubs
+  _entityGroups(d) {
+    const rest = (d.entities || []).filter((e) => !e.primary);
+    if (!rest.length) return "";
+    const buckets = { control: [], sensor: [], config: [], diagnostic: [] };
+    for (const e of rest) {
+      const ec = e.entity_category;
+      const g = (ec === "config" || ec === "diagnostic") ? ec : (e.platform === "sensor" || e.platform === "binary_sensor" ? "sensor" : "control");
+      buckets[g].push(e);
+    }
+    return Object.entries(buckets).filter(([, es]) => es.length).map(([g, es]) =>
+      `<details class="egrp" ${g === "control" || g === "sensor" ? "open" : ""}><summary>${esc(g)} <span class="pill">${es.length}</span></summary><div class="kv" style="margin-top:6px">${es.map((e) => {
+        const s2 = this._entState(e);
+        return `<span>${esc(e.name)}</span><span>${esc(s2.state)}${s2.attributes && s2.attributes.unit_of_measurement ? " " + esc(s2.attributes.unit_of_measurement) : e.unit ? " " + esc(e.unit) : ""}</span>`;
+      }).join("")}</div></details>`
+    ).join("");
+  }
+
   _chLabel(ch) {
     const t = this.t;
     return ch === "ssh_tunnel" ? t.ch_ssh_tunnel : ch === "lan_direct" ? t.ch_lan_direct : t.ch_mtls;
@@ -1171,7 +1171,6 @@ ${(r.results || []).map((x) => `<div class="row" style="display:block"><b class=
 <div class="steps"><span class="${stepCls(1)}">${t.wiz_step_detect}</span><span class="${stepCls(2)}">${t.wiz_step_plan}</span><span class="${stepCls(3)}">${t.wiz_step_confirm}</span></div>${body}</div>`;
   }
 
-  // ---- cloud
   _p_cloud() {
     const t = this.t, s = this._s, c = (s.status && s.status.cloud) || {}, f = s.cloud, busy = this._busy.has("cloud");
     const region = s.cloudRegion || c.region || "cn";
@@ -1227,7 +1226,16 @@ ${(c.methods || []).includes("oauth") ? `<button class="btn" data-a="cloud_start
     });
   }
 
-  // ---- keys
+  _p_customizes() {
+    const s = this._s, m = this._mods && this._mods.customizes;
+    if (!m || !s.customizes) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${this.t.loading}</p></div>`;
+    return m.render({
+      data: s.customizes, busy: this._busy, esc, icon,
+      draft: s.lazyDraft && s.lazyDraft.customizes,
+      lang: pickLang(s.langPref, this._hass && (this._hass.locale?.language || this._hass.language)),
+    });
+  }
+
   _p_keys() {
     const t = this.t, s = this._s;
     const ble = (s.devices || []).filter((d) => d.protocol === "ble" || d.protocol === "mesh" || d.bindkey);
@@ -1241,7 +1249,6 @@ ${has ? `<span class="pill ok">${icon("key-variant", 14)}${t.key_set} · ${d.bin
     }).join("") : `<div class="empty">${icon("bluetooth", 40)}<p>${t.no_ble}</p></div>`}</div>`;
   }
 
-  // ---- logs
   _filteredLogs() {
     const s = this._s, min = LEVELS.indexOf(s.logLevel), q = s.logQ.trim().toLowerCase();
     return s.logs.filter((l) => LEVELS.indexOf(l.level) >= min && (!q || `${l.logger} ${l.msg}`.toLowerCase().includes(q)));
@@ -1256,7 +1263,6 @@ ${has ? `<span class="pill ok">${icon("key-variant", 14)}${t.key_set} · ${d.bin
 <div class="card" style="padding:0"><div class="logs">${ls.length ? ls.map((l) => `<div><span class="muted">${fmtT(l.ts)}</span><span class="lv ${esc(l.level)}">${esc(l.level)}</span><span><span class="muted">${esc(l.logger || "")}</span> ${esc(l.msg)}</span></div>`).join("") : `<p class="empty">${t.logs_empty}</p>`}</div></div>`;
   }
 
-  // ---- settings
   _p_settings() {
     const t = this.t, s = this._s, so = s.settings, lang = pickLang(s.langPref, this._hass.locale?.language || this._hass.language);
     if (!so) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;

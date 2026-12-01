@@ -107,6 +107,7 @@ el._s.langPref = "en";
 assert.equal(P.viewFromPath("/devices"), "devices");
 assert.equal(P.viewFromPath("/ecosystems"), "ecosystems");
 assert.equal(P.viewFromPath("/energy"), "energy");
+assert.equal(P.viewFromPath("/advanced/customizes"), "customizes");
 assert.equal(P.viewFromPath("/advanced/logs"), "logs");
 assert.equal(P.viewFromPath("/advanced"), "paths");
 assert.equal(P.viewFromPath("/hubs"), "hubs");
@@ -157,4 +158,15 @@ const engHtml = Eng.render({
 });
 assert.match(engHtml, /electricity_usage_1234/);
 assert.doesNotMatch(engHtml, /<b>x<\/b>/);
+const Cus = await import(pathToFileURL(`${dir}/customizes-view.js`));
+const cusHtml = Cus.render({
+  data: {
+    shipped: { model_count: 100 },
+    user: { "a.b.c": { exclude_properties: ["x"] } },
+    loaded_models: [{ model: "a.b.c", name: "<b>x</b>", count: 2, spec_url: "https://home.miot-spec.com/spec/a.b.c", has_shipped: true, has_user: true }],
+  },
+  busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: null,
+});
+assert.match(cusHtml, /home\.miot-spec\.com\/spec\/a\.b\.c/);
+assert.doesNotMatch(cusHtml, /<b>x<\/b>/);
 console.log("panel smoke ok");
