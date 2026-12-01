@@ -532,22 +532,22 @@ def test_snapshot_reports_pinned(bus):
 # ---------------------------------------------------------------- R3: leading-edge writes
 async def test_leading_edge_first_write_has_no_timer(bus):
     r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
-    w = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
-    await asyncio.sleep(0)
-    assert r._last_batch["d1"].handle is None
-    await w
-    # structural check instead of wall time (flaky on a loaded box): no write arms a timer
+    # Structural check, no wall time: record every timer the loop is asked for while writing.
     loop = asyncio.get_running_loop()
     real = loop.call_later
     timers = []
     loop.call_later = lambda *a, **k: timers.append(a) or real(*a, **k)
     try:
+        w = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+        await w
+        assert [a for a in timers if getattr(a[1], "__name__", "") == "_kick"] == []
         for i in range(50):
             await r.set_props([PropValue(KEY, i)])
     finally:
         loop.call_later = real
     assert [a for a in timers if getattr(a[1], "__name__", "") == "_kick"] == []
     assert len([c for c in hub.calls if c[0] == "set"]) == 51
+    assert "d1" not in r._last_batch                  # nothing left queued behind the writes
 
 
 async def test_leading_edge_merges_writes_behind_inflight(bus):

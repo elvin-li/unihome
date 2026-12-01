@@ -102,7 +102,9 @@ class MqttClient:
             # TLS 1.3 servers check the client cert after the handshake: a refused cert then
             # shows up as an alert on the first read or as the link closing before CONNACK.
             tls_up = ssl_ctx is not None and self._s.peer_cert is not None
-            auth = is_auth_tls_error(exc) or (tls_up and isinstance(exc, asyncio.IncompleteReadError))
+            # the hub may close with a TCP reset instead of a clean EOF after its alert
+            closed = isinstance(exc, (asyncio.IncompleteReadError, ConnectionResetError, BrokenPipeError))
+            auth = is_auth_tls_error(exc) or (tls_up and closed)
             raise MqttError(f"connect failed: {type(exc).__name__}{' (certificate refused)' if auth else ''}",
                             auth=auth) from exc
 
