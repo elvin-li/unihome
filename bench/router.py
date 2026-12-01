@@ -73,7 +73,7 @@ async def bench_router(quick: bool) -> dict[str, Any]:
         for name, d, r in (("get_1", d_get, r_get), ("get_16", d_get16, r_get16), ("action", d_act, r_act)):
             ds, rs = summarize(await measure(d, n, warm)), summarize(await measure(r, n, warm))
             res[name] = {"direct": ds, "routed": rs, "overhead_ms": _delta(ds, rs)}
-        # set: default coalesce window (5 ms timer) vs window 0
+        # set: default (leading edge since R3) vs window 0 vs the old 5 ms timer
         ds = summarize(await measure(d_set, n if quick else 400, warm))
         rs = summarize(await measure(r_set, n if quick else 400, warm))
         res["set_1_default_window"] = {"direct": ds, "routed": rs, "overhead_ms": _delta(ds, rs)}
@@ -84,6 +84,14 @@ async def bench_router(quick: bool) -> dict[str, Any]:
 
         rs0 = summarize(await measure(r_set0, n, warm))
         res["set_1_window_0"] = {"direct": ds, "routed": rs0, "overhead_ms": _delta(ds, rs0)}
+        # R3: the default is leading edge; the old 5 ms timer stays reachable as an option
+        router_t, _ = _rig(tcount, ["d1"], coalesce_leading_edge=False)
+
+        async def r_set_t():
+            await router_t.set_props(v1)
+
+        rst = summarize(await measure(r_set_t, n if quick else 400, warm))
+        res["set_1_timer_5ms"] = {"direct": ds, "routed": rst, "overhead_ms": _delta(ds, rst)}
         out[f"transports_{tcount}"] = res
 
     # ---- many devices in one call --------------------------------------------

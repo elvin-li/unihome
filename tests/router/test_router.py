@@ -523,3 +523,88 @@ def test_snapshot_reports_pinned(bus):
     assert snap["d1"]["pinned"] == "miio_lan" and snap["d1"]["path"] == "miio_lan"
     assert snap["d1"]["fallbacks"] == ["xiaomihub"]
     assert r.snapshot(["d2"])["d2"]["pinned"] is None
+
+# ---------------------------------------------------------------- R3: leading-edge writes
+async def test_leading_edge_first_write_has_no_timer(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    w = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0)
+    assert r._last_batch["d1"].handle is None
+    await w
+    t0 = time.monotonic()
+    for i in range(50):
+        await r.set_props([PropValue(KEY, i)])
+    assert time.monotonic() - t0 < 0.2       # the old 5 ms timer alone made this >= 0.25 s
+
+
+async def test_leading_edge_merges_writes_behind_inflight(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.03}))
+    t1 = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0.01)                        # first write in flight
+    t2 = asyncio.ensure_future(r.set_props([PropValue(KEY, 2)]))
+    await asyncio.sleep(0.005)
+    t3 = asyncio.ensure_future(r.set_props([PropValue(KEY, 3), PropValue(KEY2, "y")]))
+    a, b, c = await asyncio.gather(t1, t2, t3)
+    sets = [[(v.key, v.value) for v in x[1]] for x in hub.calls if x[0] == "set"]
+    assert sets == [[(KEY, 1)], [(KEY, 3), (KEY2, "y")]]
+    assert b[0].code == 0 and c[1].code == 0
+
+
+async def test_timer_mode_still_available(bus):
+    cfg = RouterConfig(coalesce_leading_edge=False, coalesce_window=0.05)
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}), config=cfg)
+    t1 = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0.01)
+    t2 = asyncio.ensure_future(r.set_props([PropValue(KEY, 2)]))
+    await asyncio.gather(t1, t2)
+    assert len([c for c in hub.calls if c[0] == "set"]) == 1
+
+
+def test_pathstats_sort_cache_invalidated_on_new_sample():
+    from unihome.router import PathStats
+    s = PathStats(window=4)
+    for v in (5.0, 1.0, 3.0):
+        s.add_latency(v)
+    assert s.p50() == 3.0 and s.p95() == 5.0
+    assert s._sorted == [1.0, 3.0, 5.0]
+    s.add_latency(0.5)
+    assert s._sorted is None
+    assert s.p50() == 1.0
+    s.add_latency(0.1)                               # window 4 drops the 5.0
+    assert s.p95() == 3.0 and s.p50() == 0.5
+    assert s.snapshot()["samples"] == 4
+
+
+async def test_inline_route_cancel_counts_and_releases_probe(bus):
+    clock = FakeClockLocal()
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.05}), clock=clock)
+    br = r._breaker(hub, "d1")
+    br.force_open()
+    clock.t += 3600                                  # cooldown over: half-open, one probe
+    task = asyncio.ensure_future(r.call_action(ActionCall("d1", 3, 1)))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert r.metrics("d1")["xiaomihub"]["cancelled"] == 1
+    assert br.acquire()                              # probe slot was released
+
+
+async def test_inline_route_fails_over_in_order(bus):
+    r, (hub, miio, cloud) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), (K.CLOUD_HTTP, {}))
+    hub.fail = NotSupported
+    miio.fail = TransportError
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.CLOUD_HTTP
+    assert [len(t.calls) for t in (hub, miio, cloud)] == [1, 1, 1]
+    cloud.fail = TransportError
+    with pytest.raises(TransportError, match="all paths failed"):
+        await r.get_props([KEY])
+
+
+class FakeClockLocal:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t

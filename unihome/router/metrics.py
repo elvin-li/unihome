@@ -11,7 +11,10 @@ def percentile(samples: list[float], q: float) -> float | None:
     """Nearest-rank percentile, q in [0, 100]."""
     if not samples:
         return None
-    s = sorted(samples)
+    return _ranked(sorted(samples), q)
+
+
+def _ranked(s: list[float], q: float) -> float:
     rank = max(1, math.ceil(q / 100.0 * len(s)))
     return s[min(rank, len(s)) - 1]
 
@@ -28,22 +31,33 @@ class PathStats:
     hedge_wins: int = 0        # hedge answered first
     cancelled: int = 0         # lost a hedge race
     lat_ms: deque = field(default_factory=deque)
+    # sorted copy of lat_ms, rebuilt on the first read after a new sample (perf H2)
+    _sorted: list | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.lat_ms = deque(maxlen=self.window)
 
     def add_latency(self, ms: float) -> None:
         self.lat_ms.append(ms)
+        self._sorted = None
+
+    def _pct(self, q: float) -> float | None:
+        if not self.lat_ms:
+            return None
+        s = self._sorted
+        if s is None:
+            s = self._sorted = sorted(self.lat_ms)
+        return _ranked(s, q)
 
     @property
     def samples(self) -> int:
         return len(self.lat_ms)
 
     def p50(self) -> float | None:
-        return percentile(list(self.lat_ms), 50)
+        return self._pct(50)
 
     def p95(self) -> float | None:
-        return percentile(list(self.lat_ms), 95)
+        return self._pct(95)
 
     def snapshot(self) -> dict[str, Any]:
         return {

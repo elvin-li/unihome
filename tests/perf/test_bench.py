@@ -78,8 +78,9 @@ async def test_router_bench_shape_and_overhead_bound():
     for op in ("get_1", "get_16", "action", "set_1_window_0"):
         assert one[op]["routed"]["p50"] >= one[op]["direct"]["p50"]
         assert one[op]["overhead_ms"]["p50"] < 10      # real ~0.2 ms; loose for loaded machines
-    # the default 5 ms coalesce window is part of set latency, window 0 removes it
-    assert one["set_1_default_window"]["routed"]["p50"] > one["set_1_window_0"]["routed"]["p50"]
+    # the old 5 ms timer is part of set latency; the leading-edge default (R3) does not wait
+    assert one["set_1_timer_5ms"]["routed"]["p50"] > 4
+    assert one["set_1_timer_5ms"]["routed"]["p50"] > one["set_1_default_window"]["routed"]["p50"]
     assert set(r["ordering"]) == {f"candidates_us_{n}_transports" for n in (1, 3, 6)}
     assert r["concurrent_get_width_100"]["per_s"] > 100
 
@@ -91,7 +92,9 @@ async def test_proposals_patch_is_scoped_and_cheaper_ordering():
     assert live.PathStats is orig_stats and live.TransportRouter._route is orig_route  # restored
     assert set(res) == {"baseline", "fix_A_cached_sort", "fix_B_fast_route", "fix_A_plus_B"}
     base, a = res["baseline"], res["fix_A_cached_sort"]
-    assert a["candidates_us_6_transports"] < base["candidates_us_6_transports"]
+    # H2 is in the router since R3: the baseline no longer sorts per read (was ~500 us)
+    assert base["candidates_us_6_transports"] < 200
+    assert a["candidates_us_6_transports"] < 200
 
 
 async def test_profile_rows():
@@ -107,7 +110,8 @@ async def test_fanout_delivers_everything_at_5000_per_s():
     assert full["lost_or_unfinished"] == 0 and full["delivered"] == full["sent"]
     assert full["end_to_end_ms"]["p99"] < 500
     b = res["burst_5000_events_at_once"]
-    assert b["delivered"] == b["events"]
+    # latest value per topic since R3 (H4): at least one message per topic, never more than sent
+    assert b["distinct_topics"] <= b["delivered"] <= b["events"]
 
 
 async def test_startup_children():
