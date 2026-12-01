@@ -88,7 +88,7 @@ class RootManager:
     def plan(self, device: DeviceInfo) -> RootPlan:
         klass = self.classify(device)
         ip = device.ip or "<device-ip>"
-        token = "<token>" if device.token else "<token-required>"
+        token = device.token or "<token-required>"
         builder = getattr(self, f"_plan_{klass}", self._plan_unknown)
         plan = builder(ip, token)
         if device.token is None and plan.method != "manual":

@@ -16,7 +16,9 @@ from unihome.transports.gateway_root.mqtt_bridge import (
 
 
 def _transport(bus, fake_mqtt, **cfg):
-    config = GatewayRootConfig(get_timeout=0.4, set_timeout=0.2, **cfg)
+    cfg.setdefault("get_timeout", 0.4)
+    cfg.setdefault("set_timeout", 0.2)
+    config = GatewayRootConfig(**cfg)
     return GatewayRootTransport(bus, config, mqtt_client=fake_mqtt)
 
 
