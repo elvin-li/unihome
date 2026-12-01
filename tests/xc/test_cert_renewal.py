@@ -225,6 +225,31 @@ async def test_connack_not_authorised_is_auth_failure(pki):
     assert orig
 
 
+@pytest.mark.parametrize("exc", [ConnectionResetError(54, "reset"), BrokenPipeError(32, "pipe"),
+                                 asyncio.IncompleteReadError(b"", 4)])
+async def test_close_after_tls_up_counts_as_refused_cert(exc):
+    """TLS 1.3 reports a refused client cert as a close right after the handshake: reset or EOF."""
+    c = M.MqttClient("c")
+
+    async def fake_open(*a, **k):
+        c._s.peer_cert = {}              # handshake finished (unverified peers give an empty dict)
+        raise exc
+
+    c._s.open = fake_open
+    with pytest.raises(M.MqttError) as ei:
+        await c.connect("127.0.0.1", 1, ssl_ctx=object())
+    assert ei.value.auth
+    c2 = M.MqttClient("c")
+
+    async def no_tls(*a, **k):
+        raise exc
+
+    c2._s.open = no_tls
+    with pytest.raises(M.MqttError) as ei:
+        await c2.connect("127.0.0.1", 1, ssl_ctx=None)
+    assert not ei.value.auth
+
+
 def test_auth_error_classification():
     import ssl
     e = ssl.SSLError(1, "[SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca")

@@ -31,6 +31,8 @@ class FakeDevice(asyncio.DatagramProtocol):
         self.drop_hellos = 0
         self.silent = False           # drop everything
         self.delay = 0.0
+        self.hold = False             # keep replies back until release(); no clock involved
+        self.held: list[tuple[bytes, Any]] = []
         self.bad_checksums = 0
         self.udp: asyncio.DatagramTransport | None = None
 
@@ -76,9 +78,17 @@ class FakeDevice(asyncio.DatagramProtocol):
             return
         reply = {"id": req["id"], **self.handle(req["method"], req["params"])}
         frame = self.codec.pack(self.hdr_did, self.stamp, json.dumps(reply).encode())
-        if self.delay:
+        if self.hold:
+            self.held.append((frame, addr))
+        elif self.delay:
             asyncio.get_running_loop().call_later(self.delay, self.udp.sendto, frame, addr)
         else:
+            self.udp.sendto(frame, addr)
+
+    def release(self, n: int | None = None) -> None:
+        """Send the first ``n`` (default all) held replies."""
+        out, self.held = (self.held, []) if n is None else (self.held[:n], self.held[n:])
+        for frame, addr in out:
             self.udp.sendto(frame, addr)
 
     def handle(self, method: str, params: Any) -> dict:
