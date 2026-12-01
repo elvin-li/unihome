@@ -1,0 +1,193 @@
+"""Web-panel login flow: ``start`` -> show QR / open OAuth URL -> ``poll`` until done.
+
+Two methods:
+
+* ``qr``    - Mi Home app scans a QR (legacy session, RC4 API). No app registration needed.
+* ``oauth`` - browser OAuth2 code flow. The panel's redirect handler calls
+  :meth:`LoginManager.submit_oauth_code`. Needed for the central-hub client cert.
+
+Flows are in-memory and expire after ``ttl`` seconds. Status objects carry no secrets.
+"""
+from __future__ import annotations
+
+import asyncio
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Literal
+
+from unihome.transports.cloud.api import AuthError, CloudApi, CloudError
+from unihome.transports.cloud.legacy import LegacyApi, LegacyAuth
+from unihome.transports.cloud.oauth import OAuthApi, OAuthClient
+
+Method = Literal["qr", "oauth"]
+State = Literal["pending", "done", "error", "expired"]
+
+
+@dataclass(slots=True)
+class LoginStart:
+    flow_id: str
+    method: Method
+    url: str                 # OAuth authorize URL, or the URL the QR encodes
+    qr_image_url: str = ""   # QR only: PNG served by the account server
+    expires_in: float = 0.0
+
+
+@dataclass(slots=True)
+class LoginStatus:
+    flow_id: str
+    method: Method
+    state: State
+    error: str = ""
+
+
+@dataclass(slots=True)
+class _Flow:
+    id: str
+    method: Method
+    deadline: float
+    state: State = "pending"
+    error: str = ""
+    task: asyncio.Task | None = None
+    oauth_state: str = ""
+    api: CloudApi | None = field(default=None, repr=False)
+
+
+class LoginManager:
+    """Owns at most a few concurrent flows. ``make_legacy`` / ``make_oauth`` build
+    the auth objects (with their injected token stores); the manager never sees
+    where tokens are saved."""
+
+    def __init__(
+        self,
+        *,
+        make_legacy: Callable[[], LegacyAuth] | None = None,
+        make_oauth: Callable[[], OAuthClient] | None = None,
+        ttl: float = 300.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._make_legacy = make_legacy
+        self._make_oauth = make_oauth
+        self.ttl = ttl
+        self._clock = clock
+        self._flows: dict[str, _Flow] = {}
+        self._oauth: dict[str, OAuthClient] = {}
+
+    @property
+    def methods(self) -> list[Method]:
+        m: list[Method] = []
+        if self._make_legacy:
+            m.append("qr")
+        if self._make_oauth:
+            m.append("oauth")
+        return m
+
+    def _gc(self) -> None:
+        now = self._clock()
+        for fid, f in list(self._flows.items()):
+            if f.state == "pending" and now >= f.deadline:
+                f.state = "expired"
+                if f.task:
+                    f.task.cancel()
+            if now >= f.deadline + self.ttl:
+                self._flows.pop(fid, None)
+                self._oauth.pop(fid, None)
+
+    async def start(self, method: Method = "qr") -> LoginStart:
+        self._gc()
+        fid = secrets.token_urlsafe(12)
+        flow = _Flow(id=fid, method=method, deadline=self._clock() + self.ttl)
+        if method == "qr":
+            if not self._make_legacy:
+                raise AuthError("QR login is not configured")
+            auth = self._make_legacy()
+            qr = await auth.qr_start()
+            flow.task = asyncio.create_task(self._run_qr(flow, auth, qr["lp"]))
+            self._flows[fid] = flow
+            return LoginStart(fid, method, qr["login_url"], qr["qr"], self.ttl)
+        if method == "oauth":
+            if not self._make_oauth:
+                raise AuthError("OAuth login is not configured (needs client_id / redirect_uri)")
+            client = self._make_oauth()
+            flow.oauth_state = secrets.token_urlsafe(16)
+            url = client.authorize_url(state=flow.oauth_state)
+            self._flows[fid] = flow
+            self._oauth[fid] = client
+            return LoginStart(fid, method, url, "", self.ttl)
+        raise ValueError(f"unknown login method {method!r}")
+
+    async def _run_qr(self, flow: _Flow, auth: LegacyAuth, lp: str) -> None:
+        # translate our clock deadline into the monotonic one qr_wait uses
+        deadline = time.monotonic() + max(0.0, flow.deadline - self._clock())
+        try:
+            await auth.qr_wait(lp, deadline=deadline)
+        except asyncio.CancelledError:
+            await auth.close()
+            raise
+        except (AuthError, CloudError) as e:
+            flow.state = "expired" if "expired" in str(e) else "error"
+            flow.error = str(e)[:200]
+            await auth.close()
+            return
+        flow.api = LegacyApi(auth)
+        flow.state = "done"
+
+    async def submit_oauth_code(self, flow_id: str, code: str, state: str) -> LoginStatus:
+        self._gc()
+        flow = self._flows.get(flow_id)
+        client = self._oauth.get(flow_id)
+        if flow is None or client is None or flow.method != "oauth":
+            raise AuthError("unknown login flow")
+        if flow.state != "pending":
+            return self._status(flow)
+        if not secrets.compare_digest(state or "", flow.oauth_state):
+            flow.state, flow.error = "error", "OAuth state mismatch"
+            return self._status(flow)
+        try:
+            await client.exchange_code(code, state=state)
+        except (AuthError, CloudError) as e:
+            flow.state, flow.error = "error", str(e)[:200]
+            await client.close()
+            return self._status(flow)
+        flow.api = OAuthApi(client)
+        flow.state = "done"
+        return self._status(flow)
+
+    def find_oauth_flow(self, state: str) -> str | None:
+        """Map the ``state`` echoed to the redirect URI back to its flow id."""
+        for f in self._flows.values():
+            if f.method == "oauth" and f.oauth_state and secrets.compare_digest(f.oauth_state, state):
+                return f.id
+        return None
+
+    def _status(self, f: _Flow) -> LoginStatus:
+        return LoginStatus(f.id, f.method, f.state, f.error)
+
+    async def poll(self, flow_id: str) -> LoginStatus:
+        self._gc()
+        f = self._flows.get(flow_id)
+        if f is None:
+            return LoginStatus(flow_id, "qr", "expired", "unknown or expired flow")
+        return self._status(f)
+
+    def take_api(self, flow_id: str) -> CloudApi:
+        """Hand the logged-in API to the caller once, then forget the flow."""
+        f = self._flows.get(flow_id)
+        if f is None or f.state != "done" or f.api is None:
+            raise AuthError("login not finished")
+        self._flows.pop(flow_id, None)
+        self._oauth.pop(flow_id, None)
+        return f.api
+
+    async def cancel(self, flow_id: str) -> None:
+        f = self._flows.pop(flow_id, None)
+        client = self._oauth.pop(flow_id, None)
+        if f and f.task:
+            f.task.cancel()
+        if client:
+            await client.close()
+
+    async def close(self) -> None:
+        for fid in list(self._flows):
+            await self.cancel(fid)
