@@ -254,9 +254,26 @@ class EntityManager:
         info = self.rt.hub.device(did)
         if info is not None:
             from unihome.core.entities import Platform, ir_remote_desc, is_ir_remote_model
+            from unihome.transports.gateway_root.converters.mgl03 import is_mgl03, mgl03_entities
 
             if is_ir_remote_model(info.model) and not any(d.platform == Platform.REMOTE for d in descs):
                 descs.insert(0, ir_remote_desc(info.name or "IR Remote"))
+            if is_mgl03(info.model):
+                seen_keys = {d.key for d in descs}
+                has_alarm = any(d.platform == Platform.ALARM_CONTROL_PANEL for d in descs)
+                claimed_props = {
+                    (r.siid, r.piid) for d in descs for r in (getattr(d, "props", None) or {}).values()
+                }
+                for extra in mgl03_entities():
+                    if extra.key in seen_keys:
+                        continue
+                    if extra.platform == Platform.ALARM_CONTROL_PANEL and has_alarm:
+                        continue
+                    if extra.platform == Platform.SWITCH:
+                        ref = extra.props.get("on")
+                        if ref is not None and (ref.siid, ref.piid) in claimed_props:
+                            continue
+                    descs.append(extra)
         return descs
 
     @callback

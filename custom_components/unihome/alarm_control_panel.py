@@ -24,23 +24,36 @@ class UniHomeAlarm(UniHomeEntity, AlarmControlPanelEntity):
         f = F(0)
         for st in self._states.values():
             f |= _FEATURE.get(st, F(0))
+        if self.has("trigger"):
+            f |= F.TRIGGER
         self._attr_supported_features = f
 
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:
+        if self.has("trigger") and bool(self.pv("trigger")):
+            return AlarmControlPanelState.TRIGGERED
         v = self.pv("mode")
         st = self._states.get(v)
         return AlarmControlPanelState(st) if st else None
 
-    async def _arm(self, state: str) -> None:
+    async def _arm(self, state: str, extra: dict[str, Any] | None = None) -> None:
         for v, st in self._states.items():
             if st == state:
-                await self.async_set_roles({"mode": v})
+                payload: dict[str, Any] = {"mode": v}
+                if extra:
+                    payload.update(extra)
+                await self.async_set_roles(payload)
                 return
         raise ValueError(f"{state} is not supported by this device")
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
-        await self._arm("disarmed")
+        extra = {"trigger": False} if self.has("trigger") and bool(self.pv("trigger")) else None
+        await self._arm("disarmed", extra)
+
+    async def async_alarm_trigger(self, code: str | None = None) -> None:
+        if not self.has("trigger"):
+            raise ValueError("trigger is not supported by this device")
+        await self.async_set_roles({"trigger": True})
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
         await self._arm("armed_home")

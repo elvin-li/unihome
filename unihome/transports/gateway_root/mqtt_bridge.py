@@ -34,6 +34,7 @@ from unihome.net.backoff import Backoff
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .converters import ble as ble_conv
+from .converters import mgl03 as mgl03_conv
 from .converters import zigbee as zigbee_conv
 from .mqtt import AsyncMqttClient, MqttClient
 
@@ -237,6 +238,9 @@ class MqttBridge:
         for ev in events:
             self._touch(ev.did)
             self.bus.publish(EVENT, ev)
+        gw_did = next((d.did for d in self.devices.values() if mgl03_conv.is_mgl03(d.model)), None)
+        for pv in mgl03_conv.decode_miio_props(payload, default_did=gw_did):
+            self._emit_prop(pv)
 
     def _emit_prop(self, pv: PropValue) -> None:
         tup = (pv.key.did, pv.key.siid, pv.key.piid)
@@ -280,6 +284,7 @@ class GatewayRootTransport(Transport):
             self.bridge = MqttBridge(bus, client, self.config)
         self.health = TransportHealth(kind=self.kind)
         self.bridge.on_state = self._on_bridge_state
+        self._miio_req_id = 1000
 
     def _on_bridge_state(self, connected: bool) -> None:
         self.health.connected = connected
@@ -359,8 +364,15 @@ class GatewayRootTransport(Transport):
         collector, unsub = self._start_collect(set(want), self.config.set_timeout)
         try:
             for did, vs in by_did.items():
-                await self.bridge.publish(
-                    self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
+                if self._is_gateway_miio(did):
+                    self._miio_req_id += 1
+                    await self.bridge.publish(
+                        self.config.miio_send_topic,
+                        mgl03_conv.encode_miio_set(did, vs, req_id=self._miio_req_id),
+                    )
+                else:
+                    await self.bridge.publish(
+                        self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
         except BaseException:
             unsub()
             collector.cancel()
@@ -397,6 +409,10 @@ class GatewayRootTransport(Transport):
         dev = self.bridge.devices.get(did)
         return bool(dev and (dev.protocol == "ble" or did.startswith("blt.")))
 
+    def _is_gateway_miio(self, did: str) -> bool:
+        dev = self.bridge.devices.get(did)
+        return bool(dev and mgl03_conv.is_mgl03(dev.model))
+
     async def _request_and_collect(
         self, keys: list[PropKey], timeout: float
     ) -> dict[tuple[str, int, int], PropValue]:
@@ -411,8 +427,15 @@ class GatewayRootTransport(Transport):
         collector, unsub = self._start_collect(want, timeout)
         try:
             for did, ks in by_did.items():
-                await self.bridge.publish(
-                    self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
+                if self._is_gateway_miio(did):
+                    self._miio_req_id += 1
+                    await self.bridge.publish(
+                        self.config.miio_send_topic,
+                        mgl03_conv.encode_miio_get(did, ks, req_id=self._miio_req_id),
+                    )
+                else:
+                    await self.bridge.publish(
+                        self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
         except BaseException:
             unsub()
             collector.cancel()
