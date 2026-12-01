@@ -74,7 +74,9 @@ async def test_zero_config_waits_for_cert_then_connects(hub, pki):
         assert t.state == "waiting_certs" and not t.connected and hub.connects == 0
         assert browser.calls == 0  # no network until there is a cert
         t.cert_provider.set(pki.client_bundle("900000042"))
-        await until(lambda: t.connected)
+        # `connected` flips true as soon as MQTT CONNACK arrives, before the session
+        # setup (subscribe + device list) finishes; wait for the full setup.
+        await until(lambda: t.state == "connected")
         assert t.endpoint == ("127.0.0.1", hub.port)
         assert hub.client_ids[-1] == "900000042"
         assert t.can_reach("1001") and not t.can_reach("1002") and not t.can_reach("9")
@@ -104,7 +106,7 @@ async def test_no_hub_found_then_appears(pki, hub):
     try:
         assert t.state == "no_hub"
         browser.packets = browser_for(hub).packets
-        await until(lambda: t.connected)
+        await until(lambda: t.state == "connected")
     finally:
         await t.stop()
 
