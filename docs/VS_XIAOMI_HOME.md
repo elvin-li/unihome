@@ -78,7 +78,7 @@ Module names: `ha` = `custom_components/unihome/`, `panel` = `custom_components/
 | E1 | Spec to entity engine | Rule tables at device level (13 device types), service level (16) and property level (device class, unit, state class). Leftovers become text, switch, select, number, sensor, button, notify, event. | `unihome/core/entities.py`: about 25 service types to a primary platform, generic leftovers, device class and unit tables, `state_class` for measurements and running totals. | equal | Table-driven tests against the 100 most common models (fixture specs) that assert the entity set; publish the list. | entities | M |
 | E2 | Spec patches as data | Shipped data: filter (17 urns), modify (128 urns), add (11 urns), boolean value names, a small unsupported-model list. Users must press "update conversion rules" after editing. | miot customizes (579 entries) plus our own urn-keyed patch format (drop / modify / add, structured value transforms, schema validated), 155 urns ported as facts from xh v0.5.0, user file re-read on Refresh spec (R5 P1-3). | ahead | Patch editor in the panel. | customizes | M |
 | E3 | Entity names and languages | Names come from the vendor's translations downloaded per device from the cloud, overridden by a local dictionary (20 urns). 13 languages. | Vendor translations fetched per instance and cached with the spec, HA's language, English fallback, user rename wins (R4 P0-10). | equal | Done. | spec, entities | M |
-| E4 | UI languages | 13 (de, en, es, fr, it, ja, nl, pt, pt-BR, ru, tr, zh-Hans, zh-Hant). Only zh-Hans and en reviewed by hand. | 2 (en, zh-Hans) in `translations/` and `frontend/i18n.js`. | behind | Add the other 11 of xh's 13 languages with a key-parity test (R4 P1-2 is not in the tree). | ha, panel | M |
+| E4 | UI languages | 13 (de, en, es, fr, it, ja, nl, pt, pt-BR, ru, tr, zh-Hans, zh-Hant). Only zh-Hans and en reviewed by hand. | 13 (de, en, es, fr, it, ja, nl, pt, pt-BR, ru, tr, zh-Hans, zh-Hant) in `translations/` and `frontend/i18n.js`, with key and placeholder parity tests and English fallback (R8 tha3). | equal | Done. | ha, panel | M |
 | E5 | Hide non-standard entities | Option; vendor-namespace elements are not created. | Default on, and those entities are created disabled, so a user can enable one without changing a global option (`entities.py` `hide_non_standard`). | ahead | - | - | - |
 | E6 | Binary sensor display | Option: show as text sensor or as binary sensor. | Per entity in the panel: binary, text or both, applied live (R4 P1-11). | ahead | Done. | customizes, panel | S |
 | E7 | Units, precision, steps | Many fixes per release for wrong units, value steps and float precision (#1623, #1485, #1505). | Display precision from the spec step, W/kW and Wh/kWh normalised (R4 P1-6). | equal | Regression fixtures per unit issue in xh's CHANGELOG. | entities | S |
@@ -147,8 +147,8 @@ Counted over the 75 rows above (section 1.1 to 1.6).
 
 | Verdict | Count |
 | --- | --- |
-| behind | 1 |
-| equal | 33 |
+| behind | 0 |
+| equal | 34 |
 | ahead | 41 |
 
 "UniHome today" and the verdicts were refreshed in round R5 (lane xd, 2026-12-01) for the rows

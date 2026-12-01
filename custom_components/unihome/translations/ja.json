@@ -1,0 +1,297 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "UniHome",
+        "description": "UniHome がデバイスを検出する方法を選択してください。その他の設定はサイドバーの UniHome パネル（{panel}）で行えます。",
+        "data": {
+          "mode": "セットアップ方法"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Xiaomi に再ログイン",
+        "description": "Xiaomi クラウドが保存済みのログインを拒否しました。Mi Home アプリでこの QR コードをスキャンし、アプリで確認してから送信を押してください。その間もローカルデバイスは動作し続けます。\n\n![QRコード]({qr})\n\nカメラがない場合は、Mi Home アプリの入ったスマートフォンで {url} を開いてください。"
+      },
+      "cloud_qr": {
+        "title": "Mi Home でログイン",
+        "description": "Mi Home アプリでこの QR コードをスキャンし、アプリで確認してから送信を押してください。\n\n![QRコード]({qr})\n\nカメラがない場合は、Mi Home アプリの入ったスマートフォンで {url} を開くか、「後でパネルからログインする」にチェックを入れてください。",
+        "data": {
+          "region": "アカウントのサーバー地域",
+          "skip_login": "後でパネルからログインする"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "いずれかのオプションを選択してください。",
+      "scan_pending": "まだ確認されていません。コードをスキャンして Mi Home で確認してから、もう一度送信を押してください。",
+      "qr_expired": "コードの有効期限が切れました。新しいコードを表示しています。",
+      "login_failed": "ログインを完了できませんでした。新しいコードを表示しています。",
+      "cannot_connect": "Xiaomi アカウントサーバーに接続できませんでした。地域を確認するか、「後でパネルからログインする」を選択してください。"
+    },
+    "abort": {
+      "single_instance_allowed": "UniHome はすでに設定されています。サイドバーの UniHome パネルを開いてください。",
+      "already_configured": "UniHome はすでに設定されています。",
+      "no_host": "検出されたハブからアドレスを取得できませんでした。",
+      "reauth_successful": "再ログインしました。クラウド経路が復旧しました。",
+      "reauth_not_loaded": "UniHome が動作していないため再ログインできません。統合を再読み込みしてからもう一度お試しください。",
+      "cannot_connect": "Xiaomi アカウントサーバーに接続できませんでした。しばらくしてからもう一度お試しください。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "UniHome",
+        "description": "すべての設定（ハブ、接続経路、クラウドログイン、BLE キー、ログ）はサイドバーの UniHome パネルにあります：{panel}。送信を押すと変更せずにこのウィンドウを閉じます。"
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "cloud": "Xiaomi アカウントログイン（次の画面で QR をスキャン）：デバイス・部屋・キーを自動取得",
+        "local": "ローカルのみ：クラウドアカウントなし"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "中国本土",
+        "de": "ヨーロッパ",
+        "sg": "シンガポール",
+        "us": "アメリカ合衆国",
+        "ru": "ロシア",
+        "i2": "インド"
+      }
+    }
+  },
+  "services": {
+    "set_property": {
+      "name": "プロパティを設定",
+      "description": "最速の経路で MIoT プロパティを書き込みます。",
+      "fields": {
+        "did": {
+          "name": "デバイス ID",
+          "description": "MIoT デバイス ID（did）。"
+        },
+        "siid": {
+          "name": "サービス ID",
+          "description": "MIoT siid。"
+        },
+        "piid": {
+          "name": "プロパティ ID",
+          "description": "MIoT piid。"
+        },
+        "value": {
+          "name": "値",
+          "description": "書き込む値（デバイス仕様に対して検証されます）。"
+        }
+      }
+    },
+    "get_property": {
+      "name": "プロパティを取得",
+      "description": "MIoT プロパティを読み取り、レスポンスとして返します。",
+      "fields": {
+        "did": {
+          "name": "デバイス ID",
+          "description": "MIoT デバイス ID（did）。"
+        },
+        "siid": {
+          "name": "サービス ID",
+          "description": "MIoT siid。"
+        },
+        "piid": {
+          "name": "プロパティ ID",
+          "description": "MIoT piid。"
+        }
+      }
+    },
+    "call_action": {
+      "name": "アクションを実行",
+      "description": "MIoT アクションを実行します。",
+      "fields": {
+        "did": {
+          "name": "デバイス ID",
+          "description": "MIoT デバイス ID（did）。"
+        },
+        "siid": {
+          "name": "サービス ID",
+          "description": "MIoT siid。"
+        },
+        "aiid": {
+          "name": "アクション ID",
+          "description": "MIoT aiid。"
+        },
+        "params": {
+          "name": "パラメーター",
+          "description": "仕様の順序に沿った入力値のリスト。"
+        }
+      }
+    },
+    "send_command": {
+      "name": "生コマンドを送信",
+      "description": "管理者専用：LAN 上のデバイスに生の miio メソッドを送信します。",
+      "fields": {
+        "did": {
+          "name": "デバイス ID",
+          "description": "MIoT デバイス ID（did）。"
+        },
+        "method": {
+          "name": "メソッド",
+          "description": "miio メソッド（例：miIO.info）。"
+        },
+        "params": {
+          "name": "パラメーター",
+          "description": "メソッドのパラメーター。"
+        }
+      }
+    },
+    "request_api": {
+      "name": "クラウド API リクエスト",
+      "description": "管理者専用：ログイン済みアカウントで Xiaomi クラウド API を呼び出します（許可リストのパスのみ）。",
+      "fields": {
+        "path": {
+          "name": "パス",
+          "description": "API パス（例：/home/device_list）。"
+        },
+        "data": {
+          "name": "データ",
+          "description": "リクエスト本体。"
+        }
+      }
+    },
+    "get_token": {
+      "name": "デバイストークンを取得",
+      "description": "デバイスの miio トークンを返します（既定ではマスク表示）。",
+      "fields": {
+        "did": {
+          "name": "デバイス ID",
+          "description": "MIoT デバイス ID（did）。"
+        },
+        "reveal": {
+          "name": "完全表示",
+          "description": "完全な値を返します（管理者専用）。既定ではマスクされます。"
+        }
+      }
+    },
+    "get_bindkey": {
+      "name": "BLE キーを取得",
+      "description": "BLE デバイスの bindkey を返します（既定ではマスク表示）。",
+      "fields": {
+        "did": {
+          "name": "デバイス ID",
+          "description": "MIoT デバイス ID（did）。"
+        },
+        "reveal": {
+          "name": "完全表示",
+          "description": "完全な値を返します（管理者専用）。既定ではマスクされます。"
+        }
+      }
+    },
+    "renew_devices": {
+      "name": "デバイスを再同期",
+      "description": "管理者専用：保存済みのログイン情報でクラウドからデバイス・部屋・トークン・キーを再同期して再読み込みします。"
+    },
+    "refresh_spec": {
+      "name": "仕様を再取得",
+      "description": "管理者専用：指定したデバイス（空なら全デバイス）の MIoT 仕様と翻訳を再ダウンロードし、エンティティ ID を維持したまま再構築します。",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "デバイス ID（空 = 全デバイス）"
+        }
+      }
+    },
+    "intelligent_speaker": {
+      "name": "スピーカー：発話または音声実行",
+      "description": "Xiaomi スマートスピーカーにテキストを読み上げさせる（play）か、音声コマンドとして実行させます（execute）。UniHome が仕様から適切なアクションを選びます。",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "スピーカーのデバイス ID"
+        },
+        "text": {
+          "name": "テキスト",
+          "description": "読み上げまたは実行する文章（wake_up では不要）"
+        },
+        "mode": {
+          "name": "モード",
+          "description": "play = 読み上げ、execute = 音声コマンド実行、wake_up = アシスタント起動（テキスト不要）"
+        },
+        "silent": {
+          "name": "サイレント",
+          "description": "対応スピーカーで応答音声を出さずに実行"
+        }
+      }
+    },
+    "gateway_control": {
+      "name": "ゲートウェイ：ペアリング・削除・再起動",
+      "description": "root 済み Xiaomi/Aqara ゲートウェイを操作します。既定ではドライランとして実行予定を返します。実際に送信するにはドライランをオフにし、確認欄にアクション名を入力してください（再起動には root 確認語も必要です）。",
+      "fields": {
+        "action": {
+          "name": "アクション",
+          "description": "pair = Zigbee ペアリング開始、pair_stop = 終了、remove = Zigbee 子デバイス削除、reboot = ゲートウェイ再起動"
+        },
+        "gateway": {
+          "name": "ゲートウェイ",
+          "description": "root 済みゲートウェイのホストまたは did（1 台のみなら省略可）"
+        },
+        "device": {
+          "name": "デバイス",
+          "description": "削除する Zigbee 子デバイスの did"
+        },
+        "seconds": {
+          "name": "秒数",
+          "description": "ペアリングを開いておく時間"
+        },
+        "dry_run": {
+          "name": "ドライラン",
+          "description": "実行計画のみ表示（既定）"
+        },
+        "confirm": {
+          "name": "確認",
+          "description": "実際に送信するにはアクション名を入力"
+        },
+        "root_word": {
+          "name": "root 確認語",
+          "description": "再起動（シェル）時に必要"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "UniHome は読み込まれていません"
+    },
+    "not_logged_in": {
+      "message": "Xiaomi クラウドにログインしていません"
+    },
+    "unknown_device": {
+      "message": "不明な UniHome デバイスです"
+    }
+  },
+  "issues": {
+    "login_expired": {
+      "title": "Xiaomi ログインの有効期限切れ",
+      "description": "Xiaomi クラウドが保存済みログインを受け付けなくなったため、クラウド専用デバイスの更新が停止しています。ローカル経路は動作を続けます。設定 > デバイスとサービス を開き、UniHome の再認証から新しい QR コードをスキャンしてください。"
+    },
+    "central_unreachable": {
+      "title": "Xiaomi セントラルハブに到達できません",
+      "description": "UniHome は 1 分以上 Xiaomi セントラルハブに到達できていません（{count} 台）。該当デバイスは利用可能な別経路へフォールバックします。電源と同一ネットワークへの接続を確認してください。復旧するとこの通知は自動で消えます。"
+    },
+    "cert_renewal_failed": {
+      "title": "セントラルハブ証明書を更新できませんでした",
+      "description": "UniHome は Xiaomi セントラルハブ用のクライアント証明書を更新できませんでした（{error}）。現在の証明書が期限切れになるとハブが接続を拒否します。Xiaomi ログインが有効か確認してください。更新に成功するとこの通知は自動で消えます。"
+    }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "読み込み済み",
+      "version": "バージョン",
+      "cloud": "Xiaomi クラウド",
+      "paths_up": "稼働中の経路",
+      "paths": "接続済みの経路",
+      "devices_online": "オンラインデバイス",
+      "entities": "エンティティ"
+    }
+  }
+}

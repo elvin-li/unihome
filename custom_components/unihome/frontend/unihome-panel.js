@@ -2,7 +2,7 @@
 // Vanilla web component, no build step. Talks to the websocket commands the
 // integration registers (see docs/ui.md). Uses HA theme CSS variables only.
 import { MDI } from "./mdi-icons.js";
-import { STR, pickLang } from "./i18n.js";
+import { LANGS, pickLang, strings } from "./i18n.js";
 
 export const WS = {
   STATUS: "unihome/status",
@@ -309,7 +309,7 @@ class UniHomePanel extends HTMLElement {
   connectedCallback() { this._render(); }
   disconnectedCallback() { this._stop(); }
 
-  get t() { return STR[pickLang(this._s.langPref, this._hass && (this._hass.locale?.language || this._hass.language))]; }
+  get t() { return strings(pickLang(this._s.langPref, this._hass && (this._hass.locale?.language || this._hass.language))); }
 
   async _ws(type, extra = {}) {
     return this._hass.connection.sendMessagePromise({ type, ...extra });
@@ -1029,7 +1029,7 @@ ${has ? `<span class="pill ok">${icon("key-variant", 14)}${t.key_set} · ${d.bin
     return `<div class="banner">${icon("information-outline")}<div>${t.settings_hint}</div></div>
 <div class="grid" style="grid-template-columns:1fr">
 ${Object.entries(sections).map(([k, fs]) => `<div class="card"><h2>${esc(secTitle(k))}</h2>${fs.map(field).join("")}</div>`).join("")}
-<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang"><option value="auto" ${s.langPref === "auto" ? "selected" : ""}>${t.lang_auto}</option><option value="zh" ${s.langPref === "zh" ? "selected" : ""}>中文</option><option value="en" ${s.langPref === "en" ? "selected" : ""}>English</option></select></div><span></span></div></div>
+<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang"><option value="auto" ${s.langPref === "auto" ? "selected" : ""}>${t.lang_auto}</option>${LANGS.map(([code, name]) => `<option value="${code}" ${s.langPref === code ? "selected" : ""}>${name}</option>`).join("")}</select></div><span></span></div></div>
 </div>
 ${dirty ? `<div class="card" style="position:sticky;bottom:12px;margin-top:16px;display:flex;align-items:center;gap:12px"><span class="dirty">● ${t.changed} (${dirty})</span><span style="flex:1"></span><button class="btn" data-a="set_discard">${t.cancel}</button><button class="btn pri" data-a="set_save">${t.save}</button></div>` : ""}`;
   }

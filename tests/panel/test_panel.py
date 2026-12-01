@@ -31,9 +31,10 @@ def _png_size(p: Path) -> tuple[int, int]:
     return struct.unpack(">II", head[16:24])
 
 
-def test_panel_under_150kb():
+def test_panel_under_220kb():
+    # 150 KB before the 11 extra UI languages (R8 tha3); the files are served gzip-compressed
     total = sum((FE / f).stat().st_size for f in PANEL_FILES)
-    assert total < 150 * 1024, total
+    assert total < 220 * 1024, total
 
 
 def test_no_build_step_plain_modules():
