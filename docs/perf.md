@@ -442,3 +442,89 @@ Behaviour notes (no test changed its expectation):
   password only together with a username (MQTT 3.1.1 rule).
 * Unit spellings: W, kW, Wh and kWh now match in any letter case, so "Watt" or "Kwh" map
   too. "MWh" (mega) is still passed through unchanged.
+
+## R6 lane `t-e2e`: end to end through HA, with failure injection
+
+Fake home `tests/te2e/home.py`: one path of every kind (xiaomihub, two rooted gateways,
+central hub, miio LAN with push, the Aqara platform's LAN path, cloud HTTP, cloud MQTT, BLE
+through the real adapter) behind the real `build_stack` -> `TransportRouter` -> `Hub` -> HA
+runtime and entities -> panel websocket. Only the transports are fakes; each one waits a
+fixed "device time" per call and can be made to refuse, hang, slow down, flap or fail to
+start. Numbers below are the median of 3 runs of
+`UNIHOME_E2E_TIMINGS=<file> .venv/bin/python -m pytest -q tests/te2e` (load average 15 to 50,
+other lanes running). A normal test run records nothing.
+
+### Latency per path (pinned through the panel, 8 writes and 8 reads each, ms)
+
+The budget asserted by the tests is device time + 25 ms (median) or + 50 ms (single sample).
+UniHome adds 0.6 to 2 ms on top of the device time on every path, end to end through HA.
+
+| path | device | device time | write p50 via HA | read p50 via HA | router write p50 | budget |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| xiaomihub | 1001 | 2 | 2.82 | 2.89 | 2.59 | 27 |
+| gateway_root | 1001 | 4 | 5.33 | 5.54 | 5.04 | 29 |
+| gateway_root | 1002 | 4 | 5.39 | 5.41 | 5.13 | 29 |
+| gateway_root#2 | 1002 | 4 | 5.61 | 5.93 | 5.21 | 29 |
+| central_mips | 1001 | 6 | 7.83 | 7.62 | 7.62 | 31 |
+| miio_lan | 1001 | 10 | 11.76 | 12.11 | 11.55 | 35 |
+| miio_lan | 1004 | 10 | 11.64 | 11.78 | 11.27 | 35 |
+| miio_lan#2 (Aqara LAN) | 1003 | 10 | 11.72 | 11.93 | 11.35 | 35 |
+| cloud_http | 1001 to 1005 | 60 | 61.5 to 62.2 | 61.6 to 62.4 | 61.0 to 61.8 | 85 |
+
+Unpinned, the router picks the expected path for every device: 1001 xiaomihub, 1002 the
+first rooted gateway, 1003 the Aqara LAN path, 1004 miio LAN, 1005 (cloud + BLE push) cloud.
+
+### Failure scenarios (router `attempt_timeout` 0.3 s in these tests)
+
+| scenario | result |
+| --- | --- |
+| cold boot, every path offline | setup succeeds, commands fail cleanly; when paths come up, devices, entities and stored pins appear and the first write meets the single-sample budget |
+| cloud down | local devices unchanged; the cloud-only device's circuit opens after 3 failures, then fails in 0.11 to 0.15 ms with no request; half-open probe recovers it |
+| hub hangs mid write | write fails over to the rooted gateway in 307 ms (timeout + 5 ms); the next 2 writes pay the timeout again (306 ms), the 4th finds the circuit open: 4.6 to 5.4 ms |
+| hub hangs mid action | action fails after the timeout and is not sent to another path (it may have run); a refused action does fail over |
+| hub drops (availability false) | circuit forced open at once, next write 4.6 to 5.6 ms on the rooted gateway; back to the hub when it returns |
+| hub flaps (every other request fails) | 20 of 20 commands land; the hub gets 4 of them before demotion, and is first again once failures age out |
+| availability flaps x10 | settles on the last state, no circuit left open |
+| slow hub (45 ms vs 4 ms) | reads move to the rooted gateway ("faster"), read p50 5.4 to 6.2 ms |
+| hub stalls 250 ms on a read | hedged into the rooted gateway, answer in 11 to 12 ms |
+| same event from 2 paths, exact resend, replay after reconnect | HA sees it once; replay dropped; a new event passes |
+| old prop value resent | state not rolled back |
+| BLE beacon / miio LAN push | those devices are skipped by the HA poll loop |
+| cert renewal on the central hub | pinned device's commands go to a fallback during the reconnect, back on the hub after |
+| cloud token expiry | one reauth flow and one repair issue; every local path keeps its latency |
+| reload with pins and filters | 26 to 31 ms; pins (incl. `gateway_root#2`) and room filters survive |
+
+### 500 devices (6 local paths + cloud, 2500 entities)
+
+| metric | value |
+| --- | --- |
+| boot through HA (setup, entities, initial reads) | 2.3 to 2.7 s |
+| whole-house write sweep (500 concurrent `async_set`) | 62 to 66 ms; every write on its local path, none on the cloud |
+| read p50 afterwards (sequential sample of 20) | 5.4 to 6.0 ms |
+| per-path p50 / p95 during boot + sweep (all ops) | 8 to 27 / 42 to 49 ms |
+
+### Bugs found and fixed (each with a regression test)
+
+* HA runtime pinned a device by path *kind*: pinning `gateway_root#2` pinned the first rooted
+  gateway. It now pins by path name (`test_every_path_meets_its_latency_budget`).
+* A stored pin whose path could not reach the device at setup (cold boot) was dropped for
+  good. It now waits and is applied when the device appears or comes online
+  (`test_cold_boot_with_everything_offline_then_paths_come_up`).
+* The BLE adapter published radio frames with `source=None`, so the router never counted BLE
+  as push and pollers kept polling BLE-fed devices. They carry `TransportKind.BLE` now
+  (`test_ble_beacons_count_as_push_for_the_router`).
+
+### R5 carry-overs done here
+
+* The router keeps latency and failure windows per channel (`stats_name` = `xiaomihub@link-unix`,
+  `xiaomihub@mqtt`, ...). Pins, priorities and circuits stay per path. `metrics()` shows the
+  current channel's numbers plus `channels`; `explain`/`snapshot` rows carry `channel`.
+* `AdaptivePoller(push_sources=router.push_sources)` and the HA poll loop skip devices with
+  fresh push (the poller ignores its own kind, so its own publications never stop it).
+
+### Open questions
+
+* HA passes neither `router` tuning nor `platforms` (Aqara) to `build_stack`; the fake home
+  adds them through the stack-factory hook. With the default `attempt_timeout` (10 s), a hub
+  that hangs mid write costs 10 s per command for the first 3 commands before the circuit
+  opens (writes are never cut by the adaptive read timeout, by design).

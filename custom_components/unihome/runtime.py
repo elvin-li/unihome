@@ -81,6 +81,7 @@ class UniHomeRuntime:
         self._tasks: set[asyncio.Task] = set()
         self.applied_options: dict[str, Any] = dict(entry.options)
         self.pins: dict[str, str] = {}
+        self.pending_pins: dict[str, str] = {}   # stored pins whose path cannot reach yet
         self.latency_history: dict[str, collections.deque[float]] = {}
         self._sample_handle: asyncio.TimerHandle | None = None
         self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
@@ -173,6 +174,7 @@ class UniHomeRuntime:
                 per_device[sa.kind_str(t.kind)] = t
             else:
                 push.add(sa.kind_str(t.kind))
+        fresh = getattr(getattr(self.stack, "router", None), "push_sources", None)
         n = 0
         for did in list(self.hub.devices):
             srcs = {sa.kind_str(s) for s in self.hub.sources(did)}
@@ -180,12 +182,21 @@ class UniHomeRuntime:
                 continue
             if any(per_device[k].has_push(did) for k in srcs & per_device.keys()):
                 continue      # LAN push live for this device; polling resumes if it lapses
+            if callable(fresh) and self._pushed_recently(fresh, did):
+                continue      # e.g. BLE or a second hub pushed it within push_fresh_s
             try:
                 await self.hub.refresh(did)
                 n += 1
             except Exception as e:
                 _LOG.debug("poll of %s failed: %s", did, type(e).__name__)
         return n
+
+    @staticmethod
+    def _pushed_recently(fresh: Any, did: str) -> bool:
+        try:
+            return bool(fresh(did))
+        except Exception:
+            return False
 
     async def async_stop(self) -> None:
         self.supervisor.stop()
@@ -491,11 +502,15 @@ class UniHomeRuntime:
             did = payload[0]
         except (TypeError, IndexError):
             return
+        if did in self.pending_pins and len(payload) > 1 and payload[1] is True:
+            self.hass.loop.call_soon(self._retry_pin, did)
         self.hass.loop.call_soon(self._notify, did, "avail", None)
 
     @callback
     def _on_device(self, info: Any, is_new: bool) -> None:
         # Backlog P0-5: an excluded device is not added and gets no entity updates
+        if info.did in self.pending_pins:
+            self.hass.loop.call_soon(self._retry_pin, info.did)
         self._spawn(self.async_add_device(info.did))
         self._notify(info.did, "device", None)
 
@@ -826,15 +841,26 @@ class UniHomeRuntime:
     # ---------------------------------------------------------------- pins
 
     def apply_pins(self) -> dict[str, str]:
-        """Push the stored path pins (options ``pins``) into the router."""
+        """Push the stored path pins (options ``pins``) into the router.
+
+        A pin whose path cannot reach its device yet (cold boot, path still connecting) stays
+        pending and is applied when the device shows up or comes online (R6 t-e2e)."""
         want = {str(k): str(v) for k, v in (self.options.get("pins") or {}).items() if v}
         for did in set(self.pins) - set(want):
             self._router_pin(did, None)
+        applied: dict[str, str] = {}
         for did, name in want.items():
-            if self.pins.get(did) != name:
-                self._router_pin(did, name)
-        self.pins = want
+            if self.pins.get(did) == name or self._router_pin(did, name):
+                applied[did] = name
+        self.pins = applied
+        self.pending_pins = {d: n for d, n in want.items() if d not in applied}
         return want
+
+    def _retry_pin(self, did: str) -> None:
+        name = self.pending_pins.get(did)
+        if name is not None and self._router_pin(did, name, quiet=True):
+            self.pins[did] = name
+            del self.pending_pins[did]
 
     def path_kind(self, name: str) -> Any:
         for n, t in self._router_transports():
@@ -842,13 +868,19 @@ class UniHomeRuntime:
                 return t.kind
         return None
 
-    def _router_pin(self, did: str, name: str | None) -> bool:
+    def _router_pin(self, did: str, name: str | None, *, quiet: bool = False) -> bool:
         pin = getattr(self.stack.router, "pin", None)
         if not callable(pin):
             return False
         try:
-            pin(did, self.path_kind(name) if name else None)
+            # by path name: "gateway_root#2" is the second rooted gateway, not the first one
+            # of its kind (R6 t-e2e: pinning by kind always picked the first instance)
+            pin(did, name or None)
             return True
+        except ValueError:
+            if not quiet:
+                _LOG.info("path pin for one device waits until its path can reach it")
+            return False
         except Exception as e:
             _LOG.warning("router pin for one device failed: %s", type(e).__name__)
             return False
