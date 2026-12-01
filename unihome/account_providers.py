@@ -192,6 +192,50 @@ async def fetch_peer_ca(host: str, port: int, bundle: Any, timeout: float = 5.0)
     return ssl.DER_cert_to_PEM_cert(der).encode("ascii")
 
 
+# The hub broker's client and server certs chain to one fixed Xiaomi root ("Mijia Root",
+# C=CN, EC P-256, valid 2016-2066). We do not ship it; we recognise it by the SHA-256 of
+# its DER bytes and accept it from any local source that holds it.
+MIJIA_ROOT_DER_SHA256 = "0efa59bd969170149136a494c735d2fabad3bddf28345c0d3435e9b337be8bbe"
+
+
+def _pem_blocks(data: bytes) -> list[bytes]:
+    out, cur = [], []
+    for line in data.decode("ascii", "ignore").splitlines():
+        if "BEGIN CERTIFICATE" in line:
+            cur = [line]
+        elif cur:
+            cur.append(line)
+            if "END CERTIFICATE" in line:
+                out.append(("\n".join(cur) + "\n").encode("ascii"))
+                cur = []
+    return out
+
+
+def mijia_root_from(data: bytes | str | None) -> bytes:
+    """The Mijia Root PEM if ``data`` (one PEM or a bundle) contains it, else b""."""
+    if not data:
+        return b""
+    raw = data.encode("ascii", "ignore") if isinstance(data, str) else data
+    for block in _pem_blocks(raw):
+        try:
+            der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+        except ValueError:
+            continue
+        if hashlib.sha256(der).hexdigest() == MIJIA_ROOT_DER_SHA256:
+            return block
+    return b""
+
+
+def _read_small(path: str, limit: int = 64 * 1024) -> bytes:
+    with open(path, "rb") as f:
+        return f.read(limit)
+
+
+def ha_xiaomi_home_ca_paths(config_dir: str) -> list[str]:
+    """Where an existing official integration on the same HA keeps its copy of the root."""
+    return [os.path.join(config_dir, ".storage", "xiaomi_home", "cert", "mihome_ca.cert")]
+
+
 class PinningCertProvider:
     """Async ``get_certs()`` for the central transport: client cert from ``base``, CA from
     ``ca_pem`` (options) or the stored pin for the hub, else pinned on first contact."""
@@ -199,8 +243,10 @@ class PinningCertProvider:
     def __init__(self, base: Any, *, hubs: Iterable[Mapping[str, Any]] = (), ca_pem: str | bytes | None = None,
                  pins: dict[str, dict[str, str]] | None = None,
                  persist: Callable[[str, Any], Any] | None = None,
-                 fetch: FetchFn | None = None, timeout: float = 5.0) -> None:
+                 fetch: FetchFn | None = None, timeout: float = 5.0,
+                 root_paths: Iterable[str] = ()) -> None:
         self._base = base
+        self._root_paths = [str(p) for p in root_paths]
         self._hubs = [dict(h) for h in hubs if h.get("host")]
         self._ca = _b(ca_pem)
         self.pins = pins if pins is not None else {}
@@ -228,11 +274,26 @@ class PinningCertProvider:
         bundle = await self._bundle()
         ca = self._ca or _b(getattr(bundle, "ca_pem", b""))
         if not ca:
+            ca = await self._known_root()
+        if not ca:
             ca = await self._pinned_ca(bundle)
         if not ca:
             raise CertsUnavailable("central hub CA unknown and no hub to pin")
         return CertBundle(ca_pem=ca, cert_pem=bundle.cert_pem, key_pem=bundle.key_pem,
                           client_id=getattr(bundle, "client_id", ""))
+
+    async def _known_root(self) -> bytes:
+        """The pinned Mijia Root from a local file (e.g. the official integration's copy)."""
+        for path in self._root_paths:
+            try:
+                data = await asyncio.to_thread(_read_small, path)
+            except OSError:
+                continue
+            pem = mijia_root_from(data)
+            if pem:
+                _LOG.info("central hub CA: Mijia Root found in a local file")
+                return pem
+        return b""
 
     async def _pinned_ca(self, bundle: Any) -> bytes:
         async with self._lock:
@@ -247,6 +308,9 @@ class PinningCertProvider:
                 except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
                     _LOG.info("central hub %s: certificate not fetched (%s)", host, type(exc).__name__)
                     continue
+                root = mijia_root_from(pem)
+                if root:   # the hub sent the known root: no trust-on-first-use needed
+                    return root
                 fp = fingerprint(pem)
                 self.pins[host] = {"ca_pem": pem.decode("ascii"), "sha256": fp}
                 _LOG.warning("central hub %s: pinned certificate sha256=%s (trust on first use)", host, fp)

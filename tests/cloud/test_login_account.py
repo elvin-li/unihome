@@ -113,7 +113,9 @@ async def test_sync_account_oauth_everything(cloud):
     assert cc is not None and cc.cn.startswith("mips.424242.") and cloud.signed_cns == [cc.cn]
     cert = x509.load_pem_x509_certificate(cc.cert_pem.encode())
     key = load_pem_private_key(cc.key_pem, None)
-    assert cert.public_key().public_numbers() == key.public_key().public_numbers()
+    from cryptography.hazmat.primitives import serialization as _s
+    _spki = lambda k: k.public_bytes(_s.Encoding.DER, _s.PublicFormat.SubjectPublicKeyInfo)
+    assert _spki(cert.public_key()) == _spki(key.public_key())
     r = repr(snap)
     for secret in [*snap.miio_tokens.values(), *snap.ble_bindkeys.values(), "PRIVATE KEY"]:
         assert secret not in r
