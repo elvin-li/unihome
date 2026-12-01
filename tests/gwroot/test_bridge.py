@@ -97,11 +97,11 @@ async def test_get_props_timeout_returns_error_code(bus, fake_mqtt):
     assert res[0].value is None and res[0].code == -1
 
 
-async def test_set_props_publishes_and_optimistic(bus, fake_mqtt):
+async def test_set_props_publishes_and_times_out_without_echo(bus, fake_mqtt):
     t = _transport(bus, fake_mqtt, devices=[DeviceInfo(did="lumi.w", model="m", protocol="zigbee")])
     await t.start()
     res = await t.set_props([PropValue(key=PropKey("lumi.w", 2, 1), value=True)])
-    assert res[0].value is True and res[0].code == 0
+    assert res[0].value is True and res[0].code == -704001  # G2: no echo is not success
     sent = json.loads(fake_mqtt.published[-1][1])
     assert sent["cmd"] == "write" and sent["mi_spec"][0]["value"] is True
 

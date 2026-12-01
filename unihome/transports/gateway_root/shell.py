@@ -16,7 +16,9 @@ logged. Tests use loopback fakes, never a real host.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import re
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -26,6 +28,33 @@ _LOG = logging.getLogger(__name__)
 _IAC = 255
 _DONT, _DO, _WONT, _WILL = 254, 253, 252, 251
 _SB, _SE = 250, 240
+
+
+_HOSTNAME_RE = re.compile(
+    r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+)
+_USER_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")
+
+
+def validate_host(host: str) -> str:
+    """Accept an IP literal or a plain DNS hostname; never a string that could
+    be parsed as a command-line option (e.g. ``-oProxyCommand=...``)."""
+    if not isinstance(host, str) or not host:
+        raise ValueError("bad host")
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    if not _HOSTNAME_RE.fullmatch(host):
+        raise ValueError("bad host: expected an IP literal or hostname")
+    return host
+
+
+def validate_username(username: str) -> str:
+    if not isinstance(username, str) or not _USER_RE.fullmatch(username):
+        raise ValueError("bad username")
+    return username
 
 
 @dataclass(slots=True)
@@ -224,9 +253,9 @@ class SshShell:
             "-o", "BatchMode=yes",
         ),
     ) -> None:
-        self.host = host
+        self.host = validate_host(host)
         self.port = port
-        self.username = username
+        self.username = validate_username(username)
         self.ssh_path = ssh_path
         self.options = options
 
@@ -234,10 +263,16 @@ class SshShell:
         return None
 
     async def run(self, command: str, *, timeout: float = 15.0) -> ShellResult:
+        host = validate_host(self.host)
+        user = validate_username(self.username)
+        port = int(self.port)
+        if not 0 < port < 65536:
+            raise ValueError("bad port")
+        dest = f"{user}@{host}"
         argv = [
-            self.ssh_path, "-p", str(self.port),
+            self.ssh_path, "-p", str(port),
             *self.options,
-            f"{self.username}@{self.host}", command,
+            "--", dest, command,
         ]
         proc = await asyncio.create_subprocess_exec(
             *argv,

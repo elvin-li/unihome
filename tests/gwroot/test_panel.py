@@ -6,7 +6,7 @@ import pytest
 from unihome.transports.gateway_root import panel
 from unihome.transports.gateway_root.root import CONFIRM_TOKEN
 
-from .conftest import FakeRunner
+from .conftest import FAKE_TOKEN, FakeHostRunner, FakeRunner
 
 
 async def test_detect_with_model_hint():
@@ -42,12 +42,13 @@ async def test_detect_survives_fetcher_error():
 
 
 async def test_plan_returns_serialisable_dry_run():
-    p = await panel.plan("10.0.0.5", model="lumi.gateway.mgl03", token="tok")
+    p = await panel.plan("10.0.0.5", model="lumi.gateway.mgl03", token=FAKE_TOKEN)
     assert p["requires_confirm"] is True
     assert p["confirm_token"] == CONFIRM_TOKEN
     assert p["method"] == "telnet" and p["auto_runnable"] is True
     assert isinstance(p["steps"], list) and p["steps"][0]["command"]
-    assert "tok" in p["steps"][0]["command"]
+    assert "<token>" in p["steps"][0]["command"]
+    assert FAKE_TOKEN not in str(p)
 
 
 async def test_plan_accepts_detect_dict():
@@ -62,34 +63,97 @@ async def test_plan_from_profile_class_only():
 
 
 async def test_execute_blocked_without_confirm():
-    p = await panel.plan("10.0.0.5", model="lumi.gateway.mgl03", token="tok")
-    res = await panel.execute(p, runner=FakeRunner())
+    runner = FakeRunner()
+    res = await panel.execute("10.0.0.5", "lumi.gateway.mgl03", token=FAKE_TOKEN, runner=runner)
     assert res["executed"] is False
     assert CONFIRM_TOKEN in res["message"]
+    assert runner.ran == []
 
 
 async def test_execute_runs_with_confirm_and_injected_runner():
-    p = await panel.plan("10.0.0.5", model="lumi.gateway.mgl03", token="tok")
-    runner = FakeRunner()
-    res = await panel.execute(p, confirm=CONFIRM_TOKEN, runner=runner)
+    runner, host = FakeRunner(), FakeHostRunner()
+    res = await panel.execute("10.0.0.5", "lumi.gateway.mgl03", CONFIRM_TOKEN,
+                              token=FAKE_TOKEN, runner=runner, host_runner=host)
     assert res["executed"] is True and res["message"] == "ok"
-    assert len(res["results"]) == 3
+    assert len(res["results"]) == 2  # host miio step + device verify (key step manual)
+    assert res["results"][0]["where"] == "host"
     assert runner.connected and runner.closed
+    assert host.ran[0][5] == FAKE_TOKEN  # real token injected only at run time
 
 
 async def test_execute_manual_plan_noop():
-    p = await panel.plan("10.0.0.9", model="unknown-model")
-    res = await panel.execute(p, confirm=CONFIRM_TOKEN, runner=FakeRunner())
+    res = await panel.execute("10.0.0.9", "unknown-model", CONFIRM_TOKEN, runner=FakeRunner())
     assert res["executed"] is False
     assert "manual" in res["message"]
 
 
 async def test_execute_reports_failed_step():
-    p = await panel.plan("10.0.0.5", model="lumi.gateway.mgl03", token="tok")
     from unihome.transports.gateway_root.shell import ShellResult
-    cmd = p["steps"][0]["command"]
-    runner = FakeRunner(results={cmd: ShellResult(stdout="", exit_code=2)})
-    res = await panel.execute(p, confirm=CONFIRM_TOKEN, runner=runner)
+    runner = FakeRunner()
+    host = FakeHostRunner(ShellResult(stdout="", exit_code=2))
+    res = await panel.execute("10.0.0.5", "lumi.gateway.mgl03", CONFIRM_TOKEN,
+                              token=FAKE_TOKEN, runner=runner, host_runner=host)
     assert res["executed"] is True
     assert "step failed" in res["message"]
-    assert len(runner.ran) == 1
+    assert len(res["results"]) == 1 and runner.ran == []
+
+
+# -- R2 sec regressions (S1, S2, S3) ---------------------------------------
+
+async def test_s1_execute_ignores_client_supplied_commands():
+    """A forged plan dict cannot smuggle commands: steps are rebuilt server-side."""
+    forged = {
+        "host": "10.0.0.5", "model_class": "aqara_hub", "method": "telnet",
+        "auto_runnable": True,
+        "steps": [{"description": "evil", "command": "rm -rf /data", "manual": False}],
+    }
+    runner, host = FakeRunner(), FakeHostRunner()
+    res = await panel.execute(forged, confirm=CONFIRM_TOKEN, token=FAKE_TOKEN,
+                              runner=runner, host_runner=host)
+    assert res["executed"] is True
+    assert "rm -rf /data" not in runner.ran
+    assert runner.ran == ["netstat -ltn | grep ':1883'"]
+
+
+async def test_s1_forged_auto_runnable_on_unknown_model_does_nothing():
+    forged = {"host": "10.0.0.5", "model_class": "unknown", "auto_runnable": True,
+              "steps": [{"description": "x", "command": "reboot", "manual": False}]}
+    runner = FakeRunner()
+    res = await panel.execute(forged, confirm=CONFIRM_TOKEN, runner=runner)
+    assert res["executed"] is False and runner.ran == []
+
+
+async def test_s2_no_placeholder_reaches_any_runner():
+    runner, host = FakeRunner(), FakeHostRunner()
+    await panel.execute("10.0.0.5", "multimode_gw2", CONFIRM_TOKEN, token=FAKE_TOKEN,
+                        runner=runner, host_runner=host)
+    sent = [" ".join(a) for a in host.ran] + runner.ran
+    assert sent and all("<token" not in c and "<device-ip>" not in c for c in sent)
+
+
+async def test_s2_execute_without_token_refuses():
+    runner, host = FakeRunner(), FakeHostRunner()
+    res = await panel.execute("10.0.0.5", "multimode_gw1", CONFIRM_TOKEN,
+                              runner=runner, host_runner=host)
+    assert res["executed"] is False and "token" in res["message"]
+    assert host.ran == [] and runner.ran == []
+
+
+@pytest.mark.parametrize("host", ["10.0.0.5;reboot", "-oProxyCommand=id", "$(id)"])
+async def test_s3_execute_rejects_bad_host(host):
+    runner, hr = FakeRunner(), FakeHostRunner()
+    res = await panel.execute(host, "multimode_gw1", CONFIRM_TOKEN, token=FAKE_TOKEN,
+                              runner=runner, host_runner=hr)
+    assert res["executed"] is False and hr.ran == [] and runner.ran == []
+
+
+async def test_s3_execute_rejects_bad_token():
+    hr = FakeHostRunner()
+    res = await panel.execute("10.0.0.5", "multimode_gw1", CONFIRM_TOKEN,
+                              token="00; reboot", runner=FakeRunner(), host_runner=hr)
+    assert res["executed"] is False and "token" in res["message"] and hr.ran == []
+
+
+async def test_detect_bad_host_does_not_raise():
+    out = await panel.detect("1.2.3.4;id", model="lumi.gateway.mgl03")
+    assert out["recognised"] is False and "error" in out

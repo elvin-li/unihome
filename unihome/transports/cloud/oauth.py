@@ -81,10 +81,13 @@ class OAuthClient(_SessionOwner):
         return f"{self.endpoints.account_base}/oauth2/authorize?{urlencode(q)}"
 
     async def exchange_code(self, code: str, *, state: str | None = None) -> None:
-        if self._state is not None and state is not None and state != self._state:
+        # Fail closed: a code is accepted only for a state we issued (CSRF).
+        expected = self._state
+        if (expected is None or not isinstance(state, str)
+                or not secrets.compare_digest(state.encode(), expected.encode())):
             raise AuthError("OAuth state mismatch")
+        self._state = None  # one use: a replayed code/state pair is refused
         await self._token_request({"code": code})
-        self._state = None
 
     # ---- token lifecycle ----
     async def _load(self) -> None:

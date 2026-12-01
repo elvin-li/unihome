@@ -76,3 +76,35 @@ async def test_ssh_subprocess(tmp_path):
     await shell.close()
     assert res.exit_code == 0
     assert "ok:" in res.stdout and "root@10.0.0.9" in res.stdout and "id" in res.stdout
+
+
+# -- R2 sec regression (S4) -------------------------------------------------
+
+@pytest.mark.parametrize("host", ["-oProxyCommand=touch /tmp/x", "a b", "10.0.0.9;id", "", "-p"])
+def test_s4_ssh_rejects_option_like_host(host):
+    with pytest.raises(ValueError):
+        SshShell(host)
+
+
+@pytest.mark.parametrize("user", ["-oProxyCommand=x", "root@evil", "a b", ""])
+def test_s4_ssh_rejects_bad_username(user):
+    with pytest.raises(ValueError):
+        SshShell("10.0.0.9", username=user)
+
+
+async def test_s4_ssh_puts_double_dash_before_destination(tmp_path):
+    script = tmp_path / "fakessh.sh"
+    script.write_text('#!/bin/sh\nfor a in "$@"; do echo "[$a]"; done\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    shell = SshShell("gw-1.lan", ssh_path=str(script))
+    res = await shell.run("id")
+    lines = res.stdout.splitlines()
+    i = lines.index("[--]")
+    assert lines[i + 1] == "[root@gw-1.lan]" and lines[i + 2] == "[id]"
+
+
+async def test_s4_ssh_revalidates_mutated_host(tmp_path):
+    shell = SshShell("10.0.0.9", ssh_path="/nonexistent")
+    shell.host = "-oProxyCommand=id"
+    with pytest.raises(ValueError):
+        await shell.run("id")

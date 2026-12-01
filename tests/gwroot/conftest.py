@@ -74,6 +74,22 @@ class FakeRunner:
         self.closed = True
 
 
+FAKE_TOKEN = "0123456789abcdef0123456789abcdef"  # obvious fake, 32 hex
+FAKE_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAFAKEFAKEFAKEFAKE uh@test"
+
+
+class FakeHostRunner:
+    """HostRunner that records argv lists instead of executing anything."""
+
+    def __init__(self, result: ShellResult | None = None) -> None:
+        self.result = result or ShellResult(stdout="ok", exit_code=0)
+        self.ran: list[tuple[str, ...]] = []
+
+    async def run_argv(self, argv, *, timeout: float = 30.0) -> ShellResult:
+        self.ran.append(tuple(argv))
+        return self.result
+
+
 @pytest.fixture
 def fake_mqtt() -> FakeMqttClient:
     return FakeMqttClient()

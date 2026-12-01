@@ -44,7 +44,8 @@ async def test_authorize_url_and_code_exchange(cloud):
 async def test_bad_code_is_auth_error(cloud):
     c = make_client(cloud)
     with pytest.raises(AuthError):
-        await c.exchange_code("nope")
+        c.authorize_url(state="st0")
+        await c.exchange_code("nope", state="st0")
     with pytest.raises(AuthError):
         await c.access_token()
     await c.close()
@@ -54,7 +55,8 @@ async def test_refresh_when_near_expiry(cloud):
     clock = Clock()
     store = MemoryTokenStore()
     c = make_client(cloud, store, clock)
-    await c.exchange_code("fake-code")
+    c.authorize_url(state="st0")
+    await c.exchange_code("fake-code", state="st0")
     first = await c.access_token()
     assert await c.access_token() == first and len(cloud.token_calls) == 1
     clock.t += 3600 - 100  # inside refresh margin
@@ -68,7 +70,8 @@ async def test_refresh_when_near_expiry(cloud):
 async def test_token_restored_from_store(cloud):
     s = MemoryTokenStore()
     c1 = make_client(cloud, s)
-    await c1.exchange_code("fake-code")
+    c1.authorize_url(state="st0")
+    await c1.exchange_code("fake-code", state="st0")
     await c1.close()
     c2 = make_client(cloud, s)
     assert await c2.access_token() == cloud.access_token
@@ -78,7 +81,8 @@ async def test_token_restored_from_store(cloud):
 
 async def logged_in(cloud):
     c = make_client(cloud)
-    await c.exchange_code("fake-code")
+    c.authorize_url(state="st0")
+    await c.exchange_code("fake-code", state="st0")
     return c
 
 
@@ -142,3 +146,41 @@ async def test_start_survives_failure(cloud):
     await t.start()
     assert t.devices == {} and t.health.errors == 1
     await t.stop()
+
+
+# -- R2 sec regression (S8): exchange_code fails closed on state ------------
+
+async def test_s8_missing_state_is_refused(cloud):
+    c = make_client(cloud)
+    c.authorize_url(state="st1")
+    with pytest.raises(AuthError):
+        await c.exchange_code("fake-code")
+    assert cloud.token_calls == []
+    await c.close()
+
+
+async def test_s8_no_issued_state_is_refused(cloud):
+    c = make_client(cloud)
+    with pytest.raises(AuthError):
+        await c.exchange_code("fake-code", state="anything")
+    assert cloud.token_calls == []
+    await c.close()
+
+
+async def test_s8_state_is_single_use(cloud):
+    c = make_client(cloud)
+    c.authorize_url(state="st1")
+    await c.exchange_code("fake-code", state="st1")
+    with pytest.raises(AuthError):
+        await c.exchange_code("fake-code", state="st1")
+    assert len(cloud.token_calls) == 1
+    await c.close()
+
+
+async def test_s8_wrong_state_keeps_pending_login(cloud):
+    c = make_client(cloud)
+    c.authorize_url(state="st1")
+    with pytest.raises(AuthError):
+        await c.exchange_code("fake-code", state="forged")
+    await c.exchange_code("fake-code", state="st1")  # the real redirect still works
+    await c.close()

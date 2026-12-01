@@ -30,6 +30,12 @@ _PINGREQ = 0xC0
 _PINGRESP = 0xD0
 _DISCONNECT = 0xE0
 
+MAX_PACKET = 1 << 20  # 1 MiB: far above any gateway message, bounds buffering
+
+
+class MqttProtocolError(ConnectionError):
+    """Malformed or oversized packet from the broker; the connection is dropped."""
+
 
 @runtime_checkable
 class MqttClient(Protocol):
@@ -44,6 +50,10 @@ class MqttClient(Protocol):
     async def publish(self, topic: str, payload: bytes, *, qos: int = 0) -> None: ...
 
     async def disconnect(self) -> None: ...
+
+    # Optional: ``on_close(cb)`` registers a no-arg callback fired once when the
+    # connection is lost (not on a deliberate ``disconnect``). The bridge uses it
+    # via ``getattr`` so simple fakes need not implement it.
 
 
 def _encode_remaining_length(n: int) -> bytes:
@@ -90,11 +100,18 @@ class AsyncMqttClient:
         self._ping_task: asyncio.Task | None = None
         self._pid = 0
         self._lock = asyncio.Lock()
+        self._close_cb: Callable[[], None] | None = None
+        self._closing = False
 
     def on_message(self, handler: MessageHandler) -> None:
         self._handler = handler
 
+    def on_close(self, cb: Callable[[], None]) -> None:
+        """Call ``cb`` once when the broker connection is lost."""
+        self._close_cb = cb
+
     async def connect(self) -> None:
+        self._closing = False
         self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
         payload = _encode_string(self.client_id)
         flags = 0x02  # clean session
@@ -128,6 +145,7 @@ class AsyncMqttClient:
         await self._send(_PUBLISH, body)
 
     async def disconnect(self) -> None:
+        self._closing = True
         for task in (self._ping_task, self._read_task):
             if task:
                 task.cancel()
@@ -158,16 +176,19 @@ class AsyncMqttClient:
     async def _read_remaining_length(self) -> int:
         mult = 1
         value = 0
-        while True:
+        for _ in range(4):  # MQTT allows at most 4 length bytes
             b = (await self._read_exact(1))[0]
             value += (b & 0x7F) * mult
             if not (b & 0x80):
                 return value
             mult *= 128
+        raise MqttProtocolError("malformed remaining length")
 
     async def _read_packet(self) -> tuple[int, bytes]:
         head = (await self._read_exact(1))[0]
         length = await self._read_remaining_length()
+        if length > MAX_PACKET:
+            raise MqttProtocolError("packet too large")
         body = await self._read_exact(length) if length else b""
         return head, body
 
@@ -186,10 +207,36 @@ class AsyncMqttClient:
             _LOG.warning("MQTT reader loop ended: connection closed")
         except Exception:  # pragma: no cover
             _LOG.exception("MQTT reader loop crashed")
+        self._lost()
+
+    def _lost(self) -> None:
+        """Tear down after an unexpected close and tell the owner once."""
+        if self._closing:
+            return
+        self._closing = True
+        if self._ping_task is not None:
+            self._ping_task.cancel()
+            self._ping_task = None
+        if self._writer is not None:
+            try:
+                self._writer.close()
+            except Exception:  # pragma: no cover
+                pass
+        self._reader = self._writer = None
+        cb = self._close_cb
+        if cb is not None:
+            try:
+                cb()
+            except Exception:  # pragma: no cover
+                _LOG.exception("MQTT on_close callback failed")
 
     async def _dispatch_publish(self, head: int, body: bytes) -> None:
         qos = (head & 0x06) >> 1
+        if len(body) < 2:
+            return
         tlen = int.from_bytes(body[:2], "big")
+        if 2 + tlen > len(body):
+            return  # truncated topic: drop the packet
         topic = body[2 : 2 + tlen].decode("utf-8", "replace")
         offset = 2 + tlen
         if qos > 0:

@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping
+import random
+import time
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
@@ -42,6 +44,7 @@ ResMap = Mapping[str, tuple[int, int]]
 DEFAULT_SUB_TOPICS = ("zigbee/recv", "miio/report")
 DEFAULT_ZIGBEE_SEND = "zigbee/send"
 DEFAULT_MIIO_SEND = "miio/command"
+CODE_TIMEOUT = -704001  # no confirmation from the gateway in time (local code)
 
 
 @dataclass(slots=True)
@@ -58,6 +61,9 @@ class GatewayRootConfig:
     res_map: ResMap | None = None
     get_timeout: float = 3.0
     set_timeout: float = 3.0
+    cache_ttl: float = 30.0          # G3: cached props older than this are re-read
+    reconnect_min: float = 1.0       # G1: backoff bounds after a lost broker connection
+    reconnect_max: float = 60.0
 
 
 class MqttBridge:
@@ -69,19 +75,93 @@ class MqttBridge:
         self.config = config
         self.devices: dict[str, DeviceInfo] = {d.did: d for d in config.devices}
         self.cache: dict[tuple[str, int, int], PropValue] = {}
+        self.cache_ts: dict[tuple[str, int, int], float] = {}
+        self.clock: Callable[[], float] = time.monotonic
         self.connected = False
+        self.on_state: Callable[[bool], None] | None = None  # transport health hook
+        self._stopping = False
+        self._reconnect_task: asyncio.Task | None = None
+        self.reconnects = 0
 
     async def start(self) -> None:
+        self._stopping = False
         self.client.on_message(self._on_message)
-        await self.client.connect()
-        await self.client.subscribe(list(self.config.subscribe_topics))
-        self.connected = True
+        hook = getattr(self.client, "on_close", None)
+        if callable(hook):
+            hook(self._on_lost)
+        await self._open()
         if self.devices:
             self.bus.publish(DEVICES, (TransportKind.GATEWAY_ROOT, list(self.devices.values())))
 
+    async def _open(self) -> None:
+        await self.client.connect()
+        await self.client.subscribe(list(self.config.subscribe_topics))
+        self._set_connected(True)
+
     async def stop(self) -> None:
-        self.connected = False
+        self._stopping = True
+        task, self._reconnect_task = self._reconnect_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._set_connected(False)
         await self.client.disconnect()
+
+    def fresh(self, tup: tuple[str, int, int]) -> bool:
+        """True when a cached value exists and is younger than ``cache_ttl``."""
+        ts = self.cache_ts.get(tup)
+        if ts is None or tup not in self.cache:
+            return False
+        return (self.clock() - ts) < self.config.cache_ttl
+
+    def _set_connected(self, value: bool) -> None:
+        self.connected = value
+        if self.on_state is not None:
+            self.on_state(value)
+
+    # -- G1: lost connection -> offline + backoff reconnect ----------------
+    def _on_lost(self) -> None:
+        if self._stopping or not self.connected:
+            return
+        _LOG.warning("gateway_root broker connection lost; reconnecting")
+        self._set_connected(False)
+        was_online = [d for d in self.devices.values() if d.online is not False]
+        for dev in self.devices.values():
+            dev.online = False
+            self.bus.publish(AVAILABILITY, (dev.did, False, TransportKind.GATEWAY_ROOT))
+        self.cache.clear()
+        self.cache_ts.clear()
+        if self._reconnect_task is None or self._reconnect_task.done():
+            self._reconnect_task = asyncio.get_running_loop().create_task(
+                self._reconnect([d.did for d in was_online]))
+
+    async def _reconnect(self, restore: list[str]) -> None:
+        delay = self.config.reconnect_min
+        while not self._stopping:
+            await asyncio.sleep(delay * (0.8 + 0.4 * random.random()))
+            if self._stopping:
+                return
+            try:
+                await self.client.disconnect()
+            except Exception:  # pragma: no cover - best effort cleanup
+                pass
+            try:
+                await self._open()
+            except Exception as exc:
+                _LOG.info("gateway_root reconnect failed: %s", type(exc).__name__)
+                delay = min(delay * 2, self.config.reconnect_max)
+                continue
+            self.reconnects += 1
+            for did in restore:
+                dev = self.devices.get(did)
+                if dev is not None and dev.online is not True:
+                    dev.online = True
+                    self.bus.publish(AVAILABILITY, (did, True, TransportKind.GATEWAY_ROOT))
+            _LOG.info("gateway_root broker reconnected")
+            return
 
     async def publish(self, topic: str, payload: bytes) -> None:
         await self.client.publish(topic, payload)
@@ -112,7 +192,9 @@ class MqttBridge:
             self.bus.publish(EVENT, ev)
 
     def _emit_prop(self, pv: PropValue) -> None:
-        self.cache[(pv.key.did, pv.key.siid, pv.key.piid)] = pv
+        tup = (pv.key.did, pv.key.siid, pv.key.piid)
+        self.cache[tup] = pv
+        self.cache_ts[tup] = self.clock()
         self._touch(pv.key.did)
         self.bus.publish(PROP, pv)
 
@@ -150,22 +232,30 @@ class GatewayRootTransport(Transport):
             )
             self.bridge = MqttBridge(bus, client, self.config)
         self.health = TransportHealth(kind=self.kind)
+        self.bridge.on_state = self._on_bridge_state
+
+    def _on_bridge_state(self, connected: bool) -> None:
+        self.health.connected = connected
+        self.health.state = "connected" if connected else "connecting"
+        if not connected:
+            self.health.last_error = "broker connection lost"
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
         await self.bridge.start()
-        self.health.connected = True
+        self.health.connected = self.bridge.connected
 
     async def stop(self) -> None:
         await self.bridge.stop()
         self.health.connected = False
+        self.health.state = "idle"
 
     # -- discovery ---------------------------------------------------------
     async def list_devices(self) -> list[DeviceInfo]:
         return list(self.bridge.devices.values())
 
     def can_reach(self, did: str) -> bool:
-        return did in self.bridge.devices
+        return self.bridge.connected and did in self.bridge.devices
 
     # -- control -----------------------------------------------------------
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
@@ -173,7 +263,7 @@ class GatewayRootTransport(Transport):
         if not keys:
             return []
         self._require_connected()
-        pending = [k for k in keys if (k.did, k.siid, k.piid) not in self.bridge.cache]
+        pending = [k for k in keys if not self.bridge.fresh((k.did, k.siid, k.piid))]
         if pending:
             collected = await self._request_and_collect(pending, self.config.get_timeout)
         else:
@@ -198,17 +288,26 @@ class GatewayRootTransport(Transport):
                 raise NotSupported(f"{v.key.did} is a BLE sensor; not writable via gateway")
             by_did.setdefault(v.key.did, []).append(v)
         want = {(v.key.did, v.key.siid, v.key.piid): v for v in values}
-        for did, vs in by_did.items():
-            await self.bridge.publish(self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
-        echoes = await self._collect(set(want), self.config.set_timeout)
+        # G2: listen before publishing so an echo during publish() is not lost
+        collector, unsub = self._start_collect(set(want), self.config.set_timeout)
+        try:
+            for did, vs in by_did.items():
+                await self.bridge.publish(
+                    self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
+        except BaseException:
+            unsub()
+            collector.cancel()
+            raise
+        echoes = await collector
         out: list[PropValue] = []
         for v in values:
             tup = (v.key.did, v.key.siid, v.key.piid)
             echo = echoes.get(tup)
             if echo is not None:
                 out.append(echo)
-            else:  # no confirmation seen; report the requested write optimistically
-                out.append(PropValue(key=v.key, value=v.value, code=0, source=self.kind))
+            else:  # no confirmation: a timeout, so the router can count it and fail over
+                out.append(PropValue(key=v.key, value=v.value, code=CODE_TIMEOUT,
+                                     source=self.kind))
         return out
 
     async def call_action(self, call: ActionCall) -> dict:
@@ -239,21 +338,32 @@ class GatewayRootTransport(Transport):
             if self._is_ble(k.did):
                 continue  # BLE is push-only; cache serves it
             by_did.setdefault(k.did, []).append(k)
-        want = {(k.did, k.siid, k.piid) for k in keys}
+        # BLE is push-only: never wait for a reply that cannot come
+        want = {(k.did, k.siid, k.piid) for ks in by_did.values() for k in ks}
         # subscribe before publishing so no reply is missed
-        collector_task = asyncio.ensure_future(self._collect(want, timeout))
-        await asyncio.sleep(0)  # let the collector install its subscription
-        for did, ks in by_did.items():
-            await self.bridge.publish(self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
-        return await collector_task
+        collector, unsub = self._start_collect(want, timeout)
+        try:
+            for did, ks in by_did.items():
+                await self.bridge.publish(
+                    self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
+        except BaseException:
+            unsub()
+            collector.cancel()
+            raise
+        return await collector
 
-    async def _collect(
+    def _start_collect(
         self, want: set[tuple[str, int, int]], timeout: float
-    ) -> dict[tuple[str, int, int], PropValue]:
+    ) -> tuple[asyncio.Future[dict[tuple[str, int, int], PropValue]], Callable[[], None]]:
+        """Subscribe to PROP *now* (synchronously) and return a task that
+        resolves with the matching values once all arrived or on timeout."""
         got: dict[tuple[str, int, int], PropValue] = {}
+        loop = asyncio.get_running_loop()
         if not want:
-            return got
-        done = asyncio.get_running_loop().create_future()
+            f: asyncio.Future = loop.create_future()
+            f.set_result(got)
+            return f, lambda: None
+        done = loop.create_future()
 
         def _h(pv: PropValue) -> None:
             tup = (pv.key.did, pv.key.siid, pv.key.piid)
@@ -263,10 +373,16 @@ class GatewayRootTransport(Transport):
                     done.set_result(None)
 
         unsub = self.bus.subscribe(PROP, _h)
-        try:
-            await asyncio.wait_for(done, timeout)
-        except TimeoutError:
-            pass
-        finally:
-            unsub()
-        return got
+
+        async def _wait() -> dict[tuple[str, int, int], PropValue]:
+            try:
+                await asyncio.wait_for(done, timeout)
+            except TimeoutError:
+                pass
+            finally:
+                unsub()
+            return got
+
+        task = loop.create_task(_wait())
+        task.add_done_callback(lambda _t: unsub())  # also when cancelled before it ran
+        return task, unsub
