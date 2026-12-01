@@ -528,3 +528,23 @@ first rooted gateway, 1003 the Aqara LAN path, 1004 miio LAN, 1005 (cloud + BLE 
   adds them through the stack-factory hook. With the default `attempt_timeout` (10 s), a hub
   that hangs mid write costs 10 s per command for the first 3 commands before the circuit
   opens (writes are never cut by the adaptive read timeout, by design).
+
+## R8 lane `perf3`: name-match answers cached per (element, glob set)
+
+While entities are built, `customizes.names._hit(names, patterns)` runs for every spec element
+and every customization option. The element name sets are already shared frozensets
+(`_element_names`), so the answer for one (name set, glob tuple) pair is now cached
+(`_hit_cached`, LRU of 16384 entries, the same bound as `_element_names`, about 2.5 MB when
+full). Plain sets and lists skip the cache. Answers are checked against the one-regex-per-glob
+reference with hypothesis (`tests/perf3/test_hit_cache.py`).
+
+`python -m bench.scale --sizes 500,2000 --idle 0.2`, median of alternating runs (3 before,
+5 after), load 0.7-1.5 per core:
+
+| Devices | ready before | ready after | setup CPU before | setup CPU after | RSS after setup |
+| --- | --- | --- | --- | --- | --- |
+| 500 | 600 ms | 485 ms | 595 ms | 482 ms | 77.3 -> 77.4 MB |
+| 2000 | 2588 ms | 2283 ms | 2524 ms | 2165 ms | 136.5 -> 135.8 MB |
+
+The bench has two models (lights and plugs), so it never fills the cache; a home with many
+models gets fewer repeat hits, and the bound keeps the memory cost fixed.

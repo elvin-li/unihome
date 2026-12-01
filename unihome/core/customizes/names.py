@@ -94,8 +94,21 @@ def _compile_any(patterns: tuple[str, ...]) -> re.Pattern[str] | None:
     return re.compile("|".join(f"(?:{x})" for x in parts)) if parts else None
 
 
+@lru_cache(maxsize=16384)       # same bound as _element_names: about 2.5 MB when full
+def _hit_cached(names: frozenset[str], patterns: tuple[str, ...]) -> bool:
+    rx = _compile_any(patterns)
+    if rx is None:
+        return False
+    return any(rx.match(n) for n in names)
+
+
 def _hit(names: Iterable[str], patterns: Iterable[str]) -> bool:
-    rx = _compile_any(patterns if isinstance(patterns, tuple) else tuple(patterns))
+    pats = patterns if isinstance(patterns, tuple) else tuple(patterns)
+    if isinstance(names, frozenset):
+        # the name sets are shared per distinct element (see _element_names), so the answer
+        # for one (element, pattern list) pair is computed once and then looked up
+        return _hit_cached(names, pats)
+    rx = _compile_any(pats)
     if rx is None:
         return False
     return any(rx.match(n) for n in names)
