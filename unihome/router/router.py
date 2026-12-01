@@ -78,6 +78,8 @@ class TransportRouter:
         self._clock = clock
         self._transports: list[Transport] = []
         self._names: dict[int, str] = {}
+        self._prio: dict[int, int] = {}     # id(transport) -> per-instance priority override
+        self._prio: dict[int, int] = {}       # per-instance priority (add_transport(priority=))
         for t in transports:
             self.add_transport(t)
         self._breakers: dict[tuple[str, str], CircuitBreaker] = {}
@@ -89,11 +91,21 @@ class TransportRouter:
         self._unsub = bus.subscribe(AVAILABILITY, self._on_availability)
 
     # ------------------------------------------------------------ setup
-    def add_transport(self, t: Transport) -> None:
+    def add_transport(self, t: Transport, *, priority: int | None = None) -> None:
+        """Add a path. ``priority`` overrides the kind's priority for this instance only."""
         base = t.kind.value
         n = sum(1 for x in self._transports if x.kind == t.kind)
         self._names[id(t)] = base if n == 0 else f"{base}#{n + 1}"
         self._transports.append(t)
+        if priority is not None:
+            self._prio[id(t)] = int(priority)
+
+    def set_priority(self, t: Transport, priority: int | None) -> None:
+        """Change (or with None, drop) the per-instance priority of a path already added."""
+        if priority is None:
+            self._prio.pop(id(t), None)
+        else:
+            self._prio[id(t)] = int(priority)
 
     @property
     def transports(self) -> list[Transport]:
@@ -162,6 +174,13 @@ class TransportRouter:
         return None
 
     def _priority(self, t: Transport) -> int:
+        """Instance override, then ``config.transport_priority[name]``, then the kind's priority."""
+        p = self._prio.get(id(t))
+        if p is not None:
+            return p
+        by_name = self.config.transport_priority.get(self._names.get(id(t), ""))
+        if by_name is not None:
+            return by_name
         return self.config.priority.get(t.kind, 1000)
 
     # ------------------------------------------------------------ ordering

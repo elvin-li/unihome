@@ -475,7 +475,11 @@ class Stack:
             for t in new:
                 self.transports.append(t)
                 if self.router is not None:
-                    self.router.add_transport(t)
+                    prio = self.instance_priority.get(id(t))
+                    if prio is None:
+                        self.router.add_transport(t)
+                    else:
+                        self.router.add_transport(t, priority=prio)
                     if self.started:
                         await t.start()
                 added.append(t.kind)
@@ -511,13 +515,18 @@ class Stack:
 # ---- default collaborators (lazy imports of the other lanes) ------------------
 
 def _router_default(transports: list[Any], bus: EventBus, router_options: dict[str, Any],
-                    priorities: dict[TransportKind, int]) -> Any:
+                    priorities: dict[TransportKind, int],
+                    instance_priority: Mapping[int, int] | None = None) -> Any:
     mod = importlib.import_module("unihome.router")
     names = {f.name for f in dataclasses.fields(mod.RouterConfig)}
     kw = {k: v for k, v in router_options.items() if k in names and k != "priority"}
     cfg = mod.RouterConfig(**kw)
     cfg.priority = {**cfg.priority, **priorities}
-    return mod.TransportRouter(transports, bus, config=cfg)
+    router = mod.TransportRouter([], bus, config=cfg)
+    inst = instance_priority or {}
+    for t in transports:
+        router.add_transport(t, priority=inst.get(id(t)))
+    return router
 
 
 def _hub_default(bus: EventBus, router: Any, providers: Providers, hub_options: dict[str, Any]) -> Any:
@@ -554,7 +563,11 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
     priorities = {k: s.priority for k, s in stack.status.items()}
 
     try:
-        stack.router = (parts.router_factory or _router_default)(stack.transports, bus, opts["router"], priorities)
+        if parts.router_factory is None:
+            stack.router = _router_default(stack.transports, bus, opts["router"], priorities,
+                                           stack.instance_priority)
+        else:
+            stack.router = parts.router_factory(stack.transports, bus, opts["router"], priorities)
         stack.hub = (parts.hub_factory or _hub_default)(bus, stack.router, providers, opts["hub"])
     except ImportError as exc:
         raise RuntimeError(f"core/router modules are not installed: {exc}") from None

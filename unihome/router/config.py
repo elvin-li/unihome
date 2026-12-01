@@ -10,6 +10,8 @@ from unihome.core.types import DEFAULT_PRIORITY, TransportKind
 class RouterConfig:
     # ordering
     priority: dict[TransportKind, int] = field(default_factory=lambda: dict(DEFAULT_PRIORITY))
+    # per-instance override by router name ("gateway_root#2"); wins over ``priority``
+    transport_priority: dict[str, int] = field(default_factory=dict)
     faster_ratio: float = 2.0           # lower-priority path wins only if > ratio x faster
     min_samples: int = 3                # samples before a path's own latency is trusted
 
