@@ -19,6 +19,14 @@
       "no_host": "The discovered hub did not report an address."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "UniHome",
+        "description": "All settings (hubs, connection paths, cloud login, BLE keys, logs) are in the UniHome panel in the sidebar: {panel}. Submit closes this window and changes nothing."
+      }
+    }
+  },
   "selector": {
     "mode": {
       "options": {
@@ -92,7 +100,7 @@
     },
     "send_command": {
       "name": "Send raw command",
-      "description": "Send a raw miio method to a device on the LAN.",
+      "description": "Admins only: send a raw miio method to a device on the LAN.",
       "fields": {
         "did": {
           "name": "Device ID",
@@ -110,7 +118,7 @@
     },
     "request_api": {
       "name": "Cloud API request",
-      "description": "Admins only: raw request to the Xiaomi cloud API of the logged-in account.",
+      "description": "Admins only: request the Xiaomi cloud API of the logged-in account; only allow-listed paths.",
       "fields": {
         "path": {
           "name": "Path",
@@ -121,6 +129,49 @@
           "description": "Request body."
         }
       }
+    },
+    "get_token": {
+      "name": "Get device token",
+      "description": "Return the device's miio token, masked by default.",
+      "fields": {
+        "did": {
+          "name": "Device ID",
+          "description": "MIoT device id (did)."
+        },
+        "reveal": {
+          "name": "Reveal",
+          "description": "Return the full value (admins only); by default it is masked."
+        }
+      }
+    },
+    "get_bindkey": {
+      "name": "Get BLE key",
+      "description": "Return a BLE device's bindkey, masked by default.",
+      "fields": {
+        "did": {
+          "name": "Device ID",
+          "description": "MIoT device id (did)."
+        },
+        "reveal": {
+          "name": "Reveal",
+          "description": "Return the full value (admins only); by default it is masked."
+        }
+      }
+    },
+    "renew_devices": {
+      "name": "Renew devices",
+      "description": "Admins only: sync devices, rooms, tokens and keys from the cloud again with the saved login, then reload."
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "UniHome is not loaded"
+    },
+    "not_logged_in": {
+      "message": "Not logged in to the Xiaomi cloud"
+    },
+    "unknown_device": {
+      "message": "Unknown UniHome device"
     }
   }
 }
