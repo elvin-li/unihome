@@ -1,0 +1,297 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "UniHome",
+        "description": "選擇 UniHome 探索裝置的方式。其餘設定皆在側邊欄的 UniHome 面板中完成（{panel}）。",
+        "data": {
+          "mode": "接入方式"
+        }
+      },
+      "reauth_confirm": {
+        "title": "重新登入小米帳號",
+        "description": "小米雲端拒絕了已儲存的登入狀態。請用米家 App 掃描下方 QR Code 並在 App 中確認，再按提交。這段期間本機裝置仍可正常運作。\n\n![QR Code]({qr})\n\n手邊沒有相機？請在裝有米家 App 的手機上開啟 {url}。"
+      },
+      "cloud_qr": {
+        "title": "使用米家掃碼登入",
+        "description": "請用米家 App 掃描下方 QR Code 並在 App 中確認，再按提交。\n\n![QR Code]({qr})\n\n手邊沒有相機？請在裝有米家 App 的手機上開啟 {url}。也可以勾選「稍後於面板中登入」，之後再於 UniHome 面板登入。",
+        "data": {
+          "region": "帳號伺服器地區",
+          "skip_login": "稍後於面板中登入"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "請選擇其中一個選項。",
+      "scan_pending": "尚未確認。請掃描 QR Code 並在米家 App 中確認，再按一次提交。",
+      "qr_expired": "QR Code 已過期，已重新產生新的 QR Code。",
+      "login_failed": "登入未完成，已重新產生新的 QR Code。",
+      "cannot_connect": "無法連線至小米帳號伺服器。請檢查地區設定，或勾選「稍後於面板中登入」。"
+    },
+    "abort": {
+      "single_instance_allowed": "UniHome 已經設定完成，請開啟側邊欄的 UniHome 面板。",
+      "already_configured": "UniHome 已經設定完成。",
+      "no_host": "探索到的中樞閘道未提供位址。",
+      "reauth_successful": "已重新登入，雲端通道已恢復。",
+      "reauth_not_loaded": "UniHome 目前未執行，無法重新登入。請重新載入整合後再試。",
+      "cannot_connect": "無法連線至小米帳號伺服器，請稍後再試。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "UniHome",
+        "description": "所有設定（中樞、連線通道、雲端登入、藍牙金鑰、日誌）都在側邊欄的 UniHome 面板中：{panel}。按下提交會關閉此視窗，不會變更任何設定。"
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "cloud": "小米帳號登入（下一步掃描 QR Code）：自動匯入裝置、房間與金鑰",
+        "local": "僅限本機：不使用雲端帳號"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "中國大陸",
+        "de": "歐洲",
+        "sg": "新加坡",
+        "us": "美國",
+        "ru": "俄羅斯",
+        "i2": "印度"
+      }
+    }
+  },
+  "services": {
+    "set_property": {
+      "name": "設定屬性",
+      "description": "透過最快的連線路徑寫入一個 MIoT 屬性。",
+      "fields": {
+        "did": {
+          "name": "裝置 ID",
+          "description": "MIoT 裝置 ID（did）。"
+        },
+        "siid": {
+          "name": "服務 ID",
+          "description": "MIoT siid。"
+        },
+        "piid": {
+          "name": "屬性 ID",
+          "description": "MIoT piid。"
+        },
+        "value": {
+          "name": "值",
+          "description": "要寫入的值，將依裝置規格驗證。"
+        }
+      }
+    },
+    "get_property": {
+      "name": "讀取屬性",
+      "description": "讀取一個 MIoT 屬性並以回應傳回結果。",
+      "fields": {
+        "did": {
+          "name": "裝置 ID",
+          "description": "MIoT 裝置 ID（did）。"
+        },
+        "siid": {
+          "name": "服務 ID",
+          "description": "MIoT siid。"
+        },
+        "piid": {
+          "name": "屬性 ID",
+          "description": "MIoT piid。"
+        }
+      }
+    },
+    "call_action": {
+      "name": "執行動作",
+      "description": "執行一個 MIoT 動作。",
+      "fields": {
+        "did": {
+          "name": "裝置 ID",
+          "description": "MIoT 裝置 ID（did）。"
+        },
+        "siid": {
+          "name": "服務 ID",
+          "description": "MIoT siid。"
+        },
+        "aiid": {
+          "name": "動作 ID",
+          "description": "MIoT aiid。"
+        },
+        "params": {
+          "name": "參數",
+          "description": "依規格順序排列的輸入值清單。"
+        }
+      }
+    },
+    "send_command": {
+      "name": "傳送原始指令",
+      "description": "僅限管理員：向區域網路內的裝置傳送原始 miio 方法。",
+      "fields": {
+        "did": {
+          "name": "裝置 ID",
+          "description": "MIoT 裝置 ID（did）。"
+        },
+        "method": {
+          "name": "方法",
+          "description": "miio 方法名稱，例如 miIO.info。"
+        },
+        "params": {
+          "name": "參數",
+          "description": "方法參數。"
+        }
+      }
+    },
+    "request_api": {
+      "name": "雲端 API 請求",
+      "description": "僅限管理員：以已登入帳號呼叫小米雲端 API，僅允許白名單路徑。",
+      "fields": {
+        "path": {
+          "name": "路徑",
+          "description": "API 路徑，例如 /home/device_list。"
+        },
+        "data": {
+          "name": "資料",
+          "description": "請求內容。"
+        }
+      }
+    },
+    "get_token": {
+      "name": "取得裝置 token",
+      "description": "傳回裝置的 miio token，預設會遮罩。",
+      "fields": {
+        "did": {
+          "name": "裝置 ID",
+          "description": "MIoT 裝置 ID（did）。"
+        },
+        "reveal": {
+          "name": "顯示完整內容",
+          "description": "傳回完整值（僅限管理員）；預設僅顯示遮罩值。"
+        }
+      }
+    },
+    "get_bindkey": {
+      "name": "取得藍牙金鑰",
+      "description": "傳回藍牙裝置的 bindkey，預設會遮罩。",
+      "fields": {
+        "did": {
+          "name": "裝置 ID",
+          "description": "MIoT 裝置 ID（did）。"
+        },
+        "reveal": {
+          "name": "顯示完整內容",
+          "description": "傳回完整值（僅限管理員）；預設僅顯示遮罩值。"
+        }
+      }
+    },
+    "renew_devices": {
+      "name": "更新裝置清單",
+      "description": "僅限管理員：使用已儲存的登入狀態重新從雲端同步裝置、房間、token 與金鑰，並重新載入。"
+    },
+    "refresh_spec": {
+      "name": "重新整理規格",
+      "description": "僅限管理員：重新下載單一裝置（留空則為全部裝置）的 MIoT 規格與翻譯，並重建實體，實體 ID 維持不變。",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "裝置 ID；留空代表全部裝置"
+        }
+      }
+    },
+    "intelligent_speaker": {
+      "name": "智慧音箱：播報或執行文字",
+      "description": "讓小愛音箱朗讀文字（play）或將文字當作語音指令執行（execute）。UniHome 會依音箱規格自動挑選正確動作。",
+      "fields": {
+        "did": {
+          "name": "DID",
+          "description": "音箱裝置 ID"
+        },
+        "text": {
+          "name": "文字",
+          "description": "要朗讀或執行的內容（wake_up 不需要）"
+        },
+        "mode": {
+          "name": "模式",
+          "description": "play = 朗讀文字，execute = 執行語音指令，wake_up = 喚醒語音助理（不需要文字）"
+        },
+        "silent": {
+          "name": "靜默",
+          "description": "在音箱支援時，執行指令但不播報回覆"
+        }
+      }
+    },
+    "gateway_control": {
+      "name": "閘道：配對、移除、重啟",
+      "description": "控制已 root 的小米／Aqara 閘道。預設僅演練並傳回將要執行的內容；若要實際傳送，請關閉演練並在確認欄輸入動作名稱（重啟另需輸入 root 確認詞）。",
+      "fields": {
+        "action": {
+          "name": "動作",
+          "description": "pair = 開啟 Zigbee 配對，pair_stop = 關閉配對，remove = 移除 Zigbee 子裝置，reboot = 重新啟動閘道"
+        },
+        "gateway": {
+          "name": "閘道",
+          "description": "已 root 閘道的位址或 did（僅有一台閘道時可留空）"
+        },
+        "device": {
+          "name": "裝置",
+          "description": "要移除的 Zigbee 子裝置 did"
+        },
+        "seconds": {
+          "name": "秒數",
+          "description": "配對模式維持開啟的秒數"
+        },
+        "dry_run": {
+          "name": "演練",
+          "description": "僅顯示計畫內容（預設）"
+        },
+        "confirm": {
+          "name": "確認",
+          "description": "輸入動作名稱才會實際傳送"
+        },
+        "root_word": {
+          "name": "root 確認詞",
+          "description": "重新啟動（shell）時必填"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "UniHome 尚未載入"
+    },
+    "not_logged_in": {
+      "message": "尚未登入小米雲端"
+    },
+    "unknown_device": {
+      "message": "未知的 UniHome 裝置"
+    }
+  },
+  "issues": {
+    "login_expired": {
+      "title": "小米帳號登入已過期",
+      "description": "小米雲端不再接受已儲存的登入憑證，僅限雲端的裝置將停止更新，本機通道仍可正常使用。請前往 設定 > 裝置與服務，依 UniHome 的重新驗證提示掃描新的 QR Code。"
+    },
+    "central_unreachable": {
+      "title": "無法連線至小米中樞閘道",
+      "description": "UniHome 已超過一分鐘無法連線至小米中樞閘道（{count} 台）。經由它控制的裝置將改走其他可用路徑。請確認閘道電源正常且位於同一網路，恢復後此提示會自動消失。"
+    },
+    "cert_renewal_failed": {
+      "title": "中樞閘道憑證續期失敗",
+      "description": "UniHome 無法為小米中樞閘道續期用戶端憑證（{error}）。目前憑證到期後閘道將拒絕連線。請確認小米帳號登入狀態仍有效，續期成功後此提示會自動消失。"
+    }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "已載入",
+      "version": "版本",
+      "cloud": "小米雲端",
+      "paths_up": "可用通道",
+      "paths": "已連線通道",
+      "devices_online": "上線裝置",
+      "entities": "實體數"
+    }
+  }
+}

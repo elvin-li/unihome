@@ -86,6 +86,7 @@ for (const page of ["devices", "paths", "import", "hubs", "root", "cloud", "keys
     assert.doesNotMatch(html, /<b>x<\/b>|<i>hi<\/i>/, `${page} does not escape`);
   }
 }
+el._s.langPref = "en";
 el._s.expanded.add("1");
 assert.match(el._p_paths(), /data-a="pathset"/);
 // simple view: rooms -> cards, live controls only, one badge, no path picker
