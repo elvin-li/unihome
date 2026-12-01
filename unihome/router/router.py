@@ -359,11 +359,8 @@ class TransportRouter:
         lat = {id(t): self._latency(t, did, "p50", op) for t in group}
         ordered: list[Transport] = []
         remaining = list(group)
-        while remaining:
+        while len(remaining) > 1:
             best = remaining[0]
-            if len(remaining) == 1:
-                ordered.append(best)
-                break
             rb = lat[id(best)]
             for c in remaining[1:]:
                 rc = lat[id(c)]
@@ -374,7 +371,7 @@ class TransportRouter:
                 why[id(best)].append("faster")
             ordered.append(best)
             remaining.remove(best)
-        return ordered
+        return ordered + remaining
 
     def _push_fresh(self, t: Transport, did: str) -> bool:
         c = self.config
@@ -973,8 +970,13 @@ class TransportRouter:
                                "badge": None, "path": None, "kind": None,
                                "reason": _reason("no_path", None, None)}
         if main is not None:
+            rmain = main
+            rd = ops["read"]["paths"]
+            if op_used == "write" and rd and rd[0]["name"] == main["name"] and "push_fresh" in rd[0]["why"]:
+                # same path serves state by push: say so (writes never rank by push)
+                rmain = {**main, "why": [*main["why"], "push_fresh"]}
             out.update(badge="local" if main["local"] else "cloud", path=main["name"], kind=main["kind"],
-                       reason=_reason(op_used, main, ops))
+                       reason=_reason(op_used, rmain, ops))
         return out
 
     # ------------------------------------------------------------ metrics
