@@ -130,6 +130,7 @@ class CentralMipsTransport(Transport):
         self._devlist_known = False
         self._refresh_task: asyncio.Task | None = None
         self._changed: set[str] = set()
+        self._devlist_timeouts: int = 0
         self.endpoint: tuple[str, int] | None = None
 
     @property
@@ -198,7 +199,15 @@ class CentralMipsTransport(Transport):
                 else:
                     await asyncio.sleep(wait or self._rmax)
             else:
-                await asyncio.sleep(backoff.current())
+                if self._devlist_timeouts >= 2:
+                    wait = min(600.0, self._rmax * (2 ** min(4, self._devlist_timeouts - 1)))
+                    waiter = getattr(self.cert_provider, "wait_changed", None)
+                    if waiter is not None:
+                        await waiter(wait, since=self._cert_gen)
+                    else:
+                        await asyncio.sleep(wait)
+                else:
+                    await asyncio.sleep(backoff.current())
             try:
                 await self._connect_once()
                 backoff.reset()
@@ -484,9 +493,17 @@ class CentralMipsTransport(Transport):
             if self.config.devlist_timeout is not None
             else (max(self.request_timeout, 15.0) if self.request_timeout >= 5.0 else self.request_timeout)
         )
-        result = await self._request(P.M_DEVLIST, P.devlist_payload(), timeout=timeout)
+        try:
+            result = await self._request(P.M_DEVLIST, P.devlist_payload(), timeout=timeout)
+        except TransportError as exc:
+            if "timed out" in str(exc):
+                self._devlist_timeouts += 1
+                if self._devlist_timeouts >= 2:
+                    self.health.last_error = "proxy/getDevList timeout (idle hub or needs SSH fast-link)"
+            raise
         if not isinstance(result, dict) or "devList" not in result:
             raise TransportError("getDevList: reply has no devList")
+        self._devlist_timeouts = 0
         devs = _parse_devlist(result)
         self._apply_devices({d.did: d for d in devs})
         await self._sync_subscriptions()

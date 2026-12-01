@@ -222,7 +222,11 @@ class UniHomeRuntime:
         """Refresh devices that have no push transport every ``poll_interval`` s (0 = off)."""
         interval = int(self.options.get("poll_interval") or 0)
         if interval > 0 and self._poll_task is None:
-            self._poll_task = self.hass.async_create_task(self._poll_loop(interval))
+            bg = getattr(self.hass, "async_create_background_task", None)
+            if callable(bg):
+                self._poll_task = bg(self._poll_loop(interval), name="unihome_poll")
+            else:
+                self._poll_task = self.hass.async_create_task(self._poll_loop(interval))
 
     async def _poll_loop(self, interval: int) -> None:
         while True:

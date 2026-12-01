@@ -78,6 +78,9 @@ class _Dev:
     sub_busy: bool = False
     last_seen: float = 0.0
     dead_until: float = 0.0      # cooldown after repeated initial timeouts (non-miio host)
+    rpc_fails: int = 0
+    rpc_backoff_until: float = 0.0
+    batch_size: int = BATCH
     ka_task: Any = None
 
     def stamp(self, now: float) -> int:
@@ -276,7 +279,10 @@ class MiioLanTransport(Transport):
         dev = self._devs.get(did)
         if dev is None:
             return False
-        if dev.dead_until and time.monotonic() < dev.dead_until:
+        now = time.monotonic()
+        if dev.dead_until and now < dev.dead_until:
+            return False
+        if dev.rpc_backoff_until and now < dev.rpc_backoff_until:
             return False
         return True
 
@@ -516,12 +522,19 @@ class MiioLanTransport(Transport):
                         break  # the device may have run it already: never resend
                     continue
                 self._mark(dev, True)
+                dev.rpc_fails = 0
+                dev.rpc_backoff_until = 0.0
                 err = msg.get("error")
                 if err:
                     if isinstance(err, dict):
                         raise MiioError(int(err.get("code", -1)), str(err.get("message", "")))
                     raise MiioError(-1, str(err))
                 return msg.get("result")
+        dev.rpc_fails += 1
+        if dev.rpc_fails >= 3:
+            dev.rpc_backoff_until = time.monotonic() + min(
+                1800.0, 120.0 * (2 ** min(4, dev.rpc_fails - 3))
+            )
         self._mark(dev, False, last)
         raise TransportError(f"miio {dev.info.did}: no reply ({last})")
 
@@ -560,7 +573,8 @@ class MiioLanTransport(Transport):
         uniq = list(dict.fromkeys(keys))
         if dev.legacy:
             return await self._get_legacy(dev, uniq)
-        chunks = [uniq[i:i + BATCH] for i in range(0, len(uniq), BATCH)]
+        step = max(1, dev.batch_size)
+        chunks = [uniq[i:i + step] for i in range(0, len(uniq), step)]
         out: dict[PropKey, PropValue] = {}
         if dev.legacy is None and len(chunks) > 1:
             first = await self._get_chunk(dev, chunks.pop(0))
@@ -598,6 +612,10 @@ class MiioLanTransport(Transport):
             if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_map:
                 dev.legacy = True
                 return None
+            raise
+        except TransportError:
+            if len(chunk) > 4 and dev.last_hello is not None:
+                dev.batch_size = 4
             raise
         dev.legacy = False
         return self._match(dev, chunk, result, with_value=True)

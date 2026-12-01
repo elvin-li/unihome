@@ -351,3 +351,13 @@ async def test_stop_cancels_drop_task(tr, hub):
     await tr.stop()
     assert task is not None and task.done()
     assert tr._drop_task is None
+
+
+async def test_devlist_timeout_escalates_hint(tr, hub):
+    """Repeated proxy/getDevList timeouts record counter and suggest SSH fast-link."""
+    hub.mute.add("proxy/getDevList")
+    for _ in range(2):
+        with pytest.raises(TransportError):
+            await tr.list_devices()
+    assert tr._devlist_timeouts >= 2
+    assert "SSH fast-link" in tr.health.last_error

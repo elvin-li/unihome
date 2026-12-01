@@ -363,3 +363,28 @@ async def test_non_int_reply_id_ignored(bus, fake, bad_id):
         assert vals[0].value == 20
     finally:
         await t.stop()
+
+
+async def test_rpc_timeout_backoff_and_batch_stepdown(bus, fake):
+    """Repeated encrypted RPC timeouts cool down polling and shrink batch size."""
+    t = await make(bus, info(fake), timeout=0.05, retries=0)
+    try:
+        # First reply establishes last_hello; then mute encrypted RPC while hello still replies.
+        await t.get_props([PropKey(DID, 2, 2)])
+        dev = t._devs[DID]
+        assert dev.batch_size == 16
+
+        fake.mute_rpc = True if hasattr(fake, "mute_rpc") else False
+        fake.silent = True
+        for _ in range(3):
+            with pytest.raises(TransportError):
+                await t.get_props([PropKey(DID, 2, p) for p in range(1, 7)])
+        assert dev.batch_size == 4
+        assert dev.rpc_fails >= 3
+        assert dev.rpc_backoff_until > 0
+        assert t.can_reach(DID) is False
+        # Unencrypted keepalive/mark must NOT clear RPC cooldown.
+        t._mark(dev, True)
+        assert t.can_reach(DID) is False
+    finally:
+        await t.stop()

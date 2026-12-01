@@ -41,17 +41,6 @@ def _version() -> str:
 
 async def async_register_panel(hass: HomeAssistant) -> None:
     data = hass.data.setdefault(DOMAIN, {})
-    if not data.get("static_registered"):
-        from homeassistant.components.http import StaticPathConfig
-
-        await hass.http.async_register_static_paths(
-            [StaticPathConfig(PANEL_STATIC_URL, str(FRONTEND_DIR), True)]
-        )
-        data["static_registered"] = True
-    if data.get("panel_registered"):
-        return
-    from homeassistant.components import panel_custom
-
     exec_job = getattr(hass, "async_add_executor_job", None)
     if _VERSION is not None:
         ver = _VERSION
@@ -61,11 +50,23 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         import asyncio
 
         ver = await asyncio.to_thread(_version)
+    if not data.get("static_registered"):
+        from homeassistant.components.http import StaticPathConfig
+
+        await hass.http.async_register_static_paths([
+            StaticPathConfig(PANEL_STATIC_URL, str(FRONTEND_DIR), False),
+            StaticPathConfig(f"{PANEL_STATIC_URL}/{ver}", str(FRONTEND_DIR), True),
+        ])
+        data["static_registered"] = True
+    if data.get("panel_registered"):
+        return
+    from homeassistant.components import panel_custom
+
     await panel_custom.async_register_panel(
         hass,
         webcomponent_name=PANEL_ELEMENT,
         frontend_url_path=PANEL_URL_PATH,
-        module_url=f"{PANEL_STATIC_URL}/{PANEL_FILE}?v={ver}",
+        module_url=f"{PANEL_STATIC_URL}/{ver}/{PANEL_FILE}",
         sidebar_title=PANEL_TITLE,
         sidebar_icon=PANEL_ICON,
         require_admin=True,
