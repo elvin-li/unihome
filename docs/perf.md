@@ -548,3 +548,49 @@ reference with hypothesis (`tests/perf3/test_hit_cache.py`).
 
 The bench has two models (lights and plugs), so it never fills the cache; a home with many
 models gets fewer repeat hits, and the bound keeps the memory cost fixed.
+
+## R8 lane `perf3`: what hedged reads cost on 500 polled devices
+
+`python -m bench.hedge_fleet` (new). 500 devices, each with two local paths (gateway_root first,
+miio_lan behind it), polled one after the other the way `UniHomeRuntime.async_poll_once` does. Fake
+read latency per device class, seeded per device so every config sees the same delays:
+steady 90 % (3 ms +-25 %, no stalls), tail 6 % (5 % of reads stall 80 ms), slow 4 % (30 % of reads
+take 60 ms); miio 8 ms. 22 warm-up rounds, then 20 measured rounds = 10,000 polls per run, three
+configs alternating, 3 runs, box load average 40 to 60. Raw: `python -m bench.hedge_fleet --json`.
+
+| Config | reads sent (10,000 polls) | extra reads | hedges fired | CPU per poll, 3 runs (us) | median | extra CPU vs off |
+| --- | --- | --- | --- | --- | --- | --- |
+| `hedge_reads=False` | 10,000 | 0 | 0 | 383.6 / 412.4 / 381.5 | 383.6 | 0 |
+| `hedge_tail_ratio=0` (always arm) | 10,190 | **1.9 %** | 190 | 424.6 / 571.1 / 444.5 | 444.5 | +15.9 % |
+| default (tail-gated) | 10,127 | **1.27 %** | 127 | 398.2 / 438.6 / 381.9 | 398.2 | **+3.8 %** (pairs: +3.8, +6.4, +0.1) |
+
+Hedges by device class (second run): always-arm 67 steady / 37 tail / 131 slow; tail-gated
+**5 / 14 / 108**. The gate already keeps the hedge timer off steady paths; the 5 % extra reads
+quoted in R5 was the cost of arming every read, now 1.3 %.
+
+CPU unit costs (`--unit`, 2,000 reads x 3 alternating runs, same load, one device, the fake sleeps
+are identical across the rows being compared):
+
+| Read | CPU per read (us) | vs |
+| --- | --- | --- |
+| inline, 1 ms path | 235 | |
+| hedge armed, never fires | 288 | **+52** |
+| inline, 10 ms path | 365 | |
+| hedge fires every read | 629 | **+265** |
+
+Reading: an armed read costs about 52 us more, a fired hedge about 265 us more (a second task, a
+second attempt, a cancel). The default config arms the 10 % of devices with a measured tail and
+fires on 1.3 % of polls, so the router adds about 8 us per poll on average. On a 60 s poll
+interval with 500 devices that is 0.012 % of one core (the whole poll path costs 0.33 %; with
+always-arm it would be 0.05 %). Relative to the CPU of the poll itself the default is +2 to +4 %
+(estimate 2.2 %, measured 3.8 %, run-to-run noise of the baseline here is +-4 %), well under the
+real work of a poll that includes an I/O round trip of several ms. No device got an extra write:
+only reads are hedged (`test_writes_never_hedged` in `tests/router/test_router.py` pins that).
+
+Decision: the existing tail gate is already the "only devices whose path is slow" rule, so the
+default stays. The R6 wording (hedge only when p95 > 3 x p50) was not applied: the hedge fires at
+the path's p95, so it can only win while p95 is still normal and p99 is not. A device with a
+stall share above 5 % has p95 equal to the stall and a hedge cannot beat it (the `slow` class
+above: 108 hedges, none useful). A win-rate gate for those devices is the next step if the
+108-hedge waste ever shows up on a real fleet; it needs a way to re-enable, so it is not done
+here.
