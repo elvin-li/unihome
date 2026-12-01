@@ -7,7 +7,13 @@ that return JSON-serialisable dicts and have a default for every option:
 
 * ``await detect(host)``                     -> model / profile for a host.
 * ``await plan(host, profile)``              -> the dry-run step plan.
-* ``await execute(plan, confirm="...")``     -> runs it, gated by the confirm word.
+* ``await execute(host, profile, confirm="...", token=...)`` -> runs it, gated
+  by the confirm word.
+
+``execute`` never takes commands from the caller: it rebuilds the plan here
+from ``(host, profile)`` and injects the real token only at run time. A plan
+dict from :func:`plan` may be passed as ``host``; only its ``host`` /
+``model`` / ``did`` / ``model_class`` fields are read, its steps are ignored.
 
 The panel shows ``plan(...)`` first; a real run happens only when the user types
 the confirm word, which the panel passes to ``execute``. Nothing here reaches
@@ -21,7 +27,7 @@ from typing import Any
 
 from unihome.core.types import DeviceInfo
 
-from .root import CONFIRM_TOKEN, RootManager, RootPlan
+from .root import CONFIRM_TOKEN, HostRunner, LocalExecRunner, RootManager, RootPlan
 from .shell import ShellRunner, SshShell, TelnetShell
 
 _LOG = logging.getLogger(__name__)
@@ -55,7 +61,8 @@ def _plan_to_dict(plan: RootPlan, *, host: str) -> dict[str, Any]:
         "confirm_token": CONFIRM_TOKEN,
         "warnings": list(plan.warnings),
         "steps": [
-            {"description": s.description, "command": s.command, "manual": s.manual}
+            {"description": s.description, "command": s.command, "manual": s.manual,
+             "where": s.where}
             for s in plan.steps
         ],
     }
@@ -86,7 +93,12 @@ async def detect(
     resolved_did = did or info.get("did") or f"gwroot:{host}"
     device = DeviceInfo(did=resolved_did, model=resolved_model, ip=host)
     profile = _manager.classify(device)
-    plan = _manager.plan(device)
+    try:
+        plan = _manager.plan(device)
+    except ValueError as exc:
+        return {"host": host, "did": resolved_did, "model": resolved_model,
+                "profile": "unknown", "method": "manual", "reaches_hub": False,
+                "recognised": False, "error": str(exc)}
     return {
         "host": host,
         "did": resolved_did,
@@ -98,6 +110,31 @@ async def detect(
     }
 
 
+def _resolve(
+    host: str | dict[str, Any],
+    profile: str | dict[str, Any] | None,
+    model: str | None,
+    did: str | None,
+) -> tuple[str, str | None, str | None, str | None]:
+    """Normalise (host, profile) into (host, model, did, model_class)."""
+    if isinstance(host, dict):
+        d = host
+        host = str(d.get("host") or "")
+        model = model or d.get("model")
+        did = did or d.get("did")
+        if profile is None:
+            profile = d.get("profile") or d.get("model_class")
+    if isinstance(profile, dict):
+        model = model or profile.get("model")
+        did = did or profile.get("did")
+        klass = profile.get("profile") or profile.get("model_class")
+    else:
+        klass = profile
+        if klass and not RootManager.known_class(klass) and not model:
+            model = klass  # a model string passed as profile
+    return host, model, did, klass
+
+
 async def plan(
     host: str,
     profile: str | dict[str, Any] | None = None,
@@ -105,99 +142,81 @@ async def plan(
     model: str | None = None,
     did: str | None = None,
     token: str | None = None,
+    pubkey: str | None = None,
 ) -> dict[str, Any]:
     """Return the dry-run plan for a host.
 
     ``profile`` accepts a model string, a model-class string, or the dict that
     :func:`detect` returned (its ``model``/``did`` are reused). The result is a
-    JSON-serialisable plan the panel renders; nothing runs.
+    JSON-serialisable plan the panel renders; nothing runs. The token is never
+    in the result. Raises ``ValueError`` for a malformed host, token or key.
     """
-    if isinstance(profile, dict):
-        model = model or profile.get("model")
-        did = did or profile.get("did")
-        profile_str = profile.get("profile")
-    else:
-        profile_str = profile
-
-    device = DeviceInfo(
-        did=did or f"gwroot:{host}",
-        model=model or "",
-        ip=host,
-        token=token,
-    )
-    built = _manager.plan(device)
-    # If only a model-class name was supplied (no model string matched), honour it.
-    if built.model_class == "unknown" and profile_str and profile_str != "unknown":
-        forced = DeviceInfo(did=device.did, model="", ip=host, token=token)
-        builder = getattr(_manager, f"_plan_{profile_str}", None)
-        if builder is not None:
-            built = builder(host, "<token>" if token else "<token-required>")
+    host, model, did, klass = _resolve(host, profile, model, did)
+    device = DeviceInfo(did=did or f"gwroot:{host}", model=model or "", ip=host, token=token)
+    built = _manager.plan(device, model_class=klass, pubkey=pubkey)
     return _plan_to_dict(built, host=host)
 
 
 async def execute(
-    plan: dict[str, Any],
+    host: str | dict[str, Any],
+    profile: str | dict[str, Any] | None = None,
     confirm: str = "",
     *,
+    model: str | None = None,
+    did: str | None = None,
+    token: str | None = None,
+    pubkey: str | None = None,
     runner: ShellRunner | None = None,
     runner_factory: RunnerFactory | None = None,
+    host_runner: HostRunner | None = None,
     username: str | None = None,
     password: str | None = None,
 ) -> dict[str, Any]:
-    """Execute a plan returned by :func:`plan`, gated by the confirm word.
+    """Rebuild the plan for ``(host, profile)`` server-side and run it.
 
     A real run needs ``confirm == "I-UNDERSTAND"`` and an auto-runnable plan. Any
     other case is a no-op that reports why. A ``runner`` may be injected (tests);
     otherwise one is built from the plan's ``method`` and ``host``.
     """
-    host = plan.get("host", "")
-    method = plan.get("method", "manual")
-    steps = plan.get("steps", [])
+    host, model, did, klass = _resolve(host, profile, model, did)
+
+    def _noop(message: str) -> dict[str, Any]:
+        return {"executed": False, "host": host, "message": message, "results": []}
 
     if confirm != CONFIRM_TOKEN:
-        return {
-            "executed": False,
-            "host": host,
-            "message": f'not executed: type the confirm word "{CONFIRM_TOKEN}" to run',
-            "results": [],
-        }
-    if not plan.get("auto_runnable"):
-        return {
-            "executed": False,
-            "host": host,
-            "message": "not executed: plan has no auto-runnable steps; follow it manually",
-            "results": [],
-        }
+        return _noop(f'not executed: type the confirm word "{CONFIRM_TOKEN}" to run')
+    device = DeviceInfo(did=did or f"gwroot:{host}", model=model or "", ip=host, token=token)
+    try:
+        shown = _manager.plan(device, model_class=klass, pubkey=pubkey)
+    except ValueError as exc:
+        return _noop(f"not executed: {exc}")
+    if not shown.auto_runnable:
+        return _noop("not executed: plan has no auto-runnable steps; follow it manually")
 
     if runner is None:
         factory = runner_factory or _default_runner_factory
-        runner = factory(method, host)
+        runner = factory(shown.method, host)
         if username is not None and hasattr(runner, "username"):
             runner.username = username  # type: ignore[attr-defined]
         if password is not None and hasattr(runner, "_password"):
             runner._password = password  # type: ignore[attr-defined]
 
-    results: list[dict[str, Any]] = []
-    message = "ok"
-    executed = True
-    await runner.connect()
-    try:
-        for step in steps:
-            if step.get("manual") or not step.get("command"):
-                continue
-            res = await runner.run(step["command"])
-            results.append(
-                {
-                    "description": step["description"],
-                    "stdout": res.stdout,
-                    "stderr": res.stderr,
-                    "exit_code": res.exit_code,
-                    "ok": res.ok,
-                }
-            )
-            if not res.ok:
-                message = f"step failed: {step['description']} (exit {res.exit_code})"
-                break
-    finally:
-        await runner.close()
-    return {"executed": executed, "host": host, "message": message, "results": results}
+    res = await _manager.enable(
+        device, dry_run=False, confirm=confirm, runner=runner,
+        host_runner=host_runner or LocalExecRunner(), model_class=klass, pubkey=pubkey,
+    )
+    runnable = [s for s in shown.steps if not s.manual and (s.command or s.argv)]
+    ordered = [s for s in runnable if s.where == "host"] + [
+        s for s in runnable if s.where == "device"]
+    results = [
+        {
+            "description": step.description,
+            "where": step.where,
+            "stdout": r.stdout,
+            "stderr": r.stderr,
+            "exit_code": r.exit_code,
+            "ok": r.ok,
+        }
+        for step, r in zip(ordered, res.results)
+    ]
+    return {"executed": res.executed, "host": host, "message": res.message, "results": results}

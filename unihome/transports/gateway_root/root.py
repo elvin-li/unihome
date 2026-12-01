@@ -17,8 +17,14 @@ intentionally declarative data, not an exploit kit.
 """
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
+import re
+import shlex
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Literal, Protocol
 
 from unihome.core.types import DeviceInfo
 
@@ -28,14 +34,79 @@ _LOG = logging.getLogger(__name__)
 
 CONFIRM_TOKEN = "I-UNDERSTAND"
 
+TOKEN_PLACEHOLDER = "<token>"
+_TOKEN_RE = re.compile(r"[0-9a-fA-F]{32}")
+_PUBKEY_RE = re.compile(
+    r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com)"
+    r" [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9._@+-]{1,64})?"
+)
+
+
+def validate_ip(ip: str) -> str:
+    """Return ``ip`` normalised if it is an IPv4/IPv6 literal, else raise ValueError."""
+    if not isinstance(ip, str):
+        raise ValueError("ip must be a string")
+    return str(ipaddress.ip_address(ip.strip()))
+
+
+def validate_token(token: str) -> str:
+    """A miIO token is exactly 32 hex characters; anything else is refused."""
+    if not isinstance(token, str) or not _TOKEN_RE.fullmatch(token):
+        raise ValueError("bad token: expected 32 hex characters")
+    return token
+
+
+def validate_pubkey(pubkey: str) -> str:
+    """Accept a single-line OpenSSH public key; refuse anything else."""
+    key = (pubkey or "").strip()
+    if not _PUBKEY_RE.fullmatch(key):
+        raise ValueError("bad public key: expected one OpenSSH public key line")
+    return key
+
+
+class HostRunner(Protocol):
+    """Runs one argv list on THIS host (never through a shell)."""
+
+    async def run_argv(self, argv: Sequence[str], *, timeout: float = 30.0) -> ShellResult: ...
+
+
+class LocalExecRunner:
+    """Default :class:`HostRunner`: ``asyncio.create_subprocess_exec``, no shell."""
+
+    async def run_argv(self, argv: Sequence[str], *, timeout: float = 30.0) -> ShellResult:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError:
+            return ShellResult(stdout="", stderr=f"{argv[0]}: not found", exit_code=127)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return ShellResult(stdout="", stderr="timed out", exit_code=124)
+        return ShellResult(
+            stdout=out.decode("utf-8", "replace").strip(),
+            stderr=err.decode("utf-8", "replace").strip(),
+            exit_code=proc.returncode,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class RootStep:
-    """One step of a rooting plan. ``command`` runs on the device shell."""
+    """One step of a rooting plan.
+
+    ``where == "device"``: ``command`` is a shell string run on the device shell.
+    ``where == "host"``: ``argv`` runs on this host via exec (no shell);
+    ``command`` is only its human-readable (redacted) form.
+    """
 
     description: str
     command: str = ""          # empty = a manual/user step, not auto-runnable
     manual: bool = False       # user must do this physically / in the app
+    where: Literal["host", "device"] = "device"
+    argv: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -45,11 +116,12 @@ class RootPlan:
     steps: list[RootStep] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     reaches_hub: bool = False  # router acting as central hub after root
+    blockers: list[str] = field(default_factory=list)  # why a real run is refused
 
     @property
     def auto_runnable(self) -> bool:
         return self.method in ("telnet", "ssh") and any(
-            s.command and not s.manual for s in self.steps
+            (s.command or s.argv) and not s.manual for s in self.steps
         )
 
 
@@ -59,6 +131,29 @@ class RootResult:
     executed: bool
     results: list[ShellResult] = field(default_factory=list)
     message: str = ""
+
+
+def _miio_raw(ip: str, token: str, method: str, params: str) -> tuple[tuple[str, ...], str]:
+    argv = ("miiocli", "miotdevice", "-i", ip, "-t", token, "raw_command", method, params)
+    shown = ("miiocli", "miotdevice", "-i", ip, "-t",
+             token if token.startswith("<") else TOKEN_PLACEHOLDER, "raw_command", method, params)
+    return argv, shlex.join(shown)
+
+
+def _key_step(dest_dir: str, pubkey: str | None) -> RootStep:
+    path = f"{dest_dir}/authorized_keys"
+    if pubkey is None:
+        return RootStep(
+            f"Add your OpenSSH public key to {path} (no key supplied, manual)", manual=True,
+        )
+    q = shlex.quote(pubkey)
+    return RootStep(
+        "Upload our public key to authorized_keys",
+        command=(
+            f"mkdir -p {shlex.quote(dest_dir)} && "
+            f"(grep -qxF {q} {shlex.quote(path)} 2>/dev/null || echo {q} >> {shlex.quote(path)})"
+        ),
+    )
 
 
 # model token -> device class. Matched as a case-insensitive substring of
@@ -76,7 +171,12 @@ _MODEL_CLASSES: dict[str, str] = {
 
 
 class RootManager:
-    """Produces a :class:`RootPlan` per device class and gates execution."""
+    """Produces a :class:`RootPlan` per device class and gates execution.
+
+    Plans are always built here, server-side, from the device record; a caller
+    can never hand in command strings. ``ip`` must be an IP literal and the
+    token 32 hex characters; both are shell-quoted wherever they appear.
+    """
 
     def classify(self, device: DeviceInfo) -> str:
         model = (device.model or "").lower()
@@ -85,20 +185,50 @@ class RootManager:
                 return klass
         return "unknown"
 
-    def plan(self, device: DeviceInfo, *, reveal_token: bool = False) -> RootPlan:
+    @staticmethod
+    def known_class(klass: str | None) -> bool:
+        return bool(klass) and klass in set(_MODEL_CLASSES.values())
+
+    def plan(
+        self,
+        device: DeviceInfo,
+        *,
+        reveal_token: bool = False,
+        model_class: str | None = None,
+        pubkey: str | None = None,
+    ) -> RootPlan:
         """Build the plan. The token is shown as ``<token>`` unless
         ``reveal_token`` is set; only :meth:`enable` uses the real token,
-        so plans shown in the panel or logs never carry it."""
+        so plans shown in the panel or logs never carry it.
+
+        ``model_class`` forces a known class when the model string is not
+        recognised. Raises ``ValueError`` for a malformed ip, token or key.
+        """
         klass = self.classify(device)
-        ip = device.ip or "<device-ip>"
+        if klass == "unknown" and self.known_class(model_class):
+            klass = model_class  # type: ignore[assignment]
+        blockers: list[str] = []
+        if device.ip:
+            ip = validate_ip(device.ip)
+        else:
+            ip = "<device-ip>"
+            blockers.append("device ip unknown")
         if device.token is None:
             token = "<token-required>"
+            blockers.append("device token required for the miio step; none set")
         else:
-            token = device.token if reveal_token else "<token>"
+            validate_token(device.token)
+            token = device.token if reveal_token else TOKEN_PLACEHOLDER
+        if pubkey is not None:
+            pubkey = validate_pubkey(pubkey)
         builder = getattr(self, f"_plan_{klass}", self._plan_unknown)
-        plan = builder(ip, token)
-        if device.token is None and plan.method != "manual":
-            plan.warnings.append("device token required for the miio step; none set")
+        plan = builder(ip, token, pubkey)
+        if plan.method != "manual":
+            needs_host = any(s.where == "host" and not s.manual for s in plan.steps)
+            if not needs_host:
+                blockers = [b for b in blockers if "token" not in b]
+            plan.blockers = blockers
+            plan.warnings.extend(b for b in blockers if b not in plan.warnings)
         return plan
 
     async def enable(
@@ -108,13 +238,21 @@ class RootManager:
         dry_run: bool = True,
         confirm: str | None = None,
         runner: ShellRunner | None = None,
+        host_runner: HostRunner | None = None,
+        model_class: str | None = None,
+        pubkey: str | None = None,
     ) -> RootResult:
         """Return the plan (dry run) or execute it (real run).
 
         A real run needs ``dry_run=False`` AND ``confirm == "I-UNDERSTAND"`` AND a
         ``runner``. Any missing condition yields a dry-run result; nothing runs.
+        Host steps (the miIO call that opens telnet/ssh) run first with
+        ``host_runner`` (exec, no shell; pass :class:`LocalExecRunner` for the
+        real one). A plan with host steps and no ``host_runner`` is refused, so
+        nothing on this host is executed implicitly. The device ``runner`` is
+        connected only after the host steps.
         """
-        plan = self.plan(device)  # redacted copy, safe to return
+        plan = self.plan(device, model_class=model_class, pubkey=pubkey)  # redacted copy
         if dry_run or confirm != CONFIRM_TOKEN or runner is None:
             reason = "dry_run" if dry_run else (
                 "missing confirm token" if confirm != CONFIRM_TOKEN else "no runner"
@@ -125,15 +263,35 @@ class RootManager:
                 plan=plan, executed=False,
                 message="plan has no auto-runnable steps; follow it manually",
             )
+        if plan.blockers:
+            return RootResult(
+                plan=plan, executed=False,
+                message="not executed: " + "; ".join(plan.blockers),
+            )
 
         _LOG.warning("executing root plan for %s (%s)", device.did, plan.model_class)
         results: list[ShellResult] = []
-        real = self.plan(device, reveal_token=True)
+        real = self.plan(device, reveal_token=True, model_class=model_class, pubkey=pubkey)
+        hosts = [s for s in real.steps if s.where == "host" and not s.manual and s.argv]
+        devs = [s for s in real.steps if s.where == "device" and not s.manual and s.command]
+        if hosts and host_runner is None:
+            return RootResult(
+                plan=plan, executed=False,
+                message="not executed: plan has host steps and no host_runner",
+            )
+        for step in hosts:
+            res = await host_runner.run_argv(step.argv)  # type: ignore[union-attr]
+            results.append(res)
+            if not res.ok:
+                return RootResult(
+                    plan=plan, executed=True, results=results,
+                    message=f"step failed: {step.description} (exit {res.exit_code})",
+                )
+        if not devs:
+            return RootResult(plan=plan, executed=True, results=results, message="ok")
         await runner.connect()
         try:
-            for step in real.steps:
-                if step.manual or not step.command:
-                    continue
+            for step in devs:
                 res = await runner.run(step.command)
                 results.append(res)
                 if not res.ok:
@@ -146,22 +304,18 @@ class RootManager:
         return RootResult(plan=plan, executed=True, results=results, message="ok")
 
     # -- per-class plans ---------------------------------------------------
-    def _plan_multimode_gw1(self, ip: str, token: str) -> RootPlan:
+    def _plan_multimode_gw1(self, ip: str, token: str, pubkey: str | None) -> RootPlan:
+        argv, shown = _miio_raw(
+            ip, token, "set_ip_info", '["PUT=/data/bin/busybox telnetd -l /bin/sh"]')
         return RootPlan(
             model_class="multimode_gw1",
             method="telnet",
             steps=[
                 RootStep(
-                    "Open the local miIO developer channel and enable telnetd",
-                    command=(
-                        f"miiocli miotdevice -i {ip} -t {token} raw_command "
-                        "set_ip_info '[\"PUT=/data/bin/busybox telnetd -l /bin/sh\"]'"
-                    ),
+                    "Open the local miIO developer channel and enable telnetd (runs on this host)",
+                    command=shown, where="host", argv=argv,
                 ),
-                RootStep(
-                    "Persist a public key for the in-gateway MQTT (survives reboot)",
-                    command="mkdir -p /data/.ssh && cat /tmp/uh.pub >> /data/.ssh/authorized_keys",
-                ),
+                _key_step("/data/.ssh", pubkey),
                 RootStep(
                     "Verify the internal mosquitto is listening on 1883",
                     command="netstat -ltn | grep ':1883'",
@@ -172,22 +326,17 @@ class RootManager:
             ],
         )
 
-    def _plan_multimode_gw2(self, ip: str, token: str) -> RootPlan:
+    def _plan_multimode_gw2(self, ip: str, token: str, pubkey: str | None) -> RootPlan:
+        argv, shown = _miio_raw(ip, token, "set_ip_info", '["PUT=/etc/init.d/dropbear start"]')
         return RootPlan(
             model_class="multimode_gw2",
             method="ssh",
             steps=[
                 RootStep(
-                    "Enable dropbear ssh via the local miIO developer channel",
-                    command=(
-                        f"miiocli miotdevice -i {ip} -t {token} raw_command "
-                        "set_ip_info '[\"PUT=/etc/init.d/dropbear start\"]'"
-                    ),
+                    "Enable dropbear ssh via the local miIO developer channel (runs on this host)",
+                    command=shown, where="host", argv=argv,
                 ),
-                RootStep(
-                    "Install our public key",
-                    command="mkdir -p /mnt/config/ssh && cat /tmp/uh.pub >> /mnt/config/ssh/authorized_keys",
-                ),
+                _key_step("/mnt/config/ssh", pubkey),
                 RootStep(
                     "Confirm internal mosquitto on 1883",
                     command="netstat -ltn | grep ':1883'",
@@ -196,17 +345,15 @@ class RootManager:
             warnings=["gateway 2 reverts dropbear on OTA; re-run after firmware updates"],
         )
 
-    def _plan_aqara_hub(self, ip: str, token: str) -> RootPlan:
+    def _plan_aqara_hub(self, ip: str, token: str, pubkey: str | None) -> RootPlan:
+        argv, shown = _miio_raw(ip, token, "enable_telnet_service", "")
         return RootPlan(
             model_class="aqara_hub",
             method="telnet",
             steps=[
                 RootStep(
-                    "Enable telnet via the local developer command",
-                    command=(
-                        f"miiocli miotdevice -i {ip} -t {token} raw_command "
-                        "enable_telnet_service ''"
-                    ),
+                    "Enable telnet via the local developer command (runs on this host)",
+                    command=shown, where="host", argv=argv,
                 ),
                 RootStep(
                     "Confirm the zigbee daemon's MQTT is reachable on 1883",
@@ -216,7 +363,7 @@ class RootManager:
             warnings=["some Aqara hubs disable telnet after a cloud firmware push"],
         )
 
-    def _plan_router_rd08(self, ip: str, token: str) -> RootPlan:
+    def _plan_router_rd08(self, ip: str, token: str, pubkey: str | None) -> RootPlan:
         return RootPlan(
             model_class="router_rd08",
             method="ssh",
@@ -245,7 +392,7 @@ class RootManager:
             ],
         )
 
-    def _plan_unknown(self, ip: str, token: str) -> RootPlan:
+    def _plan_unknown(self, ip: str, token: str, pubkey: str | None) -> RootPlan:
         return RootPlan(
             model_class="unknown",
             method="manual",
