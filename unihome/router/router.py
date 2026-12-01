@@ -78,7 +78,6 @@ class TransportRouter:
         self._clock = clock
         self._transports: list[Transport] = []
         self._names: dict[int, str] = {}
-        self._prio: dict[int, int] = {}     # id(transport) -> per-instance priority override
         self._prio: dict[int, int] = {}       # per-instance priority (add_transport(priority=))
         for t in transports:
             self.add_transport(t)
