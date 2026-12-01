@@ -278,7 +278,7 @@ class EntityManager:
             _LOG.exception("cannot build entities for %s", did)
             return 0
         if not descs and self.rt.hub.spec_for(did) is None:
-            # PARITY(xh): P1-10 xh skips a device without a spec; we keep it with a diagnostic
+            # Keep devices whose MIoT spec failed to resolve visible via a diagnostic entity.
             descs = [spec_missing_desc()]
         if self.rt.option("link_stats"):
             descs = list(descs) + link_descs(info)

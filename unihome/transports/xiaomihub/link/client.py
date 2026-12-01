@@ -103,6 +103,9 @@ class LinkClient:
         except (OSError, C.CodecError, asyncio.IncompleteReadError) as exc:
             await self._abort(exc)
             raise LinkError(f"connect failed: {type(exc).__name__}") from exc
+        except BaseException as exc:
+            await self._abort(exc)
+            raise
         self._last_rx = time.monotonic()
         self._tasks = [asyncio.create_task(self._read_loop(), name=f"link-rx {self.endpoint.label}")]
         if self._keepalive > 0:
@@ -192,9 +195,10 @@ class LinkClient:
         self.close_reason = reason
         self.closed.set()
         me = asyncio.current_task()
-        for t in self._tasks:
-            if t is not me:
-                t.cancel()
+        tasks, self._tasks = self._tasks, []
+        others = [t for t in tasks if t is not me]
+        for t in others:
+            t.cancel()
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(LinkError("link closed"))
@@ -206,6 +210,8 @@ class LinkClient:
                 await asyncio.wait_for(w.wait_closed(), 0.5)
             except (TimeoutError, OSError, ConnectionError):
                 pass
+        if others:
+            await asyncio.gather(*others, return_exceptions=True)
 
     # ---- loops ----------------------------------------------------------
     async def _read_loop(self) -> None:
@@ -243,7 +249,7 @@ class LinkClient:
             reason = exc
         finally:
             if not self.closed.is_set():
-                asyncio.ensure_future(self._abort(reason if reason is not None else LinkError("closed by peer")))
+                await self._abort(reason if reason is not None else LinkError("closed by peer"))
 
     async def _ping_loop(self) -> None:
         while True:

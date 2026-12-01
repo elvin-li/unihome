@@ -1,8 +1,8 @@
-"""UniHome spec patches: fix a broken miot-spec instance with data instead of code (backlog P1-3).
+"""UniHome spec patches: fix broken miot-spec definitions with data instead of code.
 
-# PARITY(xh): P1-3 xh keeps three files (filter, modify, add). Ours is one urn-keyed JSON
-# document with a validated schema; the shipped data holds facts (urns, iids, units, formats)
-# taken from xh's v0.5.0 spec files by ``scripts/port_xh_spec_patches.py``.
+Patches are stored in a single urn-keyed, schema-validated JSON document (shipped defaults
+plus an optional user override file). All transforms are declarative data operations with no
+expression evaluation.
 
 File shape::
 

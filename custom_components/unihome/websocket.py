@@ -231,8 +231,9 @@ async def ws_root_execute(hass: HomeAssistant, connection: Any, msg: dict) -> No
         return
     connection.send_result(msg["id"], res)
     if res.get("ok"):
-        gws = [g for g in rt.options.get("gateways") or [] if g.get("host") != host]
-        gws.append(gateway_entry(host, res.get("plan") or {}))
+        saved_host = str(res.get("host") or host)
+        gws = [g for g in rt.options.get("gateways") or [] if g.get("host") != saved_host]
+        gws.append(gateway_entry(saved_host, res.get("plan") or {}))
         hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "gateways": gws})
 
 

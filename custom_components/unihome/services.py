@@ -351,9 +351,22 @@ async def _gateway_control(hass: HomeAssistant, call: ServiceCall) -> dict[str, 
     action = call.data["action"]
     from unihome.transports.gateway_root.control import ControlError
 
+    raw_seconds = call.data.get("seconds")
+    if raw_seconds is None:
+        seconds = 60
+    elif isinstance(raw_seconds, bool):
+        raise HomeAssistantError("seconds must be a positive integer")
+    else:
+        try:
+            seconds = int(raw_seconds)
+        except (TypeError, ValueError, OverflowError) as e:
+            raise HomeAssistantError("seconds must be a positive integer") from e
+        if seconds <= 0:
+            raise HomeAssistantError("seconds must be a positive integer")
+
     shell = _shell_factory(hass)(t.config.host) if action == "reboot" and call.data.get("dry_run") is False else None
     try:
-        res = await t.control(action, did=call.data.get("device"), seconds=int(call.data.get("seconds") or 60),
+        res = await t.control(action, did=call.data.get("device"), seconds=seconds,
                               dry_run=call.data.get("dry_run", True) is not False,
                               confirm=call.data.get("confirm"), root_word=call.data.get("root_word"),
                               shell=shell)

@@ -152,11 +152,26 @@ class CertRenewer:
     async def _wait(self, delay: float) -> None:
         sleeper = asyncio.ensure_future(self._sleep(delay))
         kicker = asyncio.ensure_future(self._kick.wait())
+        gen_exit = False
         try:
             await asyncio.wait({sleeper, kicker}, return_when=asyncio.FIRST_COMPLETED)
+        except GeneratorExit:
+            gen_exit = True
+            raise
         finally:
+            pending = []
             for f in (sleeper, kicker):
-                f.cancel()
+                if not f.done():
+                    try:
+                        f.cancel()
+                    except RuntimeError:
+                        pass
+                    pending.append(f)
+            if pending and not gen_exit:
+                try:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                except RuntimeError:
+                    pass
         self._kick.clear()
 
     async def _run(self) -> None:

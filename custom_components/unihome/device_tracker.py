@@ -1,10 +1,11 @@
-"""Device tracker platform: watches, trackers and car mirrors that report a position (P1-14).
+"""Device tracker platform for watches, trackers and car mirrors that report a GPS position.
 
-# PARITY(xh): P1-14 xh has no tracker. Positions from Mi devices are GCJ-02 unless the
-# description says otherwise (options ``coord_type``: gcj02, bd09, wgs84); HA gets WGS-84.
+Coordinates reported by Mi devices default to GCJ-02 unless the entity description specifies
+``coord_type`` (``gcj02``, ``bd09``, or ``wgs84``); Home Assistant always receives WGS-84.
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
@@ -21,7 +22,7 @@ def _num(v: Any) -> float | None:
         f = float(v)
     except (TypeError, ValueError):
         return None
-    return f if f == f else None
+    return f if math.isfinite(f) else None
 
 
 class UniHomeTracker(UniHomeEntity, TrackerEntity):

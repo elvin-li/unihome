@@ -13,12 +13,14 @@ Nothing here logs a token, a key or a certificate. The user never types a secret
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 from .redact import MASK, mask_middle
 
@@ -28,6 +30,20 @@ SNAPSHOT_KEY = "unihome.cloud_account"
 TOKEN_KEY = "unihome.cloud_token"
 STORE_VERSION = 1
 QR_MAX_BYTES = 256 * 1024
+QR_TIMEOUT_S = 10.0
+MAX_ACTIVE_LOGINS = 16
+MAX_DONE_LOGINS = 32
+
+
+async def _close_obj(obj: Any) -> None:
+    close = getattr(obj, "close", None)
+    if callable(close):
+        try:
+            res = close()
+            if inspect.isawaitable(res):
+                await res
+        except Exception:
+            pass
 
 _DEVICE_FIELDS = ("did", "model", "name", "ip", "token", "mac", "parent_did", "protocol", "urn")
 
@@ -268,7 +284,9 @@ class CloudAccountManager:
                 _LOG.exception("auth ok listener failed")
 
     async def async_logout(self) -> None:
+        old = self.api
         self.data, self.api = {}, None
+        await _close_obj(old)
         await self._snap_store.async_save({})
         await self.token_store.clear()
 
@@ -458,7 +476,12 @@ class CloudAccountManager:
         try:
             start = await mgr.start(method)
         except Exception as exc:
+            await _close_obj(mgr)
             raise LoginError(f"{method} login could not start: {type(exc).__name__}") from exc
+        while len(self._logins) >= MAX_ACTIVE_LOGINS:
+            oldest = next(iter(self._logins))
+            old_mgr, _ = self._logins.pop(oldest)
+            await _close_obj(old_mgr)
         self._logins[start.flow_id] = (mgr, region)
         qr_url = getattr(start, "qr_image_url", "") or ""
         qr = qr_url
@@ -485,13 +508,16 @@ class CloudAccountManager:
             return {"flow_id": flow_id, "method": method, "state": "pending", "error": ""}
         if st.state != "done":
             self._logins.pop(flow_id, None)
+            await _close_obj(mgr)
             state = st.state if st.state in ("expired", "error") else "error"
             return {"flow_id": flow_id, "method": method, "state": state, "error": str(st.error or st.state)[:200]}
         api = mgr.take_api(flow_id)
         self._logins.pop(flow_id, None)
+        await _close_obj(mgr)
         try:
             snap = await self._run_sync(api, region)
         except Exception as exc:
+            await _close_obj(api)
             _LOG.warning("cloud account sync failed: %s", type(exc).__name__)
             return {"flow_id": flow_id, "method": method, "state": "error",
                     "error": f"account sync failed: {type(exc).__name__}"}
@@ -499,14 +525,11 @@ class CloudAccountManager:
         old, self.api = self.api, api
         await self._snap_store.async_save(self.data)
         if old is not None and old is not api:
-            close = getattr(old, "close", None)
-            if callable(close):
-                try:
-                    await close()
-                except Exception:
-                    pass
+            await _close_obj(old)
         self._auth_restored()
         res = {"flow_id": flow_id, "method": method, "state": "done", "error": ""}
+        while len(self._done) >= MAX_DONE_LOGINS:
+            self._done.pop(next(iter(self._done)))
         self._done[flow_id] = res
         _LOG.info("cloud login done: %d device(s)", len(self.data["devices"]))
         return res
@@ -535,14 +558,10 @@ class CloudAccountManager:
     async def async_close(self) -> None:
         if self._renewer is not None:
             await self._renewer.stop()
-        for mgr, _ in self._logins.values():
-            close = getattr(mgr, "close", None)
-            if callable(close):
-                try:
-                    await close()
-                except Exception:
-                    pass
+        for mgr, _ in list(self._logins.values()):
+            await _close_obj(mgr)
         self._logins.clear()
+        await _close_obj(self.api)
 
 
 def mask_user(user_id: Any) -> str:
@@ -553,21 +572,23 @@ def mask_user(user_id: Any) -> str:
     return mask_middle(u, 2, 2) if len(u) > 4 else u[0] + MASK
 
 
-def make_qr_fetcher(session: Any) -> Callable[[str], Awaitable[str | None]]:
+def make_qr_fetcher(session: Any, *, timeout: float = QR_TIMEOUT_S) -> Callable[[str], Awaitable[str | None]]:
     """Fetch the account server's QR PNG and inline it as a data URL for the panel."""
 
     async def fetch(url: str) -> str | None:
-        if not url.startswith("https://"):
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.netloc:
             return None
-        async with session.get(url) as r:
-            if r.status != 200:
-                return None
-            body = await r.content.read(QR_MAX_BYTES + 1)
-            if len(body) > QR_MAX_BYTES:
-                return None
-            ctype = (r.headers.get("Content-Type") or "image/png").split(";")[0].strip()
-            if not ctype.startswith("image/"):
-                return None
-            return f"data:{ctype};base64,{base64.b64encode(body).decode()}"
+        async with asyncio.timeout(timeout):
+            async with session.get(url, allow_redirects=False) as r:
+                if r.status != 200:
+                    return None
+                body = await r.content.read(QR_MAX_BYTES + 1)
+                if len(body) > QR_MAX_BYTES:
+                    return None
+                ctype = (r.headers.get("Content-Type") or "image/png").split(";")[0].strip()
+                if not ctype.startswith("image/"):
+                    return None
+                return f"data:{ctype};base64,{base64.b64encode(body).decode()}"
 
     return fetch

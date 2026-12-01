@@ -14,10 +14,16 @@ MASK = "***"
 
 _HEX_SECRET = re.compile(r"\b[0-9a-fA-F]{24,}\b")
 _KV_SECRET = re.compile(r"(?i)\b(token|password|bindkey|key|secret|ssecurity|cookie)(\W{1,3})(\S+)")
+_BEARER_SECRET = re.compile(r"(?i)\b(bearer)(\s*)([A-Za-z0-9._~+/=-]{8,})")
+_PEM_PRIVATE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
 
 
 def scrub(text: str) -> str:
-    """Remove token-like strings from a log line."""
+    """Remove token-like strings, bearer headers and PEM private keys from a log line."""
+    text = _PEM_PRIVATE.sub(REDACTED, text)
+    text = _BEARER_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
     text = _KV_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
     return _HEX_SECRET.sub(REDACTED, text)
 
