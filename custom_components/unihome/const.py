@@ -21,8 +21,32 @@ SERVICE_CALL_ACTION = "call_action"
 SERVICE_SET_PROPERTY = "set_property"
 SERVICE_GET_PROPERTY = "get_property"
 SERVICE_REQUEST_API = "request_api"
+SERVICE_GET_TOKEN = "get_token"
+SERVICE_GET_BINDKEY = "get_bindkey"
+SERVICE_RENEW_DEVICES = "renew_devices"
 SERVICES = (SERVICE_SEND_COMMAND, SERVICE_CALL_ACTION, SERVICE_SET_PROPERTY,
-            SERVICE_GET_PROPERTY, SERVICE_REQUEST_API)
+            SERVICE_GET_PROPERTY, SERVICE_REQUEST_API, SERVICE_GET_TOKEN, SERVICE_GET_BINDKEY,
+            SERVICE_RENEW_DEVICES)
+
+# request_api: only these Xiaomi cloud API paths (exact) or prefixes (ending in "/")
+CLOUD_API_ALLOW: tuple[str, ...] = (
+    "/home/device_list",
+    "/home/device_list_page",
+    "/v2/home/device_list_page",
+    "/homeroom/gethome",
+    "/v2/homeroom/gethome",
+    "/v2/homeroom/gethome_merged",
+    "/home/profile",
+    "/miotspec/prop/get",
+    "/miotspec/prop/set",
+    "/miotspec/action",
+    "/user/get_user_device_data",
+    "/v2/user/get_user_device_data",
+    "/scene/list",
+    "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList",
+    "/appgateway/miot/appsceneservice/AppSceneService/RunScene",
+    "/home/rpc/",
+)
 
 # gwroot lane: real root runs need this exact word typed by the user
 ROOT_CONFIRM_WORD = "I-UNDERSTAND"

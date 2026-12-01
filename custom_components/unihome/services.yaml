@@ -96,3 +96,27 @@ request_api:
     data:
       selector:
         object:
+
+get_token:
+  fields:
+    did:
+      required: true
+      selector:
+        text:
+    reveal:
+      default: false
+      selector:
+        boolean:
+
+get_bindkey:
+  fields:
+    did:
+      required: true
+      selector:
+        text:
+    reveal:
+      default: false
+      selector:
+        boolean:
+
+renew_devices:
