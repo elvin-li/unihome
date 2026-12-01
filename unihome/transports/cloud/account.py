@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from typing import Any
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.x509.oid import NameOID
 
 from unihome.core.types import DeviceInfo
@@ -41,6 +42,7 @@ class CentralCert:
     cn: str
     key_pem: bytes = field(repr=False)
     cert_pem: str = field(repr=False)
+    client_id: str = ""     # MQTT client id on the hub broker; the CN hashes this id
 
     def __repr__(self) -> str:
         return f"CentralCert(cn={self.cn!r})"
@@ -91,20 +93,58 @@ def _parse_homes(raw: list[dict[str, Any]]) -> list[Home]:
     return homes
 
 
+# Facts about the hub's client identity (learned from observed behaviour):
+# * subject CN is ``mips.<account uid>.<sha1 hex of the client id>.2`` (full 40 hex chars),
+#   with C=CN and O=Mijia Device;
+# * the key is Ed25519, the CSR is signed without a separate digest;
+# * the client id is a random 64-bit number in decimal, made once per install and reused
+#   as the MQTT client id on the hub broker;
+# * the signed cert is renewed once less than 3 days of validity remain.
+CENTRAL_CERT_RENEW_MARGIN = 3 * 24 * 3600
+CENTRAL_CERT_ORG = "Mijia Device"
+CENTRAL_CERT_COUNTRY = "CN"
+
+
+def new_client_id() -> str:
+    """Random 64-bit install id, decimal text. Persist it; never regenerate per run."""
+    return str(int.from_bytes(secrets.token_bytes(8), "big"))
+
+
 def default_central_cn(uid: str, device_id: str) -> str:
-    return f"mips.{uid}.{hashlib.sha1(device_id.encode()).hexdigest()[:16]}.2"
+    digest = hashlib.sha1(device_id.encode("utf-8")).hexdigest()
+    return f"mips.{uid}.{digest}.2"
 
 
 def make_csr(cn: str) -> tuple[bytes, bytes]:
-    """Fresh P-256 key + CSR, both PEM. The key never leaves this process unless
-    the caller persists it."""
-    key = ec.generate_private_key(ec.SECP256R1())
-    csr = (x509.CertificateSigningRequestBuilder()
-           .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
-           .sign(key, hashes.SHA256()))
+    """Fresh Ed25519 key + CSR, both PEM. The key stays in this process unless
+    the caller stores it."""
+    key = ed25519.Ed25519PrivateKey.generate()
+    subject = x509.Name([
+        x509.NameAttribute(NameOID.COUNTRY_NAME, CENTRAL_CERT_COUNTRY),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, CENTRAL_CERT_ORG),
+        x509.NameAttribute(NameOID.COMMON_NAME, cn),
+    ])
+    csr = x509.CertificateSigningRequestBuilder().subject_name(subject).sign(key, None)
     key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                 serialization.NoEncryption())
     return key_pem, csr.public_bytes(serialization.Encoding.PEM)
+
+
+def cert_seconds_left(cert_pem: str | bytes, now: float | None = None) -> float:
+    """Seconds until ``not_valid_after``; negative when expired."""
+    data = cert_pem.encode() if isinstance(cert_pem, str) else cert_pem
+    cert = x509.load_pem_x509_certificate(data)
+    end = cert.not_valid_after_utc.timestamp()
+    return end - (time.time() if now is None else now)
+
+
+def cert_needs_renewal(cert_pem: str | bytes | None, now: float | None = None) -> bool:
+    if not cert_pem:
+        return True
+    try:
+        return cert_seconds_left(cert_pem, now) <= CENTRAL_CERT_RENEW_MARGIN
+    except ValueError:
+        return True
 
 
 class CloudAccount:
@@ -172,7 +212,8 @@ class CloudAccount:
                     cert = None
                     snap.warnings.append(f"central cert: {e}")
                 if cert:
-                    snap.central_cert = CentralCert(cn=cn, key_pem=key_pem, cert_pem=cert)
+                    snap.central_cert = CentralCert(cn=cn, key_pem=key_pem, cert_pem=cert,
+                                                    client_id=self.device_id)
         return snap
 
 

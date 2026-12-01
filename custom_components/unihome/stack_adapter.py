@@ -98,7 +98,8 @@ def default_spec_loader(session: Any, cache_dir: str | None) -> Any:
 
 
 def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any,
-                   overrides: Any = None, probe: Any = None) -> Any:
+                   overrides: Any = None, probe: Any = None, config_dir: str | None = None) -> Any:
+    from unihome.account_providers import ha_xiaomi_home_ca_paths
     from unihome.stack import Providers
 
     try:
@@ -113,6 +114,7 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
         probe=probe,
         spec_loader=spec_loader,
         overrides=overrides,
+        root_ca_paths=tuple(ha_xiaomi_home_ca_paths(config_dir)) if config_dir else (),
     )
 
 

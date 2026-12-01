@@ -129,6 +129,7 @@ class Providers:
     #: ``(key, value)`` -> None/awaitable: store a learned option (e.g. ``central_pins``)
     persist: Callable[[str, Any], Any] | None = None
     tls_fetch: Any | None = None         # central TOFU certificate fetch (tests)
+    root_ca_paths: tuple[str, ...] = ()  # local files that may hold the Mijia Root CA
 
     @classmethod
     def from_account(cls, account: Any, **kw: Any) -> "Providers":
@@ -463,7 +464,8 @@ class Stack:
 
         cert = PinningCertProvider(self.providers.cert, hubs=topts.get("hubs") or (
             [{"host": topts["host"], "port": topts.get("port")}] if topts.get("host") else []),
-            ca_pem=ca, pins=pins, persist=persist, fetch=self.providers.tls_fetch)
+            ca_pem=ca, pins=pins, persist=persist, fetch=self.providers.tls_fetch,
+            root_paths=central.get("root_ca_paths") or getattr(self.providers, "root_ca_paths", ()) or ())
         return dataclasses.replace(self.providers, cert=cert)
 
     async def apply_account(self, snapshot: Any, session: Mapping[str, Any] | None = None) -> list[TransportKind]:
