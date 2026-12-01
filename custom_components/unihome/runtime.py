@@ -88,6 +88,9 @@ class UniHomeRuntime:
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
         self.filters = flt.stored(entry.options)
+        from .device_notices import DeviceNotices
+
+        self.notices = DeviceNotices(self)        # device added / removed notices (R8 wire3)
 
     @property
     def options(self) -> dict[str, Any]:
@@ -96,8 +99,9 @@ class UniHomeRuntime:
     # -------------------------------------------------------------- wiring
 
     def start(self) -> None:
-        prop, event, avail, _devices = sa.bus_topics()
+        prop, event, avail, devices = sa.bus_topics()
         self._unsubs += [
+            self.bus.subscribe(devices, self.notices.on_devices),
             self.bus.subscribe(prop, self._on_prop),
             self.bus.subscribe(event, self._on_event),
             self.bus.subscribe(avail, self._on_avail),
@@ -109,6 +113,7 @@ class UniHomeRuntime:
             self.account.on_auth_error = self._on_auth_error
             self.account.on_auth_ok = self._on_auth_ok
         self.supervisor.start()
+        self._spawn(self.notices.async_start())
 
     # ------------------------------------------------------------ cloud auth
 
@@ -220,6 +225,10 @@ class UniHomeRuntime:
         if self._poll_task is not None:
             self._poll_task.cancel()
             self._poll_task = None
+        try:
+            await self.notices.async_stop()
+        except Exception:
+            _LOG.debug("device notices did not stop cleanly")
         for t in tuple(self._tasks):
             t.cancel()
         try:
