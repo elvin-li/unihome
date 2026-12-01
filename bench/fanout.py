@@ -146,12 +146,14 @@ async def _run_one(*, rate: int, seconds: float, devices: int, sensors: int, mqt
         rss0 = rss_mb()
         lag = LoopLag()
         lag.start()
-        bg_max = {"v": 0}
+        bg_max = {"v": 0, "topics": 0}
 
         async def watch_bg() -> None:
             while True:
                 if daemon and daemon.bridge:
                     bg_max["v"] = max(bg_max["v"], len(daemon.bridge._bg))
+                    # R3 (H4): queued state topics, one entry per topic, last value wins
+                    bg_max["topics"] = max(bg_max["topics"], len(getattr(daemon.bridge, "_pending", ())))
                 await asyncio.sleep(0.01)
 
         w = asyncio.ensure_future(watch_bg())
@@ -195,6 +197,7 @@ async def _run_one(*, rate: int, seconds: float, devices: int, sensors: int, mqt
         w.cancel()
         res["loop_lag_ms"] = await lag.stop()
         res["max_pending_bridge_tasks"] = bg_max["v"]
+        res["max_queued_state_topics"] = bg_max["topics"]
         res["rss_delta_mb"] = round(rss_mb() - rss0, 1)
         res["core_hub_state_size"] = len(core._state)
         return res
