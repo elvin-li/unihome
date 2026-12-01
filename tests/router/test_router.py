@@ -615,6 +615,19 @@ async def test_inline_route_fails_over_in_order(bus):
         await r.get_props([KEY])
 
 
+def test_cloud_never_overtakes_healthy_local_on_latency(bus):
+    r, (hub, miio, cloud) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), (K.CLOUD_HTTP, {}))
+    hub.health.rtt_ms_ewma = 200.0
+    miio.health.rtt_ms_ewma = 200.0
+    cloud.health.rtt_ms_ewma = 20.0                 # 10x lower than local, still stays fallback
+    for op in ("read", "write", "action"):
+        assert [t.kind for t in r.candidates("d1", op)] == [K.XIAOMIHUB, K.MIIO_LAN, K.CLOUD_HTTP]
+    miio.health.rtt_ms_ewma = 20.0                  # faster local path still overtakes local
+    assert [t.kind for t in r.candidates("d1", "write")] == [K.MIIO_LAN, K.XIAOMIHUB, K.CLOUD_HTTP]
+    r.pin("d1", K.CLOUD_HTTP)                       # explicit pin still wins
+    assert r.candidates("d1", "write")[0] is cloud
+
+
 class FakeClockLocal:
     def __init__(self) -> None:
         self.t = 1000.0

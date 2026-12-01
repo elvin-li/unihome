@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import copy
 import logging
 import re
 import time
@@ -88,16 +89,36 @@ class UniHomeRuntime:
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
         self.filters = flt.stored(entry.options)
+        from .device_notices import DeviceNotices
+
+        self.notices = DeviceNotices(self)        # device added / removed notices (R8 wire3)
 
     @property
     def options(self) -> dict[str, Any]:
         return merged_options(dict(self.entry.options))
 
+    # perf3: ``merged_options`` deep-copies every default; entity setup asked for it twice per
+    # device. ``option()`` keeps one merged view and rebuilds it only when the stored options
+    # differ from the snapshot it was built from (so in-place edits are seen as well).
+    _opt_raw: dict[str, Any] | None = None
+    _opt_merged: dict[str, Any] | None = None
+
+    def option(self, key: str, default: Any = None) -> Any:
+        """``self.options.get(key, default)`` from the cached merged view. Containers come back
+        as copies, so a caller can never change the cache."""
+        raw = self.entry.options
+        if self._opt_raw is None or self._opt_merged is None or raw != self._opt_raw:
+            self._opt_raw = copy.deepcopy(dict(raw))
+            self._opt_merged = merged_options(self._opt_raw)
+        v = self._opt_merged.get(key, default)
+        return copy.deepcopy(v) if isinstance(v, (dict, list, set)) else v
+
     # -------------------------------------------------------------- wiring
 
     def start(self) -> None:
-        prop, event, avail, _devices = sa.bus_topics()
+        prop, event, avail, devices = sa.bus_topics()
         self._unsubs += [
+            self.bus.subscribe(devices, self.notices.on_devices),
             self.bus.subscribe(prop, self._on_prop),
             self.bus.subscribe(event, self._on_event),
             self.bus.subscribe(avail, self._on_avail),
@@ -109,6 +130,7 @@ class UniHomeRuntime:
             self.account.on_auth_error = self._on_auth_error
             self.account.on_auth_ok = self._on_auth_ok
         self.supervisor.start()
+        self._spawn(self.notices.async_start())
 
     # ------------------------------------------------------------ cloud auth
 
@@ -220,6 +242,10 @@ class UniHomeRuntime:
         if self._poll_task is not None:
             self._poll_task.cancel()
             self._poll_task = None
+        try:
+            await self.notices.async_stop()
+        except Exception:
+            _LOG.debug("device notices did not stop cleanly")
         for t in tuple(self._tasks):
             t.cancel()
         try:
