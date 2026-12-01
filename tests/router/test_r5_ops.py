@@ -227,7 +227,7 @@ def test_timeout_floor_per_kind(bus):
 async def test_stalled_read_fails_over_at_adaptive_timeout(bus):
     cfg = RouterConfig(hedge_reads=False, timeout_floor_by_kind={K.GATEWAY_ROOT: 0.05})
     r, (gw, miio) = mk(bus, (K.GATEWAY_ROOT, {}), (K.MIIO_LAN, {}), config=cfg)
-    for _ in range(20):
+    for _ in range(24):                              # 20+ on gw (one read is an exploration)
         await r.get_props([KEY])
     gw.delay = 2.0
     t0 = time.monotonic()
@@ -349,3 +349,33 @@ def test_timeout_floor_by_instance_name(bus):
         _feed(r, t, "d1", "read", 1.0, n=20)
     assert r.attempt_timeout(m1, "d1", "read", True) == 1.0
     assert r.attempt_timeout(m2, "d1", "read", True) == 0.3
+
+
+# ---------------------------------------------------------------- exploration
+async def test_exploration_measures_unused_local_path(bus):
+    cfg = RouterConfig(hedge_reads=False, explore_every=4, min_samples=2)
+    r, (hub, miio, cloud) = mk(bus, (K.XIAOMIHUB, {"delay": 0.02}), (K.MIIO_LAN, {}), (K.CLOUD_HTTP, {}),
+                               config=cfg)
+    for _ in range(8):
+        await r.get_props([KEY])
+    assert len([c for c in miio.calls if c[0] == "get"]) == 2   # reads 4 and 8
+    assert cloud.calls == []                                     # never explores the cloud
+    assert r.metrics("d1")["miio_lan"]["ops"]["read"]["explored"] == 2
+    assert r.candidates("d1", "read")[0] is miio                 # learned: > 2x faster
+
+
+async def test_exploration_skips_pinned_and_measured(bus, clock):
+    cfg = RouterConfig(hedge_reads=False, explore_every=2, min_samples=1)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg, clock=clock)
+    for _ in range(4):
+        await r.get_props([KEY])
+    assert len(miio.calls) == 1                                  # measured once, then fresh
+    clock.advance(301)                                           # stale again
+    for _ in range(2):
+        await r.get_props([KEY])
+    assert len(miio.calls) == 2
+    r.pin("d1", K.XIAOMIHUB)
+    clock.advance(301)
+    for _ in range(4):
+        await r.get_props([KEY])
+    assert len(miio.calls) == 2

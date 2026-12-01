@@ -102,6 +102,7 @@ class TransportRouter:
         self._open_batch: dict[str, _WriteBatch] = {}   # accepting writes
         self._last_batch: dict[str, _WriteBatch] = {}   # tail of the per-did chain
         self._pins: dict[str, str] = {}                 # did -> pinned path name
+        self._read_count: dict[str, int] = {}           # did -> routed reads (exploration)
         self._push: dict[tuple[TransportKind, str], tuple[float, int]] = {}  # (kind, did) -> (last, n)
         self._recent_events: dict[tuple[str, int, int], tuple[float, set]] = {}
         unsubs = [bus.subscribe(AVAILABILITY, self._on_availability),
@@ -266,6 +267,10 @@ class TransportRouter:
         return ps.fail_rate(self._clock(), c.failure_memory, c.demote_min_attempts)
 
     def _demoted(self, t: Transport, did: str, op: str) -> bool:
+        ps = self._op_stats.get((self.name_of(t), did, op))
+        if ps is None or ps.last_fail is None or \
+                self._clock() - ps.last_fail > self.config.failure_memory:
+            return False                     # cheap common case: no recent failure
         fr = self._fail_rate(t, did, op)
         return fr is not None and fr >= self.config.demote_fail_rate
 
@@ -294,6 +299,9 @@ class TransportRouter:
         reach = [t for t in self._transports if self._reaches(t, did)]
         if not reach:
             return []
+        if len(reach) == 1 and why is None:
+            t = reach[0]
+            return [(t, self._breaker(t, did).state)]
         idx = {id(t): i for i, t in enumerate(self._transports)}
         reach.sort(key=lambda t: (self._priority(t), idx[id(t)]))
 
@@ -394,6 +402,25 @@ class TransportRouter:
             _LOG.warning("can_reach failed on %s", self.name_of(t), exc_info=True)
             return False
 
+    def _explore(self, did: str, cands: list[Transport]) -> list[Transport]:
+        n = self._read_count.get(did, 0) + 1
+        self._read_count[did] = n
+        if len(self._read_count) > 65536:
+            self._read_count.clear()
+        if n % self.config.explore_every or self._pins.get(did) is not None:
+            return cands
+        now = self._clock()
+        for i, t in enumerate(cands[1:], 1):
+            if is_cloud(t.kind) or self._breaker(t, did).state is not BreakerState.CLOSED \
+                    or self._demoted(t, did, "read"):
+                continue
+            ps = self._op_stats.get((self.name_of(t), did, "read"))
+            if ps is None or ps.samples < self.config.min_samples or ps.last_ok is None \
+                    or now - ps.last_ok > self.config.explore_stale_s:
+                self._bump(t, did, "explored", op="read")
+                return [t] + cands[:i] + cands[i + 1:]
+        return cands
+
     def _may_hedge(self, t: Transport) -> bool:
         return self.config.hedge_to_cloud or not is_cloud(t.kind)
 
@@ -483,6 +510,8 @@ class TransportRouter:
         cands = self.candidates(did, kind_op)
         if not cands:
             raise NoRoute(f"{op} {did}: no transport can reach it")
+        if kind_op == "read" and len(cands) > 1 and self.config.explore_every > 0:
+            cands = self._explore(did, cands)
         queue = list(cands)
         errors: list[tuple[Transport, BaseException]] = []
         unsupported = 0

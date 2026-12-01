@@ -43,6 +43,13 @@ class RouterConfig:
     push_fresh_s: float = 600.0
     event_dup_window: float = 2.0       # same event from two paths within this = one event
 
+    # exploration: a read path that is never first is never measured. Every
+    # ``explore_every``-th read of a device goes first to the next local, healthy path whose
+    # read latency for the device is unmeasured or older than ``explore_stale_s`` (normal
+    # failover order behind it). 0 disables.
+    explore_every: int = 16
+    explore_stale_s: float = 300.0
+
     # per-attempt timeout (seconds); None disables. Per-kind overrides win. This is the cap
     # for every op and the only timeout for writes, actions and the last path of a read.
     attempt_timeout: float | None = 10.0
