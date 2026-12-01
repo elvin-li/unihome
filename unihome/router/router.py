@@ -15,8 +15,11 @@ Semantics callers can rely on:
 * ``get_props`` / ``set_props`` accept keys for several devices. Each device is
   routed independently. If every device fails, the first error is raised;
   otherwise failed devices come back with ``code == ROUTER_ERROR``.
-* ``set_props`` calls to one device within ``coalesce_window`` are sent as one
-  transport call (last value per key wins). Writes to one device are
+* ``set_props`` to one device are coalesced on the leading edge: the first
+  write goes out at once (same loop turn writes join it); writes that arrive
+  while it is in flight are merged (last value per key wins) and sent as one
+  transport call when it finishes. With ``coalesce_leading_edge=False`` the
+  first write waits ``coalesce_window`` instead. Writes to one device are
   serialised. Reads and actions on a device wait for its pending writes.
 * Identical in-flight ``get_props`` for a device share one transport call.
 * ``pin(did, path)`` makes one path the first choice for a device, ahead of the
@@ -463,7 +466,7 @@ class TransportRouter:
             self._open_batch[did] = b
             self._last_batch[did] = b
             w = self.config.coalesce_window
-            if w > 0:
+            if w > 0 and not self.config.coalesce_leading_edge:
                 b.handle = loop.call_later(w, self._kick, b)
             else:
                 self._kick(b)

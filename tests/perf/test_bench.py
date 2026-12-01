@@ -78,8 +78,9 @@ async def test_router_bench_shape_and_overhead_bound():
     for op in ("get_1", "get_16", "action", "set_1_window_0"):
         assert one[op]["routed"]["p50"] >= one[op]["direct"]["p50"]
         assert one[op]["overhead_ms"]["p50"] < 10      # real ~0.2 ms; loose for loaded machines
-    # the default 5 ms coalesce window is part of set latency, window 0 removes it
-    assert one["set_1_default_window"]["routed"]["p50"] > one["set_1_window_0"]["routed"]["p50"]
+    # the old 5 ms timer is part of set latency; the leading-edge default (R3) does not wait
+    assert one["set_1_timer_5ms"]["routed"]["p50"] > 4
+    assert one["set_1_timer_5ms"]["routed"]["p50"] > one["set_1_default_window"]["routed"]["p50"]
     assert set(r["ordering"]) == {f"candidates_us_{n}_transports" for n in (1, 3, 6)}
     assert r["concurrent_get_width_100"]["per_s"] > 100
 

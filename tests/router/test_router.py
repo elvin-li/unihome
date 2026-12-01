@@ -468,3 +468,39 @@ def test_config_defaults():
     assert c.faster_ratio == 2.0 and c.coalesce_window == 0.005
     assert c.priority[K.XIAOMIHUB] == 10 and c.priority[K.CLOUD_HTTP] == 80
     assert c.timeout_for(K.MIIO_LAN) == 10.0
+
+
+# ---------------------------------------------------------------- R3: leading-edge writes
+async def test_leading_edge_first_write_has_no_timer(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    w = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0)
+    assert r._last_batch["d1"].handle is None
+    await w
+    t0 = time.monotonic()
+    for i in range(50):
+        await r.set_props([PropValue(KEY, i)])
+    assert time.monotonic() - t0 < 0.2       # the old 5 ms timer alone made this >= 0.25 s
+
+
+async def test_leading_edge_merges_writes_behind_inflight(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.03}))
+    t1 = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0.01)                        # first write in flight
+    t2 = asyncio.ensure_future(r.set_props([PropValue(KEY, 2)]))
+    await asyncio.sleep(0.005)
+    t3 = asyncio.ensure_future(r.set_props([PropValue(KEY, 3), PropValue(KEY2, "y")]))
+    a, b, c = await asyncio.gather(t1, t2, t3)
+    sets = [[(v.key, v.value) for v in x[1]] for x in hub.calls if x[0] == "set"]
+    assert sets == [[(KEY, 1)], [(KEY, 3), (KEY2, "y")]]
+    assert b[0].code == 0 and c[1].code == 0
+
+
+async def test_timer_mode_still_available(bus):
+    cfg = RouterConfig(coalesce_leading_edge=False, coalesce_window=0.05)
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}), config=cfg)
+    t1 = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0.01)
+    t2 = asyncio.ensure_future(r.set_props([PropValue(KEY, 2)]))
+    await asyncio.gather(t1, t2)
+    assert len([c for c in hub.calls if c[0] == "set"]) == 1
