@@ -1,5 +1,5 @@
 {
-"meta":{"entity_options":179,"global_converters":31,"license":"Apache-2.0","merged_duplicates":0,"model_options":498,"models":515,"sha":"8ac4df7005aefb6a92ae5f66f53fa56e2e548c16","skipped":["lumi.sensor_wleak.*: BinOp","zhimi.humidifier.ca4:water_level: BinOp"],"source":"al-one/hass-xiaomi-miot","source_path":"custom_components/xiaomi_miot/core/device_customizes.py"},
+"meta":{"entity_options":180,"global_converters":31,"license":"Apache-2.0","merged_duplicates":0,"model_options":499,"models":517,"sha":"8ac4df7005aefb6a92ae5f66f53fa56e2e548c16","skipped":[],"source":"al-one/hass-xiaomi-miot","source_path":"custom_components/xiaomi_miot/core/device_customizes.py"},
 "models":{
 "*.aircondition.*":{"chunk_coordinators":[{"interval":11,"props":["air_conditioner.on","mode","target_temperature","fan_level"]},{"interval":31,"props":["target_humidity","fan_percent","*_swing","*_angle"]},{"interval":51,"props":["eco","heater","dryer","sleep_mode","temperature","relative_humidity"]},{"interval":91,"props":["alarm","indicator_light.on","brightness"]},{"interval":299,"props":["filter_life_*"]}],"number_properties":["target_humidity","fan_percent"],"select_properties":["fan_level"],"sensor_properties":["electricity.electricity"],"switch_properties":["air_conditioner.on","un_straight_blowing"]},
 "*.airer.*":{"chunk_coordinators":[{"interval":16,"props":["status","current_position","target_position"]},{"interval":21,"props":["light.on"]},{"interval":26,"props":["dryer","drying_level","uv"]}],"select_properties":["drying_level"],"sensor_properties":["left_time"],"switch_properties":["dryer","uv"]},
@@ -239,6 +239,7 @@
 "lumi.sensor_gas.mcn02":{"chunk_properties":1,"exclude_miot_services":["gas_sensor_control"],"sensor_properties":["status"]},
 "lumi.sensor_magnet.*":{"interval_seconds":15,"reverse_state":false},
 "lumi.sensor_motion.*":{"interval_seconds":15,"motion_timeout":60},
+"lumi.sensor_wleak.*":{"time_start_offset":-31536000},
 "lumi.switch.*":{"cloud_delay_update":10},
 "lumi.switch.acn032":{"number_properties":["brightness","auto_screen_off_time"],"select_properties":["volume"],"sensor_properties":["electric_power"],"switch_properties":["screen.on","mute","no_disturb"]},
 "lxzn.switch.cbcsmj":{"number_properties":["electric_alarm","heat_alert","overcurrent_alarm","overvoltage_alarm","undervoltage_alarm"],"select_properties":["default_power_on_state"],"sensor_attributes":["power_cost_today","power_cost_month"],"sensor_properties":["temperature","electric_power"],"stat_power_cost_key":"3.1","switch_properties":["electric_alarm_set","heat_alert_set","overcurrent_set","overvoltage_set","undervoltage_set"]},
@@ -573,6 +574,7 @@
 "zhimi.airp.vb4":{"pm10_density":{"unit_of_measurement":"µg/m³"}},
 "zhimi.airpurifier.ma2":{"filter_life_level":{"state_class":"measurement"}},
 "zhimi.airpurifier.vb2":{"temperature":{"state_class":"measurement","unit_of_measurement":"°C"}},
+"zhimi.humidifier.ca4":{"water_level":{"value_ratio":0.8333333333333334}},
 "zhimi.humidifier.cb1":{"water_level":{"state_class":"measurement","unit_of_measurement":"%"}},
 "zimi.mosq.v2":{"light_indicator.on":{"reverse_state":true}},
 "zimi.plug.*":{"electric_power":{"device_class":"power","state_class":"measurement","unit_of_measurement":"W","value_ratio":0.01},"power_cost_month":{"device_class":"energy","state_class":"total_increasing","unit_of_measurement":"kWh","value_ratio":0.01},"power_cost_today":{"device_class":"energy","state_class":"total_increasing","unit_of_measurement":"kWh","value_ratio":0.01}},

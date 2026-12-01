@@ -231,12 +231,12 @@ class ClimateConverter(Converter):
             if "off" in self.mode_to_value:
                 return self.write("mode", self.mode_to_value["off"])
             return []
-        cmds: list[Command] = self.write("on", True)
-        if self.ref("mode") and mode in self.mode_to_value:
-            cmds += self.write("mode", self.mode_to_value[mode])
-        elif self.ref("mode") and mode != self.default_mode:
-            return []
-        return cmds
+        if self.ref("mode"):
+            if mode not in self.mode_to_value:
+                return []
+            return [*self.write("on", True), *self.write("mode", self.mode_to_value[mode])]
+        # no mode property: the device has exactly one mode
+        return self.write("on", True) if mode == self.default_mode else []
 
     def turn_on(self) -> list[Command]:
         want = self.opt("turn_on_hvac")

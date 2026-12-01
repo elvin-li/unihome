@@ -105,9 +105,14 @@ class Customizes:
 
 
 def parse(doc: Mapping[str, Any]) -> Customizes:
+    """Build :class:`Customizes` from a data document. Option values are normalised
+    (comma separated strings to lists), so hand written documents work like the shipped one."""
     return Customizes(
-        models={k: dict(v) for k, v in (doc.get("models") or {}).items()},
-        entities={m: {p: dict(o) for p, o in e.items()} for m, e in (doc.get("entities") or {}).items()},
+        models={k: _norm_opts(dict(v)) for k, v in (doc.get("models") or {}).items()},
+        entities={
+            m: {p: _norm_opts(dict(o)) for p, o in e.items()}
+            for m, e in (doc.get("entities") or {}).items()
+        },
         global_converters=list(doc.get("global_converters") or []),
         meta=dict(doc.get("meta") or {}),
     )
