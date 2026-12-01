@@ -1,0 +1,581 @@
+"""TransportRouter: pick the lowest-latency healthy path per device, fail over.
+
+Semantics callers can rely on:
+
+* Candidates for a device are the transports whose ``can_reach(did)`` is true,
+  ordered by priority (``DEFAULT_PRIORITY`` unless overridden). A lower-priority
+  path is moved ahead only when it is healthy (circuit closed) and its measured
+  latency is more than ``faster_ratio`` (2x) lower.
+* ``NotSupported`` skips a path silently. Any other ``TransportError``, a
+  timeout or an unexpected exception counts against the path's circuit breaker
+  and the next path is tried. ``call_action`` does not fail over after a
+  timeout by default, since the action may already have run.
+* Paths with an open circuit are skipped; after the cooldown one real request
+  is let through as the half-open probe.
+* ``get_props`` / ``set_props`` accept keys for several devices. Each device is
+  routed independently. If every device fails, the first error is raised;
+  otherwise failed devices come back with ``code == ROUTER_ERROR``.
+* ``set_props`` calls to one device within ``coalesce_window`` are sent as one
+  transport call (last value per key wins). Writes to one device are
+  serialised. Reads and actions on a device wait for its pending writes.
+* Identical in-flight ``get_props`` for a device share one transport call.
+"""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
+from typing import Any, TypeVar
+
+from unihome.core.bus import AVAILABILITY, EventBus
+from unihome.core.types import ActionCall, PropKey, PropValue, TransportKind
+from unihome.transports.base import NotSupported, Transport, TransportError
+
+from .breaker import BreakerState, CircuitBreaker
+from .config import RouterConfig
+from .metrics import PathStats
+
+_LOG = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+ROUTER_ERROR = -1  # PropValue.code for a prop the router could not get/set
+
+
+class NoRoute(TransportError):
+    """No usable path: nothing can reach the device or every circuit is open."""
+
+
+class _AttemptTimeout(TransportError):
+    pass
+
+
+@dataclass(eq=False)
+class _WriteBatch:
+    did: str
+    done: asyncio.Future
+    prev: _WriteBatch | None = None
+    items: list[tuple[list[PropValue], asyncio.Future]] = field(default_factory=list)
+    handle: asyncio.TimerHandle | None = None
+    task: asyncio.Task | None = None
+    closed: bool = False
+
+
+class TransportRouter:
+    def __init__(
+        self,
+        transports: Iterable[Transport],
+        bus: EventBus,
+        *,
+        config: RouterConfig | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.bus = bus
+        self.config = config or RouterConfig()
+        self._clock = clock
+        self._transports: list[Transport] = []
+        self._names: dict[int, str] = {}
+        for t in transports:
+            self.add_transport(t)
+        self._breakers: dict[tuple[str, str], CircuitBreaker] = {}
+        self._path_stats: dict[tuple[str, str], PathStats] = {}
+        self._name_stats: dict[str, PathStats] = {}
+        self._reads: dict[tuple[str, tuple[PropKey, ...]], asyncio.Task] = {}
+        self._open_batch: dict[str, _WriteBatch] = {}   # accepting writes
+        self._last_batch: dict[str, _WriteBatch] = {}   # tail of the per-did chain
+        self._unsub = bus.subscribe(AVAILABILITY, self._on_availability)
+
+    # ------------------------------------------------------------ setup
+    def add_transport(self, t: Transport) -> None:
+        base = t.kind.value
+        n = sum(1 for x in self._transports if x.kind == t.kind)
+        self._names[id(t)] = base if n == 0 else f"{base}#{n + 1}"
+        self._transports.append(t)
+
+    @property
+    def transports(self) -> list[Transport]:
+        return list(self._transports)
+
+    def name_of(self, t: Transport) -> str:
+        return self._names[id(t)]
+
+    async def start(self) -> None:
+        res = await asyncio.gather(*(t.start() for t in self._transports), return_exceptions=True)
+        for t, r in zip(self._transports, res):
+            if isinstance(r, BaseException):
+                _LOG.warning("transport %s failed to start: %s", self.name_of(t), type(r).__name__)
+
+    async def stop(self) -> None:
+        # push out pending writes, then stop transports
+        for b in list(self._open_batch.values()):
+            self._kick(b)
+        pending = [b.done for b in self._last_batch.values() if not b.done.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._unsub()
+        res = await asyncio.gather(*(t.stop() for t in self._transports), return_exceptions=True)
+        for t, r in zip(self._transports, res):
+            if isinstance(r, BaseException):
+                _LOG.warning("transport %s failed to stop: %s", self.name_of(t), type(r).__name__)
+
+    # ------------------------------------------------------------ state helpers
+    def _breaker(self, t: Transport, did: str) -> CircuitBreaker:
+        k = (self.name_of(t), did)
+        b = self._breakers.get(k)
+        if b is None:
+            c = self.config
+            b = CircuitBreaker(c.breaker_failures, c.breaker_cooldown, c.breaker_max_cooldown, self._clock)
+            self._breakers[k] = b
+        return b
+
+    def _stats(self, t: Transport, did: str) -> PathStats:
+        k = (self.name_of(t), did)
+        s = self._path_stats.get(k)
+        if s is None:
+            s = self._path_stats[k] = PathStats(window=self.config.latency_window)
+        return s
+
+    def _nstats(self, t: Transport) -> PathStats:
+        n = self.name_of(t)
+        s = self._name_stats.get(n)
+        if s is None:
+            s = self._name_stats[n] = PathStats(window=self.config.latency_window)
+        return s
+
+    def _bump(self, t: Transport, did: str, counter: str, n: int = 1) -> None:
+        for s in (self._stats(t, did), self._nstats(t)):
+            setattr(s, counter, getattr(s, counter) + n)
+
+    def _latency(self, t: Transport, did: str, which: str = "p50") -> float | None:
+        ms = self.config.min_samples
+        ps = self._path_stats.get((self.name_of(t), did))
+        if ps is not None and ps.samples >= ms:
+            return getattr(ps, which)()
+        ns = self._name_stats.get(self.name_of(t))
+        if ns is not None and ns.samples >= ms:
+            return getattr(ns, which)()
+        if which == "p50":
+            return t.health.rtt_ms_ewma
+        return None
+
+    def _priority(self, t: Transport) -> int:
+        return self.config.priority.get(t.kind, 1000)
+
+    # ------------------------------------------------------------ ordering
+    def candidates(self, did: str) -> list[Transport]:
+        """Ordered paths for ``did``; open circuits go last."""
+        reach: list[Transport] = []
+        for t in self._transports:
+            try:
+                if t.can_reach(did):
+                    reach.append(t)
+            except Exception:
+                _LOG.warning("can_reach failed on %s", self.name_of(t), exc_info=True)
+        idx = {id(t): i for i, t in enumerate(self._transports)}
+        reach.sort(key=lambda t: (self._priority(t), idx[id(t)]))
+
+        usable = [t for t in reach if self._breaker(t, did).state is not BreakerState.OPEN]
+        blocked = [t for t in reach if self._breaker(t, did).state is BreakerState.OPEN]
+
+        ratio = self.config.faster_ratio
+        ordered: list[Transport] = []
+        remaining = usable
+        while remaining:
+            best = remaining[0]
+            rb = self._latency(best, did)
+            for c in remaining[1:]:
+                rc = self._latency(c, did)
+                if (rb is not None and rc is not None and self._breaker(c, did).healthy
+                        and rc * ratio < rb):
+                    best, rb = c, rc
+            ordered.append(best)
+            remaining = [t for t in remaining if t is not best]
+        return ordered + blocked
+
+    def _hedge_delay(self, t: Transport, did: str) -> float:
+        c = self.config
+        p95 = self._latency(t, did, "p95")
+        d = c.hedge_default_delay if p95 is None else p95 / 1000.0
+        return min(max(d, c.hedge_min_delay), c.hedge_max_delay)
+
+    # ------------------------------------------------------------ one attempt
+    async def _attempt(self, t: Transport, did: str, fn: Callable[[Transport], Awaitable[T]]) -> T:
+        br = self._breaker(t, did)
+        timeout = self.config.timeout_for(t.kind)
+        t0 = self._clock()
+        try:
+            if timeout is not None:
+                res = await asyncio.wait_for(fn(t), timeout)
+            else:
+                res = await fn(t)
+        except NotSupported:
+            br.release()
+            self._bump(t, did, "unsupported")
+            raise
+        except asyncio.CancelledError:
+            br.release()
+            raise
+        except TimeoutError as e:
+            br.record_failure()
+            self._bump(t, did, "timeout")
+            raise _AttemptTimeout(f"{self.name_of(t)} timed out") from e
+        except TransportError:
+            br.record_failure()
+            self._bump(t, did, "error")
+            raise
+        except Exception as e:
+            br.record_failure()
+            self._bump(t, did, "error")
+            _LOG.warning("unexpected %s from %s", type(e).__name__, self.name_of(t))
+            raise TransportError(f"{self.name_of(t)}: {type(e).__name__}") from e
+        ms = (self._clock() - t0) * 1000.0
+        br.record_success()
+        for s in (self._stats(t, did), self._nstats(t)):
+            s.ok += 1
+            s.add_latency(ms)
+        return res
+
+    # ------------------------------------------------------------ routing loop
+    async def _route(
+        self,
+        did: str,
+        op: str,
+        fn: Callable[[Transport], Awaitable[T]],
+        *,
+        hedge: bool = False,
+        timeout_failover: bool = True,
+    ) -> tuple[T, Transport]:
+        cands = self.candidates(did)
+        if not cands:
+            raise NoRoute(f"{op} {did}: no transport can reach it")
+        queue = list(cands)
+        errors: list[tuple[Transport, BaseException]] = []
+        unsupported = 0
+        skipped = 0
+
+        def next_path() -> Transport | None:
+            nonlocal skipped
+            while queue:
+                t = queue.pop(0)
+                if self._breaker(t, did).acquire():
+                    return t
+                skipped += 1
+                self._bump(t, did, "skipped_open")
+            return None
+
+        running: dict[asyncio.Task, tuple[Transport, bool]] = {}
+
+        def launch(t: Transport, is_hedge: bool) -> None:
+            task = asyncio.ensure_future(self._attempt(t, did, fn))
+            running[task] = (t, is_hedge)
+
+        first = next_path()
+        if first is not None:
+            launch(first, False)
+        try:
+            while running:
+                done: set[asyncio.Task]
+                if hedge and len(running) == 1 and queue:
+                    (only_t, _), = running.values()
+                    done, _ = await asyncio.wait(running, timeout=self._hedge_delay(only_t, did),
+                                                 return_when=asyncio.FIRST_COMPLETED)
+                    if not done:
+                        h = next_path()
+                        if h is not None:
+                            self._bump(h, did, "hedged")
+                            launch(h, True)
+                        continue
+                else:
+                    done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                stop_failover = False
+                for task in done:
+                    t, is_hedge = running.pop(task)
+                    exc = task.exception()
+                    if exc is None:
+                        if is_hedge:
+                            self._bump(t, did, "hedge_wins")
+                        return task.result(), t
+                    if isinstance(exc, NotSupported):
+                        unsupported += 1
+                        continue
+                    errors.append((t, exc))
+                    _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
+                    if isinstance(exc, _AttemptTimeout) and not timeout_failover:
+                        stop_failover = True
+                if stop_failover and not running:
+                    break
+                if not running and not stop_failover:
+                    nxt = next_path()
+                    if nxt is not None:
+                        launch(nxt, False)
+        finally:
+            for task, (t, _) in running.items():
+                if not task.done():
+                    task.cancel()
+                    self._bump(t, did, "cancelled")
+
+        if errors:
+            detail = ", ".join(f"{self.name_of(t)}: {type(e).__name__}" for t, e in errors)
+            raise TransportError(f"{op} {did}: all paths failed ({detail})") from errors[-1][1]
+        if skipped:
+            raise NoRoute(f"{op} {did}: every usable circuit is open")
+        raise NotSupported(f"{op} {did}: no transport supports it")
+
+    # ------------------------------------------------------------ reads
+    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+        keys = list(keys)
+        if not keys:
+            return []
+        by_did: dict[str, list[PropKey]] = {}
+        for k in keys:
+            lst = by_did.setdefault(k.did, [])
+            if k not in lst:
+                lst.append(k)
+        dids = list(by_did)
+        res = await asyncio.gather(*(self._get_did(d, by_did[d]) for d in dids), return_exceptions=True)
+        got: dict[PropKey, PropValue] = {}
+        first_err: BaseException | None = None
+        failed = 0
+        for d, r in zip(dids, res):
+            if isinstance(r, BaseException):
+                if isinstance(r, asyncio.CancelledError):
+                    raise r
+                failed += 1
+                first_err = first_err or r
+                for k in by_did[d]:
+                    got[k] = PropValue(key=k, value=None, code=ROUTER_ERROR)
+            else:
+                for pv in r:
+                    got[pv.key] = pv
+        if first_err is not None and failed == len(dids):
+            raise first_err
+        return [dataclasses.replace(got[k]) for k in keys]
+
+    async def _get_did(self, did: str, keys: list[PropKey]) -> list[PropValue]:
+        await self._wait_writes(did)
+        if not self.config.dedup_reads:
+            return await self._read(did, keys)
+        rk = (did, tuple(keys))
+        task = self._reads.get(rk)
+        if task is None:
+            task = asyncio.ensure_future(self._read(did, keys))
+            self._reads[rk] = task
+
+            def _done(t: asyncio.Task, rk=rk) -> None:
+                if self._reads.get(rk) is t:
+                    del self._reads[rk]
+                if not t.cancelled():
+                    t.exception()  # mark retrieved
+            task.add_done_callback(_done)
+        res = await asyncio.shield(task)
+        return [dataclasses.replace(pv) for pv in res]
+
+    async def _read(self, did: str, keys: list[PropKey]) -> list[PropValue]:
+        res, t = await self._route(did, "get_props", lambda tr: tr.get_props(keys),
+                                   hedge=self.config.hedge_reads)
+        return _align(keys, res, t.kind)
+
+    # ------------------------------------------------------------ writes
+    async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
+        values = list(values)
+        if not values:
+            return []
+        by_did: dict[str, list[int]] = {}
+        for i, v in enumerate(values):
+            by_did.setdefault(v.key.did, []).append(i)
+        dids = list(by_did)
+        # enqueue synchronously so a later read/action on the device sees the batch
+        futs = [self._enqueue_write(d, [values[i] for i in by_did[d]]) for d in dids]
+        res = await asyncio.gather(*futs, return_exceptions=True)
+        out: list[PropValue | None] = [None] * len(values)
+        failed = 0
+        first_err: BaseException | None = None
+        for d, r in zip(dids, res):
+            idxs = by_did[d]
+            if isinstance(r, BaseException):
+                if isinstance(r, asyncio.CancelledError):
+                    raise r
+                failed += 1
+                first_err = first_err or r
+                for i in idxs:
+                    out[i] = PropValue(key=values[i].key, value=values[i].value, code=ROUTER_ERROR)
+            else:
+                for i, pv in zip(idxs, r):
+                    out[i] = pv
+        if failed == len(dids) and first_err is not None:
+            raise first_err
+        return out  # type: ignore[return-value]
+
+    def _enqueue_write(self, did: str, vals: list[PropValue]) -> asyncio.Future:
+        loop = asyncio.get_running_loop()
+        b = self._open_batch.get(did)
+        if b is None:
+            b = _WriteBatch(did=did, done=loop.create_future(), prev=self._last_batch.get(did))
+            self._open_batch[did] = b
+            self._last_batch[did] = b
+            w = self.config.coalesce_window
+            if w > 0:
+                b.handle = loop.call_later(w, self._kick, b)
+            else:
+                self._kick(b)
+        fut: asyncio.Future = loop.create_future()
+        b.items.append((vals, fut))
+        return fut
+
+    def _kick(self, b: _WriteBatch) -> None:
+        """Start the flush task now (timer expiry, read barrier or stop)."""
+        if b.handle is not None:
+            b.handle.cancel()
+            b.handle = None
+        if b.task is None:
+            b.task = asyncio.ensure_future(self._flush(b))
+
+    async def _flush(self, b: _WriteBatch) -> None:
+        try:
+            if b.prev is not None and not b.prev.done.done():
+                await asyncio.shield(b.prev.done)   # serialise writes per device
+            b.closed = True
+            if self._open_batch.get(b.did) is b:
+                del self._open_batch[b.did]
+            items = [(v, f) for v, f in b.items if not f.done()]
+            if not items:
+                return
+            merged: dict[PropKey, PropValue] = {}
+            for vals, _ in items:
+                for v in vals:
+                    merged[v.key] = v
+            send = list(merged.values())
+            try:
+                res, t = await self._route(b.did, "set_props", lambda tr: tr.set_props(send))
+            except Exception as e:
+                for _, f in items:
+                    if not f.done():
+                        f.set_exception(e)
+                return
+            by_key = {pv.key: pv for pv in res}
+            for vals, f in items:
+                if f.done():
+                    continue
+                out = []
+                for v in vals:
+                    r = by_key.get(v.key)
+                    out.append(PropValue(key=v.key, value=v.value,
+                                         code=r.code if r is not None else ROUTER_ERROR,
+                                         source=(r.source if r is not None and r.source else t.kind)))
+                f.set_result(out)
+        finally:
+            # reads started before this write must not be shared afterwards
+            for rk in [rk for rk in self._reads if rk[0] == b.did]:
+                del self._reads[rk]
+            if self._last_batch.get(b.did) is b:
+                del self._last_batch[b.did]
+            if not b.done.done():
+                b.done.set_result(None)
+
+    async def _wait_writes(self, did: str) -> None:
+        b = self._open_batch.get(did)
+        if b is not None:
+            self._kick(b)
+        last = self._last_batch.get(did)
+        if last is not None and not last.done.done():
+            await asyncio.shield(last.done)
+
+    # ------------------------------------------------------------ actions
+    async def call_action(self, call: ActionCall) -> dict:
+        await self._wait_writes(call.did)
+        res, _ = await self._route(
+            call.did, "call_action", lambda tr: tr.call_action(call),
+            timeout_failover=self.config.failover_actions_on_timeout,
+        )
+        return res
+
+    # ------------------------------------------------------------ push signals
+    def _on_availability(self, payload: Any) -> None:
+        try:
+            did, online, source = payload
+        except (TypeError, ValueError):
+            return
+        for t in self._transports:
+            if t.kind != source:
+                continue
+            br = self._breaker(t, did)
+            if online:
+                br.record_success()
+            else:
+                br.force_open()
+
+    # ------------------------------------------------------------ web panel
+    def snapshot(self, dids: Iterable[str] | None = None) -> dict[str, dict[str, Any]]:
+        """Per device: the path the router would use now and its latency.
+
+        ``dids`` defaults to every device the router has routed so far.
+        ``{did: {"path": name | None, "kind": str | None, "p50_ms", "p95_ms",
+        "circuit": "closed"|"open"|"half_open"|None, "fallbacks": [names]}}``.
+        Sync and I/O-free, safe to call from a web handler.
+        """
+        if dids is None:
+            seen: dict[str, None] = {}
+            for _, d in list(self._path_stats) + list(self._breakers):
+                seen.setdefault(d, None)
+            dids = seen
+        out: dict[str, dict[str, Any]] = {}
+        for did in dids:
+            cands = self.candidates(did)
+            best = cands[0] if cands else None
+            ps = self._path_stats.get((self.name_of(best), did)) if best else None
+            br = self._breakers.get((self.name_of(best), did)) if best else None
+            out[did] = {
+                "path": self.name_of(best) if best else None,
+                "kind": best.kind.value if best else None,
+                "p50_ms": ps.p50() if ps else (best.health.rtt_ms_ewma if best else None),
+                "p95_ms": ps.p95() if ps else None,
+                "circuit": (br.state.value if br else BreakerState.CLOSED.value) if best else None,
+                "fallbacks": [self.name_of(t) for t in cands[1:]],
+            }
+        return out
+
+    # ------------------------------------------------------------ metrics
+    def metrics(self, did: str | None = None) -> dict[str, Any]:
+        """Per-path counters and p50/p95 latency (ms).
+
+        Without ``did``: aggregated per transport path name. With ``did``: that
+        device's paths, including circuit state.
+        """
+        if did is None:
+            out: dict[str, Any] = {}
+            for t in self._transports:
+                n = self.name_of(t)
+                s = self._name_stats.get(n) or PathStats(window=1)
+                snap = s.snapshot()
+                snap["open_circuits"] = sum(
+                    1 for (bn, _), b in self._breakers.items()
+                    if bn == n and b.state is not BreakerState.CLOSED)
+                out[n] = snap
+            return out
+        dev: dict[str, Any] = {}
+        for t in self._transports:
+            n = self.name_of(t)
+            s = self._path_stats.get((n, did))
+            b = self._breakers.get((n, did))
+            if s is None and b is None:
+                continue
+            snap = (s or PathStats(window=1)).snapshot()
+            snap["circuit"] = (b.state.value if b else BreakerState.CLOSED.value)
+            dev[n] = snap
+        return dev
+
+
+def _align(keys: list[PropKey], res: Iterable[PropValue], kind: TransportKind) -> list[PropValue]:
+    by_key = {pv.key: pv for pv in res}
+    out = []
+    for k in keys:
+        pv = by_key.get(k)
+        if pv is None:
+            pv = PropValue(key=k, value=None, code=ROUTER_ERROR)
+        if pv.source is None:
+            pv.source = kind
+        out.append(pv)
+    return out
