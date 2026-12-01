@@ -8,11 +8,13 @@ POST /api/props                     {"props": [{"did","siid","piid","value"}]}
 POST /api/action                    {"did","siid","aiid","params":[...]}
 GET  /api/latency                   per-transport health and RTT
 Optional bearer token (``http.token``); bind address defaults to 127.0.0.1.
+Binding a non-loopback address without a token is refused at start().
 """
 from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -23,7 +25,7 @@ from aiohttp import web
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 
-from .config import HttpConfig
+from .config import ConfigError, HttpConfig
 from .interfaces import HubLike, health_rows, optional
 from .metrics import Metrics
 
@@ -70,6 +72,18 @@ def parse_key(text: str) -> PropKey:
         raise ApiError(400, "siid and piid must be integers") from None
 
 
+def is_loopback(host: str | None) -> bool:
+    """True only for an address that cannot be reached from another machine."""
+    if not host:
+        return False  # empty = all interfaces
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip().strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
 class HttpApi:
     def __init__(self, cfg: HttpConfig, hub: HubLike, metrics: Metrics,
                  health: Callable[[], dict[str, Any]] | None = None) -> None:
@@ -89,6 +103,10 @@ class HttpApi:
 
     # ---- lifecycle ----
     async def start(self) -> None:
+        if not self.cfg.token and not is_loopback(self.cfg.host):
+            raise ConfigError(
+                f"http.host {self.cfg.host!r} is not loopback and http.token is empty; "
+                "set http.token or bind to 127.0.0.1")
         self._runner = web.AppRunner(self.app, access_log=None)
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.cfg.host, self.cfg.port)
