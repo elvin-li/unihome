@@ -236,7 +236,9 @@ class UniHomeRuntime:
 
     async def _initial_refresh(self, did: str) -> None:
         try:
-            await self.hub.refresh(did)
+            res = await self.hub.refresh(did)
+            if any(getattr(pv, "code", -1) == 0 for pv in res or ()):
+                self.supervisor.reads.mark_read(did)    # a path coming up right after skips it
         except Exception as e:
             _LOG.debug("initial read of %s failed: %s", did, type(e).__name__)
         self._notify(did, "prop", None)

@@ -104,3 +104,30 @@ def cloud_plug(**kw) -> DeviceInfo:
 def stored_account(devices: list[dict], region: str = "cn") -> dict:
     return {"region": region, "auth_style": "legacy", "user_id": "4242", "devices": devices,
             "bindkeys": {}, "central": None, "warnings": [], "fetched_at": 1.0}
+
+
+class CountingTransport(FakeTransport):
+    """Plain fake that counts reads per device."""
+
+    def __init__(self, *a, **kw) -> None:
+        super().__init__(*a, **kw)
+        self.reads: dict[str, int] = {}
+
+    async def get_props(self, keys):
+        keys = list(keys)
+        for did in {k.did for k in keys}:
+            self.reads[did] = self.reads.get(did, 0) + 1
+        return await super().get_props(keys)
+
+
+def counting(ctx, spec, kind):
+    return CountingTransport(ctx.bus, kind, spec["devices"], push=spec.get("push", True),
+                             state=spec.get("state"))
+
+
+class Clock:
+    def __init__(self, t: float = 1000.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t

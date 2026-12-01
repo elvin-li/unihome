@@ -61,14 +61,18 @@ class PathWatch:
         self._down_seen: dict[int, float] = {}       # last tick that saw the instance down
         self._down_since: dict[int, float] = {}      # first tick of the current outage
         self._kind_of: dict[int, str] = {}
+        self._ever_up: set[int] = set()
         self.reconnects: dict[str, int] = collections.Counter()
         # kind -> last tick at which *every* instance of that kind was down
         self.kind_down_seen: dict[str, float] = {}
 
-    def observe(self, transports: Iterable[tuple[str, Any]]) -> list[Any]:
-        """Record one look at every path; returns transports that came back since the last look."""
+    def observe(self, transports: Iterable[tuple[str, Any]]) -> list[tuple[Any, bool]]:
+        """Record one look at every path.
+
+        Returns ``(transport, first)`` for each path that is up now and was down at the last
+        look; ``first`` is true when the path had never been up before (its boot connect)."""
         now = self.clock()
-        back: list[Any] = []
+        back: list[tuple[Any, bool]] = []
         kinds_up: dict[str, bool] = {}
         for _name, t in transports:
             key = id(t)
@@ -83,9 +87,12 @@ class PathWatch:
                 self._down_since.setdefault(key, now)
                 continue
             self._down_since.pop(key, None)
+            first = key not in self._ever_up
+            self._ever_up.add(key)
             if prev is False:
-                self.reconnects[kind] += 1
-                back.append(t)
+                if not first:
+                    self.reconnects[kind] += 1
+                back.append((t, first))
         for kind, up in kinds_up.items():
             if not up:
                 self.kind_down_seen[kind] = now
@@ -113,6 +120,8 @@ class ReadScheduler:
         self._last_push: dict[str, float] = {}
         self._gaps: dict[str, collections.deque[float]] = {}
         self._pending: set[str] = set()
+        self._pending_boot: set[str] = set()
+        self.boot_read: dict[str, float] = {}      # last successful initial read
         self._handle: asyncio.TimerHandle | None = None
         self._next_silence = clock() + SILENCE_CHECK_S
         self.reads = 0
@@ -145,23 +154,34 @@ class ReadScheduler:
 
     # -- scheduling
 
-    def request(self, dids: Iterable[str], delay: float = RECONNECT_READ_DELAY_S) -> None:
-        self._pending.update(dids)
-        if self._pending and self._handle is None:
+    def request(self, dids: Iterable[str], delay: float = RECONNECT_READ_DELAY_S, *,
+                boot: bool = False) -> None:
+        """Queue one read per device. ``boot``: a path's first connect, which a recent
+        initial read already covers."""
+        (self._pending_boot if boot else self._pending).update(dids)
+        if (self._pending or self._pending_boot) and self._handle is None:
             self._handle = self.rt.hass.loop.call_later(delay, self._fire)
 
     def _fire(self) -> None:
         self._handle = None
         self.rt._spawn(self.flush())
 
+    def mark_read(self, did: str) -> None:
+        self.boot_read[did] = self.clock()
+
     def due(self, did: str) -> bool:
         last = self.last_read.get(did)
         return last is None or self.clock() - last >= READ_MIN_GAP_S
 
     async def flush(self) -> int:
-        dids, self._pending = sorted(self._pending), set()
+        boot = self._pending_boot - self._pending
+        dids = sorted(self._pending | self._pending_boot)
+        self._pending, self._pending_boot = set(), set()
         todo = []
         for did in dids:
+            seen = self.boot_read.get(did)
+            if did in boot and seen is not None and self.clock() - seen < READ_MIN_GAP_S:
+                continue
             info = self.rt.hub.device(did)
             if info is None or did in self.rt.excluded or info.online is False:
                 continue
@@ -193,7 +213,8 @@ class ReadScheduler:
         self._next_silence = now + SILENCE_CHECK_S
         quiet = []
         for did in push_dids:
-            heard = max(self._last_push.get(did, -1.0), self.last_read.get(did, -1.0))
+            heard = max(self._last_push.get(did, -1.0), self.last_read.get(did, -1.0),
+                        self.boot_read.get(did, -1.0))
             if heard < 0:
                 continue          # never heard and never read: the initial read covers it
             if now - heard >= self.silence_limit(did):
@@ -362,8 +383,8 @@ class Supervisor:
     def _tick(self) -> None:
         rt = self.rt
         paths = rt._router_transports()
-        for t in self.watch.observe(paths):
-            self.on_path_back(t)
+        for t, first in self.watch.observe(paths):
+            self.on_path_back(t, boot=first)
         central = [t for _, t in paths if kind_str(getattr(t, "kind", "")) == "central_mips"]
         if central:
             down = [t for t in central if self.watch.down_for(t) >= CENTRAL_DOWN_GRACE_S]
@@ -386,7 +407,7 @@ class Supervisor:
                 out.append(did)
         return out
 
-    def on_path_back(self, t: Any) -> None:
+    def on_path_back(self, t: Any, *, boot: bool = False) -> None:
         dids = []
         for did in self.rt.hub.devices:
             try:
@@ -394,8 +415,9 @@ class Supervisor:
                     dids.append(did)
             except Exception:
                 continue
-        _LOG.info("%s is back: re-reading %d device(s)", kind_str(t.kind), len(dids))
-        self.reads.request(dids)
+        if not boot:
+            _LOG.info("%s is back: re-reading %d device(s)", kind_str(t.kind), len(dids))
+        self.reads.request(dids, boot=boot)
 
     def report_cert_renewal(self, ok: bool, reason: str = "") -> None:
         self.cert_error = "" if ok else (reason or "renewal failed")[:200]
