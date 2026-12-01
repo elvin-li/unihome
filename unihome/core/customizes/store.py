@@ -1,0 +1,129 @@
+"""Load the shipped customization data and look up the entries for a model."""
+from __future__ import annotations
+
+import fnmatch
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from unihome.core.customizes.importer import _norm_opts
+
+DATA_FILE = Path(__file__).with_name("data") / "miot_customizes.json"
+
+# keys whose list values are replaced, not unioned, when several patterns match
+_REPLACE_LISTS = frozenset({"chunk_coordinators", "open_texts", "close_texts"})
+
+
+def _specificity(pattern: str, model: str) -> int | None:
+    """None = no match. Exact match wins, then longer literal part."""
+    if pattern == model:
+        return 10**6
+    if any(c in pattern for c in "*?[") and fnmatch.fnmatchcase(model, pattern):
+        return len(pattern.replace("*", "").replace("?", ""))
+    return None
+
+
+def _merge_opts(into: dict[str, Any], new: Mapping[str, Any]) -> None:
+    for k, v in new.items():
+        if isinstance(v, list) and isinstance(into.get(k), list) and k not in _REPLACE_LISTS:
+            into[k] = list(dict.fromkeys([*into[k], *v]))
+        else:
+            into[k] = json.loads(json.dumps(v)) if isinstance(v, (list, dict)) else v
+
+
+@dataclass(slots=True)
+class Customizes:
+    """Model wide and per entity options, keyed by model name or glob."""
+
+    models: dict[str, dict[str, Any]] = field(default_factory=dict)
+    entities: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    global_converters: list[dict[str, Any]] = field(default_factory=list)
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    # -- lookup
+
+    def _ordered(self, model: str, table: Mapping[str, Any]) -> list[Any]:
+        hits: list[tuple[int, Any]] = []
+        for pat, val in table.items():
+            s = _specificity(pat, model)
+            if s is not None:
+                hits.append((s, val))
+        hits.sort(key=lambda t: t[0])
+        return [v for _, v in hits]
+
+    def model_options(self, model: str) -> dict[str, Any]:
+        """Merged model wide options; more specific patterns win, lists are unioned."""
+        out: dict[str, Any] = {}
+        for opts in self._ordered(model, self.models):
+            _merge_opts(out, opts)
+        return out
+
+    def entity_options(self, model: str) -> dict[str, dict[str, Any]]:
+        """``{property name pattern: options}`` merged over all matching model patterns."""
+        out: dict[str, dict[str, Any]] = {}
+        for table in self._ordered(model, self.entities):
+            for prop, opts in table.items():
+                _merge_opts(out.setdefault(prop, {}), opts)
+        return out
+
+    def has_model(self, model: str) -> bool:
+        return bool(self._ordered(model, self.models) or self._ordered(model, self.entities))
+
+    def known_models(self) -> list[str]:
+        """Exact model names (no globs) that have any customization."""
+        names = {m for m in (*self.models, *self.entities) if not any(c in m for c in "*?[")}
+        return sorted(names)
+
+    # -- layering
+
+    def with_user(self, user: Mapping[str, Mapping[str, Any]] | None) -> Customizes:
+        """Copy with user overrides merged on top (most specific wins last).
+
+        ``user`` has the same shape as upstream ``device_customizes``: ``{model: {key: value}}``,
+        where list values may be comma separated strings and a ``model:prop`` key holds
+        per-entity options.
+        """
+        if not user:
+            return self
+        models = {k: dict(v) for k, v in self.models.items()}
+        entities = {m: {p: dict(o) for p, o in e.items()} for m, e in self.entities.items()}
+        for key, opts in user.items():
+            if not isinstance(opts, Mapping):
+                continue
+            model, sep, prop = str(key).partition(":")
+            clean = _norm_opts(dict(opts))
+            if sep:
+                _merge_opts(entities.setdefault(model, {}).setdefault(prop, {}), clean)
+            else:
+                # user values replace shipped lists of the same key (explicit intent)
+                cur = models.setdefault(model, {})
+                cur.update(json.loads(json.dumps(clean)))
+        return Customizes(models, entities, self.global_converters, self.meta)
+
+
+def parse(doc: Mapping[str, Any]) -> Customizes:
+    """Build :class:`Customizes` from a data document. Option values are normalised
+    (comma separated strings to lists), so hand written documents work like the shipped one."""
+    return Customizes(
+        models={k: _norm_opts(dict(v)) for k, v in (doc.get("models") or {}).items()},
+        entities={
+            m: {p: _norm_opts(dict(o)) for p, o in e.items()}
+            for m, e in (doc.get("entities") or {}).items()
+        },
+        global_converters=list(doc.get("global_converters") or []),
+        meta=dict(doc.get("meta") or {}),
+    )
+
+
+@lru_cache(maxsize=1)
+def _shipped() -> Customizes:
+    return parse(json.loads(DATA_FILE.read_text(encoding="utf-8")))
+
+
+def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Customizes:
+    """The shipped data, optionally with user overrides layered on top."""
+    base = _shipped()
+    return base.with_user(user) if user else base
