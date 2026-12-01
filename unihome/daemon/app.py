@@ -60,7 +60,7 @@ class Daemon:
             if cfg.http.enabled:
                 self.http = HttpApi(cfg.http, hub, self.metrics, self._health)
                 await self.http.start()
-            if cfg.mqtt.enabled:
+            if cfg.mqtt.enabled or (cfg.mqtt.enabled is None and cfg.mqtt.host):
                 self.bridge = MqttBridge(cfg, bus, hub, metrics=self.metrics)
                 self.mqtt = self._mqtt_factory(cfg, self.bridge)
                 self.bridge.bind(self.mqtt)

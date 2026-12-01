@@ -99,7 +99,7 @@ def test_run_reports_config_error(tmp_path, capsys):
 
 
 def test_run_reports_missing_stack(tmp_path, capsys, monkeypatch):
-    p = tmp_path / "c.yaml"
-    p.write_text("mqtt:\n  enabled: false\nhttp:\n  enabled: false\n")
+    p = tmp_path / "unihome.json"
+    p.write_text('{"mqtt": {"enabled": false}, "http": {"enabled": false}}')
     assert cli.main(["run", "-c", str(p)]) == 2          # no transports enabled
     assert "cannot start" in capsys.readouterr().err
