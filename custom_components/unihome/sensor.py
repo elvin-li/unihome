@@ -21,6 +21,9 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
             self._attr_native_unit_of_measurement = None
         else:
             self._attr_native_unit_of_measurement = desc.unit
+            prec = self.desc_opts.get("precision")
+            if isinstance(prec, int) and not isinstance(prec, bool) and 0 <= prec <= 6:
+                self._attr_suggested_display_precision = prec    # PARITY(xh): P1-6 from the spec step
             sc = self.desc_opts.get("state_class")
             try:
                 self._attr_state_class = SensorStateClass(sc) if sc else None
