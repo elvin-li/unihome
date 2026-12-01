@@ -106,6 +106,7 @@ el._s.langPref = "en";
 // routes: new and legacy paths
 assert.equal(P.viewFromPath("/devices"), "devices");
 assert.equal(P.viewFromPath("/ecosystems"), "ecosystems");
+assert.equal(P.viewFromPath("/energy"), "energy");
 assert.equal(P.viewFromPath("/advanced/logs"), "logs");
 assert.equal(P.viewFromPath("/advanced"), "paths");
 assert.equal(P.viewFromPath("/hubs"), "hubs");
@@ -141,4 +142,17 @@ const ecoHtml = Eco.renderEcosystems({
 });
 assert.match(ecoHtml, /1 \/ 1/);
 assert.doesNotMatch(ecoHtml, /<b>x<\/b>/);
+const Eng = await import(pathToFileURL(`${dir}/energy-view.js`));
+const engHtml = Eng.render({
+  data: {
+    enabled: true, account_masked: "***9999", has_password: true, tariff_override: "fj_resident_tou",
+    daily_budget: { used: 0, budget: 2, remaining: 2 }, fresh_hours: 8, last_sync_at: 1700000000, last_error: "",
+    accounts: [{ tag: "···1234", org_name: "<b>x</b>", balance: 12.34, last_day_usage: 5.2, last_day_date: "2026-12-01",
+      month: { tariff: "T", usage: 100, cost: 50, projected_usage: 200, projected_cost: 100, tier_name: "第一档" },
+      statistic_usage_id: "sgcc:electricity_usage_1234", statistic_cost_id: "sgcc:electricity_cost_1234" }],
+  },
+  busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: null,
+});
+assert.match(engHtml, /electricity_usage_1234/);
+assert.doesNotMatch(engHtml, /<b>x<\/b>/);
 console.log("panel smoke ok");

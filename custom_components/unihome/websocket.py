@@ -680,6 +680,75 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
     connection.send_result(msg["id"], {"ok": True, "node": node})
 
 
+@websocket_api.websocket_command({vol.Required("type"): "unihome/sgcc_status"})
+@websocket_api.require_admin
+@callback
+def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Return redacted State Grid (95598) status, budget, and cached Energy summaries."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    connection.send_result(msg["id"], rt.sgcc.status_payload())
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/sgcc_save",
+    vol.Optional("enabled", default=False): bool,
+    vol.Optional("account", default=""): str,
+    vol.Optional("password", default=""): str,
+    vol.Optional("keep_password", default=False): bool,
+    vol.Optional("tariff_override", default=""): str,
+    vol.Optional("daily_budget", default=2): int,
+    vol.Optional("fresh_hours", default=8): int,
+})
+@websocket_api.require_admin
+@callback
+def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Save State Grid settings without echoing passwords."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from .redact import MASK
+
+    stored = dict(rt.option("sgcc") or {})
+    acct = str(msg.get("account") or "").strip() or str(stored.get("account") or "")
+    raw_pwd = str(msg.get("password") or "")
+    if raw_pwd == MASK or (not raw_pwd and msg.get("keep_password")):
+        pwd = str(stored.get("password") or "")
+    else:
+        pwd = raw_pwd
+    saved = {
+        "enabled": bool(msg.get("enabled", False)),
+        "account": acct,
+        "password": pwd,
+        "tariff_override": str(msg.get("tariff_override") or "").strip(),
+        "daily_budget": max(1, min(5, int(msg.get("daily_budget", 2)))),
+        "fresh_hours": max(1, min(48, int(msg.get("fresh_hours", 8)))),
+    }
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "sgcc": saved})
+    rt.sgcc.start()
+    connection.send_result(msg["id"], {"ok": True, "sgcc": rt.sgcc.status_payload()})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/sgcc_sync",
+    vol.Optional("force", default=False): bool,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Trigger an in-process State Grid sync and import HA Energy statistics."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    try:
+        res = await rt.sgcc.async_sync(force=bool(msg.get("force", False)))
+    except Exception as err:
+        connection.send_error(msg["id"], "sgcc_sync_failed", str(err))
+        return
+    connection.send_result(msg["id"], res)
+
+
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
     ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
@@ -687,6 +756,7 @@ COMMANDS = (
     ws_spec_refresh, ws_display_set, ws_gateway_control,
     ws_central_ssh_probe, ws_central_ssh_save, ws_central_ssh_clear,
     ws_ecosystems, ws_esphome_action,
+    ws_sgcc_status, ws_sgcc_save, ws_sgcc_sync,
 )
 
 

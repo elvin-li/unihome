@@ -96,6 +96,9 @@ class UniHomeRuntime:
 
         esp_opt = self.option("esphome") or {}
         self.esphome = EspHomeManager(idle_ttl_s=float(esp_opt.get("idle_ttl_s") or 120.0))
+        from .sgcc_hub import SgccHub
+
+        self.sgcc = SgccHub(hass, self)
         from .device_notices import DeviceNotices
 
         self.notices = DeviceNotices(self)        # device added / removed notices (R8 wire3)
@@ -137,6 +140,7 @@ class UniHomeRuntime:
             self.account.on_auth_error = self._on_auth_error
             self.account.on_auth_ok = self._on_auth_ok
         self.supervisor.start()
+        self.sgcc.start()
         self._spawn(self.notices.async_start())
 
     # ------------------------------------------------------------ cloud auth
@@ -300,6 +304,10 @@ class UniHomeRuntime:
             await self.esphome.async_close()
         except Exception:
             _LOG.debug("esphome manager did not stop cleanly")
+        try:
+            await self.sgcc.async_close()
+        except Exception:
+            _LOG.debug("sgcc hub did not stop cleanly")
         for t in tuple(self._tasks):
             t.cancel()
         try:

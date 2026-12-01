@@ -1,0 +1,325 @@
+"""Home Assistant hub coordinating pure-HTTP State Grid sync and HA Energy stats."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+import datetime as dt
+import logging
+from pathlib import Path
+import tempfile
+import time
+from typing import Any
+
+from unihome.platforms.sgcc import (
+    DEFAULT_BUDGET,
+    ApiError,
+    SGCCApi,
+    SgccStore,
+    budget_status,
+    build_all_account_statistics,
+    calibrate,
+    daily_costs,
+    display_tag,
+    month_status,
+    parse_account_meta,
+    parse_balance,
+    parse_daily_rows,
+    parse_month_rows,
+    price_table,
+    select_tariff,
+    try_consume,
+)
+
+_LOG = logging.getLogger(__name__)
+FRESH_HOURS_DEFAULT = 8
+FIRST_SYNC_DAYS = 90
+RESYNC_OVERLAP_DAYS = 14
+
+
+def _storage_dir(hass: Any) -> Path:
+    cfg = getattr(hass, "config", None)
+    path_fn = getattr(cfg, "path", None)
+    if callable(path_fn):
+        return Path(path_fn(".storage", "unihome_sgcc"))
+    return Path(tempfile.gettempdir()) / "unihome_sgcc"
+
+
+def _local_tz_suffix() -> str:
+    tz = dt.datetime.now().astimezone().utcoffset() or dt.timedelta(hours=8)
+    mins = int(tz.total_seconds() // 60)
+    sign = "+" if mins >= 0 else "-"
+    mins = abs(mins)
+    return f"{sign}{mins // 60:02d}:{mins % 60:02d}"
+
+
+def _year_spans(start: dt.date, end: dt.date) -> list[tuple[str, str]]:
+    spans: list[tuple[str, str]] = []
+    cur = start
+    while cur <= end:
+        stop = min(end, dt.date(cur.year, 12, 31))
+        spans.append((cur.isoformat(), stop.isoformat()))
+        cur = stop + dt.timedelta(days=1)
+    return spans
+
+
+class SgccHub:
+    """In-process State Grid (95598) fetcher and HA Energy statistics publisher."""
+
+    def __init__(
+        self,
+        hass: Any,
+        runtime: Any,
+        *,
+        data_dir: Path | None = None,
+        api_factory: Callable[..., SGCCApi] | None = None,
+        stats_importer: Callable[[Any, Any, list[Any]], Any] | None = None,
+    ) -> None:
+        self.hass = hass
+        self.runtime = runtime
+        self._dir = Path(data_dir) if data_dir else _storage_dir(hass)
+        self._store = SgccStore(self._dir / "history.json")
+        self._budget_path = self._dir / "budget.json"
+        self._session_path = self._dir / "session.json"
+        self._api_factory = api_factory
+        self._stats_importer = stats_importer
+        self._task: asyncio.Task[None] | None = None
+        self._sync_lock = asyncio.Lock()
+        self.last_error = ""
+        self.last_sync_at = float(self._store.get_meta("last_sync_at") or 0.0)
+        self.cooldown_until = 0.0
+
+    def _cfg(self) -> dict[str, Any]:
+        return dict(self.runtime.option("sgcc") or {})
+
+    def start(self) -> None:
+        """Start periodic background refresh if SGCC is configured and enabled."""
+        cfg = self._cfg()
+        if not cfg.get("enabled") or not cfg.get("account") or self._task is not None:
+            return
+        bg = getattr(self.hass, "async_create_background_task", None)
+        if callable(bg):
+            self._task = bg(self._loop(), name="unihome_sgcc_sync")
+
+    async def async_close(self) -> None:
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def _loop(self) -> None:
+        while True:
+            hours = max(1, int(self._cfg().get("fresh_hours") or FRESH_HOURS_DEFAULT))
+            await asyncio.sleep(hours * 3600)
+            try:
+                await self.async_sync(force=False)
+            except Exception as err:
+                _LOG.debug("sgcc periodic sync skipped/failed: %s", err)
+
+    def _make_api(self, cfg: dict[str, Any]) -> SGCCApi:
+        budget = max(1, int(cfg.get("daily_budget") or DEFAULT_BUDGET))
+
+        def _gate() -> None:
+            from unihome.platforms.sgcc import ApiRateLimited
+
+            allowed, used, lim = try_consume(self._budget_path, budget=budget)
+            if not allowed:
+                raise ApiRateLimited(f"daily login budget exhausted ({used}/{lim})", "BUDGET")
+
+        if self._api_factory is not None:
+            return self._api_factory(
+                account=str(cfg.get("account") or ""),
+                password=str(cfg.get("password") or ""),
+                state_path=self._session_path,
+                login_gate=_gate,
+            )
+        return SGCCApi(
+            account=str(cfg.get("account") or ""),
+            password=str(cfg.get("password") or ""),
+            state_path=self._session_path,
+            login_gate=_gate,
+        )
+
+    def _sync_blocking(self, cfg: dict[str, Any]) -> list[str]:
+        api = self._make_api(cfg)
+        try:
+            api.connect()
+            today = dt.date.today()
+            yesterday = today - dt.timedelta(days=1)
+            raw_accounts = api.accounts()
+            updated_ids: list[str] = []
+            for acct in raw_accounts:
+                meta = parse_account_meta(acct)
+                uid = meta["user_id"]
+                if not uid:
+                    continue
+                snap = self._store.account_snapshot(uid)
+                existing_days = [r.get("date") for r in snap["daily"] if r.get("date")]
+                if existing_days:
+                    last_day = dt.date.fromisoformat(str(existing_days[-1]))
+                    since = min(yesterday, last_day - dt.timedelta(days=RESYNC_OVERLAP_DAYS))
+                else:
+                    since = yesterday - dt.timedelta(days=FIRST_SYNC_DAYS)
+
+                bal = parse_balance(api.balance(acct), uid)
+                months: list[dict[str, Any]] = []
+                for year in (today.year - 1, today.year):
+                    mb = api.month_bills(acct, year)
+                    months.extend(parse_month_rows(mb.get("mothEleList")))
+
+                raw_daily: list[dict[str, Any]] = []
+                for s, e in _year_spans(since, yesterday):
+                    raw_daily.extend(api.daily(acct, s, e))
+
+                self._store.upsert_account(
+                    uid,
+                    meta=meta,
+                    balance=bal,
+                    months=months,
+                    daily=parse_daily_rows(raw_daily),
+                    synced_at=time.time(),
+                )
+                updated_ids.append(uid)
+            return updated_ids
+        finally:
+            self.cooldown_until = max(self.cooldown_until, float(api.cooldown_until or 0.0))
+
+    def _import_statistics(self, cfg: dict[str, Any], account_ids: list[str]) -> int:
+        override = str(cfg.get("tariff_override") or "")
+        tz_suffix = _local_tz_suffix()
+        series_list: list[dict[str, Any]] = []
+        for uid in account_ids:
+            snap = self._store.account_snapshot(uid)
+            base_tariff = select_tariff(snap["meta"], snap["months"], override=override)
+            tariff, _rep = calibrate(base_tariff, snap["daily"], snap["months"])
+            costs = daily_costs(tariff, snap["daily"], snap["months"])
+            series_list.extend(build_all_account_statistics(uid, snap["daily"], costs, tz_suffix=tz_suffix))
+
+        if not series_list:
+            return 0
+
+        if self._stats_importer is not None:
+            for item in series_list:
+                meta = {
+                    "has_mean": False,
+                    "has_sum": True,
+                    "mean_type": item["mean_type"],
+                    "name": item["name"],
+                    "source": item["source"],
+                    "statistic_id": item["statistic_id"],
+                    "unit_class": item["unit_class"],
+                    "unit_of_measurement": item["unit_of_measurement"],
+                }
+                rows = [
+                    {"start": dt.datetime.fromisoformat(st["start"]), "state": st["state"], "sum": st["sum"]}
+                    for st in item["stats"]
+                ]
+                self._stats_importer(self.hass, meta, rows)
+            return len(series_list)
+
+        try:
+            from homeassistant.components.recorder import statistics as ha_stats
+            from homeassistant.components.recorder.models import statistics as ha_stat_models
+        except Exception as err:
+            _LOG.debug("HA recorder statistics unavailable: %s", err)
+            return 0
+
+        for item in series_list:
+            meta: Any = ha_stat_models.StatisticMetaData(
+                mean_type=ha_stats.StatisticMeanType(item["mean_type"]),
+                has_sum=True,
+                name=item["name"],
+                source=item["source"],
+                statistic_id=item["statistic_id"],
+                unit_class=item["unit_class"],
+                unit_of_measurement=item["unit_of_measurement"],
+            )
+            rows = [
+                ha_stat_models.StatisticData(
+                    start=dt.datetime.fromisoformat(st["start"]),
+                    state=float(st["state"]),
+                    sum=float(st["sum"]),
+                )
+                for st in item["stats"]
+            ]
+            ha_stats.async_add_external_statistics(self.hass, meta, rows)
+        return len(series_list)
+
+    async def async_sync(self, *, force: bool = False) -> dict[str, Any]:
+        """Synchronize 95598 accounts and push statistics into HA Energy."""
+        cfg = self._cfg()
+        if not cfg.get("account") or not cfg.get("password"):
+            raise ValueError("sgcc account and password must be configured first")
+
+        async with self._sync_lock:
+            fresh_s = max(1, int(cfg.get("fresh_hours") or FRESH_HOURS_DEFAULT)) * 3600
+            if not force and self.last_sync_at and (time.time() - self.last_sync_at) < fresh_s:
+                return {"skipped": True, "reason": "fresh", "status": self.status_payload()}
+
+            exec_job = getattr(self.hass, "async_add_executor_job", None)
+            try:
+                if callable(exec_job):
+                    account_ids = await exec_job(self._sync_blocking, cfg)
+                else:
+                    account_ids = await asyncio.to_thread(self._sync_blocking, cfg)
+            except ApiError as err:
+                self.last_error = str(err)
+                raise
+
+            self.last_error = ""
+            self.last_sync_at = time.time()
+            self._store.put_meta("last_sync_at", self.last_sync_at)
+            imported = self._import_statistics(cfg, account_ids or self._store.list_account_ids())
+            return {
+                "skipped": False,
+                "accounts": len(account_ids),
+                "imported_series": imported,
+                "status": self.status_payload(),
+            }
+
+    def status_payload(self) -> dict[str, Any]:
+        """Return redacted SGCC state and cached account summaries."""
+        cfg = self._cfg()
+        account = str(cfg.get("account") or "")
+        masked_account = f"***{account[-4:]}" if len(account) >= 4 else ("***" if account else "")
+        override = str(cfg.get("tariff_override") or "")
+        budget = max(1, int(cfg.get("daily_budget") or DEFAULT_BUDGET))
+        accounts_out: list[dict[str, Any]] = []
+
+        for uid in self._store.list_account_ids():
+            snap = self._store.account_snapshot(uid)
+            base_t = select_tariff(snap["meta"], snap["months"], override=override)
+            tariff, _rep = calibrate(base_t, snap["daily"], snap["months"])
+            ms = month_status(tariff, snap["daily"])
+            bal = snap["balance"]
+            latest_day = snap["daily"][-1] if snap["daily"] else {}
+            accounts_out.append({
+                "tag": display_tag(uid),
+                "statistic_usage_id": f"sgcc:electricity_usage_{uid}",
+                "statistic_cost_id": f"sgcc:electricity_cost_{uid}",
+                "org_name": snap["meta"].get("org_name") or "",
+                "balance": bal.get("amount_due"),
+                "month_estimate": bal.get("month_estimate"),
+                "last_day_usage": latest_day.get("total_usage"),
+                "last_day_date": latest_day.get("date"),
+                "month": ms,
+                "price_table": price_table(tariff),
+                "synced_at": snap["synced_at"],
+            })
+
+        return {
+            "enabled": bool(cfg.get("enabled")),
+            "account_masked": masked_account,
+            "has_password": bool(cfg.get("password")),
+            "tariff_override": override,
+            "daily_budget": budget_status(self._budget_path, budget=budget),
+            "fresh_hours": int(cfg.get("fresh_hours") or FRESH_HOURS_DEFAULT),
+            "cooldown_active": self.cooldown_until > time.time(),
+            "last_sync_at": self.last_sync_at,
+            "last_error": self.last_error,
+            "browser_fallback_note": "Captcha/SMS browser login fallback stays external outside UniHome.",
+            "accounts": accounts_out,
+        }

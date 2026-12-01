@@ -4,7 +4,7 @@ export const STR = {
   zh: {
     title: "UniHome",
     subtitle: "米家设备本地统一控制",
-    nav_overview: "总览", nav_devices: "设备", nav_ecosystems: "多生态", nav_hubs: "网关与中枢", nav_cloud: "云账号",
+    nav_overview: "总览", nav_devices: "设备", nav_ecosystems: "多生态", nav_energy: "能源", nav_hubs: "网关与中枢", nav_cloud: "云账号",
     nav_keys: "蓝牙/Mesh 密钥", nav_logs: "日志", nav_settings: "设置",
     loading: "加载中…", retry: "重试", refresh: "刷新", save: "保存", saved: "已保存",
     cancel: "取消", close: "关闭", back: "上一步", next: "下一步", reset_default: "恢复默认",
@@ -80,7 +80,7 @@ export const STR = {
   en: {
     title: "UniHome",
     subtitle: "One local control stack for Mi Home devices",
-    nav_overview: "Overview", nav_devices: "Devices", nav_ecosystems: "Ecosystems", nav_hubs: "Hubs", nav_cloud: "Cloud account",
+    nav_overview: "Overview", nav_devices: "Devices", nav_ecosystems: "Ecosystems", nav_energy: "Energy", nav_hubs: "Hubs", nav_cloud: "Cloud account",
     nav_keys: "BLE / Mesh keys", nav_logs: "Logs", nav_settings: "Settings",
     loading: "Loading…", retry: "Retry", refresh: "Refresh", save: "Save", saved: "Saved",
     cancel: "Cancel", close: "Close", back: "Back", next: "Next", reset_default: "Reset to default",
@@ -156,7 +156,7 @@ export const STR = {
   "zh-Hant": {
     title: "UniHome",
     subtitle: "米家裝置本機統一控制",
-    nav_overview: "總覽", nav_devices: "裝置", nav_ecosystems: "多生態", nav_hubs: "閘道與中樞", nav_cloud: "雲端帳號",
+    nav_overview: "總覽", nav_devices: "裝置", nav_ecosystems: "多生態", nav_energy: "能源", nav_hubs: "閘道與中樞", nav_cloud: "雲端帳號",
     nav_keys: "藍牙/Mesh 金鑰", nav_logs: "日誌", nav_settings: "設定",
     loading: "載入中…", retry: "重試", refresh: "重新整理", save: "儲存", saved: "已儲存",
     cancel: "取消", close: "關閉", back: "上一步", next: "下一步", reset_default: "恢復預設",
@@ -232,7 +232,7 @@ export const STR = {
   de: {
     title: "UniHome",
     subtitle: "Einheitliche lokale Steuerung für Mi Home-Geräte",
-    nav_overview: "Übersicht", nav_devices: "Geräte", nav_ecosystems: "Ökosysteme", nav_hubs: "Hubs", nav_cloud: "Cloud-Konto",
+    nav_overview: "Übersicht", nav_devices: "Geräte", nav_ecosystems: "Ökosysteme", nav_energy: "Energie", nav_hubs: "Hubs", nav_cloud: "Cloud-Konto",
     nav_keys: "BLE / Mesh-Schlüssel", nav_logs: "Protokolle", nav_settings: "Einstellungen",
     loading: "Wird geladen…", retry: "Erneut versuchen", refresh: "Aktualisieren", save: "Speichern", saved: "Gespeichert",
     cancel: "Abbrechen", close: "Schließen", back: "Zurück", next: "Weiter", reset_default: "Zurücksetzen",
@@ -308,7 +308,7 @@ export const STR = {
   es: {
     title: "UniHome",
     subtitle: "Control local unificado para dispositivos Mi Home",
-    nav_overview: "Resumen", nav_devices: "Dispositivos", nav_ecosystems: "Ecosistemas", nav_hubs: "Concentradores", nav_cloud: "Cuenta en la nube",
+    nav_overview: "Resumen", nav_devices: "Dispositivos", nav_ecosystems: "Ecosistemas", nav_energy: "Energía", nav_hubs: "Concentradores", nav_cloud: "Cuenta en la nube",
     nav_keys: "Claves BLE / Mesh", nav_logs: "Registros", nav_settings: "Ajustes",
     loading: "Cargando…", retry: "Reintentar", refresh: "Actualizar", save: "Guardar", saved: "Guardado",
     cancel: "Cancelar", close: "Cerrar", back: "Atrás", next: "Siguiente", reset_default: "Restablecer",
@@ -384,7 +384,7 @@ export const STR = {
   fr: {
     title: "UniHome",
     subtitle: "Pile de contrôle locale unifiée pour Mi Home",
-    nav_overview: "Aperçu", nav_devices: "Appareils", nav_ecosystems: "Écosystèmes", nav_hubs: "Hubs", nav_cloud: "Compte cloud",
+    nav_overview: "Aperçu", nav_devices: "Appareils", nav_ecosystems: "Écosystèmes", nav_energy: "Énergie", nav_hubs: "Hubs", nav_cloud: "Compte cloud",
     nav_keys: "Clés BLE / Mesh", nav_logs: "Journaux", nav_settings: "Paramètres",
     loading: "Chargement…", retry: "Réessayer", refresh: "Actualiser", save: "Enregistrer", saved: "Enregistré",
     cancel: "Annuler", close: "Fermer", back: "Retour", next: "Suivant", reset_default: "Réinitialiser",
@@ -460,7 +460,7 @@ export const STR = {
   it: {
     title: "UniHome",
     subtitle: "Controllo locale unificato per dispositivi Mi Home",
-    nav_overview: "Panoramica", nav_devices: "Dispositivi", nav_ecosystems: "Ecosistemi", nav_hubs: "Hub", nav_cloud: "Account cloud",
+    nav_overview: "Panoramica", nav_devices: "Dispositivi", nav_ecosystems: "Ecosistemi", nav_energy: "Energia", nav_hubs: "Hub", nav_cloud: "Account cloud",
     nav_keys: "Chiavi BLE / Mesh", nav_logs: "Log", nav_settings: "Impostazioni",
     loading: "Caricamento…", retry: "Riprova", refresh: "Aggiorna", save: "Salva", saved: "Salvato",
     cancel: "Annulla", close: "Chiudi", back: "Indietro", next: "Avanti", reset_default: "Ripristina",
@@ -536,7 +536,7 @@ export const STR = {
   ja: {
     title: "UniHome",
     subtitle: "Mi Home デバイス向けローカル統合制御",
-    nav_overview: "概要", nav_devices: "デバイス", nav_ecosystems: "エコシステム", nav_hubs: "ハブ", nav_cloud: "クラウドアカウント",
+    nav_overview: "概要", nav_devices: "デバイス", nav_ecosystems: "エコシステム", nav_energy: "エネルギー", nav_hubs: "ハブ", nav_cloud: "クラウドアカウント",
     nav_keys: "BLE / Mesh キー", nav_logs: "ログ", nav_settings: "設定",
     loading: "読み込み中…", retry: "再試行", refresh: "更新", save: "保存", saved: "保存済み",
     cancel: "キャンセル", close: "閉じる", back: "戻る", next: "次へ", reset_default: "既定に戻す",
@@ -612,7 +612,7 @@ export const STR = {
   nl: {
     title: "UniHome",
     subtitle: "Eén lokale bedieningslaag voor Mi Home-apparaten",
-    nav_overview: "Overzicht", nav_devices: "Apparaten", nav_ecosystems: "Ecosystemen", nav_hubs: "Hubs", nav_cloud: "Cloudaccount",
+    nav_overview: "Overzicht", nav_devices: "Apparaten", nav_ecosystems: "Ecosystemen", nav_energy: "Energie", nav_hubs: "Hubs", nav_cloud: "Cloudaccount",
     nav_keys: "BLE / Mesh-sleutels", nav_logs: "Logboeken", nav_settings: "Instellingen",
     loading: "Laden…", retry: "Opnieuw", refresh: "Vernieuwen", save: "Opslaan", saved: "Opgeslagen",
     cancel: "Annuleren", close: "Sluiten", back: "Terug", next: "Volgende", reset_default: "Standaard herstellen",
@@ -688,7 +688,7 @@ export const STR = {
   pt: {
     title: "UniHome",
     subtitle: "Controlo local unificado para dispositivos Mi Home",
-    nav_overview: "Resumo", nav_devices: "Dispositivos", nav_ecosystems: "Ecossistemas", nav_hubs: "Hubs", nav_cloud: "Conta na nuvem",
+    nav_overview: "Resumo", nav_devices: "Dispositivos", nav_ecosystems: "Ecossistemas", nav_energy: "Energia", nav_hubs: "Hubs", nav_cloud: "Conta na nuvem",
     nav_keys: "Chaves BLE / Mesh", nav_logs: "Registos", nav_settings: "Definições",
     loading: "A carregar…", retry: "Tentar novamente", refresh: "Atualizar", save: "Guardar", saved: "Guardado",
     cancel: "Cancelar", close: "Fechar", back: "Voltar", next: "Seguinte", reset_default: "Repor predefinição",
@@ -764,7 +764,7 @@ export const STR = {
   "pt-BR": {
     title: "UniHome",
     subtitle: "Controle local unificado para dispositivos Mi Home",
-    nav_overview: "Visão geral", nav_devices: "Dispositivos", nav_ecosystems: "Ecossistemas", nav_hubs: "Hubs", nav_cloud: "Conta na nuvem",
+    nav_overview: "Visão geral", nav_devices: "Dispositivos", nav_ecosystems: "Ecossistemas", nav_energy: "Energia", nav_hubs: "Hubs", nav_cloud: "Conta na nuvem",
     nav_keys: "Chaves BLE / Mesh", nav_logs: "Logs", nav_settings: "Configurações",
     loading: "Carregando…", retry: "Tentar novamente", refresh: "Atualizar", save: "Salvar", saved: "Salvo",
     cancel: "Cancelar", close: "Fechar", back: "Voltar", next: "Avançar", reset_default: "Restaurar padrão",
@@ -840,7 +840,7 @@ export const STR = {
   ru: {
     title: "UniHome",
     subtitle: "Единое локальное управление устройствами Mi Home",
-    nav_overview: "Обзор", nav_devices: "Устройства", nav_ecosystems: "Экосистемы", nav_hubs: "Хабы", nav_cloud: "Облачный аккаунт",
+    nav_overview: "Обзор", nav_devices: "Устройства", nav_ecosystems: "Экосистемы", nav_energy: "Энергия", nav_hubs: "Хабы", nav_cloud: "Облачный аккаунт",
     nav_keys: "Ключи BLE / Mesh", nav_logs: "Журнал", nav_settings: "Настройки",
     loading: "Загрузка…", retry: "Повторить", refresh: "Обновить", save: "Сохранить", saved: "Сохранено",
     cancel: "Отмена", close: "Закрыть", back: "Назад", next: "Далее", reset_default: "Сбросить",
@@ -916,7 +916,7 @@ export const STR = {
   tr: {
     title: "UniHome",
     subtitle: "Mi Home cihazları için tek yerel kontrol katmanı",
-    nav_overview: "Genel Bakış", nav_devices: "Cihazlar", nav_ecosystems: "Ekosistemler", nav_hubs: "Hub'lar", nav_cloud: "Bulut hesabı",
+    nav_overview: "Genel Bakış", nav_devices: "Cihazlar", nav_ecosystems: "Ekosistemler", nav_energy: "Enerji", nav_hubs: "Hub'lar", nav_cloud: "Bulut hesabı",
     nav_keys: "BLE / Mesh anahtarları", nav_logs: "Günlükler", nav_settings: "Ayarlar",
     loading: "Yükleniyor…", retry: "Yeniden dene", refresh: "Yenile", save: "Kaydet", saved: "Kaydedildi",
     cancel: "İptal", close: "Kapat", back: "Geri", next: "İleri", reset_default: "Varsayılana dön",

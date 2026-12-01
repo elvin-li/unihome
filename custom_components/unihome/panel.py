@@ -13,7 +13,7 @@ from .const import DOMAIN, PANEL_ELEMENT, PANEL_ICON, PANEL_STATIC_URL, PANEL_TI
 _LOG = logging.getLogger(__name__)
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 PANEL_FILE = "unihome-panel.js"
-_ASSET_FILES = (PANEL_FILE, "i18n.js", "mdi-icons.js", "ecosystems-view.js")
+_ASSET_FILES = (PANEL_FILE, "i18n.js", "mdi-icons.js", "ecosystems-view.js", "energy-view.js")
 _VERSION: str | None = None
 
 
