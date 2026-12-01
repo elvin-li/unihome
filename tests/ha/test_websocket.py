@@ -203,8 +203,6 @@ class PinRouter:
 async def test_path_set_pins_through_router_without_reload(hass, loaded, ws):
     entry = loaded
     rt = entry.runtime_data
-    _, _, err = await ws("unihome/path_set", did="1001", path="xiaomihub")
-    assert err[0] == "not_supported"          # core router without pin()
     rt.stack.router = PinRouter(rt.stack.router)
     _, _, res = await ws("unihome/path_set", did="1001", path="xiaomihub")
     assert res == {"did": "1001", "path": "xiaomihub"}
@@ -223,18 +221,16 @@ async def test_path_set_pins_through_router_without_reload(hass, loaded, ws):
     assert err[0] == "not_found"
 
 
-async def test_pins_are_reapplied_after_reload(hass, harness):
+async def test_pins_are_reapplied_after_reload(hass, harness, monkeypatch):
     from unihome.router import TransportRouter
 
     calls = []
-    TransportRouter.pin = lambda self, did, kind: calls.append((did, kind))
-    try:
-        harness.add(TransportKind.XIAOMIHUB, [light_info()])
-        harness.probe_open.add(("127.0.0.1", 1883))
-        await harness.setup(options={"pins": {"1001": "xiaomihub"}})
-        assert calls == [("1001", TransportKind.XIAOMIHUB)]
-    finally:
-        del TransportRouter.pin
+    # patch, never delete: the real router has its own pin()
+    monkeypatch.setattr(TransportRouter, "pin", lambda self, did, kind: calls.append((did, kind)))
+    harness.add(TransportKind.XIAOMIHUB, [light_info()])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    await harness.setup(options={"pins": {"1001": "xiaomihub"}})
+    assert calls == [("1001", TransportKind.XIAOMIHUB)]
 
 
 # ------------------------------------------------------------------ cloud login
