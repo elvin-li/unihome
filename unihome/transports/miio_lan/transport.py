@@ -66,6 +66,7 @@ class _Dev:
     online: bool | None = None
     legacy: bool | None = None   # None = unknown, True = use get_prop
     legacy_map: dict[tuple[int, int], str] = field(default_factory=dict)
+    parallel_ok: bool = True     # False after a parallel batched get timed out (perf H5)
 
     def stamp(self, now: float) -> int:
         return self.dev_stamp + int(now - self.stamp_base) + 1
@@ -353,23 +354,59 @@ class MiioLanTransport(Transport):
         return [found[k] for k in keys]
 
     async def _get_dev(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
+        """Batched ``get_properties``, 16 props per packet.
+
+        Packets of one call are sent together (perf H5), as many in flight as the
+        device's ``max_inflight`` allows; with the default of 1 they go one after
+        another as before. The first packet to a device of unknown kind goes alone,
+        so a legacy device is detected before more requests reach it. If a parallel
+        call fails without an answer (a device that drops packets under load), the
+        device is switched to one packet at a time and the call is repeated once.
+        """
         uniq = list(dict.fromkeys(keys))
         if dev.legacy:
             return await self._get_legacy(dev, uniq)
+        chunks = [uniq[i:i + BATCH] for i in range(0, len(uniq), BATCH)]
         out: dict[PropKey, PropValue] = {}
-        for i in range(0, len(uniq), BATCH):
-            chunk = uniq[i:i + BATCH]
-            params = [{"did": dev.info.did, "siid": k.siid, "piid": k.piid} for k in chunk]
-            try:
-                result = await self._request(dev, "get_properties", params)
-            except MiioError as exc:
-                if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_map:
-                    dev.legacy = True
+        if dev.legacy is None and len(chunks) > 1:
+            first = await self._get_chunk(dev, chunks.pop(0))
+            if first is None:
+                return await self._get_legacy(dev, uniq)
+            out.update(first)
+        parallel = len(chunks) > 1 and self.max_inflight > 1 and dev.parallel_ok
+        if not parallel:
+            for chunk in chunks:
+                part = await self._get_chunk(dev, chunk)
+                if part is None:
                     return await self._get_legacy(dev, uniq)
-                raise
-            dev.legacy = False
-            out.update(self._match(dev, chunk, result, with_value=True))
+                out.update(part)
+            return out
+        try:
+            parts = await asyncio.gather(*(self._get_chunk(dev, c) for c in chunks))
+        except MiioError:
+            raise
+        except TransportError:
+            _LOG.info("miio %s: parallel get failed, using one packet at a time", dev.info.did)
+            dev.parallel_ok = False
+            return await self._get_dev(dev, keys)
+        for part in parts:
+            if part is None:
+                return await self._get_legacy(dev, uniq)
+            out.update(part)
         return out
+
+    async def _get_chunk(self, dev: _Dev, chunk: list[PropKey]) -> dict[PropKey, PropValue] | None:
+        """One ``get_properties`` packet; None means the device turned out to be legacy."""
+        params = [{"did": dev.info.did, "siid": k.siid, "piid": k.piid} for k in chunk]
+        try:
+            result = await self._request(dev, "get_properties", params)
+        except MiioError as exc:
+            if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_map:
+                dev.legacy = True
+                return None
+            raise
+        dev.legacy = False
+        return self._match(dev, chunk, result, with_value=True)
 
     def _match(self, dev: _Dev, chunk: list[PropKey], result: Any,
                *, with_value: bool) -> dict[PropKey, PropValue]:
