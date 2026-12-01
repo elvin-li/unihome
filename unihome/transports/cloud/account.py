@@ -147,6 +147,19 @@ def cert_needs_renewal(cert_pem: str | bytes | None, now: float | None = None) -
         return True
 
 
+async def issue_central_cert(api: Any, uid: str, client_id: str, *,
+                             central_cn: Callable[[str, str], str] | None = None) -> CentralCert | None:
+    """Fresh key + CSR for ``client_id``, signed by the cloud. Used by the account sync
+    and by renewal (P0-9). Raises TransportError on a cloud failure; None when the
+    cloud returned no cert."""
+    cn = (central_cn or default_central_cn)(uid, client_id)
+    key_pem, csr_pem = make_csr(cn)
+    cert = await api.central_cert(csr_pem)
+    if not cert:
+        return None
+    return CentralCert(cn=cn, key_pem=key_pem, cert_pem=cert, client_id=client_id)
+
+
 class CloudAccount:
     """Wraps a logged-in :class:`CloudApi` (from :class:`LoginManager.take_api`
     or a restored token) and pulls the whole account in one call."""
@@ -204,16 +217,11 @@ class CloudAccount:
             elif not snap.user_id:
                 snap.warnings.append("central cert: account uid unknown")
             else:
-                cn = self._central_cn(snap.user_id, self.device_id)
-                key_pem, csr_pem = make_csr(cn)
                 try:
-                    cert = await self.api.central_cert(csr_pem)
+                    snap.central_cert = await issue_central_cert(
+                        self.api, snap.user_id, self.device_id, central_cn=self._central_cn)
                 except TransportError as e:
-                    cert = None
                     snap.warnings.append(f"central cert: {e}")
-                if cert:
-                    snap.central_cert = CentralCert(cn=cn, key_pem=key_pem, cert_pem=cert,
-                                                    client_id=self.device_id)
         return snap
 
 

@@ -18,6 +18,10 @@ class _SyncCertAdapter:
             raise CertsUnavailable("no central-hub client certificate yet")
         return bundle
 
+    def report_auth_failure(self):
+        hook = getattr(self._p, "report_auth_failure", None)
+        return hook() if callable(hook) else None
+
     def __repr__(self) -> str:
         return "CertProvider(<sync adapter>)"
 

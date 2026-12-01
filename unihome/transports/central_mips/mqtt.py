@@ -30,7 +30,28 @@ MessageHandler = Callable[[str, bytes], None]
 
 
 class MqttError(Exception):
-    """Protocol or connection failure."""
+    """Protocol or connection failure. ``auth`` is True when the broker refused our
+    identity (TLS alert about our certificate, or CONNACK not-authorised)."""
+
+    def __init__(self, msg: str = "", *, auth: bool = False) -> None:
+        super().__init__(msg)
+        self.auth = auth
+
+
+# TLS alerts a server sends when it does not accept the client certificate
+_AUTH_ALERTS = ("CERTIFICATE_EXPIRED", "BAD_CERTIFICATE", "UNKNOWN_CA", "CERTIFICATE_REVOKED",
+                "CERTIFICATE_UNKNOWN", "UNSUPPORTED_CERTIFICATE", "CERTIFICATE_REQUIRED",
+                "ACCESS_DENIED", "HANDSHAKE_FAILURE")
+# CONNACK return / reason codes meaning "who you are is not accepted"
+_AUTH_RC = {4: 4, 5: 5}            # 3.1.1: bad user/password, not authorised
+_AUTH_RC5 = {0x84, 0x85, 0x86, 0x87, 0x8C}  # 5.0: client id invalid, bad auth, not authorised
+
+
+def is_auth_tls_error(exc: BaseException) -> bool:
+    if not isinstance(exc, ssl.SSLError):
+        return False
+    text = f"{getattr(exc, 'reason', '') or ''} {exc}".upper()
+    return any(a in text for a in _AUTH_ALERTS)
 
 
 def _utf8(s: str) -> bytes:
@@ -234,11 +255,13 @@ class MqttClient:
     async def connect(self, host: str, port: int, *, ssl_ctx: ssl.SSLContext | None,
                       timeout: float = 5.0, username: str | None = None,
                       password: str | None = None) -> None:
+        tls_up = False
         try:
             self._reader, self._writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port, ssl=ssl_ctx,
                                         server_hostname=host if ssl_ctx else None),
                 timeout)
+            tls_up = ssl_ctx is not None
             ssl_obj = self._writer.get_extra_info("ssl_object")
             if ssl_obj is not None:
                 self.peer_cert = ssl_obj.getpeercert()
@@ -248,13 +271,19 @@ class MqttClient:
             hdr, body = await asyncio.wait_for(read_packet(self._reader), timeout)
         except (OSError, asyncio.IncompleteReadError, ssl.SSLError, asyncio.TimeoutError) as exc:
             await self._abort()
-            raise MqttError(f"connect failed: {type(exc).__name__}") from exc
+            # TLS 1.3 servers check the client cert after the handshake: a refused cert then
+            # shows up as an alert on the first read or as the link closing before CONNACK.
+            auth = is_auth_tls_error(exc) or (
+                ssl_ctx is not None and tls_up and isinstance(exc, asyncio.IncompleteReadError))
+            raise MqttError(f"connect failed: {type(exc).__name__}{' (certificate refused)' if auth else ''}",
+                            auth=auth) from exc
         if hdr & 0xF0 != CONNACK or len(body) < 2 or (self.version == 4 and len(body) != 2):
             await self._abort()
             raise MqttError(f"unexpected packet 0x{hdr:02x} instead of CONNACK")
         if body[1] != 0:
             await self._abort()
-            raise MqttError(f"CONNACK refused rc={body[1]}")
+            auth = body[1] in (_AUTH_RC5 if self.version == 5 else _AUTH_RC)
+            raise MqttError(f"CONNACK refused rc={body[1]}", auth=auth)
         self._closed = False
         self._rx_task = asyncio.create_task(self._rx_loop(), name="mips-mqtt-rx")
         if self.keepalive:

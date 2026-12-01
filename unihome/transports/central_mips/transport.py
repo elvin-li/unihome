@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import random
 import time
@@ -33,6 +34,7 @@ from .certs import (
     uid_from_cn,
 )
 from .mqtt import MqttClient, MqttError
+from .renew import cert_not_after
 
 _LOG = logging.getLogger(__name__)
 
@@ -64,6 +66,7 @@ class CentralMipsConfig:
     reconnect_max: float = P.RECONNECT_MAX
     discover_timeout: float = 2.0
     rediscover_interval: float = 30.0
+    cert_check_interval: float = 300.0  # while connected: pick up a renewed cert this often
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> "CentralMipsConfig":
@@ -100,7 +103,11 @@ class CentralMipsTransport(Transport):
         self._rediscover = cfg.rediscover_interval
         self._cert_gen: int | None = None
         self._drop_task: asyncio.Task | None = None
-        self.state = "idle"  # idle | waiting_certs | no_hub | connecting | connected | disabled
+        # idle | waiting_certs | cert_rejected | no_hub | connecting | connected | disabled
+        self.state = "idle"
+        self._cert_pem: bytes | None = None
+        self.cert_expires_at: float | None = None
+        self._cert_poke = asyncio.Event()
 
         self._mqtt: MqttClient | None = None
         self._supervisor: asyncio.Task | None = None
@@ -154,11 +161,19 @@ class CentralMipsTransport(Transport):
         delay = self._rmin
         while not self._stopping:
             if self.connected:
-                await self._lost.wait()
+                if await self._wait_lost_or_cert():
+                    # renewed cert: reconnect at once with the new identity
+                    await self._drop("certificate renewed", publish=False)
+                    self.state = "idle"
+                    try:
+                        await self._connect_once()
+                    except TransportError as exc:
+                        _LOG.info("central_mips reconnect with renewed cert failed: %s", exc)
+                    continue
                 delay = self._rmin
                 continue
-            if self.state in ("waiting_certs", "no_hub"):
-                wait = self._rediscover if self.state == "no_hub" else None
+            if self.state in ("waiting_certs", "no_hub", "cert_rejected"):
+                wait = {"no_hub": self._rediscover, "cert_rejected": self._rmax}.get(self.state)
                 waiter = getattr(self.cert_provider, "wait_changed", None)
                 if waiter is not None:
                     await waiter(wait, since=self._cert_gen)
@@ -172,6 +187,51 @@ class CentralMipsTransport(Transport):
             except TransportError as exc:
                 _LOG.info("central_mips reconnect failed: %s", exc)
                 delay = min(self._rmax, delay * 2)
+
+    async def _wait_lost_or_cert(self) -> bool:
+        """Wait while connected. True when the provider now has a different cert."""
+        while not self._lost.is_set() and not self._stopping:
+            lost = asyncio.ensure_future(self._lost.wait())
+            poke = asyncio.ensure_future(self._cert_poke.wait())
+            waiters = {lost, poke}
+            slot_wait = getattr(self.cert_provider, "wait_changed", None)
+            if slot_wait is not None:
+                waiters.add(asyncio.ensure_future(slot_wait(None, since=self._cert_gen)))
+            try:
+                await asyncio.wait(waiters, timeout=self.config.cert_check_interval,
+                                   return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for w in waiters:
+                    w.cancel()
+            self._cert_poke.clear()
+            self._cert_gen = getattr(self.cert_provider, "generation", None)
+            if self._lost.is_set() or self._stopping:
+                return False
+            if await self._cert_changed():
+                return True
+        return False
+
+    async def _cert_changed(self) -> bool:
+        try:
+            bundle = await self.cert_provider.get_certs()
+        except Exception:
+            return False
+        return self._cert_pem is not None and bundle.cert_pem != self._cert_pem
+
+    def notify_cert_changed(self) -> None:
+        """Called after a renewal so the link moves to the new cert now."""
+        self._cert_poke.set()
+
+    def _report_auth_failure(self) -> None:
+        report = getattr(self.cert_provider, "report_auth_failure", None)
+        if report is None:
+            return
+        try:
+            res = report()
+            if inspect.isawaitable(res):
+                asyncio.get_running_loop().create_task(res)
+        except Exception:
+            _LOG.exception("central_mips: cert provider auth-failure hook failed")
 
     async def _resolve(self) -> tuple[str, int]:
         if self._host:
@@ -215,9 +275,17 @@ class CentralMipsTransport(Transport):
         try:
             await client.connect(host, port, ssl_ctx=ctx, timeout=self.connect_timeout)
         except MqttError as exc:
-            self.state = "idle"
-            self._note_error(str(exc))
+            if exc.auth:
+                # PARITY(xh): P0-9  a refused cert triggers a renewal instead of blind retries
+                self.state = "cert_rejected"
+                self._note_error("hub rejected the client certificate; renewing")
+                self._report_auth_failure()
+            else:
+                self.state = "idle"
+                self._note_error(str(exc))
             raise TransportError(str(exc)) from exc
+        self._cert_pem = bundle.cert_pem
+        self.cert_expires_at = cert_not_after(bundle.cert_pem)
         want_uid = self._expected_uid or own_uid
         peer_uid = uid_from_cn(peer_common_name(client.peer_cert))
         if want_uid and peer_uid and peer_uid != want_uid:

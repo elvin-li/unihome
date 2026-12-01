@@ -103,7 +103,8 @@ DEFAULT_OPTIONS: dict[str, Any] = {
 }
 
 # changing only these keys does not rebuild the stack (applied live)
-LIVE_KEYS = frozenset({"pins"})
+CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id (P0-9)
+LIVE_KEYS = frozenset({"pins", CONF_CENTRAL_CLIENT_ID})
 SECRET_SETTING_KEYS = ("ble_bindkeys",)
 
 LOG_BUFFER = 500

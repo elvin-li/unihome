@@ -376,8 +376,11 @@ class UniHomeRuntime:
               "state": xr["state"] if xr else "searching",
               "rtt_ms": xr["rtt_ms"] if xr else None, "devices": xr["devices"] if xr else None}
         hosts = [str(h.get("host") or "") for h in opts.get("central_hosts") or []]
+        exp_fn = getattr(self.account, "central_cert_expires", None)
+        cert_exp = exp_fn() if callable(exp_fn) else None
         central = [{"name": r["name"], "host": hosts[i] if i < len(hosts) else "", "state": r["state"],
-                    "rtt_ms": r["rtt_ms"], "devices": r["devices"]}
+                    "rtt_ms": r["rtt_ms"], "devices": r["devices"],
+                    "cert_expires": int(cert_exp) if cert_exp else None}
                    for i, r in enumerate(built.get("central_mips") or [])]
         gw_rows = built.get("gateway_root") or []
         gateways = []
