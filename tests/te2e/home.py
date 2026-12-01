@@ -75,9 +75,31 @@ DEVICES: dict[str, dict[str, Any]] = {
 
 
 def device(did: str, **kw: Any) -> DeviceInfo:
-    base = dict(DEVICES.get(did) or DEVICES["1001"])
+    base = dict(DEVICES.get(did) or _generated(did))
     base.update(kw)
     return DeviceInfo(did=did, **base)
+
+
+def _generated(did: str) -> dict[str, Any]:
+    """Devices of a big home (``big_layout``): even dids are lamps, odd ones plugs."""
+    n = int(did) if did.isdigit() else 0
+    light = n % 2 == 0
+    return dict(model="fake.light.v1" if light else "fake.plug.v1", name=f"dev {did}",
+                urn=LIGHT_URN if light else PLUG_URN, protocol="wifi", extra={"room": f"Room {n % 10}"})
+
+
+def big_layout(n: int, first: int = 3000) -> tuple[list[str], dict]:
+    """``n`` devices spread over the local paths (one each), every one also on the cloud."""
+    dids = [str(first + i) for i in range(n)]
+    local = ["xiaomihub", "gateway_root", "gateway_root#2", "central_mips", "miio_lan", "miio_lan#2"]
+    layout = {}
+    for j, name in enumerate(local):
+        kind, _, delay, push = LAYOUT[name]
+        layout[name] = (kind, tuple(d for i, d in enumerate(dids) if i % len(local) == j), delay, push)
+    kind, _, delay, push = LAYOUT["cloud_http"]
+    layout["cloud_http"] = (kind, tuple(dids), delay, push)
+    layout["cloud_mqtt"] = LAYOUT["cloud_mqtt"]
+    return dids, layout
 
 
 @dataclass
@@ -88,7 +110,7 @@ class World:
 
     def seed(self, dids: Iterable[str]) -> None:
         for did in dids:
-            model = DEVICES.get(did, DEVICES["1001"])["model"]
+            model = (DEVICES.get(did) or _generated(did))["model"]
             if model == "fake.light.v1":
                 self.state.update({(did, 2, 1): False, (did, 2, 2): 40, (did, 2, 3): 4000,
                                    (did, 2, 5): 0, (did, 3, 1): 0, (did, 3, 2): False})

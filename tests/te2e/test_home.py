@@ -17,7 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from unihome.core.types import PropKey, TransportKind
 
-from .helpers import until
+from .helpers import record, until
 from .home import LAYOUT, Home
 
 K = TransportKind
@@ -103,6 +103,9 @@ async def test_every_path_meets_its_latency_budget(hass, home, ws):
         assert statistics.median(r) < budget_ms(name), (did, name, r)
         m = rt.stack.router.metrics(did)[name]
         assert m["ops"]["write"]["ok"] >= 8
+        record("path_budget", did=did, path=name, device_ms=LAYOUT[name][2] * 1000,
+               write_p50_ms=round(statistics.median(w), 2), read_p50_ms=round(statistics.median(r), 2),
+               router_write_p50_ms=round(m["ops"]["write"]["p50_ms"], 2), budget_ms=budget_ms(name))
     await ws("unihome/path_set", did="1002", path=None)
     assert rt.stack.router.pinned("1002") is None
 
@@ -155,6 +158,7 @@ async def test_cloud_down_local_paths_unaffected(hass, home):
     n = calls(home, "cloud_http", "set", "1005")
     ms = await timed(_swallow(rt.async_set("1005", {(2, 1): True})))
     assert calls(home, "cloud_http", "set", "1005") == n and ms < 10.0     # fail fast, no request
+    record("cloud_down_open_circuit", fail_ms=round(ms, 2))
     ex = rt.stack.router.explain("1005")
     assert ex["ops"]["write"]["paths"][0]["circuit"] == "open"
     # cloud back: the half-open probe lets the next command through after the cooldown
@@ -184,6 +188,7 @@ async def test_hub_hangs_mid_write_fails_over_within_the_timeout(hass, home):
     assert await until(lambda: hub.inflight == 1)
     await task
     ms = (time.perf_counter() - t0) * 1000
+    record("hub_hangs_mid_write", failover_ms=round(ms, 1), attempt_timeout_ms=300)
     assert home.world.state[("1001", 2, 2)] == 77
     assert calls(home, "gateway_root", "set", "1001") == 1
     assert 300 <= ms < 300 + once_ms("gateway_root"), ms
@@ -191,6 +196,7 @@ async def test_hub_hangs_mid_write_fails_over_within_the_timeout(hass, home):
     slow = [await timed(rt.async_set("1001", {(2, 2): v})) for v in (78, 79)]
     assert all(300 <= x < 300 + once_ms("gateway_root") for x in slow), slow
     fast = await timed(rt.async_set("1001", {(2, 2): 80}))
+    record("hub_hangs_after_circuit_open", write_ms=round(fast, 2), slow_ms=[round(x, 1) for x in slow])
     assert home.world.state[("1001", 2, 2)] == 80 and fast < once_ms("gateway_root"), fast
     assert rt.stack.router.explain("1001")["ops"]["write"]["paths"][-1]["circuit"] == "open"
 
@@ -220,6 +226,7 @@ async def test_hub_drops_mid_session_availability_moves_traffic_at_once(hass, ho
     assert first(rt, "1001") == "gateway_root"
     assert rt.available("1001")                       # other paths still have it
     ms = await timed(rt.async_set("1001", {(2, 1): True}))
+    record("hub_drops_availability", write_ms=round(ms, 2))
     assert ms < once_ms("gateway_root") and calls(home, "xiaomihub", "set") == 0
     hub.up()
     await hass.async_block_till_done()
@@ -239,6 +246,7 @@ async def test_flapping_hub_is_demoted_then_returns(hass, spec_loader):
         await rt.async_set("1001", {(2, 2): i + 1})
         ok += home.world.state[("1001", 2, 2)] == i + 1
     assert ok == 20                                   # every command landed
+    record("flapping_hub", commands=20, hub_attempts=calls(home, "xiaomihub", "set", "1001"))
     assert calls(home, "xiaomihub", "set", "1001") < 12   # demoted: stopped trying it first
     ex = rt.stack.router.explain("1001")["ops"]["write"]["paths"]
     rows = {r["name"]: r for r in ex}
@@ -279,6 +287,7 @@ async def test_slow_hub_loses_reads_to_a_faster_path(hass, home):
     assert ex["order"][0] == "gateway_root" and "faster" in ex["paths"][0]["why"]
     r = [await timed(rt.hub.get_props(key)) for _ in range(10)]
     assert statistics.median(r) < budget_ms("gateway_root"), r
+    record("slow_hub_reads_move", read_p50_ms=round(statistics.median(r), 2), slow_ms=45)
 
 
 async def test_hedged_read_answers_when_the_first_path_stalls(hass, home):
@@ -289,6 +298,7 @@ async def test_hedged_read_answers_when_the_first_path_stalls(hass, home):
         await rt.hub.get_props(key)
     home.paths["xiaomihub"].delay = 0.250             # stalls, but still answers
     ms = await timed(rt.hub.get_props(key))
+    record("hedged_read_stalled_hub", read_ms=round(ms, 1), stalled_ms=250)
     m = rt.stack.router.metrics("1001")
     assert m["gateway_root"]["ops"]["read"]["hedge_wins"] >= 1
     assert ms < 120, ms
@@ -419,7 +429,9 @@ async def test_reload_keeps_pins_and_filters(hass, home, ws):
     assert not [u for u in live(home, entry) if u.startswith(("1004_", "1005_"))]
     assert "1004" not in rt.manager.descs
     builds = home.build_count
+    t0 = time.perf_counter()
     assert await hass.config_entries.async_reload(entry.entry_id)
+    record("reload_with_pins_filters", reload_ms=round((time.perf_counter() - t0) * 1000, 1))
     assert home.build_count == builds + 1
     rt = entry.runtime_data
     assert rt.stack.router.pinned("1002") == "gateway_root#2"
