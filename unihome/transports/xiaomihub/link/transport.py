@@ -194,12 +194,14 @@ class LinkedXiaomiHubTransport(Transport):
                 continue
             try:
                 snap = await client.request(C.SUB, None, lc.request_timeout_s)
+                # a malformed snapshot is a failed attempt like any other, never the end of
+                # the retry loop (R6 review LINK-1)
+                self._apply_snapshot(snap)
             except LinkError as exc:
                 self._note_error(f"link subscribe: {type(exc).__name__}")
                 await client.close()
                 continue
             self._client = client
-            self._apply_snapshot(snap)
             return client
         return None
 
