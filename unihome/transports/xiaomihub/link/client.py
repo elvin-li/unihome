@@ -94,7 +94,7 @@ class LinkClient:
     async def connect(self) -> None:
         try:
             await asyncio.wait_for(self._open_and_handshake(), self._connect_timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             await self._abort(LinkError("connect timeout"))
             raise LinkError("connect timeout") from exc
         except LinkError as exc:
@@ -166,7 +166,7 @@ class LinkClient:
         try:
             self._writer.write(C.encode_frame(ftype, seq, body))
             return await asyncio.wait_for(fut, timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise LinkError("request timeout") from exc
         except (OSError, RuntimeError) as exc:
             raise LinkError(f"send failed: {type(exc).__name__}") from exc
@@ -204,7 +204,7 @@ class LinkClient:
             w.close()
             try:
                 await asyncio.wait_for(w.wait_closed(), 0.5)
-            except (asyncio.TimeoutError, OSError, ConnectionError):
+            except (TimeoutError, OSError, ConnectionError):
                 pass
 
     # ---- loops ----------------------------------------------------------

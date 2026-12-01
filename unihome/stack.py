@@ -104,7 +104,7 @@ async def tcp_probe(host: str, port: int, timeout: float) -> bool:
     """Plain TCP connect, no payload. Used only for loopback or an explicitly configured host."""
     try:
         _r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
-    except (OSError, asyncio.TimeoutError):
+    except (TimeoutError, OSError):
         return False
     w.close()
     with contextlib.suppress(Exception):
@@ -132,7 +132,7 @@ class Providers:
     root_ca_paths: tuple[str, ...] = ()  # local files that may hold the Mijia Root CA
 
     @classmethod
-    def from_account(cls, account: Any, **kw: Any) -> "Providers":
+    def from_account(cls, account: Any, **kw: Any) -> Providers:
         """Providers fed by one cloud account (:class:`unihome.account_providers.AccountProviders`
         or anything with ``devices/cloud/central_cert/key_provider``)."""
         keys = kw.pop("bindkeys", None)

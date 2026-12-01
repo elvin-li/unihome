@@ -138,7 +138,7 @@ class HttpApi:
             resp, status = web.json_response({"error": e.message}, status=e.status), e.status
         except web.HTTPException as e:
             resp, status = web.json_response({"error": e.reason}, status=e.status), e.status
-        except asyncio.TimeoutError:
+        except TimeoutError:
             resp, status = web.json_response({"error": "timeout"}, status=504), 504
         except Exception:
             _LOG.exception("API error on %s", request.path)

@@ -196,7 +196,7 @@ class OAuthApi(CloudApi):
                     raise AuthError(f"{path}: token rejected after refresh", status=401)
         except aiohttp.ClientError as e:
             raise CloudError(f"{path}: {type(e).__name__}") from e
-        except asyncio.TimeoutError as e:
+        except TimeoutError as e:
             raise CloudError(f"{path}: timeout") from e
         return body
 

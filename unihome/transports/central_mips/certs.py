@@ -81,7 +81,7 @@ class CertSlot:
         try:
             await asyncio.wait_for(fut, timeout)
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
         finally:
             if fut in self._waiters:

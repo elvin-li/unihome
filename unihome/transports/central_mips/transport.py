@@ -69,7 +69,7 @@ class CentralMipsConfig:
     cert_check_interval: float = 300.0  # while connected: pick up a renewed cert this often
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any] | None) -> "CentralMipsConfig":
+    def from_dict(cls, d: dict[str, Any] | None) -> CentralMipsConfig:
         names = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in (d or {}).items() if k in names and v is not None})
 
@@ -355,7 +355,7 @@ class CentralMipsTransport(Transport):
             await client.publish(P.request_topic(method), P.encode_request(rid, self.client_id, payload),
                                  qos=P.QOS)
             result = await asyncio.wait_for(fut, timeout or self.request_timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             self._note_error(f"{method} timeout")
             raise TransportError(f"{method} timed out") from exc
         except MqttError as exc:
