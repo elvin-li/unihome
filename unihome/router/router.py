@@ -216,8 +216,9 @@ class TransportRouter:
         idx = {id(t): i for i, t in enumerate(self._transports)}
         reach.sort(key=lambda t: (self._priority(t), idx[id(t)]))
 
-        usable = [t for t in reach if self._breaker(t, did).state is not BreakerState.OPEN]
-        blocked = [t for t in reach if self._breaker(t, did).state is BreakerState.OPEN]
+        brs = {id(t): self._breaker(t, did) for t in reach}
+        usable = [t for t in reach if brs[id(t)].state is not BreakerState.OPEN]
+        blocked = [t for t in reach if brs[id(t)].state is BreakerState.OPEN]
 
         ratio = self.config.faster_ratio
         ordered: list[Transport] = []
@@ -232,12 +233,16 @@ class TransportRouter:
             if remaining and self.name_of(remaining[0]) == pin:
                 ordered.append(remaining[0])
                 remaining = remaining[1:]
+        lat = {id(t): self._latency(t, did) for t in remaining} if len(remaining) > 1 else {}
         while remaining:
             best = remaining[0]
-            rb = self._latency(best, did)
+            if len(remaining) == 1:
+                ordered.append(best)
+                break
+            rb = lat[id(best)]
             for c in remaining[1:]:
-                rc = self._latency(c, did)
-                if (rb is not None and rc is not None and self._breaker(c, did).healthy
+                rc = lat[id(c)]
+                if (rb is not None and rc is not None and brs[id(c)].healthy
                         and rc * ratio < rb):
                     best, rb = c, rc
             ordered.append(best)

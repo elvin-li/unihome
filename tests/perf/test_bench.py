@@ -92,7 +92,9 @@ async def test_proposals_patch_is_scoped_and_cheaper_ordering():
     assert live.PathStats is orig_stats and live.TransportRouter._route is orig_route  # restored
     assert set(res) == {"baseline", "fix_A_cached_sort", "fix_B_fast_route", "fix_A_plus_B"}
     base, a = res["baseline"], res["fix_A_cached_sort"]
-    assert a["candidates_us_6_transports"] < base["candidates_us_6_transports"]
+    # H2 is in the router since R3: the baseline no longer sorts per read (was ~500 us)
+    assert base["candidates_us_6_transports"] < 200
+    assert a["candidates_us_6_transports"] < 200
 
 
 async def test_profile_rows():

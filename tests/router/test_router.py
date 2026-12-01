@@ -504,3 +504,18 @@ async def test_timer_mode_still_available(bus):
     t2 = asyncio.ensure_future(r.set_props([PropValue(KEY, 2)]))
     await asyncio.gather(t1, t2)
     assert len([c for c in hub.calls if c[0] == "set"]) == 1
+
+
+def test_pathstats_sort_cache_invalidated_on_new_sample():
+    from unihome.router import PathStats
+    s = PathStats(window=4)
+    for v in (5.0, 1.0, 3.0):
+        s.add_latency(v)
+    assert s.p50() == 3.0 and s.p95() == 5.0
+    assert s._sorted == [1.0, 3.0, 5.0]
+    s.add_latency(0.5)
+    assert s._sorted is None
+    assert s.p50() == 1.0
+    s.add_latency(0.1)                               # window 4 drops the 5.0
+    assert s.p95() == 3.0 and s.p50() == 0.5
+    assert s.snapshot()["samples"] == 4
