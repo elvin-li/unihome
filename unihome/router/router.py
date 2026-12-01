@@ -1,11 +1,21 @@
-"""TransportRouter: pick the lowest-latency healthy path per device, fail over.
+"""TransportRouter: pick the best healthy path per device and per operation, fail over.
 
 Semantics callers can rely on:
 
 * Candidates for a device are the transports whose ``can_reach(did)`` is true,
-  ordered by priority (``DEFAULT_PRIORITY`` unless overridden). A lower-priority
-  path is moved ahead only when it is healthy (circuit closed) and its measured
-  latency is more than ``faster_ratio`` (2x) lower.
+  ordered by priority (``DEFAULT_PRIORITY`` unless overridden), separately for each
+  operation (read / write / action). A lower-priority path is moved ahead only when its
+  circuit is closed and its measured latency for that operation is more than
+  ``faster_ratio`` (2x) lower. Latency comes from the most specific window with
+  ``min_samples``: (path, device, op), (path, op), (path, device), path.
+* Reads go first to paths that pushed state for the device within ``push_fresh_s``.
+  A path whose recent attempts for (device, op) fail ``demote_fail_rate`` or more goes
+  after the working paths until the failures are ``failure_memory`` seconds old.
+  Every ``explore_every``-th read tries an unmeasured or stale local path first.
+* Reads with another path left time out at max(kind floor, 4 x measured p99) and are
+  hedged into the next local path at the first path's measured p95. Writes and actions
+  use the configured cap and are never hedged.
+* ``explain(did)`` returns the order per op and why, plus a local/cloud badge.
 * ``NotSupported`` skips a path silently. Any other ``TransportError``, a
   timeout or an unexpected exception counts against the path's circuit breaker
   and the next path is tried. ``call_action`` never fails over after a
