@@ -17,44 +17,67 @@ def _reader(data: bytes, eof: bool = True) -> asyncio.StreamReader:
     return r
 
 
-def _gw_client(data: bytes, eof: bool = True) -> gw_mqtt.AsyncMqttClient:
-    c = gw_mqtt.AsyncMqttClient()
-    c._reader = _reader(data, eof)
-    return c
+async def _serve_once(data: bytes):
+    """Loopback broker: CONNACK, then ``data``, then keep the socket open."""
+    async def handle(r, w):
+        await r.readexactly(1)
+        n = (await r.readexactly(1))[0]
+        await r.readexactly(n)
+        w.write(b"\x20\x02\x00\x00" + data)
+        await w.drain()
+        try:
+            await r.read()
+        finally:
+            w.close()
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
 
 
 async def test_gw_rejects_five_byte_length():
-    c = _gw_client(b"\x30" + b"\xff\xff\xff\xff\x01", eof=False)
     with pytest.raises(gw_mqtt.MqttProtocolError):
-        await asyncio.wait_for(c._read_packet(), 1)
+        await asyncio.wait_for(gw_mqtt.read_packet(_reader(b"\x30" + b"\xff\xff\xff\xff\x01", eof=False)), 1)
 
 
 async def test_gw_rejects_oversized_packet_before_reading_body():
     big = gw_mqtt.MAX_PACKET + 1
-    c = _gw_client(b"\x30" + gw_mqtt._encode_remaining_length(big), eof=False)
+    r = _reader(b"\x30" + gw_mqtt._encode_remaining_length(big), eof=False)
     with pytest.raises(gw_mqtt.MqttProtocolError):
-        await asyncio.wait_for(c._read_packet(), 1)  # would hang if it waited for the body
+        await asyncio.wait_for(gw_mqtt.read_packet(r), 1)  # would hang if it waited for the body
 
 
 async def test_gw_accepts_packet_at_limit_shape():
     body = gw_mqtt._encode_string("t") + b"x"
-    c = _gw_client(b"\x30" + gw_mqtt._encode_remaining_length(len(body)) + body)
-    head, got = await c._read_packet()
+    head, got = await gw_mqtt.read_packet(_reader(b"\x30" + gw_mqtt._encode_remaining_length(len(body)) + body))
     assert head == 0x30 and got == body
 
 
 async def test_gw_truncated_topic_is_dropped():
     seen = []
-    c = gw_mqtt.AsyncMqttClient()
-    c.on_message(lambda t, p: seen.append((t, p)))
-    await c._dispatch_publish(0x30, b"\x00\x10ab")
-    await c._dispatch_publish(0x30, b"\x00")
-    assert seen == []
+    ok = gw_mqtt._encode_string("ok") + b"1"
+    server, port = await _serve_once(b"\x30\x04\x00\x10ab" + b"\x30\x01\x00"
+                                     + b"\x30" + bytes((len(ok),)) + ok)
+    async with server:
+        c = gw_mqtt.AsyncMqttClient("127.0.0.1", port, keepalive=0)
+        c.on_message(lambda t, p: seen.append((t, p)))
+        await c.connect()
+        for _ in range(100):
+            if seen:
+                break
+            await asyncio.sleep(0.01)
+        assert seen == [("ok", b"1")] and c.connected   # bad ones dropped, link kept
+        await c.disconnect()
 
 
 async def test_gw_reader_loop_ends_on_oversize():
-    c = _gw_client(b"\x30" + gw_mqtt._encode_remaining_length(gw_mqtt.MAX_PACKET + 5), eof=False)
-    await asyncio.wait_for(c._reader_loop(), 1)  # returns instead of buffering
+    server, port = await _serve_once(b"\x30" + gw_mqtt._encode_remaining_length(gw_mqtt.MAX_PACKET + 5))
+    async with server:
+        c = gw_mqtt.AsyncMqttClient("127.0.0.1", port, keepalive=0)
+        closed = asyncio.Event()
+        c.on_close(closed.set)
+        await c.connect()
+        await asyncio.wait_for(closed.wait(), 1)  # link dropped instead of buffering
+        assert not c.connected
+        await c.disconnect()
 
 
 async def test_cloud_rejects_oversized_packet():
