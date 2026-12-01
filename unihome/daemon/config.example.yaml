@@ -1,0 +1,51 @@
+# UniHome daemon example configuration (YAML subset or JSON).
+# Secrets can stay out of this file: UNIHOME_MQTT_PASSWORD, UNIHOME_HTTP_TOKEN,
+# UNIHOME_MQTT_HOST/PORT/USERNAME, UNIHOME_HTTP_HOST/PORT and UNIHOME_LOG_LEVEL
+# override it.
+node_id: unihome          # appears in topics and HA unique ids
+log_level: INFO
+
+mqtt:
+  host: 127.0.0.1
+  port: 1883
+  username: null
+  # password: set UNIHOME_MQTT_PASSWORD instead
+  tls: false
+  discovery_prefix: homeassistant
+  base_topic: unihome
+
+http:
+  host: 127.0.0.1         # bind to 0.0.0.0 only together with a token
+  port: 8099
+  # token: set UNIHOME_HTTP_TOKEN instead
+
+# Which transports to build. Priority: lower is tried first (defaults shown).
+transports:
+  xiaomihub:
+    priority: 10
+    options:
+      host: 127.0.0.1
+      port: 1883
+  # miio_lan:
+  #   priority: 40
+
+# Optional per-device overrides. `entities` replaces what the hub derives.
+devices:
+  - did: "123456789"
+    name: Reading lamp
+    room: Study
+    entities:
+      - component: light
+        object_id: light
+        name: Light
+        siid: 2
+        piid: 1
+        bright_siid: 2
+        bright_piid: 2
+        bright_max: 100
+        ct_siid: 2
+        ct_piid: 3
+        ct_min: 2700
+        ct_max: 6500
+  - did: "987654321"
+    ignore: true
