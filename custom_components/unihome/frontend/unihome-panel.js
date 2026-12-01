@@ -22,6 +22,7 @@ export const WS = {
   FILTERS_SET: "unihome/filters_set",
   SPEC_REFRESH: "unihome/spec_refresh",
   DISPLAY_SET: "unihome/display_set",
+  GATEWAY_CONTROL: "unihome/gateway_control",
 };
 const FILTER_CATS = ["rooms", "connection", "models", "devices"];
 
@@ -551,6 +552,20 @@ class UniHomePanel extends HTMLElement {
           this._toast(this.t.saved); return;
         }
         // ---- hubs / settings
+        case "gw_ctl": {
+          const r = await this._ws(WS.GATEWAY_CONTROL, { gateway: ds.host, action: ds.act, dry_run: true });
+          s.gwCtl = { host: ds.host, action: ds.act, plan: r.plan };
+          return this._render();
+        }
+        case "gw_ctl_run": {
+          const g = s.gwCtl;
+          if (!g) return;
+          const r = await this._ws(WS.GATEWAY_CONTROL, { gateway: g.host, action: g.action, dry_run: false, confirm: g.action });
+          s.gwCtl = null;
+          this._toast(r.ran ? this.t.gw_sent : (r.reason || this.t.error));
+          return this._render();
+        }
+        case "gw_ctl_close": s.gwCtl = null; return this._render();
         case "set_toggle": {
           const r = await this._ws(WS.SETTINGS_SET, { options: { [ds.key]: !(s.settings && s.settings[ds.key]) } });
           s.settings = (r && r.options) || s.settings; this._toast(this.t.saved);
@@ -898,7 +913,8 @@ ${hubRow("home-import-outline", xh.name || "xiaomihub", xh.found ? `${t.hub_host
 ${(h.central || []).length ? h.central.map((c) => hubRow("hub", c.name || c.did || c.host, `${t.hub_host}: <code>${esc(c.host)}</code>${c.rtt_ms != null ? ` · ${fmtMs(c.rtt_ms)} ${t.ms}` : ""}${c.devices != null ? ` · ${c.devices} ${t.devices}` : ""}${c.cert_expires ? ` · ${t.cert_expires || "cert"} ${esc(new Date(c.cert_expires * 1000).toLocaleDateString())}` : ""}`, c.state)).join("") + `<div style="margin-top:6px">${togKey("central_enabled")}</div>` : `<div class="empty" style="padding:20px">${t.hub_not_found}</div>`}
 </div></div>
 <div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}${t.hubs_gateways}<span class="sp"></span><button class="btn pri sm" data-a="nav" data-p="root">${icon("plus", 16)}${t.add_gateway}</button></h2>
-${(h.gateways || []).length ? h.gateways.map((g) => hubRow("router-wireless", g.name || g.model || g.host, `<code>${esc(g.host)}</code> · ${esc(g.model || "")} · ${g.rooted ? `<span class="ok">${t.rooted}</span>` : t.not_rooted}${g.devices != null ? ` · ${g.devices} ${t.devices}` : ""}`, g.state)).join("") : `<div class="empty" style="padding:20px">${icon("router-wireless", 36)}<p>${t.hub_not_found}</p></div>`}
+${(h.gateways || []).length ? h.gateways.map((g) => hubRow("router-wireless", g.name || g.model || g.host, `<code>${esc(g.host)}</code> · ${esc(g.model || "")} · ${g.rooted ? `<span class="ok">${t.rooted}</span>` : t.not_rooted}${g.devices != null ? ` · ${g.devices} ${t.devices}` : ""}`, g.state, g.rooted ? `<span style="display:flex;gap:4px;flex-wrap:wrap"><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="pair">${t.gw_pair}</button><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="force_pair">${t.gw_force_pair}</button><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="parent_scan">${t.gw_parent_scan}</button></span>` : "")).join("") : `<div class="empty" style="padding:20px">${icon("router-wireless", 36)}<p>${t.hub_not_found}</p></div>`}
+${s.gwCtl ? `<div class="banner" style="margin-top:12px;align-items:flex-start">${icon("information-outline")}<div style="flex:1"><b>${esc(s.gwCtl.host)} · ${esc(s.gwCtl.action)}</b>${s.gwCtl.plan?.warning ? `<p class="muted" style="margin:4px 0">${esc(s.gwCtl.plan.warning)}</p>` : ""}<ul style="margin:6px 0;padding-left:18px">${(s.gwCtl.plan?.steps || []).map((st) => `<li>${esc(st.summary)}</li>`).join("")}</ul><div style="display:flex;gap:8px;margin-top:8px"><button class="btn pri sm" data-a="gw_ctl_run">${t.gw_confirm_run}</button><button class="btn sm" data-a="gw_ctl_close">${t.cancel}</button></div></div></div>` : ""}
 </div>
 ${(h.aqara || []).length ? `<div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}Aqara</h2>${h.aqara.map((a) => hubRow("router-wireless", a.name || a.model || a.host, `<code>${esc(a.host)}</code> · ${esc(a.model || "")} · ${esc(a.source)}${a.paths.length ? ` · ${esc(a.paths.join(", "))}` : ` · ${esc(a.needs === "root" ? t.not_rooted : "cloud")}`}`, a.running ? "connected" : "idle")).join("")}</div>` : ""}`;
   }

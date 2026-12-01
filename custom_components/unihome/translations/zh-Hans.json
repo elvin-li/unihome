@@ -229,7 +229,7 @@
       "fields": {
         "action": {
           "name": "动作",
-          "description": "pair = 打开 Zigbee 配对，pair_stop = 关闭配对，remove = 移除一个 Zigbee 子设备，reboot = 重启网关"
+          "description": "pair = 开启 Zigbee 配对，pair_stop = 关闭配对，force_pair = 本地强制配对（免云端校验），parent_scan = 扫描 Zigbee 父节点，remove = 移除子设备，reboot = 重启网关"
         },
         "gateway": {
           "name": "网关",

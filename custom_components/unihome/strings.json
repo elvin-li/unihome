@@ -229,7 +229,7 @@
       "fields": {
         "action": {
           "name": "Action",
-          "description": "pair = open Zigbee pairing, pair_stop = close it, remove = drop a Zigbee child, reboot = restart the gateway"
+          "description": "pair = open Zigbee pairing, pair_stop = close it, force_pair = local force pairing without cloud check, parent_scan = query Zigbee parent links, remove = drop a Zigbee child, reboot = restart the gateway"
         },
         "gateway": {
           "name": "Gateway",

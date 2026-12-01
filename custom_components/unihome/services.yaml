@@ -164,6 +164,8 @@ gateway_control:
           options:
             - pair
             - pair_stop
+            - force_pair
+            - parent_scan
             - remove
             - reboot
     gateway:

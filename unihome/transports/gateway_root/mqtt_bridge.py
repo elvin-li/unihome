@@ -82,6 +82,8 @@ class MqttBridge:
         self.on_state: Callable[[bool], None] | None = None  # transport health hook
         self._stopping = False
         self._reconnect_task: asyncio.Task | None = None
+        self._force_pair_until: float = 0.0
+        self._bg_tasks: set[asyncio.Task] = set()
         self.reconnects = 0
 
     async def start(self) -> None:
@@ -101,6 +103,10 @@ class MqttBridge:
 
     async def stop(self) -> None:
         self._stopping = True
+        self._force_pair_until = 0.0
+        for bt in list(self._bg_tasks):
+            bt.cancel()
+        self._bg_tasks.clear()
         task, self._reconnect_task = self._reconnect_task, None
         if task is not None:
             task.cancel()
@@ -167,6 +173,13 @@ class MqttBridge:
     async def publish(self, topic: str, payload: bytes) -> None:
         await self.client.publish(topic, payload)
 
+    def arm_force_pair(self, seconds: int = 60) -> None:
+        """Accept joining Zigbee devices locally (8.0.2110 -> 8.0.2111) for ``seconds``."""
+        self._force_pair_until = self.clock() + max(1, min(int(seconds), 254))
+
+    def disarm_force_pair(self) -> None:
+        self._force_pair_until = 0.0
+
     # -- inbound -----------------------------------------------------------
     def _on_message(self, topic: str, payload: bytes) -> None:
         try:
@@ -177,7 +190,40 @@ class MqttBridge:
         except Exception:  # a bad frame must never kill the reader loop
             _LOG.exception("bridge failed to handle message on %s", topic)
 
+    def _maybe_force_pair(self, payload: bytes) -> None:
+        if self._force_pair_until <= self.clock():
+            return
+        from unihome.net.jsonwire import dumps_bytes, loads_object
+
+        from . import control as ctl
+
+        data = loads_object(payload)
+        if not isinstance(data, dict):
+            return
+        params = data.get("params")
+        if not isinstance(params, list):
+            return
+        for item in params:
+            if not isinstance(item, dict) or item.get("res_name") != ctl.RES_PAIR_DISCOVERED:
+                continue
+            mac_val = item.get("value")
+            if not mac_val:
+                continue
+            reply = {
+                "cmd": "write",
+                "did": ctl.GATEWAY_DID,
+                "params": [{"res_name": ctl.RES_PAIR_CMD, "value": mac_val}],
+            }
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            t = loop.create_task(self.publish(self.config.zigbee_send_topic, dumps_bytes(reply)))
+            self._bg_tasks.add(t)
+            t.add_done_callback(self._bg_tasks.discard)
+
     def _handle_zigbee(self, payload: bytes) -> None:
+        self._maybe_force_pair(payload)
         for pv in zigbee_conv.decode_report(payload, res_map=self.config.res_map):
             self._emit_prop(pv)
         for ev in zigbee_conv.decode_event(payload, res_map=self.config.res_map):
@@ -255,14 +301,21 @@ class GatewayRootTransport(Transport):
     async def control(self, action: str, *, did: str | None = None, seconds: int = 60,
                       dry_run: bool = True, confirm: str | None = None, root_word: str | None = None,
                       shell: Any = None) -> dict[str, Any]:
-        """Pair / stop pairing / remove a child / reboot; a plan unless confirmed (see .control)."""
+        """Pair / force pair / parent scan / stop / remove / reboot; a plan unless confirmed."""
         from . import control as ctl
 
+        children = [d for d in self.bridge.devices if d.startswith("lumi.") and d != ctl.GATEWAY_DID]
         p = ctl.plan(action, self.config.host, did=did, seconds=seconds,
-                     zigbee_send_topic=self.config.zigbee_send_topic)
+                     zigbee_send_topic=self.config.zigbee_send_topic, children=children)
         publish = self.bridge.publish if self.bridge.connected else None
-        return await ctl.execute(p, dry_run=dry_run, confirm=confirm, root_word=root_word,
-                                 publish=publish, shell=shell)
+        res = await ctl.execute(p, dry_run=dry_run, confirm=confirm, root_word=root_word,
+                                publish=publish, shell=shell)
+        if res.get("ran"):
+            if action == "force_pair":
+                self.bridge.arm_force_pair(seconds)
+            elif action == "pair_stop":
+                self.bridge.disarm_force_pair()
+        return res
 
     # -- discovery ---------------------------------------------------------
     async def list_devices(self) -> list[DeviceInfo]:
