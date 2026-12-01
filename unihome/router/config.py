@@ -70,6 +70,11 @@ class RouterConfig:
     # the next path is asked too and the first answer wins. Never for writes or actions.
     hedge_reads: bool = True
     hedge_to_cloud: bool = False        # hedging into a cloud path spends cloud quota
+    # hedge only paths with a slow tail: once ``timeout_min_samples`` reads are measured, a
+    # path whose read p99 <= hedge_tail_ratio x p50, or p99 <= its hedge delay, is read
+    # inline without a hedge timer
+    # (the adaptive timeout still covers a stall). 0 = always hedge.
+    hedge_tail_ratio: float = 4.0
     hedge_default_delay: float = 0.050  # used before p95 is known
     hedge_min_delay: float = 0.005
     hedge_max_delay: float = 1.0

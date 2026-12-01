@@ -304,7 +304,55 @@ device round trips of 5 to 30 ms that is under 3%, and it buys the p99 drop from
 `candidates()` with 1 path dropped from 1.4 to 0.6 us (single-path fast order). Re-run on a
 quiet box before quoting the overhead numbers.
 
-## 7. Same-host load in one HA install vs ha_xiaomi_home (backlog P1-13)
+### R5 follow-up: tail-gated hedging, final before / after
+
+Hedged reads now arm only on a path with a measured slow tail: after 20 read samples, a
+path whose read p99 is at most 4 x its p50, or at most its hedge delay, is read inline
+with no hedge timer (`hedge_tail_ratio`, 0 = always hedge). A stall on such a path is
+still cut by the adaptive read timeout. This removes the hedge task cost from the common
+case (a steady local path) and keeps the read_tail win.
+
+Same box, same minutes, before = commit 1c957e1 (R4 router), after = this branch. Load
+average 70 to 106 during the runs. Raw: `bench/results/r5-final-before.json`,
+`bench/results/r5-final-after.json`.
+
+| Scenario (fake latencies) | Metric | Before | After |
+| --- | --- | --- | --- |
+| split_ops: hub read 30 / write 2 ms, miio read 3 / write 25 ms | read mean / p50 | 32.9 / 32.2 ms | **10.7 / 5.9 ms** |
+| | write mean / p50 | 3.6 / 3.0 ms | 4.5 / 3.7 ms (hub kept for writes) |
+| flaky: hub fails 40%, miio 8 ms | attempts sent to the failing hub | 22 | **5** |
+| read_tail: gateway 2 ms, 5% stall 500 ms; miio 10 ms | read p99 / mean | 502.6 / 30.3 ms | **30.9 / 7.9 ms** (16 hedges) |
+| write_tail: gateway 2 ms, 5% stall 1.5 s | write p99 | 1503 ms | 1506 ms (writes keep the cap by design) |
+
+Router CPU per call (`time.process_time`, inline fakes, best of 3 runs x 5 x 3000):
+
+| Call | Before | After |
+| --- | --- | --- |
+| read, 3 paths, default config | 92.6 us | 106.7 us |
+| read, 3 paths, `hedge_reads=False` | 97.1 us | 114.0 us |
+| read, 1 path | 50.9 us | 63.7 us |
+| write, 3 paths | 65.8 us | 65.0 us |
+| action, 3 paths | 37.4 us | 39.6 us |
+| `candidates()`, 1 / 3 / 6 paths (wall) | 1.4 / 6.1 / 20.9 us | 0.6 / 9.6 / 17.2 us |
+
+Per-op learning costs about 14 us per read (two more latency windows and an outcome
+record). The first R5 cut cost 130 us more than that per read with hedging on; tail-gating
+brings the default config back to within 15% of R4. Throughput with 100 reads in flight
+over 64 devices: 6.6k ops/s before, 8.9k after (noisy at this load).
+
+### Router test coverage
+
+`tests/router` has 224 tests: a decision matrix (`test_r5_matrix.py`: every op x failure
+type x inline / hedged loop, flapping paths, pins, hedging on and off, timeouts per path
+kind), a hypothesis property (`test_r5_property.py`: `candidates()` is a permutation of
+the reachable paths for every op, open circuits last, pin first, same as `explain()`),
+and edge cases (`test_r5_edges.py`). Branch coverage of `unihome/router`: 99%.
+
+```
+.venv/bin/python -m pytest -q tests/router --cov=unihome.router --cov-branch --cov-report=term-missing
+```
+
+## 8. Same-host load in one HA install vs ha_xiaomi_home (backlog P1-13)
 
 Run: `.venv/bin/python -m bench.ha_load --sizes 50,500 --seconds 20 --json bench/results/r5-ha-load.json`
 (2026-12-01, macOS arm64, Python 3.12, other lanes' test runs on the same machine).

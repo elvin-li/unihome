@@ -1,0 +1,151 @@
+{
+ "consts": [
+  1048576,
+  true
+ ],
+ "protocol": true,
+ "read": [
+  [
+   48,
+   {
+    "hex": ""
+   }
+  ],
+  [
+   48,
+   {
+    "hex": "000161"
+   }
+  ],
+  [
+   208,
+   {
+    "hex": ""
+   }
+  ],
+  [
+   32,
+   {
+    "hex": "0000"
+   }
+  ],
+  [
+   48,
+   {
+    "hex": "0001617878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"
+   }
+  ],
+  {
+   "raises": [
+    "OSError",
+    "ConnectionError",
+    "MqttProtocolError"
+   ]
+  },
+  {
+   "raises": [
+    "OSError",
+    "ConnectionError",
+    "MqttProtocolError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "OSError",
+    "ConnectionError",
+    "MqttProtocolError"
+   ]
+  },
+  {
+   "raises": [
+    "OSError",
+    "ConnectionError",
+    "MqttProtocolError"
+   ]
+  },
+  {
+   "raises": [
+    "OSError",
+    "ConnectionError",
+    "MqttProtocolError"
+   ]
+  }
+ ],
+ "rl": [
+  {
+   "hex": "00"
+  },
+  {
+   "hex": "01"
+  },
+  {
+   "hex": "7f"
+  },
+  {
+   "hex": "8001"
+  },
+  {
+   "hex": "ff7f"
+  },
+  {
+   "hex": "808001"
+  },
+  {
+   "hex": "ffff7f"
+  },
+  {
+   "hex": "80808001"
+  },
+  {
+   "hex": "ffffff7f"
+  }
+ ],
+ "str": [
+  {
+   "hex": "0000"
+  },
+  {
+   "hex": "000161"
+  },
+  {
+   "hex": "00076162632f646566"
+  },
+  {
+   "hex": "0005c3a9e4b8ad"
+  },
+  {
+   "len": 65537,
+   "sha256": "9437398e131986cc305d2550488217868fa5b2b38b8097a1258a4006947e5ec3"
+  }
+ ]
+}

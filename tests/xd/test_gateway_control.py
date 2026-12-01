@@ -137,3 +137,42 @@ async def test_service_previews_then_runs(hass, spec_loader):
     res = await svc._gateway_control(hass, ServiceCall("unihome", "gateway_control", {
         "action": "reboot", "dry_run": False, "confirm": "reboot", "root_word": "I-UNDERSTAND"}))
     assert res["ran"] is True and FakeShell.instances[0].host == GW and FakeShell.instances[0].ran == ["reboot"]
+
+
+class DyingShell(FakeShell):
+    """The link dies with the reboot; closing it fails too."""
+
+    def __init__(self, host, command_error=True) -> None:
+        super().__init__(host)
+        self.command_error = command_error
+
+    async def run(self, command, *, timeout=15.0):
+        self.ran.append(command)
+        if self.command_error:
+            raise ConnectionResetError("gone")
+        return ShellResult(stdout="", exit_code=1)
+
+    async def close(self) -> None:
+        raise OSError("already closed")
+
+
+async def test_reboot_link_drop_counts_as_ok_and_close_errors_are_ignored():
+    p = plan("reboot", GW)
+    res = await execute(p, dry_run=False, confirm="reboot", root_word="I-UNDERSTAND", shell=DyingShell(GW))
+    assert res["ran"] and res["results"][0]["ok"] is True
+    res = await execute(p, dry_run=False, confirm="reboot", root_word="I-UNDERSTAND",
+                        shell=DyingShell(GW, command_error=False))
+    assert res["results"][0]["ok"] is False                # non-zero exit reported
+
+
+async def test_non_reboot_shell_failure_is_not_ok():
+    from unihome.transports.gateway_root.control import ControlPlan, ControlStep
+
+    p = ControlPlan(action="x", gateway=GW, steps=[ControlStep("shell", "shell", "uptime", "u")])
+    res = await execute(p, dry_run=False, confirm="x", shell=DyingShell(GW))
+    assert res["results"][0]["ok"] is False
+
+
+async def test_mqtt_step_without_publish_is_refused():
+    with pytest.raises(ControlError, match="MQTT"):
+        await execute(plan("pair", GW), dry_run=False, confirm="pair", publish=None)

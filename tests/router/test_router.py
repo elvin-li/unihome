@@ -536,10 +536,18 @@ async def test_leading_edge_first_write_has_no_timer(bus):
     await asyncio.sleep(0)
     assert r._last_batch["d1"].handle is None
     await w
-    t0 = time.monotonic()
-    for i in range(50):
-        await r.set_props([PropValue(KEY, i)])
-    assert time.monotonic() - t0 < 0.2       # the old 5 ms timer alone made this >= 0.25 s
+    # structural check instead of wall time (flaky on a loaded box): no write arms a timer
+    loop = asyncio.get_running_loop()
+    real = loop.call_later
+    timers = []
+    loop.call_later = lambda *a, **k: timers.append(a) or real(*a, **k)
+    try:
+        for i in range(50):
+            await r.set_props([PropValue(KEY, i)])
+    finally:
+        loop.call_later = real
+    assert [a for a in timers if getattr(a[1], "__name__", "") == "_kick"] == []
+    assert len([c for c in hub.calls if c[0] == "set"]) == 51
 
 
 async def test_leading_edge_merges_writes_behind_inflight(bus):

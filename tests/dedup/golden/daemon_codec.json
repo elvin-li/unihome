@@ -1,0 +1,761 @@
+{
+ "consts": [
+  1,
+  2,
+  3,
+  4,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  1048576
+ ],
+ "len": [
+  {
+   "hex": "00"
+  },
+  {
+   "hex": "01"
+  },
+  {
+   "hex": "7f"
+  },
+  {
+   "hex": "8001"
+  },
+  {
+   "hex": "ff7f"
+  },
+  {
+   "hex": "808001"
+  },
+  {
+   "hex": "ffff7f"
+  },
+  {
+   "hex": "80808001"
+  },
+  {
+   "hex": "ffffff7f"
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  }
+ ],
+ "msg": [
+  "é�",
+  {
+   "dc": "Message",
+   "payload": {
+    "hex": "c3a9ff"
+   },
+   "qos": 1,
+   "retain": true,
+   "topic": "t"
+  }
+ ],
+ "packet": [
+  {
+   "hex": "3000"
+  },
+  {
+   "hex": "31026162"
+  },
+  {
+   "hex": "c000"
+  }
+ ],
+ "parse": [
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "706179"
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "a/b"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "706179"
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "a/b"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "79"
+    },
+    "qos": 1,
+    "retain": false,
+    "topic": "a/b"
+   },
+   28769
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "79"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "a/b"
+   },
+   28769
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "79"
+    },
+    "qos": 2,
+    "retain": false,
+    "topic": "a/b"
+   },
+   28769
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "000571"
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "000571"
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "71"
+    },
+    "qos": 1,
+    "retain": false,
+    "topic": "a"
+   },
+   5
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "71"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "a"
+   },
+   5
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "71"
+    },
+    "qos": 2,
+    "retain": false,
+    "topic": "a"
+   },
+   5
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "t"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "t"
+   },
+   null
+  ],
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "ab"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "ab"
+   },
+   null
+  ],
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "a"
+   },
+   null
+  ],
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "62"
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "62"
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "a"
+   },
+   null
+  ],
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "00"
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "00"
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "a"
+   },
+   null
+  ],
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  {
+   "raises": [
+    "error"
+   ]
+  },
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "0007"
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "0007"
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 1,
+    "retain": false,
+    "topic": "a"
+   },
+   7
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "a"
+   },
+   7
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": ""
+    },
+    "qos": 2,
+    "retain": false,
+    "topic": "a"
+   },
+   7
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "0007706179"
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "0007706179"
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "a"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "706179"
+    },
+    "qos": 1,
+    "retain": false,
+    "topic": "a"
+   },
+   7
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "706179"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "a"
+   },
+   7
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "706179"
+    },
+    "qos": 2,
+    "retain": false,
+    "topic": "a"
+   },
+   7
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "78797a"
+    },
+    "qos": 0,
+    "retain": false,
+    "topic": "a/b"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "78797a"
+    },
+    "qos": 0,
+    "retain": true,
+    "topic": "a/b"
+   },
+   null
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "7a"
+    },
+    "qos": 1,
+    "retain": false,
+    "topic": "a/b"
+   },
+   30841
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "7a"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "a/b"
+   },
+   30841
+  ],
+  [
+   {
+    "dc": "Message",
+    "payload": {
+     "hex": "7a"
+    },
+    "qos": 2,
+    "retain": false,
+    "topic": "a/b"
+   },
+   30841
+  ]
+ ],
+ "read": [
+  [
+   3,
+   0,
+   {
+    "hex": ""
+   }
+  ],
+  [
+   3,
+   0,
+   {
+    "hex": "000161"
+   }
+  ],
+  [
+   13,
+   0,
+   {
+    "hex": ""
+   }
+  ],
+  [
+   2,
+   0,
+   {
+    "hex": "0000"
+   }
+  ],
+  [
+   3,
+   0,
+   {
+    "hex": "0001617878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"
+   }
+  ],
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "IncompleteReadError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  }
+ ],
+ "str": [
+  {
+   "hex": "0000"
+  },
+  {
+   "hex": "000161"
+  },
+  {
+   "hex": "00076162632f646566"
+  },
+  {
+   "hex": "0005c3a9e4b8ad"
+  },
+  {
+   "len": 65537,
+   "sha256": "9437398e131986cc305d2550488217868fa5b2b38b8097a1258a4006947e5ec3"
+  },
+  {
+   "hex": "000101"
+  },
+  {
+   "raises": [
+    "MqttError"
+   ]
+  }
+ ],
+ "topic": [
+  true,
+  true,
+  true,
+  true,
+  true,
+  false,
+  true,
+  false,
+  true,
+  false,
+  false,
+  true,
+  false,
+  true,
+  true,
+  true
+ ]
+}
