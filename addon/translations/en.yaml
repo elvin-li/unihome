@@ -1,0 +1,18 @@
+configuration:
+  log_level:
+    name: Log level
+  http_port:
+    name: HTTP API port
+    description: JSON API and /metrics. Needs a token to be reachable from the network.
+  http_token:
+    name: HTTP API token
+    description: Bearer token. Leave empty to keep the API on 127.0.0.1 only.
+  mqtt_host:
+    name: MQTT host
+    description: Empty uses the Mosquitto add-on through the Supervisor.
+  mqtt_port:
+    name: MQTT port
+  mqtt_username:
+    name: MQTT username
+  mqtt_password:
+    name: MQTT password
