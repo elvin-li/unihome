@@ -75,7 +75,7 @@ def test_root_plan_is_offline_and_never_connects(capsys, monkeypatch):
         raise AssertionError("root-plan must not use the network")
     monkeypatch.setattr(socket.socket, "connect", no_network)
     monkeypatch.setattr(socket, "create_connection", no_network)
-    assert cli.main(["root-plan", "--host", "192.168.1.50", "--model", "lumi.gateway.mgl03"]) == 0
+    assert cli.main(["root-plan", "--host", "10.0.0.50", "--model", "lumi.gateway.mgl03"]) == 0
     out = capsys.readouterr().out
     assert "DRY-RUN" in out and "No connection is made" in out and "--i-understand" in out
     assert "1." in out

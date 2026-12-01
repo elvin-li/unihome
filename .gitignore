@@ -5,3 +5,5 @@ __pycache__/
 *.local.yaml
 secrets*
 .DS_Store
+docs/OPT100H.md
+docs/lanes/
