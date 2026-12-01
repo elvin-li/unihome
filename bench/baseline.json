@@ -73,7 +73,7 @@
    "p50": 0.3413
   },
   "scale.50.entities": 250.0,
-  "scale.50.push_only_wakeups_per_s": 3.33,
+  "scale.50.push_only_wakeups_per_s": 2.0,
   "scale.50.ready_ms": 1836.4,
   "scale.50.rss_idle_mb": 59.7,
   "scale.50.start_cpu_ms": 388.1,

@@ -26,10 +26,22 @@ def _specificity(pattern: str, model: str) -> int | None:
     return None
 
 
+def _union(a: list[Any], b: list[Any]) -> list[Any]:
+    """``a`` then the items of ``b`` not already in it."""
+    try:
+        return list(dict.fromkeys([*a, *b]))
+    except TypeError:          # dict items (append_converters): compare by value, own copies
+        out: list[Any] = []
+        for x in (*a, *b):
+            if x not in out:
+                out.append(x)
+        return json.loads(json.dumps(out))
+
+
 def _merge_opts(into: dict[str, Any], new: Mapping[str, Any]) -> None:
     for k, v in new.items():
         if isinstance(v, list) and isinstance(into.get(k), list) and k not in _REPLACE_LISTS:
-            into[k] = list(dict.fromkeys([*into[k], *v]))
+            into[k] = _union(into[k], v)
         else:
             into[k] = json.loads(json.dumps(v)) if isinstance(v, (list, dict)) else v
 
@@ -43,16 +55,38 @@ class Customizes:
     global_converters: list[dict[str, Any]] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
 
+    # lookup caches; the tables are read only once built (with_user() makes a new object)
+    _globs: dict[int, tuple[Mapping[str, Any], int, list[tuple[str, int]]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False)
+    _hits: dict[tuple[int, str], list[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
+
     # -- lookup
 
+    def _glob_index(self, table: Mapping[str, Any]) -> list[tuple[str, int]]:
+        """``(pattern, specificity)`` of the glob keys, in table order."""
+        got = self._globs.get(id(table))
+        if got is not None and got[0] is table and got[1] == len(table):
+            return got[2]
+        idx = [(pat, len(pat.replace("*", "").replace("?", ""))) for pat in table if any(c in pat for c in "*?[")]
+        self._globs[id(table)] = (table, len(table), idx)
+        self._hits = {k: v for k, v in self._hits.items() if k[0] != id(table)}
+        return idx
+
     def _ordered(self, model: str, table: Mapping[str, Any]) -> list[Any]:
-        hits: list[tuple[int, Any]] = []
-        for pat, val in table.items():
-            s = _specificity(pat, model)
-            if s is not None:
-                hits.append((s, val))
-        hits.sort(key=lambda t: t[0])
-        return [v for _, v in hits]
+        """Values of every key matching ``model``, least specific first (see _specificity)."""
+        idx = self._glob_index(table)
+        key = (id(table), model)
+        pats = self._hits.get(key)
+        if pats is None:
+            hits = [(s, pat) for pat, s in idx if pat != model and fnmatch.fnmatchcase(model, pat)]
+            hits.sort(key=lambda t: t[0])           # stable: table order among equal scores
+            pats = [pat for _, pat in hits]
+            if model in table:
+                pats.append(model)                  # exact match wins
+            if len(self._hits) > 4096:
+                self._hits.clear()
+            self._hits[key] = pats
+        return [table[p] for p in pats]
 
     def model_options(self, model: str) -> dict[str, Any]:
         """Merged model wide options; more specific patterns win, lists are unioned."""

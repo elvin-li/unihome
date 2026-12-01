@@ -93,8 +93,8 @@ METRICS: tuple[Metric, ...] = (
     _m("scale.50.start_cpu_ms", "scale/50/start_cpu_ms", "time"),
     _m("scale.50.rss_idle_mb", "scale/50/rss_idle_mb", "mem"),
     _m("scale.50.entities", "scale/50/entities", "eq"),
-    # target 3.0 once the idle-wakeup hotspot is fixed (R7 t-perf); 5.0 holds today's ~4/s
-    _m("scale.50.push_only_wakeups_per_s", "scale/50/push_only_idle/loop_wakeups_per_s", "cap", 5.0),
+    # 1 supervisor tick per second plus the window's edges; 2.0 to 2.7 measured (R7 perf2)
+    _m("scale.50.push_only_wakeups_per_s", "scale/50/push_only_idle/loop_wakeups_per_s", "cap", 3.0),
 )
 
 

@@ -164,7 +164,11 @@ class ReadScheduler:
 
     def _fire(self) -> None:
         self._handle = None
-        self.rt._spawn(self.flush())
+        # pick the devices here, so a batch that turns out empty (a path's boot connect right
+        # after the initial reads) costs no task and no extra loop wakeups
+        todo = self._take()
+        if todo:
+            self.rt._spawn(self._read_all(todo))
 
     def mark_read(self, did: str) -> None:
         self.boot_read[did] = self.clock()
@@ -174,6 +178,16 @@ class ReadScheduler:
         return last is None or self.clock() - last >= READ_MIN_GAP_S
 
     async def flush(self) -> int:
+        todo = self._take()
+        await self._read_all(todo)
+        return len(todo)
+
+    async def _read_all(self, todo: list[str]) -> None:
+        if todo:
+            await asyncio.gather(*(self._read(d) for d in todo))
+
+    def _take(self) -> list[str]:
+        """Empty the queue; the devices that are due for a read (marked as read now)."""
         boot = self._pending_boot - self._pending
         dids = sorted(self._pending | self._pending_boot)
         self._pending, self._pending_boot = set(), set()
@@ -192,9 +206,7 @@ class ReadScheduler:
                 continue
             self.last_read[did] = self.clock()
             todo.append(did)
-        if todo:
-            await asyncio.gather(*(self._read(d) for d in todo))
-        return len(todo)
+        return todo
 
     async def _read(self, did: str) -> None:
         async with self._sem:
