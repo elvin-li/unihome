@@ -1,0 +1,41 @@
+"""Tunables for the transport router."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from unihome.core.types import DEFAULT_PRIORITY, TransportKind
+
+
+@dataclass(slots=True)
+class RouterConfig:
+    # ordering
+    priority: dict[TransportKind, int] = field(default_factory=lambda: dict(DEFAULT_PRIORITY))
+    faster_ratio: float = 2.0           # lower-priority path wins only if > ratio x faster
+    min_samples: int = 3                # samples before a path's own latency is trusted
+
+    # per-attempt timeout (seconds); None disables. Per-kind overrides win.
+    attempt_timeout: float | None = 10.0
+    attempt_timeout_by_kind: dict[TransportKind, float] = field(default_factory=dict)
+
+    # hedged reads
+    hedge_reads: bool = False
+    hedge_default_delay: float = 0.050  # used before p95 is known
+    hedge_min_delay: float = 0.005
+    hedge_max_delay: float = 1.0
+
+    # circuit breaker, per (transport kind, did)
+    breaker_failures: int = 3           # consecutive failures that open the circuit
+    breaker_cooldown: float = 5.0       # first open period (s)
+    breaker_max_cooldown: float = 60.0  # cap after repeated failed probes
+
+    # write coalescing / read de-dup
+    coalesce_window: float = 0.005      # merge set_props to one device within 5 ms
+    dedup_reads: bool = True
+
+    # failover of call_action after a timeout is ambiguous (the action may have run)
+    failover_actions_on_timeout: bool = False
+
+    latency_window: int = 512           # samples kept per path
+
+    def timeout_for(self, kind: TransportKind) -> float | None:
+        return self.attempt_timeout_by_kind.get(kind, self.attempt_timeout)
