@@ -1,0 +1,872 @@
+"""The one asyncio MQTT client of UniHome (3.1.1, and 5.0 with empty property sets).
+
+Every transport that speaks MQTT builds on this module:
+
+* wire codec: packet builders, parsers and a size-capped ``read_packet``;
+* :class:`MqttSession`: one TCP or TLS link. QoS 0/1/2 out and in, inbound QoS 2
+  delivered once per packet id, keepalive pings with optional dead-link
+  detection, a packet size cap, will message, clean shutdown;
+* :class:`MqttClient`: a reconnecting client on top of a session. Subscriptions
+  are restored, unacknowledged QoS 1 publishes are resent with DUP, credentials
+  can come from an async provider, and retry delays come from
+  :class:`unihome.net.backoff.Backoff`.
+
+Original code; wire format follows the OASIS MQTT 3.1.1 and 5.0 standards.
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+import ssl as _ssl
+import struct
+from collections.abc import Awaitable, Callable
+from typing import Any, NamedTuple
+
+from .backoff import Backoff
+
+_LOG = logging.getLogger(__name__)
+
+# control packet header bytes (type in the high nibble, flags zero)
+CONNECT, CONNACK, PUBLISH, PUBACK = 0x10, 0x20, 0x30, 0x40
+PUBREC, PUBREL, PUBCOMP = 0x50, 0x60, 0x70
+SUBSCRIBE, SUBACK, UNSUBSCRIBE, UNSUBACK = 0x80, 0x90, 0xA0, 0xB0
+PINGREQ, PINGRESP, DISCONNECT = 0xC0, 0xD0, 0xE0
+
+MAX_PACKET = 1 << 20          # default inbound cap; sessions pick their own
+MAX_REMAINING = 268_435_455   # largest value of a 4-byte remaining length
+NO_PROPS = b"\x00"            # empty MQTT 5 property block
+
+CONNACK_REASONS = {
+    1: "unacceptable protocol version",
+    2: "identifier rejected",
+    3: "server unavailable",
+    4: "bad username or password",
+    5: "not authorized",
+}
+AUTH_RC_311 = frozenset({4, 5})
+AUTH_RC_5 = frozenset({0x84, 0x85, 0x86, 0x87, 0x8C})
+
+# TLS alerts a server sends when it does not accept the client certificate
+_AUTH_ALERTS = ("CERTIFICATE_EXPIRED", "BAD_CERTIFICATE", "UNKNOWN_CA", "CERTIFICATE_REVOKED",
+                "CERTIFICATE_UNKNOWN", "UNSUPPORTED_CERTIFICATE", "CERTIFICATE_REQUIRED",
+                "ACCESS_DENIED", "HANDSHAKE_FAILURE")
+
+# exceptions that mean "the link is gone"
+LINK_ERRORS: tuple[type[BaseException], ...] = (
+    OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, _ssl.SSLError)
+
+
+class MqttError(Exception):
+    """Protocol or connection failure.
+
+    ``auth`` is True when the broker refused our identity, ``code`` carries the
+    CONNACK return / reason code when there is one.
+    """
+
+    def __init__(self, msg: str = "", *, auth: bool = False, code: int | None = None) -> None:
+        super().__init__(msg)
+        self.auth = auth
+        self.code = code
+
+
+class MqttEncodeError(MqttError, ValueError):
+    """A value does not fit the wire format (length or string too long)."""
+
+
+class ConnectRefused(MqttError):
+    """CONNACK with a non-zero return code."""
+
+    def __init__(self, rc: int, version: int = 4) -> None:
+        text = CONNACK_REASONS.get(rc, rc) if version == 4 else f"0x{rc:02x}"
+        auth = rc in (AUTH_RC_5 if version == 5 else AUTH_RC_311)
+        super().__init__(f"CONNACK refused: {text}", auth=auth, code=rc)
+        self.rc = rc
+
+    @property
+    def auth_failed(self) -> bool:
+        return self.auth
+
+
+def is_auth_tls_error(exc: BaseException) -> bool:
+    """True for a TLS alert saying the server refused our client certificate."""
+    if not isinstance(exc, _ssl.SSLError):
+        return False
+    text = f"{getattr(exc, 'reason', '') or ''} {exc}".upper()
+    return any(a in text for a in _AUTH_ALERTS)
+
+
+# ------------------------------------------------------------------ codec
+def encode_remaining_length(n: int) -> bytes:
+    if n < 0 or n > MAX_REMAINING:
+        raise MqttEncodeError("remaining length out of range")
+    out = bytearray()
+    while True:
+        byte, n = n % 128, n // 128
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def decode_varint(buf: bytes, off: int) -> tuple[int, int]:
+    """(value, new offset) of a variable byte integer inside ``buf``."""
+    mult, val = 1, 0
+    for _ in range(4):
+        if off >= len(buf):
+            raise MqttError("short varint")
+        b = buf[off]
+        off += 1
+        val += (b & 0x7F) * mult
+        if not b & 0x80:
+            return val, off
+        mult *= 128
+    raise MqttError("bad varint")
+
+
+def skip_props(buf: bytes, off: int) -> int:
+    """Skip an MQTT 5 property block; returns the offset after it."""
+    n, off = decode_varint(buf, off)
+    if off + n > len(buf):
+        raise MqttError("short properties")
+    return off + n
+
+
+def mqtt_string(s: str | bytes) -> bytes:
+    raw = s.encode("utf-8") if isinstance(s, str) else bytes(s)
+    if len(raw) > 0xFFFF:
+        raise MqttEncodeError("string too long")
+    return struct.pack(">H", len(raw)) + raw
+
+
+def packet(header: int, body: bytes) -> bytes:
+    return bytes((header,)) + encode_remaining_length(len(body)) + body
+
+
+class Will(NamedTuple):
+    topic: str
+    payload: bytes = b""
+    retain: bool = False
+    qos: int = 0
+
+
+def build_connect(client_id: str, keepalive: int, username: str | None = None,
+                  password: str | None = None, *, clean: bool = True, version: int = 4,
+                  will: Will | None = None) -> bytes:
+    flags = 0x02 if clean else 0
+    payload = mqtt_string(client_id)
+    if will is not None and will.topic:
+        flags |= 0x04 | (will.qos << 3) | (0x20 if will.retain else 0)
+        payload += (NO_PROPS if version == 5 else b"") + mqtt_string(will.topic) + mqtt_string(will.payload)
+    if username is not None:
+        flags |= 0x80
+        payload += mqtt_string(username)
+        if password is not None:
+            flags |= 0x40
+            payload += mqtt_string(password)
+    var = mqtt_string("MQTT") + bytes((version, flags)) + struct.pack(">H", keepalive)
+    if version == 5:
+        var += NO_PROPS
+    return packet(CONNECT, var + payload)
+
+
+def build_publish(topic: str, payload: bytes, qos: int = 0, packet_id: int = 0,
+                  retain: bool = False, *, dup: bool = False, version: int = 4,
+                  check_topic: bool = False) -> bytes:
+    if qos not in (0, 1, 2):
+        raise ValueError("QoS must be 0, 1 or 2")
+    if check_topic and not valid_publish_topic(topic):
+        raise ValueError("invalid publish topic")
+    header = PUBLISH | (0x08 if dup else 0) | (qos << 1) | (1 if retain else 0)
+    body = mqtt_string(topic) + (struct.pack(">H", packet_id) if qos else b"")
+    if version == 5:
+        body += NO_PROPS
+    return packet(header, body + payload)
+
+
+def valid_publish_topic(topic: str) -> bool:
+    return bool(topic) and not any(c in topic for c in "+#\x00")
+
+
+def build_ack(kind: int, packet_id: int) -> bytes:
+    """PUBACK / PUBREC / PUBREL / PUBCOMP with success (same bytes in 3.1.1 and 5)."""
+    return packet(kind | (0x02 if kind == PUBREL else 0), struct.pack(">H", packet_id))
+
+
+def build_subscribe(packet_id: int, filters: list[tuple[str, int]], version: int = 4) -> bytes:
+    body = struct.pack(">H", packet_id) + (NO_PROPS if version == 5 else b"")
+    for tf, qos in filters:
+        if not tf:
+            raise ValueError("empty topic filter")
+        body += mqtt_string(tf) + bytes((qos,))
+    return packet(SUBSCRIBE | 0x02, body)
+
+
+def build_unsubscribe(packet_id: int, filters: list[str], version: int = 4) -> bytes:
+    body = (struct.pack(">H", packet_id) + (NO_PROPS if version == 5 else b"")
+            + b"".join(mqtt_string(f) for f in filters))
+    return packet(UNSUBSCRIBE | 0x02, body)
+
+
+def ack_codes(body: bytes, version: int = 4) -> list[int]:
+    """Reason / return codes of a SUBACK or UNSUBACK body."""
+    off = 2
+    if version == 5:
+        off = skip_props(body, off)
+    return list(body[off:])
+
+
+def ack_reason(body: bytes) -> int:
+    """Reason code of a PUBACK/PUBREC/PUBREL/PUBCOMP body (0 when omitted)."""
+    return body[2] if len(body) > 2 else 0
+
+
+class Publish(NamedTuple):
+    topic: str
+    payload: bytes
+    qos: int
+    retain: bool
+    dup: bool
+    packet_id: int | None
+
+
+def parse_publish(header: int, body: bytes, version: int = 4) -> Publish:
+    """Decode a PUBLISH; raises MqttError on a truncated packet."""
+    if len(body) < 2:
+        raise MqttError("short PUBLISH")
+    tlen = struct.unpack_from(">H", body, 0)[0]
+    idx = 2 + tlen
+    if len(body) < idx:
+        raise MqttError("short PUBLISH topic")
+    topic = body[2:idx].decode("utf-8", "replace")
+    qos = (header >> 1) & 0x03
+    pid = None
+    if qos:
+        if len(body) < idx + 2:
+            raise MqttError("short PUBLISH id")
+        pid = struct.unpack_from(">H", body, idx)[0]
+        idx += 2
+    if version == 5:
+        idx = skip_props(body, idx)
+    return Publish(topic, body[idx:], qos, bool(header & 1), bool(header & 8), pid)
+
+
+async def read_remaining_length(reader: asyncio.StreamReader) -> int:
+    mult, length = 1, 0
+    for _ in range(4):
+        b = (await reader.readexactly(1))[0]
+        length += (b & 0x7F) * mult
+        if not b & 0x80:
+            return length
+        mult *= 128
+    raise MqttError("malformed remaining length")
+
+
+async def read_packet(reader: asyncio.StreamReader,
+                      max_size: int = MAX_PACKET) -> tuple[int, bytes]:
+    """(header byte, body). The size is checked before the body is read."""
+    first = (await reader.readexactly(1))[0]
+    length = await read_remaining_length(reader)
+    if length > max_size:
+        raise MqttError("packet too large")
+    body = await reader.readexactly(length) if length else b""
+    return first, body
+
+
+def topic_matches(flt: str, topic: str) -> bool:
+    fp, tp = flt.split("/"), topic.split("/")
+    for i, part in enumerate(fp):
+        if part == "#":
+            return True
+        if i >= len(tp):
+            return False
+        if part != "+" and part != tp[i]:
+            return False
+    return len(fp) == len(tp)
+
+
+# ---------------------------------------------------------------- session
+MessageHandler = Callable[[Publish], Any]
+
+
+class MqttSession:
+    """One MQTT link.
+
+    ``on_message(Publish)`` runs inside the reader. A plain function must not
+    block; if it returns an awaitable, the reader awaits it before reading on.
+    ``on_close(exc)`` is called once when the link drops by itself (not after
+    :meth:`close`). Pings: every ``ping_tick`` seconds a PINGREQ is sent, or,
+    with ``ping_idle`` set, only when nothing was sent or received for that
+    long; with ``dead_after`` set, the link is closed when nothing was received
+    for that long.
+    """
+
+    def __init__(self, client_id: str, *, keepalive: int = 30, version: int = 4,
+                 clean: bool = True, will: Will | None = None,
+                 on_message: MessageHandler | None = None,
+                 on_close: Callable[[BaseException | None], Any] | None = None,
+                 ack_timeout: float = 5.0, max_packet: int = MAX_PACKET,
+                 ping_tick: float | None = None, ping_idle: float | None = None,
+                 dead_after: float | None = None,
+                 reserved_pid: Callable[[int], bool] | None = None,
+                 on_ack: Callable[[int, int, bytes], bool] | None = None,
+                 name: str = "mqtt") -> None:
+        if version not in (4, 5):
+            raise ValueError("MQTT version must be 4 (3.1.1) or 5")
+        self.client_id, self.keepalive, self.version = client_id, keepalive, version
+        self.clean, self.will = clean, will
+        self.on_message, self.on_close = on_message, on_close
+        self.ack_timeout, self.max_packet = ack_timeout, max_packet
+        self.ping_tick = ping_tick if ping_tick is not None else max(1.0, keepalive / 2)
+        self.ping_idle, self.dead_after = ping_idle, dead_after
+        self.name = name
+        self._reserved_pid = reserved_pid
+        self._on_ack = on_ack
+        self.reader: asyncio.StreamReader | None = None
+        self.writer: asyncio.StreamWriter | None = None
+        self._rx_task: asyncio.Task | None = None
+        self._ping_task: asyncio.Task | None = None
+        self._pending: dict[tuple[int, int], asyncio.Future] = {}
+        self._rx_qos2: set[int] = set()
+        self._next_id = 0
+        self._closed = True
+        self._wlock = asyncio.Lock()
+        self.peer_cert: dict | None = None
+        self.close_reason: BaseException | None = None
+        self.last_rx = 0.0
+        self.last_tx = 0.0
+        self.ping_rtt_ms: float | None = None
+        self._ping_sent: float | None = None
+
+    # -- state
+    @property
+    def connected(self) -> bool:
+        return not self._closed
+
+    def next_pid(self) -> int:
+        for _ in range(0xFFFF):
+            self._next_id = self._next_id % 0xFFFF + 1
+            pid = self._next_id
+            if any(k[1] == pid for k in self._pending):
+                continue
+            if self._reserved_pid is not None and self._reserved_pid(pid):
+                continue
+            return pid
+        raise MqttError("no free packet id")
+
+    # -- open / close
+    async def open(self, host: str, port: int, *, ssl: _ssl.SSLContext | None = None,
+                   server_hostname: str | None = None, timeout: float = 5.0,
+                   username: str | None = None, password: str | None = None) -> None:
+        """Connect and wait for CONNACK.
+
+        Link failures are raised as they come (OSError, TimeoutError, SSLError,
+        IncompleteReadError); a refusal raises :class:`ConnectRefused`; a wrong
+        first packet raises :class:`MqttError`. Nothing is left open on failure.
+        """
+        loop = asyncio.get_running_loop()
+        self.peer_cert = None
+        try:
+            self.reader, self.writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port, ssl=ssl,
+                                        server_hostname=server_hostname if ssl else None),
+                timeout)
+            ssl_obj = self.writer.get_extra_info("ssl_object")
+            if ssl_obj is not None:
+                self.peer_cert = ssl_obj.getpeercert()
+            self.writer.write(build_connect(self.client_id, self.keepalive, username, password,
+                                            clean=self.clean, version=self.version, will=self.will))
+            await self.writer.drain()
+            self.last_tx = loop.time()
+            hdr, body = await asyncio.wait_for(read_packet(self.reader, self.max_packet), timeout)
+            if hdr & 0xF0 != CONNACK or len(body) < 2 or (self.version == 4 and len(body) != 2):
+                raise MqttError(f"unexpected packet 0x{hdr:02x} instead of CONNACK")
+            if body[1] != 0:
+                raise ConnectRefused(body[1], self.version)
+        except BaseException:
+            await self._teardown()
+            raise
+        self.last_rx = loop.time()
+        self._closed = False
+        self.close_reason = None
+        self._rx_task = asyncio.create_task(self._rx_loop(), name=f"{self.name}-rx")
+        if self.keepalive:
+            self._ping_task = asyncio.create_task(self._ping_loop(), name=f"{self.name}-ping")
+
+    async def close(self, *, send_disconnect: bool = True) -> None:
+        """Deliberate shutdown: DISCONNECT (best effort), then tear down. No on_close."""
+        if not self._closed and send_disconnect:
+            try:
+                await asyncio.wait_for(self.send(bytes((DISCONNECT, 0))), 1.0)
+            except (MqttError, asyncio.TimeoutError):
+                pass
+        self._closed = True
+        await self._teardown()
+
+    async def _teardown(self) -> None:
+        self._closed = True
+        me = asyncio.current_task()
+        for t in (self._ping_task, self._rx_task):
+            if t is not None and not t.done() and t is not me:
+                t.cancel()
+                try:
+                    await t
+                except (asyncio.CancelledError, Exception):
+                    pass
+        self._fail_pending(None)
+        w, self.writer, self.reader = self.writer, None, None
+        if w is not None:
+            try:
+                w.close()
+                await asyncio.wait_for(w.wait_closed(), 1.0)
+            except (OSError, asyncio.TimeoutError, _ssl.SSLError, RuntimeError):
+                pass
+
+    def _lost(self, exc: BaseException | None) -> None:
+        """The link died under us: fail waiters, stop pinging, tell the owner once."""
+        if self._closed:
+            return
+        self._closed = True
+        self.close_reason = exc
+        self._fail_pending(exc)
+        me = asyncio.current_task()
+        for t in (self._ping_task, self._rx_task):
+            if t is not None and not t.done() and t is not me:
+                t.cancel()
+        w = self.writer
+        if w is not None:
+            try:
+                w.close()
+            except Exception:  # pragma: no cover - transport already gone
+                pass
+        if self.on_close is not None:
+            try:
+                self.on_close(exc)
+            except Exception:
+                _LOG.exception("mqtt close handler failed")
+
+    def _fail_pending(self, exc: BaseException | None) -> None:
+        why = type(exc).__name__ if exc else "closed"
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(MqttError(f"connection lost: {why}"))
+        self._pending.clear()
+
+    # -- sending
+    async def send(self, data: bytes) -> None:
+        if self._closed or self.writer is None:
+            raise MqttError("not connected")
+        async with self._wlock:
+            try:
+                self.writer.write(data)
+                await self.writer.drain()
+            except (OSError, RuntimeError) as exc:
+                self._lost(exc)
+                raise MqttError(f"send failed: {type(exc).__name__}") from exc
+        self.last_tx = asyncio.get_running_loop().time()
+
+    async def request(self, kind: int, pid: int, data: bytes,
+                      timeout: float | None = None) -> bytes:
+        """Send ``data`` and wait for the ack of type ``kind`` with ``pid``."""
+        fut = asyncio.get_running_loop().create_future()
+        self._pending[(kind, pid)] = fut
+        try:
+            await self.send(data)
+            return await asyncio.wait_for(fut, self.ack_timeout if timeout is None else timeout)
+        except asyncio.TimeoutError as exc:
+            raise MqttError(f"ack timeout for packet {pid}") from exc
+        finally:
+            self._pending.pop((kind, pid), None)
+
+    async def publish(self, topic: str, payload: bytes, qos: int = 0, *, retain: bool = False,
+                      check_topic: bool = False) -> None:
+        v = self.version
+        if qos == 0:
+            await self.send(build_publish(topic, payload, 0, 0, retain, version=v,
+                                          check_topic=check_topic))
+            return
+        pid = self.next_pid()
+        data = build_publish(topic, payload, qos, pid, retain, version=v, check_topic=check_topic)
+        if qos == 1:
+            body = await self.request(PUBACK, pid, data)
+            if ack_reason(body) >= 0x80:
+                raise MqttError(f"publish refused rc=0x{ack_reason(body):02x}")
+            return
+        body = await self.request(PUBREC, pid, data)
+        if ack_reason(body) >= 0x80:
+            raise MqttError(f"publish refused rc=0x{ack_reason(body):02x}")
+        await self.request(PUBCOMP, pid, build_ack(PUBREL, pid))
+
+    async def subscribe(self, filters: list[tuple[str, int]],
+                        timeout: float | None = None) -> list[int]:
+        """Returns the granted codes (0x80 and above mean refused; caller decides)."""
+        pid = self.next_pid()
+        body = await self.request(SUBACK, pid, build_subscribe(pid, filters, self.version), timeout)
+        return ack_codes(body, self.version)
+
+    async def unsubscribe(self, filters: list[str]) -> None:
+        pid = self.next_pid()
+        await self.request(UNSUBACK, pid, build_unsubscribe(pid, filters, self.version))
+
+    # -- receiving
+    async def _rx_loop(self) -> None:
+        exc: BaseException | None = None
+        reader = self.reader
+        assert reader is not None
+        loop = asyncio.get_running_loop()
+        try:
+            while True:
+                hdr, body = await read_packet(reader, self.max_packet)
+                self.last_rx = loop.time()
+                kind = hdr & 0xF0
+                if kind == PUBLISH:
+                    await self._on_publish(hdr, body)
+                elif kind == PUBREL and len(body) >= 2:
+                    pid = struct.unpack_from(">H", body, 0)[0]
+                    self._rx_qos2.discard(pid)
+                    await self.send(build_ack(PUBCOMP, pid))
+                elif kind in (PUBACK, PUBREC, PUBCOMP, SUBACK, UNSUBACK) and len(body) >= 2:
+                    pid = struct.unpack_from(">H", body, 0)[0]
+                    if self._on_ack is not None and self._on_ack(kind, pid, body):
+                        continue
+                    fut = self._pending.get((kind, pid))
+                    if fut is not None and not fut.done():
+                        fut.set_result(body)
+                elif kind == PINGRESP:
+                    if self._ping_sent is not None:
+                        rtt = (loop.time() - self._ping_sent) * 1000
+                        self.ping_rtt_ms = rtt if self.ping_rtt_ms is None else 0.7 * self.ping_rtt_ms + 0.3 * rtt
+                        self._ping_sent = None
+                elif kind == DISCONNECT:
+                    raise MqttError(f"broker disconnect rc=0x{body[0] if body else 0:02x}")
+                else:
+                    _LOG.debug("ignoring mqtt packet 0x%02x", hdr)
+        except asyncio.CancelledError:
+            raise
+        except (*LINK_ERRORS, MqttError) as e:
+            exc = e
+        self._lost(exc)
+
+    async def _on_publish(self, hdr: int, body: bytes) -> None:
+        try:
+            msg = parse_publish(hdr, body, self.version)
+        except MqttError as exc:
+            _LOG.debug("dropping malformed PUBLISH: %s", exc)
+            return
+        deliver = True
+        if msg.qos == 1:
+            await self.send(build_ack(PUBACK, msg.packet_id))
+        elif msg.qos == 2:
+            # deliver once per id; a resend before PUBREL is a duplicate
+            deliver = msg.packet_id not in self._rx_qos2
+            self._rx_qos2.add(msg.packet_id)
+            await self.send(build_ack(PUBREC, msg.packet_id))
+        if deliver and self.on_message is not None:
+            try:
+                res = self.on_message(msg)
+                if inspect.isawaitable(res):
+                    await res
+            except Exception:
+                _LOG.exception("mqtt message handler failed")
+
+    async def _ping_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        try:
+            while not self._closed:
+                await asyncio.sleep(self.ping_tick)
+                now = loop.time()
+                if self.dead_after is not None and now - self.last_rx > self.dead_after:
+                    raise MqttError("keepalive timeout")
+                idle = self.ping_idle
+                if idle is None or now - self.last_tx >= idle or now - self.last_rx >= idle:
+                    self._ping_sent = now
+                    await self.send(bytes((PINGREQ, 0)))
+        except asyncio.CancelledError:
+            raise
+        except (MqttError, OSError) as exc:
+            self._lost(exc)
+
+
+# ------------------------------------------------------- reconnecting client
+Credentials = Callable[[], Awaitable[tuple[str | None, str | None]]]
+
+
+async def call_maybe_async(fn: Callable, *args: Any) -> None:
+    """Call a hook that may be sync or async; log and swallow its errors."""
+    try:
+        r = fn(*args)
+        if inspect.isawaitable(r):
+            await r
+    except Exception:
+        _LOG.exception("mqtt callback failed")
+
+
+class MqttClient:
+    """Keeps one session up: connect, restore, wait for loss, back off, repeat.
+
+    ``on_message(Publish)`` is called from the reader (see :class:`MqttSession`).
+    ``ready_after_restore`` decides whether :attr:`connected` turns true before or
+    after subscriptions are restored and QoS 1 publishes resent.
+    """
+
+    def __init__(self, host: str, port: int = 1883, *, client_id: str,
+                 username: str | None = None, password: str | None = None,
+                 credentials: Credentials | None = None,
+                 ssl: _ssl.SSLContext | None = None, server_hostname: str | None = None,
+                 keepalive: int = 60, clean_session: bool = True, will: Will | None = None,
+                 on_message: MessageHandler | None = None,
+                 on_connect: Callable[[], Any] | None = None,
+                 on_disconnect: Callable[[BaseException | None], Any] | None = None,
+                 on_auth_failed: Callable[[], Any] | None = None,
+                 reconnect: bool = True, backoff: Backoff | None = None,
+                 connect_timeout: float = 10.0, ack_timeout: float = 10.0,
+                 max_packet: int = MAX_PACKET, ready_after_restore: bool = False,
+                 ping_tick: float | None = None, ping_idle: float | None = None,
+                 dead_after: float | None = None, name: str = "mqtt") -> None:
+        self.host, self.port = host, port
+        self.client_id = client_id
+        self._username, self._password = username, password
+        self._credentials = credentials
+        self._ssl = ssl
+        self._server_hostname = server_hostname
+        self.keepalive = keepalive
+        self.clean_session = clean_session
+        self.will = will
+        self.on_message = on_message
+        self.on_connect = on_connect
+        self.on_disconnect = on_disconnect
+        self.on_auth_failed = on_auth_failed
+        self.reconnect = reconnect
+        self.backoff = backoff or Backoff(0.5, 60.0, jitter="equal")
+        self.connect_timeout, self.ack_timeout = connect_timeout, ack_timeout
+        self.max_packet = max_packet
+        self.ready_after_restore = ready_after_restore
+        self._ping = (ping_tick, ping_idle, dead_after)
+        self.name = name
+
+        self.session: MqttSession | None = None
+        self._connected = asyncio.Event()
+        self._stopping = False
+        self._run_task: asyncio.Task | None = None
+        self._pid = 0
+        self._acks: dict[int, asyncio.Future] = {}        # QoS 1 publishes awaiting PUBACK
+        self._inflight: dict[int, tuple[str, bytes, bool]] = {}
+        self._subs: dict[str, int] = {}
+        self.connects = 0
+        self.reconnects = 0
+        self.last_error: str = ""
+        self.last_exception: BaseException | None = None
+
+    # ---- state
+    @property
+    def connected(self) -> bool:
+        return self._connected.is_set()
+
+    async def wait_connected(self, timeout: float | None = None) -> None:
+        await asyncio.wait_for(self._connected.wait(), timeout)
+
+    def set_credentials(self, username: str | None, password: str | None) -> None:
+        self._username, self._password = username, password
+
+    # ---- lifecycle
+    async def start(self) -> None:
+        """Start the connect/reconnect loop in the background."""
+        if self._run_task and not self._run_task.done():
+            return
+        self._stopping = False
+        self._run_task = asyncio.create_task(self._run(), name=f"{self.name}:{self.host}")
+
+    async def stop(self) -> None:
+        self._stopping = True
+        s = self.session
+        if s is not None:
+            await s.close(send_disconnect=self.connected)
+        self._connected.clear()
+        if self._run_task:
+            self._run_task.cancel()
+            try:
+                await self._run_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._run_task = None
+        for fut in self._acks.values():
+            if not fut.done():
+                fut.set_exception(MqttError("client stopped"))
+        self._acks.clear()
+
+    # ---- operations
+    def _next_pid(self) -> int:
+        for _ in range(0xFFFF):
+            self._pid = self._pid % 0xFFFF + 1
+            if self._pid not in self._acks and self._pid not in self._inflight:
+                return self._pid
+        raise MqttError("no free packet id")
+
+    async def send(self, data: bytes) -> None:
+        s = self.session
+        if s is None or not s.connected:
+            raise MqttError("not connected")
+        await s.send(data)
+
+    def add_subscription(self, topic: str, qos: int = 0) -> None:
+        """Remember a filter; it is sent on every (re)connect."""
+        self._subs[topic] = qos
+
+    async def subscribe(self, topic: str, qos: int = 0) -> int | None:
+        """Record the subscription (restored on reconnect). Returns the granted QoS
+        when connected, or None if it will be sent on the next connect."""
+        if qos not in (0, 1):
+            raise ValueError("qos must be 0 or 1")
+        self._subs[topic] = qos
+        if not self.connected:
+            return None
+        res = await self.subscribe_many({topic: qos})
+        return res[0]
+
+    async def subscribe_many(self, subs: dict[str, int], timeout: float | None = None) -> list[int]:
+        s = self.session
+        if s is None:
+            raise MqttError("not connected")
+        codes = await s.subscribe(list(subs.items()), self.ack_timeout if timeout is None else timeout)
+        if any(c == 0x80 for c in codes):
+            bad = [t for t, c in zip(subs, codes) if c == 0x80]
+            _LOG.warning("broker refused subscription: %s", ", ".join(bad))
+        return codes
+
+    async def unsubscribe(self, topic: str) -> None:
+        self._subs.pop(topic, None)
+        if not self.connected or self.session is None:
+            return
+        await self.session.unsubscribe([topic])
+
+    async def publish(self, topic: str, payload: bytes | str, qos: int = 0,
+                      retain: bool = False, timeout: float | None = None) -> None:
+        """QoS 0: fire and forget (raises if not connected).
+        QoS 1: waits for PUBACK; if the link drops it is resent after reconnect."""
+        data = payload.encode() if isinstance(payload, str) else bytes(payload)
+        if qos == 0:
+            if not self.connected:
+                raise MqttError("not connected")
+            await self.send(build_publish(topic, data, 0, 0, retain))
+            return
+        if qos != 1:
+            raise ValueError("qos must be 0 or 1")
+        pid = self._next_pid()
+        self._inflight[pid] = (topic, data, retain)
+        fut = asyncio.get_running_loop().create_future()
+        self._acks[pid] = fut
+        try:
+            if self.connected:
+                try:
+                    await self.send(build_publish(topic, data, 1, pid, retain))
+                except (OSError, MqttError):
+                    pass  # resent on reconnect
+            await asyncio.wait_for(asyncio.shield(fut), self.ack_timeout if timeout is None else timeout)
+        finally:
+            self._acks.pop(pid, None)
+            self._inflight.pop(pid, None)
+
+    # ---- internals
+    def _on_ack(self, kind: int, pid: int, body: bytes) -> bool:
+        if kind != PUBACK or pid not in self._inflight:
+            return False
+        self._inflight.pop(pid, None)
+        fut = self._acks.get(pid)
+        if fut is not None and not fut.done():
+            fut.set_result(None)
+        return True
+
+    def _deliver(self, msg: Publish) -> Any:
+        cb = self.on_message
+        return cb(msg) if cb is not None else None
+
+    def _new_session(self) -> MqttSession:
+        tick, idle, dead = self._ping
+        return MqttSession(
+            self.client_id, keepalive=self.keepalive, clean=self.clean_session, will=self.will,
+            on_message=self._deliver, ack_timeout=self.ack_timeout, max_packet=self.max_packet,
+            ping_tick=tick, ping_idle=idle, dead_after=dead,
+            reserved_pid=lambda p: p in self._acks or p in self._inflight,
+            on_ack=self._on_ack, name=self.name)
+
+    async def _creds(self) -> tuple[str | None, str | None]:
+        if self._credentials is not None:
+            return await self._credentials()
+        return self._username, self._password
+
+    async def _connect_once(self) -> None:
+        user, pw = await self._creds()
+        s = self._new_session()
+        await s.open(self.host, self.port, ssl=self._ssl,
+                     server_hostname=self._server_hostname or self.host,
+                     timeout=self.connect_timeout, username=user, password=pw)
+        self.session = s
+
+    async def _after_connect(self) -> None:
+        """Restore subscriptions, then resend unacknowledged QoS 1 publishes with DUP."""
+        if self._subs:
+            await self.subscribe_many(dict(self._subs))
+        for pid, (topic, data, retain) in sorted(self._inflight.items()):
+            await self.send(build_publish(topic, data, 1, pid, retain, dup=True))
+
+    async def _run(self) -> None:
+        while not self._stopping:
+            err: BaseException | None = None
+            try:
+                await self._connect_once()
+            except asyncio.CancelledError:
+                raise
+            except ConnectRefused as e:
+                err = e
+                if e.auth_failed and self.on_auth_failed:
+                    await call_maybe_async(self.on_auth_failed)
+            except (*LINK_ERRORS, MqttError) as e:
+                err = e
+            if err is None:
+                err = await self._serve()
+            if err is not None:
+                self.last_exception = err
+                self.last_error = type(err).__name__ + (
+                    f": {err}" if isinstance(err, MqttError) else "")
+            if self._stopping or not self.reconnect:
+                break
+            self.reconnects += 1
+            delay = self.backoff.next()
+            _LOG.debug("mqtt %s:%s reconnect in %.2fs (%s)", self.host, self.port, delay,
+                       self.last_error)
+            await asyncio.sleep(delay)
+
+    async def _serve(self) -> BaseException | None:
+        """Run one connected period; returns why it ended."""
+        s = self.session
+        assert s is not None
+        self.backoff.reset()
+        self.connects += 1
+        self.last_error = ""
+        lost = asyncio.get_running_loop().create_future()
+        s.on_close = lambda exc: lost.done() or lost.set_result(exc)
+        err: BaseException | None = None
+        try:
+            if not self.ready_after_restore:
+                self._connected.set()
+            try:
+                await self._after_connect()
+            except Exception as e:  # link broke during restore; the reader notices too
+                if self.ready_after_restore:
+                    raise
+                _LOG.debug("restore after connect failed: %s", type(e).__name__)
+            self._connected.set()
+            if self.on_connect:
+                await call_maybe_async(self.on_connect)
+            err = await lost
+        except asyncio.CancelledError:
+            raise
+        except (*LINK_ERRORS, MqttError) as e:
+            err = e
+        finally:
+            self._connected.clear()
+            await s.close(send_disconnect=False)
+            if self.session is s:
+                self.session = None
+        if self.on_disconnect and not self._stopping:
+            await call_maybe_async(self.on_disconnect, err)
+        return err
