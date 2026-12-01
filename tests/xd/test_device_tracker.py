@@ -113,3 +113,56 @@ async def test_tracker_entity_reports_wgs84(hass, harness):
     t.emit("4001", 2, 1, 0)
     await hass.async_block_till_done()
     assert ent.latitude is None and ent.longitude is None
+
+
+# ------------------------------------------------------------------ branches
+
+
+def test_geo_branches():
+    from unihome.core.geo import bd09_to_wgs84
+
+    assert wgs84_to_gcj02(51.5, -0.12) == (51.5, -0.12)            # outside: unchanged
+    assert gcj02_to_wgs84(39.9, 116.4, rounds=1) != (39.9, 116.4)  # loop ends by its round limit
+    gcj = bd09_to_gcj02(39.915, 116.404)
+    assert _metres(bd09_to_wgs84(39.915, 116.404), gcj02_to_wgs84(*gcj)) < 0.01
+    assert to_wgs84(39.915, 116.404, "BD09 ") == bd09_to_wgs84(39.915, 116.404)
+    assert to_wgs84(39.915, 116.404, None) == gcj02_to_wgs84(39.915, 116.404)
+
+
+class _Rt:
+    def __init__(self, values):
+        self.values = values
+
+    def value(self, did, siid, piid):
+        return self.values.get((siid, piid))
+
+    def device_info(self, info):
+        return {}
+
+
+def _tracker(values, props=("latitude", "longitude"), **opts):
+    from custom_components.unihome.device_tracker import UniHomeTracker
+    from unihome.core.entities import EntityDesc, Platform, PropRef
+
+    refs = {"latitude": PropRef(2, 2), "longitude": PropRef(2, 1), "accuracy": PropRef(2, 3),
+            "address": PropRef(2, 4)}
+    d = EntityDesc(platform=Platform.DEVICE_TRACKER, key="tracker_2", name="W", siid=2,
+                   props={r: refs[r] for r in props}, options=opts)
+    info = DeviceInfo(did="4001", model="m")
+    return UniHomeTracker(_Rt(values), info, d)
+
+
+@pytest.mark.parametrize("lat, lon", [
+    (None, 1.0), (True, 1.0), ("x", 1.0), (float("nan"), 1.0), (91.0, 1.0), (1.0, 181.0)])
+def test_tracker_rejects_bad_positions(lat, lon):
+    t = _tracker({(2, 2): lat, (2, 1): lon})
+    assert t.latitude is None and t.longitude is None
+
+
+def test_tracker_optional_roles_and_wgs84_option():
+    t = _tracker({(2, 2): 39.9, (2, 1): 116.4}, coord_type="wgs84")
+    assert (t.latitude, t.longitude) == (39.9, 116.4)
+    assert t.location_accuracy == 0 and t.extra_state_attributes is None
+    t2 = _tracker({(2, 2): "39.9", (2, 1): "116.4", (2, 3): -5, (2, 4): ""},
+                  props=("latitude", "longitude", "accuracy", "address"), coord_type="wgs84")
+    assert t2.latitude == 39.9 and t2.location_accuracy == 0 and t2.extra_state_attributes is None
