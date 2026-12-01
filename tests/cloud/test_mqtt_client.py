@@ -64,20 +64,44 @@ async def test_publish_qos0_when_disconnected_raises(broker):
         await c.publish("t", b"x")
 
 
-async def test_reconnect_resubscribes(broker):
+async def _reconnect_resubscribes(broker):
+    # R3 fix2: the old version polled for "connects == 2 and the broker has the sub", which is
+    # true as soon as the broker handles SUBSCRIBE, before the client gets SUBACK and calls
+    # on_connect, so events could still be ["up", "down"] (about 1 run in 3 under load).
+    # Wait for the second on_connect itself instead.
     events = []
-    c = client(broker, on_connect=lambda: events.append("up"),
-               on_disconnect=lambda e: events.append("down"))
+    second_up = asyncio.Event()
+
+    def up():
+        events.append("up")
+        if events.count("up") == 2:
+            second_up.set()
+
+    c = client(broker, on_connect=up, on_disconnect=lambda e: events.append("down"))
     await c.connect()
     await c.subscribe("keep/#")
     broker.drop_all()
-    for _ in range(100):
-        if c.connects >= 2 and broker.clients and "keep/#" in broker.clients[0]["subs"]:
-            break
-        await asyncio.sleep(0.02)
+    await asyncio.wait_for(second_up.wait(), 5)
     assert c.connects == 2 and events[:3] == ["up", "down", "up"]
-    assert "keep/#" in broker.clients[0]["subs"]
+    assert broker.clients and "keep/#" in broker.clients[0]["subs"]
     await c.stop()
+
+
+async def test_reconnect_resubscribes(broker):
+    await _reconnect_resubscribes(broker)
+
+
+async def test_reconnect_resubscribes_with_slow_restore(broker, monkeypatch):
+    """The window that made the old test flaky, widened on purpose: still passes."""
+    from unihome.transports.cloud import mqtt_client as m
+    orig = m.MqttClient._after_connect
+
+    async def slow(self):
+        await orig(self)
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(m.MqttClient, "_after_connect", slow)
+    await _reconnect_resubscribes(broker)
 
 
 async def test_qos1_resent_with_dup_after_drop(broker):
