@@ -102,12 +102,17 @@ class HomeAssistant:
         return t
 
     async def async_block_till_done(self) -> None:
+        me = asyncio.current_task()
+
+        def pending() -> list[asyncio.Task]:
+            return [t for t in self._tasks if not t.done() and t is not me]
+
         for _ in range(50):
             await asyncio.sleep(0)
-            pending = [t for t in self._tasks if not t.done()]
-            if not pending:
+            todo = pending()
+            if not todo:
                 await asyncio.sleep(0)
-                if not [t for t in self._tasks if not t.done()]:
+                if not pending():
                     return
                 continue
-            await asyncio.wait(pending, timeout=2)
+            await asyncio.wait(todo, timeout=2)

@@ -181,8 +181,9 @@ def _build_xiaomihub(ctx: BuildContext) -> Any:
     host, port = o.pop("host", ""), o.pop("port", None)
     if host and host not in ("127.0.0.1", "localhost", "::1"):
         o.setdefault("host", host)
-    if isinstance(port, int) and port not in (o.get("mqtt_ports") or (1883, 18883)):
-        o["mqtt_ports"] = (port, *(o.get("mqtt_ports") or (1883, 18883)))
+    if isinstance(port, int) and not isinstance(port, bool):
+        rest = tuple(p for p in (o.get("mqtt_ports") or (1883, 18883)) if p != port)
+        o["mqtt_ports"] = (port, *rest)     # the configured / detected port is tried first
     return mod.XiaomiHubTransport(ctx.bus, mod.XhubConfig.from_dict(o))
 
 

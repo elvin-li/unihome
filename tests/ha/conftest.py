@@ -34,7 +34,7 @@ from unihome.core.types import (  # noqa: E402
     PropValue,
     TransportKind,
 )
-from unihome.stack import StackParts  # noqa: E402
+from unihome.stack import FactoryUnavailable, StackParts  # noqa: E402
 from unihome.transports.base import NotSupported, Transport  # noqa: E402
 
 DOMAIN = "unihome"
@@ -279,7 +279,9 @@ class Harness:
 
     def _factory(self, kind: TransportKind):
         def make(ctx):
-            spec = self.specs[kind]
+            spec = self.specs.get(kind)
+            if spec is None:   # never build a real transport in tests
+                raise FactoryUnavailable(f"{kind.value} is not faked in this test")
             t = FakeTransport(ctx.bus, kind, spec["devices"], push=spec.get("push", True),
                               state=spec.get("state"))
             t.ctx_options = dict(ctx.options)
@@ -295,7 +297,7 @@ class Harness:
     def install(self) -> None:
         from custom_components.unihome.cloud import CloudAccountManager
 
-        parts = StackParts(factories={k: self._factory(k) for k in self.specs},
+        parts = StackParts(factories={k: self._factory(k) for k in TransportKind},
                            ble_source_factory=lambda adapter: None)
         data = self.hass.data[DOMAIN]
         data["stack_parts"] = parts
