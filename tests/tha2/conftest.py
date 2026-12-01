@@ -108,3 +108,7 @@ async def registered_factory(module: Any) -> dict[str, Any]:
     entry = SimpleNamespace(runtime_data=SimpleNamespace(manager=Mgr()))
     await module.async_setup_entry(None, entry, lambda ents: None)
     return seen
+
+
+# the integration harness of tests/ha (fake config entries, fake transports, real stack)
+from tests.ha.conftest import harness, hass, spec_loader  # noqa: E402,F401
