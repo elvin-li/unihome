@@ -252,7 +252,7 @@ def _args_sig(ev: Any) -> str:
 class EventGate:
     """Decides whether a bus event is new.
 
-    # PARITY(xh): P0-3 -- xh fires whatever the hub sends after a reconnect; we drop replays.
+    A hub resends old events after a reconnect (backlog P0-3); this gate drops the replays.
 
     Dropped: an event whose (did, siid, eiid, timestamp) was already let through, where the
     timestamp is the source's own one when it sends one, else the transport's stamp; an event

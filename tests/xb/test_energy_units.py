@@ -92,3 +92,10 @@ async def test_ha_sensor_gets_display_precision(hass, harness):
     assert energy.native_unit_of_measurement in {"kWh", "Wh"}
     temp = ents["1002_sensor_2_2"]
     assert temp.suggested_display_precision == 1        # step 0.1 in the fixture
+
+
+@pytest.mark.parametrize("raw,want", [("KW", "kW"), ("kW", "kW"), ("watt-hour", "Wh"), ("KWh", "kWh"),
+                                      ("kilowatt-hour", "kWh"), ("mwh", "mWh"), ("MWh", "MWh"),
+                                      ("Watt", "W"), ("celsius", "°C")])
+def test_unit_spellings_any_case(raw, want):
+    assert ha_unit(raw) == want

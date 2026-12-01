@@ -65,8 +65,8 @@ _NAME_PROP_HINTS = ("name", "scene", "source")
 def source_name(ev: Any, spec: Any = None) -> str | None:
     """Who fired the event, in words: the scene / button / automation a hub names in it.
 
-    # PARITY(xh): P1-7 -- xh shows central hub virtual events under one generic name; we read
-    # the name argument (by key, or a string argument whose spec property is a name)."""
+    Central hub virtual events (backlog P1-7) all share one generic name, so the name comes
+    from an argument: by key, or a string argument whose spec property is a name."""
     best: tuple[int, str] | None = None
     for a in getattr(ev, "args", None) or ():
         if not isinstance(a, dict):

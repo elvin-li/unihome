@@ -23,10 +23,13 @@ from typing import Any
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from unihome.net.jsonwire import dumps_bytes
+
 MAGIC = b"\x21\x31"
 HEADER_LEN = 32
 PORT = 54321
-HELLO = MAGIC + b"\x00\x20" + b"\xff" * 28
+SHORT_PREFIX = MAGIC + HEADER_LEN.to_bytes(2, "big")   # a bare 32-byte header frame
+HELLO = SHORT_PREFIX + b"\xff" * 28
 _FF16 = b"\xff" * 16
 _ZERO16 = b"\x00" * 16
 
@@ -44,6 +47,12 @@ class HelloReply:
     did: int
     stamp: int
     token_present: bool  # checksum field non-trivial; the bytes are never kept
+
+
+def header16(did: int, stamp: int, length: int = HEADER_LEN) -> bytes:
+    """First 16 header bytes of a data frame or a hello/probe reply (checksum not included)."""
+    return (MAGIC + length.to_bytes(2, "big") + b"\x00" * 4
+            + (did & 0xFFFFFFFF).to_bytes(4, "big") + (stamp & 0xFFFFFFFF).to_bytes(4, "big"))
 
 
 def parse_hello_reply(data: bytes) -> HelloReply | None:
@@ -67,8 +76,7 @@ def is_hello_probe(data: bytes) -> bool:
 
 def build_hello_reply(did: int, stamp: int) -> bytes:
     """What a device answers to HELLO (used by fakes and tests)."""
-    return (MAGIC + HEADER_LEN.to_bytes(2, "big") + b"\x00" * 4
-            + did.to_bytes(4, "big") + stamp.to_bytes(4, "big") + _FF16)
+    return header16(did, stamp) + _FF16
 
 
 def token_bytes(token: str | bytes) -> bytes:
@@ -119,9 +127,7 @@ class Codec:
 
     def pack(self, did: int, stamp: int, plain: bytes) -> bytes:
         payload = self.encrypt(plain)
-        head16 = (MAGIC + (HEADER_LEN + len(payload)).to_bytes(2, "big") + b"\x00" * 4
-                  + (did & 0xFFFFFFFF).to_bytes(4, "big")
-                  + (stamp & 0xFFFFFFFF).to_bytes(4, "big"))
+        head16 = header16(did, stamp, HEADER_LEN + len(payload))
         return head16 + self._checksum(head16, payload) + payload
 
     def unpack(self, frame: bytes) -> tuple[int, int, bytes]:
@@ -142,8 +148,7 @@ class Codec:
 
 
 def encode_request(msg_id: int, method: str, params: Any) -> bytes:
-    return json.dumps({"id": msg_id, "method": method, "params": params},
-                      separators=(",", ":")).encode()
+    return dumps_bytes({"id": msg_id, "method": method, "params": params})
 
 
 def decode_json(plain: bytes) -> dict:

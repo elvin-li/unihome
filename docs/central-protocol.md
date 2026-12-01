@@ -3,7 +3,8 @@
 Status: cross-checked on 2026-12-01 against the protocol code of ha_xiaomi_home
 v0.5.0 (`miot_mips.py`, `miot_mdns.py`, `miot_client.py`, `miot_cert`/`miot_cloud.py`,
 `const.py`). Only facts are recorded here: names, numbers, byte layouts. UniHome's code is
-its own (`unihome/transports/central_mips/`). Every quick port is marked `# PARITY(xh): central-*`.
+its own (`unihome/transports/central_mips/`). Code that relies on one of these facts says
+"Hub protocol fact (docs/central-protocol.md)" (the R4 `PARITY(xh)` markers were cleaned up in R5).
 
 Items marked **fixed in R4** were wrong in UniHome before this round.
 

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import re
 import time
@@ -32,6 +31,7 @@ from unihome.core.types import (
     PropValue,
     TransportKind,
 )
+from unihome.net.jsonwire import dumps_compact
 
 from .config import Config, DeviceOverride
 from .entities import (
@@ -328,7 +328,7 @@ class MqttBridge:
     async def _publish_device(self, did: str, dev: DeviceInfo, specs: list[EntitySpec]) -> None:
         for spec in specs:
             topic = self._disc_topic(did, spec)
-            body = json.dumps(self.discovery_payload(dev, spec), sort_keys=True, separators=(",", ":"))
+            body = dumps_compact(self.discovery_payload(dev, spec), sort_keys=True)
             if self._disc.get(topic) != body:
                 if await self.mqtt.publish(topic, body, retain=True):
                     self._disc[topic] = body

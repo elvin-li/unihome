@@ -20,9 +20,11 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from unihome.net.backoff import Backoff
+
 _LOG = logging.getLogger(__name__)
 
-# PARITY(xh): P0-9  renew margin 3 days; next check at (seconds left - margin)
+# Backlog P0-9: renew margin 3 days; next check at (seconds left - margin)
 RENEW_MARGIN = 3 * 24 * 3600
 MIN_CHECK = 60.0              # never re-check sooner than this
 RETRY_MIN, RETRY_MAX = 60.0, 3600.0
@@ -158,7 +160,7 @@ class CertRenewer:
         self._kick.clear()
 
     async def _run(self) -> None:
-        retry = RETRY_MIN
+        retry = Backoff(RETRY_MIN, RETRY_MAX)
         while True:
             forced, self._forced = self._forced, False
             if forced:
@@ -168,10 +170,10 @@ class CertRenewer:
             else:
                 ok = not self.needs_renewal() or await self.renew("expiry")
             if ok:
-                retry = RETRY_MIN
+                retry.reset()
                 delay = self.next_check_in() if self._current() is not None else RETRY_MAX
             else:
-                delay, retry = retry, min(RETRY_MAX, retry * 2)
+                delay = retry.next()
             await self._wait(delay)
 
 

@@ -20,6 +20,7 @@ from unihome.core.types import (
     PropValue,
     TransportKind,
 )
+from unihome.net.backoff import capped_doubling
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .protocol import (
@@ -153,12 +154,10 @@ class MiioLanTransport(Transport):
         self._hello_wait: dict[tuple[str, int], asyncio.Future] = {}
         self._udp: asyncio.DatagramTransport | None = None
         self._configured = list(devices)
-        # PARITY(xh): P1-4  LAN subscription; subscriber id = persistent install id when given
+        # LAN push subscription (backlog P1-4): the subscriber id is the persistent install id
+        # when one is given, so devices keep recognising us across restarts
         self.subscribe = bool(subscribe)
-        try:
-            self.subscriber = int(client_id) if client_id not in (None, "") else PU.new_subscriber_id()
-        except (TypeError, ValueError):
-            self.subscriber = PU.new_subscriber_id()
+        self.subscriber = PU.subscriber_id(client_id)
         self._probe = PU.build_probe(self.subscriber) if self.subscribe else HELLO
         self._seen_uplink: dict[tuple[str, int], float] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -469,7 +468,7 @@ class MiioLanTransport(Transport):
             for attempt in range(self.retries + 1):
                 sent = False
                 if attempt:
-                    await asyncio.sleep(self.retry_delay * (2 ** (attempt - 1)))
+                    await asyncio.sleep(capped_doubling(self.retry_delay, float("inf"), attempt - 1))
                     dev.last_hello = None  # device may have rebooted: resync stamp
                 try:
                     await self._hello(dev, timeout)

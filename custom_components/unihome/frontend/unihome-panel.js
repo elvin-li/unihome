@@ -450,7 +450,7 @@ class UniHomePanel extends HTMLElement {
     else if (k.startsWith("set.")) this._setDraft(k.slice(4), el);
   }
 
-  // PARITY(xh): P0-5 home picker + include/exclude filters, live matching count before saving
+  // Backlog P0-5: home picker + include/exclude filters, live matching count before saving
   _fltChange(key, el) {
     const f = this._s.flt; if (!f) return;
     const d = f.draft;
@@ -568,7 +568,7 @@ class UniHomePanel extends HTMLElement {
         }
         case "set_discard": s.draft = {}; return this._render();
         case "dispset": {
-          // PARITY(xh): P1-11 per-entity display options, applied live
+          // Backlog P1-11: per-entity display options, applied live
           const d = (s.devices || []).find((x) => x.did === ds.did);
           const e = d && (d.entities || []).find((x) => x.key === ds.key);
           if (!e) return;

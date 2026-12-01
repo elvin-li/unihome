@@ -20,6 +20,8 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
+from .redact import MASK, mask_middle
+
 _LOG = logging.getLogger(__name__)
 
 SNAPSHOT_KEY = "unihome.cloud_account"
@@ -52,8 +54,8 @@ def is_auth_error(exc: BaseException | None) -> bool:
 class LiveCloudApi:
     """The API object handed to cloud transports: always the account's *current* session.
 
-    # PARITY(xh): P0-1 -- xh refreshes its token in place; we swap the session under the
-    # transports instead, so a reauth resumes them without rebuilding the stack.
+    After a reauth (backlog P0-1) the account holds a new session and every transport sees
+    it through this object, so cloud paths resume without rebuilding the stack.
 
     Coroutine methods report an auth failure to the account before re-raising it."""
 
@@ -147,7 +149,7 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
 
 def cloud_fw_version(extra: Any) -> str:
     """Firmware version from a cloud device-list row (``extra.fw_version``)."""
-    # PARITY(xh): P0-7 -- the account device list carries it as extra.fw_version
+    # Backlog P0-7: the account device list carries it as extra.fw_version
     if not isinstance(extra, Mapping):
         return ""
     inner = extra.get("extra")
@@ -548,7 +550,7 @@ def mask_user(user_id: Any) -> str:
     u = str(user_id or "")
     if not u:
         return ""
-    return u[:2] + "*" * max(2, len(u) - 4) + u[-2:] if len(u) > 4 else u[0] + "***"
+    return mask_middle(u, 2, 2) if len(u) > 4 else u[0] + MASK
 
 
 def make_qr_fetcher(session: Any) -> Callable[[str], Awaitable[str | None]]:

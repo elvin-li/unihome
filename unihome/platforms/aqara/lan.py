@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
+from unihome.net.jsonwire import dumps_bytes, dumps_compact, loads_object
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .converters import LumiLanConverter, lan_attrs, lan_did, lan_sid
@@ -57,15 +58,11 @@ def lan_key(password: str, token: str) -> str:
 
 
 def encode(msg: Mapping[str, Any]) -> bytes:
-    return json.dumps(msg, separators=(",", ":")).encode("utf-8")
+    return dumps_bytes(msg)
 
 
 def decode(data: bytes) -> dict[str, Any] | None:
-    try:
-        obj = json.loads(data.decode("utf-8", "replace"))
-    except json.JSONDecodeError:
-        return None
-    return obj if isinstance(obj, dict) else None
+    return loads_object(data)
 
 
 class LanSocket(Protocol):
@@ -238,7 +235,7 @@ class AqaraLanTransport(Transport):
             else:
                 data = dict(msg["data"])
                 data["key"] = key
-                frame = {"cmd": "write", "sid": msg["sid"], "data": json.dumps(data, separators=(",", ":"))}
+                frame = {"cmd": "write", "sid": msg["sid"], "data": dumps_compact(data)}
                 if "model" in msg:
                     frame["model"] = msg["model"]
             ack_cmd = "write_rsp" if self.config.proto == "2" else "write_ack"

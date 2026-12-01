@@ -14,9 +14,8 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from . import stack_adapter as sa
-from .runtime import scrub
+from .redact import REDACTED, scrub
 
-REDACTED = "**REDACTED**"
 SECRET_KEYS = frozenset({
     "token", "password", "bindkey", "bindkeys", "ble_bindkeys", "beaconkey", "key", "secret",
     "access_token", "refresh_token", "service_token", "servicetoken", "ssecurity",
