@@ -11,13 +11,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from unihome.net.jsonwire import loads_object
+from unihome.net.jsonwire import loads, loads_object
 
 from .ad import Advertisement
 from .mibeacon import FE95_UUID128, is_mac, normalize_mac
@@ -116,10 +115,10 @@ def parse_xiaomihub_state(
 def parse_xiaomihub_datagram(data: bytes | str) -> Advertisement | None:
     """Parse the scanner JSON ``{"m": mac, "p": product_id, "r": rssi, "d": fe95_hex}``."""
     try:
-        doc = json.loads(data if isinstance(data, str) else data.decode("utf-8"))
+        doc = loads(data if isinstance(data, str) else data.decode("utf-8"))
         mac = normalize_mac(str(doc["m"]))
         raw = bytes.fromhex(str(doc["d"]))
         rssi = int(doc.get("r", -75))
-    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+    except (ValueError, KeyError, TypeError, OverflowError):   # OverflowError: "r": Infinity
         return None
     return Advertisement(mac=mac, rssi=rssi, service_data={0xFE95: raw})
