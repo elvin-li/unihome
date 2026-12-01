@@ -18,6 +18,20 @@ _LOG = logging.getLogger(__name__)
 
 EntityFactory = Callable[["UniHomeRuntime", Any, Any, bool], Entity]
 
+SPEC_MISSING_KEY = "spec_missing"
+
+
+def spec_missing_desc() -> Any:
+    """Diagnostic sensor for a device whose spec could not be fetched (backlog P1-10).
+
+    The device keeps its HA device entry and availability; this entity says why it has no
+    other entities and carries the model and urn a user needs for a report.
+    """
+    from unihome.core.entities import EntityDesc, Platform
+
+    return EntityDesc(platform=Platform.SENSOR, key=SPEC_MISSING_KEY, name="Spec missing", siid=0,
+                      options={"diagnostic": SPEC_MISSING_KEY})
+
 
 def role_ref(desc: Any, role: str) -> tuple[int, int] | None:
     r = (getattr(desc, "props", None) or {}).get(role)
@@ -247,6 +261,9 @@ class EntityManager:
         except Exception:
             _LOG.exception("cannot build entities for %s", did)
             return 0
+        if not descs and self.rt.hub.spec_for(did) is None:
+            # PARITY(xh): P1-10 xh skips a device without a spec; we keep it with a diagnostic
+            descs = [spec_missing_desc()]
         by_platform: dict[str, list[Entity]] = {}
         primary_done = False
         added = 0

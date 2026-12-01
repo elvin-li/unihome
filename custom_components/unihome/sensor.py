@@ -68,7 +68,34 @@ class UniHomeBinaryText(UniHomeEntity, SensorEntity):
         return self._on if on else self._off
 
 
+class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
+    """Diagnostic: why this device has no spec, with what a bug report needs."""
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, False)
+        from homeassistant.const import EntityCategory
+
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self._attr_icon = "mdi:file-question-outline"
+
+    @property
+    def native_value(self) -> Any:
+        return "missing" if self.rt.hub.spec_for(self.did) is None else "ok"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        info = self.rt.hub.device(self.did)
+        return {
+            "model": getattr(info, "model", None),
+            "urn": getattr(info, "urn", None) or None,
+            "reason": (getattr(self.rt.hub, "spec_errors", None) or {}).get(self.did, "no spec"),
+            "hint": "Press Refresh spec in the UniHome panel, or report the model and urn.",
+        }
+
+
 def _factory(rt, info, desc, use_device_name=False):
+    if (getattr(desc, "options", None) or {}).get("diagnostic") == "spec_missing":
+        return UniHomeSpecMissing(rt, info, desc)
     if (getattr(desc, "options", None) or {}).get("binary_text"):
         return UniHomeBinaryText(rt, info, desc, use_device_name)
     return UniHomeSensor(rt, info, desc, use_device_name)

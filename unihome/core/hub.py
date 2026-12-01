@@ -88,6 +88,7 @@ class Hub:
         self._state: dict[PropKey, PropValue] = {}
         self._spec_tasks: dict[str, asyncio.Future] = {}
         self._dev_specs: dict[str, DeviceSpec] = {}
+        self.spec_errors: dict[str, str] = {}      # did -> why its spec could not be resolved
         self._device_listeners: list[Callable[[DeviceInfo, bool], None]] = []
         self._unsubs: list[Callable[[], None]] = []
 
@@ -270,7 +271,13 @@ class Hub:
             spec = await self.specs.resolve(info.urn or None, info.model or None)
         except SpecError as e:
             _LOG.warning("no spec for %s (%s): %s", did, info.model, e)
+            self.spec_errors[did] = str(e)[:200]
             return None
+        except Exception as e:     # a fetcher bug must not stop the device from being created
+            _LOG.warning("no spec for %s (%s): %s", did, info.model, type(e).__name__)
+            self.spec_errors[did] = type(e).__name__
+            return None
+        self.spec_errors.pop(did, None)
         if not info.urn:
             info.urn = spec.type
         self._dev_specs[did] = spec
@@ -278,6 +285,7 @@ class Hub:
 
     def set_spec(self, did: str, spec: DeviceSpec) -> None:
         self._dev_specs[did] = spec
+        self.spec_errors.pop(did, None)
 
     def spec_for(self, did: str) -> DeviceSpec | None:
         return self._dev_specs.get(did)
