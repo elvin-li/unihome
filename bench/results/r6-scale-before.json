@@ -1,0 +1,343 @@
+{
+ "ts": "2026-12-01 18:53:28",
+ "python": "3.12.16",
+ "idle_s": 5.0,
+ "sizes": {
+  "50": {
+   "devices": 50,
+   "entities": 250,
+   "ready_ms": 1753.8,
+   "start_cpu_ms": 733.5,
+   "start_cpu_ms_per_device": 14.671,
+   "rss_after_imports_mb": 35.6,
+   "rss_after_setup_mb": 62.4,
+   "push_only_idle": {
+    "seconds": 5.0,
+    "loop_wakeups_per_s": 1.2,
+    "cpu_ms_per_s": 0.202
+   },
+   "poll_60s_idle": {
+    "seconds": 5.0,
+    "loop_wakeups_per_s": 1.2,
+    "cpu_ms_per_s": 0.143
+   },
+   "rss_idle_mb": 62.4,
+   "profile_top": [
+    {
+     "func": "unihome/core/customizes/store.py:20(_specificity)",
+     "calls": 157600,
+     "own_ms": 152.6,
+     "cum_ms": 454.6
+    },
+    {
+     "func": "~:0(<built-in method builtins.any>)",
+     "calls": 174130,
+     "own_ms": 142.3,
+     "cum_ms": 380.2
+    },
+    {
+     "func": "~:0(<method 'match' of 're.Pattern' objects>)",
+     "calls": 162742,
+     "own_ms": 142.0,
+     "cum_ms": 142.0
+    },
+    {
+     "func": "unihome/core/customizes/store.py:24(<genexpr>)",
+     "calls": 554000,
+     "own_ms": 101.0,
+     "cum_ms": 101.0
+    },
+    {
+     "func": "tests/ha/stubs/homeassistant/core.py:98(async_create_task)",
+     "calls": 350,
+     "own_ms": 85.5,
+     "cum_ms": 89.2
+    },
+    {
+     "func": "unihome/core/customizes/names.py:71(_hit)",
+     "calls": 20600,
+     "own_ms": 66.7,
+     "cum_ms": 281.8
+    },
+    {
+     "func": "unihome/core/customizes/store.py:48(_ordered)",
+     "calls": 400,
+     "own_ms": 60.0,
+     "cum_ms": 515.1
+    },
+    {
+     "func": "unihome/core/customizes/names.py:75(<genexpr>)",
+     "calls": 138700,
+     "own_ms": 46.4,
+     "cum_ms": 150.2
+    },
+    {
+     "func": "unihome/core/customizes/names.py:25(fmt)",
+     "calls": 46500,
+     "own_ms": 44.3,
+     "cum_ms": 105.7
+    },
+    {
+     "func": "~:0(<built-in method _imp.create_dynamic>)",
+     "calls": 12,
+     "own_ms": 41.5,
+     "cum_ms": 41.5
+    },
+    {
+     "func": "~:0(<method 'sub' of 're.Pattern' objects>)",
+     "calls": 46500,
+     "own_ms": 41.2,
+     "cum_ms": 41.2
+    },
+    {
+     "func": "unihome/core/customizes/names.py:35(service_names)",
+     "calls": 15300,
+     "own_ms": 36.4,
+     "cum_ms": 152.2
+    },
+    {
+     "func": "~:0(<method 'strip' of 'str' objects>)",
+     "calls": 116419,
+     "own_ms": 33.8,
+     "cum_ms": 33.8
+    },
+    {
+     "func": "unihome/core/customizes/names.py:44(prop_names)",
+     "calls": 5200,
+     "own_ms": 32.7,
+     "cum_ms": 71.5
+    },
+    {
+     "func": "~:0(<method 'set_default_verify_paths' of '_ssl._SSLContext' objects>)",
+     "calls": 2,
+     "own_ms": 28.9,
+     "cum_ms": 28.9
+    }
+   ]
+  },
+  "500": {
+   "devices": 500,
+   "entities": 2500,
+   "ready_ms": 11784.3,
+   "start_cpu_ms": 5196.0,
+   "start_cpu_ms_per_device": 10.392,
+   "rss_after_imports_mb": 35.5,
+   "rss_after_setup_mb": 80.2,
+   "push_only_idle": {
+    "seconds": 5.0,
+    "loop_wakeups_per_s": 1.2,
+    "cpu_ms_per_s": 0.365
+   },
+   "poll_60s_idle": {
+    "seconds": 5.0,
+    "loop_wakeups_per_s": 1.2,
+    "cpu_ms_per_s": 0.528
+   },
+   "rss_idle_mb": 80.2,
+   "profile_top": [
+    {
+     "func": "unihome/core/customizes/store.py:20(_specificity)",
+     "calls": 1576000,
+     "own_ms": 1236.7,
+     "cum_ms": 3219.7
+    },
+    {
+     "func": "~:0(<built-in method builtins.any>)",
+     "calls": 1741539,
+     "own_ms": 1098.0,
+     "cum_ms": 2673.4
+    },
+    {
+     "func": "unihome/core/customizes/store.py:24(<genexpr>)",
+     "calls": 5540000,
+     "own_ms": 726.4,
+     "cum_ms": 726.4
+    },
+    {
+     "func": "~:0(<method 'match' of 're.Pattern' objects>)",
+     "calls": 1627242,
+     "own_ms": 595.2,
+     "cum_ms": 595.2
+    },
+    {
+     "func": "unihome/core/customizes/names.py:75(<genexpr>)",
+     "calls": 1398000,
+     "own_ms": 541.3,
+     "cum_ms": 939.2
+    },
+    {
+     "func": "unihome/core/customizes/names.py:25(fmt)",
+     "calls": 465000,
+     "own_ms": 540.4,
+     "cum_ms": 1141.4
+    },
+    {
+     "func": "unihome/core/customizes/store.py:48(_ordered)",
+     "calls": 4000,
+     "own_ms": 517.8,
+     "cum_ms": 3743.7
+    },
+    {
+     "func": "~:0(<method 'sub' of 're.Pattern' objects>)",
+     "calls": 465000,
+     "own_ms": 444.4,
+     "cum_ms": 444.4
+    },
+    {
+     "func": "unihome/core/customizes/names.py:35(service_names)",
+     "calls": 153000,
+     "own_ms": 320.9,
+     "cum_ms": 1338.9
+    },
+    {
+     "func": "unihome/core/customizes/names.py:71(_hit)",
+     "calls": 206000,
+     "own_ms": 319.1,
+     "cum_ms": 1619.5
+    },
+    {
+     "func": "~:0(<method 'control' of 'select.kqueue' objects>)",
+     "calls": 643,
+     "own_ms": 280.9,
+     "cum_ms": 280.9
+    },
+    {
+     "func": "unihome/core/customizes/names.py:44(prop_names)",
+     "calls": 52000,
+     "own_ms": 239.5,
+     "cum_ms": 777.8
+    },
+    {
+     "func": "~:0(<method 'get' of 'dict' objects>)",
+     "calls": 587124,
+     "own_ms": 228.1,
+     "cum_ms": 297.5
+    },
+    {
+     "func": "~:0(<method 'strip' of 'str' objects>)",
+     "calls": 1088419,
+     "own_ms": 219.3,
+     "cum_ms": 219.3
+    },
+    {
+     "func": "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/copy.py:118(deepcopy)",
+     "calls": 118264,
+     "own_ms": 180.4,
+     "cum_ms": 401.0
+    }
+   ]
+  },
+  "2000": {
+   "devices": 2000,
+   "entities": 10000,
+   "ready_ms": 91206.6,
+   "start_cpu_ms": 21220.9,
+   "start_cpu_ms_per_device": 10.61,
+   "rss_after_imports_mb": 35.6,
+   "rss_after_setup_mb": 130.8,
+   "push_only_idle": {
+    "seconds": 5.0,
+    "loop_wakeups_per_s": 1.2,
+    "cpu_ms_per_s": 1.215
+   },
+   "poll_60s_idle": {
+    "seconds": 5.0,
+    "loop_wakeups_per_s": 1.2,
+    "cpu_ms_per_s": 1.083
+   },
+   "rss_idle_mb": 131.0,
+   "profile_top": [
+    {
+     "func": "unihome/core/customizes/store.py:20(_specificity)",
+     "calls": 6304000,
+     "own_ms": 9403.5,
+     "cum_ms": 25563.6
+    },
+    {
+     "func": "~:0(<built-in method builtins.any>)",
+     "calls": 6966041,
+     "own_ms": 8898.1,
+     "cum_ms": 20425.5
+    },
+    {
+     "func": "unihome/core/customizes/store.py:24(<genexpr>)",
+     "calls": 22160000,
+     "own_ms": 5345.6,
+     "cum_ms": 5345.6
+    },
+    {
+     "func": "~:0(<method 'match' of 're.Pattern' objects>)",
+     "calls": 6449242,
+     "own_ms": 5169.8,
+     "cum_ms": 5169.8
+    },
+    {
+     "func": "~:0(<method 'sub' of 're.Pattern' objects>)",
+     "calls": 1860000,
+     "own_ms": 4507.4,
+     "cum_ms": 4507.4
+    },
+    {
+     "func": "unihome/core/customizes/store.py:48(_ordered)",
+     "calls": 16000,
+     "own_ms": 4139.3,
+     "cum_ms": 29753.9
+    },
+    {
+     "func": "unihome/core/customizes/names.py:25(fmt)",
+     "calls": 1860000,
+     "own_ms": 3788.2,
+     "cum_ms": 9884.4
+    },
+    {
+     "func": "unihome/core/customizes/names.py:75(<genexpr>)",
+     "calls": 5536000,
+     "own_ms": 3467.7,
+     "cum_ms": 6874.5
+    },
+    {
+     "func": "unihome/core/customizes/names.py:35(service_names)",
+     "calls": 612000,
+     "own_ms": 3369.5,
+     "cum_ms": 12380.0
+    },
+    {
+     "func": "unihome/core/customizes/names.py:71(_hit)",
+     "calls": 824000,
+     "own_ms": 2818.5,
+     "cum_ms": 12223.9
+    },
+    {
+     "func": "tests/ha/stubs/homeassistant/helpers/device_registry.py:31(async_get_device)",
+     "calls": 4000,
+     "own_ms": 2256.8,
+     "cum_ms": 2259.2
+    },
+    {
+     "func": "~:0(<method 'control' of 'select.kqueue' objects>)",
+     "calls": 2512,
+     "own_ms": 2063.9,
+     "cum_ms": 2063.9
+    },
+    {
+     "func": "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/fnmatch.py:64(fnmatchcase)",
+     "calls": 1528000,
+     "own_ms": 2033.9,
+     "cum_ms": 3756.2
+    },
+    {
+     "func": "unihome/core/customizes/names.py:44(prop_names)",
+     "calls": 208000,
+     "own_ms": 1961.1,
+     "cum_ms": 6073.8
+    },
+    {
+     "func": "unihome/core/customizes/names.py:93(match_services)",
+     "calls": 136000,
+     "own_ms": 1696.8,
+     "cum_ms": 23986.2
+    }
+   ]
+  }
+ }
+}

@@ -2,8 +2,8 @@
 
 ``python -m bench.gate [--baseline FILE] [--update] [--from RESULTS.json] [--factor 3] [--json OUT]``
 
-* Runs the quick variants of the ``transports``, ``router``, ``fanout`` and ``startup``
-  groups (``--best-of`` repeats for the latency groups, default 3), or reads a
+* Runs the quick variants of the ``transports``, ``router``, ``fanout``, ``startup`` and
+  ``scale`` groups (``--best-of`` repeats for the latency groups, default 3), or reads a
   results file written by ``python -m bench --json`` with ``--from``.
 * Pulls the metrics listed in :data:`METRICS` out of the results and checks each one:
 
@@ -37,7 +37,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE = ROOT / "bench" / "baseline.json"
-GATE_GROUPS = ("transports", "router", "fanout", "startup")
+GATE_GROUPS = ("transports", "router", "fanout", "startup", "scale")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +88,12 @@ METRICS: tuple[Metric, ...] = (
     _m("startup.idle_rss_mb", "startup/daemon_2dev_x_2/rss_idle_end_mb", "mem"),
     _m("startup.idle_rss_cap_mb", "startup/daemon_2dev_x_2/rss_idle_end_mb", "cap", 60.0),
     _m("startup.idle_wakeups_per_s", "startup/daemon_2dev_x_2/idle_loop_wakeups_per_s", "cap", 20.0),
+    # HA integration on the real stack (router + core hub + entities) with 50 fake devices
+    _m("scale.50.ready_ms", "scale/50/ready_ms", "time"),
+    _m("scale.50.start_cpu_ms", "scale/50/start_cpu_ms", "time"),
+    _m("scale.50.rss_idle_mb", "scale/50/rss_idle_mb", "mem"),
+    _m("scale.50.entities", "scale/50/entities", "eq"),
+    _m("scale.50.push_only_wakeups_per_s", "scale/50/push_only_idle/loop_wakeups_per_s", "cap", 3.0),
 )
 
 
