@@ -76,6 +76,7 @@ class MqttBridge:
         self.devices: dict[str, DeviceInfo] = {d.did: d for d in config.devices}
         self.cache: dict[tuple[str, int, int], PropValue] = {}
         self.cache_ts: dict[tuple[str, int, int], float] = {}
+        self.clock: Callable[[], float] = time.monotonic
         self.connected = False
         self.on_state: Callable[[bool], None] | None = None  # transport health hook
         self._stopping = False
@@ -108,6 +109,13 @@ class MqttBridge:
                 pass
         self._set_connected(False)
         await self.client.disconnect()
+
+    def fresh(self, tup: tuple[str, int, int]) -> bool:
+        """True when a cached value exists and is younger than ``cache_ttl``."""
+        ts = self.cache_ts.get(tup)
+        if ts is None or tup not in self.cache:
+            return False
+        return (self.clock() - ts) < self.config.cache_ttl
 
     def _set_connected(self, value: bool) -> None:
         self.connected = value
@@ -186,7 +194,7 @@ class MqttBridge:
     def _emit_prop(self, pv: PropValue) -> None:
         tup = (pv.key.did, pv.key.siid, pv.key.piid)
         self.cache[tup] = pv
-        self.cache_ts[tup] = time.monotonic()
+        self.cache_ts[tup] = self.clock()
         self._touch(pv.key.did)
         self.bus.publish(PROP, pv)
 
@@ -255,7 +263,7 @@ class GatewayRootTransport(Transport):
         if not keys:
             return []
         self._require_connected()
-        pending = [k for k in keys if (k.did, k.siid, k.piid) not in self.bridge.cache]
+        pending = [k for k in keys if not self.bridge.fresh((k.did, k.siid, k.piid))]
         if pending:
             collected = await self._request_and_collect(pending, self.config.get_timeout)
         else:
@@ -330,7 +338,8 @@ class GatewayRootTransport(Transport):
             if self._is_ble(k.did):
                 continue  # BLE is push-only; cache serves it
             by_did.setdefault(k.did, []).append(k)
-        want = {(k.did, k.siid, k.piid) for k in keys}
+        # BLE is push-only: never wait for a reply that cannot come
+        want = {(k.did, k.siid, k.piid) for ks in by_did.values() for k in ks}
         # subscribe before publishing so no reply is missed
         collector, unsub = self._start_collect(want, timeout)
         try:
