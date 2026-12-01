@@ -57,6 +57,11 @@ class Transport(abc.ABC):
     @abc.abstractmethod
     async def call_action(self, call: ActionCall) -> dict: ...
 
+    async def ping(self, did: str | None = None) -> float:
+        """Cheap liveness probe; returns RTT in ms. Default: unsupported, so
+        the router falls back to probing with a real request."""
+        raise NotSupported("ping")
+
     # push: transports publish PropValue / Event / availability on self.bus
     @property
     def supports_push(self) -> bool:

@@ -1,0 +1,272 @@
+"""Bridge the rooted gateway's internal MQTT to the UniHome bus + Transport.
+
+:class:`MqttBridge` subscribes to the in-gateway broker, decodes Zigbee reports
+and MiBeacon BLE events (see :mod:`.converters`), publishes them on the
+:class:`~unihome.core.bus.EventBus`, and keeps a device registry + prop cache.
+
+:class:`GatewayRootTransport` is the :class:`~unihome.transports.base.Transport`
+implementation: it drives the bridge and turns ``get_props`` / ``set_props`` /
+``call_action`` into commands published back to the gateway, correlating the
+replies that come back over the bus.
+
+Nothing roots a device here; the gateway must already be rooted and its broker
+reachable. Use :mod:`.root` / :mod:`.panel` for the (gated) rooting flow.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+
+from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
+from unihome.core.types import (
+    ActionCall,
+    DeviceInfo,
+    PropKey,
+    PropValue,
+    TransportHealth,
+    TransportKind,
+)
+from unihome.transports.base import NotSupported, Transport, TransportError
+
+from .converters import ble as ble_conv
+from .converters import zigbee as zigbee_conv
+from .mqtt import AsyncMqttClient, MqttClient
+
+_LOG = logging.getLogger(__name__)
+
+ResMap = Mapping[str, tuple[int, int]]
+
+# gateway topics the bridge works with (XG3-style). All overridable via config.
+DEFAULT_SUB_TOPICS = ("zigbee/recv", "miio/report")
+DEFAULT_ZIGBEE_SEND = "zigbee/send"
+DEFAULT_MIIO_SEND = "miio/command"
+
+
+@dataclass(slots=True)
+class GatewayRootConfig:
+    host: str = "127.0.0.1"
+    port: int = 1883
+    username: str | None = None
+    password: str | None = None
+    client_id: str = "unihome-gwroot"
+    subscribe_topics: tuple[str, ...] = DEFAULT_SUB_TOPICS
+    zigbee_send_topic: str = DEFAULT_ZIGBEE_SEND
+    miio_send_topic: str = DEFAULT_MIIO_SEND
+    devices: list[DeviceInfo] = field(default_factory=list)
+    res_map: ResMap | None = None
+    get_timeout: float = 3.0
+    set_timeout: float = 3.0
+
+
+class MqttBridge:
+    """Decode broker traffic onto the bus; publish commands back."""
+
+    def __init__(self, bus: EventBus, client: MqttClient, config: GatewayRootConfig) -> None:
+        self.bus = bus
+        self.client = client
+        self.config = config
+        self.devices: dict[str, DeviceInfo] = {d.did: d for d in config.devices}
+        self.cache: dict[tuple[str, int, int], PropValue] = {}
+        self.connected = False
+
+    async def start(self) -> None:
+        self.client.on_message(self._on_message)
+        await self.client.connect()
+        await self.client.subscribe(list(self.config.subscribe_topics))
+        self.connected = True
+        if self.devices:
+            self.bus.publish(DEVICES, (TransportKind.GATEWAY_ROOT, list(self.devices.values())))
+
+    async def stop(self) -> None:
+        self.connected = False
+        await self.client.disconnect()
+
+    async def publish(self, topic: str, payload: bytes) -> None:
+        await self.client.publish(topic, payload)
+
+    # -- inbound -----------------------------------------------------------
+    def _on_message(self, topic: str, payload: bytes) -> None:
+        try:
+            if topic.endswith("zigbee/recv") or topic.startswith("zigbee"):
+                self._handle_zigbee(payload)
+            elif topic.endswith("miio/report") or "miio" in topic:
+                self._handle_miio(payload)
+        except Exception:  # a bad frame must never kill the reader loop
+            _LOG.exception("bridge failed to handle message on %s", topic)
+
+    def _handle_zigbee(self, payload: bytes) -> None:
+        for pv in zigbee_conv.decode_report(payload, res_map=self.config.res_map):
+            self._emit_prop(pv)
+        for ev in zigbee_conv.decode_event(payload, res_map=self.config.res_map):
+            self._touch(ev.did)
+            self.bus.publish(EVENT, ev)
+
+    def _handle_miio(self, payload: bytes) -> None:
+        props, events = ble_conv.decode_ble_event(payload)
+        for pv in props:
+            self._emit_prop(pv)
+        for ev in events:
+            self._touch(ev.did)
+            self.bus.publish(EVENT, ev)
+
+    def _emit_prop(self, pv: PropValue) -> None:
+        self.cache[(pv.key.did, pv.key.siid, pv.key.piid)] = pv
+        self._touch(pv.key.did)
+        self.bus.publish(PROP, pv)
+
+    def _touch(self, did: str) -> None:
+        """Register an unknown did and mark it online."""
+        if did not in self.devices:
+            self.devices[did] = DeviceInfo(did=did, model="", parent_did=self.config.host,
+                                           online=True)
+            self.bus.publish(AVAILABILITY, (did, True, TransportKind.GATEWAY_ROOT))
+        elif self.devices[did].online is not True:
+            self.devices[did].online = True
+            self.bus.publish(AVAILABILITY, (did, True, TransportKind.GATEWAY_ROOT))
+
+
+class GatewayRootTransport(Transport):
+    kind = TransportKind.GATEWAY_ROOT
+
+    def __init__(
+        self,
+        bus: EventBus,
+        config: GatewayRootConfig | None = None,
+        *,
+        mqtt_client: MqttClient | None = None,
+        bridge: MqttBridge | None = None,
+    ) -> None:
+        super().__init__(bus)
+        self.config = config or GatewayRootConfig()
+        if bridge is not None:
+            self.bridge = bridge
+        else:
+            client = mqtt_client or AsyncMqttClient(
+                self.config.host, self.config.port,
+                client_id=self.config.client_id,
+                username=self.config.username, password=self.config.password,
+            )
+            self.bridge = MqttBridge(bus, client, self.config)
+        self.health = TransportHealth(kind=self.kind)
+
+    # -- lifecycle ---------------------------------------------------------
+    async def start(self) -> None:
+        await self.bridge.start()
+        self.health.connected = True
+
+    async def stop(self) -> None:
+        await self.bridge.stop()
+        self.health.connected = False
+
+    # -- discovery ---------------------------------------------------------
+    async def list_devices(self) -> list[DeviceInfo]:
+        return list(self.bridge.devices.values())
+
+    def can_reach(self, did: str) -> bool:
+        return did in self.bridge.devices
+
+    # -- control -----------------------------------------------------------
+    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+        keys = list(keys)
+        if not keys:
+            return []
+        self._require_connected()
+        pending = [k for k in keys if (k.did, k.siid, k.piid) not in self.bridge.cache]
+        if pending:
+            collected = await self._request_and_collect(pending, self.config.get_timeout)
+        else:
+            collected = {}
+        out: list[PropValue] = []
+        for k in keys:
+            tup = (k.did, k.siid, k.piid)
+            pv = collected.get(tup) or self.bridge.cache.get(tup)
+            if pv is None:
+                pv = PropValue(key=k, value=None, code=-1, source=self.kind)
+            out.append(pv)
+        return out
+
+    async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
+        values = list(values)
+        if not values:
+            return []
+        self._require_connected()
+        by_did: dict[str, list[PropValue]] = {}
+        for v in values:
+            if self._is_ble(v.key.did):
+                raise NotSupported(f"{v.key.did} is a BLE sensor; not writable via gateway")
+            by_did.setdefault(v.key.did, []).append(v)
+        want = {(v.key.did, v.key.siid, v.key.piid): v for v in values}
+        for did, vs in by_did.items():
+            await self.bridge.publish(self.config.zigbee_send_topic, zigbee_conv.encode_set(did, vs))
+        echoes = await self._collect(set(want), self.config.set_timeout)
+        out: list[PropValue] = []
+        for v in values:
+            tup = (v.key.did, v.key.siid, v.key.piid)
+            echo = echoes.get(tup)
+            if echo is not None:
+                out.append(echo)
+            else:  # no confirmation seen; report the requested write optimistically
+                out.append(PropValue(key=v.key, value=v.value, code=0, source=self.kind))
+        return out
+
+    async def call_action(self, call: ActionCall) -> dict:
+        self._require_connected()
+        if self._is_ble(call.did):
+            raise NotSupported(f"{call.did} is a BLE device; actions not supported via gateway")
+        await self.bridge.publish(self.config.zigbee_send_topic, zigbee_conv.encode_action(call))
+        return {"code": 0, "did": call.did, "siid": call.siid, "aiid": call.aiid}
+
+    @property
+    def supports_push(self) -> bool:
+        return True
+
+    # -- internals ---------------------------------------------------------
+    def _require_connected(self) -> None:
+        if not self.bridge.connected:
+            raise TransportError("gateway_root bridge is not connected")
+
+    def _is_ble(self, did: str) -> bool:
+        dev = self.bridge.devices.get(did)
+        return bool(dev and (dev.protocol == "ble" or did.startswith("blt.")))
+
+    async def _request_and_collect(
+        self, keys: list[PropKey], timeout: float
+    ) -> dict[tuple[str, int, int], PropValue]:
+        by_did: dict[str, list[PropKey]] = {}
+        for k in keys:
+            if self._is_ble(k.did):
+                continue  # BLE is push-only; cache serves it
+            by_did.setdefault(k.did, []).append(k)
+        want = {(k.did, k.siid, k.piid) for k in keys}
+        # subscribe before publishing so no reply is missed
+        collector_task = asyncio.ensure_future(self._collect(want, timeout))
+        await asyncio.sleep(0)  # let the collector install its subscription
+        for did, ks in by_did.items():
+            await self.bridge.publish(self.config.zigbee_send_topic, zigbee_conv.encode_get(did, ks))
+        return await collector_task
+
+    async def _collect(
+        self, want: set[tuple[str, int, int]], timeout: float
+    ) -> dict[tuple[str, int, int], PropValue]:
+        got: dict[tuple[str, int, int], PropValue] = {}
+        if not want:
+            return got
+        done = asyncio.get_running_loop().create_future()
+
+        def _h(pv: PropValue) -> None:
+            tup = (pv.key.did, pv.key.siid, pv.key.piid)
+            if tup in want:
+                got[tup] = pv
+                if want <= set(got) and not done.done():
+                    done.set_result(None)
+
+        unsub = self.bus.subscribe(PROP, _h)
+        try:
+            await asyncio.wait_for(done, timeout)
+        except TimeoutError:
+            pass
+        finally:
+            unsub()
+        return got

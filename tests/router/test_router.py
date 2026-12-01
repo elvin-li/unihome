@@ -1,0 +1,470 @@
+import asyncio
+import time
+
+import pytest
+
+from unihome.core.bus import AVAILABILITY
+from unihome.core.types import ActionCall, PropKey, PropValue, TransportKind as K
+from unihome.router import (ROUTER_ERROR, BreakerState, CircuitBreaker, NoRoute, RouterConfig,
+                            TransportRouter, percentile)
+from unihome.transports.base import NotSupported, TransportError
+
+from .fakes import FakeTransport
+
+KEY = PropKey("d1", 2, 1)
+KEY2 = PropKey("d1", 2, 2)
+
+
+def mk(bus, *specs, config=None, clock=time.monotonic):
+    ts = [FakeTransport(k, bus, **kw) for k, kw in specs]
+    return TransportRouter(ts, bus, config=config or RouterConfig(), clock=clock), ts
+
+
+# ---------------------------------------------------------------- ordering
+def test_priority_order(bus):
+    r, (cloud, miio, hub) = mk(bus, (K.CLOUD_HTTP, {}), (K.MIIO_LAN, {}), (K.XIAOMIHUB, {}))
+    assert [t.kind for t in r.candidates("d1")] == [K.XIAOMIHUB, K.MIIO_LAN, K.CLOUD_HTTP]
+
+
+def test_only_reachable(bus):
+    r, (a, b) = mk(bus, (K.XIAOMIHUB, {"reach": ["x"]}), (K.MIIO_LAN, {}))
+    assert r.candidates("d1") == [b]
+    assert r.candidates("zz") == []
+
+
+def test_lower_priority_wins_only_if_more_than_2x_faster(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.health.rtt_ms_ewma = 30.0
+    miio.health.rtt_ms_ewma = 20.0          # 1.5x faster: keep priority
+    assert r.candidates("d1")[0] is hub
+    miio.health.rtt_ms_ewma = 15.0          # exactly 2x: not more than 2x
+    assert r.candidates("d1")[0] is hub
+    miio.health.rtt_ms_ewma = 10.0          # 3x faster
+    assert r.candidates("d1") == [miio, hub]
+
+
+def test_faster_but_unhealthy_not_promoted(bus, clock):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), clock=clock)
+    hub.health.rtt_ms_ewma = 30.0
+    miio.health.rtt_ms_ewma = 5.0
+    br = r._breaker(miio, "d1")
+    br.force_open()
+    clock.advance(10)                       # half-open: usable but not healthy
+    assert br.state is BreakerState.HALF_OPEN
+    assert r.candidates("d1") == [hub, miio]
+
+
+async def test_measured_latency_reorders(bus):
+    cfg = RouterConfig(min_samples=3)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.04}), (K.MIIO_LAN, {"delay": 0.0}), config=cfg)
+    for _ in range(3):
+        await r.get_props([KEY])
+    assert r.candidates("d1")[0] is hub     # miio has no samples yet
+    hub.fail = TransportError
+    for _ in range(2):                      # 2 failures < threshold 3: still closed
+        await r.get_props([KEY])
+    hub.fail = None
+    for s in (r._stats(miio, "d1"), r._nstats(miio)):
+        for _ in range(3):
+            s.add_latency(1.0)
+    assert r.candidates("d1")[0] is miio
+
+
+# ---------------------------------------------------------------- failover
+async def test_failover_on_transport_error(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.fail = TransportError
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN and pv.value == "miio_lan:1"
+    assert r.metrics()["xiaomihub"]["error"] == 1
+    assert r.metrics()["miio_lan"]["ok"] == 1
+
+
+async def test_not_supported_skipped_silently(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.fail = NotSupported
+    for _ in range(5):
+        (pv,) = await r.get_props([KEY])
+        assert pv.source is K.MIIO_LAN
+    assert r._breaker(hub, "d1").state is BreakerState.CLOSED
+    assert r.metrics()["xiaomihub"]["unsupported"] == 5
+
+
+async def test_all_not_supported_raises_not_supported(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    hub.fail = NotSupported
+    with pytest.raises(NotSupported):
+        await r.get_props([KEY])
+
+
+async def test_no_route(bus):
+    r, _ = mk(bus, (K.XIAOMIHUB, {"reach": []}))
+    with pytest.raises(NoRoute):
+        await r.get_props([KEY])
+
+
+async def test_all_fail_raises_transport_error(bus):
+    r, ts = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    for t in ts:
+        t.fail = TransportError
+    with pytest.raises(TransportError, match="all paths failed"):
+        await r.get_props([KEY])
+
+
+async def test_unexpected_exception_wrapped_and_fails_over(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.fail = RuntimeError
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN
+
+
+async def test_timeout_fails_over_for_reads(bus):
+    cfg = RouterConfig(attempt_timeout=0.02)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.5}), (K.MIIO_LAN, {}), config=cfg)
+    t0 = time.monotonic()
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN
+    assert time.monotonic() - t0 < 0.3
+    assert r.metrics()["xiaomihub"]["timeout"] == 1
+
+
+async def test_action_no_failover_on_timeout_by_default(bus):
+    cfg = RouterConfig(attempt_timeout=0.02)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.5}), (K.MIIO_LAN, {}), config=cfg)
+    with pytest.raises(TransportError):
+        await r.call_action(ActionCall("d1", 3, 1))
+    assert miio.calls == []
+
+
+async def test_action_failover_on_timeout_when_enabled(bus):
+    cfg = RouterConfig(attempt_timeout=0.02, failover_actions_on_timeout=True)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.5}), (K.MIIO_LAN, {}), config=cfg)
+    assert (await r.call_action(ActionCall("d1", 3, 1)))["via"] == "miio_lan"
+
+
+async def test_action_failover_on_error(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.fail = TransportError
+    assert (await r.call_action(ActionCall("d1", 3, 1)))["via"] == "miio_lan"
+
+
+# ---------------------------------------------------------------- circuit breaker
+async def test_breaker_opens_skips_and_half_open_probe(bus, clock):
+    cfg = RouterConfig(breaker_failures=3, breaker_cooldown=5.0)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg, clock=clock)
+    hub.fail = TransportError
+    for _ in range(3):
+        await r.get_props([KEY])
+    assert r._breaker(hub, "d1").state is BreakerState.OPEN
+    n = len(hub.calls)
+    await r.get_props([KEY])
+    assert len(hub.calls) == n                      # skipped while open
+    assert r.candidates("d1") == [miio, hub]        # open circuits go last
+    clock.advance(5.0)
+    hub.fail = None
+    (pv,) = await r.get_props([KEY])                # half-open probe
+    assert pv.source is K.XIAOMIHUB
+    assert r._breaker(hub, "d1").state is BreakerState.CLOSED
+
+
+async def test_failed_probe_doubles_cooldown(bus, clock):
+    cfg = RouterConfig(breaker_failures=1, breaker_cooldown=5.0, breaker_max_cooldown=12.0)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg, clock=clock)
+    hub.fail = TransportError
+    await r.get_props([KEY])
+    br = r._breaker(hub, "d1")
+    clock.advance(5.0)
+    await r.get_props([KEY])                        # probe fails
+    assert br.state is BreakerState.OPEN
+    clock.advance(9.9)
+    assert br.state is BreakerState.OPEN            # cooldown now 10
+    clock.advance(0.1)
+    assert br.state is BreakerState.HALF_OPEN
+    await r.get_props([KEY])
+    clock.advance(11.9)
+    assert br.state is BreakerState.OPEN            # capped at 12
+    clock.advance(0.1)
+    assert br.state is BreakerState.HALF_OPEN
+
+
+def test_half_open_allows_one_probe(clock):
+    b = CircuitBreaker(1, 1.0, 10.0, clock)
+    b.record_failure()
+    assert not b.acquire()
+    clock.advance(1.0)
+    assert b.acquire()
+    assert not b.acquire()
+    b.release()
+    assert b.acquire()
+    b.record_success()
+    assert b.acquire() and b.acquire()
+
+
+async def test_breaker_is_per_device(bus, clock):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"reach": ["d1", "d2"]}),
+                        (K.MIIO_LAN, {"reach": ["d1", "d2"]}), clock=clock)
+    hub.fail = TransportError
+    for _ in range(3):
+        await r.get_props([KEY])
+    hub.fail = None
+    (pv,) = await r.get_props([PropKey("d2", 2, 1)])
+    assert pv.source is K.XIAOMIHUB
+
+
+async def test_all_circuits_open_no_route(bus, clock):
+    cfg = RouterConfig(breaker_failures=1)
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}), config=cfg, clock=clock)
+    hub.fail = TransportError
+    with pytest.raises(TransportError):
+        await r.get_props([KEY])
+    with pytest.raises(NoRoute):
+        await r.get_props([KEY])
+    assert r.metrics()["xiaomihub"]["skipped_open"] == 1
+
+
+async def test_availability_push_drives_breaker(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    bus.publish(AVAILABILITY, ("d1", False, K.XIAOMIHUB))
+    assert r._breaker(hub, "d1").state is BreakerState.OPEN
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN
+    bus.publish(AVAILABILITY, ("d1", True, K.XIAOMIHUB))
+    assert r._breaker(hub, "d1").state is BreakerState.CLOSED
+    bus.publish(AVAILABILITY, "garbage")            # ignored
+
+
+# ---------------------------------------------------------------- hedging
+async def test_hedged_read_fires_second_path(bus):
+    cfg = RouterConfig(hedge_reads=True, hedge_default_delay=0.02)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.3}), (K.MIIO_LAN, {"delay": 0.01}), config=cfg)
+    t0 = time.monotonic()
+    (pv,) = await r.get_props([KEY])
+    dt = time.monotonic() - t0
+    assert pv.source is K.MIIO_LAN
+    assert dt < 0.15
+    m = r.metrics()
+    assert m["miio_lan"]["hedged"] == 1 and m["miio_lan"]["hedge_wins"] == 1
+    assert m["xiaomihub"]["cancelled"] == 1
+    assert r._breaker(hub, "d1").state is BreakerState.CLOSED   # loser not penalised
+
+
+async def test_hedge_not_fired_when_primary_fast(bus):
+    cfg = RouterConfig(hedge_reads=True, hedge_default_delay=0.05)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.001}), (K.MIIO_LAN, {}), config=cfg)
+    for _ in range(3):
+        (pv,) = await r.get_props([KEY])
+        assert pv.source is K.XIAOMIHUB
+    assert miio.calls == []
+
+
+async def test_hedge_delay_uses_p95(bus):
+    cfg = RouterConfig(hedge_reads=True, hedge_min_delay=0.001, hedge_max_delay=2.0)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg)
+    for v in (10, 20, 30, 40, 200):
+        r._stats(hub, "d1").add_latency(v)
+    assert r._hedge_delay(hub, "d1") == pytest.approx(0.2)
+
+
+async def test_hedge_primary_fails_then_secondary(bus):
+    cfg = RouterConfig(hedge_reads=True, hedge_default_delay=0.5)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg)
+    hub.fail = TransportError
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN
+
+
+async def test_writes_never_hedged(bus):
+    cfg = RouterConfig(hedge_reads=True, hedge_default_delay=0.005)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.05}), (K.MIIO_LAN, {}), config=cfg)
+    await r.set_props([PropValue(KEY, True)])
+    assert miio.calls == []
+
+
+# ---------------------------------------------------------------- coalescing / dedup
+async def test_write_coalescing_merges_within_window(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    a, b = await asyncio.gather(
+        r.set_props([PropValue(KEY, 1)]),
+        r.set_props([PropValue(KEY, 2), PropValue(KEY2, "x")]),
+    )
+    sets = [c for c in hub.calls if c[0] == "set"]
+    assert len(sets) == 1
+    sent = sets[0][1]
+    assert [(v.key, v.value) for v in sent] == [(KEY, 2), (KEY2, "x")]   # last wins
+    assert [(p.key, p.value, p.code) for p in a] == [(KEY, 1, 0)]
+    assert [(p.key, p.value, p.code) for p in b] == [(KEY, 2, 0), (KEY2, "x", 0)]
+    assert a[0].source is K.XIAOMIHUB
+
+
+async def test_writes_after_window_are_separate_and_ordered(bus):
+    cfg = RouterConfig(coalesce_window=0.005)
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.03}), config=cfg)
+    t1 = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0.015)                       # first batch in flight
+    t2 = asyncio.ensure_future(r.set_props([PropValue(KEY, 2)]))
+    await asyncio.gather(t1, t2)
+    sets = [c[1][0].value for c in hub.calls if c[0] == "set"]
+    assert sets == [1, 2]
+    assert hub.store[KEY] == 2
+
+
+async def test_coalescing_disabled_window_zero(bus):
+    cfg = RouterConfig(coalesce_window=0)
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}), config=cfg)
+    await r.set_props([PropValue(KEY, 1)])
+    await r.set_props([PropValue(KEY, 2)])
+    assert len([c for c in hub.calls if c[0] == "set"]) == 2
+
+
+async def test_write_failure_propagates_to_all_callers(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    hub.fail = TransportError
+    res = await asyncio.gather(r.set_props([PropValue(KEY, 1)]),
+                               r.set_props([PropValue(KEY, 2)]), return_exceptions=True)
+    assert all(isinstance(x, TransportError) for x in res)
+
+
+async def test_write_failover(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.fail = TransportError
+    (pv,) = await r.set_props([PropValue(KEY, 7)])
+    assert pv.code == 0 and pv.source is K.MIIO_LAN and miio.store[KEY] == 7
+
+
+async def test_read_dedup_shares_inflight(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.02}))
+    a, b = await asyncio.gather(r.get_props([KEY, KEY2]), r.get_props([KEY, KEY2]))
+    assert len([c for c in hub.calls if c[0] == "get"]) == 1
+    assert [p.value for p in a] == [p.value for p in b]
+    assert a[0] is not b[0]                          # callers get their own copies
+
+
+async def test_read_dedup_different_keys_not_shared(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.01}))
+    await asyncio.gather(r.get_props([KEY]), r.get_props([KEY2]))
+    assert len([c for c in hub.calls if c[0] == "get"]) == 2
+
+
+async def test_read_dedup_survives_one_caller_cancel(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.03}))
+    t1 = asyncio.ensure_future(r.get_props([KEY]))
+    t2 = asyncio.ensure_future(r.get_props([KEY]))
+    await asyncio.sleep(0.005)
+    t1.cancel()
+    (pv,) = await t2
+    assert pv.value == "xiaomihub:1"
+
+
+async def test_read_waits_for_pending_write(bus):
+    cfg = RouterConfig(coalesce_window=0.2)          # long window: read must kick it
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}), config=cfg)
+    w = asyncio.ensure_future(r.set_props([PropValue(KEY, "new")]))
+    await asyncio.sleep(0)
+    t0 = time.monotonic()
+    (pv,) = await r.get_props([KEY])
+    assert pv.value == "new"
+    assert time.monotonic() - t0 < 0.1
+    await w
+    assert [c[0] for c in hub.calls] == ["set", "get"]
+
+
+async def test_action_waits_for_pending_write(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    w = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0)
+    await r.call_action(ActionCall("d1", 3, 1))
+    await w
+    assert [c[0] for c in hub.calls] == ["set", "action"]
+
+
+# ---------------------------------------------------------------- multi-device
+async def test_multi_device_partial_failure(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"reach": ["d1"]}))
+    k2 = PropKey("d2", 2, 1)
+    res = await r.get_props([KEY, k2, KEY2])
+    assert [p.key for p in res] == [KEY, k2, KEY2]
+    assert res[0].code == 0 and res[1].code == ROUTER_ERROR and res[2].code == 0
+    w = await r.set_props([PropValue(k2, 1), PropValue(KEY, 2)])
+    assert [p.code for p in w] == [ROUTER_ERROR, 0]
+
+
+async def test_multi_device_all_fail_raises(bus):
+    r, _ = mk(bus, (K.XIAOMIHUB, {"reach": []}))
+    with pytest.raises(NoRoute):
+        await r.get_props([KEY, PropKey("d2", 1, 1)])
+    with pytest.raises(NoRoute):
+        await r.set_props([PropValue(KEY, 1)])
+
+
+async def test_empty_inputs(bus):
+    r, _ = mk(bus, (K.XIAOMIHUB, {}))
+    assert await r.get_props([]) == []
+    assert await r.set_props([]) == []
+
+
+async def test_duplicate_keys_in_get(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    res = await r.get_props([KEY, KEY])
+    assert len(res) == 2 and hub.calls[0][1] == [KEY]
+
+
+# ---------------------------------------------------------------- metrics / snapshot / lifecycle
+def test_percentile():
+    assert percentile([], 50) is None
+    s = [float(x) for x in range(1, 101)]
+    assert percentile(s, 50) == 50 and percentile(s, 95) == 95 and percentile(s, 100) == 100
+    assert percentile([7.0], 95) == 7.0
+
+
+async def test_metrics_latency(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {"delay": 0.01}))
+    for _ in range(4):
+        await r.get_props([KEY])
+    m = r.metrics()["xiaomihub"]
+    assert m["ok"] == 4 and m["samples"] == 4
+    assert 5 <= m["p50_ms"] <= m["p95_ms"] < 200
+    dev = r.metrics("d1")["xiaomihub"]
+    assert dev["ok"] == 4 and dev["circuit"] == "closed"
+
+
+async def test_snapshot_for_web_panel(bus, clock):
+    cfg = RouterConfig(breaker_failures=1)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"reach": ["d1", "d2"]}), (K.MIIO_LAN, {"reach": ["d1"]}),
+                        config=cfg, clock=clock)
+    await r.get_props([KEY])
+    hub.fail = TransportError
+    await r.get_props([KEY])               # hub fails -> open, miio serves
+    snap = r.snapshot()
+    assert snap["d1"]["path"] == "miio_lan" and snap["d1"]["kind"] == "miio_lan"
+    assert snap["d1"]["fallbacks"] == ["xiaomihub"]
+    assert snap["d1"]["circuit"] == "closed"
+    assert snap["d1"]["p50_ms"] is not None
+    s2 = r.snapshot(["d2", "nope"])
+    assert s2["d2"]["path"] == "xiaomihub" and s2["d2"]["p50_ms"] is None
+    assert s2["nope"]["path"] is None and s2["nope"]["fallbacks"] == []
+
+
+async def test_duplicate_kinds_named(bus):
+    r, (a, b) = mk(bus, (K.GATEWAY_ROOT, {}), (K.GATEWAY_ROOT, {}))
+    assert [r.name_of(t) for t in r.candidates("d1")] == ["gateway_root", "gateway_root#2"]
+    a.fail = TransportError
+    (pv,) = await r.get_props([KEY])
+    assert r.metrics()["gateway_root#2"]["ok"] == 1
+
+
+async def test_start_stop_flushes_writes(bus):
+    cfg = RouterConfig(coalesce_window=10.0)
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}), config=cfg)
+    await r.start()
+    assert hub.started
+    w = asyncio.ensure_future(r.set_props([PropValue(KEY, 1)]))
+    await asyncio.sleep(0)
+    await asyncio.wait_for(r.stop(), 1.0)
+    assert (await w)[0].code == 0 and hub.stopped
+
+
+def test_config_defaults():
+    c = RouterConfig()
+    assert c.faster_ratio == 2.0 and c.coalesce_window == 0.005
+    assert c.priority[K.XIAOMIHUB] == 10 and c.priority[K.CLOUD_HTTP] == 80
+    assert c.timeout_for(K.MIIO_LAN) == 10.0

@@ -60,8 +60,8 @@ A lane that needs a contract change writes `docs/contract-requests/<lane>.md`.
 ## Safety rules (hard)
 
 1. The live family network is off limits during development. Never connect to,
-   scan, root, or send packets to 192.168.1.0/24, the production hub
-   192.168.1.202, or the running xiaomihub. All tests use fakes, loopback and
+   scan, root, or send packets to the home LAN, the production hub
+   or the running xiaomihub. All tests use fakes, loopback and
    recorded fixtures.
 2. Rooting a router/gateway is a user action. Code that enables telnet/ssh or
    writes to a device defaults to `dry_run=True` and needs an explicit
@@ -70,7 +70,7 @@ A lane that needs a contract change writes `docs/contract-requests/<lane>.md`.
    a client of the local hub, read/write via MQTT only. (Past incident: a local
    hub advertising as primary knocked the production central offline.)
 4. No secrets in code, logs or fixtures. Tokens redacted in logs.
-5. Write nothing outside the repo. Repo lives on /Volumes/PhotoVault.
+5. Write nothing outside the repo.
 
 ## Performance targets
 

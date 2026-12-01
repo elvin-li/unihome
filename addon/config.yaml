@@ -1,0 +1,37 @@
+name: UniHome
+version: "0.1.0"
+slug: unihome
+description: Local-first MIoT control with MQTT discovery for Home Assistant
+url: https://github.com/elvin-li/unihome
+# Prebuilt multi-arch image; the Dockerfile next to this file builds the same image
+# from the repository root (see README.md).
+image: ghcr.io/elvin-li/unihome-{arch}
+arch:
+  - aarch64
+  - amd64
+  - armv7
+init: false
+startup: services
+boot: auto
+# Devices are reached on the LAN (miio UDP, local hubs), so the add-on shares the host network.
+host_network: true
+map:
+  - addon_config:rw
+services:
+  - mqtt:want
+options:
+  log_level: info
+  http_port: 8099
+  http_token: ""
+  mqtt_host: ""
+  mqtt_port: 1883
+  mqtt_username: ""
+  mqtt_password: ""
+schema:
+  log_level: list(debug|info|warning|error)
+  http_port: port
+  http_token: password?
+  mqtt_host: str?
+  mqtt_port: port?
+  mqtt_username: str?
+  mqtt_password: password?
