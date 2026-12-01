@@ -391,11 +391,55 @@ async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict) -> No
     connection.send_result(msg["id"], res)
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/display_set",
+    vol.Required("did"): str,
+    vol.Required("key"): str,
+    vol.Required("options"): dict,
+})
+@websocket_api.require_admin
+@callback
+def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """P1-11: display options of one entity (binary as text/bool, cover dead zone / reverse).
+    ``display`` is a live key: applied without a reload."""
+    from . import display as disp
+    from .stack_adapter import kind_str
+
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    did, key = msg.get("did"), msg.get("key")
+    key = key.removesuffix(disp.TEXT_SUFFIX) if isinstance(key, str) else key
+    # in "text" mode only the text twin (key + "_text") exists; it carries the binary's options
+    desc = next((d for d in rt.manager.descs.get(did, ()) if d.key in (key, f"{key}{disp.TEXT_SUFFIX}")
+                 and d.key.removesuffix(disp.TEXT_SUFFIX) == key), None) if isinstance(did, str) else None
+    if desc is None:
+        connection.send_error(msg["id"], "not_found", "unknown entity")
+        return
+    try:
+        body = disp.normalize_one(kind_str(desc.platform), msg.get("options"))
+    except disp.DisplayError as e:
+        connection.send_error(msg["id"], "invalid_display", str(e))
+        return
+    uid = f"{did}_{key}"
+    current = disp.stored(rt.entry.options)
+    if body:
+        current[uid] = body
+    else:
+        current.pop(uid, None)
+    if len(current) > disp.MAX_ENTRIES:
+        connection.send_error(msg["id"], "invalid_display", "too many display options")
+        return
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "display": current})
+    connection.send_result(msg["id"], {"did": did, "key": key,
+                                       "display": disp.effective(kind_str(desc.platform), body)})
+
+
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
     ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
     ws_path_set, ws_filters_get, ws_filters_preview, ws_filters_set,
-    ws_spec_refresh,
+    ws_spec_refresh, ws_display_set,
 )
 
 

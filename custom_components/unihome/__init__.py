@@ -104,9 +104,10 @@ def _stack_options(options: Any) -> dict[str, Any]:
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
-        rt.applied_options = dict(entry.options)
-        rt.apply_pins()          # live changes (path pins, import filters): no stack rebuild
+        old, rt.applied_options = rt.applied_options, dict(entry.options)
+        rt.apply_pins()          # live changes (pins, import filters, display): no stack rebuild
         await rt.async_apply_filters()
+        await rt.async_apply_display(old)
         return
     await hass.config_entries.async_reload(entry.entry_id)
 

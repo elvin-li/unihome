@@ -21,7 +21,7 @@ WS_COMMANDS = {
     "unihome/devices", "unihome/status", "unihome/cloud_login_start", "unihome/cloud_login_poll",
     "unihome/root_detect", "unihome/root_plan", "unihome/root_execute", "unihome/settings_get",
     "unihome/settings_set", "unihome/logs", "unihome/subscribe", "unihome/path_set",
-    "unihome/filters_get", "unihome/filters_preview", "unihome/filters_set", "unihome/spec_refresh",
+    "unihome/filters_get", "unihome/filters_preview", "unihome/filters_set", "unihome/spec_refresh", "unihome/display_set",
 }
 
 

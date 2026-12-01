@@ -393,6 +393,7 @@ class SpecLoader:
         self._index_lock = asyncio.Lock()
         self._trans: dict[str, dict[str, dict[str, str]]] = {}     # urn -> raw {lang: {tag: text}}
         self._trans_failed: dict[str, float] = {}
+        self._trans_inflight: dict[str, asyncio.Future[dict[str, dict[str, str]]]] = {}
 
     # -- public
 
@@ -470,6 +471,14 @@ class SpecLoader:
     async def raw_translations(self, urn: str) -> dict[str, dict[str, str]]:
         if urn in self._trans:
             return self._trans[urn]
+        task = self._trans_inflight.get(urn)
+        if task is None:          # one load per urn even when many devices ask at once
+            task = asyncio.ensure_future(self._load_translations(urn))
+            self._trans_inflight[urn] = task
+            task.add_done_callback(lambda _t, u=urn: self._trans_inflight.pop(u, None))
+        return await asyncio.shield(task)
+
+    async def _load_translations(self, urn: str) -> dict[str, dict[str, str]]:
         path = self._lang_path(urn)
         if path is not None:
             doc = await asyncio.to_thread(_read_json, path)
@@ -623,7 +632,7 @@ def _unlink(path: Path) -> None:
 
 def _write_json(path: Path, doc: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{id(doc):x}.tmp")   # unique per writer
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, path)

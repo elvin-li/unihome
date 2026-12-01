@@ -144,6 +144,7 @@ const fltChoices = () => { const cnt = (k) => { const m = {}; for (const d of DE
   return { homes: [{ value: "我的家", count: DEVICES.length }], rooms: cnt("room"), connection: cnt("protocol"), models: cnt("model"), devices: DEVICES.map((d) => ({ did: d.did, name: d.name, model: d.model, room: d.room || "", home: "我的家", connection: d.protocol })) }; };
 
 const HANDLERS = {
+  "unihome/display_set": (m) => ({ did: m.did, key: m.key, display: m.options }),
   "unihome/spec_refresh": (m) => ({ devices: m.did ? 1 : DEVICES.length, entities: 0, failed: [], specs: 1 }),
   "unihome/filters_get": () => ({ filters: JSON.parse(JSON.stringify(filters)), choices: fltChoices(), preview: fltPreview(filters) }),
   "unihome/filters_preview": (m) => fltPreview(m.filters),

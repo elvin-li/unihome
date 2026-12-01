@@ -12,6 +12,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
+from . import display as disp
 from . import filters as flt
 from . import stack_adapter as sa
 from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, merged_options
@@ -195,6 +196,62 @@ class UniHomeRuntime:
         from unihome.core.spec_i18n import localize
 
         return localize(spec, descs, tr)
+
+    # ------------------------------------------------------------ display options (P1-11)
+    # PARITY(xh): P1-11 binary sensor as text/bool, cover dead zone and reverse; ours are
+    # per entity instead of one switch for the whole entry, and applied without a reload.
+
+    def display(self, unique_id: str, platform: str) -> dict[str, Any]:
+        return disp.effective(platform, disp.stored(self.entry.options).get(unique_id))
+
+    def display_row(self, did: str, desc: Any) -> dict[str, Any] | None:
+        platform = sa.kind_str(desc.platform)
+        if platform not in disp.DEFAULTS:
+            return None
+        key = desc.key.removesuffix(disp.TEXT_SUFFIX) if desc.options.get("binary_text") else desc.key
+        if desc.options.get("binary_text") and any(
+                d.key == key for d in self.manager.descs.get(did, ())):
+            return None                       # "both": the binary row carries the options
+        return self.display(f"{did}_{key}", platform)
+
+    def apply_display(self, did: str, descs: list[Any]) -> list[Any]:
+        """Add the text twin of binary sensors shown as text; drop the binary one for ``text``."""
+        import copy
+
+        out: list[Any] = []
+        for d in descs:
+            if sa.kind_str(d.platform) != "binary_sensor":
+                out.append(d)
+                continue
+            mode = self.display(f"{did}_{d.key}", "binary_sensor")["binary"]
+            if mode in ("bool", "both"):
+                out.append(d)
+            if mode in ("text", "both"):
+                twin = copy.copy(d)
+                twin.key = d.key + disp.TEXT_SUFFIX
+                twin.primary = False
+                twin.options = {**(d.options or {}), "binary_text": True}
+                out.append(twin)
+        return out
+
+    async def async_apply_display(self, old_options: Mapping[str, Any] | None) -> int:
+        old = disp.stored(old_options)
+        new = disp.stored(self.entry.options)
+        changed = {u for u in set(old) | set(new) if old.get(u) != new.get(u)}
+        rebuild: set[str] = set()
+        repaint: set[str] = set()
+        for uid in changed:
+            for did in self.manager.descs:
+                if uid.startswith(f"{did}_"):
+                    if (old.get(uid) or {}).get("binary") != (new.get(uid) or {}).get("binary"):
+                        rebuild.add(did)
+                    else:
+                        repaint.add(did)
+        for did in sorted(rebuild):
+            await self._rebuild_entities(did)
+        for did in sorted(repaint - rebuild):
+            self._notify(did, "prop", None)
+        return len(rebuild | repaint)
 
     # ------------------------------------------------------------ refresh spec (P1-12)
 

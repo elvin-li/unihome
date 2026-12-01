@@ -46,5 +46,33 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
         return v
 
 
+class UniHomeBinaryText(UniHomeEntity, SensorEntity):
+    """A binary sensor shown as a word ("Open" / "Closed"), panel option ``binary: text``."""
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, use_device_name)
+        from .display import words
+
+        dc = desc.device_class
+        self._invert = bool(self.desc_opts.get("invert", dc == "door"))
+        self._on, self._off = words(dc, getattr(rt, "language", "en"))
+        self._attr_device_class = SensorDeviceClass("enum")
+        self._attr_options = [self._on, self._off]
+
+    @property
+    def native_value(self) -> Any:
+        v = self.pv()
+        if v is None:
+            return None
+        on = (not bool(v)) if self._invert else bool(v)
+        return self._on if on else self._off
+
+
+def _factory(rt, info, desc, use_device_name=False):
+    if (getattr(desc, "options", None) or {}).get("binary_text"):
+        return UniHomeBinaryText(rt, info, desc, use_device_name)
+    return UniHomeSensor(rt, info, desc, use_device_name)
+
+
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "sensor", UniHomeSensor)
+    await async_setup_platform_entities(hass, entry, async_add_entities, "sensor", _factory)

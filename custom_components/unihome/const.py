@@ -103,10 +103,12 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "pins": {},                                 # did -> router path name (panel "Switch path")
     # PARITY(xh): P0-5 import filters + home picker, see filters.py (edited in the panel only)
     "filters": {},
+    # PARITY(xh): P1-11 per-entity display options {unique_id: {...}}, see display.py
+    "display": {},
 }
 
 # changing only these keys does not rebuild the stack (applied live)
-LIVE_KEYS = frozenset({"pins", "filters"})
+LIVE_KEYS = frozenset({"pins", "filters", "display"})
 SECRET_SETTING_KEYS = ("ble_bindkeys",)
 
 LOG_BUFFER = 500

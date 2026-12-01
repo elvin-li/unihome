@@ -173,6 +173,16 @@ Stored in the entry options as `filters` (no options flow; only the **Import** p
   HA device and entities, newly included ones are added, no reload. Excluded devices are not polled and
   get no entity updates. `unihome/devices` rows carry `excluded`, `unihome/status` carries `excluded` (count).
 
+### Refresh spec and display options (P1-12, P1-11)
+
+* `unihome/spec_refresh {did?}` -> `{devices, entities, failed: [did], specs}`. Re-fetches spec and
+  translations for one device or all, rebuilds entities; unique ids do not change. Also the
+  `unihome.refresh_spec` service (admins).
+* `unihome/display_set {did, key, options}` -> `{did, key, display}`. Binary sensors:
+  `{binary: "bool"|"text"|"both"}` (text adds a sensor `<unique_id>_text`); covers:
+  `{dead_zone: 0..5, reverse: bool}`. Stored as entry option `display`, applied live. Entity rows in
+  `unihome/devices` carry `display` with the effective values.
+
 ### `unihome/subscribe` (subscription)
 
 Each message is `{event, data}`:

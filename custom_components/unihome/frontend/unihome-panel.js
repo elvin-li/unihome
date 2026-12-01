@@ -21,6 +21,7 @@ export const WS = {
   FILTERS_PREVIEW: "unihome/filters_preview",
   FILTERS_SET: "unihome/filters_set",
   SPEC_REFRESH: "unihome/spec_refresh",
+  DISPLAY_SET: "unihome/display_set",
 };
 const FILTER_CATS = ["rooms", "connection", "models", "devices"];
 
@@ -399,6 +400,7 @@ class UniHomePanel extends HTMLElement {
     const el = e.target, k = el.dataset.bind;
     if (el.dataset.a === "bright") return this._act("bright", el);
     if (el.dataset.a === "pathset") return this._act("pathset", el);
+    if (el.dataset.ch === "dispset") return this._act("dispset", el);
     if (!k) return;
     if (k === "room" || k === "online" || k === "logLevel") { this._s[k] = el.value; this._render(); }
     else if (k === "lang") { this._s.langPref = el.value; try { localStorage.setItem("unihome.lang", el.value); } catch (x) {} this._render(); }
@@ -523,6 +525,18 @@ class UniHomePanel extends HTMLElement {
           return this._toast(this.t.saved);
         }
         case "set_discard": s.draft = {}; return this._render();
+        case "dispset": {
+          // PARITY(xh): P1-11 per-entity display options, applied live
+          const d = (s.devices || []).find((x) => x.did === ds.did);
+          const e = d && (d.entities || []).find((x) => x.key === ds.key);
+          if (!e) return;
+          const cur = { ...(e.display || {}) };
+          if (ds.opt === "binary") cur.binary = el.value;
+          else if (ds.opt === "dead_zone") cur.dead_zone = Math.max(0, Math.min(5, parseInt(el.value, 10) || 0));
+          else if (ds.opt === "reverse") cur.reverse = !!el.checked;
+          const r = await this._ws(WS.DISPLAY_SET, { did: ds.did, key: ds.key, options: cur });
+          e.display = r.display; this._toast(this.t.saved); return this._render();
+        }
         case "spec_refresh": {
           const key = "spec:" + (ds.did || "");
           if (this._busy.has(key)) return;
@@ -761,6 +775,20 @@ ${open ? this._devDetail(d) : ""}
     }
   }
 
+  _dispControls(d) {
+    const t = this.t, ents = (d.entities || []).filter((e) => e.display);
+    if (!ents.length) return "";
+    const attrs = (e, opt) => `data-ch="dispset" data-did="${esc(d.did)}" data-key="${esc(e.key)}" data-opt="${opt}"`;
+    return `<div class="kv">${ents.map((e) => {
+      const v = e.display;
+      const ctl = e.platform === "binary_sensor"
+        ? `<select ${attrs(e, "binary")}>${["bool", "text", "both"].map((m) => `<option value="${m}" ${v.binary === m ? "selected" : ""}>${t["disp_" + m]}</option>`).join("")}</select>`
+        : `<label>${t.disp_dead_zone} <input type="number" min="0" max="5" value="${esc(v.dead_zone)}" ${attrs(e, "dead_zone")} style="width:56px">%</label>
+<label><input type="checkbox" ${v.reverse ? "checked" : ""} ${attrs(e, "reverse")}> ${t.disp_reverse}</label>`;
+      return `<span>${esc(e.name)}</span><span>${ctl}</span>`;
+    }).join("")}</div>`;
+  }
+
   _devDetail(d) {
     const t = this.t, paths = d.paths || [];
     const opts = [`<option value="">${t.path_auto}</option>`].concat(paths.map((p) => `<option value="${esc(p.name)}" ${d.pinned === p.name ? "selected" : ""} ${p.available === false ? "disabled" : ""}>${esc(this._pathLabel(p.name))} · ${fmtMs(p.p50_ms)} ${t.ms}</option>`));
@@ -770,6 +798,7 @@ ${open ? this._devDetail(d) : ""}
 ${(d.fallbacks || []).length ? `<span>${t.fallbacks}</span><span>${d.fallbacks.map((f) => esc(this._pathLabel(f))).join(" → ")}</span>` : ""}</div>
 ${paths.length ? `<div>${paths.map((p) => `<div class="row" style="padding:6px 0">${icon(KIND_ICONS[p.kind] || "lan-connect", 16, "muted")}<div class="name">${esc(this._pathLabel(p.name))}</div><span class="muted">${sparkline(p.history, 70, 20)}</span><span class="num">${fmtMs(p.p50_ms)} ${t.ms}</span>${p.name === d.path ? `<span class="pill ok">${icon("radiobox-marked", 12)}</span>` : ""}</div>`).join("")}</div>` : ""}
 <label class="muted" style="display:grid;gap:4px">${t.switch_path}<select data-a="pathset" data-did="${esc(d.did)}">${opts.join("")}</select></label>
+${this._dispControls(d)}
 <div><button class="btn sm" data-a="spec_refresh" data-did="${esc(d.did)}" ${this._busy.has("spec:" + d.did) ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:" + d.did) ? "spin" : "")}${t.spec_refresh}</button></div>
 ${(d.entities || []).length > 1 ? `<div class="kv">${d.entities.filter((e) => !e.primary).map((e) => { const s2 = this._entState(e); return `<span>${esc(e.name)}</span><span>${esc(s2.state)}${s2.attributes && s2.attributes.unit_of_measurement ? " " + esc(s2.attributes.unit_of_measurement) : e.unit ? " " + esc(e.unit) : ""}</span>`; }).join("")}</div>` : ""}
 </div>`;
