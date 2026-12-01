@@ -108,7 +108,8 @@ def parse_discovery(topic: Topics, mqtt_topic: str, payload: bytes) -> Discovery
     dev = doc.get("device")
     if not isinstance(dev, dict) or dev.get("via_device") != BRIDGE_DEVICE_ID:
         return None
-    if nid not in (dev.get("identifiers") or ()) or doc.get("unique_id") != f"{nid}_{key}":
+    idents = dev.get("identifiers")
+    if not isinstance(idents, (list, tuple)) or nid not in idents or doc.get("unique_id") != f"{nid}_{key}":
         return None
     model = str(dev.get("model") or "")
     m = _PDID_RE.search(model)

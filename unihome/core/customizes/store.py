@@ -141,15 +141,22 @@ class Customizes:
 def parse(doc: Mapping[str, Any]) -> Customizes:
     """Build :class:`Customizes` from a data document. Option values are normalised
     (comma separated strings to lists), so hand written documents work like the shipped one."""
-    return Customizes(
-        models={k: _norm_opts(dict(v)) for k, v in (doc.get("models") or {}).items()},
-        entities={
-            m: {p: _norm_opts(dict(o)) for p, o in e.items()}
-            for m, e in (doc.get("entities") or {}).items()
-        },
-        global_converters=list(doc.get("global_converters") or []),
-        meta=dict(doc.get("meta") or {}),
-    )
+    if not isinstance(doc, Mapping):
+        return Customizes()
+    raw_models = doc.get("models")
+    models = ({str(k): _norm_opts(dict(v)) for k, v in raw_models.items() if isinstance(v, Mapping)}
+              if isinstance(raw_models, Mapping) else {})
+    raw_entities = doc.get("entities")
+    entities: dict[str, dict[str, dict[str, Any]]] = {}
+    if isinstance(raw_entities, Mapping):
+        for m, e in raw_entities.items():
+            if isinstance(e, Mapping):
+                entities[str(m)] = {str(p): _norm_opts(dict(o)) for p, o in e.items() if isinstance(o, Mapping)}
+    raw_gc = doc.get("global_converters")
+    gc = [dict(x) for x in raw_gc if isinstance(x, Mapping)] if isinstance(raw_gc, list) else []
+    raw_meta = doc.get("meta")
+    meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+    return Customizes(models=models, entities=entities, global_converters=gc, meta=meta)
 
 
 @lru_cache(maxsize=1)

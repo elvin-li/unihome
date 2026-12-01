@@ -16,6 +16,7 @@ Models that need custom read commands (``without_props``) are skipped.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -25,6 +26,10 @@ from typing import Any
 DATA = Path(__file__).parent / "data" / "miio2miot.json"
 _PROP_KEY = re.compile(r"^prop\.(\d+)\.(\d+)$")
 _DIV_TEMPLATE = re.compile(r"^\{\{\s*value(?:\|default\(0(?:,\s*true)?\))?\s*/\s*([0-9.]+)\s*\}\}$")
+
+
+def _finite_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 @dataclass(slots=True)
@@ -49,14 +54,25 @@ class MiioRule:
         elif self.fmt == "bool":
             if isinstance(v, (int, str)) and str(v).lower() in ("0", "1", "true", "false"):
                 return str(v).lower() in ("1", "true")
-        if self.ratio and isinstance(v, (int, float)) and not isinstance(v, bool):
-            return round(v * self.ratio, 6)
+        if self.ratio and _finite_num(self.ratio) and _finite_num(v):
+            try:
+                scaled = v * self.ratio
+            except OverflowError:
+                return v
+            if math.isfinite(scaled):
+                return round(scaled, 6)
+            return v
         if self.template:
             m = _DIV_TEMPLATE.match(self.template.strip())
             if m:
                 try:
-                    return float(v or 0) / float(m.group(1))
-                except (TypeError, ValueError):
+                    denom = float(m.group(1))
+                    if denom == 0 or not math.isfinite(denom):
+                        return v
+                    num = float(v or 0)
+                    out = num / denom
+                    return out if math.isfinite(out) else v
+                except (TypeError, ValueError, ZeroDivisionError, OverflowError):
                     return v
         return v
 
@@ -75,7 +91,15 @@ class MiioRule:
         if self.fmt == "onoff":
             return self.setter, ["on" if value else "off"]
         if self.ratio:
-            return self.setter, [round(value / self.ratio)]
+            if not _finite_num(self.ratio) or self.ratio == 0 or not _finite_num(value):
+                return None
+            try:
+                scaled = value / self.ratio
+                if not math.isfinite(scaled):
+                    return None
+                return self.setter, [round(scaled)]
+            except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+                return None
         if self.template:
             return None                      # read side is transformed; the inverse is unknown
         return self.setter, [value]
@@ -91,7 +115,7 @@ def _raw_key(k: str) -> Any:
 def _int(v: Any, default: int) -> int:
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -126,8 +150,10 @@ class MiioModelMap:
 @lru_cache(maxsize=1)
 def _data() -> dict[str, Any]:
     try:
-        return dict(json.loads(DATA.read_text(encoding="utf-8")).get("models") or {})
-    except (OSError, ValueError):
+        raw = json.loads(DATA.read_text(encoding="utf-8"))
+        models_obj = raw.get("models") if isinstance(raw, dict) else None
+        return dict(models_obj) if isinstance(models_obj, dict) else {}
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -143,28 +169,36 @@ def _entry(model: str, depth: int = 0) -> dict[str, Any] | None:
     merged: dict[str, Any] = {}
     if isinstance(base, str):
         parent = _entry(base, depth + 1) or {}
-        merged = {**parent, "miio_specs": dict(parent.get("miio_specs") or {})}
+        pspecs = parent.get("miio_specs")
+        merged = {**parent, "miio_specs": dict(pspecs) if isinstance(pspecs, dict) else {}}
     for k, v in raw.items():
         if k == "miio_specs" and isinstance(v, dict):
-            merged.setdefault("miio_specs", {}).update(v)
+            existing = merged.get("miio_specs")
+            if not isinstance(existing, dict):
+                existing = {}
+                merged["miio_specs"] = existing
+            existing.update(v)
         elif k != "extend_model":
             merged[k] = v
     return merged
 
 
 def models() -> list[str]:
-    return sorted(_data())
+    return sorted(k for k in _data() if isinstance(k, str))
 
 
 def for_model(model: str | None) -> MiioModelMap | None:
     """The map for ``model``, or None (unknown, or needs custom read commands)."""
-    if not model:
+    if not isinstance(model, str) or not model:
         return None
     e = _entry(model)
     if not e or e.get("without_props"):
         return None
+    specs = e.get("miio_specs")
+    if not isinstance(specs, dict):
+        return None
     out = MiioModelMap(model=model)
-    for key, spec in (e.get("miio_specs") or {}).items():
+    for key, spec in specs.items():
         m = _PROP_KEY.match(str(key))
         if not m or not isinstance(spec, dict) or not isinstance(spec.get("prop"), str):
             continue
@@ -174,12 +208,20 @@ def for_model(model: str | None) -> MiioModelMap | None:
         elif not isinstance(setter, str):
             setter = None
         mapping = spec.get("dict")
-        ratio = spec.get("value_ratio")
+        raw_ratio = spec.get("value_ratio")
+        ratio: float | None = None
+        if _finite_num(raw_ratio) and raw_ratio != 0:
+            try:
+                f = float(raw_ratio)
+                if math.isfinite(f) and f != 0:
+                    ratio = f
+            except OverflowError:
+                ratio = None
         out.rules[(int(m.group(1)), int(m.group(2)))] = MiioRule(
             prop=spec["prop"], setter=setter,
             set_template=spec.get("set_template") if isinstance(spec.get("set_template"), str) else None,
             template=spec.get("template") if isinstance(spec.get("template"), str) else None,
             mapping={str(k): v for k, v in mapping.items()} if isinstance(mapping, dict) else None,
             fmt=spec.get("format") if isinstance(spec.get("format"), str) else None,
-            ratio=float(ratio) if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) else None)
+            ratio=ratio)
     return out if out.rules else None
