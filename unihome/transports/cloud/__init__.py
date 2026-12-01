@@ -4,6 +4,7 @@ from unihome.transports.cloud.account import (
     AccountSnapshot,
     CentralCert,
     CloudAccount,
+    CloudScene,
     Home,
     Room,
     sync_account,
@@ -20,7 +21,7 @@ from unihome.transports.cloud.tokens import JsonFileTokenStore, MemoryTokenStore
 
 __all__ = [
     "AccountSnapshot", "AuthError", "CentralCert", "CloudAccount", "CloudApi", "CloudEndpoints",
-    "CloudError", "CloudHttpTransport", "CloudMqttTransport", "ConnectRefused", "Home",
+    "CloudError", "CloudHttpTransport", "CloudMqttTransport", "CloudScene", "ConnectRefused", "Home",
     "JsonFileTokenStore", "LegacyApi", "LegacyAuth", "LoginManager", "LoginStart", "LoginStatus",
     "MemoryTokenStore", "MqttClient", "MqttError", "OAuthApi", "OAuthClient", "REGIONS", "Room",
     "TokenStore", "TwoFactorRequired", "sync_account",

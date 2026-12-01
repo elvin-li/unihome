@@ -49,12 +49,22 @@ class CentralCert:
 
 
 @dataclass(slots=True)
+class CloudScene:
+    """One manual (tap-to-run) Mi Home cloud scene."""
+    id: str
+    name: str
+    home_id: str = ""
+    icon: str = ""
+
+
+@dataclass(slots=True)
 class AccountSnapshot:
     region: str
     auth_style: str                     # "qr"/"legacy" or "oauth"
     user_id: str = ""
     devices: list[DeviceInfo] = field(default_factory=list)
     homes: list[Home] = field(default_factory=list)
+    scenes: list[CloudScene] = field(default_factory=list)
     miio_tokens: dict[str, str] = field(default_factory=dict, repr=False)
     ble_bindkeys: dict[str, str] = field(default_factory=dict, repr=False)
     central_cert: CentralCert | None = None
@@ -73,12 +83,31 @@ class AccountSnapshot:
 
     def __repr__(self) -> str:
         return (f"AccountSnapshot(region={self.region!r}, devices={len(self.devices)}, "
-                f"rooms={len(self.rooms)}, tokens={len(self.miio_tokens)}, "
+                f"rooms={len(self.rooms)}, scenes={len(self.scenes)}, "
+                f"tokens={len(self.miio_tokens)}, "
                 f"bindkeys={len(self.ble_bindkeys)}, central_cert={self.central_cert is not None})")
 
 
 def _is_ble(d: DeviceInfo) -> bool:
     return d.did.startswith("blt.") or d.protocol in ("ble", "bt")
+
+
+def _parse_scenes(raw: list[dict[str, Any]], *, default_home_id: str = "") -> list[CloudScene]:
+    out: list[CloudScene] = []
+    for row in _rows(raw):
+        if row.get("is_manual") is False:
+            continue
+        stype = str(row.get("scene_type") or "").strip().lower()
+        if stype in ("automation", "auto"):
+            continue
+        sid = str(row.get("scene_id") or row.get("us_id") or row.get("id") or "").strip()
+        name = str(row.get("name") or "").strip()
+        if not sid or not name:
+            continue
+        hid = str(row.get("home_id") or default_home_id or "").strip()
+        icon = str(row.get("icon") or "").strip()
+        out.append(CloudScene(id=sid, name=name[:120], home_id=hid, icon=icon[:120]))
+    return out
 
 
 def _parse_homes(raw: list[dict[str, Any]]) -> list[Home]:
@@ -205,6 +234,20 @@ class CloudAccount:
             snap.warnings.append(f"rooms: {e}")
         if not snap.user_id:
             snap.user_id = next((h.uid for h in snap.homes if h.uid), "")
+
+        list_scenes = getattr(self.api, "list_scenes", None)
+        if callable(list_scenes):
+            seen_scenes: dict[str, CloudScene] = {}
+            home_ids: list[str | None] = [h.id for h in snap.homes if h.id] or [None]
+            for hid in home_ids:
+                try:
+                    raw_scenes = await list_scenes(hid)
+                except TransportError as e:
+                    snap.warnings.append(f"scenes: {e}")
+                    break
+                for sc in _parse_scenes(raw_scenes, default_home_id=hid or ""):
+                    seen_scenes.setdefault(sc.id, sc)
+            snap.scenes = list(seen_scenes.values())
 
         ble = [d.did for d in snap.devices if _is_ble(d)]
         for did, key in await asyncio.gather(*(self._bindkey(d, snap.warnings) for d in ble)):

@@ -237,17 +237,44 @@ class EntityManager:
 
     async def _raw_descriptions(self, did: str) -> list[Any]:
         if self.rt.option("hide_non_standard", True):
-            return await self.rt.hub.entities(did)
-        # show vendor-namespace entities too: same rules, nothing disabled for being non-standard
-        await self.rt.hub.ensure_spec(did)
-        spec = self.rt.hub.spec_for(did)
-        if spec is None:
-            return []
-        from unihome.core.entities import build_entities
+            descs = list(await self.rt.hub.entities(did))
+        else:
+            # show vendor-namespace entities too: same rules, nothing disabled for being non-standard
+            await self.rt.hub.ensure_spec(did)
+            spec = self.rt.hub.spec_for(did)
+            if spec is None:
+                descs = []
+            else:
+                from unihome.core.entities import build_entities
 
+                info = self.rt.hub.device(did)
+                descs = list(build_entities(spec, info.model if info else "",
+                                            getattr(self.rt.hub, "overrides", None),
+                                            hide_non_standard=False))
         info = self.rt.hub.device(did)
-        return build_entities(spec, info.model if info else "", getattr(self.rt.hub, "overrides", None),
-                              hide_non_standard=False)
+        if info is not None:
+            from unihome.core.entities import Platform, ir_remote_desc, is_ir_remote_model
+            from unihome.transports.gateway_root.converters.mgl03 import is_mgl03, mgl03_entities
+
+            if is_ir_remote_model(info.model) and not any(d.platform == Platform.REMOTE for d in descs):
+                descs.insert(0, ir_remote_desc(info.name or "IR Remote"))
+            if is_mgl03(info.model):
+                seen_keys = {d.key for d in descs}
+                has_alarm = any(d.platform == Platform.ALARM_CONTROL_PANEL for d in descs)
+                claimed_props = {
+                    (r.siid, r.piid) for d in descs for r in (getattr(d, "props", None) or {}).values()
+                }
+                for extra in mgl03_entities():
+                    if extra.key in seen_keys:
+                        continue
+                    if extra.platform == Platform.ALARM_CONTROL_PANEL and has_alarm:
+                        continue
+                    if extra.platform == Platform.SWITCH:
+                        ref = extra.props.get("on")
+                        if ref is not None and (ref.siid, ref.piid) in claimed_props:
+                            continue
+                    descs.append(extra)
+        return descs
 
     @callback
     def register(self, platform: str, add: Callable[[list[Entity]], None], factory: EntityFactory) -> None:

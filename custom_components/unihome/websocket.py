@@ -436,11 +436,63 @@ def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
                                        "display": disp.effective(kind_str(desc.platform), body)})
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/gateway_control",
+    vol.Required("action"): vol.In(("pair", "pair_stop", "force_pair", "parent_scan", "remove", "reboot")),
+    vol.Optional("gateway"): str,
+    vol.Optional("device"): str,
+    vol.Optional("seconds"): int,
+    vol.Optional("dry_run", default=True): bool,
+    vol.Optional("confirm"): str,
+    vol.Optional("root_word"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_gateway_control(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Preview (dry_run=True default) or run a rooted-gateway Zigbee command from the Hubs page."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from unihome.transports.gateway_root.control import ControlError
+
+    from .services import _gateway_transport, _shell_factory
+
+    action = msg["action"]
+    raw_seconds = msg.get("seconds")
+    if raw_seconds is None:
+        seconds = 60
+    elif isinstance(raw_seconds, bool) or not isinstance(raw_seconds, int) or raw_seconds <= 0:
+        connection.send_error(msg["id"], "invalid_format", "seconds must be a positive integer")
+        return
+    else:
+        seconds = raw_seconds
+    try:
+        t = _gateway_transport(rt, msg.get("gateway"))
+        dry_run = msg.get("dry_run", True) is not False
+        shell = _shell_factory(hass)(t.config.host) if action == "reboot" and not dry_run else None
+        res = await t.control(
+            action,
+            did=msg.get("device"),
+            seconds=seconds,
+            dry_run=dry_run,
+            confirm=msg.get("confirm"),
+            root_word=msg.get("root_word"),
+            shell=shell,
+        )
+    except ControlError as e:
+        connection.send_error(msg["id"], "invalid_command", str(e))
+        return
+    except Exception as e:
+        connection.send_error(msg["id"], "failed", str(e)[:200])
+        return
+    connection.send_result(msg["id"], res)
+
+
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
     ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
     ws_path_set, ws_filters_get, ws_filters_preview, ws_filters_set,
-    ws_spec_refresh, ws_display_set,
+    ws_spec_refresh, ws_display_set, ws_gateway_control,
 )
 
 

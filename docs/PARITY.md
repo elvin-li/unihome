@@ -156,7 +156,7 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 
 | Gateway | XG3 | miot | xiaomi_home | UniHome today | Gap | Target | Beat |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Multimode Gateway (mgl03) | Y | cloud entity | via cloud | P root plan + bridge + converters + pair/remove/reboot (dry-run first) | buzzer, alarm, firmware lock | `gateway_root`, `platforms` | same + failover |
+| Multimode Gateway (mgl03) | Y | cloud entity | via cloud | Y root plan + bridge + converters + pair/force_pair/parent_scan/remove/reboot + alarm panel & buzzer | firmware lock | `gateway_root`, `platforms` | same + failover |
 | Multimode Gateway 2 CN/EU | Y | cloud entity | via cloud | P root plan | Matter, converters | `gateway_root` | same |
 | Aqara Hub E1 CN/EU | Y | cloud entity | via cloud | P root plan | converters | `platforms` (Aqara) | same |
 | Aqara M1S/M2/M3/G2H/G3 | N | cloud | cloud | N | Aqara platform (R1 `platforms` lane) | `platforms/aqara` | covers hubs XG3 refuses |
@@ -178,7 +178,7 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 | BLE locks (events, key ids) | Y | N | N | Y lock platform + method/key id events | - | `ha` | - |
 | Cameras | N | Y (cloud stream, motion clips) | N | N | camera entity | `ha`, `cloud` | P2 |
 | XiaoAI speakers | N | Y (TTS, execute, wake, conversation) | P (notify entity for spec actions) | P `intelligent_speaker` (play, execute, silent, wake_up) from the spec; notify entities | Mina API fallback, conversation sensor | `ha`, `customizes` | P1 |
-| IR remotes | N | Y (remote, IR AC, IR TV) | N (unsupported) | N | remote entity | `ha` | P2 |
+| IR remotes | N | Y (remote, IR AC, IR TV) | N (unsupported) | Y `remote` entity (learn, store, delete, send over miio LAN with cloud fallback) | IR AC/TV presets | `ha` | LAN first with cloud fallback |
 | Watches / trackers (location) | N | Y | Y | Y device_tracker from latitude/longitude, GCJ-02/BD-09 -> WGS-84 | xiaoxun cloud location API | `ha` | P2 |
 
 ### 2.4 Home Assistant platforms
@@ -195,9 +195,10 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 | time | N | Y | N | Y | - | `core/entities.py` |
 | water_heater | N | Y | Y | Y | - | `core/entities.py` |
 | notify | N | N | Y | Y (actions with string input) | - | `core/entities.py`, `ha` |
-| alarm_control_panel | Y (gateway alarm) | Y | N | Y (spec security rule) | gateway alarm | `core/entities.py` |
+| alarm_control_panel | Y (gateway alarm) | Y | N | Y (spec security rule + rooted mgl03 alarm & buzzer) | - | `core/entities.py`, `gateway_root`, `ha` |
 | camera | N | Y | N | N | camera | `ha` |
-| remote | N | Y | N | N | IR remote | `ha` |
+| remote | N | Y | N | Y (`remote.py`: miio IR learn/send, LAN + cloud fallback) | - | `ha` |
+| scene | N | N | N | Y (`scene.py`: Mi Home manual cloud scenes) | - | `cloud`, `ha` |
 | device_tracker | N | Y | Y | Y | - | `ha` |
 | Device triggers | Y | N | N | Y (spec events, Zigbee/BLE/Mesh actions) | - | `ha` |
 | Daemon (no HA) via MQTT discovery | N | N | N | Y 7 components | add climate/fan/cover/... | `daemon` |
@@ -214,10 +215,10 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 | renew devices | reload | Y | options step | Y service (with response) | panel button | `ha` |
 | get_device_data (cloud history) | N | Y | N | N | cloud API | `cloud`, `ha` |
 | intelligent_speaker / xiaoai_wakeup | N | Y | P | Y `intelligent_speaker` (play, execute, wake_up) | Mina API fallback | `ha`, `cloud` |
-| Gateway commands (pair, force pair, remove, reboot, parent scan, reconfig, FTP) | Y | N | N | P `gateway_control` service: pair, stop, remove, reboot; dry-run preview by default | force pair, parent scan, reconfig, FTP, panel buttons | `gateway_root`, `panel` |
+| Gateway commands (pair, force pair, remove, reboot, parent scan, reconfig, FTP) | Y | N | N | Y `gateway_control` service + panel Hubs buttons: pair, pair_stop, force_pair, parent_scan, remove, reboot; dry-run preview by default | reconfig, FTP | `gateway_root`, `panel` |
 | Firmware lock / EZSP flash | Y (mgl03) | N | N | N | P2, gated | `gateway_root` |
-| Buzzer / alarm trigger | Y | N | N | N | gateway alarm | `gateway_root` |
-| Mi Home scenes | N | history sensor only | N | N | scene list + run + history | `cloud`, `ha` |
+| Buzzer / alarm trigger | Y | N | N | Y rooted `mgl03` alarm trigger + buzzer switch (`3.p.22`) | custom tone/volume | `gateway_root`, `ha` |
+| Mi Home scenes | N | history sensor only | N | Y cloud scene list + HA `scene` entities + run, refreshed on cloud sync | history sensor | `cloud`, `ha` |
 
 ### 2.6 Setup and configuration
 
@@ -229,7 +230,7 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 | Number of entries needed | 2 (cloud + each gateway) | 1 per account or device | 1 per account | 1 | - | `ha` | one entry, links auto-configured |
 | Home / room / model / device filters | N | Y | Y (AND/OR) | Y include/exclude, AND/OR, live, panel Import page | - | `ha`, `panel` | live filter in panel |
 | Rooms -> HA areas | N | N | Y (naming rule) | Y (room -> area, manual area kept) | naming rule option (P2-7) | `ha` | rooms from account or hub, no extra step |
-| Device-changed notification | N | N | Y | N | bus device events -> HA notification | `ha` | - |
+| Device-changed notification | N | N | Y | Y debounced HA persistent notification + `unihome_device_added`/`unihome_device_removed` bus events | - | `ha` | - |
 | GUI customizing | N | Y | P (few toggles) | P per-entity display options in the panel | per-device overrides editor | `panel`, `customizes` | P1 |
 | YAML device overrides | Y | Y | N | N | accept same options as data | `customizes` | - |
 | Hide non-standard entities / attribute filter | N | Y | Y | Y option (default on) | - | `ha` | default lean entity set |

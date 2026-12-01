@@ -64,7 +64,7 @@ Module names: `ha` = `custom_components/unihome/`, `panel` = `custom_components/
 | C9 | Works when the internet is down | Device list and cert need the cloud at start; users report all devices offline without internet even with a hub on the LAN (#1438, #1586, #1482). | Saved account snapshot; offline-boot test: central, miio, xiaomihub and BLE come up and accept a set within 5 s with the cloud unreachable (R4 P0-8). | ahead | Done. | ha, stack | S |
 | C10 | Network check | Pings configured addresses and URLs every 30 s with a `ping` subprocess; optional dependency check at setup. | TCP probes when the stack starts (`unihome/stack.py` `tcp_probe`); per-path health from real requests (router stats). | ahead | Keep; no subprocess, no periodic ping. | - | - |
 | C11 | Control mode | Auto (local when possible) or cloud only. | Each transport kind is auto / on / off (`DEFAULT_OPTIONS["transports"]`), plus a per-device path pin in the panel (`unihome/path_set`; router `pin()` in progress by `fix2`). | ahead | Finish `pin()`; show "pinned" in HA diagnostics. | router (fix2) | S |
-| C12 | Rooted stock gateways (mgl03, MGW2, Aqara E1) | Not supported. | `gateway_root` with the confirm word, per-model Zigbee converters (XG3 catalog), gateway control (pair, remove, reboot) with dry-run preview (R5). | ahead | Buzzer, alarm, firmware lock. | gwroot (p1a) | M |
+| C12 | Rooted stock gateways (mgl03, MGW2, Aqara E1) | Not supported. | `gateway_root` with the confirm word, per-model Zigbee converters (XG3 catalog), gateway control (pair, force_pair, parent_scan, remove, reboot + panel buttons) with dry-run preview, and mgl03 alarm panel + buzzer (R8 par1). | ahead | Firmware lock. | gwroot | M |
 | C13 | Own hub (xiaomihub) fast link | - | `unihome/transports/xiaomihub/` (binary link first, MQTT fallback). | ahead | - | - | - |
 | C14 | Aqara hubs over LAN | Only through the Mi Home cloud. | `unihome/platforms/aqara/` (LAN). | ahead | - | platforms | - |
 | C15 | Direct Bluetooth (MiBeacon) | No own radio. BLE devices only through the cloud or a central hub. | Host adapter, ESPHome proxies, xiaomihub feed, local decrypt, per-model MiBeacon catalog. | ahead | - | ble (p1a) | M |
@@ -90,7 +90,7 @@ Module names: `ha` = `custom_components/unihome/`, `panel` = `custom_components/
 
 ### 1.4 Home Assistant platforms
 
-xh: 18 platforms. UniHome: 21 (`PLATFORMS` in `custom_components/unihome/const.py`).
+xh: 18 platforms. UniHome: 23 (`PLATFORMS` in `custom_components/unihome/const.py`).
 
 | # | Platform | How xh does it | UniHome today | Verdict | What UniHome must do to be clearly better | Owner | Effort |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -112,8 +112,8 @@ xh: 18 platforms. UniHome: 21 (`PLATFORMS` in `custom_components/unihome/const.p
 | P16 | device_tracker | Watches as trackers (v0.4.0); location precision complaints (#1478). | `device_tracker` for services with latitude/longitude, GCJ-02/BD-09 to WGS-84, accuracy and address (R5 P1-14). | equal | xiaoxun watch cloud location API. | entities, ha | M |
 | P17 | update (firmware) | No update entity; firmware version shown in the device page. | `sw_version` from the account list, newest of cloud/hub/LAN (R4 P0-7). No update entity. | equal | Read-only `update` entity (P2-2). | ha, cloud | S |
 | P18 | camera | None. | None. | equal | Cloud stream address and motion clips (P2). | ha, cloud | L |
-| P19 | remote (IR) | None (IR remote models blocked). | None. | equal | IR remote and IR AC/TV (P2). | ha | L |
-| P20 | scene | None. Mi Home scenes only show up as central hub virtual events. | No scene platform. `request_api` allows the scene list and run endpoints (`const.py` `CLOUD_API_ALLOW`). | ahead | `scene` entities for Mi Home manual scenes (run through the cloud), refreshed with renew_devices. | ha, cloud | M |
+| P19 | remote (IR) | None (IR remote models blocked). | `remote.py` for miio IR hubs: learn, store, delete and send IR codes over miio LAN with cloud fallback (R8 par1). | ahead | Done (IR AC/TV presets optional). | ha | L |
+| P20 | scene | None. Mi Home scenes only show up as central hub virtual events. | `scene.py`: manual Mi Home cloud scenes synced per home and run through the cloud API; refreshed on cloud sync / `renew_devices` (R8 par1). | ahead | Done. | ha, cloud | M |
 
 ### 1.5 Actions, services and Xiaomi extras
 
@@ -121,7 +121,7 @@ xh: 18 platforms. UniHome: 21 (`PLATFORMS` in `custom_components/unihome/const.p
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | S1 | HA services | None. "Action debug" adds a text entity per action that takes parameters. | 11 services with responses: the 8 above plus refresh_spec, intelligent_speaker, gateway_control. | ahead | - | - | - |
 | S2 | XiaoAI speakers | Notify entities for "play text" and "execute text" actions. Their state shows unknown (#1293); some speakers lose entities after an update (#1566). | `intelligent_speaker` service (play, execute, silent, wake_up) picks the action from each model's spec (R4 P1-8, R5). | ahead | Mina API fallback for speakers without spec text actions. | ha, customizes | S |
-| S3 | Mi Home scenes and automations | Not listed or run. | Run through `request_api` only. | ahead | See P20. | ha, cloud | M |
+| S3 | Mi Home scenes and automations | Not listed or run. | Manual cloud scenes exposed as HA `scene` entities (`scene.py`), refreshed on cloud sync, plus `request_api` (R8 par1). | ahead | Done. | ha, cloud | M |
 | S4 | Tokens and BLE keys | Not shown. | `get_token` / `get_bindkey` services, masked unless asked; keys page in the panel. | ahead | - | - | - |
 
 ### 1.6 Operations: notifications, diagnostics, logs, resources
@@ -148,8 +148,8 @@ Counted over the 75 rows above (section 1.1 to 1.6).
 | Verdict | Count |
 | --- | --- |
 | behind | 0 |
-| equal | 34 |
-| ahead | 41 |
+| equal | 33 |
+| ahead | 42 |
 
 "UniHome today" and the verdicts were refreshed in round R5 (lane xd, 2026-12-01) for the rows
 the R4 and R5 lanes changed; the other rows still describe the R3 snapshot.

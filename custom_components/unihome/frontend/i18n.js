@@ -69,6 +69,7 @@ export const STR = {
     why_circuit_open: "{p} 最近多次失败，正在恢复", why_best: "{p} 延迟最低（p50 {ms} 毫秒）",
     why_router: "{p}", why_order: "尝试顺序", dev_paths: "每台设备的链路",
     search_simple: "搜索设备", setup_hint: "还没有设备。扫一次码登录米家，设备、房间和密钥会自动填好。",
+    gw_pair: "配对", gw_force_pair: "强制配对", gw_parent_scan: "父节点扫描", gw_confirm_run: "确认执行", gw_sent: "命令已发送",
   },
   en: {
     title: "UniHome",
@@ -138,6 +139,7 @@ export const STR = {
     why_circuit_open: "{p} failed several times and is recovering", why_best: "{p} is fastest (p50 {ms} ms)",
     why_router: "{p}", why_order: "Order tried", dev_paths: "Path per device",
     search_simple: "Search devices", setup_hint: "No devices yet. Scan one QR code to log in to Mi Home; devices, rooms and keys are filled in for you.",
+    gw_pair: "Pair", gw_force_pair: "Force pair", gw_parent_scan: "Parent scan", gw_confirm_run: "Confirm & send", gw_sent: "Command sent",
   },
   "zh-Hant": {
     title: "UniHome",
@@ -207,6 +209,7 @@ export const STR = {
     why_circuit_open: "{p} 連續失敗，正在恢復中", why_best: "{p} 延遲最低（p50 {ms} 毫秒）",
     why_router: "{p}", why_order: "嘗試順序", dev_paths: "各裝置通道",
     search_simple: "搜尋裝置", setup_hint: "尚無裝置。掃描一次 QR Code 登入米家，裝置、房間與金鑰將自動匯入。",
+    gw_pair: "配對", gw_force_pair: "強制配對", gw_parent_scan: "父節點掃描", gw_confirm_run: "確認執行", gw_sent: "指令已送出",
   },
   de: {
     title: "UniHome",
@@ -276,6 +279,7 @@ export const STR = {
     why_circuit_open: "{p} ist mehrfach fehlgeschlagen und erholt sich", why_best: "{p} ist am schnellsten (p50 {ms} ms)",
     why_router: "{p}", why_order: "Reihenfolge", dev_paths: "Pfad pro Gerät",
     search_simple: "Geräte suchen", setup_hint: "Noch keine Geräte. Einen QR-Code mit Mi Home scannen; Geräte, Räume und Schlüssel werden automatisch geladen.",
+    gw_pair: "Koppeln", gw_force_pair: "Erzwingen", gw_parent_scan: "Parent-Scan", gw_confirm_run: "Bestätigen & senden", gw_sent: "Befehl gesendet",
   },
   es: {
     title: "UniHome",
@@ -345,6 +349,7 @@ export const STR = {
     why_circuit_open: "{p} falló varias veces y se está recuperando", why_best: "{p} es la más rápida (p50 {ms} ms)",
     why_router: "{p}", why_order: "Orden probado", dev_paths: "Ruta por dispositivo",
     search_simple: "Buscar dispositivos", setup_hint: "Aún no hay dispositivos. Escanea un QR con Mi Home y se cargarán dispositivos, habitaciones y claves.",
+    gw_pair: "Emparejar", gw_force_pair: "Forzar", gw_parent_scan: "Escanear padre", gw_confirm_run: "Confirmar y enviar", gw_sent: "Comando enviado",
   },
   fr: {
     title: "UniHome",
@@ -414,6 +419,7 @@ export const STR = {
     why_circuit_open: "{p} a échoué plusieurs fois et récupère", why_best: "{p} est le plus rapide (p50 {ms} ms)",
     why_router: "{p}", why_order: "Ordre essayé", dev_paths: "Chemin par appareil",
     search_simple: "Rechercher des appareils", setup_hint: "Aucun appareil. Scannez un QR code Mi Home : appareils, pièces et clés sont remplis automatiquement.",
+    gw_pair: "Appairer", gw_force_pair: "Forcer", gw_parent_scan: "Scan parent", gw_confirm_run: "Confirmer et envoyer", gw_sent: "Commande envoyée",
   },
   it: {
     title: "UniHome",
@@ -483,6 +489,7 @@ export const STR = {
     why_circuit_open: "{p} ha fallito più volte e sta recuperando", why_best: "{p} è il più veloce (p50 {ms} ms)",
     why_router: "{p}", why_order: "Ordine provato", dev_paths: "Percorso per dispositivo",
     search_simple: "Cerca dispositivi", setup_hint: "Ancora nessun dispositivo. Scansiona un codice QR con Mi Home per importare dispositivi, stanze e chiavi.",
+    gw_pair: "Associa", gw_force_pair: "Forza", gw_parent_scan: "Scansione padre", gw_confirm_run: "Conferma e invia", gw_sent: "Comando inviato",
   },
   ja: {
     title: "UniHome",
@@ -552,6 +559,7 @@ export const STR = {
     why_circuit_open: "{p} は複数回失敗し回復中です", why_best: "{p} が最速です (p50 {ms} ms)",
     why_router: "{p}", why_order: "試行順", dev_paths: "デバイスごとの経路",
     search_simple: "デバイスを検索", setup_hint: "デバイスがまだありません。QR コードを一度スキャンしてログインすると自動で取得されます。",
+    gw_pair: "ペアリング", gw_force_pair: "強制ペアリング", gw_parent_scan: "親スキャン", gw_confirm_run: "確認して送信", gw_sent: "送信しました",
   },
   nl: {
     title: "UniHome",
@@ -621,6 +629,7 @@ export const STR = {
     why_circuit_open: "{p} mislukte meerdere keren en herstelt", why_best: "{p} is het snelst (p50 {ms} ms)",
     why_router: "{p}", why_order: "Volgorde geprobeerd", dev_paths: "Pad per apparaat",
     search_simple: "Apparaten zoeken", setup_hint: "Nog geen apparaten. Scan één QR-code om in te loggen bij Mi Home; apparaten, kamers en sleutels worden gevuld.",
+    gw_pair: "Koppelen", gw_force_pair: "Forceren", gw_parent_scan: "Ouderscan", gw_confirm_run: "Bevestigen & verzenden", gw_sent: "Commando verzonden",
   },
   pt: {
     title: "UniHome",
@@ -690,6 +699,7 @@ export const STR = {
     why_circuit_open: "{p} falhou várias vezes e está a recuperar", why_best: "{p} é o mais rápido (p50 {ms} ms)",
     why_router: "{p}", why_order: "Ordem tentada", dev_paths: "Caminho por dispositivo",
     search_simple: "Pesquisar dispositivos", setup_hint: "Ainda sem dispositivos. Leia um código QR com o Mi Home para importar dispositivos, divisões e chaves.",
+    gw_pair: "Emparelhar", gw_force_pair: "Forçar", gw_parent_scan: "Pesquisa pai", gw_confirm_run: "Confirmar e enviar", gw_sent: "Comando enviado",
   },
   "pt-BR": {
     title: "UniHome",
@@ -759,6 +769,7 @@ export const STR = {
     why_circuit_open: "{p} falhou várias vezes e está se recuperando", why_best: "{p} é o mais rápido (p50 {ms} ms)",
     why_router: "{p}", why_order: "Ordem tentada", dev_paths: "Caminho por dispositivo",
     search_simple: "Buscar dispositivos", setup_hint: "Ainda sem dispositivos. Escaneie um QR Code no Mi Home para importar dispositivos, cômodos e chaves.",
+    gw_pair: "Parear", gw_force_pair: "Forçar", gw_parent_scan: "Busca pai", gw_confirm_run: "Confirmar e enviar", gw_sent: "Comando enviado",
   },
   ru: {
     title: "UniHome",
@@ -828,6 +839,7 @@ export const STR = {
     why_circuit_open: "{p} несколько раз отказал и восстанавливается", why_best: "{p} самый быстрый (p50 {ms} мс)",
     why_router: "{p}", why_order: "Порядок попыток", dev_paths: "Путь по устройствам",
     search_simple: "Поиск устройств", setup_hint: "Устройств пока нет. Отсканируйте QR-код в Mi Home — устройства, комнаты и ключи загрузятся сами.",
+    gw_pair: "Сопряжение", gw_force_pair: "Принуд.", gw_parent_scan: "Скан родителя", gw_confirm_run: "Подтвердить и отправить", gw_sent: "Команда отправлена",
   },
   tr: {
     title: "UniHome",
@@ -897,6 +909,7 @@ export const STR = {
     why_circuit_open: "{p} birkaç kez başarısız oldu, toparlanıyor", why_best: "{p} en hızlı yol (p50 {ms} ms)",
     why_router: "{p}", why_order: "Deneme sırası", dev_paths: "Cihaz başına yol",
     search_simple: "Cihaz ara", setup_hint: "Henüz cihaz yok. Mi Home ile tek QR kod tarayın; cihazlar, odalar ve anahtarlar otomatik doldurulur.",
+    gw_pair: "Eşleştir", gw_force_pair: "Zorla", gw_parent_scan: "Ebeveyn tara", gw_confirm_run: "Onayla ve gönder", gw_sent: "Komut gönderildi",
   },
 };
 
