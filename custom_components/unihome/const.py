@@ -78,6 +78,7 @@ PLATFORMS: tuple[str, ...] = (
     "alarm_control_panel",
     "device_tracker",
     "scene",
+    "remote",
 )
 
 TRANSPORT_KINDS: tuple[str, ...] = (

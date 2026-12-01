@@ -237,17 +237,27 @@ class EntityManager:
 
     async def _raw_descriptions(self, did: str) -> list[Any]:
         if self.rt.option("hide_non_standard", True):
-            return await self.rt.hub.entities(did)
-        # show vendor-namespace entities too: same rules, nothing disabled for being non-standard
-        await self.rt.hub.ensure_spec(did)
-        spec = self.rt.hub.spec_for(did)
-        if spec is None:
-            return []
-        from unihome.core.entities import build_entities
+            descs = list(await self.rt.hub.entities(did))
+        else:
+            # show vendor-namespace entities too: same rules, nothing disabled for being non-standard
+            await self.rt.hub.ensure_spec(did)
+            spec = self.rt.hub.spec_for(did)
+            if spec is None:
+                descs = []
+            else:
+                from unihome.core.entities import build_entities
 
+                info = self.rt.hub.device(did)
+                descs = list(build_entities(spec, info.model if info else "",
+                                            getattr(self.rt.hub, "overrides", None),
+                                            hide_non_standard=False))
         info = self.rt.hub.device(did)
-        return build_entities(spec, info.model if info else "", getattr(self.rt.hub, "overrides", None),
-                              hide_non_standard=False)
+        if info is not None:
+            from unihome.core.entities import Platform, ir_remote_desc, is_ir_remote_model
+
+            if is_ir_remote_model(info.model) and not any(d.platform == Platform.REMOTE for d in descs):
+                descs.insert(0, ir_remote_desc(info.name or "IR Remote"))
+        return descs
 
     @callback
     def register(self, platform: str, add: Callable[[list[Entity]], None], factory: EntityFactory) -> None:
