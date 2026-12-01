@@ -11,7 +11,7 @@ Properties (service id, property id)::
                     7 body_temperature C
     3 battery     : 1 battery %
     4 state       : 1 door_open, 2 motion, 3 moisture_leak, 4 smoke, 5 gas,
-                    6 bright, 7 locked, 8 switch, 9 armed
+                    6 bright, 7 locked, 8 switch, 9 armed, 11 sleep
     5 misc        : 1 no_motion_seconds, 2 consumable %, 3 light_raw, 4 rssi
 
 Events (service id, event id; args are ``{"piid": n, "value": v}``)::
@@ -20,6 +20,8 @@ Events (service id, event id; args are ``{"piid": n, "value": v}``)::
     7 lock        : 1 action  piid 1 action, 2 method, 3 key id, 4 device time
     7 lock        : 2 fingerprint  piid 1 key id, 2 result
     4 state       : 10 door_alert  piid 1 kind (knock / pry / stuck)
+    6 button      : 2 action  piid 1 action name from the per-model catalog
+                    (``unihome.ble.catalog``), e.g. ``button_1_double``, ``left``, ``lock``
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ PROPS: dict[str, tuple[int, int]] = {
     "locked": (4, 7),
     "switch": (4, 8),
     "armed": (4, 9),
+    "sleep": (4, 11),
     "no_motion_seconds": (5, 1),
     "consumable": (5, 2),
     "light_raw": (5, 3),
@@ -56,6 +59,7 @@ EVENTS: dict[str, tuple[int, int]] = {
     "lock": (7, 1),
     "fingerprint": (7, 2),
     "door_alert": (4, 10),
+    "action": (6, 2),
 }
 
 BUTTON_PRESS = {0: "single", 1: "double", 2: "long", 3: "triple"}
@@ -227,5 +231,6 @@ def event_args(args: dict[str, Any], key: str) -> list[dict[str, Any]]:
         "lock": ("action", "method", "key_id", "device_time"),
         "fingerprint": ("key_id", "result"),
         "door_alert": ("kind",),
+        "action": ("action",),
     }[key]
     return [{"piid": i + 1, "value": args[name]} for i, name in enumerate(order) if name in args]

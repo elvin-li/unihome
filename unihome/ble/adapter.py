@@ -30,6 +30,7 @@ from unihome.core.types import DeviceInfo, Event, PropKey, PropValue, TransportK
 
 from . import mesh as meshmod
 from .ad import Advertisement, parse_ad_structures, parse_esphome_message
+from .catalog import decode_for_model
 from .mibeacon import (
     MiBeaconError, MiBeaconObject, decrypt_payload, normalize_mac, parse_frame, parse_objects,
 )
@@ -88,6 +89,7 @@ class BleSettings:
     accept_unknown_plain: bool = False   # publish unencrypted beacons of devices not in the account
     dedup_window: int = 16               # recent frame counters remembered per device
     xiaomihub_topic_prefix: str = "xiaomihub"
+    catalog: bool = True                 # decode with the per-model catalog (unihome.ble.catalog)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> BleSettings:
@@ -201,13 +203,23 @@ class BleAdapter:
             self.stats["duplicate"] += 1
             return 0
         dev.recent.append(cnt)
-        return self._publish_objects(dev, parse_objects(plain), rssi, source)
+        return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
+
+    def _decode(self, dev: _Dev, eid: int, data: bytes, pdid: int | None) -> list[Any]:
+        """Per-model catalog first (by model, then product id), the generic decoder otherwise."""
+        if self.settings.catalog:
+            for model in (dev.model, pdid):
+                if model:
+                    got = decode_for_model(model, eid, data)
+                    if got is not None:
+                        return got
+        return decode_object(eid, data)
 
     def _publish_objects(self, dev: _Dev, objs: Iterable[Any], rssi: int | None,
-                         source: TransportKind | None) -> int:
+                         source: TransportKind | None, *, pdid: int | None = None) -> int:
         n = 0
         for o in objs:
-            for r in decode_object(o.eid, o.data):
+            for r in self._decode(dev, o.eid, o.data, pdid):
                 if r.kind == "prop":
                     siid, piid = r.spec_id
                     self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), r.value,
