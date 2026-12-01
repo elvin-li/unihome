@@ -269,13 +269,15 @@ def speaker_call(spec: Any, text: str, mode: str, silent: bool) -> tuple[int, in
     * ``execute``: ``execute-text-directive`` (run the text as a voice command). Models whose
       action takes a second, boolean input get ``silent``; single-input models just run it.
     """
-    # PARITY(xh): P1-8 hass-xiaomi-miot style intelligent_speaker service, picked per model spec
     svcs = spec.services_named("intelligent-speaker") if spec is not None else []
-    play = next((a for s in svcs for a in s.actions.values() if a.name == "play-text"), None)
-    execute = next((a for s in svcs for a in s.actions.values() if a.name == "execute-text-directive"), None)
-    if mode == "play" and play is not None:
+
+    def action(name: str) -> Any:
+        return next((a for s in svcs for a in s.actions.values() if a.name == name), None)
+
+    play = action("play-text") if mode == "play" else None
+    if play is not None:
         return play.siid, play.aiid, [text]
-    act = execute
+    act = action("execute-text-directive")
     if act is None:
         raise HomeAssistantError("this device has no intelligent-speaker text action")
     params: list[Any] = [text]

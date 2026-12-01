@@ -34,7 +34,7 @@ from unihome.core.types import Event, PropKey, PropValue, TransportKind
 
 from .protocol import HEADER_LEN, MAGIC, SHORT_PREFIX, header16
 
-# PARITY(xh): P1-4  constants of the LAN subscription protocol
+# Backlog P1-4: constants of the LAN subscription protocol
 PROBE_LEN = HEADER_LEN
 MDID, MSUB, PUB = b"MDID", b"MSUB", b"PUB"
 WILDCARD = 0xFE
@@ -51,6 +51,16 @@ _EVENT_ALIASES = (M_EVENT, "event_occurred")
 
 def new_subscriber_id() -> int:
     return random.SystemRandom().getrandbits(64)
+
+
+def subscriber_id(client_id: object = None) -> int:
+    """The install id as a number when it is one, else a fresh random 64-bit id."""
+    if client_id not in (None, ""):
+        try:
+            return int(client_id)  # type: ignore[call-overload]
+        except (TypeError, ValueError):
+            pass
+    return new_subscriber_id()
 
 
 def build_probe(subscriber: int) -> bytes:
@@ -147,5 +157,5 @@ def next_keepalive(current: float) -> float:
 
 __all__ = [
     "SubStatus", "ack", "build_probe", "build_probe_reply", "is_probe", "is_uplink",
-    "new_subscriber_id", "next_keepalive", "parse_sub_status", "parse_uplink", "sub_ok", "sub_params",
+    "new_subscriber_id", "next_keepalive", "subscriber_id", "parse_sub_status", "parse_uplink", "sub_ok", "sub_params",
 ]
