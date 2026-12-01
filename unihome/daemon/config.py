@@ -312,11 +312,84 @@ def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any
     return out
 
 
-def _strip_masked(patch: Any) -> Any:
-    """Drop values equal to the secret mask so a round-tripped settings form never overwrites secrets."""
+_SECRET_KEY = re.compile(
+    r"token|secret|pass|key|cert|cookie|ssecurity|credential|private|signature", re.I)
+_ID_KEYS = ("did", "id", "mac", "host", "name")
+
+
+def _is_secret_key(key: Any) -> bool:
+    return bool(_SECRET_KEY.search(str(key)))
+
+
+def _mask(obj: Any) -> Any:
+    """Mask every secret-like key at any depth (dicts and lists)."""
+    if isinstance(obj, Mapping):
+        out: dict[Any, Any] = {}
+        for k, v in obj.items():
+            if _is_secret_key(k) and v not in (None, "", [], {}) and not isinstance(v, bool):
+                out[k] = SECRET_MASK
+            else:
+                out[k] = _mask(v)
+        return out
+    if isinstance(obj, list):
+        return [_mask(v) for v in obj]
+    return obj
+
+
+def _match_item(item: Mapping[str, Any], base: list[Any], index: int) -> Any:
+    """Find the base list element a patched list element corresponds to."""
+    for key in _ID_KEYS:
+        if key in item and item[key] not in (None, "", SECRET_MASK):
+            for cand in base:
+                if isinstance(cand, Mapping) and cand.get(key) == item[key]:
+                    return cand
+            return None
+    return base[index] if index < len(base) else None
+
+
+def _strip_masked(patch: Any, base: Any = None) -> Any:
+    """Make a round-tripped settings form safe to merge.
+
+    In dicts, keys whose value is the mask are dropped (the merge keeps the
+    stored secret). Lists replace wholesale in the merge, so masked values
+    inside list elements are restored from the matching stored element
+    (matched by did/id/mac/host/name, else by position) or dropped. The mask
+    string itself is never persisted.
+    """
     if isinstance(patch, Mapping):
-        return {k: _strip_masked(v) for k, v in patch.items() if v != SECRET_MASK}
+        b = base if isinstance(base, Mapping) else {}
+        return {k: _strip_masked(v, b.get(k)) for k, v in patch.items() if v != SECRET_MASK}
+    if isinstance(patch, list):
+        b = base if isinstance(base, list) else []
+        out = []
+        for i, item in enumerate(patch):
+            if item == SECRET_MASK:
+                if i < len(b) and b[i] != SECRET_MASK:
+                    out.append(copy.deepcopy(b[i]))
+                continue
+            if isinstance(item, Mapping):
+                src = _match_item(item, b, i)
+                out.append(_restore(item, src))
+            else:
+                out.append(_strip_masked(item, b[i] if i < len(b) else None))
+        return out
     return patch
+
+
+def _restore(item: Mapping[str, Any], src: Any) -> dict[str, Any]:
+    """Like _strip_masked for a list element, but put back stored secrets."""
+    srcm = src if isinstance(src, Mapping) else {}
+    out: dict[str, Any] = {}
+    for k, v in item.items():
+        if v == SECRET_MASK:
+            if k in srcm and srcm[k] != SECRET_MASK:
+                out[k] = copy.deepcopy(srcm[k])
+            continue
+        if isinstance(v, Mapping):
+            out[k] = _restore(v, srcm.get(k))
+        else:
+            out[k] = _strip_masked(v, srcm.get(k))
+    return out
 
 
 class ConfigStore:
@@ -346,7 +419,7 @@ class ConfigStore:
 
     def update(self, patch: Mapping[str, Any], *, persist: bool = True) -> Config:
         """Validate ``raw + patch`` and write it. Nothing changes when validation fails."""
-        merged = _deep_merge(self.raw, _strip_masked(dict(patch)))
+        merged = _deep_merge(self.raw, _strip_masked(dict(patch), self.raw))
         cfg = parse_config(merged, self.env)      # raises ConfigError before anything is written
         if persist:
             self._write(merged)
@@ -378,16 +451,7 @@ class ConfigStore:
 
     def public(self) -> dict[str, Any]:
         """The file contents with secrets masked, for the settings page."""
-        out = copy.deepcopy(self.raw)
-        for section, key in (("mqtt", "password"), ("http", "token")):
-            if isinstance(out.get(section), dict) and out[section].get(key):
-                out[section][key] = SECRET_MASK
-        for tc in out.get("transports", {}).values() if isinstance(out.get("transports"), dict) else []:
-            if isinstance(tc, dict) and isinstance(tc.get("options"), dict):
-                for k in list(tc["options"]):
-                    if re.search(r"token|secret|pass|key|cert", k, re.I) and tc["options"][k]:
-                        tc["options"][k] = SECRET_MASK
-        return out
+        return _mask(copy.deepcopy(self.raw))
 
 
 def load_config(path: str | os.PathLike[str] | None, env: Mapping[str, str] | None = None) -> Config:
