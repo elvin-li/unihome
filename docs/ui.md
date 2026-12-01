@@ -39,7 +39,12 @@ Two top-level pages (R5, "simple panel"):
     per path, then one row per device (path, p50, badge). Expanding a row shows
     DID, model, protocol, p50/p95, fallbacks, every path with latency, the
     **Switch path** select (`unihome/path_set`), display options and spec refresh.
-  * **hubs**: xiaomihub, central hubs, rooted gateways, status plus enable switches.
+  * **hubs**: xiaomihub, central hubs, rooted gateways, Aqara hubs, status plus enable switches.
+  Aqara hubs come from HA's zeroconf browser (`_aqara._tcp`, `_aqara-setup._tcp`; browse only,
+  stored in `aqara_hubs`) and from Settings -> Local hubs (`aqara_hosts`, `aqara_lan_password`).
+  A hub runs only through a path it offers (`lan`, or `rooted` after rooting); `needs` says why
+  one runs nothing. Settings -> Routing edits the router (`router_*` fields, stored as
+  `RouterConfig` overrides under `options.router`, only values that differ from the default).
   * **root**: the rooted-gateway wizard, three steps:
     1. detect (`root_detect`, host + optional model),
     2. dry-run plan (`root_plan`), shown step by step with commands, manual steps and warnings,
@@ -108,7 +113,10 @@ All replies are JSON objects. Fields marked `?` may be missing; the panel shows 
                   "state": "connected", "rtt_ms": 6.2, "devices": 4},
     "central": [{"did": "...", "name": "...", "host": "...", "state": "connected", "rtt_ms": 18, "devices": 2}],
     "gateways": [{"host": "...", "name": "...", "model": "lumi.gateway.mcn001",
-                  "rooted": true, "state": "connected", "devices": 4}]
+                  "rooted": true, "state": "connected", "devices": 4}],
+    "aqara": [{"host": "...", "name": "...", "model": "lumi.gateway.aqhm01",
+               "source": "manual" | "zeroconf:_aqara._tcp.local.", "paths": ["lan"],
+               "running": true, "needs": "" | "root" | "cloud"}]
   }
 }
 ```

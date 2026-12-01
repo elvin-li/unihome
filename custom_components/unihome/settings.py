@@ -113,6 +113,14 @@ SCHEMA: list[dict[str, Any]] = [
            _l("留空则自动查找", "Empty = find it automatically"), placeholder="10.0.0.5"),
     _field("xiaomihub_port", "int", 0, "hubs", _l("xiaomihub MQTT 端口", "xiaomihub MQTT port"),
            _l("0 = 默认", "0 = default"), min=0, max=65535),
+    _field("aqara_enabled", "select", "auto", "hubs", _l("Aqara 网关", "Aqara hubs"),
+           _l("自动:发现或填写了网关时开启", "Auto: on when a hub is found or entered"), options=_TRI_OPTS),
+    _field("aqara_hosts", "str", "", "hubs", _l("Aqara 网关地址", "Aqara hub addresses"),
+           _l("自动发现之外再加的网关,逗号分隔", "Hubs to add besides the ones found, comma separated"),
+           placeholder="10.0.0.6, 10.0.0.7"),
+    _field("aqara_lan_password", "str", "", "hubs", _l("Aqara 局域网密钥", "Aqara LAN key"),
+           _l("米家/Aqara App 里的局域网通信密码;留空则只读",
+              "The LAN protocol password from the app; empty = read only"), secret=True),
     *(_field(k, "select", "auto", sec, lab, options=_TRI_OPTS)
       for k, (lab, sec) in _TRANSPORT_LABELS.items() if sec != "hubs"),
     _field("poll_interval", "int", 60, "paths", _l("轮询间隔(秒)", "Poll interval (s)"),
@@ -131,6 +139,8 @@ SCHEMA: list[dict[str, Any]] = [
 ]
 SCHEMA_KEYS = frozenset(f["key"] for f in SCHEMA)
 SECRET_KEYS = ("ble_bindkeys",)
+MAX_AQARA_HOSTS = 16
+MAX_AQARA_PASSWORD = 64
 ACCEPTED_KEYS = SCHEMA_KEYS | set(SECRET_KEYS)
 
 
@@ -148,6 +158,10 @@ def flat_options(stored: dict[str, Any] | None) -> dict[str, Any]:
     out["xiaomihub_port"] = int(o["xiaomihub"].get("mqtt_port") or 0)
     for k in ("poll_interval", "cloud_region", "ble_local_radio", "hide_non_standard", "log_level"):
         out[k] = o[k]
+    aq = o.get("aqara") if isinstance(o.get("aqara"), dict) else {}
+    out["aqara_enabled"] = _TRI_NAME.get(aq.get("enabled"), "auto")
+    out["aqara_hosts"] = ", ".join(h for h in aq.get("hosts") or () if isinstance(h, str))
+    out["aqara_lan_password"] = MASK if aq.get("lan_password") else ""
     router = o.get("router") if isinstance(o.get("router"), dict) else {}
     for key, (name, typ, dflt, lo, hi) in ROUTER_FIELDS.items():
         v = router.get(name, dflt)
@@ -220,6 +234,28 @@ def _tri(v: Any, what: str) -> bool | None:
     raise SettingsError(f"{what} must be auto, on or off")
 
 
+def _hosts(v: Any, what: str) -> list[str]:
+    if isinstance(v, str):
+        items = [x.strip() for x in v.replace(" ", ",").split(",")]
+    elif isinstance(v, list):
+        items = [x.strip() if isinstance(x, str) else None for x in v]
+    elif v is None:
+        items = []
+    else:
+        raise SettingsError(f"{what} must be a list of hosts")
+    out: list[str] = []
+    for h in items:
+        if h == "":
+            continue
+        if h is None or not host_ok(h):
+            raise SettingsError(f"invalid host in {what}")
+        if h not in out:
+            out.append(h)
+    if len(out) > MAX_AQARA_HOSTS:
+        raise SettingsError(f"at most {MAX_AQARA_HOSTS} hosts")
+    return out
+
+
 def norm_mac(mac: Any) -> str:
     if not isinstance(mac, str) or not _MAC.match(mac):
         raise SettingsError("invalid MAC address")
@@ -276,6 +312,16 @@ def apply_flat(new: Any, stored: dict[str, Any] | None) -> dict[str, Any]:
             if v not in LOG_LEVELS:
                 raise SettingsError("invalid log level")
             out[k] = v
+        elif k in ("aqara_enabled", "aqara_hosts", "aqara_lan_password"):
+            aq = out["aqara"] = dict(out.get("aqara") if isinstance(out.get("aqara"), dict) else {})
+            if k == "aqara_enabled":
+                aq["enabled"] = _tri(v, k)
+            elif k == "aqara_hosts":
+                aq["hosts"] = _hosts(v, k)
+            elif v != MASK:                 # the mask keeps the stored key
+                if not isinstance(v, (str, type(None))) or len(v or "") > MAX_AQARA_PASSWORD:
+                    raise SettingsError("invalid Aqara LAN key")
+                aq["lan_password"] = (v or "").strip()
         elif k in ROUTER_FIELDS:
             name, typ, dflt, lo, hi = ROUTER_FIELDS[k]
             router = out["router"] = dict(out.get("router") if isinstance(out.get("router"), dict) else {})

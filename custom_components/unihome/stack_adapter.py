@@ -57,6 +57,7 @@ def to_stack_options(options: Mapping[str, Any]) -> dict[str, Any]:
     """HA config-entry options (see const.DEFAULT_OPTIONS) -> ``build_stack`` options."""
     from unihome.stack import DEFAULT_XIAOMIHUB_HOST, DEFAULT_XIAOMIHUB_PORT
 
+    from .aqara import platform_options
     from .settings import router_overrides
 
     transports: dict[str, Any] = {}
@@ -77,6 +78,7 @@ def to_stack_options(options: Mapping[str, Any]) -> dict[str, Any]:
         "gateways": gateways,
         "ble": {"enabled": True, "local_radio": bool(options.get("ble_local_radio"))},
         "router": router_overrides(dict(options)),
+        "platforms": platform_options(options),
     }
 
 
@@ -136,6 +138,8 @@ async def async_reload_spec_patches(loader: Any) -> int | None:
 def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any,
                    overrides: Any = None, probe: Any = None, config_dir: str | None = None) -> Any:
     from unihome.account_providers import ha_xiaomi_home_ca_paths
+
+    from .aqara import lan_password
     from unihome.stack import Providers
 
     try:
@@ -151,6 +155,7 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
         spec_loader=spec_loader,
         overrides=overrides,
         root_ca_paths=tuple(ha_xiaomi_home_ca_paths(config_dir)) if config_dir else (),
+        aqara_lan_passwords=lan_password(options),
     )
 
 

@@ -693,7 +693,10 @@ class UniHomeRuntime:
             gateways.append({"host": g.get("host"), "name": g.get("model_class") or g.get("host"),
                              "model": model, "rooted": True, "state": r.get("state") or "idle",
                              "devices": r.get("devices")})
-        return {"xiaomihub": xh, "central": central, "gateways": gateways}
+        from .aqara import hub_rows
+
+        aqara = hub_rows(opts, list(getattr(self.stack, "platforms", None) or []))
+        return {"xiaomihub": xh, "central": central, "gateways": gateways, "aqara": aqara}
 
     def status_payload(self) -> dict[str, Any]:
         """``unihome/status`` (docs/ui.md)."""
