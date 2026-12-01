@@ -498,3 +498,12 @@ async def test_tight_path_stall_still_cut_by_adaptive_timeout(bus):
     assert await do(r, "read") is K.MIIO_LAN
     assert time.monotonic() - t0 < 1.0
     assert r.metrics("d1")["xiaomihub"]["timeout"] == 1
+
+
+def test_tail_shorter_than_hedge_delay_is_not_a_tail(bus):
+    cfg = RouterConfig(hedge_min_delay=0.005)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg)
+    _tight(r, hub, n=95, ms=0.01)
+    for _ in range(5):
+        r._ostats("xiaomihub", "d1", "read").add_latency(1.0)    # 100 x p50 but 1 ms < 5 ms
+    assert not r._has_tail(hub, "d1")

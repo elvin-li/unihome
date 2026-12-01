@@ -429,7 +429,8 @@ class TransportRouter:
         return cands
 
     def _has_tail(self, t: Transport, did: str) -> bool:
-        """False only when ``t``'s reads for ``did`` are measured and tightly spread."""
+        """False only when ``t``'s reads for ``did`` are measured and their p99 is within
+        ``hedge_tail_ratio`` x p50 or within the hedge delay (a hedge could not fire)."""
         c = self.config
         if c.hedge_tail_ratio <= 0:
             return True
@@ -437,7 +438,8 @@ class TransportRouter:
         if ps is None or ps.samples < c.timeout_min_samples:
             return True
         p50, p99 = ps.p50() or 0.0, ps.p99() or 0.0
-        return p99 > c.hedge_tail_ratio * p50
+        # a tail that never outlasts the hedge delay would never fire a hedge either
+        return p99 > c.hedge_tail_ratio * p50 and p99 > self._hedge_delay(t, did) * 1000.0
 
     def _may_hedge(self, t: Transport) -> bool:
         return self.config.hedge_to_cloud or not is_cloud(t.kind)
