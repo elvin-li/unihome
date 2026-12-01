@@ -5,11 +5,18 @@ Started 2026-12-01 ~12:40 CST. User: 「MQTT这些要用户没有感知的直接
 ## Rules for every round
 * Product = HA custom integration `custom_components/unihome` (HACS), full stack in HA,
   one sidebar panel, one-step config flow (see docs/lanes/UI_CONFIG.md).
-* MQTT is invisible to the user: no MQTT field anywhere. The integration finds and wires it:
-  1. Reuse HA's own MQTT integration config entry (broker/user/pass) when present.
-  2. Else probe xiaomihub's broker on known hosts/ports (read/subscribe only).
-  3. Else the integration runs a tiny embedded broker on 127.0.0.1 for local hubs only.
-  Turning on the xiaomihub MQTT bridge is offered as ONE button in the panel, never silent.
+* The link to local hubs is invisible to the user and need NOT be MQTT. User (12:45):
+  「也不一定用mqtt,就是延迟最小,最节约资源的方式」. Pick per link the lowest-latency,
+  lowest-resource channel, automatically, no user field:
+  1. Same host: Unix domain socket or loopback, persistent stream, length-prefixed binary
+     or compact JSON lines, push both ways, no broker in between.
+  2. LAN: one persistent TCP (or UDP for fire-and-forget) connection straight to the hub,
+     no broker hop; keepalive only when idle.
+  3. MQTT only as a fallback when the hub offers nothing else (existing xiaomihub bridge or
+     HA's own MQTT entry, reused, never a new broker).
+  xiaomihub gets a small native "unihome link" endpoint (in the xiaomihub repo, later round,
+  user-approved deploy only) so UniHome can skip MQTT. Measure: p50/p99 latency, CPU, RSS per channel.
+  Enabling anything on xiaomihub is ONE button in the panel, never silent.
 * Safety: no packet to 192.168.1.0/24, 192.168.1.202 or the live xiaomihub during dev.
   Root/device writes default dry-run. Never advertise mDNS. Never push main of other repos.
 * Lanes run in worktrees under /Volumes/PhotoVault/ai-offload/unihome-lanes/<lane>,
@@ -24,7 +31,7 @@ Started 2026-12-01 ~12:40 CST. User: 「MQTT这些要用户没有感知的直接
 | B1 | Fix gwroot 3 failing tests, finish rooted gateway (WIP 7c6bab4) | gwroot | todo |
 | B2 | Finish `unihome/stack.py` build_stack + daemon tests (WIP e5a3155) | stack | todo |
 | B3 | Merge HA lane; wire stack into HA integration | ha | running |
-| B4 | Invisible MQTT auto-config (3-step chain above) + tests | mqttauto | todo |
+| B4 | Invisible auto link: fastest, lightest channel per hub (UDS > direct TCP/UDP > MQTT fallback) + benchmarks | link | todo |
 | B5 | Contract: TransportKind.BLE, Transport.ping(), TransportHealth.state, AccountSnapshot in types | integrator | todo |
 | B6 | Hub accepts router partial failures (code -1), Hub re-publishes entity-level updates | core | todo |
 | B7 | Cloud account sync -> tokens, bindkeys, central cert, rooms->areas, all automatic | wiring | todo |

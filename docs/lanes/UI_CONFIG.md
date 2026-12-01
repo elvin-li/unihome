@@ -1,28 +1,33 @@
-# User decision 2026-12-01: ONE interface, all features, simplest config
+# User decisions 2026-12-01 (latest wins)
 
-## One interface
-* The ONLY UI is the UniHome web panel served by the daemon (`unihome/daemon/web/`, one
-  port, default 8099). In HAOS the same panel is the add-on's ingress sidebar panel.
-  No second UI anywhere: no HA options flow, no separate LuCI/geek page, no CLI-only feature.
-* The panel covers everything: devices + live control, rooms, transport status and
-  latency per device, cloud login (QR code / OAuth), rooted-gateway wizard (shows the
-  dry-run plan, real run only after the user types the confirm word), xiaomihub link,
-  central hub link, BLE bindkeys, logs, settings.
-* Static, no build step: one `index.html` + one ES module JS + one CSS, vanilla, < 150 KB,
-  served by aiohttp. Live updates over one WebSocket `/api/ws`. Chinese first, English too.
-* The HA integration (`custom_components/unihome`) is a thin client of the daemon over
-  that WebSocket/HTTP API: it creates entities, nothing else. Config flow = zero fields
-  when the daemon is auto-found (HA add-on hostname, zeroconf `_unihome._tcp`, or
-  127.0.0.1:8099); one URL field only as fallback. No options flow; it links to the panel.
+## 3. UniHome is a Home Assistant (HAOS) integration  <- latest, overrides 1
+User: 「这是个haos的集成,这样才能够方便接入所有设备」.
+* The product is `custom_components/unihome`, installable by HACS, running the WHOLE
+  stack inside HA: bus + all transports + router + core Hub, in HA's event loop.
+  No separate daemon is needed for HA users.
+* Devices become HA entities directly from the core entity descriptions.
+* The standalone daemon (`unihome/daemon/`) stays only as an optional non-HA runner,
+  reusing the same stack builder. It has NO UI of its own and is low priority.
 
-## Simplest config
-* Zero required fields. First start works with an empty config.
-* Auto-detect, read-only and safe: xiaomihub MQTT on loopback/configured host, central hub
-  via mDNS browse (browse only, never advertise), rooted gateways via the wizard.
-* One cloud login fills in: device list, rooms, miio tokens, bindkeys, and the central hub
-  client cert. The user never types a token.
-* Every setting has a default. Settings are edited in the panel and stored by the daemon
-  in ONE file `/config/unihome.json` (atomic write, 0600). YAML is not needed; drop the
-  hand-written YAML parser if one exists, keep JSON plus env overrides.
-* Transports turn on by themselves when their source is found; the user can switch one off
-  in the panel.
+## 1. One interface (adjusted by 3)
+* The ONLY UniHome UI is one sidebar panel that the integration registers inside HA
+  (`custom_components/unihome/frontend/`: vanilla `unihome-panel.js` web component,
+  no build step, < 150 KB), talking to HA's WebSocket API through commands the
+  integration registers (`unihome/devices`, `unihome/status`, `unihome/cloud_login_start`,
+  `unihome/cloud_login_poll`, `unihome/root_detect`, `unihome/root_plan`,
+  `unihome/root_execute` (needs confirm word), `unihome/settings_get`, `unihome/settings_set`,
+  `unihome/logs`, and a subscription `unihome/subscribe` for live updates).
+* The panel covers: devices + per-device path and latency, cloud login (QR / OAuth),
+  rooted-gateway wizard (dry-run plan; real run only after the user types the confirm word),
+  xiaomihub link, central hub link, BLE bindkeys, logs, settings.
+* No options flow with many fields. No CLI-only or LuCI-only feature.
+  Chinese first, English too.
+
+## 2. Simplest config
+* Config flow: one step. Choose "cloud login" (QR code) or "local only". Nothing else.
+* Auto-detect, read-only and safe: xiaomihub MQTT on its known host/ports, central hub
+  via mDNS browse (HA zeroconf; browse only, never advertise), rooted gateways via the wizard.
+* One cloud login fills in: device list, rooms (-> HA areas), miio tokens, bindkeys,
+  central-hub client cert. The user never types a token.
+* Every setting has a default; settings live in the config entry `options` and are edited
+  only from the panel. Transports turn on by themselves when their source is found.
