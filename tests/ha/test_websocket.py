@@ -181,60 +181,53 @@ async def test_settings_rejects_bad_input(hass, loaded, ws, bad):
 
 # ------------------------------------------------------------------ path pin
 
-class PinRouter:
-    def __init__(self, router):
-        self._r = router
-        self.calls = []
-
-    def __getattr__(self, name):
-        return getattr(self._r, name)
-
-    def pin(self, did, kind):
-        self.calls.append((did, kind))
-
-    def snapshot(self, dids=None):
-        snap = self._r.snapshot(dids)
-        for did in snap:
-            pinned = [k for d, k in self.calls if d == did]
-            snap[did]["pinned"] = pinned[-1].value if pinned and pinned[-1] else None
-        return snap
-
-
 async def test_path_set_pins_through_router_without_reload(hass, loaded, ws):
     entry = loaded
     rt = entry.runtime_data
-    _, _, err = await ws("unihome/path_set", did="1001", path="xiaomihub")
-    assert err[0] == "not_supported"          # core router without pin()
-    rt.stack.router = PinRouter(rt.stack.router)
+    router = rt.stack.router
     _, _, res = await ws("unihome/path_set", did="1001", path="xiaomihub")
     assert res == {"did": "1001", "path": "xiaomihub"}
     await hass.async_block_till_done()
-    assert rt.stack.router.calls == [("1001", TransportKind.XIAOMIHUB)]
+    assert router.pinned("1001") == "xiaomihub"
+    assert router.snapshot(["1001"])["1001"]["pinned"] == "xiaomihub"
     assert entry.options["pins"] == {"1001": "xiaomihub"}
     assert hass.config_entries.reloads == 0
     _, _, devs = await ws("unihome/devices")
     assert next(d for d in devs["devices"] if d["did"] == "1001")["pinned"] == "xiaomihub"
     _, _, res = await ws("unihome/path_set", did="1001", path=None)
     assert res == {"did": "1001", "path": None}
-    assert rt.stack.router.calls[-1] == ("1001", None) and entry.options["pins"] == {}
+    assert router.pinned("1001") is None and entry.options["pins"] == {}
+    _, _, devs = await ws("unihome/devices")
+    assert next(d for d in devs["devices"] if d["did"] == "1001")["pinned"] is None
     _, _, err = await ws("unihome/path_set", did="1001", path="cloud_http")
     assert err[0] == "invalid_path"
     _, _, err = await ws("unihome/path_set", did="nope", path=None)
     assert err[0] == "not_found"
 
 
-async def test_pins_are_reapplied_after_reload(hass, harness):
-    from unihome.router import TransportRouter
+async def test_path_set_without_router_pin_is_not_supported(hass, loaded, ws):
+    class NoPin:
+        def __init__(self, router):
+            self._r = router
 
-    calls = []
-    TransportRouter.pin = lambda self, did, kind: calls.append((did, kind))
-    try:
-        harness.add(TransportKind.XIAOMIHUB, [light_info()])
-        harness.probe_open.add(("127.0.0.1", 1883))
-        await harness.setup(options={"pins": {"1001": "xiaomihub"}})
-        assert calls == [("1001", TransportKind.XIAOMIHUB)]
-    finally:
-        del TransportRouter.pin
+        def __getattr__(self, name):
+            if name == "pin":
+                raise AttributeError(name)
+            return getattr(self._r, name)
+
+    rt = loaded.runtime_data
+    rt.stack.router = NoPin(rt.stack.router)
+    _, _, err = await ws("unihome/path_set", did="1001", path="xiaomihub")
+    assert err[0] == "not_supported"
+
+
+async def test_pins_are_reapplied_after_reload(hass, harness):
+    harness.add(TransportKind.XIAOMIHUB, [light_info()])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    entry = await harness.setup(options={"pins": {"1001": "xiaomihub"}})
+    router = entry.runtime_data.stack.router
+    assert router.pinned("1001") == "xiaomihub"
+    assert router.snapshot(["1001"])["1001"]["pinned"] == "xiaomihub"
 
 
 # ------------------------------------------------------------------ cloud login

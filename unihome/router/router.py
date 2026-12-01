@@ -19,6 +19,10 @@ Semantics callers can rely on:
   transport call (last value per key wins). Writes to one device are
   serialised. Reads and actions on a device wait for its pending writes.
 * Identical in-flight ``get_props`` for a device share one transport call.
+* ``pin(did, path)`` makes one path the first choice for a device, ahead of the
+  priority and latency ordering. The other paths stay as fallbacks, so a failing
+  pinned path still fails over and an open circuit is still skipped. A pin on a
+  path that cannot reach the device is kept but has no effect until it can.
 """
 from __future__ import annotations
 
@@ -86,6 +90,7 @@ class TransportRouter:
         self._reads: dict[tuple[str, tuple[PropKey, ...]], asyncio.Task] = {}
         self._open_batch: dict[str, _WriteBatch] = {}   # accepting writes
         self._last_batch: dict[str, _WriteBatch] = {}   # tail of the per-did chain
+        self._pins: dict[str, str] = {}                  # did -> path name
         self._unsub = bus.subscribe(AVAILABILITY, self._on_availability)
 
     # ------------------------------------------------------------ setup
@@ -101,6 +106,37 @@ class TransportRouter:
 
     def name_of(self, t: Transport) -> str:
         return self._names[id(t)]
+
+    # ------------------------------------------------------------ pins
+    def _resolve_path(self, path: TransportKind | str) -> str:
+        names = [self.name_of(t) for t in self._transports]
+        if isinstance(path, TransportKind):
+            for t in self._transports:
+                if t.kind == path:
+                    return self.name_of(t)
+            raise ValueError(f"no transport of kind {path.value}")
+        if isinstance(path, str):
+            if path in names:
+                return path
+            try:
+                return self._resolve_path(TransportKind(path))
+            except ValueError:
+                pass
+        raise ValueError(f"unknown path {path!r}")
+
+    def pin(self, did: str, path: TransportKind | str | None) -> None:
+        """Pin ``did`` to one path (a path name such as ``xiaomihub#2`` or a kind), or unpin.
+
+        A kind means the first transport of that kind. Raises ``ValueError`` for
+        a path the router does not have.
+        """
+        if path is None:
+            self._pins.pop(did, None)
+            return
+        self._pins[did] = self._resolve_path(path)
+
+    def pinned(self, did: str) -> str | None:
+        return self._pins.get(did)
 
     async def start(self) -> None:
         res = await asyncio.gather(*(t.start() for t in self._transports), return_exceptions=True)
@@ -183,6 +219,16 @@ class TransportRouter:
         ratio = self.config.faster_ratio
         ordered: list[Transport] = []
         remaining = usable
+        pin = self._pins.get(did)
+        if pin is not None:
+            for group in (usable, blocked):
+                for i, t in enumerate(group):
+                    if self.name_of(t) == pin:
+                        group.insert(0, group.pop(i))
+                        break
+            if remaining and self.name_of(remaining[0]) == pin:
+                ordered.append(remaining[0])
+                remaining = remaining[1:]
         while remaining:
             best = remaining[0]
             rb = self._latency(best, did)
@@ -518,12 +564,15 @@ class TransportRouter:
 
         ``dids`` defaults to every device the router has routed so far.
         ``{did: {"path": name | None, "kind": str | None, "p50_ms", "p95_ms",
-        "circuit": "closed"|"open"|"half_open"|None, "fallbacks": [names]}}``.
+        "circuit": "closed"|"open"|"half_open"|None, "fallbacks": [names],
+        "pinned": name | None}}``.
         Sync and I/O-free, safe to call from a web handler.
         """
         if dids is None:
             seen: dict[str, None] = {}
             for _, d in list(self._path_stats) + list(self._breakers):
+                seen.setdefault(d, None)
+            for d in self._pins:
                 seen.setdefault(d, None)
             dids = seen
         out: dict[str, dict[str, Any]] = {}
@@ -539,6 +588,7 @@ class TransportRouter:
                 "p95_ms": ps.p95() if ps else None,
                 "circuit": (br.state.value if br else BreakerState.CLOSED.value) if best else None,
                 "fallbacks": [self.name_of(t) for t in cands[1:]],
+                "pinned": self._pins.get(did),
             }
         return out
 
