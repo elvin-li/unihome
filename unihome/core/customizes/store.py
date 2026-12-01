@@ -26,10 +26,22 @@ def _specificity(pattern: str, model: str) -> int | None:
     return None
 
 
+def _union(a: list[Any], b: list[Any]) -> list[Any]:
+    """``a`` then the items of ``b`` not already in it."""
+    try:
+        return list(dict.fromkeys([*a, *b]))
+    except TypeError:          # dict items (append_converters): compare by value, own copies
+        out: list[Any] = []
+        for x in (*a, *b):
+            if x not in out:
+                out.append(x)
+        return json.loads(json.dumps(out))
+
+
 def _merge_opts(into: dict[str, Any], new: Mapping[str, Any]) -> None:
     for k, v in new.items():
         if isinstance(v, list) and isinstance(into.get(k), list) and k not in _REPLACE_LISTS:
-            into[k] = list(dict.fromkeys([*into[k], *v]))
+            into[k] = _union(into[k], v)
         else:
             into[k] = json.loads(json.dumps(v)) if isinstance(v, (list, dict)) else v
 
