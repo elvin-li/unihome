@@ -4,5 +4,5 @@
 .pytest_cache
 tests
 docs
-*.local.yaml
+*.local.json
 secrets*

@@ -4,7 +4,7 @@
 # Secrets are passed through the environment only and never echoed.
 set -euo pipefail
 
-CONFIG=/config/unihome.yaml
+CONFIG=/config/unihome.json
 
 export UNIHOME_LOG_LEVEL="$(bashio::config 'log_level')"
 export UNIHOME_HTTP_PORT="$(bashio::config 'http_port')"
@@ -31,10 +31,6 @@ else
     bashio::log.warning "No MQTT broker configured or provided by the Supervisor."
 fi
 
-if [ ! -f "${CONFIG}" ]; then
-    bashio::log.info "Creating ${CONFIG} from the example; edit it to choose transports."
-    cp /usr/share/unihome/config.example.yaml "${CONFIG}"
-fi
-
+# ${CONFIG} is optional: an absent file means defaults plus the environment above.
 bashio::log.info "Starting UniHome"
 exec unihome run --config "${CONFIG}"

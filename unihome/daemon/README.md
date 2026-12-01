@@ -1,7 +1,7 @@
 # unihome daemon (standalone service, no Home Assistant needed)
 
 ```
-unihome run -c /config/unihome.yaml        # start (add --demo for in-memory fake devices)
+unihome run -c /config/unihome.json        # start (add --demo for in-memory fake devices)
 unihome devices | get | set | action | latency   # clients of the daemon's HTTP API
 unihome root-plan --host <ip> --model <m>  # prints a dry-run plan, never connects
 ```
@@ -40,8 +40,8 @@ fields (the spec-to-entity map), `health()` returning `TransportHealth` rows, `l
 
 ## Configuration
 
-`config.example.yaml` is the reference. YAML is a documented subset (no anchors, no multi-line scalars);
-`.json` files work too. Environment overrides file values: `UNIHOME_MQTT_{HOST,PORT,USERNAME,PASSWORD}`,
+One JSON file (default `$UNIHOME_CONFIG`, else `/config/unihome.json`, else `./unihome.json`); every key is optional and a
+missing file means defaults. `ConfigStore` validates and writes it atomically (mode 0600). Environment overrides file values: `UNIHOME_MQTT_{HOST,PORT,USERNAME,PASSWORD}`,
 `UNIHOME_HTTP_{HOST,PORT,TOKEN}`, `UNIHOME_LOG_LEVEL`. Keep secrets in the environment.
 
 ## Safety
@@ -59,6 +59,6 @@ fields (the spec-to-entity map), `health()` returning `TransportHealth` rows, `l
   armv7 needs `--build-arg PIP_EXTRA_INDEX_URL=https://www.piwheels.org/simple` for `cryptography` wheels.
 * `addon/`: Home Assistant add-on (`config.yaml`, `build.yaml`, `run.sh`, `Dockerfile`). It runs on the
   host network, takes MQTT credentials from the Supervisor (or options), keeps the API on 127.0.0.1
-  unless `http_token` is set, and keeps the transport list in `/config/unihome.yaml` (add-on config dir).
+  unless `http_token` is set, and keeps the transport list in `/config/unihome.json` (add-on config dir).
   `image:` points at a prebuilt `ghcr.io/elvin-li/unihome-{arch}`; build with `addon/Dockerfile` from the repo root.
   The add-on image runs as root under s6 like other HA add-ons; the standalone image does not.

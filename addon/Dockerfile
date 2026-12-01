@@ -12,7 +12,6 @@ RUN python3 -m venv --system-site-packages /opt/unihome \
     && /opt/unihome/bin/pip install --no-cache-dir --no-deps /src \
     && rm -rf /src
 ENV PATH="/opt/unihome/bin:${PATH}"
-COPY unihome/daemon/config.example.yaml /usr/share/unihome/config.example.yaml
 COPY addon/run.sh /run.sh
 RUN chmod +x /run.sh
 CMD ["/run.sh"]
