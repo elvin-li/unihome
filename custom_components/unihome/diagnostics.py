@@ -89,6 +89,8 @@ def _device_row(rt: Any, did: str, *, detail: bool = False) -> dict[str, Any]:
         "ip": info.ip, "mac": info.mac, "token": info.token, "extra": dict(info.extra or {}),
         "sources": sorted(sa.kind_str(s) for s in rt.hub.sources(did)),
         "has_spec": rt.hub.spec_for(did) is not None,
+        # PARITY(xh): P1-10 what a "model not supported" report needs
+        "spec_error": (getattr(rt.hub, "spec_errors", None) or {}).get(did),
         "entities": rt.manager.by_device.get(did, 0),
         "route": rt.route(did),
         "path_metrics": rt.path_metrics(did),

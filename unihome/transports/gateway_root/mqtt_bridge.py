@@ -20,6 +20,7 @@ import random
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
 from unihome.core.types import (
@@ -249,6 +250,19 @@ class GatewayRootTransport(Transport):
         await self.bridge.stop()
         self.health.connected = False
         self.health.state = "idle"
+
+    # -- gateway control (PARITY P1-2) --------------------------------------
+    async def control(self, action: str, *, did: str | None = None, seconds: int = 60,
+                      dry_run: bool = True, confirm: str | None = None, root_word: str | None = None,
+                      shell: Any = None) -> dict[str, Any]:
+        """Pair / stop pairing / remove a child / reboot; a plan unless confirmed (see .control)."""
+        from . import control as ctl
+
+        p = ctl.plan(action, self.config.host, did=did, seconds=seconds,
+                     zigbee_send_topic=self.config.zigbee_send_topic)
+        publish = self.bridge.publish if self.bridge.connected else None
+        return await ctl.execute(p, dry_run=dry_run, confirm=confirm, root_word=root_word,
+                                 publish=publish, shell=shell)
 
     # -- discovery ---------------------------------------------------------
     async def list_devices(self) -> list[DeviceInfo]:

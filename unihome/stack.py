@@ -413,6 +413,12 @@ class Stack:
             shared = {k: v for k, v in base.items() if k != "gateways"}
             # each instance sees its own gateway flat and as ``gateways: [gw]`` (older factories)
             instances = [{**shared, **dict(gw), "gateways": [dict(gw)]} for gw in base["gateways"]]
+        elif kind is TransportKind.CENTRAL_MIPS and len(base.get("hubs") or ()) > 1 and not base.get("host"):
+            # PARITY(xh): P1-9 several central hubs: one router path each, so a device both
+            # hubs proxy fails over to the other hub inside one request (xh binds one hub)
+            shared = {k: v for k, v in base.items() if k != "hubs"}
+            instances = [{**shared, "hubs": [dict(h)], "host": h.get("host"), "port": h.get("port")}
+                         for h in base["hubs"]]
         else:
             instances = [base]
         factory = self.parts.factories.get(kind, default_factory)

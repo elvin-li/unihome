@@ -11,12 +11,12 @@ Snapshot audited:
 | AlexxIT/XiaomiGateway3 | 4.3.0, `65f7249` (2026-10-15) | MIT | README, DEVICES.md, code |
 | al-one/hass-xiaomi-miot | 1.1.6, `8ac4df7` (2026-11-19) | Apache-2.0 | README, services.yaml, code |
 | XiaoMi/ha_xiaomi_home | v0.5.0, `75b3acb` (2026-09-28) | Xiaomi non-commercial, HA only | README, CHANGELOG, translation keys, file layout. **Behaviour only is described here; no code, comments or text were copied.** |
-| UniHome | `main` at `64f02c8` | ours | all of `unihome/`; 401 tests pass, 1 skipped |
+| UniHome | `lane/r5-xd` at R5 (2026-12-01) | ours | all of `unihome/` and `custom_components/unihome/`; full suite green |
 
 Legend for the matrix: **Y** supported, **P** partial, **N** missing, **-** not applicable.
-"UniHome today" means `main` at the commit above. The HA integration (`custom_components/unihome/`),
-the panel, the platform plugin API and the customizes port are R1 lanes still in flight and are
-counted as **N** until merged.
+"UniHome today" columns were refreshed in round R5 (lane xd, 2026-12-01) against the code: the HA
+integration, panel, customizes port and the R4/R5 parity items are merged and counted. Section
+1 and the upstream columns still describe the R1 audit snapshots.
 
 ---
 
@@ -137,10 +137,10 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 
 | Feature | XG3 | miot | xiaomi_home | UniHome today | Gap | Target module | How UniHome beats it |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Stock-gateway local push (in-gateway MQTT) | Y | N | N | Y `gateway_root` (MQTT bridge, Zigbee + BLE decode) | per-model converters, Matter, Mesh topics, openmiio-style heartbeat | `transports/gateway_root`, `platforms` | same push path plus router failover to central/cloud when the gateway drops |
+| Stock-gateway local push (in-gateway MQTT) | Y | N | N | Y `gateway_root` (MQTT bridge, per-model XG3 Zigbee converters, BLE decode) | Matter, openmiio-style heartbeat | `transports/gateway_root`, `platforms` | same push path plus router failover to central/cloud when the gateway drops |
 | Enable shell on gateway (telnet) | Y automatic | N | N | P plan + gated execute for MGW1, MGW2, Aqara hub, router hub | no keep-alive re-enable after reboot; key retrieval for newer fw | `transports/gateway_root/root.py` | explicit plan + confirm word (never silent), re-enable only after user consent |
-| Central hub local TLS MQTT | N | N | Y (CN) | Y `central_mips` (mDNS browse only, mutual TLS) | cert issue via OAuth login wired to UI | `central_mips`, `cloud/account.py`, `ha` | auto-picked when present, measured latency, never advertises |
-| miio LAN UDP | N | Y | P (IP devices) | Y `miio_lan` (batched, adaptive polling, legacy `get_prop` map) | miio->miot map data (142 models), LAN model list | `miio_lan`, `customizes` | one shared socket, 16-prop batches, push sources preferred |
+| Central hub local TLS MQTT | N | N | Y (CN) | Y `central_mips` (mDNS browse only, mutual TLS, cert issued at QR login, renewal, one router path per hub) | - | `central_mips`, `cloud/account.py`, `ha` | auto-picked when present, measured latency, never advertises |
+| miio LAN UDP | N | Y | P (IP devices) | Y `miio_lan` (batched, adaptive polling, LAN push subscribe, legacy `get_prop` + setters from the miio->miot data) | templated legacy reads/writes (Jinja shapes) not ported | `miio_lan`, `customizes` | one shared socket, 16-prop batches, push sources preferred |
 | Cloud HTTP | P (tokens only) | Y | Y | Y `cloud/http_transport` (OAuth + RC4) | - | `cloud` | used only as last resort by the router |
 | Cloud MQTT push | N | N | Y | Y `cloud/mqtt_transport` | - | `cloud` | push for cloud-only devices, beats miot polling |
 | Local xiaomihub link | N | N | N | Y `xiaomihub` (MQTT) | binary fast link (R1 `link` lane) | `transports/xiaomihub/link` | Unix socket / TCP frames, lowest latency path |
@@ -148,15 +148,15 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 | BLE Mesh | via gateway | cloud | via central hub | P `ble/mesh.py` (keys, decrypt, vendor model) | Mesh device catalog (284 in XG3), Mesh groups | `ble`, `platforms` | direct Mesh decode without a gateway |
 | Zigbee via ZHA / z2m (EZSP socket) | Y | N | N | N | expose gateway radio (socket 8888) helper | `gateway_root` | P2: document only, ZHA does the rest |
 | Matter on MGW2 | Y (2 models) | N | N | N | Matter topic decode | `gateway_root` | P2 |
-| Per-device path choice and failover | N (fixed) | P (manual local/cloud flags) | P (auto vs cloud) | Y `router` (latency ranked, breaker, failover) | UI to pin a path | `panel`, `ha` | automatic, measured, per device; unique to UniHome |
-| Multiple gateways, merged BLE/Mesh | Y | - | - | P (bus merges sources by did) | per-gateway RSSI / last seen | `core/hub.py`, `ble` | merge across gateways, proxies and hub |
-| Multiple Xiaomi accounts | N (one cloud entry) | Y | Y | P (one account per stack) | multi-account in config | `stack.py`, `ha` | one stack, devices merged by did across accounts |
+| Per-device path choice and failover | N (fixed) | P (manual local/cloud flags) | P (auto vs cloud) | Y `router` (latency ranked, breaker, failover) + panel Switch path (pins) | - | `panel`, `ha` | automatic, measured, per device; unique to UniHome |
+| Multiple gateways, merged BLE/Mesh | Y | - | - | Y (bus merges by did; one router path per rooted gateway and per central hub) | RSSI per receiver only where the receiver reports it | `core/hub.py`, `ble` | merge across gateways, proxies and hub |
+| Multiple Xiaomi accounts | N (one cloud entry) | Y | Y | Y (several accounts in one entry, devices merged by did) | - | `stack.py`, `ha` | one stack, devices merged by did across accounts |
 
 ### 2.2 Supported hubs and gateways
 
 | Gateway | XG3 | miot | xiaomi_home | UniHome today | Gap | Target | Beat |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Multimode Gateway (mgl03) | Y | cloud entity | via cloud | P root plan + bridge | converters, buzzer, alarm, firmware lock, pairing | `gateway_root`, `platforms` | same + failover |
+| Multimode Gateway (mgl03) | Y | cloud entity | via cloud | P root plan + bridge + converters + pair/remove/reboot (dry-run first) | buzzer, alarm, firmware lock | `gateway_root`, `platforms` | same + failover |
 | Multimode Gateway 2 CN/EU | Y | cloud entity | via cloud | P root plan | Matter, converters | `gateway_root` | same |
 | Aqara Hub E1 CN/EU | Y | cloud entity | via cloud | P root plan | converters | `platforms` (Aqara) | same |
 | Aqara M1S/M2/M3/G2H/G3 | N | cloud | cloud | N | Aqara platform (R1 `platforms` lane) | `platforms/aqara` | covers hubs XG3 refuses |
@@ -169,52 +169,52 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 | Feature | XG3 | miot | xiaomi_home | UniHome today | Gap | Target | Beat |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Any MIoT spec device (spec engine) | N | Y | Y | Y `core/spec.py` + `core/entities.py` (23 service -> platform rules, generic leftovers) | device-level rules (13 types in xiaomi_home), property device classes/units | `core/entities.py`, `customizes` | one spec engine for every transport |
-| Per-model customizations | 563 converters | 579 entries | 128 modify + 17 filter + 11 add | N (0) | port miot 579 (R1 `entities` lane), write our own spec patch data | `customizes`, `third_party/miot` | single data file, testable, editable in panel |
-| Legacy miio (non-MIoT) devices | N | Y (142 mapped) | N | P (legacy map hook, no data) | ship miio->miot maps | `customizes` | same, but faster LAN batching |
-| Xiaomi Zigbee (lumi) | Y 104 | cloud poll | via central/cloud | P generic `mi_spec` / `res_name` decode | per-model res maps, actions | `gateway_root/converters`, `platforms` | push with spec fallback |
+| Per-model customizations | 563 converters | 579 entries | 128 modify + 17 filter + 11 add | Y miot's 579 entries ported + own spec patch format (155 urns as facts from xh v0.5.0) | patch editor in the panel | `customizes`, `third_party/miot` | single data file, testable, editable in panel |
+| Legacy miio (non-MIoT) devices | N | Y (142 mapped) | N | Y 244 models mapped (data from miot, Apache-2.0); read + simple setters | templated reads/writes, models that need custom read commands | `customizes` | same, but faster LAN batching |
+| Xiaomi Zigbee (lumi) | Y 104 | cloud poll | via central/cloud | Y per-model res maps and actions (XG3 catalog, MIT) | - | `gateway_root/converters`, `platforms` | push with spec fallback |
 | Other-brand Zigbee | Y 42 | N | N | N | zigbee cluster converters | `platforms` | P2 |
-| Xiaomi BLE MiBeacon | Y 126 | cloud | N | P about 35 object ids decoded into a virtual spec | per-model catalog, entity naming | `ble`, `customizes` | radio-agnostic, no gateway needed |
-| Xiaomi BLE Mesh | Y 284 | cloud | via central | P crypto only | Mesh catalog, groups | `ble`, `platforms` | direct |
-| BLE locks (events, key ids) | Y | N | N | Y lock action + fingerprint events | entity + logbook | `ha` | - |
+| Xiaomi BLE MiBeacon | Y 126 | cloud | N | Y per-model MiBeacon entity sets (XG3 catalog) | - | `ble`, `customizes` | radio-agnostic, no gateway needed |
+| Xiaomi BLE Mesh | Y 284 | cloud | via central | P crypto + Mesh device and group catalog | Mesh control path without a gateway | `ble`, `platforms` | direct |
+| BLE locks (events, key ids) | Y | N | N | Y lock platform + method/key id events | - | `ha` | - |
 | Cameras | N | Y (cloud stream, motion clips) | N | N | camera entity | `ha`, `cloud` | P2 |
-| XiaoAI speakers | N | Y (TTS, execute, wake, conversation) | P (notify entity for spec actions) | P generic action call | speaker helpers | `ha`, `customizes` | P1 |
+| XiaoAI speakers | N | Y (TTS, execute, wake, conversation) | P (notify entity for spec actions) | P `intelligent_speaker` (play, execute, silent, wake_up) from the spec; notify entities | Mina API fallback, conversation sensor | `ha`, `customizes` | P1 |
 | IR remotes | N | Y (remote, IR AC, IR TV) | N (unsupported) | N | remote entity | `ha` | P2 |
-| Watches / trackers (location) | N | Y | Y | N | device_tracker + coord transform | `ha` | P2 |
+| Watches / trackers (location) | N | Y | Y | Y device_tracker from latitude/longitude, GCJ-02/BD-09 -> WGS-84 | xiaoxun cloud location API | `ha` | P2 |
 
 ### 2.4 Home Assistant platforms
 
-| Platform | XG3 | miot | xiaomi_home | UniHome core today | Gap | Target |
+| Platform | XG3 | miot | xiaomi_home | UniHome today | Gap | Target |
 | --- | --- | --- | --- | --- | --- | --- |
-| sensor / binary_sensor | Y | Y | Y | Y (core + daemon) | HA entity classes | `ha` |
-| switch / light | Y | Y | Y | Y (core + daemon) | HA entity classes | `ha` |
-| number / select / button | Y | Y | Y | Y (core + daemon) | HA entity classes | `ha` |
-| climate / fan / cover / humidifier | climate, cover | Y | Y | Y in core, N in daemon | HA entity classes | `ha` |
-| vacuum / lock / media_player | lock via sensors | Y | vacuum, media_player | Y in core | HA entity classes | `ha` |
-| event | N (action sensor) | N | Y | Y in core | HA entity classes | `ha` |
-| text | Y | Y | Y (action debug) | N | text for action debug | `core/entities.py`, `ha` |
-| time | N | Y | N | N | time entity | `core/entities.py` |
-| water_heater | N | Y | Y | N | water-heater rule | `core/entities.py` |
-| notify | N | N | Y | N | notify for actions with input (TTS) | `core/entities.py`, `ha` |
-| alarm_control_panel | Y (gateway alarm) | Y | N | N | gateway / security spec rule | `core/entities.py` |
+| sensor / binary_sensor | Y | Y | Y | Y HA platforms | - | `ha` |
+| switch / light | Y | Y | Y | Y HA platforms | - | `ha` |
+| number / select / button | Y | Y | Y | Y HA platforms | - | `ha` |
+| climate / fan / cover / humidifier | climate, cover | Y | Y | Y HA platforms | - | `ha` |
+| vacuum / lock / media_player | lock via sensors | Y | vacuum, media_player | Y HA platforms | - | `ha` |
+| event | N (action sensor) | N | Y | Y HA platform | - | `ha` |
+| text | Y | Y | Y (action debug) | Y | - | `core/entities.py`, `ha` |
+| time | N | Y | N | Y | - | `core/entities.py` |
+| water_heater | N | Y | Y | Y | - | `core/entities.py` |
+| notify | N | N | Y | Y (actions with string input) | - | `core/entities.py`, `ha` |
+| alarm_control_panel | Y (gateway alarm) | Y | N | Y (spec security rule) | gateway alarm | `core/entities.py` |
 | camera | N | Y | N | N | camera | `ha` |
 | remote | N | Y | N | N | IR remote | `ha` |
-| device_tracker | N | Y | Y | N | tracker | `ha` |
-| Device triggers | Y | N | N | N | triggers from spec events | `ha` |
+| device_tracker | N | Y | Y | Y | - | `ha` |
+| Device triggers | Y | N | N | Y (spec events, Zigbee/BLE/Mesh actions) | - | `ha` |
 | Daemon (no HA) via MQTT discovery | N | N | N | Y 7 components | add climate/fan/cover/... | `daemon` |
 
 ### 2.5 Services
 
 | Service | XG3 | miot | xiaomi_home | UniHome today | Gap | Target |
 | --- | --- | --- | --- | --- | --- | --- |
-| send_command (raw miio) | N | Y | N | P `miio_lan.request` | HA service | `ha` |
-| get / set property (siid/piid, by name) | N | Y | N | Y hub get/set with spec check | HA service + response | `ha` |
-| call_action | N | Y | P (action debug text, notify) | Y hub action | HA service + response | `ha` |
-| request cloud API | N | Y | N | P `CloudApi._call` | HA service, allow-list | `ha`, `cloud` |
-| get_token / get_bindkey | table in config flow | Y | N | P account sync fetches them | panel view (masked, copy) | `panel`, `ha` |
-| renew devices | reload | Y | options step | P account sync | service + panel button | `ha` |
+| send_command (raw miio) | N | Y | N | Y service (admin) | - | `ha` |
+| get / set property (siid/piid, by name) | N | Y | N | Y services with responses | by name | `ha` |
+| call_action | N | Y | P (action debug text, notify) | Y service with response | - | `ha` |
+| request cloud API | N | Y | N | Y service, allow-list (admin) | - | `ha`, `cloud` |
+| get_token / get_bindkey | table in config flow | Y | N | Y services (masked unless admin reveal) + panel keys page | - | `panel`, `ha` |
+| renew devices | reload | Y | options step | Y service (with response) | panel button | `ha` |
 | get_device_data (cloud history) | N | Y | N | N | cloud API | `cloud`, `ha` |
-| intelligent_speaker / xiaoai_wakeup | N | Y | P | N | speaker helper | `ha`, `cloud` |
-| Gateway commands (pair, force pair, remove, reboot, parent scan, reconfig, FTP) | Y | N | N | N | gateway control API | `gateway_root`, `panel` |
+| intelligent_speaker / xiaoai_wakeup | N | Y | P | Y `intelligent_speaker` (play, execute, wake_up) | Mina API fallback | `ha`, `cloud` |
+| Gateway commands (pair, force pair, remove, reboot, parent scan, reconfig, FTP) | Y | N | N | P `gateway_control` service: pair, stop, remove, reboot; dry-run preview by default | force pair, parent scan, reconfig, FTP, panel buttons | `gateway_root`, `panel` |
 | Firmware lock / EZSP flash | Y (mgl03) | N | N | N | P2, gated | `gateway_root` |
 | Buzzer / alarm trigger | Y | N | N | N | gateway alarm | `gateway_root` |
 | Mi Home scenes | N | history sensor only | N | N | scene list + run + history | `cloud`, `ha` |
@@ -223,37 +223,37 @@ Target modules: `ha` = `custom_components/unihome/`, `panel` = `custom_component
 
 | Feature | XG3 | miot | xiaomi_home | UniHome today | Gap | Target | Beat |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Login method | password (+captcha, 2FA) | password (+captcha, ticket, reauth) | OAuth2 browser | Y QR (legacy) and OAuth2 (`cloud/login.py`) | config-flow and panel wiring | `ha`, `panel` | scan a QR, no password typed |
+| Login method | password (+captcha, 2FA) | password (+captcha, ticket, reauth) | OAuth2 browser | Y QR in the config flow and the panel, OAuth2, reauth with QR | - | `ha`, `panel` | scan a QR, no password typed |
 | Regions | 6 | 7 (tw) | 6 | 6 (`cloud/regions.py`) | add `tw` if API supports it | `cloud` | - |
-| Local-only setup (no account) | host + token | host + token | N | Y (stack detects xiaomihub / central / miio list) | config-flow path | `ha` | zero fields when a local hub is found |
-| Number of entries needed | 2 (cloud + each gateway) | 1 per account or device | 1 per account | 1 (design) | `ha` | `ha` | one entry, links auto-configured |
-| Home / room / model / device filters | N | Y | Y (AND/OR) | N | filters in options + panel | `ha`, `panel` | live filter in panel |
-| Rooms -> HA areas | N | N | Y (naming rule) | P (rooms in account snapshot) | area assignment | `ha` | rooms from account or hub, no extra step |
+| Local-only setup (no account) | host + token | host + token | N | Y config-flow "local" (hubs detected) | - | `ha` | zero fields when a local hub is found |
+| Number of entries needed | 2 (cloud + each gateway) | 1 per account or device | 1 per account | 1 | - | `ha` | one entry, links auto-configured |
+| Home / room / model / device filters | N | Y | Y (AND/OR) | Y include/exclude, AND/OR, live, panel Import page | - | `ha`, `panel` | live filter in panel |
+| Rooms -> HA areas | N | N | Y (naming rule) | Y (room -> area, manual area kept) | naming rule option (P2-7) | `ha` | rooms from account or hub, no extra step |
 | Device-changed notification | N | N | Y | N | bus device events -> HA notification | `ha` | - |
-| GUI customizing | N | Y | P (few toggles) | N | per-device overrides in panel | `panel`, `customizes` | P1 |
+| GUI customizing | N | Y | P (few toggles) | P per-entity display options in the panel | per-device overrides editor | `panel`, `customizes` | P1 |
 | YAML device overrides | Y | Y | N | N | accept same options as data | `customizes` | - |
-| Hide non-standard entities / attribute filter | N | Y | Y | N | option | `ha` | default lean entity set |
+| Hide non-standard entities / attribute filter | N | Y | Y | Y option (default on) | - | `ha` | default lean entity set |
 | Polling interval / chunk size | N | Y | N | Y adaptive polling, batch 16 | expose override | `miio_lan` | adaptive by default |
-| Occupancy timeout, invert contact, default transition | Y | P | P (cover dead zone) | N | entity option set | `customizes` | - |
+| Occupancy timeout, invert contact, default transition | Y | P | P (cover dead zone) | P invert / binary as text, cover dead zone and reverse | occupancy timeout, default transition | `customizes` | - |
 | Network check | docs only | N | Y | P probes in stack | panel health page | `panel` | live path health |
 
 ### 2.7 Diagnostics and observability
 
 | Feature | XG3 | miot | xiaomi_home | UniHome today | Gap | Target | Beat |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| HA diagnostics download | Y | N | N | N | redacted diagnostics | `ha` | include router metrics per path |
-| system_health | N | Y | N | N | add | `ha` | - |
-| Per-device link stats (last seen, RSSI, missed msgs) | Y | N | N | P router per-path metrics | expose as diagnostic entities | `ha`, `panel` | latency p50/p99 per path |
+| HA diagnostics download | Y | N | N | Y entry + device, redacted, router metrics, spec_error | - | `ha` | include router metrics per path |
+| system_health | N | Y | N | Y cloud, paths up, devices online | - | `ha` | - |
+| Per-device link stats (last seen, RSSI, missed msgs) | Y | N | N | Y opt-in diagnostic sensors: last seen, path, p50, failed requests, RSSI where reported | - | `ha`, `panel` | latency p50/p99 per path |
 | Gateway health (uptime, mem, load) | Y | N | N | N | from rooted gateway | `gateway_root` | P2 |
-| Debug log categories | Y (basic/mqtt/zigbee, file) | logger | logger | Python logging | log viewer page | `panel` | in-panel logs, secrets redacted |
+| Debug log categories | Y (basic/mqtt/zigbee, file) | logger | logger | Python logging + in-panel log viewer (secrets scrubbed) | - | `panel` | in-panel logs, secrets redacted |
 | Prometheus metrics / HTTP API | N | N | N | Y daemon | - | `daemon` | unique |
 
 ### 2.8 Languages
 
 | | XG3 | miot | xiaomi_home | UniHome today | Gap | Target |
 | --- | --- | --- | --- | --- | --- | --- |
-| UI languages | 9 | 17 | 13 | 0 (no HA strings yet) | zh-Hans and en first, then the union (21 codes) | `ha`, `panel` |
-| Spec value translation | N | zh dictionary | vendor translations from cloud | N | fetch vendor translations and cache with the spec | `core/spec.py` |
+| UI languages | 9 | 17 | 13 | 2 (en, zh-Hans) for HA strings and the panel | the other 11 of xh's 13 | `ha`, `panel` |
+| Spec value translation | N | zh dictionary | vendor translations from cloud | Y vendor multiLanguage per instance, cached with the spec | - | `core/spec.py` |
 
 Union of codes: cs, de, el, en, es, fr, hu, it, ja, ko, nl, pl, pt, pt-BR, ro, ru, tr, uk, vi,
 zh-Hans, zh-Hant.

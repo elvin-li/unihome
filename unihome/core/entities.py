@@ -44,6 +44,7 @@ class Platform(str, enum.Enum):
     TIME = "time"
     NOTIFY = "notify"
     ALARM_CONTROL_PANEL = "alarm_control_panel"
+    DEVICE_TRACKER = "device_tracker"
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +87,7 @@ class EntityDesc:
     * generic (sensor, binary_sensor, number, select, switch, text, time): value
     * button: press   * event: event
     * notify: action "notify" with options["inputs"] (string piids, in order)
+    * device_tracker: latitude, longitude, accuracy, address; options["coord_type"]
     """
 
     platform: Platform
@@ -744,12 +746,28 @@ class _Builder:
             return Platform.SENSOR
         return None
 
+    def tracker(self, svc: SpecService) -> None:
+        """Watches, trackers, car mirrors: a service with latitude and longitude (P1-14)."""
+        # PARITY(xh): P1-14 xh has no device_tracker; miot makes one from these properties
+        lat, lon = svc.prop("latitude"), svc.prop("longitude")
+        if lat is None or lon is None or not self.ok_prop(lat) or not self.ok_prop(lon):
+            return
+        ent = EntityDesc(platform=Platform.DEVICE_TRACKER, key=f"tracker_{svc.siid}",
+                         name=self.svc_label(svc), siid=svc.siid)
+        self.take(svc, ent, "latitude", "latitude")
+        self.take(svc, ent, "longitude", "longitude")
+        self.take(svc, ent, "accuracy", "location-accuracy", "accuracy", "radius")
+        self.take(svc, ent, "address", "current-address", "address")
+        self.add(ent)
+
     def build(self) -> list[EntityDesc]:
         services = [s for s in self.spec.services.values() if not self.excluded_service(s)]
         for svc in services:
             pf = self.primary_platform(svc)
             if pf is not None:
                 self.build_primary(svc, pf)
+        for svc in services:
+            self.tracker(svc)
         # props only used as action input are not entities
         action_inputs = {
             (a.siid, piid)

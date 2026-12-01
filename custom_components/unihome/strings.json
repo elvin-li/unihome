@@ -12,13 +12,22 @@
       "reauth_confirm": {
         "title": "Sign in to Xiaomi again",
         "description": "The Xiaomi cloud rejected the saved login. Scan this code with the Mi Home app, confirm in the app, then press Submit. Local devices keep working meanwhile.\n\n![QR code]({qr})\n\nNo camera at hand? Open {url} on the phone that has Mi Home."
+      },
+      "cloud_qr": {
+        "title": "Sign in with Mi Home",
+        "description": "Scan this code with the Mi Home app, confirm in the app, then press Submit.\n\n![QR code]({qr})\n\nNo camera at hand? Open {url} on the phone that has Mi Home. Or tick \"Sign in later\" and log in from the UniHome panel.",
+        "data": {
+          "region": "Account server region",
+          "skip_login": "Sign in later from the panel"
+        }
       }
     },
     "error": {
       "invalid_mode": "Choose one of the options.",
       "scan_pending": "Not confirmed yet. Scan the code, confirm in Mi Home, then press Submit again.",
       "qr_expired": "The code expired. A new one is shown.",
-      "login_failed": "The login did not go through. A new code is shown."
+      "login_failed": "The login did not go through. A new code is shown.",
+      "cannot_connect": "The Xiaomi account server could not be reached. Check the region, or tick Sign in later."
     },
     "abort": {
       "single_instance_allowed": "UniHome is already set up. Open the UniHome panel in the sidebar.",
@@ -40,8 +49,18 @@
   "selector": {
     "mode": {
       "options": {
-        "cloud": "Xiaomi account login (QR code in the panel): fills in devices, rooms and keys",
+        "cloud": "Xiaomi account login (scan a QR code on the next step): fills in devices, rooms and keys",
         "local": "Local only: no cloud account"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "China mainland",
+        "de": "Europe",
+        "sg": "Singapore",
+        "us": "United States",
+        "ru": "Russia",
+        "i2": "India"
       }
     }
   },
@@ -192,15 +211,49 @@
         },
         "text": {
           "name": "Text",
-          "description": "What to say or run"
+          "description": "What to say or run (not needed for wake_up)"
         },
         "mode": {
           "name": "Mode",
-          "description": "play = speak the text, execute = run it as a voice command"
+          "description": "play = speak the text, execute = run it as a voice command, wake_up = wake the assistant (no text)"
         },
         "silent": {
           "name": "Silent",
           "description": "Execute without speaking the answer, where the speaker supports it"
+        }
+      }
+    },
+    "gateway_control": {
+      "name": "Gateway: pair, remove, reboot",
+      "description": "Rooted Xiaomi/Aqara gateway control. Runs as a dry run by default and returns what would be sent; to really send it, set dry run off and type the action name in confirm (reboot also needs the root confirm word).",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "pair = open Zigbee pairing, pair_stop = close it, remove = drop a Zigbee child, reboot = restart the gateway"
+        },
+        "gateway": {
+          "name": "Gateway",
+          "description": "Host or did of the rooted gateway (optional with one gateway)"
+        },
+        "device": {
+          "name": "Device",
+          "description": "Zigbee child did, for remove"
+        },
+        "seconds": {
+          "name": "Seconds",
+          "description": "How long pairing stays open"
+        },
+        "dry_run": {
+          "name": "Dry run",
+          "description": "Only show the plan (default)"
+        },
+        "confirm": {
+          "name": "Confirm",
+          "description": "Type the action name to really send it"
+        },
+        "root_word": {
+          "name": "Root confirm word",
+          "description": "Needed for reboot (shell)"
         }
       }
     }
@@ -228,6 +281,17 @@
     "cert_renewal_failed": {
       "title": "Central hub certificate could not be renewed",
       "description": "UniHome could not renew its client certificate for the Xiaomi central hub ({error}). The hub will refuse the connection once the current certificate runs out. Make sure the Xiaomi login is valid; this message goes away by itself after a successful renewal."
+    }
+  },
+  "system_health": {
+    "info": {
+      "loaded": "Loaded",
+      "version": "Version",
+      "cloud": "Xiaomi cloud",
+      "paths_up": "Paths up",
+      "paths": "Connected paths",
+      "devices_online": "Devices online",
+      "entities": "Entities"
     }
   }
 }

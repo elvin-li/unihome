@@ -1,4 +1,4 @@
-"""Config flow: one step (cloud login or local only). Everything else lives in the panel."""
+"""Config flow: choose cloud or local; cloud shows the QR code next. Everything else lives in the panel."""
 from __future__ import annotations
 
 import logging
@@ -8,6 +8,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 
 from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH
+from .login_flow import CloudLoginSteps
 from .reauth import ReauthSteps
 
 _LOG = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ class UniHomeOptionsFlow(OptionsFlow):
                                     description_placeholders={"panel": f"/{PANEL_URL_PATH}"})
 
 
-class UniHomeConfigFlow(ReauthSteps, ConfigFlow, domain=DOMAIN):
+class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     @staticmethod
@@ -71,6 +72,8 @@ class UniHomeConfigFlow(ReauthSteps, ConfigFlow, domain=DOMAIN):
                                             errors={"base": "invalid_mode"})
             await self.async_set_unique_id(DOMAIN)
             self._abort_if_unique_id_configured()
+            if mode == MODE_CLOUD:
+                return await self.async_step_cloud_qr()     # P1-5: scan right here
             options: dict[str, Any] = {}
             if self._central:
                 options["central_hosts"] = self._central

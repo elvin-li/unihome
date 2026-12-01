@@ -16,6 +16,8 @@ class SensorDeviceClass(StrEnum):
     VOLTAGE = "voltage"
     PRESSURE = "pressure"
     ENUM = "enum"
+    TIMESTAMP = "timestamp"
+    SIGNAL_STRENGTH = "signal_strength"
 
 
 class SensorStateClass(StrEnum):

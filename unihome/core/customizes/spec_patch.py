@@ -1,0 +1,368 @@
+"""UniHome spec patches: fix a broken miot-spec instance with data instead of code (backlog P1-3).
+
+# PARITY(xh): P1-3 xh keeps three files (filter, modify, add). Ours is one urn-keyed JSON
+# document with a validated schema; the shipped data holds facts (urns, iids, units, formats)
+# taken from xh's v0.5.0 spec files by ``scripts/port_xh_spec_patches.py``.
+
+File shape::
+
+    {"format": "unihome-spec-patch", "version": 1,
+     "patches": {
+        "<urn with or without :version>": {
+            "drop":   ["s:4", "p:2.3", "p:9.*", "e:2.1", "a:5.*", "s:*"],
+            "modify": {"p:2.2": {"name": "ac-mode", "format": "string", "access": ["read"],
+                                  "unit": null, "value_range": [0, 100, 1],
+                                  "value_list": [{"value": 1, "description": "Cool"}],
+                                  "icon": "mdi:fan",
+                                  "transform": {"mul": 1, "div": 100, "add": 0, "round": 2}}},
+            "add":    [<miot-spec service document>, ...]},
+        "<urn>": "<another urn whose patch applies too>"}}
+
+Order: drop, then add (added elements are never dropped), then modify. A key without the
+version matches every version; a full-urn entry is applied after it. ``transform`` is one of
+``{"mul","div","add","round"}`` (arithmetic, in that order), ``{"map": {...}}`` or
+``{"not_equal": x}``; it runs on values read from the device, after format decoding. There is
+no expression evaluation.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import math
+import re
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+_LOG = logging.getLogger(__name__)
+
+FORMAT_TAG = "unihome-spec-patch"
+VERSION = 1
+SHIPPED = Path(__file__).parent / "data" / "spec_patches.json"
+TRANSFORM_KEY = "x-unihome-transform"      # set on a property document by ``modify.transform``
+ICON_KEY = "x-unihome-icon"
+
+_SELECTOR = re.compile(r"^(s):(\d+|\*)$|^([pea]):(\d+)\.(\d+|\*)$")
+_MODIFY_KEY = re.compile(r"^p:(\d+)\.(\d+)$")
+_FORMATS = {"bool", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64",
+            "float", "string", "hex"}
+_ACCESS = {"read", "write", "notify"}
+_MODIFY_FIELDS = {"name", "format", "access", "unit", "value_range", "value_list", "icon", "transform"}
+_ARITH = ("mul", "div", "add", "round")
+
+
+class SpecPatchError(ValueError):
+    """The patch document does not follow the schema."""
+
+
+def _num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _check_transform(t: Any, where: str, errs: list[str]) -> None:
+    if not isinstance(t, Mapping) or not t:
+        errs.append(f"{where}: transform must be a non-empty object")
+        return
+    keys = set(t)
+    if keys <= set(_ARITH):
+        for k in keys:
+            if not _num(t[k]) or (k == "div" and t[k] == 0) or (k == "round" and not isinstance(t[k], int)):
+                errs.append(f"{where}: transform.{k} is not a valid number")
+    elif keys == {"map"}:
+        if not isinstance(t["map"], Mapping) or not t["map"]:
+            errs.append(f"{where}: transform.map must be a non-empty object")
+    elif keys == {"not_equal"}:
+        pass
+    else:
+        errs.append(f"{where}: unknown transform {sorted(keys)}")
+
+
+def _check_service(sd: Any, where: str, errs: list[str]) -> None:
+    if not isinstance(sd, Mapping) or not isinstance(sd.get("iid"), int) or not isinstance(sd.get("type"), str):
+        errs.append(f"{where}: an added service needs integer iid and a type")
+        return
+    for kind in ("properties", "actions", "events"):
+        for i, d in enumerate(sd.get(kind) or ()):
+            if not isinstance(d, Mapping) or not isinstance(d.get("iid"), int) or not isinstance(d.get("type"), str):
+                errs.append(f"{where}.{kind}[{i}]: needs integer iid and a type")
+
+
+def validate(doc: Any) -> list[str]:
+    """Every schema problem in ``doc``; empty when it is valid."""
+    errs: list[str] = []
+    if not isinstance(doc, Mapping):
+        return ["document is not an object"]
+    if doc.get("format") != FORMAT_TAG:
+        errs.append(f"format must be {FORMAT_TAG!r}")
+    if doc.get("version") != VERSION:
+        errs.append(f"version must be {VERSION}")
+    patches = doc.get("patches")
+    if not isinstance(patches, Mapping):
+        return errs + ["patches must be an object"]
+    for urn, entry in patches.items():
+        if not isinstance(urn, str) or not urn.startswith("urn:"):
+            errs.append(f"{urn!r}: key is not an urn")
+            continue
+        if isinstance(entry, str):
+            if not entry.startswith("urn:") or entry == urn:
+                errs.append(f"{urn}: alias must name another urn")
+            continue
+        if not isinstance(entry, Mapping):
+            errs.append(f"{urn}: entry must be an object or an alias urn")
+            continue
+        extra = set(entry) - {"drop", "modify", "add", "note"}
+        if extra:
+            errs.append(f"{urn}: unknown keys {sorted(extra)}")
+        for sel in entry.get("drop") or ():
+            if not isinstance(sel, str) or not _SELECTOR.match(sel):
+                errs.append(f"{urn}: bad drop selector {sel!r}")
+        mod = entry.get("modify") or {}
+        if not isinstance(mod, Mapping):
+            errs.append(f"{urn}: modify must be an object")
+            mod = {}
+        for key, fields in mod.items():
+            where = f"{urn} {key}"
+            if not isinstance(key, str) or not _MODIFY_KEY.match(key):
+                errs.append(f"{where}: modify key must look like p:<siid>.<piid>")
+                continue
+            if not isinstance(fields, Mapping) or not fields:
+                errs.append(f"{where}: modify fields must be a non-empty object")
+                continue
+            bad = set(fields) - _MODIFY_FIELDS
+            if bad:
+                errs.append(f"{where}: unknown fields {sorted(bad)}")
+            if "name" in fields and not (isinstance(fields["name"], str) and re.fullmatch(r"[a-z0-9-]+", fields["name"])):
+                errs.append(f"{where}: name must be a lower-case spec name")
+            if "format" in fields and fields["format"] not in _FORMATS:
+                errs.append(f"{where}: unknown format {fields['format']!r}")
+            if "access" in fields and (not isinstance(fields["access"], list) or not set(fields["access"]) <= _ACCESS):
+                errs.append(f"{where}: access must be a list of read/write/notify")
+            if "unit" in fields and fields["unit"] is not None and not isinstance(fields["unit"], str):
+                errs.append(f"{where}: unit must be text or null")
+            if "value_range" in fields:
+                vr = fields["value_range"]
+                if not (isinstance(vr, list) and len(vr) in (2, 3) and all(_num(x) for x in vr) and vr[0] <= vr[1]):
+                    errs.append(f"{where}: value_range must be [min, max(, step)]")
+            if "value_list" in fields:
+                vl = fields["value_list"]
+                if not (isinstance(vl, list) and vl and all(isinstance(x, Mapping) and "value" in x
+                                                           and isinstance(x.get("description"), str) for x in vl)):
+                    errs.append(f"{where}: value_list must be a list of {{value, description}}")
+            if "transform" in fields:
+                _check_transform(fields["transform"], where, errs)
+        add = entry.get("add") or []
+        if not isinstance(add, list):
+            errs.append(f"{urn}: add must be a list of services")
+            add = []
+        for i, sd in enumerate(add):
+            _check_service(sd, f"{urn} add[{i}]", errs)
+    return errs
+
+
+def urn_base(urn: str) -> str:
+    """The urn without its trailing version number (first six fields)."""
+    parts = (urn or "").split(":")
+    return ":".join(parts[:6]) if len(parts) > 6 else (urn or "")
+
+
+class SpecPatches:
+    """Patch data merged from the shipped file and optional user files (later files win)."""
+
+    def __init__(self, patches: Mapping[str, Any] | None = None, *, errors: Iterable[str] = ()) -> None:
+        self.patches: dict[str, Any] = dict(patches or {})
+        self.errors: list[str] = list(errors)
+
+    def __len__(self) -> int:
+        return len(self.patches)
+
+    def entries_for(self, urn: str) -> list[dict[str, Any]]:
+        """Entries that apply to ``urn``: base (no version) first, then the exact urn."""
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for key in dict.fromkeys((urn_base(urn), urn)):
+            k, hops = key, 0
+            chain: list[dict[str, Any]] = []
+            while isinstance(k, str) and k in self.patches and k not in seen and hops < 5:
+                seen.add(k)
+                v = self.patches[k]
+                if isinstance(v, str):
+                    k, hops = v, hops + 1
+                    continue
+                chain.append(v)
+                break
+            out.extend(chain)
+        return out
+
+    def has(self, urn: str) -> bool:
+        return bool(self.entries_for(urn))
+
+    def apply(self, doc: Mapping[str, Any]) -> dict[str, Any]:
+        """A patched copy of one spec instance document (the input is not changed)."""
+        if not isinstance(doc, Mapping):
+            return doc  # type: ignore[return-value]
+        entries = self.entries_for(str(doc.get("type") or ""))
+        if not entries:
+            return doc  # type: ignore[return-value]
+        out = copy.deepcopy(dict(doc))
+        services = [s for s in out.get("services") or () if isinstance(s, dict)]
+        for e in entries:
+            services = _drop(services, e.get("drop") or ())
+        for e in entries:
+            services = _add(services, e.get("add") or ())
+        for e in entries:
+            _modify(services, e.get("modify") or {})
+        out["services"] = services
+        return out
+
+
+def _drops(sel: Iterable[str]) -> tuple[set[str], set[tuple[str, str, str]]]:
+    svc: set[str] = set()
+    elem: set[tuple[str, str, str]] = set()
+    for s in sel:
+        m = _SELECTOR.match(s)
+        if not m:
+            continue
+        if m.group(1):
+            svc.add(m.group(2))
+        else:
+            elem.add((m.group(3), m.group(4), m.group(5)))
+    return svc, elem
+
+
+_KIND = {"p": "properties", "a": "actions", "e": "events"}
+
+
+def _drop(services: list[dict[str, Any]], sel: Iterable[str]) -> list[dict[str, Any]]:
+    svc, elem = _drops(sel)
+    if not svc and not elem:
+        return services
+    kept = []
+    for sd in services:
+        siid = str(sd.get("iid"))
+        if "*" in svc or siid in svc:
+            continue
+        for k, kind in _KIND.items():
+            items = sd.get(kind)
+            if not items:
+                continue
+            sd[kind] = [d for d in items if (k, siid, "*") not in elem and (k, siid, str(d.get("iid"))) not in elem]
+        kept.append(sd)
+    return kept
+
+
+def _add(services: list[dict[str, Any]], add: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    by_iid = {sd.get("iid"): sd for sd in services}
+    for new in add:
+        new = copy.deepcopy(dict(new))
+        cur = by_iid.get(new.get("iid"))
+        if cur is None:
+            services.append(new)
+            by_iid[new.get("iid")] = new
+            continue
+        for kind in _KIND.values():          # same siid: merge elements, the patch wins per iid
+            if not new.get(kind):
+                continue
+            items = {d.get("iid"): d for d in cur.get(kind) or ()}
+            for d in new[kind]:
+                items[d.get("iid")] = d
+            cur[kind] = sorted(items.values(), key=lambda d: d.get("iid") or 0)
+    return sorted(services, key=lambda s: s.get("iid") or 0)
+
+
+def _rename(type_urn: str, name: str) -> str:
+    parts = (type_urn or "").split(":")
+    if len(parts) >= 4:
+        parts[3] = name
+        return ":".join(parts)
+    return f"urn:miot-spec-v2:property:{name}:00000000"
+
+
+def _modify(services: list[dict[str, Any]], mod: Mapping[str, Mapping[str, Any]]) -> None:
+    if not mod:
+        return
+    index: dict[tuple[int, int], dict[str, Any]] = {}
+    for sd in services:
+        for pd in sd.get("properties") or ():
+            index[(sd.get("iid"), pd.get("iid"))] = pd
+    for key, fields in mod.items():
+        m = _MODIFY_KEY.match(key)
+        pd = index.get((int(m.group(1)), int(m.group(2)))) if m else None
+        if pd is None:
+            continue
+        for f, v in fields.items():
+            if f == "name":
+                pd["type"] = _rename(str(pd.get("type") or ""), v)
+            elif f == "unit":
+                if v is None:
+                    pd.pop("unit", None)
+                else:
+                    pd["unit"] = v
+            elif f == "value_range":
+                pd["value-range"] = list(v)
+                pd.pop("value-list", None)
+            elif f == "value_list":
+                pd["value-list"] = [dict(x) for x in v]
+                pd.pop("value-range", None)
+            elif f == "transform":
+                pd[TRANSFORM_KEY] = dict(v)
+            elif f == "icon":
+                pd[ICON_KEY] = v
+            else:
+                pd[f] = copy.deepcopy(v)
+
+
+# ------------------------------------------------------------------ values
+
+
+def apply_transform(t: Mapping[str, Any] | None, value: Any) -> Any:
+    """Run a patch ``transform`` on a value read from a device (never raises)."""
+    if not t or value is None:
+        return value
+    try:
+        if "map" in t:
+            m = t["map"]
+            return m.get(value, m.get(str(value), value))
+        if "not_equal" in t:
+            return value != t["not_equal"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            value = float(value)
+        v = value * t.get("mul", 1) / t.get("div", 1) + t.get("add", 0)
+        if "round" in t:
+            r = int(t["round"])
+            v = round(v, r) if r > 0 else round(v)
+        if isinstance(v, float) and v.is_integer() and "round" in t and int(t["round"]) <= 0:
+            return int(v)
+        return v
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+        return value
+
+
+# ------------------------------------------------------------------ loading
+
+
+def _read(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_patches(*paths: str | Path | None, shipped: bool = True) -> SpecPatches:
+    """Shipped data plus each existing user file in order. An invalid file is skipped as a
+    whole (its errors are kept on the result and logged); missing files are ignored."""
+    merged: dict[str, Any] = {}
+    errors: list[str] = []
+    files: list[Path] = ([SHIPPED] if shipped else []) + [Path(p) for p in paths if p]
+    for path in files:
+        if not path.is_file():
+            continue
+        try:
+            doc = _read(path)
+        except (OSError, ValueError) as e:
+            errors.append(f"{path.name}: unreadable ({type(e).__name__})")
+            continue
+        errs = validate(doc)
+        if errs:
+            errors.extend(f"{path.name}: {e}" for e in errs[:20])
+            _LOG.warning("spec patch file %s ignored: %d schema error(s), first: %s", path.name, len(errs), errs[0])
+            continue
+        merged.update(doc["patches"])
+    return SpecPatches(merged, errors=errors)
