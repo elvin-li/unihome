@@ -250,26 +250,26 @@ def parse_publish(header: int, body: bytes, version: int = 4) -> Publish:
     return Publish(topic, body[idx:], qos, bool(header & 1), bool(header & 8), pid)
 
 
-async def read_remaining_length(reader: asyncio.StreamReader) -> int:
-    mult, length = 1, 0
-    for _ in range(4):
-        b = (await reader.readexactly(1))[0]
-        length += (b & 0x7F) * mult
-        if not b & 0x80:
-            return length
-        mult *= 128
-    raise MqttError("malformed remaining length")
-
-
 async def read_packet(reader: asyncio.StreamReader,
                       max_size: int = MAX_PACKET) -> tuple[int, bytes]:
     """(header byte, body). The size is checked before the body is read."""
-    first = (await reader.readexactly(1))[0]
-    length = await read_remaining_length(reader)
+    head = await reader.readexactly(2)       # header + first length byte in one read
+    b = head[1]
+    length = b & 0x7F
+    if b & 0x80:
+        mult = 128
+        for _ in range(3):
+            b = (await reader.readexactly(1))[0]
+            length += (b & 0x7F) * mult
+            if not b & 0x80:
+                break
+            mult *= 128
+        else:
+            raise MqttError("malformed remaining length")
     if length > max_size:
         raise MqttError("packet too large")
     body = await reader.readexactly(length) if length else b""
-    return first, body
+    return head[0], body
 
 
 def topic_matches(flt: str, topic: str) -> bool:
@@ -519,7 +519,20 @@ class MqttSession:
                 self.last_rx = loop.time()
                 kind = hdr & 0xF0
                 if kind == PUBLISH:
-                    await self._on_publish(hdr, body)
+                    try:
+                        msg = parse_publish(hdr, body, self.version)
+                    except MqttError as e:
+                        _LOG.debug("dropping malformed PUBLISH: %s", e)
+                        continue
+                    if msg.qos and not await self._ack_inbound(msg):
+                        continue
+                    if self.on_message is not None:
+                        try:
+                            res = self.on_message(msg)
+                            if res is not None and inspect.isawaitable(res):
+                                await res
+                        except Exception:
+                            _LOG.exception("mqtt message handler failed")
                 elif kind == PUBREL and len(body) >= 2:
                     pid = struct.unpack_from(">H", body, 0)[0]
                     self._rx_qos2.discard(pid)
@@ -546,27 +559,15 @@ class MqttSession:
             exc = e
         self._lost(exc)
 
-    async def _on_publish(self, hdr: int, body: bytes) -> None:
-        try:
-            msg = parse_publish(hdr, body, self.version)
-        except MqttError as exc:
-            _LOG.debug("dropping malformed PUBLISH: %s", exc)
-            return
-        deliver = True
+    async def _ack_inbound(self, msg: Publish) -> bool:
+        """Acknowledge an inbound QoS 1/2 PUBLISH; False for a QoS 2 resend already delivered."""
         if msg.qos == 1:
             await self.send(build_ack(PUBACK, msg.packet_id))
-        elif msg.qos == 2:
-            # deliver once per id; a resend before PUBREL is a duplicate
-            deliver = msg.packet_id not in self._rx_qos2
-            self._rx_qos2.add(msg.packet_id)
-            await self.send(build_ack(PUBREC, msg.packet_id))
-        if deliver and self.on_message is not None:
-            try:
-                res = self.on_message(msg)
-                if inspect.isawaitable(res):
-                    await res
-            except Exception:
-                _LOG.exception("mqtt message handler failed")
+            return True
+        fresh = msg.packet_id not in self._rx_qos2   # a resend before PUBREL is a duplicate
+        self._rx_qos2.add(msg.packet_id)
+        await self.send(build_ack(PUBREC, msg.packet_id))
+        return fresh
 
     async def _ping_loop(self) -> None:
         loop = asyncio.get_running_loop()
