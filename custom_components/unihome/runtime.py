@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import copy
 import logging
 import re
 import time
@@ -92,6 +93,22 @@ class UniHomeRuntime:
     @property
     def options(self) -> dict[str, Any]:
         return merged_options(dict(self.entry.options))
+
+    # perf3: ``merged_options`` deep-copies every default; entity setup asked for it twice per
+    # device. ``option()`` keeps one merged view and rebuilds it only when the stored options
+    # differ from the snapshot it was built from (so in-place edits are seen as well).
+    _opt_raw: dict[str, Any] | None = None
+    _opt_merged: dict[str, Any] | None = None
+
+    def option(self, key: str, default: Any = None) -> Any:
+        """``self.options.get(key, default)`` from the cached merged view. Containers come back
+        as copies, so a caller can never change the cache."""
+        raw = self.entry.options
+        if self._opt_raw is None or self._opt_merged is None or raw != self._opt_raw:
+            self._opt_raw = copy.deepcopy(dict(raw))
+            self._opt_merged = merged_options(self._opt_raw)
+        v = self._opt_merged.get(key, default)
+        return copy.deepcopy(v) if isinstance(v, (dict, list, set)) else v
 
     # -------------------------------------------------------------- wiring
 

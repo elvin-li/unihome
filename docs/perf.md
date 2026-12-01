@@ -594,3 +594,40 @@ stall share above 5 % has p95 equal to the stall and a hedge cannot beat it (the
 above: 108 hedges, none useful). A win-rate gate for those devices is the next step if the
 108-hedge waste ever shows up on a real fleet; it needs a way to re-enable, so it is not done
 here.
+
+### perf3 hotspot 5: `UniHomeRuntime.options` deep-copied every default per entity
+
+Fresh `python -m bench.scale --sizes 2000 --profile 25` (cProfile, after the name-match cache):
+`copy.deepcopy` 584k calls, 1.1 s cumulative, almost all from `const.merged_options`. The
+`options` property rebuilds the merged settings (deep copy of `DEFAULT_OPTIONS`, then the stored
+ones) on every access, and entity setup read it twice per device (`hide_non_standard`,
+`link_stats`). At 500 devices that was 2,004 merged copies, 0.36 s of 2.9 s setup CPU.
+(`_plan_globals` in `customizes/apply.py`, 0.43 s at 500 devices, is the next one.)
+
+Fix: `UniHomeRuntime.option(key, default)` answers from one cached merged view and rebuilds it only
+when the stored options differ from the snapshot it was built from, so in-place edits are seen
+too. Containers come back as copies. `entity.py` uses it for the two per-device reads; the
+`options` property and every other caller are unchanged.
+
+Equivalence (`tests/perf3/test_runtime_option.py`): hypothesis compares `option(k, d)` with
+`options.get(k, d)` for random option dicts, after an in-place change and after replacing the
+mapping; a nested in-place edit is seen; containers are copies; the merge runs once while nothing
+changes; and the full entity set (unique id, class, enabled-by-default, category) of the fake
+home is identical with the old and the new read for four option combinations.
+
+`python -m bench.scale --sizes 500,2000 --idle 0.2`, 5 alternating before/after runs each (before =
+main 17b4f0a in a second worktree), box load average 40 to 60, medians:
+
+| Devices | setup CPU before | setup CPU after | change | RSS after setup | ready (wall, noisy) before / after |
+| --- | --- | --- | --- | --- | --- |
+| 500 | 679.8 ms | 597.6 ms | **-12.1 %** | 77.3 -> 76.4 MB | 992 / 996 ms |
+| 2000 | 2769.9 ms | 2479.8 ms | **-10.5 %** | 131.6 -> 131.3 MB | 4148 / 3638 ms |
+
+CPU per run (before / after, ms), 500: 947 733 668 680 635 / 602 627 590 598 579;
+2000: 2770 3256 2682 2603 2830 / 2822 2480 2524 2243 2310. Wall time swings with the load, so
+the CPU column is the number to read.
+
+### perf3: gate
+
+`python -m bench.gate` with this branch: 37 ok, 0 failed. The idle wake-up cap stays at 3.0
+(`scale.50.push_only_wakeups_per_s` 2.66; baseline 2).
