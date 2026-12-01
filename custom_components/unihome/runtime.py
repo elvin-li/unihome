@@ -326,6 +326,10 @@ class UniHomeRuntime:
         the spec are removed from the entity registry."""
         # PARITY(xh): P1-12 refresh spec from the panel or a service, one or all devices
         loader = getattr(self.hub, "specs", None)
+        try:
+            await sa.async_reload_spec_patches(loader)       # P1-3: edited patch files count on refresh
+        except Exception as e:
+            _LOG.warning("spec patches could not be reloaded: %s", type(e).__name__)
         targets = [d for d in (dids or list(self.hub.devices)) if self.hub.device(d) is not None
                    and d not in self.excluded]
         done_urns: dict[str, Any] = {}

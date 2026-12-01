@@ -96,10 +96,38 @@ class DiscoveredCentralHubs:
                               port=int(h.get("port") or 8883)) for h in self._hosts]
 
 
-def default_spec_loader(session: Any, cache_dir: str | None) -> Any:
+def default_spec_loader(session: Any, cache_dir: str | None, patch_file: str | None = None) -> Any:
     from unihome.core.spec import HttpSpecFetcher, SpecLoader
 
-    return SpecLoader(HttpSpecFetcher(session) if session is not None else None, cache_dir)
+    loader = SpecLoader(HttpSpecFetcher(session) if session is not None else None, cache_dir)
+    # PARITY(xh): P1-3 spec fixes as data: shipped patches plus the user's own file
+    loader.patch_paths = (patch_file,) if patch_file else ()
+    reload_spec_patches(loader)
+    return loader
+
+
+def reload_spec_patches(loader: Any) -> int | None:
+    """Read the patch files again (setup and "refresh spec"); number of patched urns."""
+    if not hasattr(loader, "set_patches") or not hasattr(loader, "patch_paths"):
+        return None
+    from unihome.core.customizes.spec_patch import load_patches
+
+    patches = load_patches(*loader.patch_paths)
+    loader.set_patches(patches)
+    return len(patches)
+
+
+async def async_reload_spec_patches(loader: Any) -> int | None:
+    """:func:`reload_spec_patches` with the file reads off the event loop."""
+    import asyncio
+
+    if not hasattr(loader, "set_patches") or not hasattr(loader, "patch_paths"):
+        return None
+    from unihome.core.customizes.spec_patch import load_patches
+
+    patches = await asyncio.to_thread(load_patches, *loader.patch_paths)
+    loader.set_patches(patches)
+    return len(patches)
 
 
 def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any,

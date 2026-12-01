@@ -1,0 +1,3178 @@
+{
+ "format": "unihome-spec-patch",
+ "version": 1,
+ "source": "facts from XiaoMi/ha_xiaomi_home v0.5.0 specs/ (spec_filter, spec_modify, spec_add)",
+ "patches": {
+  "urn:miot-spec-v2:device:air-condition-outlet:0000A045:lumi-mcn04:1": {
+   "modify": {
+    "p:3.4": {
+     "format": "uint8"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:090615-ktf": {
+   "drop": [
+    "s:4"
+   ]
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:090615-ktf:1": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:switch:0000780C:090615-ktf:1",
+     "description": "AC Switch",
+     "properties": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:property:on:00000006:090615-ktf:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      }
+     ]
+    },
+    {
+     "iid": 4,
+     "type": "urn:miot-spec-v2:service:environment:0000780A:090615-ktf:1",
+     "description": "Environment",
+     "properties": [
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:property:temperature:00000020:090615-ktf:1",
+       "description": "Temperature",
+       "format": "float",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "unit": "celsius",
+       "value-range": [
+        -30,
+        100,
+        1
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:759413-iez": {
+   "drop": [
+    "p:2.3"
+   ]
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:daikin-k2:1": {
+   "modify": {
+    "p:2.1": {
+     "name": "ac-on",
+     "format": "string",
+     "access": [
+      "read",
+      "notify"
+     ]
+    },
+    "p:2.2": {
+     "name": "ac-mode",
+     "format": "string",
+     "access": [
+      "read",
+      "notify"
+     ]
+    },
+    "p:3.1": {
+     "name": "ac-fan-level",
+     "format": "string",
+     "access": [
+      "read",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:daikin-k5:1": {
+   "modify": {
+    "p:2.2": {
+     "format": "string",
+     "transform": {
+      "map": {
+       "COOL": 0,
+       "DEHUMI": 1,
+       "DRY": 1,
+       "FAN": 2,
+       "HEAT": 4
+      }
+     }
+    },
+    "p:3.1": {
+     "format": "string",
+     "transform": {
+      "map": {
+       "LOW": 0
+      }
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:juhl-hvac:1": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:switch:0000780C:juhl-hvac:1",
+     "description": "AC Switch",
+     "properties": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:property:on:00000006:juhl-hvac:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:qdhkl-a42:1": {
+   "modify": {
+    "p:2.2": {
+     "value_list": [
+      {
+       "value": 1,
+       "description": "Cool"
+      },
+      {
+       "value": 2,
+       "description": "Dry"
+      },
+      {
+       "value": 4,
+       "description": "Fan"
+      },
+      {
+       "value": 8,
+       "description": "Heat"
+      },
+      {
+       "value": 9,
+       "description": "Auto"
+      },
+      {
+       "value": 10,
+       "description": "Heat_cool"
+      }
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c17:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c17:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c17:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c20:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c20:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c20:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c24:1": {
+   "modify": {
+    "p:8.6": {
+     "name": "power-consumption",
+     "unit": "kWh"
+    },
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c24:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c24:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c35:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c35:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-c35:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h09h00:4": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h40h00:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h43h00:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h43h00:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h43h00:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m16:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m16:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m16:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m16:3": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m16:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m16:4": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m16:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m28:5": {
+   "modify": {
+    "p:9.5": {
+     "unit": "days"
+    },
+    "p:10.6": {
+     "unit": null
+    },
+    "p:12.3": {
+     "unit": "rpm"
+    },
+    "p:12.11": {
+     "unit": "Hz"
+    },
+    "p:12.13": {
+     "unit": "A"
+    },
+    "p:12.14": {
+     "unit": "V"
+    },
+    "p:12.15": {
+     "unit": "pascal"
+    },
+    "p:12.17": {
+     "unit": "rpm"
+    },
+    "p:12.21": {
+     "unit": "celsius"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:3": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:4": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:5": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:6": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m4:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:1": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:6",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:6",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:3": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:6",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:4": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:6",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:5": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:6",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:6": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:7": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m9:6",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-mt0:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-mt0:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-mt0:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr0r00:1": {
+   "modify": {
+    "p:10.6": {
+     "unit": null
+    },
+    "p:3.12": {
+     "name": "vertical-swing-left-up"
+    },
+    "p:3.13": {
+     "name": "vertical-swing-left-down"
+    },
+    "p:3.14": {
+     "name": "vertical-swing-right-up"
+    },
+    "p:3.15": {
+     "name": "vertical-swing-right-down"
+    },
+    "p:3.20": {
+     "name": "horizontal-swing-left"
+    },
+    "p:3.22": {
+     "name": "horizontal-swing-right"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr0r00:2": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr0r00:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr0r00:3": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr0r00:1",
+  "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr0r00:4": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr0r00:1",
+  "urn:miot-spec-v2:device:air-fresh:0000A012:daikin-k33:1": {
+   "modify": {
+    "p:2.1": {
+     "name": "ac-on",
+     "format": "string",
+     "access": [
+      "read",
+      "notify"
+     ]
+    },
+    "p:2.3": {
+     "name": "ac-mode",
+     "format": "string",
+     "access": [
+      "read",
+      "notify"
+     ]
+    },
+    "p:2.5": {
+     "name": "ac-fan-level",
+     "format": "string",
+     "access": [
+      "read",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-monitor:0000A008:cgllc-cgd1st:1": {
+   "modify": {
+    "p:3.7": {
+     "value_range": [
+      -30,
+      100,
+      0.1
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-monitor:0000A008:cgllc-s1:1": {
+   "modify": {
+    "p:2.5": {
+     "name": "voc-density"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-ma4": {
+   "drop": [
+    "s:10",
+    "p:9.*",
+    "p:13.*",
+    "p:15.*"
+   ]
+  },
+  "urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-ua1a:1": "urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-ua1a:3",
+  "urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-ua1a:2": "urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-ua1a:3",
+  "urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-ua1a:3": {
+   "modify": {
+    "p:3.5": {
+     "transform": {
+      "mul": 6
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:airer:0000A00D:hyd-lyjpro": {
+   "drop": [
+    "p:3.2"
+   ]
+  },
+  "urn:miot-spec-v2:device:airer:0000A00D:hyd-lyjpro:1": {
+   "modify": {
+    "p:2.3": {
+     "name": "current-position-a"
+    },
+    "p:2.8": {
+     "name": "target-position-a"
+    },
+    "p:2.9": {
+     "name": "target-position-b"
+    },
+    "p:2.11": {
+     "transform": {
+      "mul": -1,
+      "add": 100
+     }
+    }
+   },
+   "add": [
+    {
+     "iid": 3,
+     "type": "urn:miot-spec-v2:service:light:00007802:hyd-lyjpro:1",
+     "description": "Moon Light",
+     "properties": [
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:property:on:00000006:hyd-lyjpro:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:airer:0000A00D:hyd-znlyj5:1": {
+   "modify": {
+    "p:2.3": {
+     "value_range": [
+      0,
+      1,
+      1
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:airer:0000A00D:hyd-znlyj5:2": "urn:miot-spec-v2:device:airer:0000A00D:hyd-znlyj5:1",
+  "urn:miot-spec-v2:device:airer:0000A00D:mrbond-m1t:1": {
+   "modify": {
+    "p:2.3": {
+     "name": "current-position-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:airer:0000A00D:mrbond-m33a:1": {
+   "modify": {
+    "p:2.3": {
+     "name": "current-position-a"
+    },
+    "p:2.11": {
+     "name": "current-position-b"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:bath-heater:0000A028:aupu-qa3s:1": {
+   "modify": {
+    "p:5.2": {
+     "value_list": [
+      {
+       "value": 1,
+       "description": "Level_1"
+      },
+      {
+       "value": 2,
+       "description": "Level_2"
+      },
+      {
+       "value": 3,
+       "description": "Level_3"
+      },
+      {
+       "value": 4,
+       "description": "Level_4"
+      },
+      {
+       "value": 5,
+       "description": "Level_5"
+      }
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:bath-heater:0000A028:mike-2:1": {
+   "modify": {
+    "p:3.1": {
+     "name": "mode-a"
+    },
+    "p:3.11": {
+     "name": "mode-b"
+    },
+    "p:3.12": {
+     "name": "mode-c"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:bath-heater:0000A028:opple-acmoto:1": {
+   "modify": {
+    "p:5.2": {
+     "value_list": [
+      {
+       "value": 1,
+       "description": "low"
+      },
+      {
+       "value": 128,
+       "description": "medium"
+      },
+      {
+       "value": 255,
+       "description": "high"
+      }
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:bath-heater:0000A028:xiaomi-na2:2": {
+   "modify": {
+    "p:5.8": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:bath-heater:0000A028:xiaomi-s1:1": {
+   "modify": {
+    "p:4.4": {
+     "name": "fan-level-ventilation"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:curtain:0000A00C:bjkcz-kczble:1:0000D031": {
+   "modify": {
+    "p:2.2": {
+     "name": "status-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:curtain:0000A00C:lumi-hmcn01": {
+   "drop": [
+    "s:4",
+    "s:7",
+    "s:8",
+    "p:5.1"
+   ]
+  },
+  "urn:miot-spec-v2:device:dehumidifier:0000A02D:xiaomi-lite:1": {
+   "modify": {
+    "p:3.2": {
+     "value_range": [
+      -30,
+      100,
+      0.1
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:electronic-valve:0000A0A7:lxzn-02:1:0000C833": {
+   "modify": {
+    "p:3.1": {
+     "format": "float",
+     "value_range": [
+      0,
+      999999,
+      0.01
+     ],
+     "transform": {
+      "div": 100
+     }
+    },
+    "p:3.2": {
+     "unit": "mA"
+    },
+    "p:3.3": {
+     "format": "float",
+     "value_range": [
+      0,
+      65535,
+      0.1
+     ],
+     "transform": {
+      "div": 10
+     }
+    },
+    "p:4.1": {
+     "unit": "kW"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:electronic-valve:0000A0A7:sanmei-s1:1": {
+   "modify": {
+    "p:3.1": {
+     "format": "float",
+     "value_range": [
+      0,
+      99999999,
+      0.01
+     ],
+     "transform": {
+      "div": 100,
+      "round": 2
+     }
+    },
+    "p:3.2": {
+     "format": "float",
+     "value_range": [
+      0,
+      16777216,
+      0.01
+     ],
+     "transform": {
+      "div": 100,
+      "round": 2
+     }
+    },
+    "p:3.3": {
+     "format": "float",
+     "value_range": [
+      0,
+      65535,
+      0.1
+     ],
+     "transform": {
+      "div": 10,
+      "round": 1
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:electronic-valve:0000A0A7:ykcn-cbcs:1:0000C833": {
+   "modify": {
+    "p:3.1": {
+     "format": "float",
+     "value_range": [
+      0,
+      99999999,
+      0.01
+     ],
+     "transform": {
+      "div": 100,
+      "round": 2
+     }
+    },
+    "p:3.2": {
+     "unit": "mA"
+    },
+    "p:3.3": {
+     "format": "float",
+     "value_range": [
+      0,
+      65535,
+      0.1
+     ],
+     "transform": {
+      "div": 10,
+      "round": 1
+     }
+    },
+    "p:4.1": {
+     "unit": "kW"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:dmaker-p33:1": {
+   "modify": {
+    "p:2.2": {
+     "name": "fan-level-a"
+    },
+    "p:2.6": {
+     "name": "fan-level",
+     "access": [
+      "read",
+      "write",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:dmaker-p5:1": {
+   "modify": {
+    "p:2.4": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:rw02-rw001:1:0000D062": {
+   "modify": {
+    "p:2.4": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:xiaomi-p43:1": {
+   "modify": {
+    "p:2.2": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:xiaomi-p45:1:0000D062": {
+   "modify": {
+    "p:2.4": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:xiaomi-p51:1": {
+   "modify": {
+    "p:2.2": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:xiaomi-p69:1:0000D062": {
+   "modify": {
+    "p:2.4": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:xiaomi-p70:1:0000D062": {
+   "modify": {
+    "p:2.4": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:xiaomi-p76:1:0000D062": {
+   "modify": {
+    "p:2.4": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:zhimi-sa1:3": {
+   "modify": {
+    "p:2.2": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:zhimi-v3:3": {
+   "modify": {
+    "p:2.2": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:fan:0000A005:zhimi-za4:3": {
+   "modify": {
+    "p:2.2": {
+     "name": "fan-level-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:gateway:0000A019:lumi-mcn001:1": {
+   "modify": {
+    "p:2.1": {
+     "access": [
+      "read",
+      "notify"
+     ]
+    },
+    "p:2.2": {
+     "icon": "mdi:ip"
+    },
+    "p:2.3": {
+     "access": [
+      "read",
+      "notify"
+     ]
+    },
+    "p:2.5": {
+     "access": [
+      "read",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:gateway:0000A019:xiaomi-hub1": {
+   "drop": [
+    "e:2.1"
+   ]
+  },
+  "urn:miot-spec-v2:device:gateway:0000A019:xiaomi-hub1:1": {
+   "modify": {
+    "p:2.1": {
+     "name": "access-mode",
+     "access": [
+      "read",
+      "notify"
+     ]
+    },
+    "p:2.2": {
+     "name": "ip-address",
+     "icon": "mdi:ip"
+    },
+    "p:2.3": {
+     "name": "wifi-ssid",
+     "access": [
+      "read",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:gateway:0000A019:xiaomi-hub1:2": "urn:miot-spec-v2:device:gateway:0000A019:xiaomi-hub1:1",
+  "urn:miot-spec-v2:device:gateway:0000A019:xiaomi-hub1:3": "urn:miot-spec-v2:device:gateway:0000A019:xiaomi-hub1:1",
+  "urn:miot-spec-v2:device:health-pot:0000A051:chunmi-a1": {
+   "drop": [
+    "s:5"
+   ]
+  },
+  "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:1": "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:3",
+  "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:2": "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:3",
+  "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:3": {
+   "modify": {
+    "p:3.1": {
+     "name": "on-ventilation"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:4": "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:3",
+  "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:5": "urn:miot-spec-v2:device:hood:0000A01B:cykj-jyj22:3",
+  "urn:miot-spec-v2:device:humidifier:0000A00E:zhimi-ca4:2": {
+   "modify": {
+    "p:2.7": {
+     "unit": "percentage",
+     "transform": {
+      "mul": 0.83,
+      "round": 0
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:kettle:0000A009:yunmi-r3:1": {
+   "modify": {
+    "p:3.1": {
+     "unit": "ppm"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:light:0000A001:philips-strip3": {
+   "drop": [
+    "s:1",
+    "s:3",
+    "p:2.2"
+   ]
+  },
+  "urn:miot-spec-v2:device:light:0000A001:shhf-sfla10:1": {
+   "modify": {
+    "p:8.9": {
+     "name": "wind-reverse"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:light:0000A001:shhf-sfla12:1": {
+   "modify": {
+    "p:8.11": {
+     "name": "on-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:light:0000A001:shhf-sflt11:1:0000C802": {
+   "modify": {
+    "p:11.14": {
+     "name": "on-power"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:light:0000A001:yeelink-color2": {
+   "drop": [
+    "p:3.*",
+    "p:2.5"
+   ]
+  },
+  "urn:miot-spec-v2:device:light:0000A001:yeelink-dnlight2": {
+   "drop": [
+    "s:3"
+   ]
+  },
+  "urn:miot-spec-v2:device:light:0000A001:yeelink-mbulb3": {
+   "drop": [
+    "s:3"
+   ]
+  },
+  "urn:miot-spec-v2:device:magnet-sensor:0000A016:linp-m1:1": {
+   "modify": {
+    "p:2.1004": {
+     "name": "contact-state",
+     "value_list": [
+      {
+       "value": 0,
+       "description": "open"
+      },
+      {
+       "value": 1,
+       "description": "closed"
+      }
+     ],
+     "transform": {
+      "not_equal": 1
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:motion-sensor:0000A014:lumi-acn001:1": {
+   "modify": {
+    "p:3.2": {
+     "access": [
+      "read",
+      "notify"
+     ],
+     "unit": "mV"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:motion-sensor:0000A014:lumi-bmgl01:1": {
+   "modify": {
+    "p:2.2": {
+     "value_list": [
+      {
+       "value": 0,
+       "description": "0 Seconds"
+      },
+      {
+       "value": 2,
+       "description": "2 Minutes"
+      },
+      {
+       "value": 5,
+       "description": "5 Minutes"
+      }
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:motion-sensor:0000A014:xiaomi-pir1": {
+   "drop": [
+    "s:1",
+    "s:5"
+   ]
+  },
+  "urn:miot-spec-v2:device:motor-controller:0000A01D:adp-adswb4:1:0000C837": {
+   "modify": {
+    "p:2.1": {
+     "name": "motor-switch"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:ainice-3b:1": "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:ainice-3b:2",
+  "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:ainice-3b:2": {
+   "modify": {
+    "p:2.5": {
+     "name": "people-number"
+    },
+    "p:2.8": {
+     "name": "people-number"
+    },
+    "p:2.11": {
+     "name": "people-number"
+    },
+    "p:2.14": {
+     "name": "people-number"
+    },
+    "p:2.17": {
+     "name": "people-number"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:izq-24:2:0000C824": {
+   "modify": {
+    "p:2.6": {
+     "unit": "cm"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:linp-hb01:2:0000C824": {
+   "modify": {
+    "p:3.3": {
+     "unit": "m"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:1": "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:3",
+  "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:2": "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:3",
+  "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:3": {
+   "modify": {
+    "p:5.1": {
+     "format": "float",
+     "value_range": [
+      0,
+      65535,
+      0.01
+     ],
+     "transform": {
+      "mul": 6,
+      "div": 1000000,
+      "round": 2
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1md:1": {
+   "modify": {
+    "p:2.2": {
+     "format": "float",
+     "value_range": [
+      0,
+      65535,
+      0.01
+     ],
+     "transform": {
+      "div": 1000,
+      "round": 2
+     }
+    },
+    "p:2.3": {
+     "format": "float",
+     "value_range": [
+      0,
+      3000,
+      0.1
+     ],
+     "transform": {
+      "div": 10,
+      "round": 1
+     }
+    },
+    "p:2.4": {
+     "unit": "mA"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:1": "urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:2",
+  "urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:2": {
+   "modify": {
+    "p:2.3": {
+     "format": "float",
+     "value_range": [
+      0,
+      3000,
+      0.1
+     ],
+     "transform": {
+      "div": 10,
+      "round": 1
+     }
+    },
+    "p:2.4": {
+     "unit": "mA"
+    },
+    "p:3.2": {
+     "format": "float",
+     "value_range": [
+      0,
+      65535,
+      0.1
+     ],
+     "transform": {
+      "div": 10,
+      "round": 1
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2d:1": {
+   "modify": {
+    "p:3.2": {
+     "unit": "mA"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:cuco-cp7pd:1": {
+   "modify": {
+    "p:11.1": {
+     "unit": "Wh",
+     "value_range": [
+      0,
+      65535,
+      0.001
+     ],
+     "transform": {
+      "mul": 1000
+     }
+    },
+    "p:11.4": {
+     "value_range": [
+      0,
+      10000,
+      0.01
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:cuco-v3:1": {
+   "modify": {
+    "p:11.1": {
+     "format": "float",
+     "value_range": [
+      0,
+      65535,
+      0.01
+     ],
+     "transform": {
+      "div": 100,
+      "round": 2
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:cuco-v3:2": "urn:miot-spec-v2:device:outlet:0000A002:cuco-v3:1",
+  "urn:miot-spec-v2:device:outlet:0000A002:giot-v8icm:1:0000C816": {
+   "modify": {
+    "p:4.1": {
+     "unit": "mWh"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:qmi-psv3:1:0000C816": {
+   "modify": {
+    "p:3.3": {
+     "unit": "mV"
+    },
+    "p:3.4": {
+     "unit": "mA"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:yutai-fsov8m:1:0000C816": {
+   "modify": {
+    "p:4.1": {
+     "format": "float",
+     "value_range": [
+      0,
+      429497,
+      0.01
+     ],
+     "transform": {
+      "div": 10000,
+      "round": 2
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:outlet:0000A002:zimi-zncz01:1:0000C816": "urn:miot-spec-v2:device:outlet:0000A002:zimi-zncz01:2:0000C816",
+  "urn:miot-spec-v2:device:outlet:0000A002:zimi-zncz01:2:0000C816": {
+   "modify": {
+    "p:3.1": {
+     "format": "float",
+     "value_range": [
+      0,
+      350000,
+      0.01
+     ],
+     "transform": {
+      "div": 100,
+      "round": 2
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:plant-monitor:0000A030:hhcc-v1:1": {
+   "modify": {
+    "p:2.1": {
+     "name": "soil-moisture",
+     "icon": "mdi:watering-can"
+    },
+    "p:2.2": {
+     "name": "soil-ec",
+     "icon": "mdi:sprout-outline",
+     "unit": "μS/cm"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:relay:0000A03D:hey-h100:1": {
+   "modify": {
+    "p:3.1": {
+     "unit": "kWh",
+     "format": "float",
+     "value_range": [
+      0,
+      100000000,
+      0.01
+     ],
+     "transform": {
+      "div": 100,
+      "round": 2
+     }
+    },
+    "p:3.2": {
+     "unit": "mA"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:relay:0000A03D:lumi-c2acn01:1": {
+   "modify": {
+    "p:4.1": {
+     "unit": "kWh"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:router:0000A036:xiaomi-rd08:1": {
+   "modify": {
+    "p:2.1": {
+     "name": "download-speed",
+     "icon": "mdi:download",
+     "unit": "B/s"
+    },
+    "p:2.2": {
+     "name": "upload-speed",
+     "icon": "mdi:upload",
+     "unit": "B/s"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:safe-box:0000A042:loock-v1:1": {
+   "modify": {
+    "p:5.1": {
+     "name": "contact-state",
+     "transform": {
+      "not_equal": 1
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:speaker:0000A015:xiaomi-l04m:2": {
+   "modify": {
+    "p:3.1": {
+     "access": [
+      "read",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:speaker:0000A015:xiaomi-l05b:1": {
+   "add": [
+    {
+     "iid": 3,
+     "type": "urn:miot-spec-v2:service:play:0000781D:xiaomi-l05b:1",
+     "description": "Play Control",
+     "actions": [
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:action:play:0000280B:xiaomi-l05b:1",
+       "description": "Play",
+       "in": [],
+       "out": []
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:speaker:0000A015:xiaomi-l15a": {
+   "drop": [
+    "p:3.3",
+    "p:6.1",
+    "p:6.2",
+    "p:6.3",
+    "p:6.4"
+   ]
+  },
+  "urn:miot-spec-v2:device:speaker:0000A015:xiaomi-lx04:2": {
+   "modify": {
+    "p:3.1": {
+     "access": [
+      "read",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:speaker:0000A015:xiaomi-lx06:2": {
+   "modify": {
+    "p:3.1": {
+     "access": [
+      "read",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:speaker:0000A015:xiaomi-x08c:2": {
+   "modify": {
+    "p:2.1": {
+     "access": [
+      "read",
+      "notify"
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:speaker:0000A015:xiaomi-x08e:1": {
+   "modify": {
+    "p:3.1": {
+     "name": "playing-state-a"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:switch:0000A003:090615-x1tpm:1:0000D042": {
+   "modify": {
+    "p:27.3": {
+     "name": "light-on"
+    },
+    "p:27.4": {
+     "name": "light-fan-on"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:switch:0000A003:lxzn-cbcsmj:1:0000D00D": {
+   "modify": {
+    "p:3.1": {
+     "format": "float",
+     "value_range": [
+      0,
+      99999999,
+      0.01
+     ],
+     "transform": {
+      "div": 100,
+      "round": 2
+     }
+    },
+    "p:3.2": {
+     "unit": "mA"
+    },
+    "p:3.3": {
+     "format": "float",
+     "value_range": [
+      0,
+      65535,
+      0.1
+     ],
+     "transform": {
+      "div": 10,
+      "round": 1
+     }
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:thermostat:0000A031:suittc-wk168:1": {
+   "modify": {
+    "p:2.3": {
+     "value_list": [
+      {
+       "value": 1,
+       "description": "1"
+      },
+      {
+       "value": 2,
+       "description": "2"
+      },
+      {
+       "value": 3,
+       "description": "3"
+      },
+      {
+       "value": 4,
+       "description": "4"
+      },
+      {
+       "value": 5,
+       "description": "5"
+      },
+      {
+       "value": 6,
+       "description": "6"
+      },
+      {
+       "value": 7,
+       "description": "7"
+      },
+      {
+       "value": 8,
+       "description": "8"
+      },
+      {
+       "value": 9,
+       "description": "9"
+      },
+      {
+       "value": 10,
+       "description": "10"
+      },
+      {
+       "value": 11,
+       "description": "11"
+      },
+      {
+       "value": 12,
+       "description": "12"
+      },
+      {
+       "value": 13,
+       "description": "13"
+      },
+      {
+       "value": 14,
+       "description": "14"
+      },
+      {
+       "value": 15,
+       "description": "15"
+      },
+      {
+       "value": 16,
+       "description": "16"
+      }
+     ]
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:thermostat:0000A031:tofan-wk01": {
+   "drop": [
+    "s:2",
+    "s:4"
+   ]
+  },
+  "urn:miot-spec-v2:device:thermostat:0000A031:tofan-wk01:1:0000C822": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:thermostat:0000784A:tofan-wk01:1",
+     "description": "Thermostat",
+     "properties": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:property:on:00000006:tofan-wk01:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      },
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:property:mode-a:00000008:tofan-wk01:1",
+       "description": "Mode",
+       "format": "uint8",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 0,
+         "description": "Auto"
+        },
+        {
+         "value": 1,
+         "description": "Cool"
+        },
+        {
+         "value": 2,
+         "description": "Heat"
+        },
+        {
+         "value": 3,
+         "description": "Fan"
+        },
+        {
+         "value": 4,
+         "description": "Dry"
+        }
+       ]
+      },
+      {
+       "iid": 3,
+       "type": "urn:miot-spec-v2:property:fault:00000009:tofan-wk01:1",
+       "description": "Device Fault",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 0,
+         "description": "No Faults"
+        }
+       ]
+      },
+      {
+       "iid": 4,
+       "type": "urn:miot-spec-v2:property:target-temperature:00000021:tofan-wk01:1",
+       "description": "Target Temperature",
+       "format": "uint8",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ],
+       "unit": "celsius",
+       "value-range": [
+        16,
+        35,
+        1
+       ]
+      }
+     ],
+     "actions": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:action:toggle:00002811:tofan-wk01:1",
+       "description": "Toggle",
+       "in": [],
+       "out": []
+      }
+     ]
+    },
+    {
+     "iid": 4,
+     "type": "urn:miot-spec-v2:service:air-conditioner:0000780F:tofan-wk01:1",
+     "description": "Air Conditioner",
+     "properties": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:property:on:00000006:tofan-wk01:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      },
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:property:target-temperature:00000021:tofan-wk01:1",
+       "description": "Target Temperature",
+       "format": "uint8",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ],
+       "unit": "celsius",
+       "value-range": [
+        16,
+        32,
+        1
+       ]
+      },
+      {
+       "iid": 3,
+       "type": "urn:miot-spec-v2:property:fan-level:00000016:tofan-wk01:1",
+       "description": "Fan Level",
+       "format": "uint8",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 0,
+         "description": "Auto"
+        },
+        {
+         "value": 2,
+         "description": "Low"
+        },
+        {
+         "value": 3,
+         "description": "Medium"
+        },
+        {
+         "value": 4,
+         "description": "High"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:toothbrush:0000A07E:xiaomi-p001:1": {
+   "modify": {
+    "p:4.1041": {
+     "unit": "days"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:vacuum:0000A006:narwa-001": {
+   "drop": [
+    "s:*"
+   ]
+  },
+  "urn:miot-spec-v2:device:vacuum:0000A006:narwa-001:1": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:vacuum:00007810:narwa-001:1",
+     "description": "Robot Cleaner",
+     "properties": [
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:property:status:00000007:narwa-001:1",
+       "description": "Status",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 1,
+         "description": "Idle"
+        },
+        {
+         "value": 2,
+         "description": "Charging"
+        },
+        {
+         "value": 3,
+         "description": "BreakCharging"
+        },
+        {
+         "value": 4,
+         "description": "Sweeping"
+        },
+        {
+         "value": 5,
+         "description": "Paused"
+        },
+        {
+         "value": 6,
+         "description": "Go Charging"
+        },
+        {
+         "value": 7,
+         "description": "GoWash"
+        },
+        {
+         "value": 8,
+         "description": "Remote"
+        },
+        {
+         "value": 9,
+         "description": "Charging"
+        },
+        {
+         "value": 10,
+         "description": "BuildingMap"
+        },
+        {
+         "value": 11,
+         "description": "Updating"
+        },
+        {
+         "value": 12,
+         "description": "Sleeping"
+        },
+        {
+         "value": 13,
+         "description": "Relocation"
+        },
+        {
+         "value": 14,
+         "description": "StationWorking"
+        },
+        {
+         "value": 15,
+         "description": "Error"
+        },
+        {
+         "value": 16,
+         "description": "Sweeping and Mopping"
+        },
+        {
+         "value": 17,
+         "description": "Mopping"
+        },
+        {
+         "value": 18,
+         "description": "Paused"
+        },
+        {
+         "value": 19,
+         "description": "GoChargeBreak"
+        },
+        {
+         "value": 20,
+         "description": "WashBreak"
+        },
+        {
+         "value": 21,
+         "description": "IdleInOutside"
+        }
+       ]
+      },
+      {
+       "iid": 3,
+       "type": "urn:miot-spec-v2:property:fault:00000009:narwa-001:1",
+       "description": "Device Fault",
+       "format": "uint32",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 0,
+         "description": "No Faults"
+        },
+        {
+         "value": 16777248,
+         "description": "16777248"
+        },
+        {
+         "value": 34603008,
+         "description": "34603008"
+        },
+        {
+         "value": 34668608,
+         "description": "34668608"
+        },
+        {
+         "value": 16842848,
+         "description": "16842848"
+        },
+        {
+         "value": 16842849,
+         "description": "16842849"
+        },
+        {
+         "value": 16842850,
+         "description": "16842850"
+        },
+        {
+         "value": 16842851,
+         "description": "16842851"
+        },
+        {
+         "value": 33751106,
+         "description": "33751106"
+        },
+        {
+         "value": 16842852,
+         "description": "16842852"
+        },
+        {
+         "value": 33751105,
+         "description": "33751105"
+        },
+        {
+         "value": 16842853,
+         "description": "16842853"
+        },
+        {
+         "value": 33751104,
+         "description": "33751104"
+        },
+        {
+         "value": 34603121,
+         "description": "34603121"
+        },
+        {
+         "value": 34603120,
+         "description": "34603120"
+        },
+        {
+         "value": 34603123,
+         "description": "34603123"
+        },
+        {
+         "value": 34603122,
+         "description": "34603122"
+        },
+        {
+         "value": 33685523,
+         "description": "33685523"
+        },
+        {
+         "value": 34603125,
+         "description": "34603125"
+        },
+        {
+         "value": 33685524,
+         "description": "33685524"
+        },
+        {
+         "value": 34603124,
+         "description": "34603124"
+        },
+        {
+         "value": 34668592,
+         "description": "34668592"
+        },
+        {
+         "value": 36765959,
+         "description": "36765959"
+        },
+        {
+         "value": 34603126,
+         "description": "34603126"
+        },
+        {
+         "value": 36765952,
+         "description": "36765952"
+        },
+        {
+         "value": 36765954,
+         "description": "36765954"
+        },
+        {
+         "value": 36765953,
+         "description": "36765953"
+        },
+        {
+         "value": 36765956,
+         "description": "36765956"
+        },
+        {
+         "value": 36765955,
+         "description": "36765955"
+        },
+        {
+         "value": 36765958,
+         "description": "36765958"
+        },
+        {
+         "value": 36765957,
+         "description": "36765957"
+        },
+        {
+         "value": 33685525,
+         "description": "33685525"
+        },
+        {
+         "value": 16843026,
+         "description": "16843026"
+        },
+        {
+         "value": 33751122,
+         "description": "33751122"
+        },
+        {
+         "value": 33751121,
+         "description": "33751121"
+        },
+        {
+         "value": 16843024,
+         "description": "16843024"
+        },
+        {
+         "value": 33751120,
+         "description": "33751120"
+        },
+        {
+         "value": 16843025,
+         "description": "16843025"
+        },
+        {
+         "value": 33685602,
+         "description": "33685602"
+        },
+        {
+         "value": 34603104,
+         "description": "34603104"
+        },
+        {
+         "value": 34603105,
+         "description": "34603105"
+        },
+        {
+         "value": 33751078,
+         "description": "33751078"
+        },
+        {
+         "value": 34668576,
+         "description": "34668576"
+        },
+        {
+         "value": 34603107,
+         "description": "34603107"
+        },
+        {
+         "value": 33685600,
+         "description": "33685600"
+        },
+        {
+         "value": 33685601,
+         "description": "33685601"
+        },
+        {
+         "value": 33751076,
+         "description": "33751076"
+        },
+        {
+         "value": 33751075,
+         "description": "33751075"
+        },
+        {
+         "value": 33751073,
+         "description": "33751073"
+        },
+        {
+         "value": 36765745,
+         "description": "36765745"
+        },
+        {
+         "value": 34603089,
+         "description": "34603089"
+        },
+        {
+         "value": 34603088,
+         "description": "34603088"
+        },
+        {
+         "value": 34603090,
+         "description": "34603090"
+        },
+        {
+         "value": 16842832,
+         "description": "16842832"
+        },
+        {
+         "value": 16842833,
+         "description": "16842833"
+        },
+        {
+         "value": 16842834,
+         "description": "16842834"
+        },
+        {
+         "value": 16842841,
+         "description": "16842841"
+        },
+        {
+         "value": 16842835,
+         "description": "16842835"
+        },
+        {
+         "value": 16842836,
+         "description": "16842836"
+        },
+        {
+         "value": 33685568,
+         "description": "33685568"
+        },
+        {
+         "value": 36765995,
+         "description": "36765995"
+        },
+        {
+         "value": 33685569,
+         "description": "33685569"
+        },
+        {
+         "value": 36765994,
+         "description": "36765994"
+        },
+        {
+         "value": 33685570,
+         "description": "33685570"
+        },
+        {
+         "value": 34668545,
+         "description": "34668545"
+        },
+        {
+         "value": 34668544,
+         "description": "34668544"
+        },
+        {
+         "value": 33685585,
+         "description": "33685585"
+        },
+        {
+         "value": 34799648,
+         "description": "34799648"
+        },
+        {
+         "value": 33685586,
+         "description": "33685586"
+        },
+        {
+         "value": 33685584,
+         "description": "33685584"
+        },
+        {
+         "value": 36765733,
+         "description": "36765733"
+        },
+        {
+         "value": 36765735,
+         "description": "36765735"
+        },
+        {
+         "value": 36765734,
+         "description": "36765734"
+        },
+        {
+         "value": 36765736,
+         "description": "36765736"
+        },
+        {
+         "value": 16842805,
+         "description": "16842805"
+        },
+        {
+         "value": 16842806,
+         "description": "16842806"
+        },
+        {
+         "value": 16842801,
+         "description": "16842801"
+        },
+        {
+         "value": 36766016,
+         "description": "36766016"
+        },
+        {
+         "value": 16842802,
+         "description": "16842802"
+        },
+        {
+         "value": 16842804,
+         "description": "16842804"
+        },
+        {
+         "value": 34603040,
+         "description": "34603040"
+        },
+        {
+         "value": 34603042,
+         "description": "34603042"
+        },
+        {
+         "value": 34603041,
+         "description": "34603041"
+        },
+        {
+         "value": 34603044,
+         "description": "34603044"
+        },
+        {
+         "value": 34668641,
+         "description": "34668641"
+        },
+        {
+         "value": 34603043,
+         "description": "34603043"
+        },
+        {
+         "value": 34668640,
+         "description": "34668640"
+        },
+        {
+         "value": 34603045,
+         "description": "34603045"
+        },
+        {
+         "value": 36765969,
+         "description": "36765969"
+        },
+        {
+         "value": 36765968,
+         "description": "36765968"
+        },
+        {
+         "value": 33685544,
+         "description": "33685544"
+        },
+        {
+         "value": 33685545,
+         "description": "33685545"
+        },
+        {
+         "value": 33685552,
+         "description": "33685552"
+        },
+        {
+         "value": 33685553,
+         "description": "33685553"
+        },
+        {
+         "value": 33685554,
+         "description": "33685554"
+        },
+        {
+         "value": 36765996,
+         "description": "36765996"
+        },
+        {
+         "value": 33685555,
+         "description": "33685555"
+        },
+        {
+         "value": 33685556,
+         "description": "33685556"
+        },
+        {
+         "value": 36765993,
+         "description": "36765993"
+        },
+        {
+         "value": 34603029,
+         "description": "34603029"
+        },
+        {
+         "value": 34603031,
+         "description": "34603031"
+        },
+        {
+         "value": 34603030,
+         "description": "34603030"
+        },
+        {
+         "value": 34603033,
+         "description": "34603033"
+        },
+        {
+         "value": 16842899,
+         "description": "16842899"
+        },
+        {
+         "value": 34603032,
+         "description": "34603032"
+        },
+        {
+         "value": 36765696,
+         "description": "36765696"
+        },
+        {
+         "value": 16842897,
+         "description": "16842897"
+        },
+        {
+         "value": 36765992,
+         "description": "36765992"
+        },
+        {
+         "value": 16842771,
+         "description": "16842771"
+        },
+        {
+         "value": 16842769,
+         "description": "16842769"
+        },
+        {
+         "value": 16842770,
+         "description": "16842770"
+        }
+       ]
+      },
+      {
+       "iid": 17,
+       "type": "urn:miot-spec-v2:property:last-clean-time:00000280:narwa-001:1",
+       "description": "Last Clean Time",
+       "format": "uint32",
+       "access": [
+        "notify",
+        "read"
+       ],
+       "value-range": [
+        0,
+        4294967295,
+        1
+       ]
+      },
+      {
+       "iid": 18,
+       "type": "urn:miot-spec-v2:property:base-station-working-status:00000281:narwa-001:1",
+       "description": "Base Station Working Status",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 0,
+         "description": "NULL"
+        },
+        {
+         "value": 1,
+         "description": "Mop Clean"
+        },
+        {
+         "value": 2,
+         "description": "Mop Air Dry"
+        }
+       ]
+      },
+      {
+       "iid": 71,
+       "type": "urn:miot-spec-v2:property:on:00000006:narwa-001:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      }
+     ],
+     "actions": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:action:start-sweep:00002804:narwa-001:1",
+       "description": "Start Sweep",
+       "in": [],
+       "out": []
+      },
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:action:stop-sweeping:00002805:narwa-001:1",
+       "description": "Stop Sweeping",
+       "in": [],
+       "out": []
+      },
+      {
+       "iid": 3,
+       "type": "urn:miot-spec-v2:action:stop-and-gocharge:000028B4:narwa-001:1",
+       "description": "Stop And Gocharge",
+       "in": [],
+       "out": []
+      },
+      {
+       "iid": 7,
+       "type": "urn:miot-spec-v2:action:pause-sweeping:00002863:narwa-001:1",
+       "description": "Pause Sweeping",
+       "in": [],
+       "out": []
+      },
+      {
+       "iid": 8,
+       "type": "urn:miot-spec-v2:action:continue-sweep:000028AA:narwa-001:1",
+       "description": "Continue Sweep",
+       "in": [],
+       "out": []
+      }
+     ]
+    },
+    {
+     "iid": 11,
+     "type": "urn:miot-spec-v2:service:battery:00007805:narwa-001:1",
+     "description": "Battery",
+     "properties": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:property:battery-level:00000014:narwa-001:1",
+       "description": "Battery Level",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "unit": "percentage",
+       "value-range": [
+        0,
+        100,
+        1
+       ]
+      },
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:property:charging-state:00000015:narwa-001:1",
+       "description": "Charging State",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 1,
+         "description": "Charging"
+        },
+        {
+         "value": 2,
+         "description": "Not Charging"
+        },
+        {
+         "value": 3,
+         "description": "Not Chargeable"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:vacuum:0000A006:narwa-ax11": {
+   "drop": [
+    "s:*"
+   ]
+  },
+  "urn:miot-spec-v2:device:vacuum:0000A006:narwa-ax11:1": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:vacuum:00007810:narwa-ax11:1",
+     "description": "Robot Cleaner",
+     "properties": [
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:property:status:00000007:narwa-ax11:1",
+       "description": "Status",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 1,
+         "description": "Idle"
+        },
+        {
+         "value": 2,
+         "description": "Charging"
+        },
+        {
+         "value": 3,
+         "description": "BreakCharging"
+        },
+        {
+         "value": 4,
+         "description": "Sweeping"
+        },
+        {
+         "value": 5,
+         "description": "Paused"
+        },
+        {
+         "value": 6,
+         "description": "Go Charging"
+        },
+        {
+         "value": 7,
+         "description": "GoWash"
+        },
+        {
+         "value": 8,
+         "description": "Remote"
+        },
+        {
+         "value": 9,
+         "description": "Charging"
+        },
+        {
+         "value": 10,
+         "description": "BuildingMap"
+        },
+        {
+         "value": 11,
+         "description": "Updating"
+        },
+        {
+         "value": 12,
+         "description": "Sleeping"
+        },
+        {
+         "value": 13,
+         "description": "Relocation"
+        },
+        {
+         "value": 14,
+         "description": "StationWorking"
+        },
+        {
+         "value": 15,
+         "description": "Error"
+        },
+        {
+         "value": 16,
+         "description": "Sweeping and Mopping"
+        },
+        {
+         "value": 17,
+         "description": "Mopping"
+        },
+        {
+         "value": 18,
+         "description": "Paused"
+        },
+        {
+         "value": 19,
+         "description": "GoChargeBreak"
+        },
+        {
+         "value": 20,
+         "description": "WashBreak"
+        },
+        {
+         "value": 21,
+         "description": "IdleInOutside"
+        }
+       ]
+      },
+      {
+       "iid": 3,
+       "type": "urn:miot-spec-v2:property:fault:00000009:narwa-ax11:1",
+       "description": "Device Fault",
+       "format": "uint32",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 0,
+         "description": "No Faults"
+        },
+        {
+         "value": 16777248,
+         "description": "16777248"
+        },
+        {
+         "value": 34603008,
+         "description": "34603008"
+        },
+        {
+         "value": 34668608,
+         "description": "34668608"
+        },
+        {
+         "value": 16842848,
+         "description": "16842848"
+        },
+        {
+         "value": 16842849,
+         "description": "16842849"
+        },
+        {
+         "value": 16842850,
+         "description": "16842850"
+        },
+        {
+         "value": 16842851,
+         "description": "16842851"
+        },
+        {
+         "value": 33751106,
+         "description": "33751106"
+        },
+        {
+         "value": 16842852,
+         "description": "16842852"
+        },
+        {
+         "value": 33751105,
+         "description": "33751105"
+        },
+        {
+         "value": 16842853,
+         "description": "16842853"
+        },
+        {
+         "value": 33751104,
+         "description": "33751104"
+        },
+        {
+         "value": 34603121,
+         "description": "34603121"
+        },
+        {
+         "value": 34603120,
+         "description": "34603120"
+        },
+        {
+         "value": 34603123,
+         "description": "34603123"
+        },
+        {
+         "value": 34603122,
+         "description": "34603122"
+        },
+        {
+         "value": 33685523,
+         "description": "33685523"
+        },
+        {
+         "value": 34603125,
+         "description": "34603125"
+        },
+        {
+         "value": 33685524,
+         "description": "33685524"
+        },
+        {
+         "value": 34603124,
+         "description": "34603124"
+        },
+        {
+         "value": 34668592,
+         "description": "34668592"
+        },
+        {
+         "value": 36765959,
+         "description": "36765959"
+        },
+        {
+         "value": 34603126,
+         "description": "34603126"
+        },
+        {
+         "value": 36765952,
+         "description": "36765952"
+        },
+        {
+         "value": 36765954,
+         "description": "36765954"
+        },
+        {
+         "value": 36765953,
+         "description": "36765953"
+        },
+        {
+         "value": 36765956,
+         "description": "36765956"
+        },
+        {
+         "value": 36765955,
+         "description": "36765955"
+        },
+        {
+         "value": 36765958,
+         "description": "36765958"
+        },
+        {
+         "value": 36765957,
+         "description": "36765957"
+        },
+        {
+         "value": 33685525,
+         "description": "33685525"
+        },
+        {
+         "value": 16843026,
+         "description": "16843026"
+        },
+        {
+         "value": 33751122,
+         "description": "33751122"
+        },
+        {
+         "value": 33751121,
+         "description": "33751121"
+        },
+        {
+         "value": 16843024,
+         "description": "16843024"
+        },
+        {
+         "value": 33751120,
+         "description": "33751120"
+        },
+        {
+         "value": 16843025,
+         "description": "16843025"
+        },
+        {
+         "value": 33685602,
+         "description": "33685602"
+        },
+        {
+         "value": 34603104,
+         "description": "34603104"
+        },
+        {
+         "value": 34603105,
+         "description": "34603105"
+        },
+        {
+         "value": 33751078,
+         "description": "33751078"
+        },
+        {
+         "value": 34668576,
+         "description": "34668576"
+        },
+        {
+         "value": 34603107,
+         "description": "34603107"
+        },
+        {
+         "value": 33685600,
+         "description": "33685600"
+        },
+        {
+         "value": 33685601,
+         "description": "33685601"
+        },
+        {
+         "value": 33751076,
+         "description": "33751076"
+        },
+        {
+         "value": 33751075,
+         "description": "33751075"
+        },
+        {
+         "value": 33751073,
+         "description": "33751073"
+        },
+        {
+         "value": 36765745,
+         "description": "36765745"
+        },
+        {
+         "value": 34603089,
+         "description": "34603089"
+        },
+        {
+         "value": 34603088,
+         "description": "34603088"
+        },
+        {
+         "value": 34603090,
+         "description": "34603090"
+        },
+        {
+         "value": 16842832,
+         "description": "16842832"
+        },
+        {
+         "value": 16842833,
+         "description": "16842833"
+        },
+        {
+         "value": 16842834,
+         "description": "16842834"
+        },
+        {
+         "value": 16842841,
+         "description": "16842841"
+        },
+        {
+         "value": 16842835,
+         "description": "16842835"
+        },
+        {
+         "value": 16842836,
+         "description": "16842836"
+        },
+        {
+         "value": 33685568,
+         "description": "33685568"
+        },
+        {
+         "value": 36765995,
+         "description": "36765995"
+        },
+        {
+         "value": 33685569,
+         "description": "33685569"
+        },
+        {
+         "value": 36765994,
+         "description": "36765994"
+        },
+        {
+         "value": 33685570,
+         "description": "33685570"
+        },
+        {
+         "value": 34668545,
+         "description": "34668545"
+        },
+        {
+         "value": 34668544,
+         "description": "34668544"
+        },
+        {
+         "value": 33685585,
+         "description": "33685585"
+        },
+        {
+         "value": 34799648,
+         "description": "34799648"
+        },
+        {
+         "value": 33685586,
+         "description": "33685586"
+        },
+        {
+         "value": 33685584,
+         "description": "33685584"
+        },
+        {
+         "value": 36765733,
+         "description": "36765733"
+        },
+        {
+         "value": 36765735,
+         "description": "36765735"
+        },
+        {
+         "value": 36765734,
+         "description": "36765734"
+        },
+        {
+         "value": 36765736,
+         "description": "36765736"
+        },
+        {
+         "value": 16842805,
+         "description": "16842805"
+        },
+        {
+         "value": 16842806,
+         "description": "16842806"
+        },
+        {
+         "value": 16842801,
+         "description": "16842801"
+        },
+        {
+         "value": 36766016,
+         "description": "36766016"
+        },
+        {
+         "value": 16842802,
+         "description": "16842802"
+        },
+        {
+         "value": 16842804,
+         "description": "16842804"
+        },
+        {
+         "value": 34603040,
+         "description": "34603040"
+        },
+        {
+         "value": 34603042,
+         "description": "34603042"
+        },
+        {
+         "value": 34603041,
+         "description": "34603041"
+        },
+        {
+         "value": 34603044,
+         "description": "34603044"
+        },
+        {
+         "value": 34668641,
+         "description": "34668641"
+        },
+        {
+         "value": 34603043,
+         "description": "34603043"
+        },
+        {
+         "value": 34668640,
+         "description": "34668640"
+        },
+        {
+         "value": 34603045,
+         "description": "34603045"
+        },
+        {
+         "value": 36765969,
+         "description": "36765969"
+        },
+        {
+         "value": 36765968,
+         "description": "36765968"
+        },
+        {
+         "value": 33685544,
+         "description": "33685544"
+        },
+        {
+         "value": 33685545,
+         "description": "33685545"
+        },
+        {
+         "value": 33685552,
+         "description": "33685552"
+        },
+        {
+         "value": 33685553,
+         "description": "33685553"
+        },
+        {
+         "value": 33685554,
+         "description": "33685554"
+        },
+        {
+         "value": 36765996,
+         "description": "36765996"
+        },
+        {
+         "value": 33685555,
+         "description": "33685555"
+        },
+        {
+         "value": 33685556,
+         "description": "33685556"
+        },
+        {
+         "value": 36765993,
+         "description": "36765993"
+        },
+        {
+         "value": 34603029,
+         "description": "34603029"
+        },
+        {
+         "value": 34603031,
+         "description": "34603031"
+        },
+        {
+         "value": 34603030,
+         "description": "34603030"
+        },
+        {
+         "value": 34603033,
+         "description": "34603033"
+        },
+        {
+         "value": 16842899,
+         "description": "16842899"
+        },
+        {
+         "value": 34603032,
+         "description": "34603032"
+        },
+        {
+         "value": 36765696,
+         "description": "36765696"
+        },
+        {
+         "value": 16842897,
+         "description": "16842897"
+        },
+        {
+         "value": 36765992,
+         "description": "36765992"
+        },
+        {
+         "value": 16842771,
+         "description": "16842771"
+        },
+        {
+         "value": 16842769,
+         "description": "16842769"
+        },
+        {
+         "value": 16842770,
+         "description": "16842770"
+        }
+       ]
+      },
+      {
+       "iid": 4,
+       "type": "urn:miot-spec-v2:property:sweep-mop-type:00000135:narwa-ax11:1",
+       "description": "Sweep Mop Type",
+       "format": "uint8",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 1,
+         "description": "Sweep"
+        },
+        {
+         "value": 2,
+         "description": "Mop"
+        },
+        {
+         "value": 3,
+         "description": "Sweep Mop"
+        },
+        {
+         "value": 4,
+         "description": "Sweep Before Mopping"
+        }
+       ]
+      },
+      {
+       "iid": 17,
+       "type": "urn:miot-spec-v2:property:last-clean-time:00000280:narwa-ax11:1",
+       "description": "Last Clean Time",
+       "format": "uint32",
+       "access": [
+        "notify",
+        "read"
+       ],
+       "value-range": [
+        0,
+        4294967295,
+        1
+       ]
+      },
+      {
+       "iid": 18,
+       "type": "urn:miot-spec-v2:property:base-station-working-status:00000281:narwa-ax11:1",
+       "description": "Base Station Working Status",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 0,
+         "description": "NULL"
+        },
+        {
+         "value": 1,
+         "description": "Mop Clean"
+        },
+        {
+         "value": 2,
+         "description": "Mop Air Dry"
+        }
+       ]
+      },
+      {
+       "iid": 71,
+       "type": "urn:miot-spec-v2:property:on:00000006:narwa-ax11:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      }
+     ],
+     "actions": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:action:start-sweep:00002804:narwa-ax11:1",
+       "description": "Start Sweep",
+       "in": [],
+       "out": []
+      },
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:action:stop-sweeping:00002805:narwa-ax11:1",
+       "description": "Stop Sweeping",
+       "in": [],
+       "out": []
+      },
+      {
+       "iid": 3,
+       "type": "urn:miot-spec-v2:action:stop-and-gocharge:000028B4:narwa-ax11:1",
+       "description": "Stop And Gocharge",
+       "in": [],
+       "out": []
+      },
+      {
+       "iid": 7,
+       "type": "urn:miot-spec-v2:action:pause-sweeping:00002863:narwa-ax11:1",
+       "description": "Pause Sweeping",
+       "in": [],
+       "out": []
+      },
+      {
+       "iid": 8,
+       "type": "urn:miot-spec-v2:action:continue-sweep:000028AA:narwa-ax11:1",
+       "description": "Continue Sweep",
+       "in": [],
+       "out": []
+      }
+     ]
+    },
+    {
+     "iid": 11,
+     "type": "urn:miot-spec-v2:service:battery:00007805:narwa-ax11:1",
+     "description": "Battery",
+     "properties": [
+      {
+       "iid": 1,
+       "type": "urn:miot-spec-v2:property:battery-level:00000014:narwa-ax11:1",
+       "description": "Battery Level",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "unit": "percentage",
+       "value-range": [
+        0,
+        100,
+        1
+       ]
+      },
+      {
+       "iid": 2,
+       "type": "urn:miot-spec-v2:property:charging-state:00000015:narwa-ax11:1",
+       "description": "Charging State",
+       "format": "uint8",
+       "access": [
+        "read",
+        "notify"
+       ],
+       "value-list": [
+        {
+         "value": 1,
+         "description": "Charging"
+        },
+        {
+         "value": 2,
+         "description": "Not Charging"
+        },
+        {
+         "value": 3,
+         "description": "Not Chargeable"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:vacuum:0000A006:roidmi-v60": {
+   "drop": [
+    "a:2.3"
+   ]
+  },
+  "urn:miot-spec-v2:device:vacuum:0000A006:roidmi-v60:3": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:cleaner:00007810:roidmi-v60:1",
+     "description": "Robot Cleaner",
+     "actions": [
+      {
+       "iid": 3,
+       "type": "urn:miot-spec-v2:action:start-room-sweep:00002826:roidmi-v60:1",
+       "description": "Start Room Sweep",
+       "in": [
+        9
+       ],
+       "out": []
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:water-heater:0000A02A:viomi-m1:2": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:switch:0000780C:viomi-m1:1",
+     "description": "Water Heater",
+     "properties": [
+      {
+       "iid": 6,
+       "type": "urn:miot-spec-v2:property:on:00000006:viomi-m1:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:water-heater:0000A02A:xiaomi-yms2:1": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:switch:0000780C:xiaomi-yms2:1",
+     "description": "Switch",
+     "properties": [
+      {
+       "iid": 6,
+       "type": "urn:miot-spec-v2:property:on:00000006:xiaomi-yms2:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:water-heater:0000A02A:zimi-h03:1": {
+   "add": [
+    {
+     "iid": 2,
+     "type": "urn:miot-spec-v2:service:switch:0000780C:zimi-h03:1",
+     "description": "Switch",
+     "properties": [
+      {
+       "iid": 6,
+       "type": "urn:miot-spec-v2:property:on:00000006:zimi-h03:1",
+       "description": "Switch Status",
+       "format": "bool",
+       "access": [
+        "read",
+        "write",
+        "notify"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "urn:miot-spec-v2:device:water-purifier:0000A013:roswan-lte01:1:0000D05A": {
+   "modify": {
+    "p:4.1": {
+     "unit": "ppm"
+    },
+    "p:4.2": {
+     "unit": "ppm"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-s1200g:1:0000D05A": {
+   "modify": {
+    "p:3.2": {
+     "unit": "days"
+    },
+    "p:3.3": {
+     "unit": "days"
+    },
+    "p:3.4": {
+     "unit": "L"
+    },
+    "p:3.5": {
+     "unit": "L"
+    },
+    "p:5.2": {
+     "unit": "days"
+    },
+    "p:5.3": {
+     "unit": "days"
+    },
+    "p:5.4": {
+     "unit": "L"
+    },
+    "p:5.5": {
+     "unit": "L"
+    }
+   }
+  },
+  "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-s1200g:2:0000D05A": "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-s1200g:1:0000D05A",
+  "urn:miot-spec-v2:device:water-purifier:0000A013:yunmi-s20:1": {
+   "modify": {
+    "p:4.1": {
+     "unit": "ppm"
+    },
+    "p:4.2": {
+     "unit": "ppm"
+    }
+   }
+  }
+ }
+}
