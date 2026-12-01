@@ -164,7 +164,13 @@ const HANDLERS = {
     cameras: [{ id: "cam1", name: "Aqara G2H Camera", brand: "Aqara", manufacturer: "Aqara", model: "G2H", entity_count: 1, entities: [] }],
     counts: { esphome: 1, esphome_connected: 0, appliances: 1, cameras: 1 },
   }),
-  "unihome/esphome_action": (m) => ({ ok: true, node: { node_id: m.node_id || "strip-demo", name: m.node_id || "strip-demo", friendly_name: "Demo Power Strip", host: "10.0.0.51", port: 6053, connected: m.action !== "disconnect", metrics: m.action === "disconnect" ? {} : { power: { name: "B1.功率", value: 42.1, unit: "W" } }, switches: [{ name: "A1.开关", state: !!m.state }] } }),
+  "unihome/esphome_action": (m) => {
+    if (m.action === "save_config") {
+      const base = HANDLERS["unihome/ecosystems"]();
+      return { ...base, esphome: { ...base.esphome, yaml_dir: m.yaml_dir || "", idle_ttl_s: m.idle_ttl_s || 120 } };
+    }
+    return { ok: true, node: { node_id: m.node_id || "strip-demo", name: m.node_id || "strip-demo", friendly_name: "Demo Power Strip", host: "10.0.0.51", port: 6053, connected: m.action !== "disconnect", metrics: m.action === "disconnect" ? {} : { power: { name: "B1.功率", value: 42.1, unit: "W" } }, switches: [{ name: "A1.开关", state: !!m.state }] } };
+  },
   "unihome/sgcc_status": () => ({ enabled: false, account_masked: "", has_password: false, tariff_override: "", daily_budget: { date: "2026-12-01", used: 0, budget: 2, remaining: 2 }, fresh_hours: 8, cooldown_active: false, last_sync_at: 0, last_error: "", browser_fallback_note: "external", accounts: [] }),
   "unihome/sgcc_save": (m) => ({ ok: true, sgcc: { enabled: !!m.enabled, account_masked: "***0000", has_password: !!m.password, tariff_override: m.tariff_override || "", daily_budget: { date: "2026-12-01", used: 0, budget: 2, remaining: 2 }, fresh_hours: m.fresh_hours || 8, cooldown_active: false, last_sync_at: 0, last_error: "", browser_fallback_note: "external", accounts: [] } }),
   "unihome/sgcc_sync": () => ({ skipped: false, accounts: 0, imported_series: 0, status: { enabled: true, account_masked: "***0000", has_password: true, tariff_override: "", daily_budget: { date: "2026-12-01", used: 1, budget: 2, remaining: 1 }, fresh_hours: 8, cooldown_active: false, last_sync_at: 1700000000, last_error: "", browser_fallback_note: "external", accounts: [] } }),

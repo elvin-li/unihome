@@ -76,3 +76,29 @@ async def test_rejected_token_forces_refresh(cloud):
     await t.stop()
     await oauth.close()
     await broker.close()
+
+
+async def test_cloud_mqtt_sets_real_ssl_attr_and_reports_connect_error(cloud):
+    oauth = await logged_in(cloud)
+    # Close an ephemeral port so connect fails immediately with OSError
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed_port = s.getsockname()[1]
+    ep = cloud.endpoints().with_overrides(mqtt_host="127.0.0.1", mqtt_port=closed_port, mqtt_tls=True)
+    t = CloudMqttTransport(EventBus(), oauth, endpoints=ep, backoff_min=0.02, backoff_max=0.05)
+    assert t.client.ssl is None and t.client._ssl is None
+    await t.start()
+    try:
+        # Must populate underlying _ssl (not just create an unused attribute)
+        assert t.client.ssl is not None and t.client._ssl is t.client.ssl
+        for _ in range(30):
+            if t.health.errors >= 1:
+                break
+            await asyncio.sleep(0.05)
+        assert t.health.errors >= 1
+        assert t.health.last_error
+        assert t.health.state != "connecting"
+    finally:
+        await t.stop()
+        await oauth.close()

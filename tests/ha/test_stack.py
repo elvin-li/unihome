@@ -209,3 +209,40 @@ async def test_snapshot_has_rows_and_router():
     assert row["enabled"] and row["source"] == "auto"
     assert "router" in snap and "ble" in snap
     assert FAKE_TOKEN not in str(snap)
+
+
+async def test_miio_lan_candidate_rules_wifi_light_wan_and_dhcp_collision():
+    from unihome.core.types import TransportKind
+    from unihome.stack import _miio_lan_candidates
+
+    devs = [
+        # Wi-Fi light with :0000C801 template & private LAN IP -> accepted
+        DeviceInfo(did="101", model="xiaomi.light.lamp34", ip="10.0.0.34", token=FAKE_TOKEN,
+                   urn="urn:miot-spec-v2:device:light:0000A001:xiaomi-lamp34:1:0000C801"),
+        # BLE Mesh switch with public WAN IP -> rejected
+        DeviceInfo(did="102", model="lemesh.switch.sw0a02", ip="36.249.160.23", token=FAKE_TOKEN,
+                   urn="urn:miot-spec-v2:device:switch:0000A003:lemesh-sw0a02:1:0000C808"),
+        # 2-way stale DHCP IP collision (no router/gateway) -> both kept for hello disambiguation
+        DeviceInfo(did="103", model="roborock.vacuum.s5", ip="10.0.0.57", token=FAKE_TOKEN),
+        DeviceInfo(did="104", model="hfjh.fishbowl.m100", ip="10.0.0.57", token=FAKE_TOKEN),
+        # Gateway + child sharing gateway IP -> only gateway kept
+        DeviceInfo(did="105", model="xiaomi.router.rd08", ip="10.0.0.202", token=FAKE_TOKEN),
+        DeviceInfo(did="106", model="lumi.sensor.v1", ip="10.0.0.202", token=FAKE_TOKEN),
+    ]
+    cands = {d.did for d in _miio_lan_candidates(devs)}
+    assert cands == {"101", "103", "104", "105"}
+
+    # apply_account uses the same filter before adding to running MiioLanTransport
+    added_calls: list[str] = []
+
+    class _FakeMiio:
+        kind = TransportKind.MIIO_LAN
+
+        def add_device(self, d):
+            added_calls.append(d.did)
+            return True
+
+    stack = await build_stack({}, EventBus(), Providers(tokens=Tokens(devs), probe=closed_probe))
+    stack.transports = [_FakeMiio()]
+    await stack.apply_account(None)
+    assert set(added_calls) == {"101", "103", "104", "105"}

@@ -339,16 +339,14 @@ class UniHomeRuntime:
         loader = getattr(self.hub, "specs", None)
         trim = getattr(loader, "trim_caches", None)
         if callable(trim):
-            try:
-                trim()
-            except Exception:
-                pass
-        try:
-            from unihome.core.customizes.store import clear_shipped_cache
-
-            clear_shipped_cache()
-        except Exception:
-            pass
+            exec_job = getattr(self.hass, "async_add_executor_job", None)
+            if callable(exec_job):
+                self.hass.async_create_task(exec_job(trim))
+            else:
+                try:
+                    trim()
+                except Exception:
+                    pass
 
     async def async_add_all(self) -> int:
         n = 0
@@ -676,9 +674,20 @@ class UniHomeRuntime:
     def panel_subscribe(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         """Push ``{event, data}`` messages (docs/ui.md, ``unihome/subscribe``) to ``cb``."""
         self._panel_subs.append(cb)
+        loop = getattr(self.hass, "loop", None)
 
         def log_cb(row: dict[str, Any]) -> None:
-            cb({"event": "log", "data": row})
+            payload = {"event": "log", "data": row}
+            if loop is not None:
+                try:
+                    if asyncio.get_running_loop() is loop:
+                        cb(payload)
+                        return
+                except RuntimeError:
+                    pass
+                loop.call_soon_threadsafe(cb, payload)
+                return
+            cb(payload)
 
         self.logs.listeners.append(log_cb)
         if self._sample_handle is None:

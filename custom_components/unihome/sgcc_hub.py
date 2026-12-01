@@ -107,9 +107,15 @@ class SgccHub:
         return dict(self.runtime.option("sgcc") or {})
 
     def start(self) -> None:
-        """Start periodic background refresh if SGCC is configured and enabled."""
+        """Start periodic background refresh if SGCC is enabled, or stop if disabled."""
         cfg = self._cfg()
-        if not cfg.get("enabled") or not cfg.get("account") or self._task is not None:
+        if not cfg.get("enabled") or not cfg.get("account"):
+            if self._task is not None:
+                task, self._task = self._task, None
+                if not task.done():
+                    task.cancel()
+            return
+        if self._task is not None and not self._task.done():
             return
         bg = getattr(self.hass, "async_create_background_task", None)
         if callable(bg):
@@ -126,8 +132,14 @@ class SgccHub:
 
     async def _loop(self) -> None:
         while True:
-            hours = max(1, int(self._cfg().get("fresh_hours") or FRESH_HOURS_DEFAULT))
+            cfg = self._cfg()
+            if not cfg.get("enabled") or not cfg.get("account"):
+                break
+            hours = max(1, int(cfg.get("fresh_hours") or FRESH_HOURS_DEFAULT))
             await asyncio.sleep(hours * 3600)
+            cfg = self._cfg()
+            if not cfg.get("enabled") or not cfg.get("account"):
+                break
             try:
                 await self.async_sync(force=False)
             except Exception as err:
@@ -284,6 +296,8 @@ class SgccHub:
     async def async_sync(self, *, force: bool = False) -> dict[str, Any]:
         """Synchronize 95598 accounts and push statistics into HA Energy."""
         cfg = self._cfg()
+        if not force and not cfg.get("enabled"):
+            return {"skipped": True, "reason": "disabled", "status": await self.async_status_payload()}
         if not cfg.get("account") or not cfg.get("password"):
             raise ValueError("sgcc account and password must be configured first")
 

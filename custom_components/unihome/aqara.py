@@ -94,24 +94,39 @@ def known_hubs(options: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def platform_options(options: Mapping[str, Any]) -> dict[str, Any]:
-    """The stack's ``platforms`` option: raw plugin options plus Aqara from our settings."""
+    """The stack's ``platforms`` option: raw plugin options plus Aqara & Haier settings."""
     raw = options.get("platforms")
     out = copy.deepcopy(dict(raw)) if isinstance(raw, Mapping) else {}
-    if "aqara" in out:                      # hand-written raw options win
-        return out
-    aq = options.get("aqara") if isinstance(options.get("aqara"), Mapping) else {}
-    enabled = aq.get("enabled")
-    if enabled is False:
-        return out
-    transports: dict[str, list[dict[str, Any]]] = {}
-    for h in known_hubs(options):
-        for p in h["paths"]:
-            t = {"host": h["host"], "model": str(h.get("model") or "")}
-            if p == "rooted" and h.get("did"):
-                t["did"] = str(h["did"])
-            transports.setdefault(p, []).append(t)
-    if transports or enabled is True:
-        out["aqara"] = {"enabled": True, "transports": transports}
+    if "aqara" not in out:                      # hand-written raw options win
+        aq = options.get("aqara") if isinstance(options.get("aqara"), Mapping) else {}
+        enabled = aq.get("enabled")
+        if enabled is not False:
+            transports: dict[str, list[dict[str, Any]]] = {}
+            for h in known_hubs(options):
+                for p in h["paths"]:
+                    t = {"host": h["host"], "model": str(h.get("model") or "")}
+                    if p == "rooted" and h.get("did"):
+                        t["did"] = str(h["did"])
+                    transports.setdefault(p, []).append(t)
+            if transports or enabled is True:
+                out["aqara"] = {"enabled": True, "transports": transports}
+    if "haier" not in out:
+        hr = options.get("haier") if isinstance(options.get("haier"), Mapping) else {}
+        if hr.get("enabled") is not False:
+            devs = [
+                {
+                    "host": str(d.get("host") or ""),
+                    "port": int(d.get("port") or 56800),
+                    "mac": str(d.get("mac") or ""),
+                    "key": str(d.get("key") or ""),
+                    "model": str(d.get("model") or "LHPA200-1.0HU1"),
+                    "name": str(d.get("name") or ""),
+                }
+                for d in (hr.get("devices") or ())
+                if isinstance(d, Mapping) and d.get("enabled", True) and d.get("host")
+            ]
+            if devs:
+                out["haier"] = {"enabled": True, "transports": {"lan": devs}}
     return out
 
 

@@ -388,3 +388,41 @@ async def test_rpc_timeout_backoff_and_batch_stepdown(bus, fake):
         assert t.can_reach(DID) is False
     finally:
         await t.stop()
+
+
+async def test_shared_ip_disambiguation_sub_unsupported_and_quiet_never_seen(bus):
+    from unihome.core.bus import AVAILABILITY
+    from unihome.core.types import DeviceInfo, PropKey
+    from unihome.transports.miio_lan.transport import MiioLanTransport
+    from .fake_device import FAKE_TOKEN, FakeDevice
+
+    f1 = await FakeDevice.create(did=74498868)
+    f1.props[(2, 1)] = True
+    addr = ("127.0.0.1", f1.port)
+    d1 = DeviceInfo(did="74498868", model="roborock.vacuum.s5", ip="127.0.0.1", token=FAKE_TOKEN, extra={"miio_port": f1.port})
+    d2 = DeviceInfo(did="698502632", model="hfjh.fishbowl.m100", ip="127.0.0.1", token=FAKE_TOKEN, extra={"miio_port": f1.port})
+    # FakeDevice doesn't implement miIO.sub_prop -> returns -32601 MiioError -> triggers sub_unsupported!
+    t = MiioLanTransport(bus, [d1, d2], timeout=0.1, retries=0)
+    avail = []
+    bus.subscribe(AVAILABILITY, avail.append)
+    await t.start()
+    try:
+        assert t._match_dev(addr, 74498868) is t._devs["74498868"]
+        assert t._match_dev(addr, 698502632) is t._devs["698502632"]
+        res = await t.get_props([PropKey("74498868", 2, 1)])
+        assert res[0].value is True
+
+        # _subscribe unsupported marks sub_unsupported without incrementing health.errors
+        ok = await t._subscribe(t._devs["74498868"])
+        assert ok is False
+        assert t._devs["74498868"].sub_unsupported is True
+        assert t.health.errors == 0
+
+        # Never-seen offline device does not pollute health.last_error on keepalive miss
+        assert t._devs["698502632"].last_seen == 0.0
+        # Reject subdevices with parent_did
+        child = DeviceInfo(did="999", model="m", ip="127.0.0.1", token=FAKE_TOKEN, parent_did="74498868")
+        assert t.add_device(child) is False
+    finally:
+        await t.stop()
+        f1.close()

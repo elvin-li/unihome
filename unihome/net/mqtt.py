@@ -657,7 +657,6 @@ class MqttClient:
         self.ready_after_restore = ready_after_restore
         self._ping = (ping_tick, ping_idle, dead_after)
         self.name = name
-
         self.session: MqttSession | None = None
         self._connected = asyncio.Event()
         self._stopping = False
@@ -670,6 +669,14 @@ class MqttClient:
         self.reconnects = 0
         self.last_error: str = ""
         self.last_exception: BaseException | None = None
+
+    @property
+    def ssl(self) -> Any:
+        return self._ssl
+
+    @ssl.setter
+    def ssl(self, value: Any) -> None:
+        self._ssl = value
 
     # ---- state
     @property
@@ -847,6 +854,8 @@ class MqttClient:
                 self.last_exception = err
                 self.last_error = type(err).__name__ + (
                     f": {err}" if isinstance(err, MqttError) else "")
+                if self.session is None and self.on_disconnect:
+                    await call_maybe_async(self.on_disconnect, err)
             if self._stopping or not self.reconnect:
                 break
             self.reconnects += 1

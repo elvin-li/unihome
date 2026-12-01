@@ -147,7 +147,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
 
 # changing only these keys does not rebuild the stack (applied live)
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id (P0-9)
-LIVE_KEYS = frozenset({"pins", "filters", "display", "esphome", "sgcc", "haier", "customizes", CONF_CENTRAL_CLIENT_ID})
+LIVE_KEYS = frozenset({"pins", "filters", "display", "esphome", "sgcc", "customizes", CONF_CENTRAL_CLIENT_ID})
 SECRET_SETTING_KEYS = ("ble_bindkeys", "aqara_lan_password", "central_ssh_password", "sgcc_password", "haier_key")
 
 LOG_BUFFER = 500

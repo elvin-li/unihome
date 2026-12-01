@@ -88,10 +88,10 @@ for (const page of ["devices", "paths", "import", "hubs", "root", "cloud", "keys
 }
 el._s.langPref = "en";
 el._s.expanded.add("1");
-assert.match(el._p_paths(), /data-a="pathset"/);
+assert.match(el._p_paths(), /data-ch="pathset"/);
 // simple view: rooms -> cards, live controls only, one badge, no path picker
 const simple = el._p_devices();
-assert.doesNotMatch(simple, /data-a="pathset"|data-a="expand"|data-a="spec_refresh"/);
+assert.doesNotMatch(simple, /data-ch="pathset"|data-a="expand"|data-a="spec_refresh"/);
 assert.match(simple, /<section class="room"><h2>R</);
 assert.match(simple, /class="badge local" title="xiaomihub/);
 assert.match(simple, /class="badge none"/);

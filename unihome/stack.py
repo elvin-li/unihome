@@ -23,6 +23,7 @@ import contextlib
 import dataclasses
 import importlib
 import inspect
+import ipaddress
 import logging
 import re
 from collections import Counter
@@ -45,9 +46,23 @@ def _is_miio_lan_candidate(d: DeviceInfo) -> bool:
         return False
     if (d.protocol or "").strip().lower() in _NON_LAN_PROTOS:
         return False
-    if d.urn and _MESH_URN_RE.search(d.urn):
+    try:
+        addr = ipaddress.ip_address(str(d.ip).strip())
+    except ValueError:
         return False
-    return True
+    return addr.is_private and not addr.is_loopback and not addr.is_link_local and not addr.is_unspecified
+
+
+def _miio_lan_candidates(raw_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:
+    cands = [d for d in raw_devs if _is_miio_lan_candidate(d)]
+    ip_counts = Counter(d.ip for d in cands)
+    gw_ips = {d.ip for d in cands if ".router." in (d.model or "") or ".gateway." in (d.model or "")}
+    out: list[DeviceInfo] = []
+    for d in cands:
+        if (ip_counts[d.ip] > 2 or d.ip in gw_ips) and ".router." not in (d.model or "") and ".gateway." not in (d.model or ""):
+            continue
+        out.append(d)
+    return out
 
 CENTRAL_SERVICE = "_miot-central._tcp.local."
 DEFAULT_XIAOMIHUB_HOST = "127.0.0.1"
@@ -356,13 +371,7 @@ class Stack:
         if kind is TransportKind.MIIO_LAN:
             devs: dict[str, DeviceInfo] = {}
             if p.tokens is not None:
-                cands = [d for d in (p.tokens.devices() or ()) if _is_miio_lan_candidate(d)]
-                # Multiple cloud devices sharing one localip are subdevices reporting their
-                # parent gateway's IP (e.g. BLE Mesh switches/lights), not standalone miio hosts.
-                ip_counts = Counter(d.ip for d in cands)
-                for d in cands:
-                    if ip_counts[d.ip] > 1 and ".router." not in (d.model or "") and ".gateway." not in (d.model or ""):
-                        continue
+                for d in _miio_lan_candidates(p.tokens.devices() or ()):
                     devs[d.did] = d
             for raw in o["miio_devices"]:
                 d = _device_from_dict(raw)
@@ -385,9 +394,10 @@ class Stack:
                 return True, f"MQTT port open on {host}:{port}", found_on, []
             topts = o["transports"].get(kind, {}).get("options", {})
             if topts.get("link", True) is not False and topts.get("link_enabled", True) is not False:
-                present = p.socket_present or _unix_socket_present
+                present = p.socket_present
                 for path in topts.get("link_socket_paths") or DEFAULT_LINK_SOCKETS:
-                    if present(str(path)):
+                    ok = present(str(path)) if present is not None else await asyncio.to_thread(_unix_socket_present, str(path))
+                    if ok:
                         return True, f"link socket {path}", found_on, []
                 lport = int(topts.get("link_tcp_port") or DEFAULT_LINK_TCP_PORT)
                 if await self._probe(host, lport):
@@ -508,7 +518,7 @@ class Stack:
         # running miio LAN transports learn new tokens / ips in place
         tokens = self.providers.tokens
         if tokens is not None:
-            fresh = [d for d in tokens.devices() or () if d.ip and d.token]
+            fresh = _miio_lan_candidates(tokens.devices() or ())
             for t in self.transports:
                 add = getattr(t, "add_device", None)
                 if t.kind is TransportKind.MIIO_LAN and callable(add):
@@ -659,14 +669,13 @@ def _ble_source_default(adapter: Any) -> Any:
     return mod.BleakSource(adapter) if mod.has_bleak() else None
 
 
-def _build_platforms(stack: Stack) -> list[Any]:
-    """Transports from ``options["platforms"]`` (Aqara and plugins), each with its own priority."""
+async def _build_platforms_async(stack: Stack) -> list[Any]:
     popts = stack.options.get("platforms") or {}
     if not popts:
         return []
     try:
         mod = importlib.import_module("unihome.platforms")
-        registry = stack.parts.platform_registry or mod.default_registry()
+        registry = stack.parts.platform_registry or await asyncio.to_thread(mod.default_registry)
         rep = mod.build_platform_transports(registry, popts, stack.bus, stack.providers)
     except ImportError as exc:
         stack.warnings.append(f"platforms not installed: {exc}")
@@ -698,7 +707,7 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
     stack.warnings.extend(warnings)
 
     stack.transports = await stack._build_all(only_new=False)
-    stack.transports.extend(_build_platforms(stack))
+    stack.transports.extend(await _build_platforms_async(stack))
     priorities = {k: s.priority for k, s in stack.status.items()}
 
     try:

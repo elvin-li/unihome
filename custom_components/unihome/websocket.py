@@ -533,7 +533,11 @@ async def ws_central_ssh_probe(hass: HomeAssistant, connection: Any, msg: dict) 
     except ValueError as e:
         connection.send_error(msg["id"], "invalid_settings", str(e))
         return
-    res = await probe_central_ssh(cfg)
+    try:
+        res = await probe_central_ssh(cfg)
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
     connection.send_result(msg["id"], res.to_dict())
 
 
@@ -668,8 +672,8 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
         connection.send_error(msg["id"], "invalid_args", "node_id is required")
         return
 
-    await async_sync_esphome_specs(hass, rt.esphome, yaml_dir=str((rt.option("esphome") or {}).get("yaml_dir") or ""))
     try:
+        await async_sync_esphome_specs(hass, rt.esphome, yaml_dir=str((rt.option("esphome") or {}).get("yaml_dir") or ""))
         if action == "connect":
             node = await rt.esphome.connect(node_id)
         elif action == "disconnect":

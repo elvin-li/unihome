@@ -276,3 +276,27 @@ async def test_bench_smoke():
     res = await run(30)
     assert set(res) == {"link-unix", "link-tcp", "mqtt-confirmed", "mqtt-published"}
     assert statistics.median(res["link-unix"]) < 30 and statistics.median(res["link-tcp"]) < 30
+
+
+async def test_link_resolves_xh_node_id_and_rejects_readonly_writes(world):
+    from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
+    from unihome.transports.base import NotSupported
+    from unihome.transports.xiaomihub.protocol import node_id_for_did
+
+    _, _, _, make, serve_unix, _ = world
+    await serve_unix()
+    t = await make()
+    try:
+        nid = node_id_for_did("888001")
+        t._set_devices([[99, nid, "yeelink.light.nl1", "Night", "ble", True, {"writable": False}]])
+        assert t._resolve("888001") == nid
+        assert t._devs[nid].extra["node_id"] == nid
+        with pytest.raises(NotSupported):
+            await t.set_props([PropValue(PropKey("888001", 2, 1), True)])
+        with pytest.raises(NotSupported):
+            await t.call_action(ActionCall("888001", 2, 1))
+        # Early DEVICES event from outer bus records real DIDs for fallback seeding
+        t._on_outer_devices(("cloud_http", [DeviceInfo(did="888002", model="m")]))
+        assert "888002" in t._known_dids
+    finally:
+        await t.stop()

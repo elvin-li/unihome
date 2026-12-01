@@ -9,7 +9,7 @@ import pytest
 
 from custom_components.unihome.ecosystems import build_ecosystems_payload
 from unihome.core.bus import EventBus
-from unihome.core.types import PropKey
+from unihome.core.types import PropKey, PropValue
 from unihome.platforms.esphome import EspHomeManager
 from unihome.platforms.haier import (
     HaierLanClient,
@@ -116,13 +116,16 @@ async def test_loopback_haier_client_probe_and_transport() -> None:
 
         bus = EventBus()
         tr = HaierLanTransport(bus, [cfg])
+        devs_events: list = []
+        bus.subscribe("devices", devs_events.append)
         await tr.start()
+        assert len(devs_events) == 1
         did = "haier:001122334455"
         assert tr.can_reach(did)
         # target_temp is index 2 -> piid 3
         pvs = await tr.get_props([PropKey(did, 1, 3), PropKey(did, 1, 4)])
         assert [p.value for p in pvs] == [55.0, 46.5]
-        await tr.set_props([(PropKey(did, 1, 3), 60.0)])
+        await tr.set_props([PropValue(PropKey(did, 1, 3), 60.0)])
         assert state["target_temp"] == 60.0
         await tr.stop()
     finally:

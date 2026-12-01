@@ -62,6 +62,7 @@ class LinkedXiaomiHubTransport(Transport):
         self._did_by_ref: dict[int, str] = {}
         self._ref_by_did: dict[str, int] = {}
         self._did_by_nid: dict[str, str] = {}
+        self._known_dids: set[str] = set()
         self._cache: dict[tuple[str, int, int], tuple[Any, float]] = {}
         self._bridge_online: bool | None = None
         self._online: dict[str, bool] = {}   # availability as last published on the outer bus
@@ -287,8 +288,9 @@ class LinkedXiaomiHubTransport(Transport):
             self._fallback = fb
             if self._active is None:
                 self._active = "mqtt"
-            if self._devs:  # teach the fallback the real DIDs the link already knows
-                fb.register_dids(self._devs)
+            dids_seed = list(self._devs) + list(self._known_dids)
+            if dids_seed:  # teach the fallback the real DIDs the link or Hub already knows
+                fb.register_dids(dids_seed)
             await fb.start()
             if self._active == "mqtt" and fb.health.connected:
                 self._state = "connected"
@@ -333,10 +335,14 @@ class LinkedXiaomiHubTransport(Transport):
 
     def _on_outer_devices(self, payload: Any) -> None:
         try:
-            source, _ = payload
+            source, infos = payload
         except (TypeError, ValueError):
             return
         if source != self.kind:
+            for d in infos or ():
+                did = getattr(d, "did", None)
+                if did:
+                    self._known_dids.add(str(did))
             self._ibus.publish(busmod.DEVICES, payload)
 
     def _publish_avail(self, did: str, online: bool) -> None:
@@ -370,7 +376,8 @@ class LinkedXiaomiHubTransport(Transport):
                               urn=str(raw_urn)[:128] if isinstance(raw_urn, str) and raw_urn else "",
                               protocol=str(proto or "")[:16],
                               online=online if isinstance(online, bool) else None, extra=dict(extra))
-            info.extra.setdefault("node_id", P.node_id_for_did(info.did))
+            nid = info.did if P.NODE_ID_RE.fullmatch(info.did) else P.node_id_for_did(info.did)
+            info.extra.setdefault("node_id", nid)
             info.extra["channel"] = "link"
             devs[info.did] = info
             by_ref[ref] = info.did
@@ -456,7 +463,13 @@ class LinkedXiaomiHubTransport(Transport):
     def _resolve(self, did: str) -> str | None:
         if did in self._devs:
             return did
-        return self._did_by_nid.get(did)
+        found = self._did_by_nid.get(did)
+        if found is not None:
+            return found
+        nid = P.node_id_for_did(did)
+        if nid in self._devs:
+            return nid
+        return self._did_by_nid.get(nid)
 
     def _wire_did(self, did: str) -> Any:
         ref = self._ref_by_did.get(did)
@@ -534,6 +547,8 @@ class LinkedXiaomiHubTransport(Transport):
         reals = [self._resolve(v.key.did) for v in vals]
         if any(r is None for r in reals):
             raise NotSupported("xiaomihub cannot reach writable device")
+        if reals and all(r is not None and self._devs[r].extra.get("writable") is False for r in reals):
+            raise NotSupported("xiaomihub: read-only device")
         out: list[PropValue | None] = [None] * len(vals)
         req, idx = [], []
         for i, (v, r) in enumerate(zip(vals, reals)):
@@ -566,6 +581,8 @@ class LinkedXiaomiHubTransport(Transport):
         real = self._resolve(call.did)
         if real is None:
             raise NotSupported("xiaomihub cannot reach writable device")
+        if self._devs[real].extra.get("writable") is False:
+            raise NotSupported(f"xiaomihub: device {real} is read-only")
         t0 = time.perf_counter()
         try:
             res = await client.request(C.ACTION, [self._wire_did(real), call.siid, call.aiid, list(call.params)[:16]],

@@ -204,7 +204,17 @@ class EspHomeManager:
                 cur.spec = spec
         for nid in list(self._nodes):
             if nid not in seen:
-                self._nodes.pop(nid, None)
+                cur = self._nodes.pop(nid, None)
+                if cur is not None and cur.client is not None:
+                    client = cur.client
+                    cur.client = None
+                    cur.connected = False
+                    try:
+                        loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        pass
+                    else:
+                        loop.create_task(client.disconnect())
 
     def node_ids(self) -> list[str]:
         return list(self._nodes)

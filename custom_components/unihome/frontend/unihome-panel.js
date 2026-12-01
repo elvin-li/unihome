@@ -142,7 +142,7 @@ const CSS = `
  --uh-pri:var(--primary-color,#03a9f4);--uh-sec:var(--secondary-text-color,#727272);--uh-ok:var(--success-color,#43a047);--uh-warn:var(--warning-color,#ffa600);--uh-err:var(--error-color,#db4437);
  --uh-soft:color-mix(in srgb,var(--uh-pri) 12%,transparent);--uh-elev:0 2px 10px color-mix(in srgb,var(--primary-text-color,#212121) 8%,transparent);
  background:var(--uh-s0);color:var(--primary-text-color,light-dark(#1e2329,#eef1f4));font-family:var(--paper-font-body1_-_font-family,Roboto,"Noto Sans SC","PingFang SC",sans-serif)}
-@media (prefers-color-scheme:dark){:host{background:var(--primary-background-color,#121417);color:var(--primary-text-color,#eef1f4);--uh-s1:var(--ha-card-background,var(--card-background-color,#1b1e23));--uh-s2:var(--secondary-background-color,#252a32)}}
+@media (prefers-color-scheme:dark){:host{--uh-s0:var(--primary-background-color,#121417);--uh-s1:var(--ha-card-background,var(--card-background-color,#1b1e23));--uh-s2:var(--secondary-background-color,#252a32);--uh-div:var(--divider-color,rgba(255,255,255,.1));color:var(--primary-text-color,#eef1f4)}}
 *{box-sizing:border-box}a{color:var(--uh-pri)}:is(button,input,select,textarea,a):focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}
 .mdi{fill:currentColor;flex:none;vertical-align:middle}
 header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;height:var(--header-height,56px);padding:0 12px;background:var(--app-header-background-color,var(--uh-pri));color:var(--app-header-text-color,#fff);border-bottom:var(--app-header-border-bottom,none)}
@@ -150,7 +150,7 @@ header h1{font-size:20px;font-weight:500;margin:0 8px 0 4px;white-space:nowrap;l
 .ib{background:none;border:0;color:inherit;width:40px;height:40px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .15s}.ib:hover{background:rgba(127,127,127,.18)}
 nav,.logs{scrollbar-color:color-mix(in srgb,var(--uh-sec) 45%,transparent) transparent;scrollbar-width:thin}
 nav{position:sticky;top:var(--header-height,56px);z-index:2;display:flex;gap:4px;overflow-x:auto;padding:6px 12px;background:color-mix(in srgb,var(--uh-s0) 90%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--uh-div)}
-nav button{position:relative;display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--uh-sec);padding:8px 14px;border-radius:10px;font:inherit;font-size:14px;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+nav button{position:relative;display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--uh-sec);padding:8px 14px;border-radius:10px;font:inherit;font-size:14px;line-height:20px;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
 nav button:hover{background:var(--uh-soft)}nav button.on{background:var(--uh-soft);color:var(--uh-pri);font-weight:500}
 nav button.on::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:2px;border-radius:2px;background:var(--uh-pri)}
 main{max-width:1280px;margin:0 auto;padding:16px}
@@ -168,7 +168,7 @@ main{max-width:1280px;margin:0 auto;padding:16px}
 .ok{color:var(--uh-ok)}.warn{color:var(--uh-warn)}.err{color:var(--uh-err)}.muted{color:var(--uh-sec)}
 .ic.ok{background:color-mix(in srgb,var(--uh-ok) 14%,transparent);color:var(--uh-ok)}
 .ic.err{background:color-mix(in srgb,var(--uh-err) 14%,transparent);color:var(--uh-err)}
-.row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--uh-div)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--uh-div)}
 .row:first-of-type{border-top:0}
 .row .name{flex:1;min-width:0}
 .row .name b{font-weight:500;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -262,7 +262,7 @@ pre{background:rgba(127,127,127,.1);border-radius:8px;padding:8px 10px;margin:6p
 .chips label{display:inline-flex;align-items:center;gap:4px;font-size:13px;padding:4px 10px;border-radius:999px;border:1px solid var(--uh-div);cursor:pointer}
 .chips label.on{border-color:var(--uh-pri);color:var(--uh-pri)}
 .chips input{margin:0;accent-color:var(--uh-pri)}
-nav.subnav{top:calc(var(--header-height,56px) + 53px);padding:6px 12px}
+nav.subnav{top:calc(var(--header-height,56px) + 49px);padding:6px 12px}
 nav.subnav button{font-size:13px;padding:6px 10px}
 section.room{margin-bottom:20px}
 section.room h2{font-size:15px;font-weight:500;margin:0 0 10px 2px;display:flex;align-items:center;gap:8px;color:var(--primary-text-color)}
@@ -517,9 +517,9 @@ class UniHomePanel extends HTMLElement {
     if (k === "q" || k === "logQ") { this._s[k] = el.value; this._render(); }
     else if (k.startsWith("wiz.")) { this._s.wiz[k.slice(4)] = el.value; this._render(); }
     else if (k.startsWith("key.")) { this._s.keyDraft[k.slice(4)] = el.value; this._render(); }
-    else if (k.startsWith("cssh.")) { this._ensureCssh()[k.slice(5)] = el.value; this._render(); }
+    else if (k.startsWith("cssh.")) { if (el.type === "checkbox") return; this._ensureCssh()[k.slice(5)] = el.value; this._render(); }
     else if (k.startsWith("esp.")) { (this._s.espDraft = this._s.espDraft || {})[k.slice(4)] = el.value; }
-    else if (k.startsWith("lazy.")) { this._setLazy(k, el.value); }
+    else if (k.startsWith("lazy.")) { if (el.type === "checkbox") return; this._setLazy(k, el.value); this._render(); }
     else if (k.startsWith("set.")) { this._setDraft(k.slice(4), el); }
   }
   _setLazy(k, val) {
@@ -528,8 +528,8 @@ class UniHomePanel extends HTMLElement {
   }
   _onChange(e) {
     const el = e.target, k = el.dataset.bind;
-    if (el.dataset.a === "bright") return this._act("bright", el);
-    if (el.dataset.a === "pathset") return this._act("pathset", el);
+    if (el.dataset.ch === "bright") return this._act("bright", el);
+    if (el.dataset.ch === "pathset") return this._act("pathset", el);
     if (el.dataset.ch === "dispset") return this._act("dispset", el);
     if (!k) return;
     if (k === "room" || k === "online" || k === "logLevel") { this._s[k] = el.value; this._render(); }
@@ -541,7 +541,7 @@ class UniHomePanel extends HTMLElement {
       this._render();
     }
     else if (k.startsWith("flt.")) this._fltChange(k.slice(4), el);
-    else if (k.startsWith("lazy.")) this._setLazy(k, el.type === "checkbox" ? el.checked : el.value);
+    else if (k.startsWith("lazy.")) { this._setLazy(k, el.type === "checkbox" ? el.checked : el.value); this._render(); }
     else if (k.startsWith("set.")) this._setDraft(k.slice(4), el);
   }
   _ensureCssh() {
@@ -760,7 +760,7 @@ class UniHomePanel extends HTMLElement {
           const list = s.eco && s.eco.esphome && s.eco.esphome.nodes;
           if (r && r.node && Array.isArray(list)) {
             const i = list.findIndex((n) => n.node_id === id);
-            if (i >= 0) list[i] = r.node;
+            if (i >= 0) list[i] = { ...list[i], ...r.node };
             s.eco.counts.esphome_connected = list.filter((n) => n.connected).length;
           }
           return this._render();
@@ -1026,7 +1026,7 @@ ${this._badge(d)}</div>${open ? `<div class="pdet">${this._devDetail(d)}</div>` 
     switch (e.platform) {
       case "light": {
         const b = st.attributes && st.attributes.brightness != null ? Math.round((st.attributes.brightness / 255) * 100) : null;
-        return `${toggle("light")}${b != null && st.state === "on" ? `${icon("brightness-6", 18, "muted")}<input type="range" min="1" max="100" value="${b}" data-a="bright" data-eid="${eid}" title="${t.brightness}"><span class="num muted">${b}%</span>` : ""}`;
+        return `${toggle("light")}${b != null && st.state === "on" ? `${icon("brightness-6", 18, "muted")}<input type="range" min="1" max="100" value="${b}" data-ch="bright" data-eid="${eid}" title="${t.brightness}"><span class="num muted">${b}%</span>` : ""}`;
       }
       case "switch": case "fan": case "humidifier": case "media_player": return toggle(e.platform);
       case "climate": return `${toggle("climate")}${st.attributes && st.attributes.temperature != null ? `<span class="pill">${icon("thermometer", 14)}${esc(st.attributes.temperature)}°</span>` : ""}${st.state && st.state !== "off" ? `<span class="pill pri">${esc(st.state)}</span>` : ""}`;
@@ -1061,7 +1061,7 @@ ${d.urn ? `<span>URN</span><span><code>${esc(d.urn)}</code></span>` : ""}${d.fw_
 <span>${t.latency}</span><span class="num">p50 ${fmtMs(d.p50_ms)} · p95 ${fmtMs(d.p95_ms)} ${t.ms}${d.circuit === "open" ? ` · <span class="err">${t.circuit_open}</span>` : ""}</span>
 ${(d.fallbacks || []).length ? `<span>${t.fallbacks}</span><span>${d.fallbacks.map((f) => esc(this._pathLabel(f))).join(" → ")}</span>` : ""}</div>
 ${paths.length ? `<div>${paths.map((p) => `<div class="row" style="padding:6px 0">${icon(KIND_ICONS[p.kind] || "lan-connect", 16, "muted")}<div class="name">${esc(this._pathLabel(p.name))}</div><span class="muted">${sparkline(p.history, 70, 20)}</span><span class="num">${fmtMs(p.p50_ms)} ${t.ms}</span>${p.name === d.path ? `<span class="pill ok">${icon("radiobox-marked", 12)}</span>` : ""}</div>`).join("")}</div>` : ""}
-<label class="muted" style="display:grid;gap:4px">${t.switch_path}<select data-a="pathset" data-did="${esc(d.did)}">${opts.join("")}</select></label>
+<label class="muted" style="display:grid;gap:4px">${t.switch_path}<select data-ch="pathset" data-did="${esc(d.did)}">${opts.join("")}</select></label>
 ${this._dispControls(d)}
 <div><button class="btn sm" data-a="spec_refresh" data-did="${esc(d.did)}" ${this._busy.has("spec:" + d.did) ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:" + d.did) ? "spin" : "")}${t.spec_refresh}</button></div>
 ${this._entityGroups(d)}

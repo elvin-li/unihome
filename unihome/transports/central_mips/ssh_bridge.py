@@ -231,13 +231,20 @@ def _base_ssh_argv(cfg: CentralSshConfig) -> list[str]:
         "-p", str(cfg.port),
         "-o", f"ConnectTimeout={int(cfg.connect_timeout)}",
         "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "HostKeyAlgorithms=+ssh-rsa",
+        "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa",
         "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=3",
     ]
     if cfg.key_path:
-        argv += ["-i", cfg.key_path]
+        argv += ["-i", cfg.key_path, "-o", "IdentitiesOnly=yes"]
     if not cfg.password:
         argv += ["-o", "BatchMode=yes"]
+    elif not cfg.key_path:
+        argv += [
+            "-o", "PubkeyAuthentication=no",
+            "-o", "PreferredAuthentications=password,keyboard-interactive",
+        ]
     return argv
 
 
@@ -275,7 +282,7 @@ async def probe_central_ssh(
     env: dict[str, str] | None = None
     try:
         if cfg.password:
-            askpass_path, env = _make_askpass(cfg.password)
+            askpass_path, env = await asyncio.to_thread(_make_askpass, cfg.password)
         rc, out, err = await runner(argv, env, cfg.connect_timeout + 4.0)
     except TimeoutError:
         return CentralSshProbe(reachable=False, host=cfg.host, error="SSH timeout")
@@ -284,7 +291,7 @@ async def probe_central_ssh(
     finally:
         if askpass_path:
             with contextlib.suppress(OSError):
-                os.unlink(askpass_path)
+                await asyncio.to_thread(os.unlink, askpass_path)
     if rc != 0:
         msg = (err or out).strip().splitlines()[:1]
         return CentralSshProbe(reachable=False, host=cfg.host, error=(msg[0][:160] if msg else f"SSH exit {rc}"))
@@ -376,7 +383,7 @@ class CentralSshBridge:
 
         env: dict[str, str] | None = None
         if cfg.password:
-            self._askpass, env = _make_askpass(cfg.password)
+            self._askpass, env = await asyncio.to_thread(_make_askpass, cfg.password)
         try:
             if self._spawn_fn is not None:
                 self._proc = await self._spawn_fn(argv, env)
@@ -395,7 +402,7 @@ class CentralSshBridge:
         finally:
             if self._askpass:
                 with contextlib.suppress(OSError):
-                    os.unlink(self._askpass)
+                    await asyncio.to_thread(os.unlink, self._askpass)
                 self._askpass = None
         self.endpoint = (target_host, target_port)
         _LOG.info(

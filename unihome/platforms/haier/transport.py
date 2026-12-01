@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Any
 
-from unihome.core.bus import AVAILABILITY, PROP, EventBus
+from unihome.core.bus import AVAILABILITY, DEVICES, PROP, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.transports.base import NotSupported, Transport, TransportError
 
@@ -203,6 +203,8 @@ class HaierLanTransport(Transport):
         self._started = True
         self.health.state = "connected" if self._devs else "idle"
         self.health.connected = bool(self._devs)
+        if self._devs:
+            self.bus.publish(DEVICES, (self.kind, list(self._devs.values())))
 
     async def stop(self) -> None:
         self._started = False
@@ -254,9 +256,10 @@ class HaierLanTransport(Transport):
             out.append(pv)
         return out
 
-    async def set_props(self, items: Iterable[tuple[PropKey, Any]]) -> list[PropValue]:
+    async def set_props(self, values: Iterable[PropValue | tuple[PropKey, Any]]) -> list[PropValue]:
         out: list[PropValue] = []
-        for key, value in items:
+        for item in values:
+            key, value = (item.key, item.value) if isinstance(item, PropValue) else item
             dev = self._devs.get(key.did)
             if dev is None:
                 raise NotSupported(f"haier: unknown device {key.did}")
