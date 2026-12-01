@@ -45,6 +45,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "miio_devices": [],      # [{"did","ip","token","model","name"}] added to what the token provider knows
     "xiaomihub": {"host": DEFAULT_XIAOMIHUB_HOST, "port": DEFAULT_XIAOMIHUB_PORT},
     "gateways": [],          # rooted gateways, [{"host": ...}], filled by the root wizard
+    "platforms": {},         # {name: {"enabled", "transports": {...}}}, see unihome.platforms.builder
     "ble": {"enabled": True, "local_radio": False},   # plus BleSettings fields
     "router": {},            # RouterConfig field overrides, e.g. {"attempt_timeout": 5}
     "hub": {"validate": True},
@@ -120,6 +121,24 @@ class Providers:
     spec_loader: Any | None = None       # unihome.core.spec.SpecLoader
     overrides: Any | None = None         # unihome.core.entities.Overrides
     socket_present: Callable[[str], bool] | None = None   # xiaomihub link socket check (tests)
+    #: Aqara LAN passwords: ``{host: password}`` or ``host -> password | None`` (secret store)
+    aqara_lan_passwords: Mapping[str, str] | Callable[[str], str | None] | None = None
+    #: Aqara cloud API client, or a zero-argument callable returning one
+    aqara_cloud_api: Any | None = None
+
+    def aqara_lan_password(self, host: str) -> str | None:
+        """Hook used by the Aqara platform's ``lan`` transport. Never logged."""
+        src = self.aqara_lan_passwords
+        if src is None:
+            return None
+        if callable(src):
+            return src(host)
+        return src.get(host)
+
+    def aqara_cloud(self) -> Any | None:
+        """Hook used by the Aqara platform's ``cloud`` transport."""
+        api = self.aqara_cloud_api
+        return api() if callable(api) else api
 
 
 # ---- status ------------------------------------------------------------------
@@ -205,6 +224,7 @@ class StackParts:
     hub_factory: Callable[..., Any] | None = None        # (bus, router, providers, hub_options) -> hub
     ble_factory: Callable[..., Any] | None = None        # (bus, providers, ble_options) -> adapter
     ble_source_factory: Callable[..., Any] | None = None  # (adapter) -> source with async start/stop
+    platform_registry: Any | None = None                   # unihome.platforms.PlatformRegistry
 
 
 # ---- options -----------------------------------------------------------------
@@ -289,6 +309,7 @@ class Stack:
         self.ble_source: Any = None
         self.started = False
         self.instance_priority: dict[int, int] = {}   # id(transport) -> priority, per instance
+        self.platforms: list[dict[str, Any]] = []      # transports built from options["platforms"]
         self._lock = asyncio.Lock()
 
     # -- detection --------------------------------------------------------
@@ -502,7 +523,8 @@ class Stack:
         rows = []
         for row in self.status_rows():
             rows.append({**row, **health.get(row["kind"], {})})
-        snap: dict[str, Any] = {"transports": rows, "warnings": list(self.warnings), "started": self.started}
+        snap: dict[str, Any] = {"transports": rows, "warnings": list(self.warnings), "started": self.started,
+                                "platforms": [dict(p) for p in self.platforms]}
         fn = getattr(self.router, "snapshot", None)
         if callable(fn):
             with contextlib.suppress(Exception):
@@ -545,6 +567,30 @@ def _ble_source_default(adapter: Any) -> Any:
     return mod.BleakSource(adapter) if mod.has_bleak() else None
 
 
+def _build_platforms(stack: Stack) -> list[Any]:
+    """Transports from ``options["platforms"]`` (Aqara and plugins), each with its own priority."""
+    popts = stack.options.get("platforms") or {}
+    if not popts:
+        return []
+    try:
+        mod = importlib.import_module("unihome.platforms")
+        registry = stack.parts.platform_registry or mod.default_registry()
+        rep = mod.build_platform_transports(registry, popts, stack.bus, stack.providers)
+    except ImportError as exc:
+        stack.warnings.append(f"platforms not installed: {exc}")
+        return []
+    out = []
+    for bt in rep.transports:
+        stack.instance_priority[id(bt.transport)] = bt.priority
+        stack.platforms.append({"platform": bt.platform, "transport": bt.spec.name,
+                                "kind": bt.spec.kind.value, "priority": bt.priority,
+                                "host": str(bt.options.get("host", ""))})
+        out.append(bt.transport)
+    stack.warnings.extend(f"platform {m}" for m in rep.errors)
+    stack.warnings.extend(f"platform {m}" for m in rep.skipped if "disabled" not in m)
+    return out
+
+
 async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
                       providers: Providers | None = None, *,
                       parts: StackParts | None = None) -> Stack:
@@ -560,6 +606,7 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
     stack.warnings.extend(warnings)
 
     stack.transports = await stack._build_all(only_new=False)
+    stack.transports.extend(_build_platforms(stack))
     priorities = {k: s.priority for k, s in stack.status.items()}
 
     try:
