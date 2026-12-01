@@ -222,6 +222,40 @@
           "description": "执行时不播报回复(音箱支持时)"
         }
       }
+    },
+    "gateway_control": {
+      "name": "网关：配对、移除、重启",
+      "description": "控制已 root 的小米/Aqara 网关。默认只演练，返回将要发送的内容；要真正执行，关闭演练并在确认里输入动作名（重启还需要 root 确认词）。",
+      "fields": {
+        "action": {
+          "name": "动作",
+          "description": "pair = 打开 Zigbee 配对，pair_stop = 关闭配对，remove = 移除一个 Zigbee 子设备，reboot = 重启网关"
+        },
+        "gateway": {
+          "name": "网关",
+          "description": "已 root 网关的地址或 did（只有一个网关时可不填）"
+        },
+        "device": {
+          "name": "设备",
+          "description": "要移除的 Zigbee 子设备 did"
+        },
+        "seconds": {
+          "name": "秒数",
+          "description": "配对保持打开的时间"
+        },
+        "dry_run": {
+          "name": "演练",
+          "description": "只显示计划（默认）"
+        },
+        "confirm": {
+          "name": "确认",
+          "description": "输入动作名才会真正发送"
+        },
+        "root_word": {
+          "name": "root 确认词",
+          "description": "重启（shell）时需要"
+        }
+      }
     }
   },
   "exceptions": {

@@ -222,6 +222,40 @@
           "description": "Execute without speaking the answer, where the speaker supports it"
         }
       }
+    },
+    "gateway_control": {
+      "name": "Gateway: pair, remove, reboot",
+      "description": "Rooted Xiaomi/Aqara gateway control. Runs as a dry run by default and returns what would be sent; to really send it, set dry run off and type the action name in confirm (reboot also needs the root confirm word).",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "pair = open Zigbee pairing, pair_stop = close it, remove = drop a Zigbee child, reboot = restart the gateway"
+        },
+        "gateway": {
+          "name": "Gateway",
+          "description": "Host or did of the rooted gateway (optional with one gateway)"
+        },
+        "device": {
+          "name": "Device",
+          "description": "Zigbee child did, for remove"
+        },
+        "seconds": {
+          "name": "Seconds",
+          "description": "How long pairing stays open"
+        },
+        "dry_run": {
+          "name": "Dry run",
+          "description": "Only show the plan (default)"
+        },
+        "confirm": {
+          "name": "Confirm",
+          "description": "Type the action name to really send it"
+        },
+        "root_word": {
+          "name": "Root confirm word",
+          "description": "Needed for reboot (shell)"
+        }
+      }
     }
   },
   "exceptions": {

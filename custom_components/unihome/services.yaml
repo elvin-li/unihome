@@ -153,3 +153,45 @@ intelligent_speaker:
       default: false
       selector:
         boolean:
+
+gateway_control:
+  fields:
+    action:
+      required: true
+      selector:
+        select:
+          options:
+            - pair
+            - pair_stop
+            - remove
+            - reboot
+    gateway:
+      required: false
+      example: "192.0.2.50"
+      selector:
+        text:
+    device:
+      required: false
+      example: "lumi.158d0001a2b3c4"
+      selector:
+        text:
+    seconds:
+      required: false
+      default: 60
+      selector:
+        number:
+          min: 1
+          max: 254
+    dry_run:
+      required: false
+      default: true
+      selector:
+        boolean:
+    confirm:
+      required: false
+      selector:
+        text:
+    root_word:
+      required: false
+      selector:
+        text:
