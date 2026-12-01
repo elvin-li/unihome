@@ -34,7 +34,7 @@ class _Status:
 
 
 class QrLogin:
-    last: "QrLogin | None" = None
+    last: QrLogin | None = None
     new_api: FakeSessionApi | None = None
 
     def __init__(self, region, store) -> None:

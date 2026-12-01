@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from unihome.core.bus import AVAILABILITY, EVENT, PROP
+from unihome.core.bus import AVAILABILITY, PROP
 from unihome.core.types import ActionCall, PropKey, PropValue, TransportKind
 from unihome.platforms import DiscoveryContext, PlatformRegistry, ServiceInfo, build_platform_transports
 from unihome.platforms.aqara import (

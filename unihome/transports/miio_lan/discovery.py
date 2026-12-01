@@ -54,7 +54,7 @@ async def discover(
     sock.bind((bind_host, 0))
     udp, proto = await loop.create_datagram_endpoint(_Collect, sock=sock)
     try:
-        for i in range(max(1, repeats)):
+        for _ in range(max(1, repeats)):
             udp.sendto(HELLO, (ip, port))
             await asyncio.sleep(timeout / max(1, repeats))
     finally:

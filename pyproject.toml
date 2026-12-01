@@ -20,3 +20,19 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["unihome*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["third_party", "addon/rootfs", ".venv"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W", "B", "UP"]
+ignore = ["B905", "UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+# pytest fixtures imported into test modules are redefined as arguments
+"tests/*" = ["F811"]
+# closures are awaited inside the loop iteration that creates them
+"bench/*" = ["B023"]
+"custom_components/unihome/*.py" = ["F403", "F405"]

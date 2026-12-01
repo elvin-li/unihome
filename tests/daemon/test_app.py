@@ -62,7 +62,7 @@ async def test_failed_start_cleans_up():
         hubs.append(hub)
         return bus, hub
     d._stack_factory = spy
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017
         await d.start()
     assert hubs and hubs[0].started is False
 

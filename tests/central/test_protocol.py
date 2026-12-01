@@ -2,7 +2,6 @@
 import json
 import struct
 
-import pytest
 
 from unihome.core import bus as B
 from unihome.core.types import PropKey, TransportKind

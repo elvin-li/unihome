@@ -57,14 +57,14 @@ class RefLinkServer:
                 for i, d in enumerate(self.devices.values())]
 
     # ---- lifecycle -------------------------------------------------------
-    async def start_unix(self, path: str) -> "RefLinkServer":
+    async def start_unix(self, path: str) -> RefLinkServer:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         srv = await asyncio.start_unix_server(lambda r, w: self._conn(r, w, unix=True), path)
         self._servers.append(srv)
         self.unix_path = path
         return self
 
-    async def start_tcp(self, port: int = 0) -> "RefLinkServer":
+    async def start_tcp(self, port: int = 0) -> RefLinkServer:
         srv = await asyncio.start_server(lambda r, w: self._conn(r, w, unix=False), "127.0.0.1", port)
         self._servers.append(srv)
         self.port = srv.sockets[0].getsockname()[1]
@@ -172,7 +172,7 @@ class RefLinkServer:
             return devs[ref] if 0 <= ref < len(devs) else None
         return self.devices.get(ref) if isinstance(ref, str) else None
 
-    async def _handle(self, sess: "_Sess", ftype: int, seq: int, body: Any) -> None:
+    async def _handle(self, sess: _Sess, ftype: int, seq: int, body: Any) -> None:
         w = sess.w
         if ftype == C.PING:
             w.write(C.encode_frame(C.PONG, seq))

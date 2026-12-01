@@ -82,7 +82,7 @@ class FakeCloud:
         r.add_post("/legacy/app/{path:.*}", self.legacy_api)
         return a
 
-    async def start(self) -> "FakeCloud":
+    async def start(self) -> FakeCloud:
         self.server = TestServer(self.app(), host="127.0.0.1")
         await self.server.start_server()
         return self
@@ -129,7 +129,7 @@ class FakeCloud:
     async def qr_lp(self, req: web.Request) -> web.Response:
         try:
             await asyncio.wait_for(self.qr_scanned.wait(), 0.3)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return _xm({"code": 1})  # "not scanned yet"
         return _xm({"code": 0, "userId": 424242, "ssecurity": FAKE_SSECURITY,
                     "location": self.base + "/sts?qr=1"})
@@ -178,7 +178,7 @@ class FakeCloud:
         assert csr.is_signature_valid
         cn = csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
         self.signed_cns.append(cn)
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         cert = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(self.ca_name)
                 .public_key(csr.public_key()).serial_number(1)
                 .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
@@ -253,7 +253,7 @@ class FakeBroker:
         self.drop_puback_once = False
         self.pings = 0
 
-    async def start(self) -> "FakeBroker":
+    async def start(self) -> FakeBroker:
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
         self.port = self.server.sockets[0].getsockname()[1]
         return self
