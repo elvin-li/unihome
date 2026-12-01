@@ -1,0 +1,82 @@
+"""Haier local LAN (uHome TCP 56800) platform plugin."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from unihome.core.bus import EventBus
+from unihome.core.types import TransportKind
+from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
+from unihome.transports.base import Transport
+
+from .profiles import HAIER_PROFILES, profile_descriptors
+from .protocol import UHOME_PORT
+from .transport import HaierLanClient, HaierLanConfig, HaierLanTransport, probe_haier_lan
+
+__all__ = [
+    "UHOME_PORT",
+    "HaierLanClient",
+    "HaierLanConfig",
+    "HaierLanTransport",
+    "HaierPlatform",
+    "platform",
+    "probe_haier_lan",
+    "profile_descriptors",
+]
+
+
+class HaierPlatform(Platform):
+    """UniHome platform plugin for Haier local LAN appliances."""
+
+    name = "haier"
+    title = "Haier"
+    version = "1"
+
+    def __init__(self) -> None:
+        self._specs = (
+            TransportSpec(
+                "lan",
+                TransportKind.MIIO_LAN,
+                self._make_lan,
+                local=True,
+                push=False,
+                requires=("host",),
+                description="Haier uHome local LAN protocol (TCP 56800)",
+            ),
+        )
+        self._catalog = DeviceCatalog(
+            DeviceModel(
+                model=p.model,
+                name=p.title,
+                transports=("lan",),
+            )
+            for p in HAIER_PROFILES.values()
+        )
+
+    def transports(self) -> tuple[TransportSpec, ...]:
+        return self._specs
+
+    def catalog(self) -> DeviceCatalog:
+        return self._catalog
+
+    def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
+        host = str(opts["host"])
+        key = str(opts.get("key") or "")
+        if not key and providers is not None:
+            getter = getattr(providers, "haier_key", None)
+            if callable(getter):
+                key = str(getter(host) or "")
+        cfg = HaierLanConfig(
+            host=host,
+            port=int(opts.get("port", UHOME_PORT)),
+            mac=str(opts.get("mac") or ""),
+            key=key,
+            model=str(opts.get("model") or "LHPA200-1.0HU1"),
+            name=str(opts.get("name") or ""),
+            timeout=float(opts.get("timeout", 3.0)),
+        )
+        return HaierLanTransport(bus, [cfg])
+
+
+platform = HaierPlatform()

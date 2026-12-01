@@ -115,7 +115,7 @@ def test_entry_points_load_and_isolate_failures():
 def test_default_registry_has_aqara_and_skips_duplicate_entry_point():
     from unihome.platforms.aqara import AqaraPlatform
     reg = default_registry(entry_points=lambda group: [_EP("aqara", AqaraPlatform)])
-    assert reg.names() == ["aqara"]
+    assert set(reg.names()) == {"aqara", "haier"}
     assert not reg.errors
 
 

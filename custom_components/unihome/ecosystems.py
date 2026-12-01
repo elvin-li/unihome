@@ -152,6 +152,24 @@ def _collect_ha_devices(hass: Any) -> dict[str, list[dict[str, Any]]]:
     return groups
 
 
+def redact_haier_devices(devices: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Return configured Haier LAN devices with key replaced by ``has_key``."""
+    out: list[dict[str, Any]] = []
+    for d in devices or []:
+        if not isinstance(d, dict):
+            continue
+        out.append({
+            "host": str(d.get("host") or ""),
+            "port": int(d.get("port") or 56800),
+            "mac": str(d.get("mac") or ""),
+            "model": str(d.get("model") or "LHPA200-1.0HU1"),
+            "name": str(d.get("name") or ""),
+            "enabled": bool(d.get("enabled", True)),
+            "has_key": bool(d.get("key")),
+        })
+    return out
+
+
 def build_ecosystems_payload(
     hass: Any,
     esphome_manager: EspHomeManager,
@@ -159,6 +177,7 @@ def build_ecosystems_payload(
 ) -> dict[str, Any]:
     """Assemble full UniHome Ecosystems payload (ESPHome nodes + HA multi-brand devices)."""
     esp_cfg = (options or {}).get("esphome") or {}
+    haier_cfg = (options or {}).get("haier") or {}
     yaml_dir = str(esp_cfg.get("yaml_dir") or "")
     sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir)
     ha_groups = _collect_ha_devices(hass)
@@ -176,6 +195,7 @@ def build_ecosystems_payload(
             node["ha_entities"] = []
             node["ha_entity_count"] = 0
 
+    haier_lan = redact_haier_devices(haier_cfg.get("devices"))
     return {
         "esphome": {
             "yaml_dir": yaml_dir,
@@ -183,11 +203,13 @@ def build_ecosystems_payload(
             "nodes": nodes,
         },
         "appliances": ha_groups["appliances"],
+        "haier_lan": haier_lan,
         "cameras": ha_groups["cameras"],
         "counts": {
             "esphome": len(nodes),
             "esphome_connected": sum(1 for n in nodes if n["connected"]),
             "appliances": len(ha_groups["appliances"]),
+            "haier_lan": len(haier_lan),
             "cameras": len(ha_groups["cameras"]),
         },
     }

@@ -27,6 +27,7 @@ ENTRY_POINT_GROUP = "unihome.platforms"
 #: Platforms shipped in this repo, ``"module:attribute"``. Imported lazily.
 BUILTIN_PLATFORMS: tuple[str, ...] = (
     "unihome.platforms.aqara:platform",
+    "unihome.platforms.haier:platform",
 )
 
 _NAME_RE = re.compile(r"^[a-z0-9_]+$")

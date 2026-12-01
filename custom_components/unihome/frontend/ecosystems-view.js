@@ -17,6 +17,15 @@ const L = {
     turn_off: "关闭电源",
     no_esp: "未发现 ESPHome 节点，可在下方填写 YAML 目录或先在 HA 中接入 ESPHome。",
     appliances_title: "大家电生态（博世 / 三星 / 海尔）",
+    haier_lan_title: "海尔本地直连 (uHome TCP 56800)",
+    haier_host: "设备 IP",
+    haier_port: "端口",
+    haier_mac: "MAC（可选）",
+    haier_key: "AES 密钥（留空明文）",
+    haier_model: "型号",
+    haier_probe: "本地探测",
+    haier_save: "保存直连",
+    haier_ok: "探测成功",
     no_appliances: "暂无已接入大家电（支持 Home Connect / SmartThings / Haier）。",
     cameras_title: "安防摄像（绿米 G2H / HomeKit / ONVIF）",
     no_cameras: "暂无已接入摄像头（支持 Aqara / HomeKit / ONVIF）。",
@@ -43,6 +52,15 @@ const L = {
     turn_off: "Turn off",
     no_esp: "No ESPHome nodes found. Configure a YAML folder or add ESPHome entries in Home Assistant.",
     appliances_title: "Appliances (Bosch / Samsung / Haier)",
+    haier_lan_title: "Haier Local LAN (uHome TCP 56800)",
+    haier_host: "Device IP",
+    haier_port: "Port",
+    haier_mac: "MAC (optional)",
+    haier_key: "AES Key (blank=plain)",
+    haier_model: "Model",
+    haier_probe: "Probe LAN",
+    haier_save: "Save LAN",
+    haier_ok: "Reachable",
     no_appliances: "No appliances found yet (supports Home Connect / SmartThings / Haier).",
     cameras_title: "Cameras (Aqara G2H / HomeKit / ONVIF)",
     no_cameras: "No cameras found yet (supports Aqara / HomeKit / ONVIF).",
@@ -82,7 +100,7 @@ function renderHaCards(items, emptyMsg, iconName, { esc, icon }) {
   }).join("")}</div>`;
 }
 
-export function renderEcosystems({ data, busy, esc, icon, lang, espDraft }) {
+export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft, haierProbe }) {
   const s = loc(lang);
   if (!data) {
     return `<div class="empty">${icon("refresh", 40, "spin")}<p>Loading…</p></div>`;
@@ -91,6 +109,14 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft }) {
   const nodes = esp.nodes || [];
   const yamlDir = espDraft && espDraft.yaml_dir !== undefined ? espDraft.yaml_dir : (esp.yaml_dir || "");
   const idleTtl = espDraft && espDraft.idle_ttl_s !== undefined ? espDraft.idle_ttl_s : (esp.idle_ttl_s || 120);
+  const hd = draft || {};
+  const savedHaier = (data.haier_lan && data.haier_lan[0]) || {};
+  const hHost = hd.h_host !== undefined ? hd.h_host : (savedHaier.host || "");
+  const hPort = hd.h_port !== undefined ? hd.h_port : (savedHaier.port || 56800);
+  const hMac = hd.h_mac !== undefined ? hd.h_mac : (savedHaier.mac || "");
+  const hKey = hd.h_key !== undefined ? hd.h_key : "";
+  const hModel = hd.h_model !== undefined ? hd.h_model : (savedHaier.model || "LHPA200-1.0HU1");
+  const hBusy = busy && busy.has("haier_lan");
 
   const nodeCards = nodes.length ? `<div class="grid gd">${nodes.map((n) => {
     const isBusy = busy && busy.has(`esp:${n.node_id}`);
@@ -137,9 +163,53 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft }) {
 <div class="card" style="margin-bottom:16px">
   <h2>${icon("home-automation", 20)}${esc(s.appliances_title)} <span class="pill">${(data.appliances || []).length}</span></h2>
   ${renderHaCards(data.appliances || [], s.no_appliances, "home-automation", { esc, icon })}
+  <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--uh-bd,rgba(127,127,127,.2))">
+    <div style="font-weight:600;margin-bottom:8px;display:flex;align-items:center;gap:8px">${icon("lan-connect", 16)}<span>${esc(s.haier_lan_title)}</span>
+      ${savedHaier.host ? `<span class="pill ok"><code>${esc(savedHaier.host)}:${savedHaier.port}</code>${savedHaier.has_key ? " · 🔐" : ""}</span>` : ""}</div>
+    <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
+      <input data-bind="lazy.ecosystems.h_host" value="${esc(hHost)}" placeholder="${esc(s.haier_host)}" style="width:140px" autocomplete="off">
+      <input type="number" data-bind="lazy.ecosystems.h_port" value="${esc(hPort)}" min="1" max="65535" style="width:90px" title="${esc(s.haier_port)}">
+      <input data-bind="lazy.ecosystems.h_model" value="${esc(hModel)}" placeholder="${esc(s.haier_model)}" style="width:150px" autocomplete="off">
+      <input data-bind="lazy.ecosystems.h_mac" value="${esc(hMac)}" placeholder="${esc(s.haier_mac)}" style="width:130px" autocomplete="off">
+      <input type="password" data-bind="lazy.ecosystems.h_key" value="${esc(hKey)}" placeholder="${esc(s.haier_key)}" style="width:150px" autocomplete="off">
+      <button class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="haier_probe" ${hBusy || !hHost ? "disabled" : ""}>${esc(s.haier_probe)}</button>
+      <button class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="haier_save" ${hBusy || !hHost ? "disabled" : ""}>${esc(s.haier_save)}</button>
+    </div>
+    ${haierProbe ? `<div class="banner ${haierProbe.reachable ? "" : "err"}" style="margin:6px 0 0">${icon(haierProbe.reachable ? "check" : "alert-circle-outline", 16)}<div>${haierProbe.reachable ? `${esc(s.haier_ok)}: <code>${esc(haierProbe.model)}</code>` : esc(haierProbe.error || "failed")}</div></div>` : ""}
+  </div>
 </div>
 <div class="card">
   <h2>${icon("camera-outline", 20)}${esc(s.cameras_title)} <span class="pill">${(data.cameras || []).length}</span></h2>
   ${renderHaCards(data.cameras || [], s.no_cameras, "camera-outline", { esc, icon })}
 </div>`;
+}
+
+export async function handleAction({ fn, panel, WS }) {
+  const s = panel._s;
+  const eco = s.eco || {};
+  const saved = (eco.haier_lan && eco.haier_lan[0]) || {};
+  const d = (s.lazyDraft && s.lazyDraft.ecosystems) || {};
+  const host = (d.h_host !== undefined ? d.h_host : (saved.host || "")).trim();
+  const payload = {
+    host,
+    port: Number(d.h_port !== undefined ? d.h_port : (saved.port || 56800)),
+    mac: (d.h_mac !== undefined ? d.h_mac : (saved.mac || "")).trim(),
+    key: d.h_key !== undefined ? d.h_key : "",
+    model: (d.h_model !== undefined ? d.h_model : (saved.model || "LHPA200-1.0HU1")).trim(),
+  };
+  if (!host) return;
+  panel._busy.add("haier_lan");
+  panel._render();
+  try {
+    if (fn === "haier_probe") {
+      s.haierProbe = await panel._ws(WS.HAIER_PROBE, payload);
+    } else if (fn === "haier_save") {
+      const r = await panel._ws(WS.HAIER_SAVE, { ...payload, enabled: true, keep_key: !payload.key && !!saved.has_key });
+      if (r && r.haier_lan && s.eco) s.eco.haier_lan = r.haier_lan;
+      panel._toast(panel.t.saved);
+    }
+  } finally {
+    panel._busy.delete("haier_lan");
+  }
+  return panel._render();
 }

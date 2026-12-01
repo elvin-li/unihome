@@ -31,6 +31,8 @@ export const WS = {
   SGCC_STATUS: "unihome/sgcc_status",
   SGCC_SAVE: "unihome/sgcc_save",
   SGCC_SYNC: "unihome/sgcc_sync",
+  HAIER_PROBE: "unihome/haier_probe",
+  HAIER_SAVE: "unihome/haier_save",
 };
 const FILTER_CATS = ["rooms", "connection", "models", "devices"];
 
@@ -478,11 +480,8 @@ class UniHomePanel extends HTMLElement {
         const r = await this._ws(WS.LOGS, { limit: 500 });
         this._s.logs = (r && r.lines) || [];
       } else if (page === "ecosystems") {
-        const [mod, eco] = await Promise.all([
-          this._ecoMod ? Promise.resolve(this._ecoMod) : import("./ecosystems-view.js"),
-          this._ws(WS.ECOSYSTEMS),
-        ]);
-        this._ecoMod = mod; this._s.eco = eco;
+        const [, eco] = await Promise.all([this._lazyMod("ecosystems"), this._ws(WS.ECOSYSTEMS)]);
+        this._s.eco = eco;
       } else if (page === "energy") {
         const [, res] = await Promise.all([this._lazyMod("energy"), this._ws(WS.SGCC_STATUS)]);
         this._s.energy = res;
@@ -1209,10 +1208,11 @@ ${(c.methods || []).includes("oauth") ? `<button class="btn" data-a="cloud_start
   }
 
   _p_ecosystems() {
-    const s = this._s;
-    if (!this._ecoMod || !s.eco) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${this.t.loading}</p></div>`;
-    return this._ecoMod.renderEcosystems({
+    const s = this._s, m = this._mods && this._mods.ecosystems;
+    if (!m || !s.eco) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${this.t.loading}</p></div>`;
+    return m.renderEcosystems({
       data: s.eco, busy: this._busy, esc, icon, espDraft: s.espDraft,
+      draft: s.lazyDraft && s.lazyDraft.ecosystems, haierProbe: s.haierProbe,
       lang: pickLang(s.langPref, this._hass && (this._hass.locale?.language || this._hass.language)),
     });
   }

@@ -25,6 +25,7 @@ WS_COMMANDS = {
     "unihome/gateway_control", "unihome/central_ssh_probe", "unihome/central_ssh_save", "unihome/central_ssh_clear",
     "unihome/ecosystems", "unihome/esphome_action",
     "unihome/sgcc_status", "unihome/sgcc_save", "unihome/sgcc_sync",
+    "unihome/haier_probe", "unihome/haier_save",
 }
 
 

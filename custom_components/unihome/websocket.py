@@ -749,6 +749,96 @@ async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], res)
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/haier_probe",
+    vol.Required("host"): str,
+    vol.Optional("port", default=56800): int,
+    vol.Optional("mac", default=""): str,
+    vol.Optional("key", default=""): str,
+    vol.Optional("model", default="LHPA200-1.0HU1"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Read-only LAN probe for a Haier uHome TCP 56800 appliance."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from unihome.platforms.haier import probe_haier_lan
+
+    from .redact import MASK
+
+    host = str(msg.get("host") or "").strip()
+    if not host:
+        connection.send_error(msg["id"], "invalid_args", "host is required")
+        return
+    raw_key = str(msg.get("key") or "")
+    if raw_key == MASK or not raw_key:
+        for d in (rt.option("haier") or {}).get("devices") or []:
+            if isinstance(d, dict) and d.get("host") == host and d.get("key"):
+                raw_key = str(d["key"])
+                break
+    res = await probe_haier_lan(
+        host=host,
+        port=int(msg.get("port", 56800)),
+        mac=str(msg.get("mac") or "").strip(),
+        key=raw_key,
+        model=str(msg.get("model") or "LHPA200-1.0HU1").strip(),
+    )
+    connection.send_result(msg["id"], res)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/haier_save",
+    vol.Optional("enabled", default=True): bool,
+    vol.Required("host"): str,
+    vol.Optional("port", default=56800): int,
+    vol.Optional("mac", default=""): str,
+    vol.Optional("key", default=""): str,
+    vol.Optional("keep_key", default=False): bool,
+    vol.Optional("model", default="LHPA200-1.0HU1"): str,
+    vol.Optional("name", default=""): str,
+})
+@websocket_api.require_admin
+@callback
+def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Save or update a Haier local LAN appliance without echoing its AES key."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from .ecosystems import redact_haier_devices
+    from .redact import MASK
+
+    host = str(msg.get("host") or "").strip()
+    if not host:
+        connection.send_error(msg["id"], "invalid_args", "host is required")
+        return
+    cur = dict(rt.option("haier") or {})
+    devs = [dict(d) for d in (cur.get("devices") or []) if isinstance(d, dict)]
+    existing = next((d for d in devs if d.get("host") == host), None)
+    raw_key = str(msg.get("key") or "")
+    if (raw_key == MASK or (not raw_key and msg.get("keep_key"))) and existing is not None:
+        final_key = str(existing.get("key") or "")
+    else:
+        final_key = raw_key
+    rec = {
+        "host": host,
+        "port": max(1, min(65535, int(msg.get("port", 56800)))),
+        "mac": str(msg.get("mac") or "").strip(),
+        "key": final_key,
+        "model": str(msg.get("model") or "LHPA200-1.0HU1").strip(),
+        "name": str(msg.get("name") or "").strip() or (existing.get("name") if existing else ""),
+        "enabled": bool(msg.get("enabled", True)),
+    }
+    if existing is not None:
+        existing.update(rec)
+    else:
+        devs.append(rec)
+    saved = {"enabled": bool(cur.get("enabled", False) or rec["enabled"]), "devices": devs}
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "haier": saved})
+    connection.send_result(msg["id"], {"ok": True, "haier_lan": redact_haier_devices(devs)})
+
+
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
     ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
@@ -757,6 +847,7 @@ COMMANDS = (
     ws_central_ssh_probe, ws_central_ssh_save, ws_central_ssh_clear,
     ws_ecosystems, ws_esphome_action,
     ws_sgcc_status, ws_sgcc_save, ws_sgcc_sync,
+    ws_haier_probe, ws_haier_save,
 )
 
 
