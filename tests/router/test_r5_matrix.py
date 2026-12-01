@@ -452,3 +452,49 @@ async def test_multi_device_read_routes_each_device(bus):
                         config=cfg)
     out = await r.get_props([KEY, PropKey("d2", 2, 1)])
     assert [pv.source for pv in out] == [K.XIAOMIHUB, K.MIIO_LAN]
+
+
+# ================================================================ hedge only paths with a tail
+def _tight(r, t, n=30, ms=2.0):
+    for _ in range(n):
+        r._ostats(r.name_of(t), "d1", "read").add_latency(ms)
+
+
+async def test_tight_path_read_inline_without_hedge(bus):
+    cfg = RouterConfig(hedge_default_delay=0.001, hedge_min_delay=0.001, explore_every=0)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.03}), (K.MIIO_LAN, {}), config=cfg)
+    _tight(r, hub)
+    assert not r._has_tail(hub, "d1")
+    assert r.explain("d1")["ops"]["read"]["paths"][0]["hedge_s"] is None
+    assert await do(r, "read") is K.XIAOMIHUB and miio.calls == []
+    assert r._has_tail(hub, "d1")                    # the 30 ms read is a tail now
+
+
+async def test_tailed_path_is_hedged(bus):
+    cfg = RouterConfig(hedge_min_delay=0.001, explore_every=0)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.2}), (K.MIIO_LAN, {}), config=cfg)
+    _tight(r, hub, n=95)
+    for _ in range(5):
+        r._ostats("xiaomihub", "d1", "read").add_latency(50.0)   # p99 = 25 x p50
+    assert r._has_tail(hub, "d1")
+    assert await do(r, "read") is K.MIIO_LAN
+    assert r.explain("d1")["ops"]["read"]["paths"][0]["hedge_s"] is not None
+
+
+async def test_tail_ratio_zero_always_hedges(bus):
+    cfg = RouterConfig(hedge_tail_ratio=0, hedge_default_delay=0.005, hedge_min_delay=0.001,
+                       explore_every=0)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.2}), (K.MIIO_LAN, {}), config=cfg)
+    _tight(r, hub)
+    assert r._has_tail(hub, "d1")
+    assert await do(r, "read") is K.MIIO_LAN
+
+
+async def test_tight_path_stall_still_cut_by_adaptive_timeout(bus):
+    cfg = RouterConfig(explore_every=0, timeout_floor_by_kind={K.XIAOMIHUB: 0.05})
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 2.0}), (K.MIIO_LAN, {}), config=cfg)
+    _tight(r, hub)
+    t0 = time.monotonic()
+    assert await do(r, "read") is K.MIIO_LAN
+    assert time.monotonic() - t0 < 1.0
+    assert r.metrics("d1")["xiaomihub"]["timeout"] == 1

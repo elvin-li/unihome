@@ -428,6 +428,17 @@ class TransportRouter:
                 return [t] + cands[:i] + cands[i + 1:]
         return cands
 
+    def _has_tail(self, t: Transport, did: str) -> bool:
+        """False only when ``t``'s reads for ``did`` are measured and tightly spread."""
+        c = self.config
+        if c.hedge_tail_ratio <= 0:
+            return True
+        ps = self._op_stats.get((self.name_of(t), did, "read"))
+        if ps is None or ps.samples < c.timeout_min_samples:
+            return True
+        p50, p99 = ps.p50() or 0.0, ps.p99() or 0.0
+        return p99 > c.hedge_tail_ratio * p50
+
     def _may_hedge(self, t: Transport) -> bool:
         return self.config.hedge_to_cloud or not is_cloud(t.kind)
 
@@ -534,8 +545,9 @@ class TransportRouter:
                 self._bump(t, did, "skipped_open", op=kind_op)
             return None
 
-        if hedge and not any(self._may_hedge(t) for t in cands[1:]):
-            hedge = False                    # nothing to hedge into: take the cheap path
+        if hedge and (not any(self._may_hedge(t) for t in cands[1:])
+                      or not self._has_tail(cands[0], did)):
+            hedge = False                    # nothing to hedge into / no tail: cheap path
         if not hedge:
             # perf H3: without hedging only one attempt runs at a time, so await it inline
             # instead of paying for a task and asyncio.wait per attempt
@@ -928,7 +940,8 @@ class TransportRouter:
                 to, to_src = self._timeout_src(t, did, op, has_next)
                 hedge = (self._hedge_delay(t, did, op)
                          if op == "read" and c.hedge_reads and has_next
-                         and self._may_hedge(order[rank + 1][0]) else None)
+                         and self._may_hedge(order[rank + 1][0]) and self._has_tail(t, did)
+                         else None)
                 fr = self._fail_rate(t, did, op)
                 ps = self._op_stats.get((self.name_of(t), did, op))
                 rows.append({
