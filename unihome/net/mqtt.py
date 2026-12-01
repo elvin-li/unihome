@@ -239,6 +239,8 @@ def parse_publish(header: int, body: bytes, version: int = 4) -> Publish:
         raise MqttError("short PUBLISH topic")
     topic = body[2:idx].decode("utf-8", "replace")
     qos = (header >> 1) & 0x03
+    if qos == 3:
+        raise MqttError("bad PUBLISH QoS 3")
     pid = None
     if qos:
         if len(body) < idx + 2:
