@@ -310,3 +310,56 @@ async def test_poller_task_and_poke(bus, fake):
     finally:
         await p.stop()
         await t.stop()
+
+
+async def test_action_not_retried_after_send(bus, fake):
+    """M1: a lost action reply must not make the device run the action again."""
+    t = await make(bus, info(fake), timeout=0.05, retries=2)
+    try:
+        await t.get_props([PropKey(DID, 2, 1)])  # handshake
+        before = len(fake.requests)
+        fake.drop_next = 1
+        with pytest.raises(TransportError):
+            await t.call_action(ActionCall(DID, 3, 1, (1,)))
+        actions = [r for r in fake.requests[before:] if r["method"] == "action"]
+        assert len(actions) == 1
+    finally:
+        await t.stop()
+
+
+async def test_action_retries_handshake_only(bus, fake):
+    """M1: a dropped handshake (nothing sent yet) may still be retried for actions."""
+    t = await make(bus, info(fake), timeout=0.05, retries=1)
+    try:
+        fake.drop_hellos = 1
+        out = await t.call_action(ActionCall(DID, 3, 1, (2, 5)))
+        assert out == {"code": 0, "out": [7]} and fake.hellos == 2
+        assert [r["method"] for r in fake.requests] == ["action"]
+    finally:
+        await t.stop()
+
+
+async def test_get_props_still_retried(bus, fake):
+    t = await make(bus, info(fake), timeout=0.05, retries=1)
+    try:
+        fake.drop_next = 1
+        vals = await t.get_props([PropKey(DID, 2, 2)])
+        assert vals[0].value == 20 and len(fake.requests) == 2
+    finally:
+        await t.stop()
+
+
+@pytest.mark.parametrize("bad_id", [[], {}, "1", None, True, 1.5])
+async def test_non_int_reply_id_ignored(bus, fake, bad_id):
+    """M2: a reply with a non-hashable or non-int id is dropped, not a crash."""
+    import json as _json
+    t = await make(bus, info(fake))
+    try:
+        await t.get_props([PropKey(DID, 2, 1)])
+        dev = t._devs[DID]
+        frame = fake.codec.pack(fake.hdr_did, fake.stamp, _json.dumps({"id": bad_id, "result": 1}).encode())
+        t._on_datagram(frame, dev.addr)  # must not raise
+        vals = await t.get_props([PropKey(DID, 2, 2)])
+        assert vals[0].value == 20
+    finally:
+        await t.stop()
