@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -26,6 +27,7 @@ INT_FORMATS = frozenset(
     {"uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64"}
 )
 NUMERIC_FORMATS = INT_FORMATS | {"float"}
+_SCALAR = (bool, int, float, str)      # what a value-list ``value`` may be
 
 
 class SpecError(Exception):
@@ -259,11 +261,28 @@ def _norm(text: str) -> str:
 def _int(v: Any, what: str) -> int:
     try:
         return int(v)
-    except (TypeError, ValueError):
-        raise SpecError(f"bad {what}: {v!r}") from None
+    except (TypeError, ValueError, OverflowError):      # OverflowError: int(float("inf"))
+        raise SpecError(f"bad {what}: {str(v)[:40]!r}") from None
+
+
+def _obj(v: Any, what: str) -> dict[str, Any]:
+    """``v`` as a JSON object; anything else is a malformed spec."""
+    if not isinstance(v, dict):
+        raise SpecError(f"bad {what}: not an object")
+    return v
+
+
+def _seq(v: Any, what: str) -> list[Any]:
+    """``v`` as a JSON array (``null`` or missing is empty); anything else is a malformed spec."""
+    if v is None:
+        return []
+    if not isinstance(v, (list, tuple)):
+        raise SpecError(f"bad {what}: not an array")
+    return list(v)
 
 
 def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
+    d = _obj(d, "property")
     piid = _int(d.get("iid"), "piid")
     fmt = str(d.get("format") or "string")
     vr = d.get("value-range")
@@ -272,18 +291,20 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
         try:
             lo, hi = float(vr[0]), float(vr[1])
             step = float(vr[2]) if len(vr) > 2 and vr[2] not in (None, 0) else None
-        except (TypeError, ValueError):
-            raise SpecError(f"bad value-range for {siid}.{piid}: {vr!r}") from None
+        except (TypeError, ValueError, OverflowError):
+            raise SpecError(f"bad value-range for {siid}.{piid}") from None
+        if not all(math.isfinite(x) for x in (lo, hi, step if step is not None else 0.0)):
+            raise SpecError(f"bad value-range for {siid}.{piid}: not finite")
         if lo > hi:
             lo, hi = hi, lo
         rng = ValueRange(lo, hi, step)
     vl = tuple(
         ValueListItem(item.get("value"), str(item.get("description") or ""))
-        for item in d.get("value-list") or ()
-        if isinstance(item, dict)
+        for item in _seq(d.get("value-list"), "value-list")
+        if isinstance(item, dict) and (item.get("value") is None or isinstance(item.get("value"), _SCALAR))
     )
     unit = d.get("unit")
-    if unit in ("none", ""):
+    if unit in ("none", "") or not isinstance(unit, str):
         unit = None
     return SpecProperty(
         siid=siid,
@@ -291,7 +312,7 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
         urn=Urn.parse(str(d.get("type") or "")),
         description=str(d.get("description") or ""),
         format=fmt,
-        access=tuple(str(a) for a in d.get("access") or ()),
+        access=tuple(str(a) for a in _seq(d.get("access"), "access")),
         unit=unit,
         value_range=rng,
         value_list=vl,
@@ -309,6 +330,7 @@ def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
         description=str(doc.get("description") or ""),
     )
     for sd in doc["services"]:
+        sd = _obj(sd, "service")
         siid = _int(sd.get("iid"), "siid")
         svc = SpecService(
             siid=siid,
@@ -316,28 +338,30 @@ def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
             description=str(sd.get("description") or ""),
         )
         sname = svc.name
-        for pd in sd.get("properties") or ():
+        for pd in _seq(sd.get("properties"), "properties"):
             p = _parse_property(siid, sname, pd)
             svc.properties[p.piid] = p
-        for ad in sd.get("actions") or ():
+        for ad in _seq(sd.get("actions"), "actions"):
+            ad = _obj(ad, "action")
             aiid = _int(ad.get("iid"), "aiid")
             svc.actions[aiid] = SpecAction(
                 siid=siid,
                 aiid=aiid,
                 urn=Urn.parse(str(ad.get("type") or "")),
                 description=str(ad.get("description") or ""),
-                in_=tuple(_int(x, "action in") for x in ad.get("in") or ()),
-                out=tuple(_int(x, "action out") for x in ad.get("out") or ()),
+                in_=tuple(_int(x, "action in") for x in _seq(ad.get("in"), "action in")),
+                out=tuple(_int(x, "action out") for x in _seq(ad.get("out"), "action out")),
                 service_name=sname,
             )
-        for ed in sd.get("events") or ():
+        for ed in _seq(sd.get("events"), "events"):
+            ed = _obj(ed, "event")
             eiid = _int(ed.get("iid"), "eiid")
             svc.events[eiid] = SpecEvent(
                 siid=siid,
                 eiid=eiid,
                 urn=Urn.parse(str(ed.get("type") or "")),
                 description=str(ed.get("description") or ""),
-                arguments=tuple(_int(x, "event argument") for x in ed.get("arguments") or ()),
+                arguments=tuple(_int(x, "event argument") for x in _seq(ed.get("arguments"), "event arguments")),
                 service_name=sname,
             )
         spec.services[siid] = svc
@@ -503,6 +527,7 @@ class SpecLoader:
         if path is not None:
             doc = await asyncio.to_thread(_read_json, path)
             if isinstance(doc, dict):
+                doc = _clean_translations(doc)
                 self._trans[urn] = doc
                 return doc
         fetch = getattr(self._fetcher, "fetch_translations", None)
@@ -514,8 +539,7 @@ class SpecLoader:
             self._trans_failed[urn] = time.time()
             _LOG.info("spec translations for %s not fetched: %s", urn, type(e).__name__)
             return {}
-        data = {str(k): {str(t): str(v) for t, v in (body or {}).items() if isinstance(v, str)}
-                for k, body in (data or {}).items() if isinstance(body, dict)}
+        data = _clean_translations(data)
         self._trans[urn] = data
         if path is not None:
             await asyncio.to_thread(_write_json, path, data)
@@ -591,16 +615,18 @@ class SpecLoader:
             index_path = self._dir / "index.json" if self._dir else None
             cached: dict[str, Any] | None = None
             if index_path is not None:
-                cached = await asyncio.to_thread(_read_json, index_path)
-            if cached and now - float(cached.get("fetched_at", 0)) < self._index_ttl:
-                self._apply_index(cached.get("instances") or [])
-                self._index_loaded_at = float(cached["fetched_at"])
+                cached = _index_doc(await asyncio.to_thread(_read_json, index_path))
+            if cached and now - cached["fetched_at"] < self._index_ttl:
+                self._apply_index(cached["instances"])
+                self._index_loaded_at = cached["fetched_at"]
                 return
             if self._fetcher is not None:
                 try:
                     items = await self._fetcher.fetch_index()
+                    if not isinstance(items, list):
+                        raise SpecError("spec index is not a list")
                 except Exception as e:  # fall back to stale cache
-                    _LOG.warning("spec index fetch failed: %s", e)
+                    _LOG.warning("spec index fetch failed: %s", type(e).__name__)
                 else:
                     self._apply_index(items)
                     self._index_loaded_at = now
@@ -610,26 +636,47 @@ class SpecLoader:
                         )
                     return
             if cached:
-                self._apply_index(cached.get("instances") or [])
+                self._apply_index(cached["instances"])
                 self._index_loaded_at = now  # stale; retry after ttl
 
     def _apply_index(self, items: list[dict[str, Any]]) -> None:
         best: dict[str, tuple[int, str]] = {}
         for it in items:
+            if not isinstance(it, dict):
+                continue
             model, urn = it.get("model"), it.get("type")
-            if not model or not urn:
+            if not model or not urn or not isinstance(model, str) or not isinstance(urn, str):
                 continue
             status = it.get("status", "released")
             if status not in ("released", None):
                 continue
             try:
                 ver = int(it.get("version") or Urn.parse(urn).version or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 ver = 0
             if model not in best or ver > best[model][0]:
                 best[model] = (ver, urn)
         for model, (_, urn) in best.items():
             self._model_urn.setdefault(model, urn)
+
+
+def _clean_translations(data: Any) -> dict[str, dict[str, str]]:
+    """``{lang: {tag: text}}`` with every other shape dropped."""
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): {str(t): v for t, v in body.items() if isinstance(v, str)}
+            for k, body in data.items() if isinstance(body, dict)}
+
+
+def _index_doc(doc: Any) -> dict[str, Any] | None:
+    """A cached ``index.json`` as ``{"fetched_at": float, "instances": list}``, or None when it
+    does not have that shape."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("instances") or [], list):
+        return None
+    at = doc.get("fetched_at", 0)
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+        return None
+    return {"fetched_at": float(at), "instances": doc.get("instances") or []}
 
 
 def _read_json(path: Path) -> Any:
@@ -680,11 +727,17 @@ class HttpSpecFetcher:
             return await resp.json(content_type=None)
 
     async def fetch_instance(self, urn: str) -> dict[str, Any]:
-        return await self._get("instance", {"type": urn})
+        doc = await self._get("instance", {"type": urn})
+        if not isinstance(doc, dict):
+            raise SpecError("spec instance reply is not an object")
+        return doc
 
     async def fetch_index(self) -> list[dict[str, Any]]:
         doc = await self._get("instances", {"status": "released"})
-        return list(doc.get("instances") or [])
+        items = doc.get("instances") if isinstance(doc, dict) else None
+        if items is not None and not isinstance(items, list):
+            raise SpecError("spec index reply has no instance list")
+        return items or []
 
     TRANSLATIONS_URL = "https://miot-spec.org/instance/v2/multiLanguage"
 

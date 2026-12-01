@@ -50,6 +50,8 @@ _FORMATS = {"bool", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int
 _ACCESS = {"read", "write", "notify"}
 _MODIFY_FIELDS = {"name", "format", "access", "unit", "value_range", "value_list", "icon", "transform"}
 _ARITH = ("mul", "div", "add", "round")
+MAX_PATCH_BYTES = 4 * 1024 * 1024
+MAX_ROUND_DIGITS = 15
 
 
 class SpecPatchError(ValueError):
@@ -67,7 +69,9 @@ def _check_transform(t: Any, where: str, errs: list[str]) -> None:
     keys = set(t)
     if keys <= set(_ARITH):
         for k in keys:
-            if not _num(t[k]) or (k == "div" and t[k] == 0) or (k == "round" and not isinstance(t[k], int)):
+            if (not _num(t[k]) or (k == "div" and t[k] == 0)
+                    or (k == "round" and (not isinstance(t[k], int)
+                                          or not (-MAX_ROUND_DIGITS <= t[k] <= MAX_ROUND_DIGITS)))):
                 errs.append(f"{where}: transform.{k} is not a valid number")
     elif keys == {"map"}:
         if not isinstance(t["map"], Mapping) or not t["map"]:
@@ -83,7 +87,11 @@ def _check_service(sd: Any, where: str, errs: list[str]) -> None:
         errs.append(f"{where}: an added service needs integer iid and a type")
         return
     for kind in ("properties", "actions", "events"):
-        for i, d in enumerate(sd.get(kind) or ()):
+        items = sd.get(kind) or []
+        if not isinstance(items, list):
+            errs.append(f"{where}.{kind}: must be a list")
+            continue
+        for i, d in enumerate(items):
             if not isinstance(d, Mapping) or not isinstance(d.get("iid"), int) or not isinstance(d.get("type"), str):
                 errs.append(f"{where}.{kind}[{i}]: needs integer iid and a type")
 
@@ -114,9 +122,13 @@ def validate(doc: Any) -> list[str]:
         extra = set(entry) - {"drop", "modify", "add", "note"}
         if extra:
             errs.append(f"{urn}: unknown keys {sorted(extra)}")
-        for sel in entry.get("drop") or ():
+        drop = entry.get("drop") or []
+        if not isinstance(drop, list):
+            errs.append(f"{urn}: drop must be a list of selectors")
+            drop = []
+        for sel in drop:
             if not isinstance(sel, str) or not _SELECTOR.match(sel):
-                errs.append(f"{urn}: bad drop selector {sel!r}")
+                errs.append(f"{urn}: bad drop selector {str(sel)[:40]!r}")
         mod = entry.get("modify") or {}
         if not isinstance(mod, Mapping):
             errs.append(f"{urn}: modify must be an object")
@@ -134,9 +146,10 @@ def validate(doc: Any) -> list[str]:
                 errs.append(f"{where}: unknown fields {sorted(bad)}")
             if "name" in fields and not (isinstance(fields["name"], str) and re.fullmatch(r"[a-z0-9-]+", fields["name"])):
                 errs.append(f"{where}: name must be a lower-case spec name")
-            if "format" in fields and fields["format"] not in _FORMATS:
-                errs.append(f"{where}: unknown format {fields['format']!r}")
-            if "access" in fields and (not isinstance(fields["access"], list) or not set(fields["access"]) <= _ACCESS):
+            if "format" in fields and not (isinstance(fields["format"], str) and fields["format"] in _FORMATS):
+                errs.append(f"{where}: unknown format {str(fields['format'])[:40]!r}")
+            if "access" in fields and (not isinstance(fields["access"], list)
+                                       or not all(isinstance(a, str) and a in _ACCESS for a in fields["access"])):
                 errs.append(f"{where}: access must be a list of read/write/notify")
             if "unit" in fields and fields["unit"] is not None and not isinstance(fields["unit"], str):
                 errs.append(f"{where}: unit must be text or null")
@@ -201,26 +214,60 @@ class SpecPatches:
         """A patched copy of one spec instance document (the input is not changed)."""
         if not isinstance(doc, Mapping):
             return doc  # type: ignore[return-value]
-        entries = self.entries_for(str(doc.get("type") or ""))
+        entries = [e for e in self.entries_for(str(doc.get("type") or "")) if isinstance(e, Mapping)]
         if not entries:
             return doc  # type: ignore[return-value]
         out = copy.deepcopy(dict(doc))
-        services = [s for s in out.get("services") or () if isinstance(s, dict)]
+        raw = out.get("services")
+        services = _clean_services(raw if isinstance(raw, list) else [])
         for e in entries:
-            services = _drop(services, e.get("drop") or ())
+            services = _drop(services, _listed(e.get("drop")))
         for e in entries:
-            services = _add(services, e.get("add") or ())
+            services = _add(services, _listed(e.get("add")))
         for e in entries:
-            _modify(services, e.get("modify") or {})
+            mod = e.get("modify")
+            _modify(services, mod if isinstance(mod, Mapping) else {})
         out["services"] = services
         return out
+
+
+def _listed(v: Any) -> list[Any]:
+    return list(v) if isinstance(v, (list, tuple)) else []
+
+
+def _ident(v: Any) -> bool:
+    return isinstance(v, (int, str)) and not isinstance(v, bool)
+
+
+def _clean_services(services: list[Any]) -> list[dict[str, Any]]:
+    """Only the services and elements that can be addressed by an id: a patch never has to
+    guess what to do with a malformed one (parsing the document rejects it later)."""
+    out = []
+    for sd in services:
+        if not isinstance(sd, dict) or not _ident(sd.get("iid")):
+            continue
+        for kind in _KIND.values():
+            items = sd.get(kind)
+            if items is None:
+                continue
+            sd[kind] = ([d for d in items if isinstance(d, dict) and _ident(d.get("iid"))]
+                        if isinstance(items, list) else [])
+        out.append(sd)
+    return out
+
+
+def _iid_key(d: Mapping[str, Any]) -> int:
+    try:
+        return int(d.get("iid") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def _drops(sel: Iterable[str]) -> tuple[set[str], set[tuple[str, str, str]]]:
     svc: set[str] = set()
     elem: set[tuple[str, str, str]] = set()
     for s in sel:
-        m = _SELECTOR.match(s)
+        m = _SELECTOR.match(s) if isinstance(s, str) else None
         if not m:
             continue
         if m.group(1):
@@ -254,7 +301,9 @@ def _drop(services: list[dict[str, Any]], sel: Iterable[str]) -> list[dict[str, 
 def _add(services: list[dict[str, Any]], add: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     by_iid = {sd.get("iid"): sd for sd in services}
     for new in add:
-        new = copy.deepcopy(dict(new))
+        if not isinstance(new, Mapping) or not _ident(new.get("iid")):
+            continue
+        new = _clean_services([copy.deepcopy(dict(new))])[0]
         cur = by_iid.get(new.get("iid"))
         if cur is None:
             services.append(new)
@@ -266,8 +315,8 @@ def _add(services: list[dict[str, Any]], add: Iterable[Mapping[str, Any]]) -> li
             items = {d.get("iid"): d for d in cur.get(kind) or ()}
             for d in new[kind]:
                 items[d.get("iid")] = d
-            cur[kind] = sorted(items.values(), key=lambda d: d.get("iid") or 0)
-    return sorted(services, key=lambda s: s.get("iid") or 0)
+            cur[kind] = sorted(items.values(), key=_iid_key)
+    return sorted(services, key=_iid_key)
 
 
 def _rename(type_urn: str, name: str) -> str:
@@ -286,30 +335,37 @@ def _modify(services: list[dict[str, Any]], mod: Mapping[str, Mapping[str, Any]]
         for pd in sd.get("properties") or ():
             index[(sd.get("iid"), pd.get("iid"))] = pd
     for key, fields in mod.items():
-        m = _MODIFY_KEY.match(key)
+        m = _MODIFY_KEY.match(key) if isinstance(key, str) else None
         pd = index.get((int(m.group(1)), int(m.group(2)))) if m else None
-        if pd is None:
+        if pd is None or not isinstance(fields, Mapping):
             continue
         for f, v in fields.items():
-            if f == "name":
-                pd["type"] = _rename(str(pd.get("type") or ""), v)
-            elif f == "unit":
-                if v is None:
-                    pd.pop("unit", None)
-                else:
-                    pd["unit"] = v
-            elif f == "value_range":
-                pd["value-range"] = list(v)
-                pd.pop("value-list", None)
-            elif f == "value_list":
-                pd["value-list"] = [dict(x) for x in v]
-                pd.pop("value-range", None)
-            elif f == "transform":
-                pd[TRANSFORM_KEY] = dict(v)
-            elif f == "icon":
-                pd[ICON_KEY] = v
-            else:
-                pd[f] = copy.deepcopy(v)
+            try:
+                _set_field(pd, f, v)
+            except (TypeError, ValueError, AttributeError):
+                _LOG.warning("spec patch field %s of %s ignored", str(f)[:20], str(key)[:20])
+
+
+def _set_field(pd: dict[str, Any], f: str, v: Any) -> None:
+    if f == "name":
+        pd["type"] = _rename(str(pd.get("type") or ""), v)
+    elif f == "unit":
+        if v is None:
+            pd.pop("unit", None)
+        else:
+            pd["unit"] = v
+    elif f == "value_range":
+        pd["value-range"] = list(v)
+        pd.pop("value-list", None)
+    elif f == "value_list":
+        pd["value-list"] = [dict(x) for x in v]
+        pd.pop("value-range", None)
+    elif f == "transform":
+        pd[TRANSFORM_KEY] = dict(v)
+    elif f == "icon":
+        pd[ICON_KEY] = v
+    else:
+        pd[f] = copy.deepcopy(v)
 
 
 # ------------------------------------------------------------------ values
@@ -317,19 +373,39 @@ def _modify(services: list[dict[str, Any]], mod: Mapping[str, Mapping[str, Any]]
 
 def apply_transform(t: Mapping[str, Any] | None, value: Any) -> Any:
     """Run a patch ``transform`` on a value read from a device (never raises)."""
-    if not t or value is None:
+    if not isinstance(t, Mapping) or not t or value is None:
         return value
     try:
         if "map" in t:
             m = t["map"]
-            return m.get(value, m.get(str(value), value))
+            if not isinstance(m, Mapping):
+                return value
+            try:
+                if value in m:
+                    return m[value]
+            except TypeError:
+                pass
+            return m.get(str(value), value)
         if "not_equal" in t:
             return value != t["not_equal"]
+        mul = t.get("mul", 1)
+        div = t.get("div", 1)
+        add = t.get("add", 0)
+        if not (_num(mul) and _num(div) and div != 0 and _num(add)):
+            return value
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            value = float(value)
-        v = value * t.get("mul", 1) / t.get("div", 1) + t.get("add", 0)
+            num: int | float = float(value)
+        else:
+            num = value
+        if not math.isfinite(num):
+            return value
+        v = num * mul / div + add
+        if not math.isfinite(v):
+            return value
         if "round" in t:
-            r = int(t["round"])
+            r = t["round"]
+            if not _num(r) or not isinstance(r, int) or not (-MAX_ROUND_DIGITS <= r <= MAX_ROUND_DIGITS):
+                return value
             v = round(v, r) if r > 0 else round(v)     # round(x) is already an int
         return v
     except (TypeError, ValueError, ZeroDivisionError, OverflowError):
@@ -340,6 +416,8 @@ def apply_transform(t: Mapping[str, Any] | None, value: Any) -> Any:
 
 
 def _read(path: Path) -> Any:
+    if path.stat().st_size > MAX_PATCH_BYTES:
+        raise ValueError("patch file too large")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -354,7 +432,7 @@ def load_patches(*paths: str | Path | None, shipped: bool = True) -> SpecPatches
             continue
         try:
             doc = _read(path)
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             errors.append(f"{path.name}: unreadable ({type(e).__name__})")
             continue
         errs = validate(doc)
