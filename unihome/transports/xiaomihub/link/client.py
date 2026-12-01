@@ -1,0 +1,274 @@
+"""Asyncio client for the xiaomihub link (one persistent stream, push both ways)."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import logging
+import os
+import secrets
+import stat
+import socket
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from . import codec as C
+
+_LOG = logging.getLogger(__name__)
+
+NONCE_LEN = 16
+_CTX_SERVER = b"xhl1-server"
+_CTX_CLIENT = b"xhl1-client"
+
+
+def server_proof(key: bytes, cnonce: bytes, snonce: bytes) -> bytes:
+    return hmac.new(key, _CTX_SERVER + cnonce + snonce, hashlib.sha256).digest()
+
+
+def client_proof(key: bytes, cnonce: bytes, snonce: bytes) -> bytes:
+    return hmac.new(key, _CTX_CLIENT + snonce + cnonce, hashlib.sha256).digest()
+
+
+class LinkError(Exception):
+    """Connection-level failure (closed, timeout, protocol)."""
+
+
+class LinkAuthError(LinkError):
+    """Key missing, wrong, or the server could not prove it knows the key."""
+
+
+class LinkRemoteError(LinkError):
+    """The server answered a request with an ERROR frame."""
+
+    def __init__(self, code: int, msg: str) -> None:
+        super().__init__(f"link error {code}: {msg}")
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class Endpoint:
+    kind: str            # "unix" | "tcp"
+    address: str         # socket path or host
+    port: int = 0
+
+    @property
+    def label(self) -> str:
+        return f"unix:{self.address}" if self.kind == "unix" else f"tcp:{self.address}:{self.port}"
+
+    @property
+    def local(self) -> bool:
+        return self.kind == "unix" or self.address in ("127.0.0.1", "::1", "localhost")
+
+
+PushHandler = Callable[[int, Any], None]
+
+
+class LinkClient:
+    def __init__(self, endpoint: Endpoint, *, key: bytes = b"", client_name: str = "unihome",
+                 connect_timeout: float = 1.0, keepalive: float = 15.0,
+                 on_push: PushHandler | None = None) -> None:
+        self.endpoint = endpoint
+        self._key = key
+        self._name = client_name
+        self._connect_timeout = connect_timeout
+        self._keepalive = keepalive
+        self._on_push = on_push
+        self._reader: asyncio.StreamReader | None = None
+        self._writer: asyncio.StreamWriter | None = None
+        self._seq = 0
+        self._pending: dict[int, asyncio.Future] = {}
+        self._tasks: list[asyncio.Task] = []
+        self._last_rx = 0.0
+        self.closed = asyncio.Event()
+        self.close_reason: BaseException | None = None
+        self.server_name = ""
+        self.authenticated = False
+
+    @property
+    def is_open(self) -> bool:
+        return self._writer is not None and not self.closed.is_set()
+
+    # ---- connect + handshake -------------------------------------------
+    async def connect(self) -> None:
+        try:
+            await asyncio.wait_for(self._open_and_handshake(), self._connect_timeout)
+        except asyncio.TimeoutError as exc:
+            await self._abort(LinkError("connect timeout"))
+            raise LinkError("connect timeout") from exc
+        except LinkError as exc:
+            await self._abort(exc)
+            raise
+        except (OSError, C.CodecError, asyncio.IncompleteReadError) as exc:
+            await self._abort(exc)
+            raise LinkError(f"connect failed: {type(exc).__name__}") from exc
+        self._last_rx = time.monotonic()
+        self._tasks = [asyncio.create_task(self._read_loop(), name=f"link-rx {self.endpoint.label}")]
+        if self._keepalive > 0:
+            self._tasks.append(asyncio.create_task(self._ping_loop(), name="link-ping"))
+
+    async def _open_and_handshake(self) -> None:
+        ep = self.endpoint
+        if ep.kind == "unix":
+            self._reader, self._writer = await asyncio.open_unix_connection(ep.address)
+        else:
+            self._reader, self._writer = await asyncio.open_connection(ep.address, ep.port)
+            sock = self._writer.get_extra_info("socket")
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+        cnonce = secrets.token_bytes(NONCE_LEN)
+        self._writer.write(C.encode_frame(C.HELLO, 0, [C.VERSION, self._name, cnonce, 0]))
+        await self._writer.drain()
+        ftype, _, body = await C.read_frame(self._reader)
+        if ftype == C.ERROR:
+            raise _remote(body, LinkError)
+        if ftype != C.WELCOME or not isinstance(body, list) or len(body) < 5:
+            raise LinkError("expected WELCOME")
+        version, sname, snonce, auth_required, sproof = body[:5]
+        if version != C.VERSION:
+            raise LinkError(f"unsupported link version {version!r}")
+        if not isinstance(snonce, bytes) or len(snonce) != NONCE_LEN:
+            raise LinkError("bad server nonce")
+        self.server_name = str(sname)[:64]
+        proof = None
+        if self._key:
+            if not isinstance(sproof, bytes) or not hmac.compare_digest(
+                    sproof, server_proof(self._key, cnonce, snonce)):
+                raise LinkAuthError("server did not prove the shared key")
+            proof = client_proof(self._key, cnonce, snonce)
+        elif auth_required:
+            raise LinkAuthError("server requires a key")
+        self._writer.write(C.encode_frame(C.AUTH, 0, [proof]))
+        await self._writer.drain()
+        ftype, _, body = await C.read_frame(self._reader)
+        if ftype == C.ERROR:
+            err = _remote(body, LinkError)
+            raise LinkAuthError(str(err)) if err.code == C.E_AUTH else err
+        if ftype != C.READY:
+            raise LinkError("expected READY")
+        self.authenticated = proof is not None
+
+    # ---- requests -------------------------------------------------------
+    def _next_seq(self) -> int:
+        self._seq = self._seq % 0x0FFF_FFFF + 1
+        return self._seq
+
+    async def request(self, ftype: int, body: Any, timeout: float) -> Any:
+        if not self.is_open:
+            raise LinkError("link not open")
+        seq = self._next_seq()
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._pending[seq] = fut
+        try:
+            self._writer.write(C.encode_frame(ftype, seq, body))
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError as exc:
+            raise LinkError("request timeout") from exc
+        except (OSError, RuntimeError) as exc:
+            raise LinkError(f"send failed: {type(exc).__name__}") from exc
+        finally:
+            self._pending.pop(seq, None)
+
+    async def ping(self, timeout: float = 2.0) -> float:
+        t0 = time.perf_counter()
+        await self.request(C.PING, None, timeout)
+        return (time.perf_counter() - t0) * 1000
+
+    async def close(self) -> None:
+        if self._writer is not None and not self.closed.is_set():
+            try:
+                self._writer.write(C.encode_frame(C.BYE, 0))
+            except (OSError, RuntimeError):
+                pass
+        await self._abort(None)
+
+    async def _abort(self, reason: BaseException | None) -> None:
+        if self.closed.is_set():
+            return
+        self.close_reason = reason
+        self.closed.set()
+        me = asyncio.current_task()
+        for t in self._tasks:
+            if t is not me:
+                t.cancel()
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(LinkError("link closed"))
+        self._pending.clear()
+        w, self._writer = self._writer, None
+        if w is not None:
+            w.close()
+            try:
+                await asyncio.wait_for(w.wait_closed(), 0.5)
+            except (asyncio.TimeoutError, OSError, ConnectionError):
+                pass
+
+    # ---- loops ----------------------------------------------------------
+    async def _read_loop(self) -> None:
+        reason: BaseException | None = None
+        try:
+            while True:
+                ftype, seq, body = await C.read_frame(self._reader)
+                self._last_rx = time.monotonic()
+                if ftype in (C.RESULT, C.PONG):
+                    fut = self._pending.get(seq)
+                    if fut is not None and not fut.done():
+                        fut.set_result(body)
+                elif ftype == C.ERROR:
+                    fut = self._pending.get(seq) if seq else None
+                    err = _remote(body, LinkRemoteError)
+                    if fut is not None and not fut.done():
+                        fut.set_exception(err)
+                    elif not seq:
+                        reason = err
+                        return
+                elif ftype == C.PING:
+                    self._writer.write(C.encode_frame(C.PONG, seq))
+                elif ftype == C.BYE:
+                    return
+                elif self._on_push is not None:
+                    try:
+                        self._on_push(ftype, body)
+                    except Exception:  # noqa: BLE001 - a bad push must not kill the link
+                        _LOG.exception("link push handler failed")
+        except asyncio.CancelledError:
+            raise
+        except (asyncio.IncompleteReadError, ConnectionError, OSError) as exc:
+            reason = exc
+        except C.CodecError as exc:
+            reason = exc
+        finally:
+            if not self.closed.is_set():
+                asyncio.ensure_future(self._abort(reason if reason is not None else LinkError("closed by peer")))
+
+    async def _ping_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._keepalive / 2)
+            idle = time.monotonic() - self._last_rx
+            if idle > self._keepalive * 2:
+                await self._abort(LinkError("keepalive timeout"))
+                return
+            if idle >= self._keepalive / 2:
+                try:
+                    self._writer.write(C.encode_frame(C.PING, self._next_seq()))
+                except (OSError, RuntimeError, AttributeError):
+                    return
+
+
+def _remote(body: Any, _cls: type | None = None) -> LinkRemoteError:
+    code, msg = C.E_PROTOCOL, "error"
+    if isinstance(body, list) and body:
+        code = body[0] if isinstance(body[0], int) and not isinstance(body[0], bool) else C.E_PROTOCOL
+        msg = str(body[1])[:200] if len(body) > 1 else ""
+    return LinkRemoteError(code, msg)
+
+
+def unix_socket_present(path: str) -> bool:
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
