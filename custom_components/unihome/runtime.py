@@ -92,6 +92,10 @@ class UniHomeRuntime:
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
         self.filters = flt.stored(entry.options)
+        from unihome.platforms.esphome import EspHomeManager
+
+        esp_opt = self.option("esphome") or {}
+        self.esphome = EspHomeManager(idle_ttl_s=float(esp_opt.get("idle_ttl_s") or 120.0))
         from .device_notices import DeviceNotices
 
         self.notices = DeviceNotices(self)        # device added / removed notices (R8 wire3)
@@ -288,6 +292,10 @@ class UniHomeRuntime:
             await self.notices.async_stop()
         except Exception:
             _LOG.debug("device notices did not stop cleanly")
+        try:
+            await self.esphome.async_close()
+        except Exception:
+            _LOG.debug("esphome manager did not stop cleanly")
         for t in tuple(self._tasks):
             t.cancel()
         try:

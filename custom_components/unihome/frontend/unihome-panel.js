@@ -26,6 +26,8 @@ export const WS = {
   CENTRAL_SSH_PROBE: "unihome/central_ssh_probe",
   CENTRAL_SSH_SAVE: "unihome/central_ssh_save",
   CENTRAL_SSH_CLEAR: "unihome/central_ssh_clear",
+  ECOSYSTEMS: "unihome/ecosystems",
+  ESPHOME_ACTION: "unihome/esphome_action",
 };
 const FILTER_CATS = ["rooms", "connection", "models", "devices"];
 
@@ -87,7 +89,7 @@ function specLink(d) {
   return u ? `<a class="speclnk" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="home.miot-spec.com"><code>${esc(d.model)}</code> ↗</a>` : `<code>${esc(d.model)}</code>`;
 }
 
-const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+export const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtMs = (v) => (v == null || isNaN(v) ? "–" : v < 10 ? Number(v).toFixed(1) : Math.round(v));
 
 export function icon(name, size = 20, cls = "") {
@@ -105,7 +107,7 @@ export function sparkline(values, w = 120, h = 32) {
 
 // Two top-level pages: the simple device view and one "advanced" page whose tabs
 // hold everything else. Old links (/unihome/hubs, /unihome/overview) still work.
-const TOP = [["devices", "devices"], ["advanced", "tune"]];
+const TOP = [["devices", "devices"], ["ecosystems", "hub"], ["advanced", "tune"]];
 const ADV = [
   ["paths", "lan-connect"], ["hubs", "server-network"], ["root", "router-wireless"],
   ["cloud", "cloud-outline"], ["import", "view-dashboard-outline"], ["keys", "shield-key-outline"],
@@ -116,7 +118,7 @@ const LEGACY = { overview: "paths" };
 export function viewFromPath(path) {
   const parts = String(path || "").replace(/^\//, "").split("/");
   const p0 = parts[0] || "";
-  if (p0 === "devices") return "devices";
+  if (p0 === "devices" || p0 === "ecosystems") return p0;
   if (p0 === "advanced") return ADV_KEYS.includes(parts[1]) ? parts[1] : "paths";
   if (LEGACY[p0]) return LEGACY[p0];
   return ADV_KEYS.includes(p0) ? p0 : "";
@@ -292,7 +294,7 @@ class UniHomePanel extends HTMLElement {
       q: "", room: "", online: "", loc: "", expanded: new Set(),
       hist: {}, logs: [], logLevel: "INFO", logQ: "", follow: true,
       settings: null, schema: [], draft: {},
-      wiz: null, cloud: null, keyDraft: {}, cssh: null, csshProbe: null, toast: "",
+      wiz: null, cloud: null, keyDraft: {}, cssh: null, csshProbe: null, eco: null, espDraft: null, toast: "",
       langPref: (typeof localStorage !== "undefined" && localStorage.getItem("unihome.lang")) || "auto",
     };
     this._busy = new Set();
@@ -354,7 +356,7 @@ class UniHomePanel extends HTMLElement {
     const v = viewFromPath(r && r.path);
     if (v && v !== this._view) this._go(v, false);
   }
-  get _view() { return this._s.page === "advanced" ? this._s.sub : "devices"; }
+  get _view() { return this._s.page === "advanced" ? this._s.sub : this._s.page; }
 
   connectedCallback() { this._render(); }
   disconnectedCallback() { this._stop(); }
@@ -448,12 +450,12 @@ class UniHomePanel extends HTMLElement {
   _go(view, push = true) {
     if (view === "advanced") view = this._s.sub || "paths";
     view = LEGACY[view] || view;
-    if (view !== "devices" && !ADV_KEYS.includes(view)) view = "devices";
-    if (view === "devices") this._s.page = "devices";
+    if (view !== "devices" && view !== "ecosystems" && !ADV_KEYS.includes(view)) view = "devices";
+    if (view === "devices" || view === "ecosystems") this._s.page = view;
     else { this._s.page = "advanced"; this._s.sub = view; }
     if (view === "root" && !this._s.wiz) this._s.wiz = this._newWiz();
     if (push && this._panel && this._panel.url_path && typeof history !== "undefined") {
-      history.replaceState(null, "", `/${this._panel.url_path}/${view === "devices" ? "devices" : "advanced/" + view}`);
+      history.replaceState(null, "", `/${this._panel.url_path}/${view === "devices" || view === "ecosystems" ? view : "advanced/" + view}`);
     }
     this._loadPage(view);
     this._render();
@@ -466,6 +468,12 @@ class UniHomePanel extends HTMLElement {
       if (page === "logs") {
         const r = await this._ws(WS.LOGS, { limit: 500 });
         this._s.logs = (r && r.lines) || [];
+      } else if (page === "ecosystems") {
+        const [mod, eco] = await Promise.all([
+          this._ecoMod ? Promise.resolve(this._ecoMod) : import("./ecosystems-view.js"),
+          this._ws(WS.ECOSYSTEMS),
+        ]);
+        this._ecoMod = mod; this._s.eco = eco;
       } else if (page === "settings" || page === "keys" || page === "hubs") {
         const reqs = page === "hubs" ? [this._ws(WS.SETTINGS_GET), this._ws(WS.STATUS)] : [this._ws(WS.SETTINGS_GET)];
         const [r, st] = await Promise.all(reqs);
@@ -504,6 +512,7 @@ class UniHomePanel extends HTMLElement {
     else if (k.startsWith("wiz.")) { this._s.wiz[k.slice(4)] = el.value; this._render(); }
     else if (k.startsWith("key.")) { this._s.keyDraft[k.slice(4)] = el.value; this._render(); }
     else if (k.startsWith("cssh.")) { this._ensureCssh()[k.slice(5)] = el.value; this._render(); }
+    else if (k.startsWith("esp.")) { (this._s.espDraft = this._s.espDraft || {})[k.slice(4)] = el.value; }
     else if (k.startsWith("set.")) { this._setDraft(k.slice(4), el); }
   }
   _onChange(e) {
@@ -725,6 +734,31 @@ class UniHomePanel extends HTMLElement {
           await navigator.clipboard.writeText(txt); return this._toast(this.t.copied);
         }
         case "log_reload": return this._loadPage("logs");
+        case "esp_refresh": return this._loadPage("ecosystems");
+        case "esp_save": {
+          const d = s.espDraft || {}, eco = (s.eco && s.eco.esphome) || {};
+          s.eco = await this._ws(WS.ESPHOME_ACTION, {
+            action: "save_config",
+            yaml_dir: d.yaml_dir !== undefined ? d.yaml_dir : (eco.yaml_dir || ""),
+            idle_ttl_s: Number(d.idle_ttl_s !== undefined ? d.idle_ttl_s : (eco.idle_ttl_s || 120)),
+          });
+          s.espDraft = null; this._toast(this.t.saved); return this._render();
+        }
+        case "esp_connect": case "esp_disconnect": case "esp_switch": {
+          const id = ds.node, bk = "esp:" + id;
+          if (this._busy.has(bk)) return;
+          this._busy.add(bk); this._render();
+          const args = { action: a.slice(4), node_id: id };
+          if (a === "esp_switch") { args.entity = ds.ent; args.state = ds.next === "1"; }
+          const r = await this._ws(WS.ESPHOME_ACTION, args).finally(() => this._busy.delete(bk));
+          const list = s.eco && s.eco.esphome && s.eco.esphome.nodes;
+          if (r && r.node && Array.isArray(list)) {
+            const i = list.findIndex((n) => n.node_id === id);
+            if (i >= 0) list[i] = r.node;
+            s.eco.counts.esphome_connected = list.filter((n) => n.connected).length;
+          }
+          return this._render();
+        }
       }
     } catch (e) {
       this._toast(this._errText(e));
@@ -1150,6 +1184,15 @@ ${(c.methods || []).includes("oauth") ? `<button class="btn" data-a="cloud_start
     if (sec < 60) return `${Math.round(sec)} ${t.ago_s}`;
     if (sec < 3600) return `${Math.round(sec / 60)} ${t.ago_m}`;
     return `${Math.round(sec / 3600)} ${t.ago_h}`;
+  }
+
+  _p_ecosystems() {
+    const s = this._s;
+    if (!this._ecoMod || !s.eco) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${this.t.loading}</p></div>`;
+    return this._ecoMod.renderEcosystems({
+      data: s.eco, busy: this._busy, esc, icon, espDraft: s.espDraft,
+      lang: pickLang(s.langPref, this._hass && (this._hass.locale?.language || this._hass.language)),
+    });
   }
 
   // ---- keys

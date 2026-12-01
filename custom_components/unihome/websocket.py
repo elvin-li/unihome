@@ -608,12 +608,85 @@ def ws_central_ssh_clear(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     connection.send_result(msg["id"], {"ok": True, "central_ssh": rt.central_ssh_payload({"central_ssh": blank})})
 
 
+@websocket_api.websocket_command({vol.Required("type"): "unihome/ecosystems"})
+@websocket_api.require_admin
+@callback
+def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Return ESPHome :6060 nodes plus multi-ecosystem appliances and cameras."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from .ecosystems import build_ecosystems_payload
+
+    connection.send_result(msg["id"], build_ecosystems_payload(hass, rt.esphome, rt.options))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/esphome_action",
+    vol.Required("action"): vol.In(("connect", "disconnect", "switch", "save_config")),
+    vol.Optional("node_id", default=""): str,
+    vol.Optional("entity", default="A1.开关"): str,
+    vol.Optional("state"): bool,
+    vol.Optional("yaml_dir", default=""): str,
+    vol.Optional("idle_ttl_s"): vol.Any(int, float),
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Control an ESPHome node on demand or save YAML directory settings."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from .ecosystems import build_ecosystems_payload, sync_esphome_specs
+
+    action = str(msg["action"])
+    node_id = str(msg.get("node_id") or "").strip()
+
+    if action == "save_config":
+        esp_opt = dict(rt.option("esphome") or {})
+        esp_opt["yaml_dir"] = str(msg.get("yaml_dir") or "").strip()
+        if "idle_ttl_s" in msg:
+            esp_opt["idle_ttl_s"] = max(10, min(3600, int(msg["idle_ttl_s"])))
+            rt.esphome._idle_ttl_s = float(esp_opt["idle_ttl_s"])
+        hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "esphome": esp_opt})
+        connection.send_result(msg["id"], build_ecosystems_payload(hass, rt.esphome, {**rt.options, "esphome": esp_opt}))
+        return
+
+    if not node_id:
+        connection.send_error(msg["id"], "invalid_args", "node_id is required")
+        return
+
+    sync_esphome_specs(hass, rt.esphome, yaml_dir=str((rt.option("esphome") or {}).get("yaml_dir") or ""))
+    try:
+        if action == "connect":
+            node = await rt.esphome.connect(node_id)
+        elif action == "disconnect":
+            node = await rt.esphome.disconnect(node_id)
+        else:
+            if "state" not in msg:
+                connection.send_error(msg["id"], "invalid_args", "state is required")
+                return
+            node = await rt.esphome.set_switch(node_id, str(msg.get("entity") or "A1.开关"), bool(msg["state"]))
+    except KeyError as err:
+        connection.send_error(msg["id"], "not_found", str(err))
+        return
+    except PermissionError as err:
+        connection.send_error(msg["id"], "forbidden", str(err))
+        return
+    except Exception as err:
+        connection.send_error(msg["id"], "esphome_failed", str(err))
+        return
+
+    connection.send_result(msg["id"], {"ok": True, "node": node})
+
+
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
     ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
     ws_path_set, ws_filters_get, ws_filters_preview, ws_filters_set,
     ws_spec_refresh, ws_display_set, ws_gateway_control,
     ws_central_ssh_probe, ws_central_ssh_save, ws_central_ssh_clear,
+    ws_ecosystems, ws_esphome_action,
 )
 
 

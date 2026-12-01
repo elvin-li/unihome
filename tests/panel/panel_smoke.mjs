@@ -105,6 +105,7 @@ assert.match(el._p_devices(), /title="已手动固定到 xiaomihub\n尝试顺序
 el._s.langPref = "en";
 // routes: new and legacy paths
 assert.equal(P.viewFromPath("/devices"), "devices");
+assert.equal(P.viewFromPath("/ecosystems"), "ecosystems");
 assert.equal(P.viewFromPath("/advanced/logs"), "logs");
 assert.equal(P.viewFromPath("/advanced"), "paths");
 assert.equal(P.viewFromPath("/hubs"), "hubs");
@@ -127,4 +128,17 @@ assert.deepEqual(sent, [], "execute must not be sent without the confirm word");
 el._s.wiz = null;
 el._s.cloud = { flow_id: "f", method: "qr", url: "https://example.invalid", qr_image_url: "https://example.invalid/qr.png", expires_in: 60, state: "pending", t0: Date.now() };
 assert.match(el._p_cloud(), /<img src="https:\/\/example.invalid\/qr.png"/);
+// lazy modules: ecosystems-view renders + escapes HTML
+const Eco = await import(pathToFileURL(`${dir}/ecosystems-view.js`));
+const ecoHtml = Eco.renderEcosystems({
+  data: {
+    esphome: { yaml_dir: "/srv/esp", idle_ttl_s: 120, nodes: [{ node_id: "n1", name: "n1", friendly_name: "<b>x</b>", host: "10.0.0.5", port: 6053, connected: true, metrics: { power: { name: "B1.功率", value: 12.3, unit: "W" } }, switches: [{ name: "A1.开关", state: true }] }] },
+    appliances: [{ id: "a1", name: "<b>x</b>", brand: "Haier", manufacturer: "Haier", model: "M1", entity_count: 1, entities: [{ name: "Temp", state: "40", unit: "°C" }] }],
+    cameras: [{ id: "c1", name: "Cam", brand: "ONVIF", manufacturer: "G2H", model: "G2H", entity_count: 1, entities: [] }],
+    counts: { esphome: 1, esphome_connected: 1, appliances: 1, cameras: 1 },
+  },
+  busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", espDraft: null,
+});
+assert.match(ecoHtml, /1 \/ 1/);
+assert.doesNotMatch(ecoHtml, /<b>x<\/b>/);
 console.log("panel smoke ok");

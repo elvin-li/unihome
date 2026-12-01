@@ -158,6 +158,13 @@ const HANDLERS = {
   "unihome/central_ssh_probe": (m) => ({ reachable: true, host: m.host, model: "RD08-demo", ports: [1883, 18883], local_mips_port: 1883, plaintext_available: true, has_socat: true, has_python3: false, central_running: true, recommended_mode: "lan_direct", error: "" }),
   "unihome/central_ssh_save": (m) => { centralSsh = { ...centralSsh, enabled: m.enabled !== false, host: m.host, port: m.port || 22, user: m.user || "root", key_path: m.key_path || "", has_password: !!(m.password || (m.keep_password && centralSsh.has_password)), mode: m.mode || "ssh_tunnel", plaintext: m.plaintext !== false }; return { central_ssh: { ...centralSsh } }; },
   "unihome/central_ssh_clear": () => { centralSsh = { enabled: false, host: "", port: 22, user: "root", key_path: "", has_password: false, mode: "ssh_tunnel", remote_port: 0, lan_port: 18889, plaintext: true }; return { ok: true, central_ssh: { ...centralSsh } }; },
+  "unihome/ecosystems": () => ({
+    esphome: { yaml_dir: "", idle_ttl_s: 120, nodes: [{ node_id: "strip-demo", name: "strip-demo", friendly_name: "Demo Power Strip", host: "10.0.0.51", port: 6053, connected: false, metrics: {}, switches: [], ha_entities: [], ha_entity_count: 0 }] },
+    appliances: [{ id: "app1", name: "Heat Pump Water Heater", brand: "Haier", manufacturer: "Haier", model: "LHPA200-1.0HU1", entity_count: 2, entities: [{ name: "Current Temp", state: "48", unit: "°C" }] }],
+    cameras: [{ id: "cam1", name: "Aqara G2H Camera", brand: "Aqara", manufacturer: "Aqara", model: "G2H", entity_count: 1, entities: [] }],
+    counts: { esphome: 1, esphome_connected: 0, appliances: 1, cameras: 1 },
+  }),
+  "unihome/esphome_action": (m) => ({ ok: true, node: { node_id: m.node_id || "strip-demo", name: m.node_id || "strip-demo", friendly_name: "Demo Power Strip", host: "10.0.0.51", port: 6053, connected: m.action !== "disconnect", metrics: m.action === "disconnect" ? {} : { power: { name: "B1.功率", value: 42.1, unit: "W" } }, switches: [{ name: "A1.开关", state: !!m.state }] } }),
   "unihome/display_set": (m) => ({ did: m.did, key: m.key, display: m.options }),
   "unihome/gateway_control": (m) => ({ plan: { action: m.action, gateway: m.gateway || "10.0.0.20", warning: m.action === "force_pair" ? "Local force pairing without cloud approval." : "", steps: [{ via: "mqtt", target: "zigbee/send", summary: `(demo) ${m.action}` }] }, ran: m.dry_run === false && m.confirm === m.action, dry_run: m.dry_run !== false, results: [] }),
   "unihome/spec_refresh": (m) => ({ devices: m.did ? 1 : DEVICES.length, entities: 0, failed: [], specs: 1 }),

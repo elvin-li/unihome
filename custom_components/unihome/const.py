@@ -131,12 +131,13 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # Aqara hubs (panel "Local hubs"); detected ones land in aqara_hubs, see aqara.py
     "aqara": {"enabled": None, "hosts": [], "lan_password": ""},
     "aqara_hubs": [],                           # filled by HA zeroconf discovery (browse only)
+    "esphome": {"yaml_dir": "", "idle_ttl_s": 120},
     "platforms": {},                            # raw build_stack platform options (plugins)
 }
 
 # changing only these keys does not rebuild the stack (applied live)
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id (P0-9)
-LIVE_KEYS = frozenset({"pins", "filters", "display", CONF_CENTRAL_CLIENT_ID})
+LIVE_KEYS = frozenset({"pins", "filters", "display", "esphome", CONF_CENTRAL_CLIENT_ID})
 SECRET_SETTING_KEYS = ("ble_bindkeys", "aqara_lan_password", "central_ssh_password")
 
 LOG_BUFFER = 500
