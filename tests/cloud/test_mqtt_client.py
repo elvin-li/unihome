@@ -145,3 +145,25 @@ async def test_connect_error_retries_until_broker_up():
 
 def test_connect_refused_flags():
     assert ConnectRefused(4).auth_failed and not ConnectRefused(3).auth_failed
+
+
+async def test_stop_leaves_no_unretrieved_task_exceptions(broker):
+    """perf H6: reader/pinger outcomes are retrieved even when stop() cancels _run."""
+    import gc
+    loop = asyncio.get_running_loop()
+    seen = []
+    old = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _l, ctx: seen.append(ctx.get("message")))
+    try:
+        for keepalive in (1, 60):
+            c = client(broker, keepalive=keepalive)
+            await c.connect()
+            await c.subscribe("t/#")
+            await asyncio.sleep(0.3 if keepalive == 1 else 0)
+            await c.stop()
+            await asyncio.sleep(0.05)
+            gc.collect()
+            await asyncio.sleep(0)
+        assert not [m for m in seen if m and "never retrieved" in m], seen
+    finally:
+        loop.set_exception_handler(old)
