@@ -1,0 +1,84 @@
+// Node smoke test for the panel: pure helpers + every page renders with fake data.
+// Run: node --import ./dom_shim.mjs panel_smoke.mjs <frontend dir>
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
+
+const dir = process.argv[2];
+const P = await import(pathToFileURL(`${dir}/unihome-panel.js`));
+const { MDI } = await import(pathToFileURL(`${dir}/mdi-icons.js`));
+const { STR, pickLang } = await import(pathToFileURL(`${dir}/i18n.js`));
+
+// i18n parity
+assert.deepEqual(Object.keys(STR.zh).sort(), Object.keys(STR.en).sort(), "zh/en keys differ");
+assert.equal(pickLang("auto", "zh-Hans"), "zh");
+assert.equal(pickLang("auto", ""), "zh");
+assert.equal(pickLang("auto", "en-GB"), "en");
+assert.equal(pickLang("auto", "de"), "en");
+assert.equal(pickLang("zh", "en"), "zh");
+
+// every icon referenced exists
+const src = readFileSync(`${dir}/unihome-panel.js`, "utf8");
+const used = new Set([...src.matchAll(/icon\(\s*"([a-z0-9-]+)"/g)].map((m) => m[1]));
+for (const m of src.matchAll(/\["[a-z]+", "([a-z0-9-]+)"\]/g)) used.add(m[1]);
+for (const map of [P.TYPE_ICONS, P.CLASS_ICONS, P.KIND_ICONS]) for (const v of Object.values(map)) used.add(v);
+for (const n of used) assert.ok(MDI[n], `missing mdi icon ${n}`);
+// every t.key used exists
+for (const m of src.matchAll(/\bt\.([a-z_0-9]+)/g)) assert.ok(m[1] in STR.zh, `missing string ${m[1]}`);
+
+// helpers
+assert.equal(P.deviceType({ model: "lumi.gateway.mgl03", entities: [] }), "gateway");
+assert.equal(P.deviceType({ model: "cuco.plug.v3", entities: [{ platform: "switch", primary: true }] }), "plug");
+assert.equal(P.deviceType({ model: "x.y.z", entities: [{ platform: "cover", primary: true }] }), "cover");
+assert.equal(P.deviceIcon({ model: "a.sensor_ht.b", entities: [{ platform: "sensor", device_class: "humidity", primary: true }] }), "water-percent");
+assert.match(P.sparkline([1, 2, 3]), /polyline/);
+assert.doesNotMatch(P.sparkline([1]), /polyline/);
+assert.match(P.icon("nope"), /<path d="M/);
+
+// render every page with a fake hass
+const sent = [];
+const devices = [
+  { did: "1", name: "<b>x</b>", model: "yeelink.light.a", room: "R", protocol: "wifi", online: true, path: "xiaomihub", kind: "xiaomihub", p50_ms: 5, paths: [{ name: "xiaomihub", kind: "xiaomihub", p50_ms: 5 }], fallbacks: ["cloud_http"],
+    entities: [{ key: "light_2", platform: "light", name: "L", primary: true, entity_id: "light.a" }, { key: "sensor_3", platform: "sensor", name: "T", entity_id: "sensor.t", unit: "°C" }] },
+  { did: "2", name: "BLE", model: "a.sensor_ht.b", protocol: "ble", online: false, mac: "AA:BB:CC:DD:EE:FF", bindkey: "missing", entities: [] },
+];
+const hass = {
+  language: "en", states: { "light.a": { state: "on", attributes: { brightness: 128 } } },
+  connection: { sendMessagePromise: async (m) => { sent.push(m.type); return {}; }, subscribeMessage: async () => () => {} },
+  callService: async () => {},
+};
+const el = new P.UniHomePanel();
+el._hass = hass;
+Object.assign(el._s, {
+  status: { counts: {}, transports: [{ name: "xiaomihub", kind: "xiaomihub", state: "connected", rtt_ms: 5 }], cloud: { logged_in: false, methods: ["qr", "oauth"] },
+    hubs: { xiaomihub: { found: true, host: "10.0.0.5", state: "connected" }, central: [], gateways: [] } },
+  hist: { xiaomihub: [4, 5, 6] }, settings: { a: true }, schema: [{ key: "a", type: "bool", default: true, section: "s" }, { key: "b", type: "select", default: "x", options: ["x", "y"] }],
+  logs: [{ ts: 1, level: "INFO", logger: "u", msg: "<i>hi</i>" }],
+});
+el._setDevices({ devices, rooms: ["R"] });
+for (const page of ["overview", "devices", "hubs", "cloud", "keys", "logs", "settings"]) {
+  for (const lang of ["zh", "en"]) {
+    el._s.langPref = lang;
+    const html = el[`_p_${page}`]();
+    assert.ok(html.length > 100, page);
+    assert.doesNotMatch(html, /undefined|NaN|\[object /, `${page}/${lang} leaks undefined/NaN`);
+    assert.doesNotMatch(html, /<b>x<\/b>|<i>hi<\/i>/, `${page} does not escape`);
+  }
+}
+el._s.expanded.add("1");
+assert.match(el._p_devices(), /data-a="pathset"/);
+// wizard: execute stays disabled until the exact confirm word
+el._s.wiz = { step: 3, host: "h", model: "", det: null, plan: { confirm_token: "I-UNDERSTAND", steps: [] }, confirm: "i-understand", result: null };
+assert.match(el._p_hubs(), /data-a="wiz_exec" disabled/);
+el._s.wiz.confirm = "I-UNDERSTAND";
+assert.doesNotMatch(el._p_hubs(), /data-a="wiz_exec" disabled/);
+await el._act("wiz_exec", { dataset: {} });
+assert.deepEqual(sent, ["unihome/root_execute"]);
+el._s.wiz.confirm = "nope"; sent.length = 0;
+await el._act("wiz_exec", { dataset: {} });
+assert.deepEqual(sent, [], "execute must not be sent without the confirm word");
+// cloud QR flow renders the image
+el._s.wiz = null;
+el._s.cloud = { flow_id: "f", method: "qr", url: "https://example.invalid", qr_image_url: "https://example.invalid/qr.png", expires_in: 60, state: "pending", t0: Date.now() };
+assert.match(el._p_cloud(), /<img src="https:\/\/example.invalid\/qr.png"/);
+console.log("panel smoke ok");

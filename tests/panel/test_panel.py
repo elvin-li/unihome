@@ -1,0 +1,107 @@
+"""Checks for the UniHome sidebar panel (frontend/) and brand assets."""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import struct
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+CC = ROOT / "custom_components" / "unihome"
+FE = CC / "frontend"
+BRAND = CC / "brand"
+HERE = Path(__file__).resolve().parent
+
+PANEL_FILES = ["unihome-panel.js", "i18n.js", "mdi-icons.js"]
+WS_COMMANDS = {
+    "unihome/devices", "unihome/status", "unihome/cloud_login_start", "unihome/cloud_login_poll",
+    "unihome/root_detect", "unihome/root_plan", "unihome/root_execute", "unihome/settings_get",
+    "unihome/settings_set", "unihome/logs", "unihome/subscribe", "unihome/path_set",
+}
+
+
+def _png_size(p: Path) -> tuple[int, int]:
+    head = p.read_bytes()[:24]
+    assert head[:8] == b"\x89PNG\r\n\x1a\n"
+    return struct.unpack(">II", head[16:24])
+
+
+def test_panel_under_150kb():
+    total = sum((FE / f).stat().st_size for f in PANEL_FILES)
+    assert total < 150 * 1024, total
+
+
+def test_no_build_step_plain_modules():
+    src = (FE / "unihome-panel.js").read_text()
+    imports = re.findall(r'^import .* from "([^"]+)";', src, re.M)
+    assert imports and all(i.startswith("./") for i in imports)
+    assert 'customElements.define("unihome-panel"' in src
+
+
+def test_ws_commands_match_contract_and_demo():
+    src = (FE / "unihome-panel.js").read_text()
+    used = set(re.findall(r'"(unihome/[a-z_]+)"', src))
+    assert used == WS_COMMANDS
+    demo = (FE / "demo.html").read_text()
+    handled = set(re.findall(r'"(unihome/[a-z_]+)":', demo))
+    assert handled == WS_COMMANDS - {"unihome/subscribe"}
+    assert 'msg.type !== "unihome/subscribe"' in demo
+
+
+def test_only_theme_variables_for_colors_in_panel():
+    css = re.search(r"const CSS = `(.*?)`;", (FE / "unihome-panel.js").read_text(), re.S).group(1)
+    # every hex colour must be a fallback inside var(--x, #...) or a fixed toast/white
+    for m in re.finditer(r"#[0-9a-fA-F]{3,6}\b", css):
+        before = css[max(0, m.start() - 60):m.start()]
+        assert "var(--" in before or m.group(0) in {"#fff", "#323232"}, m.group(0)
+
+
+def test_no_private_lan_or_secrets_in_frontend():
+    for p in FE.iterdir():
+        if p.is_file():
+            text = p.read_text(errors="ignore")
+            assert "192.168.1." not in text, p
+            assert not re.search(r"\b[0-9a-f]{32}\b", text), p  # no token-like hex
+
+
+def test_brand_assets():
+    assert _png_size(BRAND / "icon.png") == (256, 256)
+    assert _png_size(BRAND / "icon@2x.png") == (512, 512)
+    assert _png_size(BRAND / "logo.png") == (640, 200)
+    svg = (BRAND / "icon.svg").read_text()
+    assert "<text" not in svg  # no lettering (no "MI"-like mark)
+    assert "#ff6700" not in svg.lower() and "#f60" not in svg.lower()  # not Mi orange
+
+
+def test_device_icon_map_matches_panel_and_mdi_subset():
+    data = json.loads((BRAND / "device_icons.json").read_text())
+    mdi = (FE / "mdi-icons.js").read_text()
+    names = set(re.findall(r'"([a-z0-9-]+)":"M', mdi))
+    for group in ("type", "device_class", "transport"):
+        for v in data[group].values():
+            assert v.startswith("mdi:") and v[4:] in names, v
+    for t in ("light", "switch", "climate", "cover", "sensor", "vacuum", "lock", "gateway", "other"):
+        assert t in data["type"]
+    for k in ("xiaomihub", "gateway_root", "central_mips", "miio_lan", "cloud_mqtt", "cloud_http", "ble"):
+        assert k in data["transport"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_node_smoke():
+    r = subprocess.run(
+        ["node", "--import", str(HERE / "dom_shim.mjs"), str(HERE / "panel_smoke.mjs"), str(FE)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "panel smoke ok" in r.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("name", PANEL_FILES)
+def test_js_syntax(name):
+    r = subprocess.run(["node", "--check", str(FE / name)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
