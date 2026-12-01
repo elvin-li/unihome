@@ -251,4 +251,6 @@ def _by_wire(pmap: Mapping[str, AttrMap], attr: str) -> AttrMap | None:
 
 
 def _loads(payload: Any) -> dict[str, Any]:
+    if isinstance(payload, dict):   # callers pass mappings around this; a raw dict is not JSON
+        return {}
     return loads_object(payload, {})
