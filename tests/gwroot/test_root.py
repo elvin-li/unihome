@@ -32,7 +32,7 @@ def test_classify(mgr, model, expected):
 def test_plan_shapes_and_methods(mgr):
     gw1 = mgr.plan(DeviceInfo(did="d", model="lumi.gateway.mgl03", ip="10.0.0.5", token="ab"))
     assert gw1.method == "telnet" and gw1.auto_runnable
-    assert "10.0.0.5" in gw1.steps[0].command and "ab" in gw1.steps[0].command
+    assert "10.0.0.5" in gw1.steps[0].command and "<token>" in gw1.steps[0].command
 
     rd08 = mgr.plan(DeviceInfo(did="d", model="xiaomi.router.rd08"))
     assert rd08.method == "ssh" and rd08.reaches_hub
@@ -89,3 +89,27 @@ async def test_enable_manual_plan_not_runnable(mgr):
     res = await mgr.enable(dev, dry_run=False, confirm=CONFIRM_TOKEN, runner=FakeRunner())
     assert res.executed is False
     assert "manual" in res.message
+
+
+def test_plan_never_shows_real_token(mgr):
+    dev = DeviceInfo(did="d", model="lumi.gateway.mgl03", ip="10.0.0.5", token="feedfacefeedface")
+    plan = mgr.plan(dev)
+    assert all("feedfacefeedface" not in st.command for st in plan.steps)
+    assert any("<token>" in st.command for st in plan.steps)
+
+
+async def test_enable_runs_with_real_token_but_returns_redacted_plan(mgr):
+    from unihome.transports.gateway_root.shell import ShellResult
+    seen = []
+
+    class R:
+        async def connect(self): pass
+        async def close(self): pass
+        async def run(self, cmd):
+            seen.append(cmd)
+            return ShellResult(stdout="", exit_code=0)
+
+    dev = DeviceInfo(did="d", model="lumi.gateway.mgl03", ip="10.0.0.5", token="feedfacefeedface")
+    res = await mgr.enable(dev, dry_run=False, confirm="I-UNDERSTAND", runner=R())
+    assert any("feedfacefeedface" in c for c in seen)
+    assert all("feedfacefeedface" not in st.command for st in res.plan.steps)

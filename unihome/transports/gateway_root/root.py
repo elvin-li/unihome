@@ -85,10 +85,16 @@ class RootManager:
                 return klass
         return "unknown"
 
-    def plan(self, device: DeviceInfo) -> RootPlan:
+    def plan(self, device: DeviceInfo, *, reveal_token: bool = False) -> RootPlan:
+        """Build the plan. The token is shown as ``<token>`` unless
+        ``reveal_token`` is set; only :meth:`enable` uses the real token,
+        so plans shown in the panel or logs never carry it."""
         klass = self.classify(device)
         ip = device.ip or "<device-ip>"
-        token = device.token or "<token-required>"
+        if device.token is None:
+            token = "<token-required>"
+        else:
+            token = device.token if reveal_token else "<token>"
         builder = getattr(self, f"_plan_{klass}", self._plan_unknown)
         plan = builder(ip, token)
         if device.token is None and plan.method != "manual":
@@ -108,7 +114,7 @@ class RootManager:
         A real run needs ``dry_run=False`` AND ``confirm == "I-UNDERSTAND"`` AND a
         ``runner``. Any missing condition yields a dry-run result; nothing runs.
         """
-        plan = self.plan(device)
+        plan = self.plan(device)  # redacted copy, safe to return
         if dry_run or confirm != CONFIRM_TOKEN or runner is None:
             reason = "dry_run" if dry_run else (
                 "missing confirm token" if confirm != CONFIRM_TOKEN else "no runner"
@@ -122,9 +128,10 @@ class RootManager:
 
         _LOG.warning("executing root plan for %s (%s)", device.did, plan.model_class)
         results: list[ShellResult] = []
+        real = self.plan(device, reveal_token=True)
         await runner.connect()
         try:
-            for step in plan.steps:
+            for step in real.steps:
                 if step.manual or not step.command:
                     continue
                 res = await runner.run(step.command)
