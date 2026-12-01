@@ -122,6 +122,9 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
         room = rooms.get(d.did)
         if room:
             row["room"], row["home"] = room
+        fw = cloud_fw_version(getattr(d, "extra", None))
+        if fw:
+            row["fw_version"] = fw
         devices.append(row)
     cert = getattr(snap, "central_cert", None)
     central = None
@@ -139,6 +142,19 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
         "warnings": [str(w)[:200] for w in getattr(snap, "warnings", None) or ()][:50],
         "fetched_at": float(getattr(snap, "fetched_at", 0) or time.time()),
     }
+
+
+def cloud_fw_version(extra: Any) -> str:
+    """Firmware version from a cloud device-list row (``extra.fw_version``)."""
+    # PARITY(xh): P0-7 -- the account device list carries it as extra.fw_version
+    if not isinstance(extra, Mapping):
+        return ""
+    inner = extra.get("extra")
+    for src in (inner if isinstance(inner, Mapping) else {}, extra):
+        v = src.get("fw_version")
+        if v:
+            return str(v)[:64]
+    return ""
 
 
 def _default_login_manager(region: str, token_store: Any) -> Any:
@@ -268,6 +284,8 @@ class CloudAccountManager:
             if not row.get("did"):
                 continue
             extra = {k: row[k] for k in ("room", "home") if row.get(k)}
+            if row.get("fw_version"):
+                extra["cloud_fw_version"] = str(row["fw_version"])
             out.append(DeviceInfo(
                 did=str(row["did"]), model=str(row.get("model") or ""), name=str(row.get("name") or ""),
                 urn=str(row.get("urn") or ""), token=row.get("token") or None, ip=row.get("ip") or None,

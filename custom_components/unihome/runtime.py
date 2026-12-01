@@ -658,6 +658,9 @@ class UniHomeRuntime:
             "manufacturer": manufacturer(info.model),
             "configuration_url": f"homeassistant://{PANEL_URL_PATH}",
         }
+        sw = sw_version(info)
+        if sw:
+            kw["sw_version"] = sw
         room = room_of(info)
         if room:
             kw["suggested_area"] = room
@@ -720,6 +723,28 @@ def room_of(info: Any) -> str | None:
     extra = getattr(info, "extra", None) or {}
     room = extra.get("room") or extra.get("room_name")
     return str(room) if room else None
+
+
+_FW_KEYS = ("fw_version", "cloud_fw_version", "fw_ver", "firmware_version", "firmware")
+
+
+def version_key(v: str) -> tuple[int, ...]:
+    """``"1.4.1_0012"`` -> ``(1, 4, 1, 12)`` for ordering firmware versions."""
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:8])
+
+
+def sw_version(info: Any) -> str | None:
+    """Newest firmware version any source reported (cloud list, central hub, LAN info)."""
+    extra = getattr(info, "extra", None) or {}
+    found: list[str] = []
+    for src in (extra, extra.get("extra") if isinstance(extra.get("extra"), Mapping) else {}):
+        for k in _FW_KEYS:
+            v = src.get(k)
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip():
+                found.append(str(v).strip()[:64])
+    if not found:
+        return None
+    return max(found, key=version_key)     # max keeps the first of equal keys
 
 
 def manufacturer(model: str | None) -> str:
