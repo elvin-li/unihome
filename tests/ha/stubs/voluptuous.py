@@ -39,3 +39,7 @@ def In(container: Any) -> Any:
 
 class Invalid(Exception):
     pass
+
+
+def Any(*validators: Any) -> Any:  # noqa: N802 - voluptuous API name
+    return ("Any", validators)

@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
 from . import stack_adapter as sa
-from .const import CONF_MODE, DOMAIN, MODE_LOCAL, PLATFORMS, merged_options
+from .const import CONF_MODE, DOMAIN, LIVE_KEYS, MODE_LOCAL, PLATFORMS, merged_options
 from .runtime import UniHomeRuntime
 
 _LOG = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ def _account(hass: HomeAssistant, entry: ConfigEntry) -> Any:
     return CloudAccountManager(
         hass,
         fetch_qr=make_qr_fetcher(async_get_clientsession(hass)),
-        manual_bindkeys=lambda: merged_options(dict(entry.options)).get("bindkeys") or {},
+        manual_bindkeys=lambda: merged_options(dict(entry.options)).get("ble_bindkeys") or {},
     )
 
 
@@ -85,6 +85,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await rt.async_add_all()
+    rt.apply_pins()
     rt.start_polling()
 
     from .panel import async_register_panel
@@ -94,7 +95,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+def _stack_options(options: Any) -> dict[str, Any]:
+    return {k: v for k, v in merged_options(dict(options or {})).items() if k not in LIVE_KEYS}
+
+
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
+    if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
+        rt.applied_options = dict(entry.options)
+        rt.apply_pins()          # live change (path pins): no stack rebuild
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

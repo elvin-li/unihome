@@ -1,4 +1,4 @@
-"""WebSocket commands behind the panel, including cloud QR login and the root wizard."""
+"""WebSocket commands behind the panel (shapes per docs/ui.md), cloud login and the root wizard."""
 from __future__ import annotations
 
 import asyncio
@@ -17,86 +17,224 @@ FAKE_BINDKEY = "ffeeddccbbaa99887766554433221100"
 
 @pytest.fixture
 async def loaded(hass, harness):
-    harness.add(TransportKind.XIAOMIHUB, [light_info(), plug_info()])
+    harness.add(TransportKind.XIAOMIHUB, [light_info(extra={"room": "Study"}), plug_info(),
+                                          DeviceInfo(did="blt.9", model="fake.plug.v1", name="Thermo",
+                                                     mac="a4:c1:38:00:00:09", protocol="ble")])
     harness.probe_open.add(("127.0.0.1", 1883))
     return await harness.setup()
 
 
-async def test_devices_and_status(hass, loaded, ws):
+async def test_devices_payload_matches_ui_doc(hass, loaded, ws):
     _, _, res = await ws("unihome/devices")
     by = {d["did"]: d for d in res["devices"]}
-    assert by["1001"]["name"] == "Desk Lamp"
-    assert by["1001"]["sources"] == ["xiaomihub"]
-    assert by["1001"]["path"][0] == "xiaomihub"
-    assert by["1001"]["entities"] >= 4
+    lamp = by["1001"]
+    for k in ("did", "name", "model", "room", "protocol", "online", "path", "kind", "p50_ms", "p95_ms",
+              "circuit", "fallbacks", "pinned", "paths", "entities"):
+        assert k in lamp, k
+    assert lamp["name"] == "Desk Lamp" and lamp["room"] == "Study" and lamp["online"] is True
+    assert lamp["path"] == "xiaomihub" and lamp["kind"] == "xiaomihub" and lamp["pinned"] is None
+    assert lamp["paths"][0]["name"] == "xiaomihub" and lamp["paths"][0]["available"] is True
+    assert lamp["ip"] == "192.0.2.11"
+    ents = {e["key"]: e for e in lamp["entities"]}
+    assert ents["light_2"]["primary"] is True and ents["light_2"]["entity_id"] == "light.1001_light_2"
+    assert {"platform", "name", "device_class", "unit"} <= set(ents["light_2"])
+    assert res["rooms"] == ["Study"]
+    # BLE device: key state only, never the key
+    assert by["blt.9"]["bindkey"] == "missing" and by["blt.9"]["mac"] == "A4:C1:38:00:00:09"
+    assert "bindkey" not in lamp
+
+
+async def test_status_payload_matches_ui_doc(hass, loaded, ws):
     _, _, st = await ws("unihome/status")
-    assert st["devices"] == 2
-    assert st["cloud_logged_in"] is False
-    xh = next(r for r in st["transports"] if r["kind"] == "xiaomihub")
-    assert xh["enabled"] and xh["connected"] and xh["rtt_ms"] == 4.0
+    assert st["counts"] == {"devices": 3, "online": 3, "offline": 0, "entities": st["counts"]["entities"]}
+    assert st["counts"]["entities"] > 4
+    xh = next(r for r in st["transports"] if r["name"] == "xiaomihub")
+    assert xh["kind"] == "xiaomihub" and xh["connected"] and xh["rtt_ms"] == 4.0
+    assert xh["state"] and xh["devices"] == 3 and xh["label"] == "xiaomihub"
+    assert st["latency_history"]["xiaomihub"] == [4.0]
+    assert st["cloud"] == {"logged_in": False, "user": "", "region": "cn", "devices": 0,
+                           "last_sync": None, "methods": ["qr"]}
+    assert st["hubs"]["xiaomihub"]["found"] is True and st["hubs"]["xiaomihub"]["devices"] == 3
+    assert st["hubs"]["central"] == [] and st["hubs"]["gateways"] == []
+    assert isinstance(st["version"], str)
 
 
-async def test_subscribe_pushes_coalesced_device_updates(hass, loaded, ws, harness):
+async def test_panel_commands_are_admin_only(hass, loaded, ws):
+    for cmd, kw in (("unihome/devices", {}), ("unihome/status", {}), ("unihome/logs", {}),
+                    ("unihome/settings_get", {}), ("unihome/subscribe", {}),
+                    ("unihome/path_set", {"did": "1001", "path": None}),
+                    ("unihome/settings_set", {"options": {"log_level": "debug"}})):
+        _, _, err = await ws(cmd, admin=False, **kw)
+        assert err[0] == "unauthorized", cmd
+
+
+async def test_subscribe_pushes_coalesced_device_events(hass, loaded, ws, harness):
     conn = FakeConnection()
     _, iden, _ = await ws("unihome/subscribe", conn=conn)
-    assert conn.messages[0]["event"]["type"] == "snapshot"
     t = harness.transports[TransportKind.XIAOMIHUB]
     t.emit("1002", 2, 1, True)
     t.emit("1002", 3, 2, 3.0)
     await asyncio.sleep(0.4)
-    dev_msgs = [m for m in conn.messages if m["event"]["type"] == "devices"]
-    assert len(dev_msgs) == 1
-    assert [d["did"] for d in dev_msgs[0]["event"]["devices"]] == ["1002"]
+    dev = [m["event"] for m in conn.messages if m["event"]["event"] == "device"]
+    assert len(dev) == 1 and dev[0]["data"]["did"] == "1002"
+    assert "paths" in dev[0]["data"]
+    logging.getLogger("unihome.test").warning("hello panel")
+    logs = [m["event"]["data"] for m in conn.messages if m["event"]["event"] == "log"]
+    assert logs[-1]["msg"] == "hello panel" and logs[-1]["logger"] == "unihome.test"
     conn.subscriptions[iden]()
     t.emit("1002", 2, 1, False)
     await asyncio.sleep(0.4)
-    assert len([m for m in conn.messages if m["event"]["type"] == "devices"]) == 1
+    assert len([m for m in conn.messages if m["event"]["event"] == "device"]) == 1
 
 
-async def test_logs_are_scrubbed_and_admin_only(hass, loaded, ws):
+async def test_latency_sample_pushes_latency_and_status(hass, loaded, ws):
+    conn = FakeConnection()
+    await ws("unihome/subscribe", conn=conn)
+    loaded.runtime_data._sample()
+    evs = [m["event"] for m in conn.messages]
+    lat = [e["data"] for e in evs if e["event"] == "latency"]
+    assert {"path": "xiaomihub", "p50_ms": 4.0} in lat
+    st = [e["data"] for e in evs if e["event"] == "status"]
+    assert st and st[-1]["counts"]["devices"] == 3
+
+
+async def test_logs_are_scrubbed(hass, loaded, ws):
     logging.getLogger("unihome.test").warning("token=%s seen", FAKE_TOKEN)
-    _, _, res = await ws("unihome/logs")
-    assert res["logs"]
-    assert all(FAKE_TOKEN not in r["msg"] for r in res["logs"])
-    _, _, err = await ws("unihome/logs", admin=False)
-    assert err[0] == "unauthorized"
+    _, _, res = await ws("unihome/logs", limit=50)
+    assert res["lines"] and {"ts", "level", "logger", "msg"} <= set(res["lines"][-1])
+    assert all(FAKE_TOKEN not in r["msg"] for r in res["lines"])
+
+
+# ------------------------------------------------------------------ settings
+
+async def test_settings_get_returns_flat_options_and_schema(hass, loaded, ws):
+    _, _, got = await ws("unihome/settings_get")
+    o, schema = got["options"], got["schema"]
+    assert o["xiaomihub_enabled"] == "auto" and o["poll_interval"] == 0 and o["cloud_region"] == "cn"
+    assert o["ble_bindkeys"] == {} and o["hide_non_standard"] is True
+    keys = {f["key"] for f in schema}
+    assert {"xiaomihub_enabled", "central_enabled", "poll_interval", "log_level", "ble_local_radio"} <= keys
+    for f in schema:
+        assert f["type"] in ("bool", "int", "float", "str", "select")
+        assert {"zh", "en"} <= set(f["label"]) and {"zh", "en"} <= set(f["section_label"])
+        assert "default" in f
+    assert all(k in o for k in keys)
 
 
 async def test_settings_roundtrip_masks_bindkeys_and_reloads(hass, loaded, ws):
     entry = loaded
-    _, _, res = await ws("unihome/settings_set", settings={
-        "bindkeys": {"a4:c1:38:00:00:01": FAKE_BINDKEY},
-        "transports": {"cloud_http": {"enabled": False}, "xiaomihub": {"enabled": None}},
+    _, _, res = await ws("unihome/settings_set", options={
+        "ble_bindkeys": {"a4:c1:38:00:00:09": FAKE_BINDKEY},
+        "cloud_http_enabled": "off", "xiaomihub_enabled": "auto", "xiaomihub_port": 1883,
     })
-    assert res["settings"]["bindkeys"] == {"A4:C1:38:00:00:01": "***"}
+    assert res["options"]["ble_bindkeys"] == {"A4:C1:38:00:00:09": "***"}
     await hass.async_block_till_done()
     assert hass.config_entries.reloads == 1
-    assert entry.options["bindkeys"] == {"A4:C1:38:00:00:01": FAKE_BINDKEY}
+    assert entry.options["ble_bindkeys"] == {"A4:C1:38:00:00:09": FAKE_BINDKEY}
+    assert entry.options["transports"]["cloud_http"] == {"enabled": False}
+    assert entry.options["xiaomihub"]["mqtt_port"] == 1883
     _, _, got = await ws("unihome/settings_get")
     assert FAKE_BINDKEY not in str(got)
-    assert got["settings"]["transports"]["cloud_http"] == {"enabled": False}
-    # masked value keeps the stored key
-    await ws("unihome/settings_set", settings={"bindkeys": {"A4:C1:38:00:00:01": "***"}})
-    assert entry.options["bindkeys"] == {"A4:C1:38:00:00:01": FAKE_BINDKEY}
+    assert got["options"]["cloud_http_enabled"] == "off"
+    # the panel sends masked keys back: the stored key stays
+    await ws("unihome/settings_set", options={"ble_bindkeys": {"A4:C1:38:00:00:09": "***"}})
+    assert entry.options["ble_bindkeys"] == {"A4:C1:38:00:00:09": FAKE_BINDKEY}
+    # the device shows "set" from a manual key, never the key itself
+    _, _, devs = await ws("unihome/devices")
+    ble = next(d for d in devs["devices"] if d["did"] == "blt.9")
+    assert ble["bindkey"] == "set" and ble["bindkey_source"] == "manual"
+    assert FAKE_BINDKEY not in str(devs)
+
+
+async def test_toggle_sends_bool_for_tristate(hass, loaded, ws):
+    entry = loaded
+    await ws("unihome/settings_set", options={"central_enabled": False})
+    assert entry.options["transports"]["central_mips"] == {"enabled": False}
+
+
+async def test_legacy_bindkeys_option_is_migrated(hass, harness, ws):
+    harness.add(TransportKind.XIAOMIHUB, [light_info()])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    await harness.setup(options={"bindkeys": {"A4:C1:38:00:00:01": FAKE_BINDKEY}})
+    _, _, got = await ws("unihome/settings_get")
+    assert got["options"]["ble_bindkeys"] == {"A4:C1:38:00:00:01": "***"}
 
 
 @pytest.mark.parametrize("bad", [
     {"nope": 1},
-    {"transports": {"xiaomihub": {"enabled": "yes"}}},
-    {"bindkeys": {"zz": FAKE_BINDKEY}},
-    {"bindkeys": {"a4:c1:38:00:00:01": "short"}},
-    {"xiaomihub": {"host": "bad host;rm", "mqtt_port": 1}},
-    {"gateways": [{"host": ""}]},
+    {"xiaomihub_enabled": "yes"},
+    {"ble_bindkeys": {"zz": FAKE_BINDKEY}},
+    {"ble_bindkeys": {"a4:c1:38:00:00:01": "short"}},
+    {"ble_bindkeys": {"a4:c1:38:00:00:01": "***"}},
+    {"xiaomihub_host": "bad host;rm"},
+    {"xiaomihub_port": 70000},
     {"poll_interval": -1},
+    {"poll_interval": True},
+    {"cloud_region": "mars"},
+    {"log_level": "loud"},
+    {"ble_local_radio": "yes"},
 ])
 async def test_settings_rejects_bad_input(hass, loaded, ws, bad):
-    _, _, err = await ws("unihome/settings_set", settings=bad)
+    _, _, err = await ws("unihome/settings_set", options=bad)
     assert err[0] == "invalid_settings"
 
 
-async def test_settings_set_is_admin_only(hass, loaded, ws):
-    _, _, err = await ws("unihome/settings_set", admin=False, settings={"log_level": "debug"})
-    assert err[0] == "unauthorized"
+# ------------------------------------------------------------------ path pin
+
+class PinRouter:
+    def __init__(self, router):
+        self._r = router
+        self.calls = []
+
+    def __getattr__(self, name):
+        return getattr(self._r, name)
+
+    def pin(self, did, kind):
+        self.calls.append((did, kind))
+
+    def snapshot(self, dids=None):
+        snap = self._r.snapshot(dids)
+        for did in snap:
+            pinned = [k for d, k in self.calls if d == did]
+            snap[did]["pinned"] = pinned[-1].value if pinned and pinned[-1] else None
+        return snap
+
+
+async def test_path_set_pins_through_router_without_reload(hass, loaded, ws):
+    entry = loaded
+    rt = entry.runtime_data
+    _, _, err = await ws("unihome/path_set", did="1001", path="xiaomihub")
+    assert err[0] == "not_supported"          # core router without pin()
+    rt.stack.router = PinRouter(rt.stack.router)
+    _, _, res = await ws("unihome/path_set", did="1001", path="xiaomihub")
+    assert res == {"did": "1001", "path": "xiaomihub"}
+    await hass.async_block_till_done()
+    assert rt.stack.router.calls == [("1001", TransportKind.XIAOMIHUB)]
+    assert entry.options["pins"] == {"1001": "xiaomihub"}
+    assert hass.config_entries.reloads == 0
+    _, _, devs = await ws("unihome/devices")
+    assert next(d for d in devs["devices"] if d["did"] == "1001")["pinned"] == "xiaomihub"
+    _, _, res = await ws("unihome/path_set", did="1001", path=None)
+    assert res == {"did": "1001", "path": None}
+    assert rt.stack.router.calls[-1] == ("1001", None) and entry.options["pins"] == {}
+    _, _, err = await ws("unihome/path_set", did="1001", path="cloud_http")
+    assert err[0] == "invalid_path"
+    _, _, err = await ws("unihome/path_set", did="nope", path=None)
+    assert err[0] == "not_found"
+
+
+async def test_pins_are_reapplied_after_reload(hass, harness):
+    from unihome.router import TransportRouter
+
+    calls = []
+    TransportRouter.pin = lambda self, did, kind: calls.append((did, kind))
+    try:
+        harness.add(TransportKind.XIAOMIHUB, [light_info()])
+        harness.probe_open.add(("127.0.0.1", 1883))
+        await harness.setup(options={"pins": {"1001": "xiaomihub"}})
+        assert calls == [("1001", TransportKind.XIAOMIHUB)]
+    finally:
+        del TransportRouter.pin
 
 
 # ------------------------------------------------------------------ cloud login
@@ -174,17 +312,21 @@ async def test_cloud_qr_login_fills_tokens_rooms_and_bindkeys(hass, harness, ws)
     entry = await harness.setup(mode="cloud")
     assert TransportKind.MIIO_LAN not in harness.transports    # no tokens yet
 
-    _, _, start = await ws("unihome/cloud_login_start", region="de")
-    assert start["session"] == "flow1"
-    assert start["qr"].startswith("data:image/png")
+    conn = FakeConnection()
+    await ws("unihome/subscribe", conn=conn)
+    _, _, start = await ws("unihome/cloud_login_start", method="qr", region="de")
+    assert start == {"flow_id": "flow1", "method": "qr", "url": "https://account.example/qr-login",
+                     "qr_image_url": "data:image/png;base64,AAAA", "expires_in": 300.0}
     assert FakeLogin.instances[-1].region == "de"
-    _, _, poll = await ws("unihome/cloud_login_poll", session="flow1")
-    assert poll == {"done": False, "error": None, "state": "pending"}
+    _, _, poll = await ws("unihome/cloud_login_poll", flow_id="flow1")
+    assert poll == {"flow_id": "flow1", "method": "qr", "state": "pending", "error": ""}
 
     FakeLogin.instances[-1].state = "done"
-    _, _, poll = await ws("unihome/cloud_login_poll", session="flow1")
-    assert poll["done"] is True and poll["account"]["devices"] == 2
-    assert FAKE_TOKEN not in str(poll)
+    _, _, poll = await ws("unihome/cloud_login_poll", flow_id="flow1")
+    assert poll == {"flow_id": "flow1", "method": "qr", "state": "done", "error": ""}
+    cloud = [m["event"]["data"] for m in conn.messages if m["event"]["event"] == "cloud"]
+    assert cloud and cloud[-1]["logged_in"] is True and cloud[-1]["devices"] == 2
+    assert cloud[-1]["user"] == "4***" and FAKE_TOKEN not in str(conn.messages)
     await hass.async_block_till_done()
 
     # the entry reloaded with the new region; the stack now has miio + cloud transports
@@ -194,7 +336,9 @@ async def test_cloud_qr_login_fills_tokens_rooms_and_bindkeys(hass, harness, ws)
     assert [d.did for d in miio.ctx_devices] == ["1001"]
     assert miio.ctx_devices[0].token == FAKE_TOKEN
     assert harness.transports[TransportKind.CLOUD_HTTP].ctx_options["session"]["api"] is not None
-    assert rt.status()["cloud_logged_in"] is True
+    st = rt.status_payload()
+    assert st["cloud"]["logged_in"] is True and st["cloud"]["region"] == "de"
+    assert st["cloud"]["last_sync"] > 0
     # rooms -> areas, seeded before any transport reported the device
     from homeassistant.helpers import area_registry as ar
     from homeassistant.helpers import device_registry as dr
@@ -203,7 +347,8 @@ async def test_cloud_qr_login_fills_tokens_rooms_and_bindkeys(hass, harness, ws)
 
     dev = dr.async_get(hass).async_get_device({(DOMAIN, "1001")})
     assert ar.async_get(hass).areas[dev.area_id].name == "Study"
-    # bindkeys reach the BLE adapter by MAC
+    assert "Study" in rt.devices_payload()["rooms"]
+    # bindkeys reach the BLE adapter by MAC; the panel only sees "set" from the cloud
     info = rt.stack.ble.keys.lookup("A4:C1:38:00:00:02")
     assert info is not None and info.bindkey == bytes.fromhex(FAKE_BINDKEY)
     # secrets live only in the private store
@@ -216,11 +361,27 @@ async def test_cloud_login_error_is_reported(hass, harness, ws):
     await harness.setup()
     await ws("unihome/cloud_login_start")
     FakeLogin.instances[-1].state = "expired"
-    _, _, poll = await ws("unihome/cloud_login_poll", session="flow1")
-    assert poll["done"] is False and poll["error"] == "expired"
-    _, _, poll = await ws("unihome/cloud_login_poll", session="unknown")
+    _, _, poll = await ws("unihome/cloud_login_poll", flow_id="flow1")
+    assert poll["state"] == "expired" and poll["error"] == "expired"
+    _, _, poll = await ws("unihome/cloud_login_poll", flow_id="unknown")
     assert poll["state"] == "expired"
     assert hass.config_entries.reloads == 0
+
+
+async def test_cloud_oauth_needs_a_login_manager_that_offers_it(hass, harness, ws):
+    harness.account_kw = {"login_factory": FakeLogin, "restore": None}
+    await harness.setup()
+    _, _, err = await ws("unihome/cloud_login_start", method="oauth")
+    assert err[0] == "failed" and "oauth" in err[1]
+
+    class OAuthLogin(FakeLogin):
+        methods = ["qr", "oauth"]
+
+    harness.account.__dict__["_login_factory"] = OAuthLogin
+    _, _, res = await ws("unihome/cloud_login_start", method="oauth")
+    assert res["method"] == "oauth" and res["qr_image_url"] == ""
+    _, _, st = await ws("unihome/status")
+    assert st["cloud"]["methods"] == ["qr", "oauth"]
 
 
 async def test_cloud_login_admin_only(hass, loaded, ws):
@@ -256,34 +417,58 @@ async def test_root_wizard_detect_plan_execute(hass, harness, ws):
     runner = FakeRunner()
     entry.runtime_data.wizard._runner_factory = lambda method, host: runner
 
-    _, _, det = await ws("unihome/root_detect")
-    assert det["gateways"] == [{"did": "77", "host": "192.0.2.50", "model": "lumi.gateway.mgl03",
-                                "name": "Multimode GW", "model_class": "multimode_gw1", "has_token": True}]
-    _, _, plan = await ws("unihome/root_plan", host="192.0.2.50")
-    assert plan["dry_run"] is True and plan["method"] == "telnet"
-    assert FAKE_TOKEN not in str(plan)
+    _, _, det = await ws("unihome/root_detect", host="192.0.2.50")
+    assert det["host"] == "192.0.2.50" and det["model"] == "lumi.gateway.mgl03"
+    assert det["profile"] == "multimode_gw1" and det["recognised"] is True and det["method"] == "telnet"
+    _, _, plan = await ws("unihome/root_plan", host="192.0.2.50", profile=det)
+    assert plan["dry_run"] is True and plan["method"] == "telnet" and plan["auto_runnable"] is True
+    assert plan["confirm_token"] == "I-UNDERSTAND" and plan["steps"] and plan["model"] == "lumi.gateway.mgl03"
+    assert FAKE_TOKEN not in str(plan) and FAKE_TOKEN not in str(det)
     assert runner.commands == []
 
-    _, _, err = await ws("unihome/root_execute", host="192.0.2.50", confirm="yes")
+    _, _, err = await ws("unihome/root_execute", plan=plan, confirm="yes")
     assert err[0] == "confirm_required"
     assert runner.commands == []
-    _, _, err = await ws("unihome/root_execute", host="192.0.2.50", confirm="I-UNDERSTAND", admin=False)
+    _, _, err = await ws("unihome/root_execute", plan=plan, confirm="I-UNDERSTAND", admin=False)
     assert err[0] == "unauthorized"
 
     harness.add(TransportKind.GATEWAY_ROOT)
-    _, _, res = await ws("unihome/root_execute", host="192.0.2.50", confirm="I-UNDERSTAND")
+    # a tampered plan: its commands are ignored, the server rebuilds the plan
+    evil = {**plan, "steps": [{"description": "x", "command": "rm -rf /", "manual": False}]}
+    _, _, res = await ws("unihome/root_execute", plan=evil, confirm="I-UNDERSTAND")
     assert res["executed"] and res["ok"]
+    assert "rm -rf /" not in runner.commands
     assert runner.commands and FAKE_TOKEN in runner.commands[0]   # real token only on the device
     assert FAKE_TOKEN not in str(res)
+    assert res["results"][0]["description"] and res["results"][0]["ok"] is True
     await hass.async_block_till_done()
     assert entry.options["gateways"][0]["host"] == "192.0.2.50"
     assert harness.transports[TransportKind.GATEWAY_ROOT].ctx_options["gateways"][0]["host"] == "192.0.2.50"
+    _, _, st = await ws("unihome/status")
+    assert st["hubs"]["gateways"][0]["host"] == "192.0.2.50" and st["hubs"]["gateways"][0]["rooted"]
 
 
-async def test_root_plan_rejects_bad_host(hass, loaded, ws):
-    _, _, err = await ws("unihome/root_plan", host="127.0.0.1")
+async def test_root_detect_unknown_host_sends_nothing(hass, loaded, ws):
+    _, _, det = await ws("unihome/root_detect", host="192.0.2.99")
+    assert det["recognised"] is False and det["profile"] == "unknown"
+    _, _, det = await ws("unihome/root_detect", host="192.0.2.99", model="lumi.gateway.mcn001")
+    assert det["profile"] == "multimode_gw2"
+
+
+async def test_root_manual_plan_is_refused(hass, loaded, ws):
+    _, _, plan = await ws("unihome/root_plan", host="192.0.2.99", profile={"model": ""})
+    assert plan["auto_runnable"] is False
+    _, _, err = await ws("unihome/root_execute", plan=plan, confirm="I-UNDERSTAND")
+    assert err[0] == "manual_only"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "gw; reboot", "", "224.0.0.1", "169.254.1.1"])
+async def test_root_rejects_bad_host(hass, loaded, ws, host):
+    _, _, err = await ws("unihome/root_plan", host=host)
     assert err[0] == "invalid_host"
-    _, _, err = await ws("unihome/root_plan", host="gw; reboot")
+    _, _, err = await ws("unihome/root_detect", host=host)
+    assert err[0] == "invalid_host"
+    _, _, err = await ws("unihome/root_execute", plan={"host": host}, confirm="I-UNDERSTAND")
     assert err[0] == "invalid_host"
 
 
@@ -293,3 +478,14 @@ async def test_commands_when_not_loaded(hass, ws, harness):
     async_register_commands(hass)
     _, _, err = await ws("unihome/status")
     assert err[0] == "not_loaded"
+
+
+def test_command_set_matches_panel():
+    import re
+    from pathlib import Path
+
+    from custom_components.unihome.websocket import COMMANDS
+
+    js = (Path(__file__).parents[2] / "custom_components/unihome/frontend/unihome-panel.js").read_text()
+    panel = set(re.findall(r'"(unihome/[a-z_]+)"', js))
+    assert panel == {c._ws_command for c in COMMANDS}

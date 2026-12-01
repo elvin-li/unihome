@@ -72,13 +72,15 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "central_hosts": [],                        # filled by HA zeroconf discovery (browse only)
     "gateways": [],                             # rooted gateways, filled by the root wizard
     "ble_local_radio": False,                   # scan with this host's own BLE adapter (bleak)
-    "bindkeys": {},                             # mac -> hex key (secret)
+    "ble_bindkeys": {},                         # MAC -> hex key (secret, never echoed)
+    "hide_non_standard": True,                  # vendor-namespace entities start disabled
     "log_level": "info",
+    "pins": {},                                 # did -> router path name (panel "Switch path")
 }
 
-# settings_set accepts only these keys; types checked in websocket.py
-SETTING_KEYS = tuple(DEFAULT_OPTIONS)
-SECRET_SETTING_KEYS = ("bindkeys",)
+# changing only these keys does not rebuild the stack (applied live)
+LIVE_KEYS = frozenset({"pins"})
+SECRET_SETTING_KEYS = ("ble_bindkeys",)
 
 LOG_BUFFER = 500
 PUSH_COALESCE_S = 0.25
@@ -87,7 +89,11 @@ PUSH_COALESCE_S = 0.25
 def merged_options(options: dict[str, Any] | None) -> dict[str, Any]:
     """Defaults deep-merged with stored options (one level for dict settings)."""
     out = copy.deepcopy(DEFAULT_OPTIONS)
-    for k, v in (options or {}).items():
+    options = dict(options or {})
+    legacy = options.pop("bindkeys", None)       # R1 name of ble_bindkeys
+    if isinstance(legacy, dict) and not options.get("ble_bindkeys"):
+        options["ble_bindkeys"] = legacy
+    for k, v in options.items():
         if isinstance(out.get(k), dict) and isinstance(v, dict):
             if k == "transports":
                 for kind, tv in v.items():

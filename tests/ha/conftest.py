@@ -186,9 +186,10 @@ class FakeConfigEntries:
             mod = importlib.import_module(f"custom_components.unihome.{platform}")
             bucket = self.entities.setdefault(entry.entry_id, [])
 
-            def add(ents, _bucket=bucket):
+            def add(ents, _bucket=bucket, _platform=platform):
                 for e in ents:
                     e.hass = self.hass
+                    e.entity_id = f"{_platform}.{e.unique_id}"    # HA assigns one on add
                     _bucket.append(e)
                     self.hass.async_create_task(e.async_added_to_hass())
 

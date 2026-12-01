@@ -144,6 +144,35 @@ class EntityManager:
         self._pending: dict[str, list[tuple[Any, Any, bool]]] = {}
         self.known: set[str] = set()
         self.by_device: dict[str, int] = {}
+        self.descs: dict[str, list[Any]] = {}        # did -> descriptions with an entity
+        self.objects: dict[str, Entity] = {}         # unique id -> entity object
+
+    def entity_rows(self, did: str) -> list[dict[str, Any]]:
+        """Panel rows: the core description plus the HA ``entity_id`` once HA assigned one."""
+        out = []
+        for d in self.descs.get(did, ()):
+            uid = f"{did}_{d.key}"
+            ent = self.objects.get(uid)
+            out.append({"key": d.key, "platform": kind_str(d.platform), "name": d.name,
+                        "primary": bool(getattr(d, "primary", False)),
+                        "entity_id": getattr(ent, "entity_id", None) if ent is not None else None,
+                        "device_class": d.device_class, "unit": d.unit,
+                        "disabled": bool(getattr(d, "disabled", False))})
+        return out
+
+    async def _descriptions(self, did: str) -> list[Any]:
+        if self.rt.options.get("hide_non_standard", True):
+            return await self.rt.hub.entities(did)
+        # show vendor-namespace entities too: same rules, nothing disabled for being non-standard
+        await self.rt.hub.ensure_spec(did)
+        spec = self.rt.hub.spec_for(did)
+        if spec is None:
+            return []
+        from unihome.core.entities import build_entities
+
+        info = self.rt.hub.device(did)
+        return build_entities(spec, info.model if info else "", getattr(self.rt.hub, "overrides", None),
+                              hide_non_standard=False)
 
     @callback
     def register(self, platform: str, add: Callable[[list[Entity]], None], factory: EntityFactory) -> None:
@@ -151,6 +180,8 @@ class EntityManager:
         pend = self._pending.pop(platform, None)
         if pend:
             ents = [e for e in (self._make(factory, *p) for p in pend) if e is not None]
+            for e in ents:
+                self.objects[e.unique_id] = e
             if ents:
                 add(ents)
 
@@ -167,7 +198,7 @@ class EntityManager:
         if info is None or did in self.rt.excluded:
             return 0
         try:
-            descs = await self.rt.hub.entities(did)
+            descs = await self._descriptions(did)
         except Exception:
             _LOG.exception("cannot build entities for %s", did)
             return 0
@@ -184,10 +215,12 @@ class EntityManager:
             use_dev = bool(getattr(desc, "primary", False)) and not primary_done
             primary_done = primary_done or use_dev
             self.known.add(uid)
+            self.descs.setdefault(did, []).append(desc)
             added += 1
             if platform in self._adders:
                 ent = self._make(self._adders[platform][1], (self.rt, info), desc, use_dev)
                 if ent is not None:
+                    self.objects[uid] = ent
                     by_platform.setdefault(platform, []).append(ent)
             else:
                 self._pending.setdefault(platform, []).append(((self.rt, info), desc, use_dev))

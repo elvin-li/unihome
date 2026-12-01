@@ -176,6 +176,7 @@ class CloudAccountManager:
             "rooms": sorted({x["room"] for x in d.get("devices") or () if x.get("room")}),
             "warnings": list(d.get("warnings") or ()),
             "fetched_at": d.get("fetched_at"),
+            "user": mask_user(d.get("user_id")),
         }
 
     # ------------------------------------------------------------------ providers
@@ -240,12 +241,40 @@ class CloudAccountManager:
 
     # ---------------------------------------------------------------------- login
 
-    async def async_login_start(self, region: str) -> dict[str, Any]:
+    def methods(self, region: str = "cn") -> list[str]:
+        """Login methods the configured login manager offers (``qr`` always)."""
+        try:
+            mgr = self._login_factory(region, self.token_store)
+            got = getattr(mgr, "methods", None)
+            got = got() if callable(got) else got
+        except Exception:
+            got = None
+        out = ["qr"]
+        for m in got or ():
+            if m in ("qr", "oauth") and m not in out:
+                out.append(m)
+        return out
+
+    def bindkey_source(self, did: str) -> str | None:
+        """``"cloud"`` when the account sync brought a BLE key for ``did``. Never the key."""
+        return "cloud" if (self.data.get("bindkeys") or {}).get(did) else None
+
+    def tokens(self) -> dict[str, str]:
+        """did -> miio token from the account sync (for the masked get_token service)."""
+        return {str(r["did"]): r["token"] for r in self.data.get("devices") or () if r.get("did") and r.get("token")}
+
+    def bindkeys(self) -> dict[str, str]:
+        """did -> BLE bindkey from the account sync (for the masked get_bindkey service)."""
+        return {str(k): v for k, v in (self.data.get("bindkeys") or {}).items() if v}
+
+    async def async_login_start(self, region: str, method: str = "qr") -> dict[str, Any]:
+        if method not in self.methods(region):
+            raise LoginError(f"{method} login is not available")
         mgr = self._login_factory(region, self.token_store)
         try:
-            start = await mgr.start("qr")
+            start = await mgr.start(method)
         except Exception as exc:
-            raise LoginError(f"QR login could not start: {type(exc).__name__}") from exc
+            raise LoginError(f"{method} login could not start: {type(exc).__name__}") from exc
         self._logins[start.flow_id] = (mgr, region)
         qr_url = getattr(start, "qr_image_url", "") or ""
         qr = qr_url
@@ -254,36 +283,54 @@ class CloudAccountManager:
                 qr = await self._fetch_qr(qr_url) or qr_url
             except Exception:
                 qr = qr_url
-        return {"session": start.flow_id, "url": start.url, "qr": qr, "qr_url": qr_url,
-                "expires_in": getattr(start, "expires_in", 0), "done": False, "error": None}
+        return {"flow_id": start.flow_id, "method": method, "url": start.url,
+                "qr_image_url": qr if method == "qr" else "",
+                "expires_in": getattr(start, "expires_in", 0)}
 
     async def async_login_poll(self, flow_id: str) -> dict[str, Any]:
+        """``{flow_id, method, state, error}`` with state ``pending|done|error|expired``."""
         if flow_id in self._done:
             return self._done[flow_id]
         entry = self._logins.get(flow_id)
         if entry is None:
-            return {"done": False, "error": "unknown or expired login", "state": "expired"}
+            return {"flow_id": flow_id, "method": "", "state": "expired", "error": "unknown or expired login"}
         mgr, region = entry
         st = await mgr.poll(flow_id)
+        method = str(getattr(st, "method", "") or "qr")
         if st.state == "pending":
-            return {"done": False, "error": None, "state": "pending"}
+            return {"flow_id": flow_id, "method": method, "state": "pending", "error": ""}
         if st.state != "done":
             self._logins.pop(flow_id, None)
-            return {"done": False, "error": st.error or st.state, "state": st.state}
+            state = st.state if st.state in ("expired", "error") else "error"
+            return {"flow_id": flow_id, "method": method, "state": state, "error": str(st.error or st.state)[:200]}
         api = mgr.take_api(flow_id)
         self._logins.pop(flow_id, None)
         try:
             snap = await self._sync(api, region)
         except Exception as exc:
             _LOG.warning("cloud account sync failed: %s", type(exc).__name__)
-            return {"done": False, "error": f"account sync failed: {type(exc).__name__}", "state": "error"}
+            return {"flow_id": flow_id, "method": method, "state": "error",
+                    "error": f"account sync failed: {type(exc).__name__}"}
         self.data = snapshot_to_dict(snap)
         self.api = api
         await self._snap_store.async_save(self.data)
-        res = {"done": True, "error": None, "state": "done", "account": self.summary()}
+        res = {"flow_id": flow_id, "method": method, "state": "done", "error": ""}
         self._done[flow_id] = res
         _LOG.info("cloud login done: %d device(s)", len(self.data["devices"]))
         return res
+
+    async def async_renew(self) -> dict[str, Any]:
+        """Fetch devices, rooms, tokens and keys again with the saved session."""
+        if self.api is None:
+            raise LoginError("not logged in to the Xiaomi cloud")
+        region = self.data.get("region", "cn")
+        try:
+            snap = await self._sync(self.api, region)
+        except Exception as exc:
+            raise LoginError(f"account sync failed: {type(exc).__name__}") from exc
+        self.data = snapshot_to_dict(snap)
+        await self._snap_store.async_save(self.data)
+        return self.summary()
 
     async def async_close(self) -> None:
         for mgr, _ in self._logins.values():
@@ -294,6 +341,14 @@ class CloudAccountManager:
                 except Exception:
                     pass
         self._logins.clear()
+
+
+def mask_user(user_id: Any) -> str:
+    """Account id for display: first and last two characters only."""
+    u = str(user_id or "")
+    if not u:
+        return ""
+    return u[:2] + "*" * max(2, len(u) - 4) + u[-2:] if len(u) > 4 else u[0] + "***"
 
 
 def make_qr_fetcher(session: Any) -> Callable[[str], Awaitable[str | None]]:
