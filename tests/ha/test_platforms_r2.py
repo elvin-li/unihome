@@ -132,3 +132,35 @@ def test_time_helpers():
     assert format_time(dt.time(7, 30), "minutes") == 450
     assert parse_time("bad", "hhmm") is None
     assert format_time(dt.time(7, 30, 5), "hhmm", "06:00:00") == "07:30:05"
+
+
+VENDOR_URN = f"urn:{NS}:device:outlet:0000A002:fake-vend:1"
+VENDOR = {"type": VENDOR_URN, "description": "Plug", "services": [
+    s(2, "switch", [p(1, "on", "bool"),
+                    {**p(9, "debug-level", "uint8", rng=(0, 9, 1)),
+                     "type": "urn:xiaomi-spec:property:debug-level:00000009:fake:1"}]),
+]}
+
+
+@pytest.mark.parametrize("hide", [True, False])
+async def test_hide_non_standard_option(hass, harness, spec_loader, hide):
+    spec_loader.add(VENDOR)
+    harness.add(TransportKind.XIAOMIHUB, [DeviceInfo(did="4001", model="fake.vend.v1", urn=VENDOR_URN)])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    entry = await harness.setup(options={"hide_non_standard": hide})
+    ents = harness.entities(entry)
+    assert ents["4001_switch_2"].entity_registry_enabled_default is True
+    assert ents["4001_number_2_9"].entity_registry_enabled_default is (not hide)
+
+
+async def test_multiple_gateways_in_one_entry(hass, harness, ws):
+    harness.add(TransportKind.XIAOMIHUB, [DeviceInfo(did="g1", model="lumi.gateway.mgl03", ip="192.0.2.60"),
+                                          DeviceInfo(did="g2", model="lumi.gateway.mcn001", ip="192.0.2.61")])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    await harness.setup(options={"gateways": [
+        {"host": "192.0.2.60", "port": 1883, "model_class": "multimode_gw1"},
+        {"host": "192.0.2.61", "port": 1883, "model_class": "multimode_gw2"}]})
+    _, _, st = await ws("unihome/status")
+    gws = st["hubs"]["gateways"]
+    assert [(g["host"], g["model"]) for g in gws] == [("192.0.2.60", "lumi.gateway.mgl03"),
+                                                      ("192.0.2.61", "lumi.gateway.mcn001")]

@@ -13,7 +13,7 @@ MODE_LOCAL = "local"
 PANEL_URL_PATH = "unihome"
 PANEL_ELEMENT = "unihome-panel"
 PANEL_STATIC_URL = "/unihome_static"
-PANEL_ICON = "mdi:home-lightning-bolt"
+PANEL_ICON = "mdi:home-automation"   # docs/ui.md
 PANEL_TITLE = "UniHome"
 
 SERVICE_SEND_COMMAND = "send_command"
