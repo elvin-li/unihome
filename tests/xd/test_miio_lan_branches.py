@@ -9,7 +9,7 @@ import logging
 import pytest
 
 from unihome.core.bus import EventBus
-from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
+from unihome.core.types import ActionCall, DeviceInfo, PropKey
 from unihome.transports.base import NotSupported, TransportError
 from unihome.transports.miio_lan import MiioError, MiioLanTransport
 from unihome.transports.miio_lan import transport as tr

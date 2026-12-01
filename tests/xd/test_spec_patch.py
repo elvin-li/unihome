@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-from pathlib import Path
 
 import pytest
 
@@ -18,7 +17,7 @@ from unihome.core.customizes.spec_patch import (
     validate,
 )
 from unihome.core.spec import SpecLoader, parse_spec
-from unihome.core.types import DeviceInfo, TransportKind
+from unihome.core.types import TransportKind
 from unihome.core.values import decode_value
 
 from .conftest import load_doc
