@@ -86,6 +86,8 @@ class MqttBridge:
         self._sync_task: asyncio.Task | None = None
         self._sync_lock = asyncio.Lock()
         self._bg: set[asyncio.Task] = set()
+        self._cmd_queues: dict[str, asyncio.Queue] = {}
+        self._cmd_workers: dict[str, asyncio.Task] = {}
         self._sem = asyncio.Semaphore(4)
         self._started = False
 
@@ -117,10 +119,11 @@ class MqttBridge:
         for u in self._unsubs:
             u()
         self._unsubs.clear()
-        for t in (self._sync_task, *self._bg):
+        tasks = (self._sync_task, *self._bg, *self._cmd_workers.values())
+        for t in tasks:
             if t and not t.done():
                 t.cancel()
-        for t in (self._sync_task, *self._bg):
+        for t in tasks:
             if t:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
@@ -416,22 +419,50 @@ class MqttBridge:
             self._disc.clear()
             self._spawn(self.sync())
 
-    async def _on_command(self, msg: Message) -> None:
+    _MAX_QUEUED = 32   # per device; older commands are dropped beyond this
+
+    def _on_command(self, msg: Message) -> None:
+        """Queue a command for its device. Synchronous on purpose: the MQTT
+        client calls handlers in arrival order, so enqueueing here keeps the
+        order of commands per device (ON then OFF never lands as OFF, ON)."""
         if msg.retain:  # a retained command would re-fire on every reconnect
             return
         route = self._cmd_routes.get(msg.topic)
         if route is None or len(msg.payload) > MAX_COMMAND_BYTES:
             return
+        q = self._cmd_queues.get(route.did)
+        if q is None:
+            q = self._cmd_queues[route.did] = asyncio.Queue()
+        if q.qsize() >= self._MAX_QUEUED:
+            with contextlib.suppress(asyncio.QueueEmpty):
+                q.get_nowait()
+            self.metrics.inc("unihome_commands_total", {"result": "dropped"})
+        q.put_nowait((msg.topic, route, msg.text))
+        w = self._cmd_workers.get(route.did)
+        if w is None or w.done():
+            w = asyncio.get_running_loop().create_task(self._cmd_worker(route.did, q))
+            self._cmd_workers[route.did] = w
+
+    async def _cmd_worker(self, did: str, q: asyncio.Queue) -> None:
+        while not q.empty():
+            topic, route, text = q.get_nowait()
+            await self._run_command(topic, route, text)
+        if self._cmd_workers.get(did) is asyncio.current_task():
+            del self._cmd_workers[did]
+
+    async def _run_command(self, topic: str, route: _Route, text: str) -> None:
         t0 = time.monotonic()
         result = "ok"
         try:
-            await self._execute(route, msg.text)
+            await self._execute(route, text)
+        except asyncio.CancelledError:
+            raise
         except EntityError as exc:
             result = "invalid"
-            _LOG.warning("rejected command on %s: %s", msg.topic, exc)
+            _LOG.warning("rejected command on %s: %s", topic, exc)
         except Exception as exc:
             result = "error"
-            _LOG.warning("command on %s failed: %s", msg.topic, exc or type(exc).__name__)
+            _LOG.warning("command on %s failed: %s", topic, exc or type(exc).__name__)
         self.metrics.inc("unihome_commands_total", {"result": result})
         self.metrics.observe("unihome_command_seconds", time.monotonic() - t0)
 

@@ -225,3 +225,28 @@ async def test_state_publish_failure_rolls_back(daemon, broker):
     finally:
         br.mqtt.publish = real
     assert br._last.get(topic) == before
+
+
+async def test_commands_for_one_device_run_in_order(daemon, broker):
+    """D2: ON then OFF must reach the device as ON, OFF even if ON is slow."""
+    hub = daemon.hub
+    await until(lambda: f"{BASE}/demo_lamp/light/state" in broker.retained)
+    real = hub.set_props
+    applied = []
+
+    async def slow_first(values):
+        values = list(values)
+        if values[0].value is True:
+            await asyncio.sleep(0.15)
+        applied.append(values[0].value)
+        return await real(values)
+
+    hub.set_props = slow_first
+    try:
+        broker.inject(f"{BASE}/demo_lamp/light/set", "ON")
+        broker.inject(f"{BASE}/demo_lamp/light/set", "OFF")
+        await until(lambda: len(applied) == 2)
+    finally:
+        hub.set_props = real
+    assert applied == [True, False]
+    assert hub.props[PropKey(LAMP, 2, 1)] is False
