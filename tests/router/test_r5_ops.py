@@ -1,0 +1,76 @@
+"""R5 route: per-operation learning and failure demotion."""
+from unihome.core.types import ActionCall, PropValue, TransportKind as K
+from unihome.router import RouterConfig
+from unihome.transports.base import TransportError
+
+from .test_router import KEY, mk
+
+
+def _feed(r, t, did, op, ms, n=5):
+    name = r.name_of(t)
+    for _ in range(n):
+        r._ostats(name, did, op).add_latency(ms)
+
+
+def test_order_is_learned_per_operation(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    _feed(r, hub, "d1", "read", 30.0)
+    _feed(r, miio, "d1", "read", 3.0)
+    _feed(r, hub, "d1", "write", 2.0)
+    _feed(r, miio, "d1", "write", 25.0)
+    assert r.candidates("d1", "read") == [miio, hub]
+    assert r.candidates("d1", "write") == [hub, miio]
+    assert r.candidates("d1") == [miio, hub]            # default op is read
+
+
+def test_op_latency_falls_back_to_path_op_then_device(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"reach": ["d1", "d2"]}), (K.MIIO_LAN, {"reach": ["d1", "d2"]}))
+    _feed(r, hub, "d2", "write", 40.0)                 # (path, op) window from another device
+    _feed(r, miio, "d2", "write", 4.0)
+    for t in (hub, miio):                              # mirror into (path, op) aggregates
+        for _ in range(5):
+            r._nostats(r.name_of(t), "write").add_latency(40.0 if t is hub else 4.0)
+    assert r.candidates("d1", "write") == [miio, hub]
+    assert r._latency_src(hub, "d1", "p50", "write")[1] == "path_op"
+    assert r._latency_src(hub, "d2", "p50", "write")[1] == "device_op"
+    assert r._latency_src(hub, "d1", "p50", "action")[1] == "none"
+
+
+async def test_attempt_records_per_op(bus):
+    r, (hub,) = mk(bus, (K.XIAOMIHUB, {}))
+    await r.get_props([KEY])
+    await r.set_props([PropValue(KEY, 1)])
+    await r.call_action(ActionCall("d1", 3, 1))
+    ops = r.metrics("d1")["xiaomihub"]["ops"]
+    assert {op: ops[op]["ok"] for op in ops} == {"read": 1, "write": 1, "action": 1}
+    assert ops["read"]["fail_rate"] == 0.0
+
+
+async def test_flaky_path_demoted_then_recovers(bus, clock):
+    cfg = RouterConfig(breaker_failures=100, demote_min_attempts=5, demote_fail_rate=0.3,
+                       failure_memory=60.0)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg, clock=clock)
+    # alternate: fail, ok, fail, ok, fail -> 3/5 failed, never 3 in a row
+    for i in range(5):
+        hub.fail = TransportError if i % 2 == 0 else None
+        await r.get_props([KEY])
+    hub.fail = None
+    assert r.candidates("d1", "read") == [miio, hub]
+    assert r.candidates("d1", "write") == [hub, miio]   # writes have their own record
+    n = len(hub.calls)
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN and len(hub.calls) == n
+    clock.advance(61)                                  # failures age out
+    assert r.candidates("d1", "read") == [hub, miio]
+
+
+async def test_demoted_path_still_used_when_nothing_else_works(bus, clock):
+    cfg = RouterConfig(breaker_failures=100, demote_min_attempts=2)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg, clock=clock)
+    hub.fail = TransportError
+    for _ in range(2):
+        await r.get_props([KEY])
+    hub.fail = None
+    miio.fail = TransportError
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.XIAOMIHUB

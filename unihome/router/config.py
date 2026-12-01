@@ -15,6 +15,12 @@ class RouterConfig:
     faster_ratio: float = 2.0           # lower-priority path wins only if > ratio x faster
     min_samples: int = 3                # samples before a path's own latency is trusted
 
+    # demotion: a path whose recent attempts for (device, op) fail this often goes after
+    # the paths that work, until its failures age out of ``failure_memory`` seconds
+    demote_fail_rate: float = 0.3
+    demote_min_attempts: int = 5
+    failure_memory: float = 60.0
+
     # per-attempt timeout (seconds); None disables. Per-kind overrides win.
     attempt_timeout: float | None = 10.0
     attempt_timeout_by_kind: dict[TransportKind, float] = field(default_factory=dict)
