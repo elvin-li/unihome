@@ -388,6 +388,8 @@ class MeshDecoder:
                 seq_auth -= 0x2000
             s = self._segs[key] = _Seg(n.src, n.dst, n.iv_index, max(0, seq_auth), akf, aid,
                                        szmic, seg_n, n.ttl)
+        if seg_o > s.seg_n or seg_n != s.seg_n:   # header disagrees with the session's first segment
+            return []
         s.parts[seg_o] = lt[4:]
         if len(s.parts) < s.seg_n + 1:
             return []

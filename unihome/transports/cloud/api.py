@@ -42,6 +42,28 @@ def _result(body: Any, what: str) -> Any:
     return body.get("result")
 
 
+# what int() raises on a JSON value: missing key, null/list/dict, "abc"/NaN, +-Infinity
+_BAD_ROW = (KeyError, TypeError, ValueError, OverflowError)
+
+
+def _rows(res: Any) -> list[dict[str, Any]]:
+    """The object entries of a JSON list result; any other shape gives ``[]``."""
+    return [r for r in res if isinstance(r, dict)] if isinstance(res, list) else []
+
+
+def _str_list(v: Any) -> list[str]:
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
+def device_rows(res: Any, what: str) -> list[dict[str, Any]]:
+    """Device entries of a device-list result (``{"list": [...]}``)."""
+    if not res:   # null / empty result: no devices
+        return []
+    if not isinstance(res, dict):
+        raise CloudError(f"{what}: unexpected result type {type(res).__name__}")
+    return _rows(res.get("list"))
+
+
 def _opt_str(v: Any) -> str | None:
     if v in (None, "", 0, "0"):
         return None
@@ -49,6 +71,8 @@ def _opt_str(v: Any) -> str | None:
 
 
 def parse_device(d: dict[str, Any]) -> DeviceInfo | None:
+    if not isinstance(d, dict):
+        return None
     did = d.get("did")
     model = d.get("model")
     if not did or not model:
@@ -98,20 +122,20 @@ class CloudApi(abc.ABC):
             chunk = keys[i:i + self.max_batch]
             params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in chunk]
             res = _result(await self._call(self.path_prop_get, {"datasource": 1, "params": params}),
-                          "prop/get") or []
-            by_key = {}
-            for r in res:
+                          "prop/get")
+            by_key: dict[tuple[str, int, int], tuple[Any, int]] = {}
+            for r in _rows(res):
                 try:
-                    by_key[(str(r["did"]), int(r["siid"]), int(r["piid"]))] = r
-                except (KeyError, TypeError, ValueError):
+                    by_key[(str(r["did"]), int(r["siid"]), int(r["piid"]))] = (
+                        r.get("value"), int(r.get("code", 0) or 0))
+                except _BAD_ROW:
                     continue
             for k in chunk:
-                r = by_key.get((k.did, k.siid, k.piid))
-                if r is None:
+                got = by_key.get((k.did, k.siid, k.piid))
+                if got is None:
                     out.append(PropValue(k, None, code=CODE_NO_RESULT, source=source))
                 else:
-                    out.append(PropValue(k, r.get("value"), code=int(r.get("code", 0) or 0),
-                                         source=source))
+                    out.append(PropValue(k, got[0], code=got[1], source=source))
         return out
 
     async def prop_set(self, values: Iterable[PropValue], source: TransportKind) -> list[PropValue]:
@@ -121,12 +145,12 @@ class CloudApi(abc.ABC):
             chunk = values[i:i + self.max_batch]
             params = [{"did": v.key.did, "siid": v.key.siid, "piid": v.key.piid, "value": v.value}
                       for v in chunk]
-            res = _result(await self._call(self.path_prop_set, {"params": params}), "prop/set") or []
+            res = _result(await self._call(self.path_prop_set, {"params": params}), "prop/set")
             codes = {}
-            for r in res:
+            for r in _rows(res):
                 try:
                     codes[(str(r["did"]), int(r["siid"]), int(r["piid"]))] = int(r.get("code", 0) or 0)
-                except (KeyError, TypeError, ValueError):
+                except _BAD_ROW:
                     continue
             for v in chunk:
                 code = codes.get((v.key.did, v.key.siid, v.key.piid), CODE_NO_RESULT)
@@ -145,8 +169,7 @@ class CloudApi(abc.ABC):
         payload = {"fg": True, "fetch_share": True, "fetch_share_dev": True,
                    "limit": 300, "app_ver": 7}
         res = _result(await self._call(self.path_homes, payload), "gethome") or {}
-        homes = res.get("homelist") if isinstance(res, dict) else None
-        return [h for h in homes or [] if isinstance(h, dict)]
+        return _rows(res.get("homelist") if isinstance(res, dict) else None)
 
     async def ble_bindkey(self, did: str) -> str | None:
         res = _result(await self._call(self.path_beaconkey, {"did": did, "pdid": 1}), "beaconkey")

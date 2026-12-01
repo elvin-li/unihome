@@ -899,7 +899,8 @@ ${(h.central || []).length ? h.central.map((c) => hubRow("hub", c.name || c.did 
 </div></div>
 <div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}${t.hubs_gateways}<span class="sp"></span><button class="btn pri sm" data-a="nav" data-p="root">${icon("plus", 16)}${t.add_gateway}</button></h2>
 ${(h.gateways || []).length ? h.gateways.map((g) => hubRow("router-wireless", g.name || g.model || g.host, `<code>${esc(g.host)}</code> · ${esc(g.model || "")} · ${g.rooted ? `<span class="ok">${t.rooted}</span>` : t.not_rooted}${g.devices != null ? ` · ${g.devices} ${t.devices}` : ""}`, g.state)).join("") : `<div class="empty" style="padding:20px">${icon("router-wireless", 36)}<p>${t.hub_not_found}</p></div>`}
-</div>`;
+</div>
+${(h.aqara || []).length ? `<div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}Aqara</h2>${h.aqara.map((a) => hubRow("router-wireless", a.name || a.model || a.host, `<code>${esc(a.host)}</code> · ${esc(a.model || "")} · ${esc(a.source)}${a.paths.length ? ` · ${esc(a.paths.join(", "))}` : ` · ${esc(a.needs === "root" ? t.not_rooted : "cloud")}`}`, a.running ? "connected" : "idle")).join("")}</div>` : ""}`;
   }
 
   _p_root() {

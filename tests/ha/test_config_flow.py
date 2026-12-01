@@ -98,7 +98,7 @@ def test_manifest_and_strings():
     base = Path(__file__).parents[2] / "custom_components" / "unihome"
     man = json.loads((base / "manifest.json").read_text())
     assert man["config_flow"] is True and man["domain"] == DOMAIN
-    assert man["zeroconf"] == ["_miot-central._tcp.local."]
+    assert man["zeroconf"] == ["_miot-central._tcp.local.", "_aqara._tcp.local.", "_aqara-setup._tcp.local."]
     for name in ("strings.json", "translations/en.json", "translations/zh-Hans.json"):
         doc = json.loads((base / name).read_text(encoding="utf-8"))
         assert set(doc["services"]) == {"send_command", "call_action", "set_property",

@@ -32,35 +32,54 @@ def _desc(text: str) -> str:
     return fmt(text) if text and text.isascii() else ""
 
 
-def service_names(svc: SpecService) -> set[str]:
-    n = fmt(svc.name)
-    out = {n, f"{n}-{svc.siid}", svc.name.lower()}
-    d = _desc(svc.description)
+# The name sets depend only on a few strings and ids, and the same specs are matched against
+# every global converter for every device, so they are built once per distinct element.
+
+@lru_cache(maxsize=4096)
+def _service_names(name: str, siid: int, description: str) -> frozenset[str]:
+    n = fmt(name)
+    out = {n, f"{n}-{siid}", name.lower()}
+    d = _desc(description)
     if d:
         out.add(d)
-    return {x for x in out if x}
+    return frozenset(x for x in out if x)
+
+
+@lru_cache(maxsize=16384)
+def _element_names(sname: str, siid: int, name: str, iid: int, description: str, prop: bool) -> frozenset[str]:
+    sn = fmt(sname)
+    en = fmt(name)
+    names = {en, name.lower(), f"{en}-{iid}", f"{sn}.{en}", f"{sn}-{siid}.{en}-{iid}", f"{sn}-{siid}.{en}"}
+    if prop:
+        names.add(f"{sn}.{en}-{iid}")
+    d = _desc(description)
+    if d:
+        names.update({d, f"{sn}.{d}"})
+    return frozenset(names)
+
+
+def _svc_key(svc: SpecService) -> frozenset[str]:
+    return _service_names(svc.name, svc.siid, svc.description)
+
+
+def _prop_key(svc: SpecService, prop: SpecProperty) -> frozenset[str]:
+    return _element_names(svc.name, svc.siid, prop.name, prop.piid, prop.description, True)
+
+
+def _act_key(svc: SpecService, act: SpecAction) -> frozenset[str]:
+    return _element_names(svc.name, svc.siid, act.name, act.aiid, act.description, False)
+
+
+def service_names(svc: SpecService) -> set[str]:
+    return set(_svc_key(svc))
 
 
 def prop_names(svc: SpecService, prop: SpecProperty) -> set[str]:
-    sn = fmt(svc.name)
-    pn = fmt(prop.name)
-    names = {pn, prop.name.lower(), f"{pn}-{prop.piid}", f"{sn}.{pn}", f"{sn}-{svc.siid}.{pn}-{prop.piid}",
-             f"{sn}-{svc.siid}.{pn}", f"{sn}.{pn}-{prop.piid}"}
-    d = _desc(prop.description)
-    if d:
-        names.update({d, f"{sn}.{d}"})
-    return names
+    return set(_prop_key(svc, prop))
 
 
 def action_names(svc: SpecService, act: SpecAction) -> set[str]:
-    sn = fmt(svc.name)
-    an = fmt(act.name)
-    names = {an, act.name.lower(), f"{an}-{act.aiid}", f"{sn}.{an}", f"{sn}-{svc.siid}.{an}-{act.aiid}",
-             f"{sn}-{svc.siid}.{an}"}
-    d = _desc(act.description)
-    if d:
-        names.update({d, f"{sn}.{d}"})
-    return names
+    return set(_act_key(svc, act))
 
 
 @lru_cache(maxsize=512)
@@ -68,11 +87,18 @@ def _compile(pattern: str) -> re.Pattern[str]:
     return re.compile(fnmatch.translate(pattern.strip().lower()))
 
 
+@lru_cache(maxsize=2048)
+def _compile_any(patterns: tuple[str, ...]) -> re.Pattern[str] | None:
+    """One regex matching a name when any of the globs does (``None``: no usable glob)."""
+    parts = [_compile(p).pattern for p in patterns if p and p.strip()]
+    return re.compile("|".join(f"(?:{x})" for x in parts)) if parts else None
+
+
 def _hit(names: Iterable[str], patterns: Iterable[str]) -> bool:
-    pats = [_compile(p) for p in patterns if p and p.strip()]
-    if not pats:
+    rx = _compile_any(patterns if isinstance(patterns, tuple) else tuple(patterns))
+    if rx is None:
         return False
-    return any(p.match(n) for n in names for p in pats)
+    return any(rx.match(n) for n in names)
 
 
 def _only_exclude(prop: SpecProperty, only: Iterable[str] | None, exclude: Iterable[str] | None) -> bool:
@@ -91,8 +117,8 @@ def iter_services(spec: DeviceSpec) -> Iterator[SpecService]:
 
 
 def match_services(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecService]:
-    pats = list(patterns)
-    return [s for s in spec.services.values() if _hit(service_names(s), pats)]
+    pats = tuple(patterns)
+    return [s for s in spec.services.values() if _hit(_svc_key(s), pats)]
 
 
 def match_props(
@@ -104,11 +130,11 @@ def match_props(
     exclude_format: Iterable[str] | None = None,
 ) -> list[SpecProperty]:
     """All properties whose name matches any pattern (spec order)."""
-    pats = list(patterns)
+    pats = tuple(patterns)
     out: list[SpecProperty] = []
     for svc in (spec.services.values() if services is None else services):
         for p in svc.properties.values():
-            if _hit(prop_names(svc, p), pats) and _only_exclude(p, only_format, exclude_format):
+            if _hit(_prop_key(svc, p), pats) and _only_exclude(p, only_format, exclude_format):
                 out.append(p)
     return out
 
@@ -123,10 +149,10 @@ def first_prop(spec: DeviceSpec, *patterns: str) -> SpecProperty | None:
 
 
 def match_actions(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecAction]:
-    pats = list(patterns)
+    pats = tuple(patterns)
     out: list[SpecAction] = []
     for svc in spec.services.values():
         for a in svc.actions.values():
-            if _hit(action_names(svc, a), pats):
+            if _hit(_act_key(svc, a), pats):
                 out.append(a)
     return out

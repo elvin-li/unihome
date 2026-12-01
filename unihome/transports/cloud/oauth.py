@@ -12,12 +12,34 @@ import aiohttp
 
 from unihome.core.types import DeviceInfo
 from unihome.net.jsonwire import dumps_compact
-from unihome.transports.cloud.api import AuthError, CloudApi, CloudError, _result, parse_device
+from unihome.transports.cloud.api import (
+    AuthError, CloudApi, CloudError, _result, device_rows, parse_device,
+)
 from unihome.transports.cloud.regions import CloudEndpoints
 from unihome.transports.cloud.tokens import TokenStore
 
 TOKEN_PATH = "/v2/ha/oauth/get_token"
 REFRESH_MARGIN_S = 300.0  # refresh this long before expiry
+DEFAULT_EXPIRES_S = 3600.0
+
+
+def _expires_in(v: Any) -> float:
+    """Token lifetime in seconds; a missing, non-numeric, non-finite or non-positive value
+    (NaN would never compare stale, Infinity never expire) falls back to the default."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_EXPIRES_S
+    return f if 0.0 < f < float("inf") else DEFAULT_EXPIRES_S
+
+
+async def _json_body(r: Any, what: str) -> Any:
+    try:
+        return await r.json(content_type=None)
+    except ValueError as e:   # JSONDecodeError, UnicodeDecodeError
+        raise CloudError(f"{what}: reply is not JSON") from e
+    except RecursionError:
+        raise CloudError(f"{what}: reply JSON nested too deep") from None
 
 
 class _SessionOwner:
@@ -114,7 +136,7 @@ class OAuthClient(_SessionOwner):
                     raise AuthError("token endpoint rejected the grant", status=r.status)
                 if r.status != 200:
                     raise CloudError(f"token endpoint HTTP {r.status}", status=r.status)
-                body = await r.json(content_type=None)
+                body = await _json_body(r, "get_token")
         except aiohttp.ClientError as e:
             raise CloudError(f"token endpoint unreachable: {type(e).__name__}") from e
         try:
@@ -127,7 +149,7 @@ class OAuthClient(_SessionOwner):
             "kind": "oauth",
             "access_token": res["access_token"],
             "refresh_token": res["refresh_token"],
-            "expires_at": self._clock() + float(res.get("expires_in", 3600)),
+            "expires_at": self._clock() + _expires_in(res.get("expires_in")),
         }
         self._token = tok
         self._loaded = True
@@ -184,7 +206,7 @@ class OAuthApi(CloudApi):
                 return 401, None
             if r.status != 200:
                 raise CloudError(f"{path}: HTTP {r.status}", status=r.status)
-            return 200, await r.json(content_type=None)
+            return 200, await _json_body(r, path)
 
     async def _call(self, path: str, payload: dict[str, Any]) -> Any:
         try:
@@ -216,11 +238,13 @@ class OAuthApi(CloudApi):
             payload: dict[str, Any] = {"limit": self.page_size, "get_split_device": True}
             if start:
                 payload["start_did"] = start
-            res = _result(await self._call(self.path_devices, payload), "device_list") or {}
-            for d in res.get("list") or []:
+            res = _result(await self._call(self.path_devices, payload), "device_list")
+            for d in device_rows(res, "device_list"):
                 dev = parse_device(d)
                 if dev:
                     out.append(dev)
+            if not isinstance(res, dict):
+                break
             nxt = res.get("next_start_did")
             if not res.get("has_more") or not nxt or nxt == start:
                 break

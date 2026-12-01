@@ -153,7 +153,7 @@ def _parse_raw_adv(buf: bytes) -> Advertisement | None:
             atype = int(val)
         elif num == 4 and wt == 2:
             data = bytes(val)
-    if not addr:
+    if not addr or addr >> 48:   # 0 = absent; a BLE address is 48 bits
         return None
     return parse_ad_structures(mac_from_int(addr), rssi, data, atype)
 
@@ -191,7 +191,7 @@ def _parse_legacy_adv(buf: bytes) -> Advertisement | None:
                 service_data[u16] = data or bytes(legacy)
         elif num == 7 and wt == 0:
             atype = int(val)
-    if not addr:
+    if not addr or addr >> 48:   # 0 = absent; a BLE address is 48 bits
         return None
     return Advertisement(mac=mac_from_int(addr), rssi=rssi, address_type=atype,
                          name=name.decode("utf-8", "replace"), service_data=service_data)

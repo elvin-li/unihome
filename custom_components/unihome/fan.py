@@ -10,10 +10,11 @@ from .entity import UniHomeEntity, async_setup_platform_entities
 
 
 def pct_from_speed(v: Any, lo: int, hi: int) -> int | None:
+    # floor here and ceil in speed_from_pct, so a percentage read back maps to the same speed
     if v is None:
         return None
     n = hi - lo + 1
-    return max(0, min(100, math.ceil((int(v) - lo + 1) * 100 / n)))
+    return max(0, min(100, (int(v) - lo + 1) * 100 // n))
 
 
 def speed_from_pct(pct: int, lo: int, hi: int) -> int:

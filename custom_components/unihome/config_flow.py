@@ -7,6 +7,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 
+from .aqara import AQARA_SERVICES, hub_from_zeroconf, merge_hub
 from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH
 from .login_flow import CloudLoginSteps
 from .reauth import ReauthSteps
@@ -38,6 +39,16 @@ def _central_from_discovery(info: Any) -> dict[str, Any] | None:
     return {"host": str(host), "port": int(port)}
 
 
+def _aqara_from_discovery(info: Any) -> dict[str, Any] | None:
+    stype = str(getattr(info, "type", "") or "")
+    if stype not in AQARA_SERVICES:
+        return None
+    host = getattr(info, "host", None) or str(getattr(info, "ip_address", "") or "")
+    name = str(getattr(info, "name", "") or "").removesuffix("." + stype)
+    return hub_from_zeroconf(stype, name, str(host or ""), getattr(info, "port", None),
+                             getattr(info, "properties", None))
+
+
 class UniHomeOptionsFlow(OptionsFlow):
     """Settings live in the panel; "Configure" only points there and keeps the options as they are."""
 
@@ -61,6 +72,7 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
 
     def __init__(self) -> None:
         self._central: list[dict[str, Any]] = []
+        self._aqara: list[dict[str, Any]] = []
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> Any:
         if self._async_current_entries():
@@ -77,6 +89,8 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
             options: dict[str, Any] = {}
             if self._central:
                 options["central_hosts"] = self._central
+            if self._aqara:
+                options["aqara_hubs"] = self._aqara
             return self.async_create_entry(title="UniHome", data={CONF_MODE: mode}, options=options)
         return self.async_show_form(
             step_id="user",
@@ -85,7 +99,10 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
         )
 
     async def async_step_zeroconf(self, discovery_info: Any) -> Any:
-        """``_miot-central._tcp`` seen by HA's zeroconf browser. Browse only: we never advertise."""
+        """``_miot-central._tcp`` or an Aqara service seen by HA's zeroconf browser.
+        Browse only: we never advertise or contact the host."""
+        if str(getattr(discovery_info, "type", "") or "") in AQARA_SERVICES:
+            return await self._aqara_discovered(discovery_info)
         central = _central_from_discovery(discovery_info)
         if central is None:
             return self.async_abort(reason="no_host")
@@ -100,4 +117,20 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
         self._abort_if_unique_id_configured()
         self._central = [central]
         self.context["title_placeholders"] = {"name": "Xiaomi central hub"}
+        return await self.async_step_user()
+
+    async def _aqara_discovered(self, discovery_info: Any) -> Any:
+        hub = _aqara_from_discovery(discovery_info)
+        if hub is None:
+            return self.async_abort(reason="no_host")
+        for entry in self._async_current_entries():
+            hubs = merge_hub(list(entry.options.get("aqara_hubs") or []), hub)
+            if hubs is not None:            # new or changed hub: the reload adds it
+                self.hass.config_entries.async_update_entry(
+                    entry, options={**entry.options, "aqara_hubs": hubs})
+            return self.async_abort(reason="already_configured")
+        await self.async_set_unique_id(DOMAIN)
+        self._abort_if_unique_id_configured()
+        self._aqara = [hub]
+        self.context["title_placeholders"] = {"name": hub.get("name") or "Aqara hub"}
         return await self.async_step_user()

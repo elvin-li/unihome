@@ -16,7 +16,7 @@ from cryptography.x509.oid import NameOID
 
 from unihome.core.types import DeviceInfo
 from unihome.transports.base import TransportError
-from unihome.transports.cloud.api import CloudApi
+from unihome.transports.cloud.api import CloudApi, _rows, _str_list
 
 
 @dataclass(slots=True)
@@ -83,13 +83,13 @@ def _is_ble(d: DeviceInfo) -> bool:
 
 def _parse_homes(raw: list[dict[str, Any]]) -> list[Home]:
     homes = []
-    for h in raw:
+    for h in _rows(raw):
         hid = str(h.get("id", ""))
         rooms = [Room(id=str(r.get("id", "")), name=str(r.get("name") or ""), home_id=hid,
-                      dids=[str(x) for x in r.get("dids") or []])
-                 for r in h.get("roomlist") or [] if isinstance(r, dict)]
+                      dids=_str_list(r.get("dids")))
+                 for r in _rows(h.get("roomlist"))]
         homes.append(Home(id=hid, name=str(h.get("name") or ""), uid=str(h.get("uid") or ""),
-                          rooms=rooms, dids=[str(x) for x in h.get("dids") or []]))
+                          rooms=rooms, dids=_str_list(h.get("dids"))))
     return homes
 
 

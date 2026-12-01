@@ -21,12 +21,11 @@ on; every one is listed in docs/central-protocol.md. Summary:
 """
 from __future__ import annotations
 
-import json
 import struct
 from dataclasses import dataclass
 from typing import Any
 
-from unihome.net.jsonwire import dumps_compact, loads_object
+from unihome.net.jsonwire import dumps_compact, loads, loads_object
 
 # Hub protocol fact (docs/central-protocol.md): method names, topics and frame layout
 M_GET = "proxy/get"
@@ -148,7 +147,7 @@ def decode_reply(raw: bytes) -> tuple[int, Any] | None:
         return None
     text = fr.payload or "{}"
     try:
-        return fr.mid, json.loads(text)
+        return fr.mid, loads(text)
     except ValueError:
         return fr.mid, {"error": {"code": -1, "message": "reply is not JSON"}}
 
@@ -185,7 +184,7 @@ def parse_devlist_change(raw: bytes) -> list[str] | None:
     if fr is None or not fr.payload:
         return None
     try:
-        obj = json.loads(fr.payload)
+        obj = loads(fr.payload)
     except ValueError:
         return None
     lst = obj.get("devList") if isinstance(obj, dict) else None
@@ -227,7 +226,7 @@ def parse_notify(client_id: str, topic: str, raw: bytes) -> Notify | None:
         did = str(obj.get("did", did))
         siid = int(obj.get("siid", siid))
         iid = int(obj.get("piid" if kind == "property" else "eiid", iid))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # OverflowError: JSON Infinity
         return None
     if kind == "property" and "value" not in obj:
         return None
