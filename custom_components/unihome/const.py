@@ -74,6 +74,7 @@ PLATFORMS: tuple[str, ...] = (
     "time",
     "notify",
     "alarm_control_panel",
+    "device_tracker",
 )
 
 TRANSPORT_KINDS: tuple[str, ...] = (
