@@ -1,0 +1,561 @@
+"""What each catalog converter means: value decoding, actions and HA entity sets.
+
+The catalog (:mod:`.catalog`) says *which* converter class handles an item of a model. This
+module is UniHome's own interpretation of those classes, written from the documented behaviour
+of the upstream data (MIT, AlexxIT/XiaomiGateway3) and the zigbee2mqtt/ble_monitor protocol
+notes it cites. Nothing here executes upstream code.
+
+* :func:`decode` turns one raw item value into attributes, e.g. a lumi button resource value
+  ``2`` into ``{"button": 2, "action": "double"}``.
+* :func:`event_types` lists every ``action`` value a converter can produce, for HA event
+  entities and device triggers.
+* :func:`build_entities` turns a profile into :class:`unihome.core.entities.EntityDesc` rows.
+"""
+from __future__ import annotations
+
+import struct
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from unihome.core.entities import EntityDesc, EventRef, Platform, PropRef
+
+from .catalog import Conv, MiRef, Profile, parse_mi
+
+UNKNOWN = "unknown"
+BUTTON = {1: "single", 2: "double", 3: "triple", 4: "quadruple", 5: "quintuple",
+          16: "hold", 17: "release", 18: "shake", 128: "many"}
+BUTTON_BOTH = {4: "single", 5: "double", 6: "triple", 16: "hold", 17: "release"}
+CUBE_ACTIONS = ("shake", "wakeup", "fall", "tap", "slide", "flip180", "flip90", "rotate")
+VIBRATION_ACTIONS = ("vibration", "tilt", "drop")
+TOOTHBRUSH_ACTIONS = ("start", "finish")
+KETTLE_STATES = {0: "idle", 1: "heat", 2: "cool_down", 3: "warm_up"}
+FINGER_RESULTS = ("match_successful", "match_failed", "timeout", "low_quality",
+                  "insufficient_area", "skin_too_dry", "skin_too_wet")
+DOOR_ACTIONS = ("open", "close", "timeout", "knock", "pry", "stuck")
+LOCK_ACTIONS = {0: "unlock_outside", 1: "lock", 2: "anti_lock_on", 3: "anti_lock_off",
+                4: "unlock_inside", 5: "lock_inside", 6: "child_lock_on", 7: "child_lock_off",
+                8: "lock_outside", 15: "abnormal"}
+LOCK_ACTIONS2 = {1: "lock", 2: "unlock", 3: "lock_outside", 8: "enable_away", 9: "disable_away",
+                 10: "add_object", 11: "delete_object", 12: "add_object", 13: "delete_object"}
+
+# converter classes whose decode yields an ``action`` (event entity, device triggers)
+ACTION_CONVS = {
+    "ButtonConv", "VibrationConv", "TiltAngleConv", "ZLumiCubeMain", "ZLumiCubeRotate",
+    "BLEToothbrush", "BLEFinger", "BLEDoor", "BLELock", "BLELockAction", "BLELockError",
+    "BLELockDoorbell", "LockActionConv",
+}
+
+# res names the old lumi firmware uses for the cube (the upstream spec decodes the cube from
+# ZCL; on lumi firmware the same values arrive as these resources)
+CUBE_MAIN_RES = "13.1.85"
+CUBE_ROTATE_RES = "0.3.85"
+
+
+def _num(v: Any) -> float | int | None:
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, (int, float)):
+        return v
+    if isinstance(v, str):
+        try:
+            return int(v, 0) if v.strip().lstrip("-").isdigit() else float(v)
+        except ValueError:
+            return None
+    return None
+
+
+def _round(v: float, r: Any) -> float | int:
+    if r is None:
+        return v
+    return round(v, int(r) or None)
+
+
+def _hexbytes(v: Any) -> bytes | None:
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v)
+    if isinstance(v, str):
+        try:
+            return bytes.fromhex(v)
+        except ValueError:
+            return None
+    return None
+
+
+def _button(conv: Conv, value: Any) -> dict[str, Any]:
+    out = {conv.attr: value}
+    if conv.attr == "button":
+        out["action"] = BUTTON.get(value, UNKNOWN)
+    elif conv.attr.startswith("button_both"):
+        out["action"] = f"{conv.attr}_{BUTTON_BOTH.get(value, UNKNOWN)}"
+    elif conv.attr.startswith("button"):
+        out["action"] = f"{conv.attr}_{BUTTON.get(value, UNKNOWN)}"
+    return out
+
+
+def _cube(value: Any) -> dict[str, Any]:
+    v = _num(value)
+    if not isinstance(v, int):
+        return {}
+    if v == 0:
+        return {"action": "shake"}
+    if v == 2:
+        return {"action": "wakeup"}
+    if v == 3:
+        return {"action": "fall"}
+    if v & 0x200:
+        return {"action": "tap", "side": v & 0b111}
+    if v & 0x100:
+        return {"action": "slide", "side": v & 0b111}
+    if v & 0x80:
+        return {"action": "flip180", "side": v & 0b111}
+    if v & 0x40:
+        return {"action": "flip90", "from_side": (v >> 3) & 0b111, "to_side": v & 0b111}
+    return {}
+
+
+def _bat_volt(conv: Conv, value: Any) -> dict[str, Any]:
+    v = _num(value)
+    if v is None:
+        return {}
+    lo, hi = conv.params.get("min", 2700), conv.params.get("max", 3200)
+    pct = 0 if v <= lo else 100 if v >= hi else int(100.0 * (v - lo) / (hi - lo))
+    return {"battery_voltage": v, conv.attr: pct}
+
+
+def _math(conv: Conv, value: Any) -> dict[str, Any]:
+    v = _num(value)
+    if v is None:
+        return {}
+    p = conv.params
+    if not (p.get("min", -float("inf")) <= v <= p.get("max", float("inf"))):
+        return {}
+    if p.get("multiply", 1.0) != 1.0:
+        v = v * p["multiply"]
+    return {conv.attr: _round(v, p.get("round"))}
+
+
+def _ble_math(conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if not b:
+        return {}
+    v: float = int.from_bytes(b, "little", signed=bool(conv.params.get("signed")))
+    if conv.params.get("multiply", 1.0) != 1.0:
+        v = v * conv.params["multiply"]
+    return {conv.attr: _round(v, conv.params.get("round"))}
+
+
+def _ble_float(conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if b is None or len(b) != 4:
+        return {}
+    return {conv.attr: _round(struct.unpack("<f", b)[0], conv.params.get("round"))}
+
+
+def _ble_door(conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if not b or b[0] >= len(DOOR_ACTIONS):
+        return {}
+    out: dict[str, Any] = {"action": f"door_{DOOR_ACTIONS[b[0]]}", "action_id": b[0]}
+    if b[0] in (0, 1):
+        out["contact"] = b[0] == 0
+    if len(b) >= 5:
+        out["timestamp"] = int.from_bytes(b[1:5], "little")
+    return out
+
+
+def _ble_finger(conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if not b or len(b) < 5:
+        return {}
+    res = int.from_bytes(b[4:], "little")
+    if res >= len(FINGER_RESULTS):
+        return {}
+    return {"action": f"fingerprint_{FINGER_RESULTS[res]}", "key_id": int.from_bytes(b[:4], "little")}
+
+
+def _ble_lock(conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if not b or len(b) < 5:
+        return {}
+    act, method = b[0] & 0x0F, b[0] >> 4
+    if act not in LOCK_ACTIONS:
+        return {}
+    return {"action": LOCK_ACTIONS[act], "method_id": method,
+            "key_id": int.from_bytes(b[1:5], "little") & (0xFFFF if method else 0xFFFFFFFF)}
+
+
+def _ble_lock_action(conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if not b or len(b) != 9 or b[2] not in LOCK_ACTIONS2:
+        return {}
+    return {"action": LOCK_ACTIONS2[b[2]], "method_id": b[1],
+            "key_id": int.from_bytes(b[3:5], "little"), "timestamp": int.from_bytes(b[5:9], "little")}
+
+
+def _lock_action(conv: Conv, value: Any) -> dict[str, Any]:
+    m = conv.params.get("map") or {}
+    a = conv.attr
+    if a in ("lock_control", "door_state", "lock_state"):
+        return {"action": "lock", a: m.get(value)}
+    if a == "key_id":
+        return {"action": "lock", a: value}
+    if a == "alarm":
+        v = m.get(value)
+        return {"action": "doorbell"} if v == "doorbell" else {"action": "alarm", a: v}
+    if a.endswith("_wrong"):
+        return {"action": "error", "error": a, a: value}
+    if a in ("error", "method"):
+        return {a: m.get(value)}
+    return {a: value}
+
+
+_DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
+    "BoolConv": lambda c, v: {c.attr: bool(v)},
+    "ConstConv": lambda c, v: {c.attr: c.params.get("value")},
+    "MapConv": lambda c, v: {c.attr: c.params["map"][v]} if v in (c.params.get("map") or {}) else {},
+    "BLEMapConv": lambda c, v: {c.attr: c.params["map"][v]} if v in (c.params.get("map") or {}) else {},
+    "MathConv": _math,
+    "MaskConv": lambda c, v: {c.attr: bool(int(v) & int(c.params.get("mask", 0)))},
+    "BrightnessConv": lambda c, v: {c.attr: v / float(c.params.get("max", 100.0)) * 255.0},
+    "ColorTempKelvin": lambda c, v: {c.attr: int(1000000.0 / v)} if v else {},
+    "RGBColor": lambda c, v: {c.attr: ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF)},
+    "BatVoltConv": _bat_volt,
+    "ButtonConv": _button,
+    "VibrationConv": lambda c, v: {c.attr: v, **({"action": "vibration"} if v == 1 else
+                                              {"action": "drop"} if v == 3 else {})},
+    "TiltAngleConv": lambda c, v: {"action": "tilt", "angle": v, "vibration": 2},
+    "ClimateTempConv": lambda c, v: {c.attr: v if v < 255 else 0},
+    "LockConv": lambda c, v: {c.attr: not bool(int(v) & int(c.params.get("mask", 0)))},
+    "LockActionConv": _lock_action,
+    "ZLumiCubeMain": lambda c, v: _cube(v),
+    "ZLumiCubeRotate": lambda c, v: {"action": "rotate", "angle": round(_num(v) or 0)},
+    "BLEByteConv": lambda c, v: {c.attr: int(v[:2], 16)} if isinstance(v, str) and len(v) >= 2 else {},
+    "BLEMathConv": _ble_math,
+    "BLEFloatConv": _ble_float,
+    "BLETempHumi": lambda c, v: (lambda b: {
+        "temperature": int.from_bytes(b[:2], "little", signed=True) / 10.0,
+        "humidity": int.from_bytes(b[2:], "little") / 10.0} if b and len(b) == 4 else {})(_hexbytes(v)),
+    "BLEToothbrush": lambda c, v: (lambda b: ({"action": "start", "counter": b[1]} if b[0] == 0 else
+                                              {"action": "finish", "score": b[1]}) if b and len(b) >= 2
+                                   else {})(_hexbytes(v)),
+    "BLEKettle": lambda c, v: (lambda b: {"power": bool(b[0]), "state": KETTLE_STATES.get(b[0], UNKNOWN),
+                                          "temperature": b[1]} if b and len(b) >= 2 else {})(_hexbytes(v)),
+    "BLEDoor": _ble_door,
+    "BLEFinger": _ble_finger,
+    "BLELock": _ble_lock,
+    "BLELockAction": _ble_lock_action,
+    "BLELockError": lambda c, v: {"action": "error"},
+    "BLELockDoorbell": lambda c, v: {"action": "doorbell"},
+}
+
+
+def decode(conv: Conv, value: Any) -> dict[str, Any]:
+    """Attributes produced by one raw value. Bad values give ``{}``, never an exception."""
+    fn = _DECODERS.get(conv.conv)
+    try:
+        return fn(conv, value) if fn else {conv.attr: value}
+    except Exception:
+        return {}
+
+
+def encode(conv: Conv, value: Any) -> Any:
+    """Inverse of :func:`decode` for writable converters (raw value to send)."""
+    p = conv.params
+    if conv.conv == "BoolConv":
+        return int(bool(value))
+    if conv.conv == "MapConv":
+        for k, v in (p.get("map") or {}).items():
+            if v == value:
+                return k
+        return value
+    if conv.conv == "MathConv" and p.get("multiply", 1.0) != 1.0:
+        return value / p["multiply"]
+    if conv.conv == "BrightnessConv":
+        return int(round(value / 255.0 * float(p.get("max", 100.0))))
+    return value
+
+
+def event_types(conv: Conv) -> list[str]:
+    """Every ``action`` value ``conv`` can produce."""
+    c, a = conv.conv, conv.attr
+    if c == "ButtonConv":
+        if a == "button":
+            return [v for v in BUTTON.values()]
+        if a.startswith("button_both"):
+            return [f"{a}_{v}" for v in BUTTON_BOTH.values()]
+        if a.startswith("button"):
+            return [f"{a}_{v}" for v in BUTTON.values()]
+        return []
+    if c in ("VibrationConv", "TiltAngleConv"):
+        return list(VIBRATION_ACTIONS)
+    if c == "ZLumiCubeMain":
+        return [x for x in CUBE_ACTIONS if x != "rotate"]
+    if c == "ZLumiCubeRotate":
+        return ["rotate"]
+    if c == "ConstConv" and _is_event_mi(conv):
+        v = conv.params.get("value")
+        if a == "action":
+            return [str(v)] if v is not None else []
+        return [a] if v is True else []   # e.g. motion detected (2.e.1 -> motion=True)
+    if c == "BLEMapConv" and a == "action":
+        return [str(v) for v in (conv.params.get("map") or {}).values()]
+    if c == "MapConv" and a == "action":
+        return [str(v) for v in (conv.params.get("map") or {}).values()]
+    if c == "BLEToothbrush":
+        return list(TOOTHBRUSH_ACTIONS)
+    if c == "BLEDoor":
+        return [f"door_{x}" for x in DOOR_ACTIONS]
+    if c == "BLEFinger":
+        return [f"fingerprint_{x}" for x in FINGER_RESULTS]
+    if c == "BLELock":
+        return list(dict.fromkeys(LOCK_ACTIONS.values()))
+    if c == "BLELockAction":
+        return list(dict.fromkeys(LOCK_ACTIONS2.values()))
+    if c == "BLELockError":
+        return ["error"]
+    if c == "BLELockDoorbell":
+        return ["doorbell"]
+    if c == "LockActionConv":
+        return ["lock", "alarm", "doorbell", "error"]
+    return []
+
+
+def _is_event_mi(conv: Conv) -> bool:
+    ref = parse_mi(conv.mi)
+    return ref is not None and ref.kind == "event"
+
+
+def is_action(conv: Conv) -> bool:
+    if conv.conv in ACTION_CONVS or (conv.attr == "action" and conv.mi is not None):
+        return True
+    return conv.conv == "ConstConv" and _is_event_mi(conv) and conv.params.get("value") is True
+
+
+def event_action(conv: Conv) -> str | None:
+    """The fixed action name of a MIoT-event ``ConstConv`` (``None`` for other converters)."""
+    if conv.conv != "ConstConv" or not _is_event_mi(conv):
+        return None
+    ts = event_types(conv)
+    return ts[0] if ts else None
+
+
+def effective_mi(conv: Conv) -> Any:
+    """``conv.mi``, filling in the lumi resource for the cube converters (ZCL upstream)."""
+    if conv.mi is None and conv.conv == "ZLumiCubeMain":
+        return CUBE_MAIN_RES
+    if conv.mi is None and conv.conv == "ZLumiCubeRotate":
+        return CUBE_ROTATE_RES
+    return conv.mi
+
+
+# ------------------------------------------------------------------ entity sets
+
+SENSOR_CLASSES: dict[str, tuple[str | None, str | None, str | None]] = {
+    # attr: (device_class, unit, state_class)
+    "temperature": ("temperature", "°C", "measurement"),
+    "chip_temperature": ("temperature", "°C", "measurement"),
+    "humidity": ("humidity", "%", "measurement"),
+    "battery": ("battery", "%", "measurement"),
+    "battery_voltage": ("voltage", "mV", "measurement"),
+    "voltage": ("voltage", "V", "measurement"),
+    "current": ("current", "A", "measurement"),
+    "power": ("power", "W", "measurement"),
+    "energy": ("energy", "kWh", "total_increasing"),
+    "illuminance": ("illuminance", "lx", "measurement"),
+    "pressure": ("pressure", "hPa", "measurement"),
+    "co_two": ("carbon_dioxide", "ppm", "measurement"),
+    "eco_two": ("carbon_dioxide", "ppm", "measurement"),
+    "formaldehyde": (None, "mg/m³", "measurement"),
+    "tvoc": ("volatile_organic_compounds_parts", "ppb", "measurement"),
+    "moisture": ("moisture", "%", "measurement"),
+    "conductivity": ("conductivity", "µS/cm", "measurement"),
+    "weight": ("weight", "kg", "measurement"),
+    "distance": ("distance", "m", "measurement"),
+    "idle_time": ("duration", "s", None),
+    "no_one_duration": ("duration", "min", None),
+    "has_someone_duration": ("duration", "min", None),
+    "smoke_density": (None, None, "measurement"),
+    "gas_density": (None, None, "measurement"),
+    "heart_rate": (None, "bpm", "measurement"),
+}
+BINARY_CLASSES: dict[str, tuple[str | None, bool]] = {
+    # attr: (device_class, invert)  -- upstream convention: on = open / wet / detected
+    "contact": ("door", False),
+    "door": ("door", False),
+    "motion": ("motion", False),
+    "occupancy": ("occupancy", False),
+    "moisture": ("moisture", False),
+    "water_leak": ("moisture", False),
+    "smoke": ("smoke", False),
+    "gas": ("gas", False),
+    "battery_low": ("battery", False),
+    "battery_charging": ("battery_charging", False),
+    "light": ("light", False),
+    "lock": ("lock", False),
+    "tamper": ("tamper", False),
+    "plug_detection": ("plug", False),
+    "power": ("power", False),
+    "fault": ("problem", False),
+}
+_SIMPLE = {"switch": Platform.SWITCH, "sensor": Platform.SENSOR, "binary_sensor": Platform.BINARY_SENSOR,
+           "select": Platform.SELECT, "number": Platform.NUMBER, "button": Platform.BUTTON,
+           "text": Platform.TEXT}
+
+
+def _prop_ref(conv: Conv) -> PropRef | None:
+    ref = parse_mi(effective_mi(conv))
+    if ref is None or ref.kind not in ("lumi", "prop"):
+        return None
+    return PropRef(ref.siid, ref.iid)
+
+
+def event_ref(ref: MiRef | None) -> EventRef | None:
+    """Where an action of ``ref`` lands: MIoT events keep their ids; a lumi resource uses its
+    synthetic key; a MiBeacon object uses service ``0`` and the object id."""
+    if ref is None:
+        return None
+    if ref.kind in ("event", "event_arg"):
+        return EventRef(ref.siid, ref.iid)
+    if ref.kind in ("lumi", "prop"):
+        return EventRef(ref.siid, ref.iid)
+    if ref.kind == "mibeacon":
+        return EventRef(0, ref.iid)
+    return None
+
+
+def _title(attr: str) -> str:
+    return attr.replace("_", " ").strip().capitalize() or "Value"
+
+
+def _entity_opts(conv: Conv) -> tuple[dict[str, Any], bool]:
+    e = conv.entity or {}
+    opts: dict[str, Any] = {"xg3": conv.conv}
+    if e.get("category") in ("config", "diagnostic"):
+        opts["entity_category"] = e["category"]
+    if e.get("lazy"):
+        opts["lazy"] = True
+    if e.get("icon"):
+        opts["icon"] = e["icon"]
+    return opts, e.get("enabled") is False
+
+
+def action_entity(profile: Profile, key: str = "action") -> EntityDesc | None:
+    """One event entity gathering every action converter of a profile."""
+    types: list[str] = []
+    events: dict[str, EventRef] = {}
+    event_map: dict[str, list[str]] = {}
+    for conv in profile.spec:
+        if not is_action(conv):
+            continue
+        ref = event_ref(parse_mi(effective_mi(conv)))
+        if ref is None:
+            continue
+        ts = event_types(conv)
+        if not ts:
+            continue
+        tag = f"{ref.siid}.{ref.eiid}"
+        if tag not in event_map:
+            events["event" if not events else f"e{len(events)}"] = ref
+        event_map.setdefault(tag, [])
+        for t in ts:
+            if t not in event_map[tag]:
+                event_map[tag].append(t)
+            if t not in types:
+                types.append(t)
+    if not types:
+        return None
+    first = next(iter(events.values()))
+    return EntityDesc(Platform.EVENT, key, "Action", first.siid, events=events,
+                      options={"event_types": types, "event_map": event_map, "event_type": types[0]})
+
+
+def build_entities(profile: Profile) -> list[EntityDesc]:
+    """HA entity descriptions for one catalog profile.
+
+    Values of lumi resources reach the bus already decoded (see :mod:`.zigbee`), so their
+    entities read them as is. MIoT-addressed items keep raw spec values.
+    """
+    out: list[EntityDesc] = []
+    seen: set[str] = set()
+    by_attr: dict[str, Conv] = {}
+    for conv in profile.spec:
+        by_attr.setdefault(conv.attr, conv)
+    for conv in profile.spec:
+        dom = conv.domain
+        if not dom or conv.attr in seen or conv.attr == "action":
+            continue
+        ref = _prop_ref(conv)
+        opts, disabled = _entity_opts(conv)
+        ent: EntityDesc | None = None
+        if dom == "light" and ref is not None:
+            ent = EntityDesc(Platform.LIGHT, conv.attr, _title(conv.attr), ref.siid, props={"on": ref},
+                             options=opts, primary=True)
+            b, ct = by_attr.get("brightness"), by_attr.get("color_temp")
+            if b is not None and (bref := _prop_ref(b)) is not None:
+                ent.props["brightness"] = bref
+                ent.options["brightness_range"] = (0, 255) if b.conv == "BrightnessConv" and \
+                    is_lumi(b) else (1, int(b.params.get("max", 100)))
+            if ct is not None and (cref := _prop_ref(ct)) is not None:
+                ent.props["color_temp"] = cref
+                ent.options["color_temp_kelvin"] = (int(ct.params.get("mink", 2700)),
+                                                    int(ct.params.get("maxk", 6500)))
+        elif dom == "cover" and ref is not None:
+            motor = {v: k for k, v in (conv.params.get("map") or {}).items() if v in ("open", "close", "stop")}
+            ent = EntityDesc(Platform.COVER, conv.attr, _title(conv.attr), ref.siid, props={"motor": ref},
+                             device_class="curtain", options={**opts, "motor_values": motor}, primary=True)
+            for role in ("position", "target_position"):
+                c = by_attr.get(role)
+                if c is not None and (pref := _prop_ref(c)) is not None:
+                    ent.props[role] = pref
+        elif dom in _SIMPLE and ref is not None:
+            plat = _SIMPLE[dom]
+            dc = unit = None
+            if plat is Platform.SENSOR:
+                dc, unit, sc = SENSOR_CLASSES.get(conv.attr, (None, None, None))
+                if sc and not isinstance(conv.params.get("map"), dict):
+                    opts["state_class"] = sc
+                if isinstance(conv.params.get("map"), dict):
+                    dc, unit = "enum", None
+            elif plat is Platform.BINARY_SENSOR:
+                dc, inv = BINARY_CLASSES.get(conv.attr, (None, False))
+                opts["invert"] = inv
+            elif plat is Platform.NUMBER:
+                for k in ("min", "max", "step"):
+                    if k in conv.params:
+                        opts[k] = conv.params[k]
+            if isinstance(conv.params.get("map"), dict) and plat in (Platform.SELECT, Platform.SENSOR):
+                if is_lumi(conv):
+                    # lumi values are decoded to the labels already
+                    opts["values"] = {v: str(v) for v in conv.params["map"].values()}
+                else:
+                    opts["values"] = {k: str(v) for k, v in conv.params["map"].items()}
+            ent = EntityDesc(plat, conv.attr, _title(conv.attr), ref.siid, props={"value": ref},
+                             device_class=dc, unit=unit, options=opts,
+                             primary=plat is Platform.SWITCH and conv.attr in ("plug", "outlet", "switch",
+                                                                               "channel_1"))
+        if ent is None:
+            continue
+        ent.disabled = disabled
+        seen.add(conv.attr)
+        out.append(ent)
+    act = action_entity(profile)
+    if act is not None:
+        out.append(act)
+    # one primary entity at most
+    prim = False
+    for e in out:
+        if e.primary:
+            e.primary, prim = not prim, True
+    return out
+
+
+def is_lumi(conv: Conv) -> bool:
+    ref = parse_mi(effective_mi(conv))
+    return ref is not None and ref.kind == "lumi"
+
+
+def platforms(entities: Iterable[EntityDesc]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for e in entities:
+        out[e.platform.value] = out.get(e.platform.value, 0) + 1
+    return out

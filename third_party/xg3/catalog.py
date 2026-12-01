@@ -1,0 +1,227 @@
+"""Extract a JSON device catalog from the vendored XG3 ``devices.py`` (UniHome original code).
+
+The vendored upstream file (``upstream/core/devices.py``, MIT, see ``NOTICE.md``) is never
+imported: it needs zigpy and XG3's runtime. This module reads it with :mod:`ast`, resolves the
+constant names from the vendored ``converters/const.py`` and writes a plain-data catalog::
+
+    .venv/bin/python third_party/xg3/catalog.py            # rewrite the shipped JSON
+    .venv/bin/python third_party/xg3/catalog.py --check    # exit 1 if the JSON is stale
+
+The JSON lands in ``unihome/transports/gateway_root/converters/data/xg3_devices.json`` so it
+ships inside the ``unihome`` package. UniHome's own interpreters
+(:mod:`unihome.transports.gateway_root.converters.catalog`, :mod:`unihome.ble.catalog`) read it.
+
+Value encoding in the JSON:
+
+* a dict literal with non-string keys (``MapConv(map={0: "off"})``) -> ``{"$map": [[k, v], ...]}``
+* a name that is not a known constant -> ``{"$name": "NAME"}``
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+UPSTREAM = HERE / "upstream" / "core"
+DEVICES_PY = UPSTREAM / "devices.py"
+CONST_PY = UPSTREAM / "converters" / "const.py"
+OUT = ROOT / "unihome" / "transports" / "gateway_root" / "converters" / "data" / "xg3_devices.json"
+
+UPSTREAM_REPO = "AlexxIT/XiaomiGateway3"
+UPSTREAM_PATH = "custom_components/xiaomi_gateway3/core/devices.py"
+UPSTREAM_COMMIT = "65f7249901803b40ef0c58e717754f5220c9f273"
+
+# section label <- first words of the comment that precedes each ``DEVICES (+)= [...]``
+SECTIONS: tuple[tuple[str, str], ...] = (
+    ("Gateways", "gateway"),
+    ("Zigbee (lumi spec)", "zigbee_lumi"),
+    ("Zigbee (miot)", "zigbee_miot"),
+    ("relays and switches", "zigbee_relay"),
+    ("3rd party zigbee", "zigbee_3rd"),
+    ("Xiaomi BLE MiBeacon only", "ble"),
+    ("Xiaomi BLE MiBeacon2", "ble_miot"),
+    ("Mesh groups", "mesh_group"),
+    ("Mesh", "mesh"),
+    ("Matter", "matter"),
+)
+META_KEYS = {"spec", "ttl", "support", "default"}
+
+
+class _Unresolved(Exception):
+    pass
+
+
+def _consts(path: Path) -> dict[str, Any]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    out: dict[str, Any] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            try:
+                out[node.targets[0].id] = _value(node.value, out)
+            except _Unresolved:
+                continue
+    return out
+
+
+def _value(node: ast.AST, names: dict[str, Any]) -> Any:
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in names:
+            return names[node.id]
+        if node.id in ("True", "False", "None"):
+            return {"True": True, "False": False, "None": None}[node.id]
+        return {"$name": node.id}
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return [_value(e, names) for e in node.elts]
+    if isinstance(node, ast.Dict):
+        keys = [_value(k, names) if k is not None else None for k in node.keys]
+        vals = [_value(v, names) for v in node.values]
+        if all(isinstance(k, str) for k in keys):
+            return dict(zip(keys, vals))
+        return {"$map": [[k, v] for k, v in zip(keys, vals)]}
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        v = _value(node.operand, names)
+        if isinstance(v, (int, float)):
+            return -v if isinstance(node.op, ast.USub) else v
+    if isinstance(node, ast.BinOp):
+        a, b = _value(node.left, names), _value(node.right, names)
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            ops = {ast.Add: lambda: a + b, ast.Sub: lambda: a - b, ast.Mult: lambda: a * b,
+                   ast.LShift: lambda: a << b, ast.BitOr: lambda: a | b, ast.Div: lambda: a / b}
+            fn = ops.get(type(node.op))
+            if fn is not None:
+                return fn()
+    raise _Unresolved(ast.dump(node)[:80])
+
+
+def _conv(node: ast.AST, names: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+        return None
+    pos = [_value(a, names) for a in node.args]
+    out: dict[str, Any] = {"conv": node.func.id, "attr": pos[0] if pos else None}
+    if len(pos) > 1:
+        out["domain"] = pos[1]
+    params: dict[str, Any] = {}
+    for kw in node.keywords:
+        if kw.arg is None:
+            continue
+        v = _value(kw.value, names)
+        if kw.arg == "mi":
+            out["mi"] = v
+        elif kw.arg == "domain":
+            out["domain"] = v
+        elif kw.arg == "entity":
+            out["entity"] = v
+        else:
+            params[kw.arg] = v
+    if params:
+        out["params"] = params
+    return out
+
+
+def _section(comments: list[tuple[int, str]], lineno: int) -> str:
+    text = ""
+    for ln, c in comments:
+        if ln >= lineno:
+            break
+        for prefix, _ in SECTIONS:
+            if c.startswith(prefix):
+                text = c
+    for prefix, label in SECTIONS:
+        if text.startswith(prefix):
+            return label
+    return "other"
+
+
+def _kind(section: str, model: Any) -> str:
+    if isinstance(model, int):
+        return {"ble": "ble", "ble_miot": "ble", "mesh": "mesh", "mesh_group": "mesh_group"}.get(section, "ble")
+    if section == "gateway":
+        return "gateway"
+    if section == "matter":
+        return "matter"
+    return "zigbee"
+
+
+def extract(devices_py: Path = DEVICES_PY, const_py: Path = CONST_PY) -> dict[str, Any]:
+    src = devices_py.read_text(encoding="utf-8")
+    names = _consts(const_py)
+    comments = [(i + 1, line[2:].strip()) for i, line in enumerate(src.splitlines()) if line.startswith("# ")]
+    tree = ast.parse(src)
+    devices: list[dict[str, Any]] = []
+    for stmt in tree.body:
+        target = None
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target, value = stmt.targets[0], stmt.value
+        elif isinstance(stmt, ast.AugAssign):
+            target, value = stmt.target, stmt.value
+        if not (isinstance(target, ast.Name) and target.id == "DEVICES" and isinstance(value, ast.List)):
+            continue
+        section = _section(comments, stmt.lineno)
+        for item in value.elts:
+            if not isinstance(item, ast.Dict):
+                continue
+            entry: dict[str, Any] = {"section": section, "models": [], "spec": []}
+            for k, v in zip(item.keys, item.values):
+                key = _value(k, names) if k is not None else None
+                if key == "spec":
+                    for c in getattr(v, "elts", []):
+                        conv = _conv(c, names)
+                        if conv is not None:
+                            entry["spec"].append(conv)
+                elif isinstance(key, str) and key in META_KEYS:
+                    entry[key] = _value(v, names)
+                elif isinstance(key, (str, int)):
+                    info = _value(v, names)
+                    info = info if isinstance(info, list) else []
+                    info = (info + [None, None, None])
+                    entry["models"].append({
+                        "model": key, "kind": _kind(section, key),
+                        "brand": info[0], "name": info[1], "market": info[2],
+                        "alias": [a for a in info[3:] if isinstance(a, str)],
+                    })
+            devices.append(entry)
+    return {
+        "meta": {
+            "source": UPSTREAM_REPO, "path": UPSTREAM_PATH, "commit": UPSTREAM_COMMIT,
+            "license": "MIT, Copyright (c) 2020 AlexxIT; see third_party/xg3/LICENSE.md",
+            "generator": "third_party/xg3/catalog.py",
+        },
+        "devices": devices,
+    }
+
+
+def render(doc: dict[str, Any]) -> str:
+    lines = ['{"meta": ' + json.dumps(doc["meta"], ensure_ascii=False) + ',', '"devices": [']
+    rows = [json.dumps(d, ensure_ascii=False, separators=(",", ":")) for d in doc["devices"]]
+    lines.append(",\n".join(rows))
+    lines.append("]}")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true", help="exit 1 when the shipped JSON is stale")
+    ap.add_argument("--out", type=Path, default=OUT)
+    args = ap.parse_args(argv)
+    text = render(extract())
+    if args.check:
+        same = args.out.exists() and args.out.read_text(encoding="utf-8") == text
+        print("up to date" if same else f"stale: {args.out}")
+        return 0 if same else 1
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(text, encoding="utf-8")
+    doc = json.loads(text)
+    n = sum(len(d["models"]) for d in doc["devices"])
+    print(f"{len(doc['devices'])} entries, {n} models -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
