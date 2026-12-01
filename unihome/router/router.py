@@ -19,6 +19,9 @@ Semantics callers can rely on:
   transport call (last value per key wins). Writes to one device are
   serialised. Reads and actions on a device wait for its pending writes.
 * Identical in-flight ``get_props`` for a device share one transport call.
+* ``pin(did, kind_or_name)`` puts one path first for a device while its circuit
+  is not open, regardless of latency; ``pin(did, None)`` returns the device to
+  automatic choice. An open pinned path falls back to normal order.
 """
 from __future__ import annotations
 
@@ -86,6 +89,7 @@ class TransportRouter:
         self._reads: dict[tuple[str, tuple[PropKey, ...]], asyncio.Task] = {}
         self._open_batch: dict[str, _WriteBatch] = {}   # accepting writes
         self._last_batch: dict[str, _WriteBatch] = {}   # tail of the per-did chain
+        self._pins: dict[str, str] = {}                 # did -> pinned path name
         self._unsub = bus.subscribe(AVAILABILITY, self._on_availability)
 
     # ------------------------------------------------------------ setup
@@ -101,6 +105,37 @@ class TransportRouter:
 
     def name_of(self, t: Transport) -> str:
         return self._names[id(t)]
+
+    def _resolve_path(self, did: str, which: TransportKind | str) -> Transport:
+        reach = [t for t in self._transports if self._reaches(t, did)]
+        if isinstance(which, TransportKind):
+            hits = [t for t in reach if t.kind is which]
+        else:
+            hits = [t for t in reach if self.name_of(t) == which]
+            if not hits:
+                hits = [t for t in reach if t.kind.value == which]
+        if not hits:
+            label = which.value if isinstance(which, TransportKind) else which
+            raise ValueError(f"no path {label!r} can reach {did}")
+        return hits[0]
+
+    def pin(self, did: str, which: TransportKind | str | None) -> str | None:
+        """Pin ``did`` to one path, or unpin it with ``None``.
+
+        ``which`` is a ``TransportKind``, a kind value (``"miio_lan"``) or a
+        path name from ``name_of`` (``"miio_lan#2"``). The path must reach the
+        device now, else ``ValueError``. Returns the pinned path name, or None.
+        Sync and I/O-free.
+        """
+        if which is None or which == "":
+            self._pins.pop(did, None)
+            return None
+        name = self.name_of(self._resolve_path(did, which))
+        self._pins[did] = name
+        return name
+
+    def pinned(self, did: str) -> str | None:
+        return self._pins.get(did)
 
     async def start(self) -> None:
         res = await asyncio.gather(*(t.start() for t in self._transports), return_exceptions=True)
@@ -167,13 +202,7 @@ class TransportRouter:
     # ------------------------------------------------------------ ordering
     def candidates(self, did: str) -> list[Transport]:
         """Ordered paths for ``did``; open circuits go last."""
-        reach: list[Transport] = []
-        for t in self._transports:
-            try:
-                if t.can_reach(did):
-                    reach.append(t)
-            except Exception:
-                _LOG.warning("can_reach failed on %s", self.name_of(t), exc_info=True)
+        reach = [t for t in self._transports if self._reaches(t, did)]
         idx = {id(t): i for i, t in enumerate(self._transports)}
         reach.sort(key=lambda t: (self._priority(t), idx[id(t)]))
 
@@ -193,7 +222,20 @@ class TransportRouter:
                     best, rb = c, rc
             ordered.append(best)
             remaining = [t for t in remaining if t is not best]
+        pin = self._pins.get(did)
+        if pin is not None:
+            for i, t in enumerate(ordered):
+                if self.name_of(t) == pin:
+                    ordered.insert(0, ordered.pop(i))
+                    break
         return ordered + blocked
+
+    def _reaches(self, t: Transport, did: str) -> bool:
+        try:
+            return bool(t.can_reach(did))
+        except Exception:
+            _LOG.warning("can_reach failed on %s", self.name_of(t), exc_info=True)
+            return False
 
     def _hedge_delay(self, t: Transport, did: str) -> float:
         c = self.config
@@ -518,12 +560,15 @@ class TransportRouter:
 
         ``dids`` defaults to every device the router has routed so far.
         ``{did: {"path": name | None, "kind": str | None, "p50_ms", "p95_ms",
-        "circuit": "closed"|"open"|"half_open"|None, "fallbacks": [names]}}``.
+        "circuit": "closed"|"open"|"half_open"|None, "fallbacks": [names],
+        "pinned": name | None}}``. Pinned devices are always included.
         Sync and I/O-free, safe to call from a web handler.
         """
         if dids is None:
             seen: dict[str, None] = {}
             for _, d in list(self._path_stats) + list(self._breakers):
+                seen.setdefault(d, None)
+            for d in self._pins:
                 seen.setdefault(d, None)
             dids = seen
         out: dict[str, dict[str, Any]] = {}
@@ -539,6 +584,7 @@ class TransportRouter:
                 "p95_ms": ps.p95() if ps else None,
                 "circuit": (br.state.value if br else BreakerState.CLOSED.value) if best else None,
                 "fallbacks": [self.name_of(t) for t in cands[1:]],
+                "pinned": self._pins.get(did),
             }
         return out
 
