@@ -838,23 +838,26 @@ class MqttClient:
     async def _run(self) -> None:
         while not self._stopping:
             err: BaseException | None = None
+            connect_err = False
             try:
                 await self._connect_once()
             except asyncio.CancelledError:
                 raise
             except ConnectRefused as e:
                 err = e
+                connect_err = True
                 if e.auth_failed and self.on_auth_failed:
                     await call_maybe_async(self.on_auth_failed)
             except (*LINK_ERRORS, MqttError) as e:
                 err = e
+                connect_err = True
             if err is None:
                 err = await self._serve()
             if err is not None:
                 self.last_exception = err
                 self.last_error = type(err).__name__ + (
                     f": {err}" if isinstance(err, MqttError) else "")
-                if self.session is None and self.on_disconnect:
+                if connect_err and self.on_disconnect:
                     await call_maybe_async(self.on_disconnect, err)
             if self._stopping or not self.reconnect:
                 break
