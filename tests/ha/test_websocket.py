@@ -255,6 +255,18 @@ async def test_root_wizard_detect_plan_execute(hass, harness, ws):
     entry = await harness.setup()
     runner = FakeRunner()
     entry.runtime_data.wizard._runner_factory = lambda method, host: runner
+    from unihome.transports.gateway_root.shell import ShellResult
+
+    class FakeHostRunner:
+        def __init__(self):
+            self.argvs = []
+
+        async def run_argv(self, argv, timeout=30.0):
+            self.argvs.append(tuple(argv))
+            return ShellResult(stdout="ok", exit_code=0)
+
+    host_runner = FakeHostRunner()
+    entry.runtime_data.wizard._host_runner_factory = lambda: host_runner
 
     _, _, det = await ws("unihome/root_detect")
     assert det["gateways"] == [{"did": "77", "host": "192.0.2.50", "model": "lumi.gateway.mgl03",
@@ -272,8 +284,10 @@ async def test_root_wizard_detect_plan_execute(hass, harness, ws):
 
     harness.add(TransportKind.GATEWAY_ROOT)
     _, _, res = await ws("unihome/root_execute", host="192.0.2.50", confirm="I-UNDERSTAND")
-    assert res["executed"] and res["ok"]
-    assert runner.commands and FAKE_TOKEN in runner.commands[0]   # real token only on the device
+    assert res["executed"] and res["ok"], res
+    # real token goes only into the host-side miIO argv, never to the device shell
+    assert host_runner.argvs and any(FAKE_TOKEN in a for argv in host_runner.argvs for a in argv)
+    assert all(FAKE_TOKEN not in c for c in runner.commands)
     assert FAKE_TOKEN not in str(res)
     await hass.async_block_till_done()
     assert entry.options["gateways"][0]["host"] == "192.0.2.50"

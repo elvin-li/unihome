@@ -55,6 +55,12 @@ def _plan_dict(plan: Any) -> dict[str, Any]:
     }
 
 
+def _default_host_runner():
+    from unihome.transports.gateway_root.root import LocalExecRunner
+
+    return LocalExecRunner()
+
+
 class RootWizard:
     def __init__(self, devices: Callable[[], list[Any]], *,
                  manager_factory: Callable[[], Any] = _root_manager,
@@ -62,6 +68,7 @@ class RootWizard:
         self._devices = devices
         self._manager_factory = manager_factory
         self._runner_factory = runner_factory
+        self._host_runner_factory: Callable[[], Any] = _default_host_runner
 
     def _find(self, host: str, model: str | None) -> Any:
         from unihome.core.types import DeviceInfo
@@ -99,7 +106,8 @@ class RootWizard:
         if runner is None:
             raise WizardError("manual_only", "this plan has no automatic steps; follow it by hand")
         _LOG.warning("root plan execution confirmed by the user (%s)", plan.model_class)
-        res = await mgr.enable(device, dry_run=False, confirm=confirm, runner=runner)
+        res = await mgr.enable(device, dry_run=False, confirm=confirm, runner=runner,
+                               host_runner=self._host_runner_factory())
         return {
             "executed": bool(res.executed),
             "ok": bool(res.executed and res.message == "ok"),
