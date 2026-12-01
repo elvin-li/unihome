@@ -12,13 +12,22 @@
       "reauth_confirm": {
         "title": "重新登录小米账号",
         "description": "小米云不再接受已保存的登录。请用米家 App 扫描下面的二维码并在 App 里确认，然后点提交。这期间本地设备照常工作。\n\n![二维码]({qr})\n\n手边没有摄像头？在装了米家的手机上打开 {url}。"
+      },
+      "cloud_qr": {
+        "title": "用米家扫码登录",
+        "description": "用米家 App 扫描下面的二维码并在 App 里确认，然后点提交。\n\n![二维码]({qr})\n\n手边没有相机？在装了米家的手机上打开 {url}。也可以勾选“稍后登录”，以后在 UniHome 面板里登录。",
+        "data": {
+          "region": "账号服务器地区",
+          "skip_login": "稍后在面板里登录"
+        }
       }
     },
     "error": {
       "invalid_mode": "请选择一个选项。",
       "scan_pending": "还没有确认。请扫码并在米家里确认后再点提交。",
       "qr_expired": "二维码已过期，已换成新的。",
-      "login_failed": "登录没有成功，已换成新的二维码。"
+      "login_failed": "登录没有成功，已换成新的二维码。",
+      "cannot_connect": "连不上小米账号服务器。检查地区，或勾选“稍后在面板里登录”。"
     },
     "abort": {
       "single_instance_allowed": "UniHome 已经添加过了，请打开侧边栏的 UniHome 面板。",
@@ -40,8 +49,18 @@
   "selector": {
     "mode": {
       "options": {
-        "cloud": "米家账号登录（在面板里扫码）:自动导入设备、房间和密钥",
+        "cloud": "米家账号登录（下一步扫码）:自动导入设备、房间和密钥",
         "local": "仅本地：不使用云端账号"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "中国大陆",
+        "de": "欧洲",
+        "sg": "新加坡",
+        "us": "美国",
+        "ru": "俄罗斯",
+        "i2": "印度"
       }
     }
   },

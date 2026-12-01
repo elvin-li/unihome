@@ -12,13 +12,22 @@
       "reauth_confirm": {
         "title": "Sign in to Xiaomi again",
         "description": "The Xiaomi cloud rejected the saved login. Scan this code with the Mi Home app, confirm in the app, then press Submit. Local devices keep working meanwhile.\n\n![QR code]({qr})\n\nNo camera at hand? Open {url} on the phone that has Mi Home."
+      },
+      "cloud_qr": {
+        "title": "Sign in with Mi Home",
+        "description": "Scan this code with the Mi Home app, confirm in the app, then press Submit.\n\n![QR code]({qr})\n\nNo camera at hand? Open {url} on the phone that has Mi Home. Or tick \"Sign in later\" and log in from the UniHome panel.",
+        "data": {
+          "region": "Account server region",
+          "skip_login": "Sign in later from the panel"
+        }
       }
     },
     "error": {
       "invalid_mode": "Choose one of the options.",
       "scan_pending": "Not confirmed yet. Scan the code, confirm in Mi Home, then press Submit again.",
       "qr_expired": "The code expired. A new one is shown.",
-      "login_failed": "The login did not go through. A new code is shown."
+      "login_failed": "The login did not go through. A new code is shown.",
+      "cannot_connect": "The Xiaomi account server could not be reached. Check the region, or tick Sign in later."
     },
     "abort": {
       "single_instance_allowed": "UniHome is already set up. Open the UniHome panel in the sidebar.",
@@ -40,8 +49,18 @@
   "selector": {
     "mode": {
       "options": {
-        "cloud": "Xiaomi account login (QR code in the panel): fills in devices, rooms and keys",
+        "cloud": "Xiaomi account login (scan a QR code on the next step): fills in devices, rooms and keys",
         "local": "Local only: no cloud account"
+      }
+    },
+    "region": {
+      "options": {
+        "cn": "China mainland",
+        "de": "Europe",
+        "sg": "Singapore",
+        "us": "United States",
+        "ru": "Russia",
+        "i2": "India"
       }
     }
   },
