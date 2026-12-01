@@ -36,8 +36,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
-from unihome.core.bus import AVAILABILITY, EventBus
-from unihome.core.types import ActionCall, PropKey, PropValue, TransportKind
+from unihome.core.bus import AVAILABILITY, EVENT, PROP, EventBus
+from unihome.core.types import ActionCall, Event, PropKey, PropValue, TransportKind
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .breaker import BreakerState, CircuitBreaker
@@ -100,7 +100,16 @@ class TransportRouter:
         self._open_batch: dict[str, _WriteBatch] = {}   # accepting writes
         self._last_batch: dict[str, _WriteBatch] = {}   # tail of the per-did chain
         self._pins: dict[str, str] = {}                 # did -> pinned path name
-        self._unsub = bus.subscribe(AVAILABILITY, self._on_availability)
+        self._push: dict[tuple[TransportKind, str], tuple[float, int]] = {}  # (kind, did) -> (last, n)
+        self._recent_events: dict[tuple[str, int, int], tuple[float, set]] = {}
+        unsubs = [bus.subscribe(AVAILABILITY, self._on_availability),
+                  bus.subscribe(PROP, self._on_prop),
+                  bus.subscribe(EVENT, self._on_event)]
+
+        def _unsub_all() -> None:
+            for u in unsubs:
+                u()
+        self._unsub = _unsub_all
 
     # ------------------------------------------------------------ setup
     def add_transport(self, t: Transport, *, priority: int | None = None) -> None:
@@ -289,6 +298,7 @@ class TransportRouter:
         sts = {id(t): self._breaker(t, did).state for t in reach}
         pin = self._pins.get(did)
         pinned: list[Transport] = []
+        pushy: list[Transport] = []
         usable: list[Transport] = []
         demoted: list[Transport] = []
         blocked: list[Transport] = []
@@ -303,6 +313,10 @@ class TransportRouter:
                 pinned.append(t)
                 if why is not None:
                     why[id(t)].append("pinned")
+            elif op == "read" and self._push_fresh(t, did):
+                pushy.append(t)
+                if why is not None:
+                    why[id(t)].append("push_fresh")
             elif self._demoted(t, did, op):
                 demoted.append(t)
                 if why is not None:
@@ -310,7 +324,8 @@ class TransportRouter:
             else:
                 usable.append(t)
 
-        ordered = pinned + self._by_latency(usable, did, op, sts, why) \
+        ordered = pinned + self._by_latency(pushy, did, op, sts, why) \
+            + self._by_latency(usable, did, op, sts, why) \
             + self._by_latency(demoted, did, op, sts, why)
         return [(t, sts[id(t)]) for t in ordered + blocked]
 
@@ -340,6 +355,35 @@ class TransportRouter:
             ordered.append(best)
             remaining.remove(best)
         return ordered
+
+    def _push_fresh(self, t: Transport, did: str) -> bool:
+        c = self.config
+        if not c.prefer_push_reads:
+            return False
+        seen = self._push.get((t.kind, did))
+        if seen is None or self._clock() - seen[0] > c.push_fresh_s:
+            return False
+        return self._is_push(t)
+
+    def _is_push(self, t: Transport) -> bool:
+        try:
+            return bool(t.supports_push)
+        except Exception:
+            return False
+
+    def _is_push_source(self, kind: TransportKind) -> bool:
+        """True for a bus source that pushes: a push-capable transport of that kind, or a
+        source that is not a router path at all (BLE adapter, cloud push)."""
+        same = [t for t in self._transports if t.kind is kind]
+        return not same or any(self._is_push(t) for t in same)
+
+    def push_sources(self, did: str) -> list[TransportKind]:
+        """Kinds that pushed state or events for ``did`` within ``push_fresh_s``, newest first.
+        A poller can skip a device that has one. Sync, I/O-free."""
+        now = self._clock()
+        fresh = [(ts, k) for (k, d), (ts, _) in self._push.items()
+                 if d == did and now - ts <= self.config.push_fresh_s]
+        return [k for _, k in sorted(fresh, key=lambda x: -x[0])]
 
     def _reaches(self, t: Transport, did: str) -> bool:
         try:
@@ -696,6 +740,52 @@ class TransportRouter:
                 br.record_success()
             else:
                 br.force_open()
+
+    def _seen_push(self, kind: Any, did: Any) -> float | None:
+        if not isinstance(kind, TransportKind) or not isinstance(did, str):
+            return None
+        if not self._is_push_source(kind):
+            return None                      # e.g. a miio poller publishing what it read
+        now = self._clock()
+        k = (kind, did)
+        prev = self._push.get(k)
+        self._push[k] = (now, (prev[1] if prev else 0) + 1)
+        if len(self._push) > 65536:          # bound memory: drop the oldest half
+            for key, _ in sorted(self._push.items(), key=lambda kv: kv[1][0])[:32768]:
+                del self._push[key]
+        return now
+
+    def _on_prop(self, pv: Any) -> None:
+        if isinstance(pv, PropValue):
+            self._seen_push(pv.source, pv.key.did)
+
+    def _on_event(self, ev: Any) -> None:
+        if not isinstance(ev, Event):
+            return
+        now = self._seen_push(ev.source, ev.did)
+        if now is None:
+            return
+        # lateness of this path against the first path that delivered the same event
+        key = (ev.did, ev.siid, ev.eiid)
+        rec = self._recent_events.get(key)
+        late = 0.0
+        if rec is not None and now - rec[0] <= self.config.event_dup_window:
+            if ev.source in rec[1]:
+                rec = None                   # same path again: a new event
+            else:
+                rec[1].add(ev.source)
+                late = (now - rec[0]) * 1000.0
+        else:
+            rec = None
+        if rec is None:
+            self._recent_events[key] = (now, {ev.source})
+            if len(self._recent_events) > 4096:
+                cut = now - self.config.event_dup_window
+                for k2 in [k2 for k2, v in self._recent_events.items() if v[0] < cut]:
+                    del self._recent_events[k2]
+        s = self._ostats(ev.source.value, ev.did, "event")
+        s.ok += 1
+        s.add_latency(late)
 
     # ------------------------------------------------------------ web panel
     def snapshot(self, dids: Iterable[str] | None = None) -> dict[str, dict[str, Any]]:

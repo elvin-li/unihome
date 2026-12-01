@@ -21,6 +21,12 @@ class RouterConfig:
     demote_min_attempts: int = 5
     failure_memory: float = 60.0
 
+    # push: reads go first to paths that pushed state for the device within push_fresh_s,
+    # since their cache is current and a read there costs no device traffic
+    prefer_push_reads: bool = True
+    push_fresh_s: float = 600.0
+    event_dup_window: float = 2.0       # same event from two paths within this = one event
+
     # per-attempt timeout (seconds); None disables. Per-kind overrides win.
     attempt_timeout: float | None = 10.0
     attempt_timeout_by_kind: dict[TransportKind, float] = field(default_factory=dict)

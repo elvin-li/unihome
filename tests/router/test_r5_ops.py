@@ -74,3 +74,78 @@ async def test_demoted_path_still_used_when_nothing_else_works(bus, clock):
     miio.fail = TransportError
     (pv,) = await r.get_props([KEY])
     assert pv.source is K.XIAOMIHUB
+
+
+# ---------------------------------------------------------------- push preference
+def _push_fake(kind, bus, **kw):
+    from .fakes import FakeTransport
+
+    class PushFake(FakeTransport):
+        @property
+        def supports_push(self):
+            return True
+    return PushFake(kind, bus, **kw)
+
+
+def _mk_push(bus, clock, cfg=None):
+    from unihome.router import TransportRouter
+
+    from .fakes import FakeTransport
+    hub = FakeTransport(K.XIAOMIHUB, bus)               # no push
+    central = _push_fake(K.CENTRAL_MIPS, bus)
+    return TransportRouter([hub, central], bus, config=cfg or RouterConfig(), clock=clock), hub, central
+
+
+def test_push_path_preferred_for_reads_only(bus, clock):
+    from unihome.core.bus import PROP
+    r, hub, central = _mk_push(bus, clock)
+    assert r.candidates("d1", "read") == [hub, central]
+    bus.publish(PROP, PropValue(KEY, 1, source=K.CENTRAL_MIPS))
+    assert r.candidates("d1", "read") == [central, hub]
+    assert r.candidates("d1", "write") == [hub, central]
+    assert r.push_sources("d1") == [K.CENTRAL_MIPS]
+    clock.advance(601)                                  # push went stale
+    assert r.candidates("d1", "read") == [hub, central]
+    assert r.push_sources("d1") == []
+
+
+def test_poll_results_are_not_push(bus, clock):
+    from unihome.core.bus import PROP
+    r, hub, central = _mk_push(bus, clock)
+    bus.publish(PROP, PropValue(KEY, 1, source=K.XIAOMIHUB))  # hub has no push: a poll
+    assert r.push_sources("d1") == []
+    bus.publish(PROP, PropValue(KEY, 1, source=K.BLE))        # not a router path: push
+    assert r.push_sources("d1") == [K.BLE]
+
+
+def test_push_preference_can_be_turned_off(bus, clock):
+    from unihome.core.bus import PROP
+    r, hub, central = _mk_push(bus, clock, RouterConfig(prefer_push_reads=False))
+    bus.publish(PROP, PropValue(KEY, 1, source=K.CENTRAL_MIPS))
+    assert r.candidates("d1", "read") == [hub, central]
+
+
+def test_event_lateness_per_source(bus, clock):
+    from unihome.core.bus import EVENT
+    from unihome.core.types import Event
+    r, hub, central = _mk_push(bus, clock)
+    for _ in range(3):
+        bus.publish(EVENT, Event("d1", 4, 1, source=K.CENTRAL_MIPS))
+        clock.advance(0.2)
+        bus.publish(EVENT, Event("d1", 4, 1, source=K.CLOUD_MQTT))
+        clock.advance(5)
+    ev_c = r._op_stats[("central_mips", "d1", "event")]
+    ev_m = r._op_stats[("cloud_mqtt", "d1", "event")]
+    assert ev_c.ok == 3 and ev_c.p50() == 0.0
+    assert abs(ev_m.p50() - 200.0) < 1e-6
+    bus.publish(EVENT, Event("d1", 4, 1, source=K.CENTRAL_MIPS))
+    bus.publish(EVENT, Event("d1", 4, 1, source=K.CENTRAL_MIPS))   # same path twice: 2 events
+    assert ev_c.p50() == 0.0 and ev_c.ok == 5
+
+
+async def test_stop_unsubscribes_bus(bus, clock):
+    from unihome.core.bus import PROP
+    r, hub, central = _mk_push(bus, clock)
+    await r.stop()
+    bus.publish(PROP, PropValue(KEY, 1, source=K.CENTRAL_MIPS))
+    assert r.push_sources("d1") == []
