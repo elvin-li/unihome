@@ -38,6 +38,7 @@ __all__ = [
     "AqaraPlatform",
     "LumiLanConverter",
     "LumiZigbeeConverter",
+    "UdpLanSocket",
     "UnconfiguredAqaraCloud",
     "lan_key",
     "platform",

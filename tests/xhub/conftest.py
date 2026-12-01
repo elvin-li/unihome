@@ -13,8 +13,8 @@ def _check(addr):
         host = addr[0]
         try:
             ip = ipaddress.ip_address(host)
-        except ValueError:
-            raise AssertionError(f"tests must not resolve/connect to names: {host!r}")
+        except ValueError as exc:
+            raise AssertionError(f"tests must not resolve/connect to names: {host!r}") from exc
         if not ip.is_loopback:
             raise AssertionError(f"tests must not connect to non-loopback {host}")
 

@@ -17,7 +17,8 @@ may be remapped by the core spec engine per model.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from unihome.core.types import Event, PropKey, PropValue, TransportKind
 from unihome.net.jsonwire import loads_object

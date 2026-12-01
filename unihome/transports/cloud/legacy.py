@@ -191,7 +191,7 @@ class LegacyAuth(_SessionOwner):
                         await asyncio.sleep(min(1.0, max(0.0, left)))
                         continue
                     body = _strip(await r.text())
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue  # normal: nobody scanned yet
             except aiohttp.ClientError as e:
                 raise CloudError(f"QR login poll failed: {type(e).__name__}") from e
@@ -272,7 +272,7 @@ class LegacyApi(CloudApi):
                     raise AuthError(f"{path}: session rejected after re-login", status=status)
         except aiohttp.ClientError as e:
             raise CloudError(f"{path}: {type(e).__name__}") from e
-        except asyncio.TimeoutError as e:
+        except TimeoutError as e:
             raise CloudError(f"{path}: timeout") from e
         return body
 

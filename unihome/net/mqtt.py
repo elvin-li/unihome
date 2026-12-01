@@ -54,7 +54,7 @@ _AUTH_ALERTS = ("CERTIFICATE_EXPIRED", "BAD_CERTIFICATE", "UNKNOWN_CA", "CERTIFI
 
 # exceptions that mean "the link is gone"
 LINK_ERRORS: tuple[type[BaseException], ...] = (
-    OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, _ssl.SSLError)
+    OSError, asyncio.IncompleteReadError, TimeoutError, _ssl.SSLError)
 
 
 class MqttError(Exception):
@@ -397,7 +397,7 @@ class MqttSession:
         if not self._closed and send_disconnect:
             try:
                 await asyncio.wait_for(self.send(bytes((DISCONNECT, 0))), 1.0)
-            except (MqttError, asyncio.TimeoutError):
+            except (TimeoutError, MqttError):
                 pass
         self._closed = True
         await self._teardown()
@@ -418,7 +418,7 @@ class MqttSession:
             try:
                 w.close()
                 await asyncio.wait_for(w.wait_closed(), 1.0)
-            except (OSError, asyncio.TimeoutError, _ssl.SSLError, RuntimeError):
+            except (TimeoutError, OSError, _ssl.SSLError, RuntimeError):
                 pass
 
     def _lost(self, exc: BaseException | None) -> None:
@@ -472,7 +472,7 @@ class MqttSession:
         try:
             await self.send(data)
             return await asyncio.wait_for(fut, self.ack_timeout if timeout is None else timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MqttError(f"ack timeout for packet {pid}") from exc
         finally:
             self._pending.pop((kind, pid), None)

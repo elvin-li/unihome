@@ -79,7 +79,7 @@ class XhubConfig:
             raise ValueError("keepalive_s out of range")
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> "XhubConfig":
+    def from_dict(cls, data: dict[str, Any] | None) -> XhubConfig:
         """Build from a (possibly empty) options dict; unknown keys are ignored."""
         data = data or {}
         names = {f for f in cls.__dataclass_fields__}

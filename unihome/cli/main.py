@@ -97,7 +97,7 @@ async def _call(args: argparse.Namespace, method: str, path: str, *,
                     msg = data.get("error") if isinstance(data, dict) else None
                     raise CliError(f"daemon answered {resp.status}: {msg or 'error'}")
                 return data
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+    except (TimeoutError, aiohttp.ClientError, OSError) as exc:
         raise CliError(f"cannot reach daemon at {args.url}: {type(exc).__name__}", EXIT_USAGE) from None
 
 
@@ -168,7 +168,7 @@ GENERIC_PLAN = (
 def build_root_plan(host: str, model: str) -> list[str]:
     """Prefer the gateway_root lane's own plan when installed; otherwise the generic one."""
     try:
-        fn = getattr(importlib.import_module("unihome.transports.gateway_root"), "build_root_plan")
+        fn = importlib.import_module("unihome.transports.gateway_root").build_root_plan
         lines = [str(x) for x in fn(host, model)]
         if lines:
             return lines

@@ -53,7 +53,7 @@ class LinkConfig:
         return self.key.encode("utf-8")
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> "LinkConfig":
+    def from_dict(cls, data: dict[str, Any] | None) -> LinkConfig:
         """Build from ``link_<field>`` keys of a shared options dict; others are ignored."""
         data = data or {}
         names = set(cls.__dataclass_fields__)

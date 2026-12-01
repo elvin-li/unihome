@@ -12,6 +12,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
+from . import badge as bdg
 from . import display as disp
 from . import filters as flt
 from . import stack_adapter as sa
@@ -754,6 +755,7 @@ class UniHomeRuntime:
             row["ip"] = info.ip
         if info.mac:
             row["mac"] = info.mac.upper()
+        row["badge"] = bdg.route_badge(row, self.explain(did))
         bk = self._bindkey(info)
         if bk is not None:
             row["bindkey"] = bk[0]
@@ -769,6 +771,16 @@ class UniHomeRuntime:
             return dict(fn(did) or {})
         except Exception:
             return {}
+
+    def explain(self, did: str) -> Any:
+        """``router.explain(did)`` when the router offers it (lane route), else None."""
+        fn = getattr(self.stack.router, "explain", None)
+        if not callable(fn):
+            return None
+        try:
+            return fn(did)
+        except Exception:
+            return None
 
     def route(self, did: str) -> dict[str, Any]:
         fn = getattr(self.stack.router, "snapshot", None)

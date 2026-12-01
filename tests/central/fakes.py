@@ -33,7 +33,7 @@ class Pki:
     """A fake home CA with one hub cert and one client cert. Values are test-only."""
 
     def __init__(self, hub_cn: str = "mips.1000001.aaaa.1", client_cn: str = "mips.1000001.bbbb.2") -> None:
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         self.ca_key = ec.generate_private_key(ec.SECP256R1())
         self.ca_cert = (x509.CertificateBuilder().subject_name(_name("Fake Test CA"))
                         .issuer_name(_name("Fake Test CA")).public_key(self.ca_key.public_key())
@@ -48,7 +48,7 @@ class Pki:
     def issue(self, cn: str, ca_key=None, ca_cert=None):
         ca_key = ca_key or self.ca_key
         ca_cert = ca_cert or self.ca_cert
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         key = ec.generate_private_key(ec.SECP256R1())
         cert = (x509.CertificateBuilder().subject_name(_name(cn)).issuer_name(ca_cert.subject)
                 .public_key(key.public_key()).serial_number(x509.random_serial_number())

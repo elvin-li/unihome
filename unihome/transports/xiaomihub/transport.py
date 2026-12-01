@@ -99,7 +99,7 @@ class XiaomiHubTransport(Transport):
                        asyncio.create_task(self._http_loop(), name="xhub-http")]
         try:  # first sweep is bounded; the transport keeps searching in the background
             await asyncio.wait_for(self._first_sweep.wait(), 15.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
 
     async def stop(self) -> None:
@@ -231,7 +231,7 @@ class XiaomiHubTransport(Transport):
             if not cand.trusted:
                 try:
                     await asyncio.wait_for(evidence.wait(), self.cfg.probe_window_s)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     return None
             ok = True
         except AuthError:

@@ -114,7 +114,10 @@ async def test_sync_account_oauth_everything(cloud):
     cert = x509.load_pem_x509_certificate(cc.cert_pem.encode())
     key = load_pem_private_key(cc.key_pem, None)
     from cryptography.hazmat.primitives import serialization as _s
-    _spki = lambda k: k.public_bytes(_s.Encoding.DER, _s.PublicFormat.SubjectPublicKeyInfo)
+
+    def _spki(k):
+        return k.public_bytes(_s.Encoding.DER, _s.PublicFormat.SubjectPublicKeyInfo)
+
     assert _spki(cert.public_key()) == _spki(key.public_key())
     r = repr(snap)
     for secret in [*snap.miio_tokens.values(), *snap.ble_bindkeys.values(), "PRIVATE KEY"]:

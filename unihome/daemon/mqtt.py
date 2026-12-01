@@ -96,7 +96,7 @@ class MqttClient(_n.MqttClient):
         await super().start()
         try:
             await self.wait_connected(timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             _LOG.warning("MQTT not connected after %.0fs; will keep retrying", timeout)
 
     async def stop(self) -> None:
@@ -130,7 +130,7 @@ class MqttClient(_n.MqttClient):
                 data = payload.encode("utf-8") if isinstance(payload, str) else payload
                 await self._send(_n.build_publish(topic, data, 0, 0, retain))
             return True
-        except (OSError, asyncio.TimeoutError, MqttError):
+        except (TimeoutError, OSError, MqttError):
             return False
 
     async def publish_many(self, items: list[tuple[str, str | bytes]], *, retain: bool = False) -> bool:
