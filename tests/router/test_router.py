@@ -468,3 +468,58 @@ def test_config_defaults():
     assert c.faster_ratio == 2.0 and c.coalesce_window == 0.005
     assert c.priority[K.XIAOMIHUB] == 10 and c.priority[K.CLOUD_HTTP] == 80
     assert c.timeout_for(K.MIIO_LAN) == 10.0
+
+
+# ---------------------------------------------------------------- pin (panel path_set)
+def test_pin_by_kind_name_and_unpin(bus):
+    r, (hub, miio, cloud) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), (K.CLOUD_HTTP, {}))
+    hub.health.rtt_ms_ewma = 5.0
+    cloud.health.rtt_ms_ewma = 500.0       # much slower, still goes first when pinned
+    assert r.pin("d1", K.CLOUD_HTTP) == "cloud_http"
+    assert r.candidates("d1")[0] is cloud
+    assert r.pinned("d1") == "cloud_http"
+    assert r.pin("d1", "miio_lan") == "miio_lan"
+    assert r.candidates("d1") == [miio, hub, cloud]
+    assert r.pin("d1", None) is None and r.pinned("d1") is None
+    assert r.candidates("d1")[0] is hub
+
+
+def test_pin_duplicate_path_name(bus):
+    r, (a, b) = mk(bus, (K.GATEWAY_ROOT, {}), (K.GATEWAY_ROOT, {}))
+    assert r.pin("d1", "gateway_root#2") == "gateway_root#2"
+    assert r.candidates("d1") == [b, a]
+    assert r.pin("d1", K.GATEWAY_ROOT) == "gateway_root"   # kind -> first of that kind
+    assert r.candidates("d1") == [a, b]
+
+
+def test_pin_rejects_unknown_or_unreachable(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {"reach": ["x"]}))
+    with pytest.raises(ValueError):
+        r.pin("d1", K.MIIO_LAN)
+    with pytest.raises(ValueError):
+        r.pin("d1", "nope")
+    assert r.pinned("d1") is None
+
+
+async def test_pinned_open_circuit_falls_back(bus, clock):
+    cfg = RouterConfig(breaker_failures=1)
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}), config=cfg, clock=clock)
+    r.pin("d1", K.MIIO_LAN)
+    miio.fail = TransportError
+    (pv,) = await r.get_props([KEY])       # miio fails over to hub, circuit opens
+    assert pv.source is K.XIAOMIHUB
+    assert r.candidates("d1") == [hub, miio]
+    miio.fail = None
+    clock.advance(1000)                    # half-open: the pin applies again
+    assert r.candidates("d1")[0] is miio
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN
+
+
+def test_snapshot_reports_pinned(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"reach": ["d1", "d2"]}), (K.MIIO_LAN, {}))
+    r.pin("d1", "miio_lan")
+    snap = r.snapshot()                    # pinned devices are listed without traffic
+    assert snap["d1"]["pinned"] == "miio_lan" and snap["d1"]["path"] == "miio_lan"
+    assert snap["d1"]["fallbacks"] == ["xiaomihub"]
+    assert r.snapshot(["d2"])["d2"]["pinned"] is None
