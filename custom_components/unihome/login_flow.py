@@ -1,12 +1,9 @@
-"""QR login inside the config flow (backlog P1-5).
+"""Inline Mi Home QR login inside the Home Assistant config flow.
 
-# PARITY(xh): P1-5 xh logs in during its config flow through an OAuth web page and a
-# redirect URL. We show the Mi Home QR code right in the flow: choose "cloud", scan, Submit.
-
-Clicks for a new user: Submit on the mode step, scan with Mi Home, Submit on the QR step.
-The session and the account snapshot go into the same private stores the entry's account
-manager reads at setup, so devices, rooms and keys are there on the first start without
-opening the panel.
+When the user selects cloud mode during setup, the flow shows the Mi Home QR code directly
+(choose "cloud", scan with the Mi Home app, Submit). The session and account snapshot are
+saved into the same private HA stores read by :class:`CloudAccountManager` at entry setup, so
+devices, rooms, tokens and bindkeys are available on first start without opening the panel.
 """
 from __future__ import annotations
 

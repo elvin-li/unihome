@@ -741,8 +741,7 @@ class _Builder:
         return None
 
     def tracker(self, svc: SpecService) -> None:
-        """Watches, trackers, car mirrors: a service with latitude and longitude (P1-14)."""
-        # PARITY(xh): P1-14 xh has no device_tracker; miot makes one from these properties
+        """Build a device_tracker entity for any service exposing latitude and longitude."""
         lat, lon = svc.prop("latitude"), svc.prop("longitude")
         if lat is None or lon is None or not self.ok_prop(lat) or not self.ok_prop(lon):
             return

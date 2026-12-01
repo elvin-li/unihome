@@ -23,7 +23,9 @@ SECRET_KEYS = frozenset({
     "ca", "ca_pem", "cert_pem", "key_pem", "psk", "mac", "user_id", "userid", "session", "api",
     "stok", "oauth", "oauth_state",
 })
-_SECRET_RE = re.compile(r"(?i)(token|secret|passw|bindkey|beaconkey|cookie|ssecurity|_pem$|private|^cert)")
+_SECRET_RE = re.compile(
+    r"(?i)(token|secret|passw|bindkey|beaconkey|cookie|ssecurity|_pem$|private|(?:^|_)certs?\b)"
+)
 _IP_KEYS = frozenset({"ip", "host", "localip", "local_ip"})
 _IP_LIST_KEYS = frozenset({"hosts", "ips"})
 _MAC_RE = re.compile(r"\b[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}\b")
@@ -39,13 +41,39 @@ def _mask_ip(v: str) -> str:
     return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address) + "x"
 
 
+def _has_nonempty(v: Any) -> bool:
+    if v in (None, "", {}, [], ()):
+        return False
+    if isinstance(v, dict):
+        return any(_has_nonempty(x) for x in v.values())
+    if isinstance(v, (list, tuple)):
+        return any(_has_nonempty(x) for x in v)
+    return True
+
+
 def _secret_key(k: str, v: Any) -> bool:
-    if v in (None, "", {}, []):
+    if v in (None, "", {}, [], ()):
         return False
     lk = k.lower()
     if lk in SECRET_KEYS:
         return True
-    return isinstance(v, (str, bytes)) and bool(_SECRET_RE.search(lk))
+    # Redact secret-named text/bytes and non-empty collections (e.g. passwords/tokens dicts),
+    # while keeping numeric/bool counters and flags (e.g. with_token: 3, central_cert: True).
+    if isinstance(v, (str, bytes)):
+        return bool(_SECRET_RE.search(lk))
+    if isinstance(v, (dict, list, tuple)):
+        return bool(_SECRET_RE.search(lk)) and _has_nonempty(v)
+    return False
+
+
+def _mask_dict_key(k: Any) -> Any:
+    if not isinstance(k, str):
+        return k
+    if "." in k or ":" in k:
+        masked = _mask_ip(k)
+        if masked != k:
+            return masked
+    return _MAC_RE.sub(REDACTED, k)
 
 
 def redact(obj: Any) -> Any:
@@ -53,14 +81,15 @@ def redact(obj: Any) -> Any:
         out = {}
         for k, v in obj.items():
             ks = str(k)
+            out_k = _mask_dict_key(k)
             if _secret_key(ks, v):
-                out[k] = REDACTED
+                out[out_k] = REDACTED
             elif ks.lower() in _IP_KEYS and isinstance(v, str):
-                out[k] = _mask_ip(v)
+                out[out_k] = _mask_ip(v)
             elif ks.lower() in _IP_LIST_KEYS and isinstance(v, (list, tuple)):
-                out[k] = [_mask_ip(x) if isinstance(x, str) else redact(x) for x in v]
+                out[out_k] = [_mask_ip(x) if isinstance(x, str) else redact(x) for x in v]
             else:
-                out[k] = redact(v)
+                out[out_k] = redact(v)
         return out
     if isinstance(obj, (list, tuple)):
         return [redact(v) for v in obj]
@@ -91,7 +120,7 @@ def _device_row(rt: Any, did: str, *, detail: bool = False) -> dict[str, Any]:
         "ip": info.ip, "mac": info.mac, "token": info.token, "extra": dict(info.extra or {}),
         "sources": sorted(sa.kind_str(s) for s in rt.hub.sources(did)),
         "has_spec": rt.hub.spec_for(did) is not None,
-        # PARITY(xh): P1-10 what a "model not supported" report needs
+        # Reason a device's MIoT spec failed to resolve (for model-support diagnostics).
         "spec_error": (getattr(rt.hub, "spec_errors", None) or {}).get(did),
         "entities": rt.manager.by_device.get(did, 0),
         "route": rt.route(did),

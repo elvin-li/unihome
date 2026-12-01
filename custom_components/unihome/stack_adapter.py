@@ -105,7 +105,7 @@ def default_spec_loader(session: Any, cache_dir: str | None, patch_file: str | N
     from unihome.core.spec import HttpSpecFetcher, SpecLoader
 
     loader = SpecLoader(HttpSpecFetcher(session) if session is not None else None, cache_dir)
-    # PARITY(xh): P1-3 spec fixes as data: shipped patches plus the user's own file
+    # Apply shipped MIoT spec patches together with any user-provided patch file.
     loader.patch_paths = (patch_file,) if patch_file else ()
     reload_spec_patches(loader)
     return loader
