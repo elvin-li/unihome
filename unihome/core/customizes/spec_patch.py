@@ -330,9 +330,7 @@ def apply_transform(t: Mapping[str, Any] | None, value: Any) -> Any:
         v = value * t.get("mul", 1) / t.get("div", 1) + t.get("add", 0)
         if "round" in t:
             r = int(t["round"])
-            v = round(v, r) if r > 0 else round(v)
-        if isinstance(v, float) and v.is_integer() and "round" in t and int(t["round"]) <= 0:
-            return int(v)
+            v = round(v, r) if r > 0 else round(v)     # round(x) is already an int
         return v
     except (TypeError, ValueError, ZeroDivisionError, OverflowError):
         return value
