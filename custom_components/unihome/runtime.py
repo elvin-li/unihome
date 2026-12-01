@@ -632,6 +632,7 @@ class UniHomeRuntime:
                 "last_error": str(getattr(h, "last_error", "") or "")[:200],
                 "devices": n,
                 "push": bool(getattr(t, "supports_push", False)),
+                "host": _host_of(t),
                 "enabled": d.get("enabled", True), "source": d.get("source", "auto"),
                 "reason": d.get("reason", ""), "built": True,
             })
@@ -669,7 +670,8 @@ class UniHomeRuntime:
         hosts = [str(h.get("host") or "") for h in opts.get("central_hosts") or []]
         exp_fn = getattr(self.account, "central_cert_expires", None)
         cert_exp = exp_fn() if callable(exp_fn) else None
-        central = [{"name": r["name"], "host": hosts[i] if i < len(hosts) else "", "state": r["state"],
+        central = [{"name": r["name"], "host": r.get("host") or (hosts[i] if i < len(hosts) else ""),
+                    "state": r["state"],
                     "rtt_ms": r["rtt_ms"], "devices": r["devices"],
                     "cert_expires": int(cert_exp) if cert_exp else None}
                    for i, r in enumerate(built.get("central_mips") or [])]
@@ -931,6 +933,13 @@ class UniHomeRuntime:
 
 _PRIORITY = {k: i for i, k in enumerate(
     ("xiaomihub", "gateway_root", "central_mips", "miio_lan", "cloud_mqtt", "cloud_http"))}
+
+
+def _host_of(t: Any) -> str:
+    """The host a path talks to, when it has exactly one (central hub, gateway)."""
+    cfg = getattr(t, "config", None)
+    host = getattr(cfg, "host", None) or (getattr(t, "endpoint", None) or (None,))[0]
+    return str(host) if isinstance(host, str) else ""
 
 
 def sources_by_priority(sources: list[str]) -> list[str]:
