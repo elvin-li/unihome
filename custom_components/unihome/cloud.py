@@ -242,7 +242,11 @@ class CloudAccountManager:
     # ---------------------------------------------------------------------- login
 
     def methods(self, region: str = "cn") -> list[str]:
-        """Login methods the configured login manager offers (``qr`` always)."""
+        """Login methods the configured login manager offers (``qr`` always). Cached per region."""
+        cache = self.__dict__.setdefault("_methods", {})
+        key = (region, self._login_factory)
+        if key in cache:
+            return list(cache[key])
         try:
             mgr = self._login_factory(region, self.token_store)
             got = getattr(mgr, "methods", None)
@@ -253,6 +257,7 @@ class CloudAccountManager:
         for m in got or ():
             if m in ("qr", "oauth") and m not in out:
                 out.append(m)
+        cache[key] = tuple(out)
         return out
 
     def bindkey_source(self, did: str) -> str | None:
