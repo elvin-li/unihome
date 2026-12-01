@@ -56,7 +56,10 @@ Object.assign(el._s, {
   logs: [{ ts: 1, level: "INFO", logger: "u", msg: "<i>hi</i>" }],
 });
 el._setDevices({ devices, rooms: ["R"] });
-for (const page of ["overview", "devices", "hubs", "cloud", "keys", "logs", "settings"]) {
+const F0 = { homes: ["H"], rooms: { mode: "include", items: ["R"] }, connection: { mode: "exclude", items: [] }, models: { mode: "exclude", items: [] }, devices: { mode: "exclude", items: ["2"] }, logic: "or" };
+el._s.flt = { saved: F0, draft: JSON.parse(JSON.stringify(F0)), preview: { total: 2, included: 1 },
+  choices: { homes: [{ value: "H", count: 2 }], rooms: [{ value: "R", count: 1 }], connection: [{ value: "wifi", count: 1 }, { value: "ble", count: 1 }], models: [{ value: "<b>x</b>", count: 1 }], devices: [{ did: "1", name: "<b>x</b>", room: "R" }] } };
+for (const page of ["overview", "devices", "import", "hubs", "cloud", "keys", "logs", "settings"]) {
   for (const lang of ["zh", "en"]) {
     el._s.langPref = lang;
     const html = el[`_p_${page}`]();

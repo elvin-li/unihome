@@ -12,6 +12,8 @@ from typing import Any
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
+from . import display as disp
+from . import filters as flt
 from . import stack_adapter as sa
 from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, merged_options
 from .entity import EntityManager
@@ -76,7 +78,8 @@ class UniHomeRuntime:
         self._poll_task: asyncio.Task | None = None
         self.manager = EntityManager(self)
         self.logs = LogBuffer()
-        self.excluded: set[str] = set()
+        self.excluded: set[str] = set()          # dids dropped by the import filters
+        self.filters: dict[str, Any] = flt.default_filters()
         self.started = time.time()
         self._listeners: dict[str, list[DeviceCb]] = {}
         self._unsubs: list[Callable[[], None]] = []
@@ -90,6 +93,7 @@ class UniHomeRuntime:
         self._sample_handle: asyncio.TimerHandle | None = None
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
+        self.filters = flt.stored(entry.options)
 
     @property
     def options(self) -> dict[str, Any]:
@@ -222,10 +226,220 @@ class UniHomeRuntime:
             n += await self.async_add_device(did)
         return n
 
+    # ------------------------------------------------------------ names (P0-10)
+
+    @property
+    def language(self) -> str:
+        """Language for entity names: HA's own language (Settings > System > General)."""
+        lang = getattr(getattr(self.hass, "config", None), "language", None)
+        return str(lang or "en")
+
+    async def localize(self, did: str, descs: list[Any]) -> list[Any]:
+        """Entity names in the user's language; English (the spec text) when a key is missing."""
+        lang = self.language
+        loader = getattr(self.hub, "specs", None)
+        spec = self.hub.spec_for(did)
+        if not descs or spec is None or lang.lower().startswith("en") or not hasattr(loader, "translations"):
+            return descs
+        try:
+            tr = await loader.translations(spec.type, lang)
+        except Exception as e:
+            _LOG.debug("no translations for %s: %s", did, type(e).__name__)
+            return descs
+        if not tr:
+            return descs
+        from unihome.core.spec_i18n import localize
+
+        return localize(spec, descs, tr)
+
+    # ------------------------------------------------------------ display options (P1-11)
+    # PARITY(xh): P1-11 binary sensor as text/bool, cover dead zone and reverse; ours are
+    # per entity instead of one switch for the whole entry, and applied without a reload.
+
+    def display(self, unique_id: str, platform: str) -> dict[str, Any]:
+        return disp.effective(platform, disp.stored(self.entry.options).get(unique_id))
+
+    def display_row(self, did: str, desc: Any) -> dict[str, Any] | None:
+        platform = sa.kind_str(desc.platform)
+        if platform not in disp.DEFAULTS:
+            return None
+        key = desc.key.removesuffix(disp.TEXT_SUFFIX) if desc.options.get("binary_text") else desc.key
+        if desc.options.get("binary_text") and any(
+                d.key == key for d in self.manager.descs.get(did, ())):
+            return None                       # "both": the binary row carries the options
+        return self.display(f"{did}_{key}", platform)
+
+    def apply_display(self, did: str, descs: list[Any]) -> list[Any]:
+        """Add the text twin of binary sensors shown as text; drop the binary one for ``text``."""
+        import copy
+
+        out: list[Any] = []
+        for d in descs:
+            if sa.kind_str(d.platform) != "binary_sensor":
+                out.append(d)
+                continue
+            mode = self.display(f"{did}_{d.key}", "binary_sensor")["binary"]
+            if mode in ("bool", "both"):
+                out.append(d)
+            if mode in ("text", "both"):
+                twin = copy.copy(d)
+                twin.key = d.key + disp.TEXT_SUFFIX
+                twin.primary = False
+                twin.options = {**(d.options or {}), "binary_text": True}
+                out.append(twin)
+        return out
+
+    async def async_apply_display(self, old_options: Mapping[str, Any] | None) -> int:
+        old = disp.stored(old_options)
+        new = disp.stored(self.entry.options)
+        changed = {u for u in set(old) | set(new) if old.get(u) != new.get(u)}
+        rebuild: set[str] = set()
+        repaint: set[str] = set()
+        for uid in changed:
+            for did in self.manager.descs:
+                if uid.startswith(f"{did}_"):
+                    if (old.get(uid) or {}).get("binary") != (new.get(uid) or {}).get("binary"):
+                        rebuild.add(did)
+                    else:
+                        repaint.add(did)
+        for did in sorted(rebuild):
+            await self._rebuild_entities(did)
+        for did in sorted(repaint - rebuild):
+            self._notify(did, "prop", None)
+        return len(rebuild | repaint)
+
+    # ------------------------------------------------------------ refresh spec (P1-12)
+
+    async def async_refresh_spec(self, dids: list[str] | None = None) -> dict[str, Any]:
+        """Re-fetch the spec (and its translations) for some or all devices, then rebuild their
+        entities. Keys are spec iids, so unique ids stay the same; entities whose element left
+        the spec are removed from the entity registry."""
+        # PARITY(xh): P1-12 refresh spec from the panel or a service, one or all devices
+        loader = getattr(self.hub, "specs", None)
+        targets = [d for d in (dids or list(self.hub.devices)) if self.hub.device(d) is not None
+                   and d not in self.excluded]
+        done_urns: dict[str, Any] = {}
+        failed: list[str] = []
+        rebuilt = 0
+        entities = 0
+        for did in targets:
+            info = self.hub.device(did)
+            urn = info.urn or getattr(self.hub.spec_for(did), "type", "")
+            try:
+                if urn not in done_urns:
+                    if urn and hasattr(loader, "refresh"):
+                        done_urns[urn] = await loader.refresh(urn)
+                    elif urn and hasattr(loader, "forget"):
+                        await loader.forget(urn)
+                        done_urns[urn] = await loader.get(urn)
+                    else:
+                        done_urns[urn] = None
+                spec = done_urns[urn]
+            except Exception as e:
+                _LOG.warning("spec refresh failed for one device: %s", type(e).__name__)
+                failed.append(did)
+                continue
+            if spec is not None:
+                self.hub.set_spec(did, spec)
+            entities += await self._rebuild_entities(did)
+            rebuilt += 1
+        self.panel_push("devices", self.devices_payload())
+        return {"devices": rebuilt, "entities": entities, "failed": failed, "specs": len(done_urns)}
+
+    async def _rebuild_entities(self, did: str) -> int:
+        old = {d.key: sa.kind_str(d.platform) for d in self.manager.descs.get(did, ())}
+        for ent in self.manager.forget(did):
+            remove = getattr(ent, "async_remove", None)
+            if callable(remove):
+                try:
+                    await remove(force_remove=True)
+                except Exception:
+                    _LOG.debug("entity removal during spec refresh failed")
+        n = await self.manager.async_add_device(did)
+        new = {d.key for d in self.manager.descs.get(did, ())}
+        gone = {k: p for k, p in old.items() if k not in new}
+        if gone:
+            self._forget_registry(did, gone)
+        return n
+
+    def _forget_registry(self, did: str, keys: dict[str, str]) -> None:
+        try:
+            from homeassistant.helpers import entity_registry as er
+        except ImportError:
+            return
+        reg = er.async_get(self.hass)
+        for key, platform in keys.items():
+            eid = reg.async_get_entity_id(platform, DOMAIN, f"{did}_{key}")
+            if eid:
+                reg.async_remove(eid)
+
+    # ------------------------------------------------------------ import filters
+
+    def load_filters(self) -> dict[str, Any]:
+        """Read ``filters`` from the entry options and recompute the excluded set."""
+        self.filters = flt.stored(self.entry.options)
+        self.excluded = set(self.hub.devices) - flt.included(self.hub.devices.values(), self.filters)
+        return self.filters
+
+    def _judge(self, did: str) -> bool:
+        """True when the filters drop ``did`` (keeps :attr:`excluded` in step)."""
+        info = self.hub.device(did)
+        if info is None:
+            return False
+        out = did not in flt.included([info], self.filters)
+        if out:
+            self.excluded.add(did)
+        else:
+            self.excluded.discard(did)
+        return out
+
+    async def async_apply_filters(self) -> dict[str, int]:
+        """Apply changed filters live: drop newly excluded devices, add newly included ones."""
+        before = set(self.excluded)
+        self.load_filters()
+        dropped = 0
+        for did in sorted(self.excluded - before):
+            dropped += await self.async_drop_device(did)
+        added = 0
+        for did in sorted(before - self.excluded):
+            if self.hub.device(did) is not None:
+                await self.async_add_device(did)
+                added += 1
+        if dropped or added:
+            self.panel_push("devices", self.devices_payload())
+        return {"dropped": dropped, "added": added, "excluded": len(self.excluded)}
+
+    async def async_drop_device(self, did: str) -> int:
+        """Remove the HA device and entities of an excluded device. The hub keeps it."""
+        from homeassistant.helpers import device_registry as dr
+
+        n = 0
+        for ent in self.manager.forget(did):
+            n += 1
+            remove = getattr(ent, "async_remove", None)
+            try:
+                if callable(remove):
+                    await remove(force_remove=True)
+            except Exception:
+                _LOG.debug("entity removal failed for one excluded device")
+        self._refreshed.discard(did)
+        dev_reg = dr.async_get(self.hass)
+        dev = dev_reg.async_get_device(identifiers={(DOMAIN, did)})
+        if dev is not None:
+            rm = getattr(dev_reg, "async_remove_device", None)
+            if callable(rm):
+                rm(dev.id)
+            n = max(n, 1)
+        return n
+
     async def async_add_device(self, did: str) -> int:
         """Device registry entry (room -> area), its entities, one initial read."""
         info = self.hub.device(did)
-        if info is None or did in self.excluded:
+        if info is None:
+            return 0
+        if self._judge(did):
+            if did in self.manager.descs:     # was included, a new room/home moved it out
+                await self.async_drop_device(did)
             return 0
         self.async_register_device(info)
         n = await self.manager.async_add_device(did)
@@ -272,6 +486,7 @@ class UniHomeRuntime:
 
     @callback
     def _on_device(self, info: Any, is_new: bool) -> None:
+        # PARITY(xh): P0-5 an excluded device is not added and gets no entity updates
         self._spawn(self.async_add_device(info.did))
         self._notify(info.did, "device", None)
 
@@ -286,6 +501,8 @@ class UniHomeRuntime:
         return _unsub
 
     def _notify(self, did: str, kind: str, payload: Any) -> None:
+        if did in self.excluded:
+            return
         for cb in tuple(self._listeners.get(did, ())):
             try:
                 cb(kind, payload)
@@ -464,6 +681,7 @@ class UniHomeRuntime:
             "mode": self.entry.data.get("mode"),
             "warnings": list(getattr(self.stack, "warnings", None) or []),
             "uptime_s": round(time.time() - self.started),
+            "excluded": len(self.excluded),
         }
 
     def rooms(self) -> list[str]:
@@ -526,6 +744,7 @@ class UniHomeRuntime:
             "paths": paths,
             "sources": sorted(sa.kind_str(s) for s in self.hub.sources(did)),
             "entities": self.manager.entity_rows(did),
+            "excluded": did in self.excluded,
         }
         if info.ip:
             row["ip"] = info.ip
@@ -664,7 +883,8 @@ class UniHomeRuntime:
         room = room_of(info)
         if room:
             kw["suggested_area"] = room
-        if info.parent_did and self.hub.device(info.parent_did) is not None:
+        if (info.parent_did and info.parent_did not in self.excluded
+                and self.hub.device(info.parent_did) is not None):
             kw["via_device"] = (DOMAIN, info.parent_did)
         return DeviceInfo(**kw)
 
@@ -675,7 +895,7 @@ class UniHomeRuntime:
         from homeassistant.helpers import device_registry as dr
 
         dev_reg = dr.async_get(self.hass)
-        if info.parent_did and info.parent_did != info.did:
+        if info.parent_did and info.parent_did != info.did and info.parent_did not in self.excluded:
             parent = self.hub.device(info.parent_did)
             if parent is not None and dev_reg.async_get_device(identifiers={(DOMAIN, parent.did)}) is None:
                 self.async_register_device(parent)

@@ -120,3 +120,36 @@ get_bindkey:
         boolean:
 
 renew_devices:
+
+refresh_spec:
+  fields:
+    did:
+      required: false
+      example: "123456789"
+      selector:
+        text:
+
+intelligent_speaker:
+  fields:
+    did:
+      required: true
+      selector:
+        text:
+    text:
+      required: true
+      example: "Turn on the living room light"
+      selector:
+        text:
+    mode:
+      required: false
+      default: play
+      selector:
+        select:
+          options:
+            - play
+            - execute
+    silent:
+      required: false
+      default: false
+      selector:
+        boolean:

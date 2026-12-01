@@ -179,7 +179,7 @@ _CLASS_UNITS: dict[str, frozenset[str]] = {
     "battery": frozenset({"%"}),
     "illuminance": frozenset({"lx"}),
     "power": frozenset({"W", "kW"}),
-    "energy": frozenset({"Wh", "kWh"}),
+    "energy": frozenset({"mWh", "Wh", "kWh"}),
     "current": frozenset({"A", "mA"}),
     "voltage": frozenset({"V", "mV"}),
     "pressure": frozenset({"Pa", "kPa", "hPa", "bar", "mbar"}),
@@ -193,6 +193,9 @@ _CLASS_UNITS: dict[str, frozenset[str]] = {
     "sound_pressure": frozenset({"dB"}),
     "volume_flow_rate": frozenset({"L/min", "m³/h"}),
 }
+
+# unit HA needs for a class when the spec has none (power-consumption without a unit is kWh)
+_DEFAULT_CLASS_UNIT: dict[str, str] = {"energy": "kWh", "power": "W"}
 
 # counters that only go up
 _TOTAL_INCREASING = frozenset({"power-consumption", "electric-quantity", "filter-used-time"})
@@ -225,6 +228,21 @@ _UNIT_MAP = {
     "watt": "W",
     "kWh": "kWh",
     "kilowatt": "kW",
+    # PARITY(xh): P1-6 every spelling of W / kW / Wh / kWh seen in specs, one HA unit each
+    "w": "W",
+    "W": "W",
+    "kw": "kW",
+    "KW": "kW",
+    "kW": "kW",
+    "wh": "Wh",
+    "Wh": "Wh",
+    "watt-hour": "Wh",
+    "kwh": "kWh",
+    "KWH": "kWh",
+    "KWh": "kWh",
+    "kilowatt-hour": "kWh",
+    "mWh": "mWh",
+    "mwh": "mWh",
     "ampere": "A",
     "volt": "V",
     "mA": "mA",
@@ -269,6 +287,14 @@ def ha_unit(unit: str | None) -> str | None:
     if not unit:
         return None
     return _UNIT_MAP.get(unit, unit)
+
+
+def step_precision(step: float | None) -> int | None:
+    """Decimal places of a value-range step: 0.1 -> 1, 0.01 -> 2, 1 -> 0."""
+    if not step:
+        return None
+    text = f"{float(step):.6f}".rstrip("0").rstrip(".")
+    return len(text.split(".")[1]) if "." in text else 0
 
 
 def sensor_class(name: str, unit: str | None) -> str | None:
@@ -651,7 +677,13 @@ class _Builder:
                 ent.device_class = "enum"
                 ent.options["values"] = {i.value: i.description for i in p.value_list}
             elif p.is_numeric:
-                ent.options["state_class"] = "total_increasing" if p.name in _TOTAL_INCREASING else "measurement"
+                if ent.unit is None and ent.device_class in _DEFAULT_CLASS_UNIT:
+                    ent.unit = _DEFAULT_CLASS_UNIT[ent.device_class]
+                total = p.name in _TOTAL_INCREASING or ent.device_class == "energy"
+                ent.options["state_class"] = "total_increasing" if total else "measurement"
+                prec = step_precision(p.value_range.step if p.value_range else None)
+                if prec is not None:
+                    ent.options["precision"] = prec
         elif platform is Platform.BINARY_SENSOR:
             ent.device_class = _BINARY_CLASS.get(p.name)
         elif platform is Platform.TEXT:

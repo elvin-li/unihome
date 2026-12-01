@@ -102,6 +102,27 @@ class UniHomeEntity(Entity):
             return None
         return float(r.min), float(r.max), (float(r.step) if r.step else None)
 
+    # PARITY(xh): P0-10 value labels in the user's language (display only; rules use spec text)
+    def labels(self, role: str = "value") -> list[tuple[Any, str]]:
+        tr = self.desc_opts.get("value_labels") if role == "value" else None
+        lst = self.vlist(role)
+        if not tr:
+            return lst
+        return [(v, str(tr.get(v, d))) for v, d in lst]
+
+    def label_of(self, role: str, value: Any) -> str | None:
+        for v, d in self.labels(role):
+            if v == value:
+                return d
+        return None
+
+    def lookup_label(self, role: str, label: str) -> Any:
+        want = label.strip().lower()
+        for v, d in self.labels(role):
+            if d.strip().lower() == want:
+                return v
+        return self.lookup(role, label)
+
     def describe(self, role: str, value: Any) -> str | None:
         for v, d in self.vlist(role):
             if v == value:
@@ -147,20 +168,44 @@ class EntityManager:
         self.descs: dict[str, list[Any]] = {}        # did -> descriptions with an entity
         self.objects: dict[str, Entity] = {}         # unique id -> entity object
 
+    def forget(self, did: str) -> list[Entity]:
+        """Drop everything known about ``did``; returns its live entity objects."""
+        descs = self.descs.pop(did, [])
+        self.by_device.pop(did, None)
+        ents = []
+        for d in descs:
+            uid = f"{did}_{d.key}"
+            self.known.discard(uid)
+            ent = self.objects.pop(uid, None)
+            if ent is not None:
+                ents.append(ent)
+        for platform, items in list(self._pending.items()):
+            self._pending[platform] = [p for p in items if getattr(p[0][1], "did", None) != did]
+        return ents
+
     def entity_rows(self, did: str) -> list[dict[str, Any]]:
         """Panel rows: the core description plus the HA ``entity_id`` once HA assigned one."""
         out = []
         for d in self.descs.get(did, ()):
             uid = f"{did}_{d.key}"
             ent = self.objects.get(uid)
-            out.append({"key": d.key, "platform": kind_str(d.platform), "name": d.name,
-                        "primary": bool(getattr(d, "primary", False)),
-                        "entity_id": getattr(ent, "entity_id", None) if ent is not None else None,
-                        "device_class": d.device_class, "unit": d.unit,
-                        "disabled": bool(getattr(d, "disabled", False))})
+            platform = "sensor" if (d.options or {}).get("binary_text") else kind_str(d.platform)
+            row = {"key": d.key, "platform": platform, "name": d.name,
+                   "primary": bool(getattr(d, "primary", False)),
+                   "entity_id": getattr(ent, "entity_id", None) if ent is not None else None,
+                   "device_class": d.device_class, "unit": d.unit,
+                   "disabled": bool(getattr(d, "disabled", False))}
+            disp = self.rt.display_row(did, d)
+            if disp is not None:
+                row["display"] = disp
+            out.append(row)
         return out
 
     async def _descriptions(self, did: str) -> list[Any]:
+        descs = await self.rt.localize(did, await self._raw_descriptions(did))
+        return self.rt.apply_display(did, descs)
+
+    async def _raw_descriptions(self, did: str) -> list[Any]:
         if self.rt.options.get("hide_non_standard", True):
             return await self.rt.hub.entities(did)
         # show vendor-namespace entities too: same rules, nothing disabled for being non-standard
@@ -207,6 +252,8 @@ class EntityManager:
         added = 0
         for desc in descs:
             platform = kind_str(desc.platform)
+            if desc.options.get("binary_text") and platform == "binary_sensor":
+                platform = "sensor"
             if platform not in PLATFORMS:
                 continue  # a platform this HA build has no module for
             uid = f"{did}_{desc.key}"

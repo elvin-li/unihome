@@ -21,6 +21,9 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
             self._attr_native_unit_of_measurement = None
         else:
             self._attr_native_unit_of_measurement = desc.unit
+            prec = self.desc_opts.get("precision")
+            if isinstance(prec, int) and not isinstance(prec, bool) and 0 <= prec <= 6:
+                self._attr_suggested_display_precision = prec    # PARITY(xh): P1-6 from the spec step
             sc = self.desc_opts.get("state_class")
             try:
                 self._attr_state_class = SensorStateClass(sc) if sc else None
@@ -30,7 +33,7 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
     @property
     def options(self) -> Any:  # HA enum options (ENUM device class only)
         if getattr(self, "_enum", False):
-            return [d for _, d in self.vlist()]
+            return [d for _, d in self.labels()]
         return None
 
     @property
@@ -39,9 +42,37 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
         if v is None:
             return None
         if self._enum:
-            return self.describe("value", v) or str(v)
+            return self.label_of("value", v) or str(v)
         return v
 
 
+class UniHomeBinaryText(UniHomeEntity, SensorEntity):
+    """A binary sensor shown as a word ("Open" / "Closed"), panel option ``binary: text``."""
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, use_device_name)
+        from .display import words
+
+        dc = desc.device_class
+        self._invert = bool(self.desc_opts.get("invert", dc == "door"))
+        self._on, self._off = words(dc, getattr(rt, "language", "en"))
+        self._attr_device_class = SensorDeviceClass("enum")
+        self._attr_options = [self._on, self._off]
+
+    @property
+    def native_value(self) -> Any:
+        v = self.pv()
+        if v is None:
+            return None
+        on = (not bool(v)) if self._invert else bool(v)
+        return self._on if on else self._off
+
+
+def _factory(rt, info, desc, use_device_name=False):
+    if (getattr(desc, "options", None) or {}).get("binary_text"):
+        return UniHomeBinaryText(rt, info, desc, use_device_name)
+    return UniHomeSensor(rt, info, desc, use_device_name)
+
+
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "sensor", UniHomeSensor)
+    await async_setup_platform_entities(hass, entry, async_add_entities, "sensor", _factory)

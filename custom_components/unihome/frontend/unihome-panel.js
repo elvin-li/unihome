@@ -17,7 +17,13 @@ export const WS = {
   LOGS: "unihome/logs",
   SUBSCRIBE: "unihome/subscribe",
   PATH_SET: "unihome/path_set", // requested from lane ha, see docs/contract-requests/panel.md
+  FILTERS_GET: "unihome/filters_get",
+  FILTERS_PREVIEW: "unihome/filters_preview",
+  FILTERS_SET: "unihome/filters_set",
+  SPEC_REFRESH: "unihome/spec_refresh",
+  DISPLAY_SET: "unihome/display_set",
 };
+const FILTER_CATS = ["rooms", "connection", "models", "devices"];
 
 // mdi icon per device type (also used by the ha lane for entity icons).
 export const TYPE_ICONS = {
@@ -88,7 +94,7 @@ export function sparkline(values, w = 120, h = 32) {
 }
 
 const PAGES = [
-  ["overview", "view-dashboard-outline"], ["devices", "devices"], ["hubs", "server-network"],
+  ["overview", "view-dashboard-outline"], ["devices", "devices"], ["import", "tune"], ["hubs", "server-network"],
   ["cloud", "cloud-outline"], ["keys", "shield-key-outline"], ["logs", "text-box-outline"],
   ["settings", "cog-outline"],
 ];
@@ -209,6 +215,10 @@ pre{background:rgba(127,127,127,.1);border-radius:8px;padding:8px 10px;margin:6p
 .set small{display:block;color:var(--uh-sec);font-size:12px;margin-top:2px}
 .set input:not([type=checkbox]),.set select{width:100%}
 .dirty{color:var(--uh-warn);font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}
+.chips label{display:inline-flex;align-items:center;gap:4px;font-size:13px;padding:4px 10px;border-radius:999px;border:1px solid var(--uh-div);cursor:pointer}
+.chips label.on{border-color:var(--uh-pri);color:var(--uh-pri)}
+.chips input{margin:0;accent-color:var(--uh-pri)}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;z-index:9;box-shadow:0 3px 10px rgba(0,0,0,.3)}
 .spin{animation:uhspin 1s linear infinite}@keyframes uhspin{to{transform:rotate(360deg)}}
 @media (max-width:600px){main{padding:10px}.grid{gap:10px}.g2,.gd{grid-template-columns:1fr}.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}header .sub{display:none}}
@@ -354,6 +364,9 @@ class UniHomePanel extends HTMLElement {
         this._s.settings = (r && r.options) || {};
         this._s.schema = (r && r.schema) || [];
         if (page === "settings") this._s.draft = {};
+      } else if (page === "import") {
+        const r = await this._ws(WS.FILTERS_GET);
+        this._s.flt = { saved: r.filters, draft: JSON.parse(JSON.stringify(r.filters)), choices: r.choices, preview: r.preview };
       } else if (page === "overview" || page === "devices" || page === "cloud") {
         const [st, dv] = await Promise.all([this._ws(WS.STATUS), this._ws(WS.DEVICES)]);
         this._setStatus(st); this._setDevices(dv);
@@ -387,11 +400,33 @@ class UniHomePanel extends HTMLElement {
     const el = e.target, k = el.dataset.bind;
     if (el.dataset.a === "bright") return this._act("bright", el);
     if (el.dataset.a === "pathset") return this._act("pathset", el);
+    if (el.dataset.ch === "dispset") return this._act("dispset", el);
     if (!k) return;
     if (k === "room" || k === "online" || k === "logLevel") { this._s[k] = el.value; this._render(); }
     else if (k === "lang") { this._s.langPref = el.value; try { localStorage.setItem("unihome.lang", el.value); } catch (x) {} this._render(); }
     else if (k === "region") { this._s.cloudRegion = el.value; }
+    else if (k.startsWith("flt.")) this._fltChange(k.slice(4), el);
     else if (k.startsWith("set.")) this._setDraft(k.slice(4), el);
+  }
+
+  // PARITY(xh): P0-5 home picker + include/exclude filters, live matching count before saving
+  _fltChange(key, el) {
+    const f = this._s.flt; if (!f) return;
+    const d = f.draft;
+    if (key === "logic") d.logic = el.value;
+    else if (key === "home") {
+      const set = new Set(d.homes || []); el.checked ? set.add(el.dataset.v) : set.delete(el.dataset.v); d.homes = [...set];
+    } else if (key.endsWith(".mode")) d[key.split(".")[0]].mode = el.value;
+    else if (key.endsWith(".item")) {
+      const c = key.split(".")[0], set = new Set(d[c].items || []);
+      el.checked ? set.add(el.dataset.v) : set.delete(el.dataset.v); d[c].items = [...set];
+    }
+    clearTimeout(this._fltT);
+    this._fltT = setTimeout(async () => {
+      try { f.preview = await this._ws(WS.FILTERS_PREVIEW, { filters: d }); } catch (e) { this._toast(this._errText(e)); }
+      this._render();
+    }, 250);
+    this._render();
   }
 
   _setDraft(key, el) {
@@ -490,6 +525,32 @@ class UniHomePanel extends HTMLElement {
           return this._toast(this.t.saved);
         }
         case "set_discard": s.draft = {}; return this._render();
+        case "dispset": {
+          // PARITY(xh): P1-11 per-entity display options, applied live
+          const d = (s.devices || []).find((x) => x.did === ds.did);
+          const e = d && (d.entities || []).find((x) => x.key === ds.key);
+          if (!e) return;
+          const cur = { ...(e.display || {}) };
+          if (ds.opt === "binary") cur.binary = el.value;
+          else if (ds.opt === "dead_zone") cur.dead_zone = Math.max(0, Math.min(5, parseInt(el.value, 10) || 0));
+          else if (ds.opt === "reverse") cur.reverse = !!el.checked;
+          const r = await this._ws(WS.DISPLAY_SET, { did: ds.did, key: ds.key, options: cur });
+          e.display = r.display; this._toast(this.t.saved); return this._render();
+        }
+        case "spec_refresh": {
+          const key = "spec:" + (ds.did || "");
+          if (this._busy.has(key)) return;
+          this._busy.add(key); this._render();
+          const r = await this._ws(WS.SPEC_REFRESH, ds.did ? { did: ds.did } : {}).finally(() => this._busy.delete(key));
+          this._toast(`${this.t.spec_refreshed}: ${r.devices}${r.failed && r.failed.length ? ` · ${this.t.error} ${r.failed.length}` : ""}`);
+          return this._loadPage("devices");
+        }
+        case "flt_save": {
+          const r = await this._ws(WS.FILTERS_SET, { filters: s.flt.draft });
+          s.flt.saved = r.filters; s.flt.draft = JSON.parse(JSON.stringify(r.filters)); s.flt.preview = r.preview;
+          this._toast(this.t.saved); return this._loadPage("import");
+        }
+        case "flt_discard": s.flt.draft = JSON.parse(JSON.stringify(s.flt.saved)); return this._loadPage("import");
         // ---- logs
         case "log_follow": s.follow = !s.follow; this._render(); if (s.follow) this._scrollLogs(); return;
         case "log_copy": {
@@ -621,8 +682,37 @@ ${sparkline(allHist, 600, 90).replace('width="600"', 'width="100%"').replace("<s
     return `<div class="toolbar"><div class="search">${icon("magnify")}<input type="search" data-bind="q" placeholder="${t.search}" value="${esc(s.q)}"></div>
 <select data-bind="room"><option value="">${t.all_rooms}</option>${s.rooms.map((r) => `<option ${s.room === r ? "selected" : ""} value="${esc(r)}">${esc(r)}</option>`).join("")}<option value="-" ${s.room === "-" ? "selected" : ""}>${t.no_room}</option></select>
 <select data-bind="online"><option value="">${t.all_status}</option><option value="on" ${s.online === "on" ? "selected" : ""}>${t.only_online}</option><option value="off" ${s.online === "off" ? "selected" : ""}>${t.only_offline}</option></select>
-<span class="muted num">${list.length} / ${(s.devices || []).length}</span></div>
+<span class="muted num">${list.length} / ${(s.devices || []).length}</span>
+<button class="btn sm" data-a="spec_refresh" title="${t.spec_refresh_all}" ${this._busy.has("spec:") ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:") ? "spin" : "")}${t.spec_refresh_all}</button></div>
 ${list.length ? `<div class="grid gd">${list.map((d) => this._devCard(d)).join("")}</div>` : `<div class="empty">${icon("devices", 48)}<p>${t.no_devices}</p></div>`}`;
+  }
+
+  // ---- import filters
+  _p_import() {
+    const t = this.t, f = this._s.flt;
+    if (!f) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${t.loading}</p></div>`;
+    const d = f.draft, ch = f.choices || {}, pv = f.preview || {};
+    const dirty = JSON.stringify(d) !== JSON.stringify(f.saved);
+    const chip = (bind, v, label, on) => `<label class="${on ? "on" : ""}"><input type="checkbox" data-bind="${bind}" data-v="${esc(v)}" ${on ? "checked" : ""}>${esc(label)}</label>`;
+    const homes = ch.homes || [];
+    const cat = (c) => {
+      const opts = c === "devices" ? (ch.devices || []).map((x) => ({ value: x.did, label: `${x.name}${x.room ? " · " + x.room : ""}` }))
+        : (ch[c] || []).map((x) => ({ value: x.value, label: `${c === "connection" ? (t["conn_" + x.value] || x.value) : x.value} (${x.count})` }));
+      const sel = new Set(d[c].items || []);
+      return `<div class="set" style="grid-template-columns:1fr"><div><b>${t["flt_" + c]}</b>
+<select data-bind="flt.${c}.mode" style="margin-left:8px"><option value="exclude" ${d[c].mode === "exclude" ? "selected" : ""}>${t.flt_exclude}</option><option value="include" ${d[c].mode === "include" ? "selected" : ""}>${t.flt_include}</option></select></div>
+<div class="chips">${opts.length ? opts.map((o) => chip(`flt.${c}.item`, o.value, o.label, sel.has(o.value))).join("") : `<span class="muted">–</span>`}</div></div>`;
+    };
+    return `<div class="banner">${icon("information-outline")}<div>${t.flt_hint}</div></div>
+<div class="card"><h2>${icon("home-automation")}${t.flt_homes}</h2><div class="chips">${homes.length ? homes.map((h) => chip("flt.home", h.value, `${h.value} (${h.count})`, (d.homes || []).includes(h.value))).join("") : `<span class="muted">${t.flt_no_homes}</span>`}</div>
+<small class="muted">${t.flt_homes_hint}</small></div>
+<div class="card" style="margin-top:16px"><h2>${icon("tune")}${t.flt_title}<span class="sp"></span>
+<label class="muted" style="font-size:13px">${t.flt_logic} <select data-bind="flt.logic"><option value="or" ${d.logic === "or" ? "selected" : ""}>${t.flt_or}</option><option value="and" ${d.logic === "and" ? "selected" : ""}>${t.flt_and}</option></select></label></h2>
+${FILTER_CATS.map(cat).join("")}</div>
+<div class="card" style="position:sticky;bottom:12px;margin-top:16px;display:flex;align-items:center;gap:12px">
+<span class="num"><b>${pv.included ?? "–"}</b> / ${pv.total ?? "–"} ${t.flt_match}</span><span style="flex:1"></span>
+${dirty ? `<span class="dirty">● ${t.changed}</span><button class="btn" data-a="flt_discard">${t.cancel}</button>` : ""}
+<button class="btn pri" data-a="flt_save" ${dirty ? "" : "disabled"}>${t.save}</button></div>`;
   }
 
   _entState(e) {
@@ -685,6 +775,20 @@ ${open ? this._devDetail(d) : ""}
     }
   }
 
+  _dispControls(d) {
+    const t = this.t, ents = (d.entities || []).filter((e) => e.display);
+    if (!ents.length) return "";
+    const attrs = (e, opt) => `data-ch="dispset" data-did="${esc(d.did)}" data-key="${esc(e.key)}" data-opt="${opt}"`;
+    return `<div class="kv">${ents.map((e) => {
+      const v = e.display;
+      const ctl = e.platform === "binary_sensor"
+        ? `<select ${attrs(e, "binary")}>${["bool", "text", "both"].map((m) => `<option value="${m}" ${v.binary === m ? "selected" : ""}>${t["disp_" + m]}</option>`).join("")}</select>`
+        : `<label>${t.disp_dead_zone} <input type="number" min="0" max="5" value="${esc(v.dead_zone)}" ${attrs(e, "dead_zone")} style="width:56px">%</label>
+<label><input type="checkbox" ${v.reverse ? "checked" : ""} ${attrs(e, "reverse")}> ${t.disp_reverse}</label>`;
+      return `<span>${esc(e.name)}</span><span>${ctl}</span>`;
+    }).join("")}</div>`;
+  }
+
   _devDetail(d) {
     const t = this.t, paths = d.paths || [];
     const opts = [`<option value="">${t.path_auto}</option>`].concat(paths.map((p) => `<option value="${esc(p.name)}" ${d.pinned === p.name ? "selected" : ""} ${p.available === false ? "disabled" : ""}>${esc(this._pathLabel(p.name))} · ${fmtMs(p.p50_ms)} ${t.ms}</option>`));
@@ -694,6 +798,8 @@ ${open ? this._devDetail(d) : ""}
 ${(d.fallbacks || []).length ? `<span>${t.fallbacks}</span><span>${d.fallbacks.map((f) => esc(this._pathLabel(f))).join(" → ")}</span>` : ""}</div>
 ${paths.length ? `<div>${paths.map((p) => `<div class="row" style="padding:6px 0">${icon(KIND_ICONS[p.kind] || "lan-connect", 16, "muted")}<div class="name">${esc(this._pathLabel(p.name))}</div><span class="muted">${sparkline(p.history, 70, 20)}</span><span class="num">${fmtMs(p.p50_ms)} ${t.ms}</span>${p.name === d.path ? `<span class="pill ok">${icon("radiobox-marked", 12)}</span>` : ""}</div>`).join("")}</div>` : ""}
 <label class="muted" style="display:grid;gap:4px">${t.switch_path}<select data-a="pathset" data-did="${esc(d.did)}">${opts.join("")}</select></label>
+${this._dispControls(d)}
+<div><button class="btn sm" data-a="spec_refresh" data-did="${esc(d.did)}" ${this._busy.has("spec:" + d.did) ? "disabled" : ""}>${icon("refresh", 16, this._busy.has("spec:" + d.did) ? "spin" : "")}${t.spec_refresh}</button></div>
 ${(d.entities || []).length > 1 ? `<div class="kv">${d.entities.filter((e) => !e.primary).map((e) => { const s2 = this._entState(e); return `<span>${esc(e.name)}</span><span>${esc(s2.state)}${s2.attributes && s2.attributes.unit_of_measurement ? " " + esc(s2.attributes.unit_of_measurement) : e.unit ? " " + esc(e.unit) : ""}</span>`; }).join("")}</div>` : ""}
 </div>`;
   }

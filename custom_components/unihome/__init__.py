@@ -90,6 +90,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await async_migrate_unique_ids(hass, entry)
     except Exception:
         _LOG.exception("unique id migration failed; entities keep their old ids")
+    rt.load_filters()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await rt.async_add_all()
     rt.apply_pins()
@@ -109,8 +110,10 @@ def _stack_options(options: Any) -> dict[str, Any]:
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
-        rt.applied_options = dict(entry.options)
-        rt.apply_pins()          # live change (path pins): no stack rebuild
+        old, rt.applied_options = rt.applied_options, dict(entry.options)
+        rt.apply_pins()          # live changes (pins, import filters, display): no stack rebuild
+        await rt.async_apply_filters()
+        await rt.async_apply_display(old)
         return
     await hass.config_entries.async_reload(entry.entry_id)
 

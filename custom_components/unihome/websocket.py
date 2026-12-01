@@ -306,10 +306,140 @@ def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], {"did": did, "path": path or None})
 
 
+# ------------------------------------------------------------------ import filters (P0-5)
+
+def _filters_body(rt: Any, f: dict[str, Any]) -> dict[str, Any]:
+    from . import filters as flt
+
+    devs = list(rt.hub.devices.values())
+    return {"filters": f, "choices": flt.choices(devs), "preview": flt.preview(devs, f)}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "unihome/filters_get"})
+@websocket_api.require_admin
+@callback
+def ws_filters_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Stored filters, the values each picker offers, and how many devices pass now."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is not None:
+        connection.send_result(msg["id"], _filters_body(rt, rt.filters))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/filters_preview",
+    vol.Required("filters"): dict,
+})
+@websocket_api.require_admin
+@callback
+def ws_filters_preview(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Matching count for a draft, before saving. Changes nothing."""
+    from . import filters as flt
+
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    try:
+        f = flt.normalize(msg.get("filters"))
+    except flt.FilterError as e:
+        connection.send_error(msg["id"], "invalid_filters", str(e))
+        return
+    connection.send_result(msg["id"], flt.preview(rt.hub.devices.values(), f))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/filters_set",
+    vol.Required("filters"): dict,
+})
+@websocket_api.require_admin
+@callback
+def ws_filters_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Store the filters. ``filters`` is a live key: applied without a reload or HA restart."""
+    from . import filters as flt
+
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    try:
+        f = flt.normalize(msg.get("filters"))
+    except flt.FilterError as e:
+        connection.send_error(msg["id"], "invalid_filters", str(e))
+        return
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "filters": f})
+    connection.send_result(msg["id"], {"filters": f, "preview": flt.preview(rt.hub.devices.values(), f)})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/spec_refresh",
+    vol.Optional("did"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """P1-12: re-fetch the spec of one device (``did``) or of all devices and rebuild entities."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    did = msg.get("did")
+    if did is not None and (not isinstance(did, str) or not 0 < len(did) <= MAX_DID or rt.hub.device(did) is None):
+        connection.send_error(msg["id"], "not_found", "unknown device")
+        return
+    try:
+        res = await rt.async_refresh_spec([did] if did else None)
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
+    connection.send_result(msg["id"], res)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/display_set",
+    vol.Required("did"): str,
+    vol.Required("key"): str,
+    vol.Required("options"): dict,
+})
+@websocket_api.require_admin
+@callback
+def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """P1-11: display options of one entity (binary as text/bool, cover dead zone / reverse).
+    ``display`` is a live key: applied without a reload."""
+    from . import display as disp
+    from .stack_adapter import kind_str
+
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    did, key = msg.get("did"), msg.get("key")
+    key = key.removesuffix(disp.TEXT_SUFFIX) if isinstance(key, str) else key
+    # in "text" mode only the text twin (key + "_text") exists; it carries the binary's options
+    desc = next((d for d in rt.manager.descs.get(did, ()) if d.key in (key, f"{key}{disp.TEXT_SUFFIX}")
+                 and d.key.removesuffix(disp.TEXT_SUFFIX) == key), None) if isinstance(did, str) else None
+    if desc is None:
+        connection.send_error(msg["id"], "not_found", "unknown entity")
+        return
+    try:
+        body = disp.normalize_one(kind_str(desc.platform), msg.get("options"))
+    except disp.DisplayError as e:
+        connection.send_error(msg["id"], "invalid_display", str(e))
+        return
+    uid = f"{did}_{key}"
+    current = disp.stored(rt.entry.options)
+    if body:
+        current[uid] = body
+    else:
+        current.pop(uid, None)
+    if len(current) > disp.MAX_ENTRIES:
+        connection.send_error(msg["id"], "invalid_display", "too many display options")
+        return
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "display": current})
+    connection.send_result(msg["id"], {"did": did, "key": key,
+                                       "display": disp.effective(kind_str(desc.platform), body)})
+
+
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
     ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
-    ws_path_set,
+    ws_path_set, ws_filters_get, ws_filters_preview, ws_filters_set,
+    ws_spec_refresh, ws_display_set,
 )
 
 

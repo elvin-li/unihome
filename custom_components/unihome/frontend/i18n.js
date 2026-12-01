@@ -54,6 +54,13 @@ export const STR = {
     type_cover: "窗帘", type_sensor: "传感器", type_binary_sensor: "感应器", type_vacuum: "扫地机",
     type_lock: "门锁", type_humidifier: "加湿器", type_media_player: "音箱", type_gateway: "网关",
     type_camera: "摄像头", type_other: "其他",
+    nav_import: "导入筛选", flt_title: "导入筛选", flt_homes: "家庭", flt_homes_hint: "不勾选 = 全部家庭。只在局域网里发现、没有家庭信息的设备不受影响。",
+    flt_no_homes: "登录云账号后可按家庭筛选", flt_rooms: "房间", flt_connection: "连接方式", flt_models: "型号", flt_devices: "设备",
+    flt_include: "只导入勾选的", flt_exclude: "不导入勾选的", flt_logic: "多个条件之间", flt_or: "满足任一(OR)", flt_and: "全部满足(AND)",
+    flt_match: "台设备会被导入", flt_hint: "被排除的设备不会在 HA 中创建设备和实体，也不会被轮询或订阅。保存后立即生效，无需重启。",
+    disp_bool: "开/关", disp_text: "文字", disp_both: "开/关 + 文字", disp_dead_zone: "死区", disp_reverse: "反向",
+    spec_refresh: "刷新规格", spec_refresh_all: "全部刷新规格", spec_refreshed: "规格已刷新",
+    conn_wifi: "Wi-Fi", conn_ble: "蓝牙", conn_mesh: "蓝牙 Mesh", conn_zigbee: "Zigbee", conn_subdevice: "子设备", conn_unknown: "未知",
   },
   en: {
     title: "UniHome",
@@ -109,6 +116,13 @@ export const STR = {
     type_cover: "Curtain", type_sensor: "Sensor", type_binary_sensor: "Detector", type_vacuum: "Vacuum",
     type_lock: "Lock", type_humidifier: "Humidifier", type_media_player: "Speaker", type_gateway: "Gateway",
     type_camera: "Camera", type_other: "Other",
+    nav_import: "Import", flt_title: "Import filters", flt_homes: "Homes", flt_homes_hint: "None ticked = every home. Devices found only on the LAN, with no home, are always kept.",
+    flt_no_homes: "Log in to the cloud to filter by home", flt_rooms: "Rooms", flt_connection: "Connection", flt_models: "Models", flt_devices: "Devices",
+    flt_include: "Only import ticked", flt_exclude: "Do not import ticked", flt_logic: "Between conditions", flt_or: "Any (OR)", flt_and: "All (AND)",
+    flt_match: "devices will be imported", flt_hint: "Excluded devices get no HA device or entities and are neither polled nor subscribed. Applied on save, no restart.",
+    disp_bool: "On/off", disp_text: "Text", disp_both: "On/off + text", disp_dead_zone: "Dead zone", disp_reverse: "Reverse",
+    spec_refresh: "Refresh spec", spec_refresh_all: "Refresh all specs", spec_refreshed: "Spec refreshed",
+    conn_wifi: "Wi-Fi", conn_ble: "Bluetooth", conn_mesh: "BLE Mesh", conn_zigbee: "Zigbee", conn_subdevice: "Sub-device", conn_unknown: "Unknown",
   },
 };
 

@@ -1,0 +1,137 @@
+"""Per-entity display options (backlog P1-11), edited in the panel and applied live.
+
+Stored in the entry options as ``display = {unique_id: {...}}``:
+
+* binary sensors: ``{"binary": "bool" | "text" | "both"}``. ``text`` shows the state as a word
+  ("Open", "Detected") in a sensor entity whose unique id is the binary sensor's plus ``_text``;
+  ``both`` keeps the binary sensor next to it. Default ``bool``.
+* covers: ``{"dead_zone": 0..5, "reverse": bool}``. Positions within ``dead_zone`` percent of an
+  end read as fully closed / open; ``reverse`` swaps open and closed for motors mounted the other
+  way round. Defaults 0 and false.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+BINARY_MODES = ("bool", "text", "both")
+MAX_DEAD_ZONE = 5
+MAX_ENTRIES = 5000
+TEXT_SUFFIX = "_text"
+
+DEFAULTS: dict[str, dict[str, Any]] = {
+    "binary_sensor": {"binary": "bool"},
+    "cover": {"dead_zone": 0, "reverse": False},
+}
+
+
+class DisplayError(ValueError):
+    pass
+
+
+def normalize_one(platform: str, body: Any) -> dict[str, Any]:
+    """Validate the options of one entity; returns only the non-default values."""
+    if platform not in DEFAULTS:
+        raise DisplayError("this entity has no display options")
+    if not isinstance(body, Mapping):
+        raise DisplayError("display options must be an object")
+    allowed = set(DEFAULTS[platform])
+    unknown = set(body) - allowed
+    if unknown:
+        raise DisplayError(f"unknown display option {sorted(unknown)[0]}")
+    out: dict[str, Any] = {}
+    if "binary" in body:
+        if body["binary"] not in BINARY_MODES:
+            raise DisplayError("binary must be bool, text or both")
+        out["binary"] = body["binary"]
+    if "dead_zone" in body:
+        v = body["dead_zone"]
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_DEAD_ZONE:
+            raise DisplayError(f"dead_zone must be a whole number 0..{MAX_DEAD_ZONE}")
+        out["dead_zone"] = v
+    if "reverse" in body:
+        if not isinstance(body["reverse"], bool):
+            raise DisplayError("reverse must be true or false")
+        out["reverse"] = body["reverse"]
+    return {k: v for k, v in out.items() if DEFAULTS[platform][k] != v}
+
+
+def stored(options: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
+    raw = (options or {}).get("display")
+    if not isinstance(raw, Mapping):
+        return {}
+    return {str(k): dict(v) for k, v in raw.items() if isinstance(v, Mapping) and v}
+
+
+def effective(platform: str, stored_body: Mapping[str, Any] | None) -> dict[str, Any]:
+    return {**DEFAULTS.get(platform, {}), **(stored_body or {})}
+
+
+# ------------------------------------------------------------------ cover maths
+
+def cover_position(pos: int | None, dead_zone: int, reverse: bool) -> int | None:
+    if pos is None:
+        return None
+    if reverse:
+        pos = 100 - pos
+    if dead_zone:
+        if pos <= dead_zone:
+            return 0
+        if pos >= 100 - dead_zone:
+            return 100
+    return pos
+
+
+def cover_target(pos: int, reverse: bool) -> int:
+    return 100 - pos if reverse else pos
+
+
+# ------------------------------------------------------------------ binary words
+
+# our own wording; device class -> (on, off). zh-Hans / zh-Hant / en, other languages use en.
+_WORDS: dict[str, dict[str, tuple[str, str]]] = {
+    "en": {
+        "door": ("Open", "Closed"), "window": ("Open", "Closed"), "opening": ("Open", "Closed"),
+        "garage_door": ("Open", "Closed"), "motion": ("Detected", "Clear"),
+        "occupancy": ("Detected", "Clear"), "presence": ("Home", "Away"), "moisture": ("Wet", "Dry"),
+        "smoke": ("Detected", "Clear"), "gas": ("Detected", "Clear"),
+        "carbon_monoxide": ("Detected", "Clear"), "battery": ("Low", "Normal"),
+        "battery_charging": ("Charging", "Not charging"), "problem": ("Problem", "OK"),
+        "tamper": ("Tampered", "Clear"), "vibration": ("Vibrating", "Still"),
+        "": ("On", "Off"),
+    },
+    "zh-Hans": {
+        "door": ("打开", "关闭"), "window": ("打开", "关闭"), "opening": ("打开", "关闭"),
+        "garage_door": ("打开", "关闭"), "motion": ("有人", "无人"), "occupancy": ("有人", "无人"),
+        "presence": ("在家", "离家"), "moisture": ("浸水", "干燥"), "smoke": ("有烟雾", "正常"),
+        "gas": ("有燃气", "正常"), "carbon_monoxide": ("超标", "正常"), "battery": ("电量低", "正常"),
+        "battery_charging": ("充电中", "未充电"), "problem": ("故障", "正常"),
+        "tamper": ("被拆动", "正常"), "vibration": ("振动", "静止"), "": ("开", "关"),
+    },
+    "zh-Hant": {
+        "door": ("開啟", "關閉"), "window": ("開啟", "關閉"), "opening": ("開啟", "關閉"),
+        "garage_door": ("開啟", "關閉"), "motion": ("有人", "無人"), "occupancy": ("有人", "無人"),
+        "presence": ("在家", "離家"), "moisture": ("浸水", "乾燥"), "smoke": ("有煙霧", "正常"),
+        "gas": ("有燃氣", "正常"), "carbon_monoxide": ("超標", "正常"), "battery": ("電量低", "正常"),
+        "battery_charging": ("充電中", "未充電"), "problem": ("故障", "正常"),
+        "tamper": ("被拆動", "正常"), "vibration": ("振動", "靜止"), "": ("開", "關"),
+    },
+}
+
+
+def _lang(lang: str | None) -> str:
+    low = (lang or "en").lower()
+    if low in ("zh-hant", "zh-tw", "zh-hk"):
+        return "zh-Hant"
+    if low.startswith("zh"):
+        return "zh-Hans"
+    return "en"
+
+
+def words(device_class: str | None, lang: str | None) -> tuple[str, str]:
+    table = _WORDS[_lang(lang)]
+    return table.get(device_class or "", table[""])
+
+
+__all__ = ["BINARY_MODES", "DEFAULTS", "DisplayError", "TEXT_SUFFIX", "cover_position", "cover_target",
+           "effective", "normalize_one", "stored", "words"]
