@@ -9,7 +9,7 @@ from custom_components.unihome import fan as fan_mod
 from custom_components.unihome.fan import UniHomeFan, pct_from_speed, speed_from_pct
 from homeassistant.components.fan import FanEntityFeature as F
 
-from .conftest import FakeRt, make
+from .conftest import FakeRt, make, registered_factory
 
 ON, SPEED, LEVEL, MODE, SWING = (2, 1), (2, 2), (2, 3), (2, 4), (2, 5)
 LEVELS = [(1, "Low"), (2, "Medium"), (3, "High")]
@@ -168,12 +168,4 @@ async def test_mode_presets_write_mode_role():
 
 
 async def test_setup_entry_registers_factory():
-    seen = {}
-
-    class Mgr:
-        def register(self, platform, add, factory):
-            seen.update(platform=platform, factory=factory)
-
-    entry = type("E", (), {"runtime_data": type("R", (), {"manager": Mgr()})()})()
-    await fan_mod.async_setup_entry(None, entry, lambda e: None)
-    assert seen == {"platform": "fan", "factory": UniHomeFan}
+    assert await registered_factory(fan_mod) == {"platform": "fan", "factory": UniHomeFan}

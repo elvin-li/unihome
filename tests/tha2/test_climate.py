@@ -9,7 +9,7 @@ from homeassistant.components.climate import ClimateEntityFeature as F
 from homeassistant.components.climate import HVACMode as M
 from homeassistant.const import UnitOfTemperature
 
-from .conftest import FakeRt, make
+from .conftest import FakeRt, make, registered_factory
 
 ON, MODE, TARGET, CUR, HUM, LEVEL, SWING = (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7)
 MODES = [(0, "Auto"), (1, "Cool"), (2, "Warm"), (3, "Dehumidify"), (4, "Ventilate"), (5, "Heat"),
@@ -166,12 +166,4 @@ async def test_writes_to_missing_roles_are_dropped():
 
 
 async def test_setup_entry_registers_factory():
-    seen = {}
-
-    class Mgr:
-        def register(self, platform, add, factory):
-            seen.update(platform=platform, factory=factory)
-
-    entry = type("E", (), {"runtime_data": type("R", (), {"manager": Mgr()})()})()
-    await climate_mod.async_setup_entry(None, entry, lambda e: None)
-    assert seen == {"platform": "climate", "factory": UniHomeClimate}
+    assert await registered_factory(climate_mod) == {"platform": "climate", "factory": UniHomeClimate}

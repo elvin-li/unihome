@@ -47,6 +47,10 @@ class FakeRt:
         self.actions: list[tuple[int, int, tuple]] = []
         self.hub = FakeHub()
         self.is_available = True
+        self.view: dict[str, Any] = {"dead_zone": 0, "reverse": False}
+
+    def display(self, unique_id: str, platform: str) -> dict[str, Any]:
+        return dict(self.view)
 
     def value(self, did: str, siid: int, piid: int) -> Any:
         return self.values.get((siid, piid))
@@ -91,3 +95,16 @@ def make(cls: type, roles: dict[str, tuple[int, int]], *, rt: FakeRt | None = No
     rt = rt or FakeRt()
     platform = kw.pop("platform", Platform.SENSOR)
     return cls(rt, INFO, desc(platform, roles, **kw)), rt
+
+
+async def registered_factory(module: Any) -> dict[str, Any]:
+    """Run a platform's ``async_setup_entry`` against a recording manager."""
+    seen: dict[str, Any] = {}
+
+    class Mgr:
+        def register(self, platform, add, factory):
+            seen.update(platform=platform, factory=factory)
+
+    entry = SimpleNamespace(runtime_data=SimpleNamespace(manager=Mgr()))
+    await module.async_setup_entry(None, entry, lambda ents: None)
+    return seen
