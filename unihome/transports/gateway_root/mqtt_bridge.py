@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping
+import random
+import time
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
@@ -58,6 +60,9 @@ class GatewayRootConfig:
     res_map: ResMap | None = None
     get_timeout: float = 3.0
     set_timeout: float = 3.0
+    cache_ttl: float = 30.0          # G3: cached props older than this are re-read
+    reconnect_min: float = 1.0       # G1: backoff bounds after a lost broker connection
+    reconnect_max: float = 60.0
 
 
 class MqttBridge:
@@ -69,19 +74,85 @@ class MqttBridge:
         self.config = config
         self.devices: dict[str, DeviceInfo] = {d.did: d for d in config.devices}
         self.cache: dict[tuple[str, int, int], PropValue] = {}
+        self.cache_ts: dict[tuple[str, int, int], float] = {}
         self.connected = False
+        self.on_state: Callable[[bool], None] | None = None  # transport health hook
+        self._stopping = False
+        self._reconnect_task: asyncio.Task | None = None
+        self.reconnects = 0
 
     async def start(self) -> None:
+        self._stopping = False
         self.client.on_message(self._on_message)
-        await self.client.connect()
-        await self.client.subscribe(list(self.config.subscribe_topics))
-        self.connected = True
+        hook = getattr(self.client, "on_close", None)
+        if callable(hook):
+            hook(self._on_lost)
+        await self._open()
         if self.devices:
             self.bus.publish(DEVICES, (TransportKind.GATEWAY_ROOT, list(self.devices.values())))
 
+    async def _open(self) -> None:
+        await self.client.connect()
+        await self.client.subscribe(list(self.config.subscribe_topics))
+        self._set_connected(True)
+
     async def stop(self) -> None:
-        self.connected = False
+        self._stopping = True
+        task, self._reconnect_task = self._reconnect_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._set_connected(False)
         await self.client.disconnect()
+
+    def _set_connected(self, value: bool) -> None:
+        self.connected = value
+        if self.on_state is not None:
+            self.on_state(value)
+
+    # -- G1: lost connection -> offline + backoff reconnect ----------------
+    def _on_lost(self) -> None:
+        if self._stopping or not self.connected:
+            return
+        _LOG.warning("gateway_root broker connection lost; reconnecting")
+        self._set_connected(False)
+        was_online = [d for d in self.devices.values() if d.online is not False]
+        for dev in self.devices.values():
+            dev.online = False
+            self.bus.publish(AVAILABILITY, (dev.did, False, TransportKind.GATEWAY_ROOT))
+        self.cache.clear()
+        self.cache_ts.clear()
+        if self._reconnect_task is None or self._reconnect_task.done():
+            self._reconnect_task = asyncio.get_running_loop().create_task(
+                self._reconnect([d.did for d in was_online]))
+
+    async def _reconnect(self, restore: list[str]) -> None:
+        delay = self.config.reconnect_min
+        while not self._stopping:
+            await asyncio.sleep(delay * (0.8 + 0.4 * random.random()))
+            if self._stopping:
+                return
+            try:
+                await self.client.disconnect()
+            except Exception:  # pragma: no cover - best effort cleanup
+                pass
+            try:
+                await self._open()
+            except Exception as exc:
+                _LOG.info("gateway_root reconnect failed: %s", type(exc).__name__)
+                delay = min(delay * 2, self.config.reconnect_max)
+                continue
+            self.reconnects += 1
+            for did in restore:
+                dev = self.devices.get(did)
+                if dev is not None and dev.online is not True:
+                    dev.online = True
+                    self.bus.publish(AVAILABILITY, (did, True, TransportKind.GATEWAY_ROOT))
+            _LOG.info("gateway_root broker reconnected")
+            return
 
     async def publish(self, topic: str, payload: bytes) -> None:
         await self.client.publish(topic, payload)
@@ -112,7 +183,9 @@ class MqttBridge:
             self.bus.publish(EVENT, ev)
 
     def _emit_prop(self, pv: PropValue) -> None:
-        self.cache[(pv.key.did, pv.key.siid, pv.key.piid)] = pv
+        tup = (pv.key.did, pv.key.siid, pv.key.piid)
+        self.cache[tup] = pv
+        self.cache_ts[tup] = time.monotonic()
         self._touch(pv.key.did)
         self.bus.publish(PROP, pv)
 
@@ -150,22 +223,30 @@ class GatewayRootTransport(Transport):
             )
             self.bridge = MqttBridge(bus, client, self.config)
         self.health = TransportHealth(kind=self.kind)
+        self.bridge.on_state = self._on_bridge_state
+
+    def _on_bridge_state(self, connected: bool) -> None:
+        self.health.connected = connected
+        self.health.state = "connected" if connected else "connecting"
+        if not connected:
+            self.health.last_error = "broker connection lost"
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
         await self.bridge.start()
-        self.health.connected = True
+        self.health.connected = self.bridge.connected
 
     async def stop(self) -> None:
         await self.bridge.stop()
         self.health.connected = False
+        self.health.state = "idle"
 
     # -- discovery ---------------------------------------------------------
     async def list_devices(self) -> list[DeviceInfo]:
         return list(self.bridge.devices.values())
 
     def can_reach(self, did: str) -> bool:
-        return did in self.bridge.devices
+        return self.bridge.connected and did in self.bridge.devices
 
     # -- control -----------------------------------------------------------
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:

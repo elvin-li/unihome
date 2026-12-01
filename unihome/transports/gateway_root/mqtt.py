@@ -51,6 +51,10 @@ class MqttClient(Protocol):
 
     async def disconnect(self) -> None: ...
 
+    # Optional: ``on_close(cb)`` registers a no-arg callback fired once when the
+    # connection is lost (not on a deliberate ``disconnect``). The bridge uses it
+    # via ``getattr`` so simple fakes need not implement it.
+
 
 def _encode_remaining_length(n: int) -> bytes:
     out = bytearray()
@@ -96,11 +100,18 @@ class AsyncMqttClient:
         self._ping_task: asyncio.Task | None = None
         self._pid = 0
         self._lock = asyncio.Lock()
+        self._close_cb: Callable[[], None] | None = None
+        self._closing = False
 
     def on_message(self, handler: MessageHandler) -> None:
         self._handler = handler
 
+    def on_close(self, cb: Callable[[], None]) -> None:
+        """Call ``cb`` once when the broker connection is lost."""
+        self._close_cb = cb
+
     async def connect(self) -> None:
+        self._closing = False
         self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
         payload = _encode_string(self.client_id)
         flags = 0x02  # clean session
@@ -134,6 +145,7 @@ class AsyncMqttClient:
         await self._send(_PUBLISH, body)
 
     async def disconnect(self) -> None:
+        self._closing = True
         for task in (self._ping_task, self._read_task):
             if task:
                 task.cancel()
@@ -195,6 +207,28 @@ class AsyncMqttClient:
             _LOG.warning("MQTT reader loop ended: connection closed")
         except Exception:  # pragma: no cover
             _LOG.exception("MQTT reader loop crashed")
+        self._lost()
+
+    def _lost(self) -> None:
+        """Tear down after an unexpected close and tell the owner once."""
+        if self._closing:
+            return
+        self._closing = True
+        if self._ping_task is not None:
+            self._ping_task.cancel()
+            self._ping_task = None
+        if self._writer is not None:
+            try:
+                self._writer.close()
+            except Exception:  # pragma: no cover
+                pass
+        self._reader = self._writer = None
+        cb = self._close_cb
+        if cb is not None:
+            try:
+                cb()
+            except Exception:  # pragma: no cover
+                _LOG.exception("MQTT on_close callback failed")
 
     async def _dispatch_publish(self, head: int, body: bytes) -> None:
         qos = (head & 0x06) >> 1
