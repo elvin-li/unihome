@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import dataclasses
+
 import asyncio
 import logging
 import time
@@ -84,6 +86,7 @@ class Hub:
         self.validate = validate
         self._devices: dict[str, DeviceRecord] = {}
         self._state: dict[PropKey, PropValue] = {}
+        self._spec_tasks: dict[str, asyncio.Future] = {}
         self._dev_specs: dict[str, DeviceSpec] = {}
         self._device_listeners: list[Callable[[DeviceInfo, bool], None]] = []
         self._unsubs: list[Callable[[], None]] = []
@@ -231,7 +234,8 @@ class Hub:
         if spec is not None:
             p = spec.prop(pv.key.siid, pv.key.piid)
             if p is not None:
-                pv.value = decode_value(p, pv.value)
+                # copy: the same object reaches every bus subscriber (R1 H1)
+                pv = dataclasses.replace(pv, value=decode_value(p, pv.value))
         self._state[pv.key] = pv
         return True
 
@@ -249,6 +253,16 @@ class Hub:
         spec = self._dev_specs.get(did)
         if spec is not None:
             return spec
+        # one resolve per did even when many batches ask at once (R1 H2)
+        tasks = self._spec_tasks
+        task = tasks.get(did)
+        if task is None:
+            task = asyncio.ensure_future(self._resolve_spec(did))
+            tasks[did] = task
+            task.add_done_callback(lambda _t, d=did: tasks.pop(d, None))
+        return await asyncio.shield(task)
+
+    async def _resolve_spec(self, did: str) -> DeviceSpec | None:
         info = self.device(did)
         if info is None or self.specs is None:
             return None

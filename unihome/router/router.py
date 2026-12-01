@@ -450,10 +450,15 @@ class TransportRouter:
             send = list(merged.values())
             try:
                 res, t = await self._route(b.did, "set_props", lambda tr: tr.set_props(send))
-            except Exception as e:
+            except BaseException as e:  # incl. CancelledError (R1 R1)
                 for _, f in items:
                     if not f.done():
-                        f.set_exception(e)
+                        if isinstance(e, asyncio.CancelledError):
+                            f.cancel()
+                        else:
+                            f.set_exception(e)
+                if not isinstance(e, Exception):
+                    raise
                 return
             by_key = {pv.key: pv for pv in res}
             for vals, f in items:
