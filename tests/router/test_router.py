@@ -136,10 +136,14 @@ async def test_action_no_failover_on_timeout_by_default(bus):
     assert miio.calls == []
 
 
-async def test_action_failover_on_timeout_when_enabled(bus):
-    cfg = RouterConfig(attempt_timeout=0.02, failover_actions_on_timeout=True)
+async def test_action_never_fails_over_on_timeout(bus):
+    # R5: the old opt-in failover_actions_on_timeout is gone; a timed-out action may have run
+    assert "failover_actions_on_timeout" not in RouterConfig.__dataclass_fields__
+    cfg = RouterConfig(attempt_timeout=0.02, hedge_reads=True)
     r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {"delay": 0.5}), (K.MIIO_LAN, {}), config=cfg)
-    assert (await r.call_action(ActionCall("d1", 3, 1)))["via"] == "miio_lan"
+    with pytest.raises(TransportError):
+        await r.call_action(ActionCall("d1", 3, 1))
+    assert miio.calls == []
 
 
 async def test_action_failover_on_error(bus):

@@ -8,8 +8,9 @@ Semantics callers can rely on:
   latency is more than ``faster_ratio`` (2x) lower.
 * ``NotSupported`` skips a path silently. Any other ``TransportError``, a
   timeout or an unexpected exception counts against the path's circuit breaker
-  and the next path is tried. ``call_action`` does not fail over after a
-  timeout by default, since the action may already have run.
+  and the next path is tried. ``call_action`` never fails over after a
+  timeout (the router's own, a ``TimeoutError`` in the cause chain, or a transport
+  error that says it timed out), since the action may already have run.
 * Paths with an open circuit are skipped; after the cooldown one real request
   is let through as the half-open probe.
 * ``get_props`` / ``set_props`` accept keys for several devices. Each device is
@@ -487,7 +488,7 @@ class TransportRouter:
                 except Exception as exc:
                     errors.append((t, exc))
                     _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
-                    if isinstance(exc, _AttemptTimeout) and not timeout_failover:
+                    if not timeout_failover and _is_timeout(exc):
                         break
             return self._route_failed(op, did, errors, skipped)
 
@@ -528,7 +529,7 @@ class TransportRouter:
                         continue
                     errors.append((t, exc))
                     _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
-                    if isinstance(exc, _AttemptTimeout) and not timeout_failover:
+                    if not timeout_failover and _is_timeout(exc):
                         stop_failover = True
                 if stop_failover and not running:
                     break
@@ -721,9 +722,7 @@ class TransportRouter:
     async def call_action(self, call: ActionCall) -> dict:
         await self._wait_writes(call.did)
         res, _ = await self._route(
-            call.did, "call_action", lambda tr: tr.call_action(call),
-            timeout_failover=self.config.failover_actions_on_timeout,
-        )
+            call.did, "call_action", lambda tr: tr.call_action(call), timeout_failover=False)
         return res
 
     # ------------------------------------------------------------ push signals
@@ -861,6 +860,23 @@ class TransportRouter:
             snap["ops"] = ops
             dev[n] = snap
         return dev
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    """True when ``exc`` means "no answer in time" rather than "refused": the router's own
+    timeout, a ``TimeoutError`` anywhere in the cause chain, or a transport error whose text
+    says it timed out (miio "no reply (...TimeoutError)", aqara "timeout waiting ...")."""
+    seen = 0
+    e: BaseException | None = exc
+    while e is not None and seen < 8:
+        if isinstance(e, (_AttemptTimeout, TimeoutError)):
+            return True
+        msg = str(e).lower()
+        if "timeout" in msg or "timed out" in msg:
+            return True
+        e = e.__cause__ or e.__context__
+        seen += 1
+    return False
 
 
 def _align(keys: list[PropKey], res: Iterable[PropValue], kind: TransportKind) -> list[PropValue]:

@@ -49,9 +49,6 @@ class RouterConfig:
     coalesce_leading_edge: bool = True
     dedup_reads: bool = True
 
-    # failover of call_action after a timeout is ambiguous (the action may have run)
-    failover_actions_on_timeout: bool = False
-
     latency_window: int = 512           # samples kept per path
 
     def timeout_for(self, kind: TransportKind) -> float | None:

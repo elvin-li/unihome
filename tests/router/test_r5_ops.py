@@ -149,3 +149,47 @@ async def test_stop_unsubscribes_bus(bus, clock):
     await r.stop()
     bus.publish(PROP, PropValue(KEY, 1, source=K.CENTRAL_MIPS))
     assert r.push_sources("d1") == []
+
+
+# ---------------------------------------------------------------- actions never fail over on timeout
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("exc", [
+    TimeoutError("t"),
+    TransportError("miio d1: no reply (call_action: TimeoutError)"),
+    TransportError("aqara lan: timeout waiting for write_ack"),
+    TransportError("action timed out"),
+])
+async def test_transport_timeouts_stop_action_failover(bus, exc):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.fail = exc
+    with pytest.raises(TransportError):
+        await r.call_action(ActionCall("d1", 3, 1))
+    assert miio.calls == []
+
+
+async def test_timeout_in_cause_chain_stops_action_failover(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    try:
+        raise TimeoutError()
+    except TimeoutError as inner:
+        err = TransportError("link: no answer")
+        err.__cause__ = inner
+    hub.fail = err
+    with pytest.raises(TransportError):
+        await r.call_action(ActionCall("d1", 3, 1))
+    assert miio.calls == []
+
+
+async def test_refused_action_still_fails_over(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.fail = TransportError("not connected")
+    assert (await r.call_action(ActionCall("d1", 3, 1)))["via"] == "miio_lan"
+
+
+async def test_read_timeout_text_still_fails_over(bus):
+    r, (hub, miio) = mk(bus, (K.XIAOMIHUB, {}), (K.MIIO_LAN, {}))
+    hub.fail = TransportError("get timed out")
+    (pv,) = await r.get_props([KEY])
+    assert pv.source is K.MIIO_LAN
