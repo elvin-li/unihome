@@ -70,6 +70,8 @@ class UniHomeRuntime:
         self.reload_scheduled = False
         self._poll_task: asyncio.Task | None = None
         self.manager = EntityManager(self)
+        self._scene_adder: Callable[[list[Any]], None] | None = None
+        self._scene_entities: dict[str, Any] = {}
         self.logs = LogBuffer()
         self.excluded: set[str] = set()          # dids dropped by the import filters
         self.filters: dict[str, Any] = flt.default_filters()
@@ -173,7 +175,43 @@ class UniHomeRuntime:
                     _LOG.debug("cloud device list after login failed: %s", type(e).__name__)
             self.supervisor.on_path_back(t)
             n += 1
+        await self.async_sync_scenes()
         return n
+
+    def register_scenes(self, add: Callable[[list[Any]], None]) -> None:
+        self._scene_adder = add
+
+    async def async_sync_scenes(self) -> int:
+        """Create or update HA scene entities from the account snapshot; remove vanished ones."""
+        if self._scene_adder is None or self.account is None:
+            return 0
+        scenes_fn = getattr(self.account, "scenes", None)
+        rows = list(scenes_fn()) if callable(scenes_fn) else []
+        from .scene import UniHomeScene
+
+        wanted = {str(r["id"]): r for r in rows if r.get("id") and r.get("name")}
+        removed = [sid for sid in list(self._scene_entities) if sid not in wanted]
+        for sid in removed:
+            ent = self._scene_entities.pop(sid)
+            rm = getattr(ent, "async_remove", None)
+            if callable(rm):
+                try:
+                    await rm(force_remove=True)
+                except Exception:
+                    _LOG.debug("scene removal failed for %s", sid)
+        to_add: list[Any] = []
+        for sid, row in wanted.items():
+            if sid in self._scene_entities:
+                ent = self._scene_entities[sid]
+                ent._attr_name = str(row["name"])
+                ent.home_id = str(row.get("home_id") or "")
+                continue
+            ent = UniHomeScene(self, row)
+            self._scene_entities[sid] = ent
+            to_add.append(ent)
+        if to_add:
+            self._scene_adder(to_add)
+        return len(self._scene_entities)
 
     def start_polling(self) -> None:
         """Refresh devices that have no push transport every ``poll_interval`` s (0 = off)."""

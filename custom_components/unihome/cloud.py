@@ -151,11 +151,23 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
         central = {"cn": cert.cn, "cert_pem": str(cert.cert_pem), "key_pem": key,
                    "ca_pem": str(getattr(cert, "ca_pem", "") or ""),
                    "client_id": str(getattr(cert, "client_id", "") or "")}
+    scenes = []
+    for s in getattr(snap, "scenes", None) or ():
+        sid = str(getattr(s, "id", "") or "").strip()
+        sname = str(getattr(s, "name", "") or "").strip()
+        if sid and sname:
+            scenes.append({
+                "id": sid,
+                "name": sname[:120],
+                "home_id": str(getattr(s, "home_id", "") or "").strip(),
+                "icon": str(getattr(s, "icon", "") or "").strip(),
+            })
     return {
         "region": getattr(snap, "region", "cn"),
         "auth_style": getattr(snap, "auth_style", ""),
         "user_id": str(getattr(snap, "user_id", "") or ""),
         "devices": devices,
+        "scenes": scenes,
         "bindkeys": dict(getattr(snap, "ble_bindkeys", None) or {}),
         "central": central,
         "warnings": [str(w)[:200] for w in getattr(snap, "warnings", None) or ()][:50],
@@ -302,6 +314,7 @@ class CloudAccountManager:
             "region": d.get("region"),
             "auth_style": d.get("auth_style"),
             "devices": len(d.get("devices") or ()),
+            "scenes": len(d.get("scenes") or ()),
             "with_token": sum(1 for x in d.get("devices") or () if x.get("token")),
             "bindkeys": len(d.get("bindkeys") or ()),
             "central_cert": bool(d.get("central")),
@@ -468,6 +481,38 @@ class CloudAccountManager:
     def bindkeys(self) -> dict[str, str]:
         """did -> BLE bindkey from the account sync (for the masked get_bindkey service)."""
         return {str(k): v for k, v in (self.data.get("bindkeys") or {}).items() if v}
+
+    def scenes(self) -> list[dict[str, str]]:
+        """Manual Mi Home scenes stored from the last account sync."""
+        out: list[dict[str, str]] = []
+        for row in self.data.get("scenes") or ():
+            if not isinstance(row, Mapping):
+                continue
+            sid = str(row.get("id") or "").strip()
+            name = str(row.get("name") or "").strip()
+            if sid and name:
+                out.append({
+                    "id": sid,
+                    "name": name,
+                    "home_id": str(row.get("home_id") or "").strip(),
+                    "icon": str(row.get("icon") or "").strip(),
+                })
+        return out
+
+    async def async_run_scene(self, scene_id: str, *, home_id: str = "") -> dict[str, Any]:
+        """Trigger a manual Mi Home scene through the logged-in cloud API."""
+        if self.api is None:
+            raise LoginError("not logged in to the Xiaomi cloud")
+        fn = getattr(self.api, "run_scene", None)
+        if not callable(fn):
+            raise LoginError("this cloud login does not support Mi Home scenes")
+        try:
+            res = await fn(scene_id, home_id=home_id)
+        except Exception as exc:
+            if is_auth_error(exc):
+                self.report_auth_error(exc)
+            raise LoginError(f"scene run failed: {type(exc).__name__}") from exc
+        return res if isinstance(res, dict) else {"result": res}
 
     async def async_login_start(self, region: str, method: str = "qr") -> dict[str, Any]:
         if method not in self.methods(region):
