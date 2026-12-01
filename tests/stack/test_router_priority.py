@@ -7,8 +7,8 @@ from unihome.transports.base import Transport
 
 class T(Transport):
     def __init__(self, bus, kind):
-        super().__init__(bus)
         self.kind = kind
+        super().__init__(bus)
 
     async def start(self): pass
     async def stop(self): pass
