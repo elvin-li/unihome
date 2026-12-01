@@ -459,7 +459,8 @@ class TransportRouter:
     def _by_latency(self, group: list[Transport], did: str, op: str,
                     sts: dict[int, BreakerState], why: dict[int, list[str]] | None) -> list[Transport]:
         """Priority order; a later path moves ahead only when its circuit is closed and its
-        measured latency for ``op`` is more than ``faster_ratio`` lower."""
+        measured latency for ``op`` is more than ``faster_ratio`` lower. A lower-priority
+        cloud path never overtakes a healthy local path on latency alone."""
         if len(group) < 2:
             return list(group)
         ratio = self.config.faster_ratio
@@ -472,6 +473,7 @@ class TransportRouter:
             for c in remaining[1:]:
                 rc = lat[id(c)]
                 if (rb is not None and rc is not None and sts[id(c)] is BreakerState.CLOSED
+                        and not (is_cloud(c.kind) and not is_cloud(best.kind))
                         and rc * ratio < rb):
                     best, rb = c, rc
             if why is not None and best is not remaining[0]:
