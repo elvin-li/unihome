@@ -60,20 +60,19 @@ def decode_report(payload: bytes | str | dict, *, res_map: ResMap | None = None,
         return []
 
     out: list[PropValue] = []
-    for item in data.get("mi_spec", []) or []:
-        if not isinstance(item, dict) or "eiid" in item:
+    for item in _dicts(data, "mi_spec"):
+        if "eiid" in item:
             continue
         try:
             key = PropKey(did=did, siid=int(item["siid"]), piid=int(item["piid"]))
-        except (KeyError, TypeError, ValueError):
+            code = int(item.get("code", 0))
+        except _BAD_INT:
             continue
-        out.append(
-            PropValue(key=key, value=item.get("value"), code=int(item.get("code", 0)),
-                      source=TransportKind.GATEWAY_ROOT)
-        )
+        out.append(PropValue(key=key, value=item.get("value"), code=code,
+                             source=TransportKind.GATEWAY_ROOT))
 
     if res_map:
-        for item in data.get("params", []) or []:
+        for item in _dicts(data, "params"):
             res_name = item.get("res_name")
             mapped = res_map.get(res_name) if isinstance(res_name, str) else None
             if mapped is None:
@@ -94,9 +93,8 @@ def decode_report(payload: bytes | str | dict, *, res_map: ResMap | None = None,
 def _lumi_items(data: dict) -> list[dict]:
     items: list[dict] = []
     for k in ("params", "results"):
-        for item in data.get(k, []) or []:
-            if isinstance(item, dict) and isinstance(item.get("res_name"), str) \
-                    and not item.get("error_code"):
+        for item in _dicts(data, k):
+            if isinstance(item.get("res_name"), str) and not item.get("error_code"):
                 items.append(item)
     return items
 
@@ -167,27 +165,27 @@ def decode_event(payload: bytes | str | dict, *, res_map: ResMap | None = None,
     if not isinstance(did, str) or not did:
         return []
     out: list[Event] = []
-    for item in data.get("mi_spec_event", []) or []:
+    for item in _dicts(data, "mi_spec_event"):
         try:
             out.append(
                 Event(did=did, siid=int(item["siid"]), eiid=int(item["eiid"]),
                       args=list(item.get("args", [])), source=TransportKind.GATEWAY_ROOT)
             )
-        except (KeyError, TypeError, ValueError):
+        except _BAD_INT:
             continue
     prof = _catalog.profile(model) if model else None
-    for item in data.get("mi_spec", []) or []:
-        if not isinstance(item, dict) or "eiid" not in item:
+    for item in _dicts(data, "mi_spec"):
+        if "eiid" not in item:
             continue
         try:
             siid, eiid = int(item["siid"]), int(item["eiid"])
-        except (KeyError, TypeError, ValueError):
+        except _BAD_INT:
             continue
         if item.get("code", 0):
             continue
         args: list[dict[str, Any]] = [
             {"piid": a["piid"], "value": a.get("value")}
-            for a in item.get("arguments", []) or [] if isinstance(a, dict) and "piid" in a
+            for a in _dicts(item, "arguments") if "piid" in a
         ]
         action = _miot_action(prof, siid, eiid)
         if action is not None:
@@ -275,8 +273,18 @@ def entities_for(model: str) -> list:
 
 
 # -- helpers ---------------------------------------------------------------
+# what int() raises on a JSON value: missing key, null/list/dict, "abc"/NaN, +-Infinity
+_BAD_INT = (KeyError, TypeError, ValueError, OverflowError)
+
+
 def _as_dict(payload: bytes | str | dict) -> dict:
     return loads_object(payload, {})
+
+
+def _dicts(data: dict, key: str) -> list[dict]:
+    """The dict entries of ``data[key]`` when it is a list; anything else gives ``[]``."""
+    items = data.get(key)
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
 
 _dump = dumps_bytes

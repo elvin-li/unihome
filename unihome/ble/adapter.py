@@ -49,7 +49,7 @@ class BleKeyInfo:
     """What the cloud account knows about one BLE device."""
 
     mac: str
-    bindkey: bytes | None = None   # 16 bytes (12 byte legacy tokens are accepted too)
+    bindkey: bytes | None = field(default=None, repr=False)  # 16 bytes (or a 12 byte legacy token)
     did: str = ""                  # MIoT did; default ``ble_<mac>``
     model: str = ""
     name: str = ""
@@ -114,7 +114,7 @@ class _Dev:
     did: str
     model: str
     name: str
-    key: bytes | None
+    key: bytes | None = field(repr=False)
     hub_did: str
     recent: deque[int]
 

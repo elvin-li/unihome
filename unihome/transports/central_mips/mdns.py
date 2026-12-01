@@ -157,12 +157,18 @@ def parse_message(buf: bytes) -> list[Record]:
         data: object = rdata
         if rtype == T_PTR:
             data = _read_name(buf, rd_off)[0]
-        elif rtype == T_SRV and rdlen >= 7:
+        elif rtype == T_SRV:
+            if rdlen < 7:
+                continue   # too short to hold port + target; never hand raw bytes on as an SRV
             prio, weight, port = struct.unpack(">HHH", rdata[:6])
             data = (prio, weight, port, _read_name(buf, rd_off + 6)[0])
-        elif rtype == T_A and rdlen == 4:
+        elif rtype == T_A:
+            if rdlen != 4:
+                continue   # a wrong-sized address record would become a bogus "b'..'" address
             data = str(ipaddress.IPv4Address(rdata))
-        elif rtype == T_AAAA and rdlen == 16:
+        elif rtype == T_AAAA:
+            if rdlen != 16:
+                continue
             data = str(ipaddress.IPv6Address(rdata))
         elif rtype == T_TXT:
             data = parse_txt(rdata)

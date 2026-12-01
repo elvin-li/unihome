@@ -6,7 +6,6 @@ rejected CONNACK forces a token refresh before the next reconnect.
 """
 from __future__ import annotations
 
-import json
 import logging
 import secrets
 import ssl as _ssl
@@ -16,6 +15,7 @@ from typing import Any
 from unihome.core import bus as topics
 from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.net.jsonwire import loads
 from unihome.transports.base import NotSupported, Transport, TransportError
 from unihome.transports.cloud.mqtt_client import MqttClient
 from unihome.transports.cloud.oauth import OAuthClient
@@ -140,7 +140,7 @@ class CloudMqttTransport(Transport):
             return
         did = parts[1]
         try:
-            msg = json.loads(payload) if payload else {}
+            msg = loads(payload) if payload else {}
         except ValueError:
             _LOG.debug("cloud mqtt: undecodable payload on %s", topic)
             return
@@ -154,7 +154,7 @@ class CloudMqttTransport(Transport):
                 self._event(did, int(parts[4]), int(parts[5]), params)
             elif parts[2] == "state":
                 self._state(did, msg)
-        except (TypeError, ValueError, KeyError):
+        except (TypeError, ValueError, KeyError, OverflowError):   # OverflowError: ids of Infinity
             _LOG.debug("cloud mqtt: bad message on %s", topic)
 
     def _prop(self, did: str, siid: int, piid: int, params: Any) -> None:

@@ -68,18 +68,13 @@ def decode_ble_event(payload: bytes | str | dict, *, model: str | int | None = N
     """
     if model is not None and model != "":
         return _decode_virtual(payload, model)
-    data = _as_dict(payload)
-    if data.get("method") != "_async.ble_event":
-        return [], []
-    params = data.get("params") or {}
-    dev = params.get("dev") or {}
-    did = dev.get("did")
-    if not isinstance(did, str) or not did:
+    did, entries = _frame(payload)
+    if did is None:
         return [], []
 
     props: list[PropValue] = []
     events: list[Event] = []
-    for entry in params.get("evt", []) or []:
+    for entry in entries:
         eid = entry.get("eid")
         raw = _hex(entry.get("edata"))
         if not isinstance(eid, int) or raw is None:
@@ -115,18 +110,14 @@ def _decode_virtual(payload: bytes | str | dict, model: str | int) -> tuple[list
     from unihome.ble.catalog import decode_for_model
     from unihome.ble.objects import decode_object, event_args
 
-    data = _as_dict(payload)
-    if data.get("method") != "_async.ble_event":
-        return [], []
-    params = data.get("params") or {}
-    did = (params.get("dev") or {}).get("did")
-    if not isinstance(did, str) or not did:
+    did, entries = _frame(payload)
+    if did is None:
         return [], []
     props: list[PropValue] = []
     events: list[Event] = []
-    for entry in params.get("evt", []) or []:
-        eid = entry.get("eid") if isinstance(entry, dict) else None
-        raw = _hex(entry.get("edata")) if isinstance(entry, dict) else None
+    for entry in entries:
+        eid = entry.get("eid")
+        raw = _hex(entry.get("edata"))
         if not isinstance(eid, int) or raw is None:
             continue
         readings = decode_for_model(model, eid, raw)
@@ -155,3 +146,21 @@ def _hex(s: Any) -> bytes | None:
 
 def _as_dict(payload: bytes | str | dict) -> dict:
     return loads_object(payload, {})
+
+
+def _frame(payload: bytes | str | dict) -> tuple[str | None, list[dict]]:
+    """``(did, evt entries)`` of a ble_event frame; ``(None, [])`` for anything else.
+
+    Wrong JSON types (``params``/``dev`` not objects, ``evt`` not a list, entries not
+    objects) are treated as absent, never raised.
+    """
+    data = _as_dict(payload)
+    if data.get("method") != "_async.ble_event":
+        return None, []
+    params = data.get("params")
+    dev = params.get("dev") if isinstance(params, dict) else None
+    did = dev.get("did") if isinstance(dev, dict) else None
+    if not isinstance(did, str) or not did:
+        return None, []
+    evt = params.get("evt")
+    return did, [e for e in evt if isinstance(e, dict)] if isinstance(evt, list) else []

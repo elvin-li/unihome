@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import secrets
 import string
 import time
@@ -18,7 +17,7 @@ from typing import Any
 import aiohttp
 
 from unihome.core.types import DeviceInfo
-from unihome.net.jsonwire import dumps_compact
+from unihome.net.jsonwire import dumps_compact, loads
 from unihome.transports.cloud import rc4
 from unihome.transports.cloud.api import (
     AuthError,
@@ -26,6 +25,7 @@ from unihome.transports.cloud.api import (
     CloudError,
     TwoFactorRequired,
     _result,
+    device_rows,
     parse_device,
 )
 from unihome.transports.cloud.oauth import _SessionOwner
@@ -42,7 +42,7 @@ def _strip(text: str) -> dict[str, Any]:
     if text.startswith(_JSON_PREFIX):
         text = text[len(_JSON_PREFIX):]
     try:
-        v = json.loads(text)
+        v = loads(text)
     except ValueError as e:
         raise CloudError("account server sent non-JSON reply") from e
     if not isinstance(v, dict):
@@ -258,7 +258,7 @@ class LegacyApi(CloudApi):
                 raise CloudError(f"{path}: HTTP {r.status}", status=r.status)
             raw = await r.read()
         try:
-            return 200, json.loads(rc4.decrypt(sn, raw))
+            return 200, loads(rc4.decrypt(sn, raw))
         except ValueError as e:
             raise CloudError(f"{path}: undecodable reply") from e
 
@@ -279,5 +279,5 @@ class LegacyApi(CloudApi):
     async def device_list(self) -> list[DeviceInfo]:
         payload = {"getVirtualModel": True, "getHuamiDevices": 1, "get_split_device": True,
                    "support_smart_home": True}
-        res = _result(await self._call(self.path_devices, payload), "device_list") or {}
-        return [d for d in (parse_device(x) for x in res.get("list") or []) if d]
+        res = _result(await self._call(self.path_devices, payload), "device_list")
+        return [d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d]
