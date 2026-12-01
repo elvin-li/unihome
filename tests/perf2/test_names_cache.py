@@ -63,3 +63,24 @@ def test_returned_sets_are_private_copies():
 def test_none_description_is_treated_as_empty():
     svc = SpecService(siid=2, urn=Urn(raw="x", name="fan"), description=None)  # type: ignore[arg-type]
     assert N.service_names(svc) == {"fan", "fan-2"}
+
+
+def _ref_hit(names, patterns):
+    pats = [N._compile(p) for p in patterns if p and p.strip()]
+    return bool(pats) and any(p.match(n) for n in names for p in pats)
+
+
+_glob = st.text(alphabet="ab*?[]!.-_ ", max_size=6)
+
+
+@settings(max_examples=500, deadline=None)
+@given(st.lists(st.text(alphabet="ab.-_", max_size=6), max_size=5), st.lists(_glob, max_size=4))
+def test_combined_regex_hits_like_one_regex_per_glob(names, patterns):
+    assert N._hit(names, patterns) == _ref_hit(names, patterns)
+    assert N._hit(set(names), iter(patterns)) == _ref_hit(names, patterns)
+
+
+def test_blank_patterns_never_hit():
+    assert N._hit(["fan"], ["", "  "]) is False
+    assert N._hit(["fan"], []) is False
+    assert N._hit(["fan"], [" FAN "]) is True

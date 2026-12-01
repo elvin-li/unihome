@@ -87,11 +87,18 @@ def _compile(pattern: str) -> re.Pattern[str]:
     return re.compile(fnmatch.translate(pattern.strip().lower()))
 
 
+@lru_cache(maxsize=2048)
+def _compile_any(patterns: tuple[str, ...]) -> re.Pattern[str] | None:
+    """One regex matching a name when any of the globs does (``None``: no usable glob)."""
+    parts = [_compile(p).pattern for p in patterns if p and p.strip()]
+    return re.compile("|".join(f"(?:{x})" for x in parts)) if parts else None
+
+
 def _hit(names: Iterable[str], patterns: Iterable[str]) -> bool:
-    pats = [_compile(p) for p in patterns if p and p.strip()]
-    if not pats:
+    rx = _compile_any(patterns if isinstance(patterns, tuple) else tuple(patterns))
+    if rx is None:
         return False
-    return any(p.match(n) for n in names for p in pats)
+    return any(rx.match(n) for n in names)
 
 
 def _only_exclude(prop: SpecProperty, only: Iterable[str] | None, exclude: Iterable[str] | None) -> bool:
@@ -110,7 +117,7 @@ def iter_services(spec: DeviceSpec) -> Iterator[SpecService]:
 
 
 def match_services(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecService]:
-    pats = list(patterns)
+    pats = tuple(patterns)
     return [s for s in spec.services.values() if _hit(_svc_key(s), pats)]
 
 
@@ -123,7 +130,7 @@ def match_props(
     exclude_format: Iterable[str] | None = None,
 ) -> list[SpecProperty]:
     """All properties whose name matches any pattern (spec order)."""
-    pats = list(patterns)
+    pats = tuple(patterns)
     out: list[SpecProperty] = []
     for svc in (spec.services.values() if services is None else services):
         for p in svc.properties.values():
@@ -142,7 +149,7 @@ def first_prop(spec: DeviceSpec, *patterns: str) -> SpecProperty | None:
 
 
 def match_actions(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecAction]:
-    pats = list(patterns)
+    pats = tuple(patterns)
     out: list[SpecAction] = []
     for svc in spec.services.values():
         for a in svc.actions.values():
