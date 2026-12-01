@@ -173,6 +173,7 @@ class UniHomeRuntime:
                 per_device[sa.kind_str(t.kind)] = t
             else:
                 push.add(sa.kind_str(t.kind))
+        fresh = getattr(getattr(self.stack, "router", None), "push_sources", None)
         n = 0
         for did in list(self.hub.devices):
             srcs = {sa.kind_str(s) for s in self.hub.sources(did)}
@@ -180,12 +181,21 @@ class UniHomeRuntime:
                 continue
             if any(per_device[k].has_push(did) for k in srcs & per_device.keys()):
                 continue      # LAN push live for this device; polling resumes if it lapses
+            if callable(fresh) and self._pushed_recently(fresh, did):
+                continue      # e.g. BLE or a second hub pushed it within push_fresh_s
             try:
                 await self.hub.refresh(did)
                 n += 1
             except Exception as e:
                 _LOG.debug("poll of %s failed: %s", did, type(e).__name__)
         return n
+
+    @staticmethod
+    def _pushed_recently(fresh: Any, did: str) -> bool:
+        try:
+            return bool(fresh(did))
+        except Exception:
+            return False
 
     async def async_stop(self) -> None:
         self.supervisor.stop()

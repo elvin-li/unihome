@@ -6,6 +6,8 @@ import socket
 
 import pytest
 
+from ..ha.conftest import harness, hass, spec_loader, ws  # noqa: F401  (HA harness fixtures)
+
 _real_connect = socket.socket.connect
 _real_connect_ex = socket.socket.connect_ex
 _real_sendto = socket.socket.sendto

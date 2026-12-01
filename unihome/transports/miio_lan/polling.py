@@ -3,12 +3,19 @@
 Each device is polled with one batched get. The interval drops to ``min_interval``
 when a value changes (or after ``poke``) and grows by ``factor`` while values
 stay the same, up to ``max_interval``. Changed values are published on the bus.
+
+Devices with push are not polled: the transport's own ``has_push(did)`` (miio LAN
+subscription) or another source in ``push_sources(did)`` (usually
+``TransportRouter.push_sources``) that pushed state recently. Such a device is checked again
+every ``max_interval`` and polled as soon as its push lapses. The poller's own kind is ignored
+in ``push_sources``: the values it publishes itself must not count as push. ``poke`` still
+polls once.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from unihome.core.bus import PROP
 from unihome.core.types import PropKey
@@ -25,8 +32,10 @@ class AdaptivePoller:
         min_interval: float = 5.0,
         max_interval: float = 120.0,
         factor: float = 1.5,
+        push_sources: Callable[[str], Iterable[object]] | None = None,
     ) -> None:
         self.transport = transport
+        self.push_sources = push_sources
         self.min_interval = min_interval
         self.max_interval = max_interval
         self.factor = factor
@@ -35,6 +44,22 @@ class AdaptivePoller:
         self._last: dict[PropKey, object] = {}
         self._wake: dict[str, asyncio.Event] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._forced: set[str] = set()
+        self.skipped = 0            # polls skipped because the device pushes
+
+    def pushed(self, did: str) -> bool:
+        """True while ``did`` has live push, so a poll is not needed. Sync, I/O-free."""
+        has = getattr(self.transport, "has_push", None)
+        try:
+            if callable(has) and has(did):
+                return True
+            if self.push_sources is None:
+                return False
+            own = self.transport.kind
+            return any(k != own for k in self.push_sources(did))
+        except Exception:
+            _LOG.debug("push check for %s failed", did, exc_info=True)
+            return False
 
     def interval(self, did: str) -> float | None:
         return self._interval.get(did)
@@ -53,11 +78,13 @@ class AdaptivePoller:
         self._keys.pop(did, None)
         self._interval.pop(did, None)
         self._wake.pop(did, None)
+        self._forced.discard(did)
 
     def poke(self, did: str) -> None:
         """Poll soon, e.g. right after a set; resets the interval."""
         if did in self._interval:
             self._interval[did] = self.min_interval
+            self._forced.add(did)
             self._wake[did].set()
 
     async def poll_once(self, did: str) -> bool:
@@ -81,7 +108,12 @@ class AdaptivePoller:
     async def _run(self, did: str) -> None:
         while did in self._keys:
             try:
-                await self.poll_once(did)
+                if did in self._forced or not self.pushed(did):
+                    self._forced.discard(did)
+                    await self.poll_once(did)
+                else:
+                    self.skipped += 1
+                    self._interval[did] = self.max_interval
             except TransportError as exc:
                 _LOG.debug("poll %s failed: %s", did, exc)
                 self._interval[did] = min(self._interval.get(did, self.min_interval)
