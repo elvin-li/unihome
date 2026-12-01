@@ -14,6 +14,7 @@ class TransportKind(str, enum.Enum):
     MIIO_LAN = "miio_lan"          # miio UDP 54321
     CLOUD_MQTT = "cloud_mqtt"      # cloud push
     CLOUD_HTTP = "cloud_http"      # cloud request/response fallback
+    BLE = "ble"                    # passive BLE / Mesh advertisements (read + events)
 
 
 DEFAULT_PRIORITY: dict[TransportKind, int] = {
@@ -23,6 +24,7 @@ DEFAULT_PRIORITY: dict[TransportKind, int] = {
     TransportKind.MIIO_LAN: 40,
     TransportKind.CLOUD_MQTT: 60,
     TransportKind.CLOUD_HTTP: 80,
+    TransportKind.BLE: 50,
 }
 
 
@@ -86,3 +88,4 @@ class TransportHealth:
     errors: int = 0
     last_error: str = ""
     last_ok: float | None = None
+    state: str = "idle"            # idle | searching | connecting | connected | waiting_login | error | disabled
