@@ -354,10 +354,23 @@ class MqttBridge:
         t.add_done_callback(self._bg.discard)
 
     async def _pub_state(self, topic: str, payload: str) -> None:
-        if self._last.get(topic) == payload:
+        # Record the payload before awaiting, so a later push compares against
+        # what is about to be retained, not against an older value. Roll back
+        # on failure unless a newer payload took over meanwhile.
+        prev = self._last.get(topic)
+        if prev == payload:
             return
-        if await self.mqtt.publish(topic, payload, retain=True):
-            self._last[topic] = payload
+        self._last[topic] = payload
+        ok = False
+        try:
+            ok = bool(await self.mqtt.publish(topic, payload, retain=True))
+        finally:
+            if not ok and self._last.get(topic) == payload:
+                if prev is None:
+                    self._last.pop(topic, None)
+                else:
+                    self._last[topic] = prev
+        if ok:
             self.metrics.inc("unihome_state_publishes_total")
 
     def _on_prop(self, pv: Any) -> None:

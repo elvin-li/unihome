@@ -179,3 +179,49 @@ async def test_config_overrides_entities_name_ignore_and_bad_entities(broker):
         await until(lambda: d.hub.props[PropKey(LAMP, 2, 1)] is True)
     finally:
         await d.stop()
+
+
+async def test_state_dedup_race_keeps_latest(daemon, broker):
+    """D1: pushes v1, v2, v1 with a slow v2 publish must end retained as v1."""
+    topic = f"{BASE}/demo_sensor/temperature/state"
+    await until(lambda: topic in broker.retained)
+    br = daemon.bridge
+    real = br.mqtt.publish
+    gate = asyncio.Event()
+
+    async def slow(t, payload, **kw):
+        if t == topic and payload == "2":
+            await gate.wait()
+        return await real(t, payload, **kw)
+
+    br.mqtt.publish = slow
+    try:
+        await br._pub_state(topic, "1")
+        b = asyncio.create_task(br._pub_state(topic, "2"))
+        await asyncio.sleep(0.02)
+        c = asyncio.create_task(br._pub_state(topic, "1"))
+        await asyncio.sleep(0.02)
+        gate.set()
+        await asyncio.gather(b, c)
+    finally:
+        br.mqtt.publish = real
+    await until(lambda: broker.retained[topic] == b"1")
+    assert br._last[topic] == "1"
+
+
+async def test_state_publish_failure_rolls_back(daemon, broker):
+    topic = f"{BASE}/demo_sensor/temperature/state"
+    await until(lambda: topic in broker.retained)
+    br = daemon.bridge
+    real = br.mqtt.publish
+    before = br._last.get(topic)
+
+    async def fail(t, payload, **kw):
+        return False
+
+    br.mqtt.publish = fail
+    try:
+        await br._pub_state(topic, "77")
+    finally:
+        br.mqtt.publish = real
+    assert br._last.get(topic) == before
