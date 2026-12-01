@@ -269,7 +269,6 @@ class RootManager:
                 message="not executed: " + "; ".join(plan.blockers),
             )
 
-        _LOG.warning("executing root plan for %s (%s)", device.did, plan.model_class)
         results: list[ShellResult] = []
         real = self.plan(device, reveal_token=True, model_class=model_class, pubkey=pubkey)
         hosts = [s for s in real.steps if s.where == "host" and not s.manual and s.argv]
@@ -279,6 +278,7 @@ class RootManager:
                 plan=plan, executed=False,
                 message="not executed: plan has host steps and no host_runner",
             )
+        _LOG.warning("executing root plan for %s (%s)", device.did, plan.model_class)
         for step in hosts:
             res = await host_runner.run_argv(step.argv)  # type: ignore[union-attr]
             results.append(res)
