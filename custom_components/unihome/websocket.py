@@ -6,7 +6,9 @@ a certificate.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import voluptuous as vol
@@ -43,6 +45,13 @@ def _fail(connection: Any, msg: dict, e: Exception) -> None:
         return
     _LOG.warning("%s failed: %s", msg.get("type"), type(e).__name__)
     connection.send_error(msg["id"], "failed", f"failed: {type(e).__name__}")
+
+
+async def _run_blocking(hass: HomeAssistant, fn: Callable[..., Any], *args: Any) -> Any:
+    exec_job = getattr(hass, "async_add_executor_job", None)
+    if callable(exec_job):
+        return await exec_job(fn, *args)
+    return await asyncio.to_thread(fn, *args)
 
 
 # ------------------------------------------------------------------ read-only
@@ -610,15 +619,15 @@ def ws_central_ssh_clear(hass: HomeAssistant, connection: Any, msg: dict) -> Non
 
 @websocket_api.websocket_command({vol.Required("type"): "unihome/ecosystems"})
 @websocket_api.require_admin
-@callback
-def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@websocket_api.async_response
+async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Return ESPHome :6060 nodes plus multi-ecosystem appliances and cameras."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
-    from .ecosystems import build_ecosystems_payload
+    from .ecosystems import async_build_ecosystems_payload
 
-    connection.send_result(msg["id"], build_ecosystems_payload(hass, rt.esphome, rt.options))
+    connection.send_result(msg["id"], await async_build_ecosystems_payload(hass, rt.esphome, rt.options))
 
 
 @websocket_api.websocket_command({
@@ -637,7 +646,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
-    from .ecosystems import build_ecosystems_payload, sync_esphome_specs
+    from .ecosystems import async_build_ecosystems_payload, async_sync_esphome_specs
 
     action = str(msg["action"])
     node_id = str(msg.get("node_id") or "").strip()
@@ -649,14 +658,17 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
             esp_opt["idle_ttl_s"] = max(10, min(3600, int(msg["idle_ttl_s"])))
             rt.esphome._idle_ttl_s = float(esp_opt["idle_ttl_s"])
         hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "esphome": esp_opt})
-        connection.send_result(msg["id"], build_ecosystems_payload(hass, rt.esphome, {**rt.options, "esphome": esp_opt}))
+        connection.send_result(
+            msg["id"],
+            await async_build_ecosystems_payload(hass, rt.esphome, {**rt.options, "esphome": esp_opt}),
+        )
         return
 
     if not node_id:
         connection.send_error(msg["id"], "invalid_args", "node_id is required")
         return
 
-    sync_esphome_specs(hass, rt.esphome, yaml_dir=str((rt.option("esphome") or {}).get("yaml_dir") or ""))
+    await async_sync_esphome_specs(hass, rt.esphome, yaml_dir=str((rt.option("esphome") or {}).get("yaml_dir") or ""))
     try:
         if action == "connect":
             node = await rt.esphome.connect(node_id)
@@ -682,13 +694,13 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
 
 @websocket_api.websocket_command({vol.Required("type"): "unihome/sgcc_status"})
 @websocket_api.require_admin
-@callback
-def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@websocket_api.async_response
+async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Return redacted State Grid (95598) status, budget, and cached Energy summaries."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
-    connection.send_result(msg["id"], rt.sgcc.status_payload())
+    connection.send_result(msg["id"], await rt.sgcc.async_status_payload())
 
 
 @websocket_api.websocket_command({
@@ -702,8 +714,8 @@ def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     vol.Optional("fresh_hours", default=8): int,
 })
 @websocket_api.require_admin
-@callback
-def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@websocket_api.async_response
+async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Save State Grid settings without echoing passwords."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
@@ -727,7 +739,7 @@ def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     }
     hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "sgcc": saved})
     rt.sgcc.start()
-    connection.send_result(msg["id"], {"ok": True, "sgcc": rt.sgcc.status_payload()})
+    connection.send_result(msg["id"], {"ok": True, "sgcc": await rt.sgcc.async_status_payload()})
 
 
 @websocket_api.websocket_command({
@@ -841,8 +853,8 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 
 @websocket_api.websocket_command({vol.Required("type"): "unihome/customizes_get"})
 @websocket_api.require_admin
-@callback
-def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@websocket_api.async_response
+async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Return shipped model catalog summary, loaded models with spec links, and user rules."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
@@ -850,9 +862,13 @@ def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     from unihome.core.customizes.store import get_user_customizes, load_customizes, shipped_summary
     from unihome.core.spec import spec_page_url
 
-    summary = shipped_summary()
-    user = get_user_customizes() or dict(rt.option("customizes") or {})
-    cz = load_customizes(user)
+    opt_user = dict(rt.option("customizes") or {})
+
+    def _load() -> tuple[dict[str, Any], dict[str, Any], Any]:
+        u = get_user_customizes() or opt_user
+        return shipped_summary(), u, load_customizes(u)
+
+    summary, user, cz = await _run_blocking(hass, _load)
     by_model: dict[str, dict[str, Any]] = {}
     for _did, info in rt.hub.devices.items():
         model = str(getattr(info, "model", "") or "")

@@ -232,3 +232,24 @@ async def test_sgcc_hub_sync_and_redacted_status(tmp_path: Path) -> None:
     assert status["account_masked"] == "***9999"
     assert "super-secret-password" not in json.dumps(status)
     await hub.async_close()
+
+
+@pytest.mark.asyncio
+async def test_sgcc_hub_init_does_not_read_disk_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unihome.platforms.sgcc import SgccStore
+
+    store = SgccStore(tmp_path / "history.json")
+    store.put_meta("last_sync_at", 1730000000.0)
+
+    def _boom(*_a, **_kw):
+        raise AssertionError("SgccHub.__init__ must not read history.json on the event loop")
+
+    monkeypatch.setattr(Path, "read_text", _boom)
+    rt = SimpleNamespace(option=lambda k: {} if k == "sgcc" else {})
+    hub = SgccHub(SimpleNamespace(config=None), rt, data_dir=tmp_path)
+    assert hub.last_sync_at == 0.0
+    monkeypatch.undo()
+
+    loaded = await hub.async_status_payload()
+    assert loaded["last_sync_at"] == 1730000000.0
+    await hub.async_close()

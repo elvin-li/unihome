@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from typing import Any
 
@@ -21,10 +22,17 @@ ECOSYSTEM_DOMAINS: dict[str, tuple[str, str]] = {
 }
 
 
-def sync_esphome_specs(hass: Any, manager: EspHomeManager, yaml_dir: str = "") -> list[EspHomeNodeSpec]:
+def sync_esphome_specs(
+    hass: Any,
+    manager: EspHomeManager,
+    yaml_dir: str = "",
+    *,
+    yaml_specs: Iterable[EspHomeNodeSpec] | None = None,
+) -> list[EspHomeNodeSpec]:
     """Merge HA ESPHome config entries with optional local YAML specs and update *manager*."""
     by_id: dict[str, EspHomeNodeSpec] = {}
-    for spec in scan_yaml_dir(yaml_dir):
+    specs_iter = scan_yaml_dir(yaml_dir) if yaml_specs is None else yaml_specs
+    for spec in specs_iter:
         by_id[spec.node_id] = spec
 
     if hass is not None:
@@ -174,12 +182,14 @@ def build_ecosystems_payload(
     hass: Any,
     esphome_manager: EspHomeManager,
     options: dict[str, Any] | None = None,
+    *,
+    yaml_specs: Iterable[EspHomeNodeSpec] | None = None,
 ) -> dict[str, Any]:
     """Assemble full UniHome Ecosystems payload (ESPHome nodes + HA multi-brand devices)."""
     esp_cfg = (options or {}).get("esphome") or {}
     haier_cfg = (options or {}).get("haier") or {}
     yaml_dir = str(esp_cfg.get("yaml_dir") or "")
-    sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir)
+    sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs)
     ha_groups = _collect_ha_devices(hass)
 
     ha_esp_by_name = {d["name"].lower(): d for d in ha_groups["esphome"]}
@@ -213,3 +223,29 @@ def build_ecosystems_payload(
             "cameras": len(ha_groups["cameras"]),
         },
     }
+
+
+async def _scan_yaml_offload(hass: Any, yaml_dir: str) -> list[EspHomeNodeSpec]:
+    if not yaml_dir:
+        return []
+    exec_job = getattr(hass, "async_add_executor_job", None)
+    if callable(exec_job):
+        return await exec_job(scan_yaml_dir, yaml_dir)
+    return await asyncio.to_thread(scan_yaml_dir, yaml_dir)
+
+
+async def async_sync_esphome_specs(hass: Any, manager: EspHomeManager, yaml_dir: str = "") -> list[EspHomeNodeSpec]:
+    """Non-blocking wrapper that scans YAML files in executor before reading HA registries."""
+    yaml_specs = await _scan_yaml_offload(hass, yaml_dir)
+    return sync_esphome_specs(hass, manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs)
+
+
+async def async_build_ecosystems_payload(
+    hass: Any,
+    esphome_manager: EspHomeManager,
+    options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Non-blocking wrapper that scans YAML files off the event loop."""
+    yaml_dir = str(((options or {}).get("esphome") or {}).get("yaml_dir") or "")
+    yaml_specs = await _scan_yaml_offload(hass, yaml_dir)
+    return build_ecosystems_payload(hass, esphome_manager, options, yaml_specs=yaml_specs)

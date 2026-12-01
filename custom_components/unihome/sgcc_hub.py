@@ -86,8 +86,22 @@ class SgccHub:
         self._task: asyncio.Task[None] | None = None
         self._sync_lock = asyncio.Lock()
         self.last_error = ""
-        self.last_sync_at = float(self._store.get_meta("last_sync_at") or 0.0)
+        self.last_sync_at = 0.0
+        self._meta_loaded = False
         self.cooldown_until = 0.0
+
+    async def _run_blocking(self, fn: Callable[..., Any], *args: Any) -> Any:
+        exec_job = getattr(self.hass, "async_add_executor_job", None)
+        if callable(exec_job):
+            return await exec_job(fn, *args)
+        return await asyncio.to_thread(fn, *args)
+
+    def _load_last_sync_at_sync(self) -> float:
+        if not self._meta_loaded:
+            val = float(self._store.get_meta("last_sync_at") or 0.0)
+            self.last_sync_at = max(self.last_sync_at, val)
+            self._meta_loaded = True
+        return self.last_sync_at
 
     def _cfg(self) -> dict[str, Any]:
         return dict(self.runtime.option("sgcc") or {})
@@ -187,7 +201,7 @@ class SgccHub:
         finally:
             self.cooldown_until = max(self.cooldown_until, float(api.cooldown_until or 0.0))
 
-    def _import_statistics(self, cfg: dict[str, Any], account_ids: list[str]) -> int:
+    def _prepare_statistics_sync(self, cfg: dict[str, Any], account_ids: list[str]) -> list[dict[str, Any]]:
         override = str(cfg.get("tariff_override") or "")
         tz_suffix = _local_tz_suffix()
         series_list: list[dict[str, Any]] = []
@@ -197,7 +211,9 @@ class SgccHub:
             tariff, _rep = calibrate(base_tariff, snap["daily"], snap["months"])
             costs = daily_costs(tariff, snap["daily"], snap["months"])
             series_list.extend(build_all_account_statistics(uid, snap["daily"], costs, tz_suffix=tz_suffix))
+        return series_list
 
+    def _publish_statistics(self, series_list: list[dict[str, Any]]) -> int:
         if not series_list:
             return 0
 
@@ -248,6 +264,23 @@ class SgccHub:
             ha_stats.async_add_external_statistics(self.hass, meta, rows)
         return len(series_list)
 
+    def _import_statistics(self, cfg: dict[str, Any], account_ids: list[str]) -> int:
+        return self._publish_statistics(self._prepare_statistics_sync(cfg, account_ids))
+
+    def _post_sync_sync(
+        self,
+        cfg: dict[str, Any],
+        account_ids: list[str],
+        synced_at: float,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        self._store.put_meta("last_sync_at", synced_at)
+        series_list = self._prepare_statistics_sync(cfg, account_ids or self._store.list_account_ids())
+        return series_list, self.status_payload()
+
+    async def async_status_payload(self) -> dict[str, Any]:
+        """Load SGCC summary and budget off the event loop."""
+        return await self._run_blocking(self.status_payload)
+
     async def async_sync(self, *, force: bool = False) -> dict[str, Any]:
         """Synchronize 95598 accounts and push statistics into HA Energy."""
         cfg = self._cfg()
@@ -255,33 +288,38 @@ class SgccHub:
             raise ValueError("sgcc account and password must be configured first")
 
         async with self._sync_lock:
+            if not self._meta_loaded:
+                await self._run_blocking(self._load_last_sync_at_sync)
             fresh_s = max(1, int(cfg.get("fresh_hours") or FRESH_HOURS_DEFAULT)) * 3600
             if not force and self.last_sync_at and (time.time() - self.last_sync_at) < fresh_s:
-                return {"skipped": True, "reason": "fresh", "status": self.status_payload()}
+                return {"skipped": True, "reason": "fresh", "status": await self.async_status_payload()}
 
-            exec_job = getattr(self.hass, "async_add_executor_job", None)
             try:
-                if callable(exec_job):
-                    account_ids = await exec_job(self._sync_blocking, cfg)
-                else:
-                    account_ids = await asyncio.to_thread(self._sync_blocking, cfg)
+                account_ids = await self._run_blocking(self._sync_blocking, cfg)
             except ApiError as err:
                 self.last_error = str(err)
                 raise
 
             self.last_error = ""
             self.last_sync_at = time.time()
-            self._store.put_meta("last_sync_at", self.last_sync_at)
-            imported = self._import_statistics(cfg, account_ids or self._store.list_account_ids())
+            self._meta_loaded = True
+            series_list, status = await self._run_blocking(
+                self._post_sync_sync,
+                cfg,
+                account_ids,
+                self.last_sync_at,
+            )
+            imported = self._publish_statistics(series_list)
             return {
                 "skipped": False,
                 "accounts": len(account_ids),
                 "imported_series": imported,
-                "status": self.status_payload(),
+                "status": status,
             }
 
     def status_payload(self) -> dict[str, Any]:
         """Return redacted SGCC state and cached account summaries."""
+        self._load_last_sync_at_sync()
         cfg = self._cfg()
         account = str(cfg.get("account") or "")
         masked_account = f"***{account[-4:]}" if len(account) >= 4 else ("***" if account else "")
