@@ -476,10 +476,7 @@ class LinkedXiaomiHubTransport(Transport):
         return ref if ref is not None else did
 
     def _note_rtt(self, t0: float) -> None:
-        rtt = (time.perf_counter() - t0) * 1000
-        h = self.health
-        h.rtt_ms_ewma = rtt if h.rtt_ms_ewma is None else 0.7 * h.rtt_ms_ewma + 0.3 * rtt
-        h.last_ok = time.monotonic()
+        self._record_rtt((time.perf_counter() - t0) * 1000)
 
     async def list_devices(self) -> list[DeviceInfo]:
         if self._link() is not None:
@@ -502,8 +499,7 @@ class LinkedXiaomiHubTransport(Transport):
             ms = await client.ping(self.link_cfg.request_timeout_s)
         except LinkError as exc:
             raise TransportError(str(exc)) from exc
-        h = self.health
-        h.rtt_ms_ewma = ms if h.rtt_ms_ewma is None else 0.7 * h.rtt_ms_ewma + 0.3 * ms
+        self._record_rtt(ms, clock=None)
         return ms
 
     def _fallback_or_raise(self, exc: Exception | None = None) -> XiaomiHubTransport:

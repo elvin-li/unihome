@@ -21,6 +21,8 @@ class Platform(StrEnum):
 
 STATE_OFF = "off"
 STATE_ON = "on"
+STATE_UNKNOWN = "unknown"
+STATE_UNAVAILABLE = "unavailable"
 
 
 class EntityCategory(StrEnum):

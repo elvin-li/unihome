@@ -305,8 +305,7 @@ class AqaraLanTransport(Transport):
             await self.sock.send(msg, self._addr)
             reply = await asyncio.wait_for(fut, self.config.timeout)
         except TimeoutError:
-            self.health.errors += 1
-            self.health.last_error = f"timeout waiting for {ack}"
+            self._record_error(f"timeout waiting for {ack}")
             raise TransportError(f"aqara lan: timeout waiting for {ack}") from None
         finally:
             lst = self._waiters.get(key)
@@ -314,10 +313,7 @@ class AqaraLanTransport(Transport):
                 lst.remove(fut)
                 if not lst:
                     self._waiters.pop(key, None)
-        rtt = (loop.time() - t0) * 1000
-        h = self.health
-        h.rtt_ms_ewma = rtt if h.rtt_ms_ewma is None else h.rtt_ms_ewma * 0.8 + rtt * 0.2
-        h.last_ok = loop.time()
+        self._record_rtt((loop.time() - t0) * 1000, alpha=0.2, clock=loop.time)
         return reply
 
     def _register(self, sid: str, short_model: Any) -> DeviceInfo:

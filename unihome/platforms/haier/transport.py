@@ -229,16 +229,14 @@ class HaierLanTransport(Transport):
                 t0 = time.monotonic()
                 await client.connect()
                 attrs = await client.get_status()
-                self.health.rtt_ms_ewma = (time.monotonic() - t0) * 1000.0
-                self.health.last_ok = time.time()
+                self._record_rtt((time.monotonic() - t0) * 1000.0, alpha=1.0, preserve_existing=False, clock=time.time)
                 dev.attrs = attrs
                 by_did[did] = attrs
                 if dev.online is not True:
                     dev.online = True
                     self.bus.publish(AVAILABILITY, (did, True, self.kind))
             except Exception as err:
-                self.health.errors += 1
-                self.health.last_error = str(err)
+                self._record_error(err)
                 raise TransportError(str(err)) from err
             finally:
                 await client.close()

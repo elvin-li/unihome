@@ -299,32 +299,24 @@ async def probe_central_ssh(
 
 
 async def _wait_tcp_open(host: str, port: int, timeout: float, proc: Any = None) -> None:
+    from unihome.net.engine import tcp_probe
+
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
         if proc is not None and proc.returncode is not None:
             raise CentralSshError(f"ssh bridge exited early (rc={proc.returncode})")
-        try:
-            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 0.5)
-            writer.close()
-            with contextlib.suppress(Exception):
-                await writer.wait_closed()
+        if await tcp_probe(host, port, timeout=0.5) is not None:
             return
-        except (OSError, TimeoutError):
-            await asyncio.sleep(0.12)
+        await asyncio.sleep(0.12)
     raise CentralSshError(f"fast-link endpoint {host}:{port} did not open within {timeout:.1f}s")
 
 
 async def _probe_tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
     """Fast single-attempt TCP connect probe (returns True if endpoint accepts TCP)."""
-    try:
-        _r, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
-    except (OSError, TimeoutError):
-        return False
-    writer.close()
-    with contextlib.suppress(Exception):
-        await writer.wait_closed()
-    return True
+    from unihome.net.engine import tcp_probe
+
+    return await tcp_probe(host, port, timeout=timeout) is not None
 
 
 class CentralSshBridge:

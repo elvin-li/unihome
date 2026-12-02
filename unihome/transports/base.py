@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 
 from unihome.core.bus import EventBus
 from unihome.core.types import (
@@ -13,6 +14,7 @@ from unihome.core.types import (
     TransportHealth,
     TransportKind,
 )
+from unihome.net.engine import record_error, record_rtt
 
 
 class TransportError(Exception):
@@ -66,3 +68,31 @@ class Transport(abc.ABC):
     @property
     def supports_push(self) -> bool:
         return False
+
+    # shared health helpers
+    def _record_rtt(
+        self,
+        rtt_ms: float,
+        *,
+        alpha: float = 0.3,
+        preserve_existing: bool = False,
+        clock: Callable[[], float] | None = time.monotonic,
+        update_state: bool = False,
+    ) -> float:
+        return record_rtt(
+            self.health,
+            rtt_ms,
+            alpha=alpha,
+            preserve_existing=preserve_existing,
+            clock=clock,
+            update_state=update_state,
+        )
+
+    def _record_error(
+        self,
+        err: BaseException | str,
+        *,
+        count: bool = True,
+        disconnect: bool = False,
+    ) -> None:
+        record_error(self.health, err, count=count, disconnect=disconnect)

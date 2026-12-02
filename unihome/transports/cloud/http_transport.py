@@ -45,24 +45,13 @@ class CloudHttpTransport(Transport):
         try:
             res = await coro
         except TransportError as e:
-            self.health.errors += 1
-            self.health.last_error = str(e)[:200]
-            self.health.connected = False
-            self.health.state = "error"
+            self._record_error(e, disconnect=True)
             raise
         except Exception as e:  # unexpected: surface as TransportError for failover
-            self.health.errors += 1
-            self.health.last_error = type(e).__name__
-            self.health.connected = False
-            self.health.state = "error"
+            self._record_error(type(e).__name__, disconnect=True)
             raise TransportError(f"cloud request failed: {type(e).__name__}") from e
         now = self._clock()
-        ms = (now - t0) * 1000.0
-        h = self.health
-        h.rtt_ms_ewma = ms if h.rtt_ms_ewma is None else (1 - _EWMA) * h.rtt_ms_ewma + _EWMA * ms
-        h.last_ok = now
-        h.connected = True
-        h.state = "connected"
+        self._record_rtt((now - t0) * 1000.0, alpha=_EWMA, clock=lambda: now, update_state=True)
         return res
 
     async def list_devices(self) -> list[DeviceInfo]:

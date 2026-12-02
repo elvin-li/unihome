@@ -181,7 +181,7 @@ class _NodeRuntime:
 
 
 class _SimpleReconnectLoop:
-    """Lightweight fallback reconnect runner when aioesphomeapi.ReconnectLogic is unavailable."""
+    """Lightweight fallback reconnect runner backed by `ReconnectingRunner`."""
 
     def __init__(
         self,
@@ -192,54 +192,48 @@ class _SimpleReconnectLoop:
         on_connect_error: Callable[[Exception], Any] | None = None,
         retry_delay_s: float = 5.0,
     ) -> None:
+        from unihome.net.backoff import Backoff
+        from unihome.net.engine import ReconnectingRunner
+
+        delay = max(0.05, float(retry_delay_s))
         self._client = client
         self._on_connect = on_connect
         self._on_disconnect = on_disconnect
         self._on_connect_error = on_connect_error
-        self._retry_delay_s = max(0.05, float(retry_delay_s))
-        self._stopped = True
-        self._task: asyncio.Task[None] | None = None
+        self._retry_delay_s = delay
+        self._runner = ReconnectingRunner(
+            self._session,
+            backoff=Backoff(delay, delay, jitter="none"),
+            name="esphome_reconnect",
+            on_error=self._handle_error,
+        )
 
-    async def start(self) -> None:
-        if not self._stopped:
-            return
-        self._stopped = False
-        self._task = asyncio.get_running_loop().create_task(self._run())
-
-    async def stop(self) -> None:
-        self._stopped = True
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-        self._task = None
+    async def _handle_error(self, err: Exception) -> None:
+        if self._on_connect_error is not None:
+            await self._on_connect_error(err)
         try:
             await self._client.disconnect()
         except Exception:
             pass
 
-    async def _run(self) -> None:
-        while not self._stopped:
-            try:
-                await asyncio.wait_for(self._client.connect(login=True), timeout=CONNECT_TIMEOUT_S)
-                await self._on_connect()
-                # Wait until client disconnects or task is cancelled; test mocks may remain idle.
-                while not self._stopped and bool(getattr(self._client, "connected", True)):
-                    await asyncio.sleep(self._retry_delay_s)
-                if not self._stopped:
-                    await self._on_disconnect(False)
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:
-                if self._on_connect_error is not None:
-                    await self._on_connect_error(err)
-                try:
-                    await self._client.disconnect()
-                except Exception:
-                    pass
-                await asyncio.sleep(self._retry_delay_s)
+    async def _session(self) -> None:
+        await asyncio.wait_for(self._client.connect(login=True), timeout=CONNECT_TIMEOUT_S)
+        await self._on_connect()
+        self._runner.reset_backoff()
+        while self._runner.running and bool(getattr(self._client, "connected", True)):
+            await asyncio.sleep(self._retry_delay_s)
+        if self._runner.running:
+            await self._on_disconnect(False)
+
+    async def start(self) -> None:
+        await self._runner.start()
+
+    async def stop(self) -> None:
+        await self._runner.stop()
+        try:
+            await self._client.disconnect()
+        except Exception:
+            pass
 
 
 class EspHomeManager:
@@ -253,12 +247,14 @@ class EspHomeManager:
         zeroconf_instance: Any = None,
         client_factory: Callable[[EspHomeNodeSpec], Any] | None = None,
         reconnect_retry_s: float = 5.0,
+        ble_adv_callback: Callable[[Any], Any] | None = None,
     ) -> None:
         self._idle_ttl_s = max(10.0, float(idle_ttl_s))
         self._persistent = bool(persistent)
         self._zeroconf_instance = zeroconf_instance
         self._client_factory = client_factory
         self._reconnect_retry_s = max(0.05, float(reconnect_retry_s))
+        self._ble_adv_callback = ble_adv_callback
         self._nodes: dict[str, _NodeRuntime] = {}
         self._reaper_task: asyncio.Task[None] | None = None
         self._state_listeners: set[Callable[[str, int, Any], Any]] = set()
@@ -278,6 +274,10 @@ class EspHomeManager:
 
     def set_zeroconf_instance(self, instance: Any) -> None:
         self._zeroconf_instance = instance
+
+    def set_ble_adv_callback(self, cb: Callable[[Any], Any] | None) -> None:
+        """Set optional callback receiving parsed BLE ``Advertisement`` frames from proxies."""
+        self._ble_adv_callback = cb
 
     def add_state_listener(self, cb: Callable[[str, int, Any], Any]) -> Callable[[], None]:
         """Register callback(node_id, key, raw_state) invoked on incoming ESPHome frames."""
@@ -387,6 +387,9 @@ class EspHomeManager:
                         "project_name": str(getattr(dinfo, "project_name", "") or ""),
                         "project_version": str(getattr(dinfo, "project_version", "") or ""),
                         "suggested_area": str(getattr(dinfo, "suggested_area", "") or ""),
+                        "bluetooth_proxy_feature_flags": int(
+                            getattr(dinfo, "bluetooth_proxy_feature_flags", 0) or 0
+                        ),
                     }
                     if not rt.spec.mac and rt.device_info["mac_address"]:
                         rt.spec.mac = rt.device_info["mac_address"].upper()
@@ -429,6 +432,34 @@ class EspHomeManager:
             client.subscribe_states(_on_state)
         except Exception as err:
             _LOG.debug("subscribe_states failed for %s: %s", node_id, err)
+
+        proxy_flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
+        sub_ble = getattr(client, "subscribe_bluetooth_le_raw_advertisements", None)
+        if self._ble_adv_callback is not None and proxy_flags > 0 and callable(sub_ble):
+            cb_ble = self._ble_adv_callback
+
+            def _on_ble_raw(resp: Any) -> None:
+                from unihome.ble.ad import mac_from_int, parse_ad_structures
+
+                advs = getattr(resp, "advertisements", None) or (resp if isinstance(resp, (list, tuple)) else [resp])
+                for item in advs:
+                    addr = getattr(item, "address", None)
+                    raw_data = getattr(item, "data", None)
+                    if addr is None or raw_data is None:
+                        continue
+                    try:
+                        mac = addr if isinstance(addr, str) else mac_from_int(int(addr))
+                        rssi = int(getattr(item, "rssi", -75))
+                        atype = int(getattr(item, "address_type", 0))
+                        adv = parse_ad_structures(mac, rssi, bytes(raw_data), address_type=atype)
+                        cb_ble(adv)
+                    except Exception:
+                        continue
+
+            try:
+                sub_ble(_on_ble_raw)
+            except Exception as err:
+                _LOG.debug("subscribe_bluetooth_le_raw_advertisements failed for %s: %s", node_id, err)
 
     async def start_persistent(self) -> list[str]:
         """Start persistent ReconnectLogic tasks for all configured non-fake nodes."""

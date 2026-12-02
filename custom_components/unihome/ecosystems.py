@@ -16,6 +16,8 @@ from unihome.platforms.esphome import (
 
 ECOSYSTEM_DOMAINS: dict[str, tuple[str, str]] = {
     "esphome": ("esphome", "ESPHome"),
+    "bthome": ("ble", "BTHome"),
+    "xiaomi_ble": ("ble", "Xiaomi BLE"),
     "haier": ("appliances", "Haier"),
     "homeconnect_ws": ("appliances", "Bosch / Home Connect"),
     "home_connect": ("appliances", "Bosch / Home Connect"),
@@ -26,6 +28,13 @@ ECOSYSTEM_DOMAINS: dict[str, tuple[str, str]] = {
     "onvif": ("cameras", "ONVIF"),
     "camera": ("cameras", "Camera"),
 }
+
+
+def _iter_pairs(items: Any) -> Iterable[tuple[Any, Any]]:
+    """Yield (first, second) safely for 2- or 3-tuples in HA device registries."""
+    for item in items or ():
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            yield item[0], item[1]
 
 
 def sync_esphome_specs(
@@ -125,7 +134,7 @@ def _entity_summary(hass: Any, dev_id: str) -> list[dict[str, Any]]:
 
 
 def _collect_ha_devices(hass: Any) -> dict[str, list[dict[str, Any]]]:
-    groups: dict[str, list[dict[str, Any]]] = {"esphome": [], "appliances": [], "cameras": []}
+    groups: dict[str, list[dict[str, Any]]] = {"esphome": [], "ble": [], "appliances": [], "cameras": []}
     if hass is None or not hasattr(hass, "data"):
         return groups
     try:
@@ -145,7 +154,7 @@ def _collect_ha_devices(hass: Any) -> dict[str, list[dict[str, Any]]]:
         matched_cat = ""
         matched_dom = ""
         matched_label = ""
-        if any(ns == "unihome" and str(ident).startswith("esphome:") for ns, ident in dev.identifiers):
+        if any(ns == "unihome" and str(ident).startswith("esphome:") for ns, ident in _iter_pairs(getattr(dev, "identifiers", ()))):
             matched_cat, matched_label = ("esphome", "ESPHome")
             matched_dom = "esphome"
         else:
@@ -165,12 +174,12 @@ def _collect_ha_devices(hass: Any) -> dict[str, list[dict[str, Any]]]:
             continue
 
         dev_mac = ""
-        for ns, ident in getattr(dev, "identifiers", ()) or ():
+        for ns, ident in _iter_pairs(getattr(dev, "identifiers", ())):
             if ns == "unihome" and str(ident).startswith("esphome:"):
                 dev_mac = str(ident).split(":", 1)[1].strip().upper()
                 break
         if not dev_mac:
-            for c_kind, c_val in getattr(dev, "connections", ()) or ():
+            for c_kind, c_val in _iter_pairs(getattr(dev, "connections", ())):
                 if c_kind == "mac" and c_val:
                     dev_mac = str(c_val).strip().upper()
                     break
@@ -250,12 +259,14 @@ def build_ecosystems_payload(
             "nodes": nodes,
         },
         "appliances": ha_groups["appliances"],
+        "ble": ha_groups["ble"],
         "haier_lan": haier_lan,
         "cameras": ha_groups["cameras"],
         "counts": {
             "esphome": len(nodes),
             "esphome_connected": sum(1 for n in nodes if n["connected"]),
             "appliances": len(ha_groups["appliances"]),
+            "ble": len(ha_groups["ble"]),
             "haier_lan": len(haier_lan),
             "cameras": len(ha_groups["cameras"]),
         },

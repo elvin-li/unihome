@@ -483,13 +483,10 @@ class CentralMipsTransport(Transport):
         return bool(self.config.ssh and self.config.ssh.get("enabled") and self.config.ssh.get("host"))
 
     def _note_error(self, msg: str) -> None:
-        self.health.errors += 1
-        self.health.last_error = msg
+        self._record_error(msg)
 
     def _on_ping_rtt(self, rtt_ms: float) -> None:
-        h = self.health
-        h.rtt_ms_ewma = rtt_ms if h.rtt_ms_ewma is None else 0.7 * h.rtt_ms_ewma + 0.3 * rtt_ms
-        h.last_ok = time.monotonic()
+        self._record_rtt(rtt_ms)
 
     # ------------------------------------------------------------------ requests
     async def _request(self, method: str, payload: dict[str, Any],
@@ -517,12 +514,8 @@ class CentralMipsTransport(Transport):
             raise TransportError(str(exc)) from exc
         finally:
             self._pending.pop(rid, None)
-        rtt = (time.monotonic() - t0) * 1000.0
-        h = self.health
         # Only seed RTT when ping hasn't populated it yet; ongoing link RTT comes from MQTT PING.
-        if h.rtt_ms_ewma is None:
-            h.rtt_ms_ewma = rtt
-        h.last_ok = time.monotonic()
+        self._record_rtt((time.monotonic() - t0) * 1000.0, alpha=1.0, preserve_existing=True)
         return result
 
     def _check(self, did: str) -> None:

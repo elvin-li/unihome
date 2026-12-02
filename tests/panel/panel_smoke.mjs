@@ -137,9 +137,10 @@ const ecoHtml = Eco.renderEcosystems({
   data: {
     esphome: { yaml_dir: "/srv/esp", idle_ttl_s: 120, persistent: true, versions: { cli_version: "2026.10.1", api_version: "46.6.0" }, nodes: [{ node_id: "n1", name: "n1", friendly_name: "<b>x</b>", host: "10.0.0.5", port: 6053, connected: true, esphome_version: "2026.10.1", yaml_path: "/srv/esp/n1.yaml", metrics: { power: { name: "B1.功率", value: 12.3, unit: "W" } }, switches: [{ name: "A1.开关", state: true }] }] },
     appliances: [{ id: "a1", name: "<b>x</b>", brand: "Haier", manufacturer: "Haier", model: "M1", entity_count: 1, entities: [{ name: "Temp", state: "40", unit: "°C" }] }],
+    ble: [{ id: "b1", name: "BTHome Button", brand: "BTHome", manufacturer: "Shelly", model: "SBBT", entity_count: 1, entities: [{ name: "Battery", state: "95", unit: "%" }] }],
     haier_lan: [{ host: "10.0.0.8", port: 56800, mac: "001122334455", model: "LHPA200-1.0HU1", has_key: true }],
     cameras: [{ id: "c1", name: "Cam", brand: "ONVIF", manufacturer: "G2H", model: "G2H", entity_count: 1, entities: [] }],
-    counts: { esphome: 1, esphome_connected: 1, appliances: 1, cameras: 1 },
+    counts: { esphome: 1, esphome_connected: 1, appliances: 1, ble: 1, cameras: 1 },
   },
   busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", espDraft: null, draft: null,
   haierProbe: { reachable: true, model: "LHPA200-1.0HU1" },
@@ -148,6 +149,7 @@ assert.match(ecoHtml, /1 \/ 1/);
 assert.match(ecoHtml, /esp_upgrade_core/);
 assert.match(ecoHtml, /esp_ota_update/);
 assert.match(ecoHtml, /esp\.persistent/);
+assert.match(ecoHtml, /BTHome Button/);
 assert.doesNotMatch(ecoHtml, /<b>x<\/b>/);
 assert(!ecoHtml.includes("undefined"), "ecosystems-view must not render literal undefined");
 const Eng = await import(pathToFileURL(`${dir}/energy-view.js`));

@@ -55,6 +55,7 @@ def _is_miio_lan_candidate(d: DeviceInfo) -> bool:
 
 def _miio_lan_candidates(raw_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:
     from unihome.core.customizes.miio2miot import is_unsupported_legacy
+    from unihome.transports.miio_lan.roborock import is_roborock_miio
 
     cands = [d for d in raw_devs if _is_miio_lan_candidate(d)]
     ip_counts = Counter(d.ip for d in cands)
@@ -65,7 +66,7 @@ def _miio_lan_candidates(raw_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:
     out: list[DeviceInfo] = []
     for d in cands:
         model = (d.model or "").lower()
-        if ".router." in model or is_unsupported_legacy(d.model):
+        if ".router." in model or (is_unsupported_legacy(d.model) and not is_roborock_miio(d.model)):
             continue
         if (ip_counts[d.ip] > 2 or d.ip in gw_ips) and ".gateway." not in model:
             continue

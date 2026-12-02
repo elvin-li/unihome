@@ -4,11 +4,15 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .entity import UniHomeEntity, async_setup_platform_entities
 
 
-class UniHomeSensor(UniHomeEntity, SensorEntity):
+class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
+    _restored: Any = None
+
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         dc = desc.device_class
@@ -30,6 +34,19 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
             except ValueError:
                 self._attr_state_class = None
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.pv() is None:
+            last = await self.async_get_last_state()
+            if last is not None and last.state not in (None, STATE_UNKNOWN, STATE_UNAVAILABLE):
+                val: Any = last.state
+                if getattr(self, "_attr_state_class", None) is not None and isinstance(val, str):
+                    try:
+                        val = float(val) if "." in val else int(val)
+                    except ValueError:
+                        val = None
+                self._restored = val
+
     @property
     def options(self) -> Any:  # HA enum options (ENUM device class only)
         if getattr(self, "_enum", False):
@@ -40,7 +57,8 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
     def native_value(self) -> Any:
         v = self.pv()
         if v is None:
-            return None
+            return getattr(self, "_restored", None)
+        self._restored = None
         if self._enum:
             lbl = self.label_of("value", v)
             if lbl is not None:

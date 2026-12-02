@@ -34,6 +34,14 @@ from unihome.core.types import DeviceInfo, Event, PropKey, PropValue, TransportK
 
 from . import mesh as meshmod
 from .ad import Advertisement, parse_ad_structures, parse_esphome_message
+from .bthome import (
+    BTHOME_V1_ENC_UUID16,
+    BTHOME_V1_UUID16,
+    BTHOME_V2_UUID16,
+    BTHomeError,
+    bthome_to_updates,
+    parse_bthome,
+)
 from .catalog import decode_for_model
 from .mibeacon import (
     MiBeaconError, MiBeaconObject, decrypt_payload, normalize_mac, parse_frame, parse_objects,
@@ -91,6 +99,7 @@ class BleSettings:
     enabled: bool = True
     publish_rssi: bool = False
     accept_unknown_plain: bool = False   # publish unencrypted beacons of devices not in the account
+    accept_bthome_plain: bool = True     # accept unencrypted BTHome v1/v2 sensors without cloud keys
     dedup_window: int = 16               # recent frame counters remembered per device
     xiaomihub_topic_prefix: str = "xiaomihub"
     catalog: bool = True                 # decode with the per-model catalog (unihome.ble.catalog)
@@ -138,16 +147,25 @@ class BleAdapter:
 
     # ---- devices -----------------------------------------------------------
 
-    def _resolve(self, mac: str, *, plain: bool) -> _Dev | None:
+    def _resolve(
+        self,
+        mac: str,
+        *,
+        plain: bool,
+        allow_plain_unknown: bool | None = None,
+        default_name: str = "",
+        default_model: str = "",
+    ) -> _Dev | None:
         dev = self._devs.get(mac)
         if dev is not None:
             return dev
         info = self.keys.lookup(mac)
         if info is None:
-            if not (plain and self.settings.accept_unknown_plain):
+            allow = self.settings.accept_unknown_plain if allow_plain_unknown is None else allow_plain_unknown
+            if not (plain and allow):
                 self.stats["unknown_device"] += 1
                 return None
-            info = BleKeyInfo(mac=mac)
+            info = BleKeyInfo(mac=mac, model=default_model, name=default_name)
         return self._add(info)
 
     def _add(self, info: BleKeyInfo) -> _Dev:
@@ -241,11 +259,79 @@ class BleAdapter:
         self.stats["published"] += n
         return n
 
+    def ingest_bthome(
+        self,
+        uuid16: int,
+        raw: bytes,
+        rssi: int = -75,
+        *,
+        mac: str = "",
+        name: str = "",
+        source: TransportKind | None = None,
+    ) -> int:
+        """Handle BTHome v1 (0x181C/0x181E) or v2 (0xFCD2) service data."""
+        if not self.settings.enabled:
+            return 0
+        self.stats["frames"] += 1
+        norm_mac = normalize_mac(mac) if mac else ""
+        info = self.keys.lookup(norm_mac) if norm_mac else None
+        try:
+            frame = parse_bthome(uuid16, raw, mac=norm_mac, bindkey=info.bindkey if info else None)
+        except BTHomeError as exc:
+            msg = str(exc)
+            if "bindkey" in msg:
+                self.stats["no_key"] += 1
+            elif "decrypt" in msg:
+                self.stats["decrypt_failed"] += 1
+            else:
+                self.stats["bad_frame"] += 1
+            return 0
+        if not frame.mac:
+            self.stats["bad_frame"] += 1
+            return 0
+        dev = self._resolve(
+            frame.mac,
+            plain=not frame.encrypted,
+            allow_plain_unknown=self.settings.accept_bthome_plain or self.settings.accept_unknown_plain,
+            default_name=name,
+            default_model="bthome.v2" if frame.version == 2 else "bthome.v1",
+        )
+        if dev is None:
+            return 0
+        cnt = frame.counter if frame.counter is not None else frame.packet_id
+        if cnt is not None:
+            dedup_key: Any = ("bt", cnt)
+            if dedup_key in dev.recent:
+                self.stats["duplicate"] += 1
+                return 0
+            dev.recent.append(dedup_key)
+
+        src = source if source is not None else TransportKind.BLE
+        props, events = bthome_to_updates(dev.did, frame, src)
+        for pv in props:
+            self.bus.publish(busmod.PROP, pv)
+        for ev in events:
+            self.bus.publish(busmod.EVENT, ev)
+        n = len(props) + len(events)
+        if n and self.settings.publish_rssi and rssi is not None:
+            siid, piid = PROPS["rssi"]
+            self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), rssi, source=src))
+            n += 1
+        self.stats["published"] += n
+        return n
+
     def ingest_advertisement(self, adv: Advertisement, source: TransportKind | None = None) -> int:
         n = 0
         raw = adv.mibeacon
         if raw is not None:
             n += self.ingest_mibeacon(raw, adv.rssi, fallback_mac=adv.mac, source=source)
+        for uuid16, bth_raw in (
+            (BTHOME_V2_UUID16, adv.bthome_v2),
+            (BTHOME_V1_UUID16, adv.bthome_v1),
+            (BTHOME_V1_ENC_UUID16, adv.bthome_v1_enc),
+        ):
+            if bth_raw is not None:
+                n += self.ingest_bthome(uuid16, bth_raw, adv.rssi, mac=adv.mac, name=adv.name, source=source)
         if self._mesh is not None:
             for b in adv.mesh_beacons:
                 self._mesh.ingest_beacon(b)

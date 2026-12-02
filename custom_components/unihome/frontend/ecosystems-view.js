@@ -20,6 +20,8 @@ const L = {
     turn_off: "关闭电源",
     no_esp: "未发现 ESPHome 节点，可在下方填写 YAML 目录。",
     appliances_title: "大家电生态（博世 / 三星 / 海尔）",
+    ble_title: "蓝牙生态（BTHome / Xiaomi BLE）",
+    no_ble: "暂无外部蓝牙生态设备（支持 BTHome / Xiaomi BLE，UniHome 内部亦原生解码）。",
     haier_lan_title: "海尔本地直连 (uHome TCP 56800)",
     haier_host: "设备 IP",
     haier_port: "端口",
@@ -58,6 +60,8 @@ const L = {
     turn_off: "Turn off",
     no_esp: "No ESPHome nodes found. Configure a YAML folder below.",
     appliances_title: "Appliances (Bosch / Samsung / Haier)",
+    ble_title: "Bluetooth Ecosystem (BTHome / Xiaomi BLE)",
+    no_ble: "No external Bluetooth ecosystem devices (BTHome / Xiaomi BLE).",
     haier_lan_title: "Haier Local LAN (uHome TCP 56800)",
     haier_host: "Device IP",
     haier_port: "Port",
@@ -201,7 +205,11 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft,
 <article class="card mt">
   <h2>${icon("camera-outline", 20)}${esc(s.cameras_title)} <span class="pill pri num">${(data.cameras || []).length}</span></h2>
   ${renderHaCards(data.cameras || [], s.no_cameras, "camera-outline", { esc, icon })}
-</article>`;
+</article>${(data.ble || []).length ? `
+<article class="card mt">
+  <h2>${icon("bluetooth", 20)}${esc(s.ble_title)} <span class="pill pri num">${data.ble.length}</span></h2>
+  ${renderHaCards(data.ble, s.no_ble, "bluetooth", { esc, icon })}
+</article>` : ""}`;
 }
 
 export async function handleAction({ fn, panel, WS }) {

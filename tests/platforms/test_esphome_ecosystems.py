@@ -171,3 +171,64 @@ async def test_esphome_rejects_fake_ip_and_builds_ecosystem_payload(tmp_path: Pa
     with pytest.raises(ValueError, match="fake_ip_rejected"):
         await asyncio.wait_for(mgr.connect("node1"), timeout=2.0)
     await mgr.async_close()
+
+
+def test_collect_ha_devices_handles_3tuple_identifiers_and_bthome(monkeypatch) -> None:
+    import sys
+    from pathlib import Path
+    from custom_components.unihome.ecosystems import build_ecosystems_payload
+
+    stubs = str(Path(__file__).resolve().parents[1] / "ha" / "stubs")
+    if stubs not in sys.path:
+        sys.path.insert(0, stubs)
+
+    class _DevReg:
+        def __init__(self) -> None:
+            self.devices = {
+                "d1": SimpleNamespace(
+                    id="d1",
+                    disabled_by=None,
+                    config_entries=["e_uh"],
+                    identifiers={("unihome", "1001"), ("matter", "hub", 123)},
+                    connections={("mac", "aa:bb:cc:dd:ee:01", "extra")},
+                    name="Switch",
+                    name_by_user=None,
+                    manufacturer="Xiaomi",
+                    model="M1",
+                    sw_version="1.0",
+                ),
+                "d2": SimpleNamespace(
+                    id="d2",
+                    disabled_by=None,
+                    config_entries=["e_bt"],
+                    identifiers={("bthome", "bt_1")},
+                    connections=set(),
+                    name="BTHome Temp",
+                    name_by_user=None,
+                    manufacturer="Shelly",
+                    model="SBBT",
+                    sw_version="2.0",
+                ),
+            }
+
+    from homeassistant.helpers import device_registry as dr_mod
+    from homeassistant.helpers import entity_registry as er_mod
+
+    monkeypatch.setattr(dr_mod, "async_get", lambda _h: _DevReg())
+    monkeypatch.setattr(er_mod, "async_get", lambda _h: SimpleNamespace(entities={}))
+    monkeypatch.setattr(er_mod, "async_entries_for_device", lambda _r, _d: [], raising=False)
+
+    entries = [
+        SimpleNamespace(entry_id="e_uh", domain="unihome"),
+        SimpleNamespace(entry_id="e_bt", domain="bthome"),
+    ]
+    hass = SimpleNamespace(
+        data={},
+        config_entries=SimpleNamespace(async_entries=lambda *a: entries),
+        states=SimpleNamespace(get=lambda _e: None),
+    )
+    mgr = EspHomeManager(client_factory=lambda s: _FakeClient([], []))
+    payload = build_ecosystems_payload(hass, mgr, {})
+    assert payload["counts"]["ble"] == 1
+    assert payload["ble"][0]["name"] == "BTHome Temp"
+    assert payload["ble"][0]["brand"] == "BTHome"

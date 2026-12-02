@@ -211,7 +211,7 @@ async def test_snapshot_has_rows_and_router():
     assert FAKE_TOKEN not in str(snap)
 
 
-async def test_miio_lan_candidate_rules_wifi_light_wan_and_dhcp_collision():
+async def test_miio_lan_candidate_rules_wifi_light_wan_and_dhcp_collision(monkeypatch):
     from unihome.core.types import TransportKind
     from unihome.stack import _miio_lan_candidates
 
@@ -228,13 +228,21 @@ async def test_miio_lan_candidate_rules_wifi_light_wan_and_dhcp_collision():
         # Gateway + child sharing gateway IP -> only gateway kept
         DeviceInfo(did="105", model="lumi.gateway.mgl03", ip="10.0.0.203", token=FAKE_TOKEN),
         DeviceInfo(did="106", model="lumi.sensor.v1", ip="10.0.0.203", token=FAKE_TOKEN),
-        # Router + co-IP child & without_props legacy vacuum -> excluded
+        # Router + co-IP child excluded; Roborock S5 legacy vacuum included via native driver
         DeviceInfo(did="107", model="xiaomi.router.rd08", ip="10.0.0.202", token=FAKE_TOKEN),
         DeviceInfo(did="108", model="lumi.sensor.v2", ip="10.0.0.202", token=FAKE_TOKEN),
         DeviceInfo(did="109", model="roborock.vacuum.s5", ip="10.0.0.58", token=FAKE_TOKEN),
     ]
     cands = {d.did for d in _miio_lan_candidates(devs)}
-    assert cands == {"101", "103", "104", "105"}
+    assert cands == {"101", "103", "104", "105", "109"}
+
+    # Non-Roborock without_props legacy models are still excluded
+    import unihome.core.customizes.miio2miot as m2m
+
+    orig_legacy = m2m.is_unsupported_legacy
+    monkeypatch.setattr(m2m, "is_unsupported_legacy", lambda model: model == "acme.legacy.v1" or orig_legacy(model))
+    devs_with_legacy = [*devs, DeviceInfo(did="110", model="acme.legacy.v1", ip="10.0.0.59", token=FAKE_TOKEN)]
+    assert "110" not in {d.did for d in _miio_lan_candidates(devs_with_legacy)}
 
     # apply_account uses the same filter before adding to running MiioLanTransport
     added_calls: list[str] = []
@@ -249,4 +257,4 @@ async def test_miio_lan_candidate_rules_wifi_light_wan_and_dhcp_collision():
     stack = await build_stack({}, EventBus(), Providers(tokens=Tokens(devs), probe=closed_probe))
     stack.transports = [_FakeMiio()]
     await stack.apply_account(None)
-    assert set(added_calls) == {"101", "103", "104", "105"}
+    assert set(added_calls) == {"101", "103", "104", "105", "109"}

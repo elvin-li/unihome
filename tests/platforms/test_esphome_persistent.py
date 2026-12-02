@@ -441,3 +441,63 @@ async def test_setup_esphome_entities_uses_entry_runtime_data() -> None:
     assert int(added[0].supported_features) != 0
     bridge.close()
     await mgr.async_close()
+
+
+@pytest.mark.asyncio
+async def test_restore_entity_fallback_and_cloud_blt_availability() -> None:
+    from custom_components.unihome.binary_sensor import UniHomeBinarySensor
+    from unihome.core.bus import AVAILABILITY, EventBus
+    from unihome.core.types import DeviceInfo, TransportKind
+    from unihome.transports.cloud.http_transport import CloudHttpTransport
+
+    # Binary sensor restores "on" while live pv() is None, and clears once live pv() arrives
+    bs = UniHomeBinarySensor.__new__(UniHomeBinarySensor)
+    bs._invert = False
+    bs._restored = None
+    live_vals = [None]
+    bs.pv = lambda *_a, **_kw: live_vals[0]
+    bs.async_get_last_state = lambda: _coro(SimpleNamespace(state="on"))
+    from custom_components.unihome.entity import UniHomeEntity
+
+    orig_added = UniHomeEntity.async_added_to_hass
+    UniHomeEntity.async_added_to_hass = lambda self: _coro(None)
+    try:
+        await bs.async_added_to_hass()
+    finally:
+        UniHomeEntity.async_added_to_hass = orig_added
+    assert bs.is_on is True
+    live_vals[0] = False
+    assert bs.is_on is False
+    assert bs._restored is None
+
+    # cloud_http keeps emitting raw availability; UniHomeRuntime keeps passive blt.* available
+    bus = EventBus()
+    avail: list = []
+    bus.subscribe(AVAILABILITY, avail.append)
+
+    class _Api:
+        async def device_list(self):
+            return [
+                DeviceInfo(did="blt.3.abc", model="lumi.flood.bmcn01", online=False),
+                DeviceInfo(did="1001", model="lumi.switch", online=False),
+            ]
+
+    tr = CloudHttpTransport(bus, _Api())
+    devs = await tr.list_devices()
+    assert devs[0].online is False
+    assert avail == [
+        ("blt.3.abc", False, TransportKind.CLOUD_HTTP),
+        ("1001", False, TransportKind.CLOUD_HTTP),
+    ]
+
+    from custom_components.unihome.runtime import UniHomeRuntime
+
+    rt = UniHomeRuntime.__new__(UniHomeRuntime)
+    by_did = {d.did: d for d in devs}
+    rt.hub = SimpleNamespace(device=by_did.get)
+    assert rt.available("blt.3.abc") is True
+    assert rt.available("1001") is False
+
+
+async def _coro(val):
+    return val

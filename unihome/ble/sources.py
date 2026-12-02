@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from unihome.net.jsonwire import loads, loads_object
 
 from .ad import Advertisement
+from .bthome import BTHOME_UUID128_TO_16
 from .mibeacon import FE95_UUID128, is_mac, normalize_mac
 
 if TYPE_CHECKING:
@@ -51,20 +52,26 @@ class BleakSource:
 
     def _on_detect(self, device: Any, adv: Any) -> None:
         try:
-            raw = (adv.service_data or {}).get(FE95_UUID128)
+            svc = adv.service_data or {}
+            addr = str(getattr(device, "address", "") or "")
+            mac = addr if is_mac(addr) else ""
+            rssi = getattr(adv, "rssi", None)
+            rssi_val = rssi if isinstance(rssi, int) else -75
+            raw = svc.get(FE95_UUID128)
             if raw is None:
-                for k, v in (adv.service_data or {}).items():
+                for k, v in svc.items():
                     if "fe95" in str(k).lower():
                         raw = v
                         break
-            if raw is None:
-                return
-            addr = str(getattr(device, "address", "") or "")
-            rssi = getattr(adv, "rssi", None)
-            self.adapter.ingest_mibeacon(
-                bytes(raw), rssi if isinstance(rssi, int) else -75,
-                fallback_mac=addr if is_mac(addr) else "",
-            )
+            if raw is not None:
+                self.adapter.ingest_mibeacon(bytes(raw), rssi_val, fallback_mac=mac)
+            name = str(getattr(adv, "local_name", "") or getattr(device, "name", "") or "")
+            for k, v in svc.items():
+                u16 = BTHOME_UUID128_TO_16.get(str(k).lower())
+                if u16 is None and isinstance(k, int) and k in BTHOME_UUID128_TO_16.values():
+                    u16 = k
+                if u16 is not None:
+                    self.adapter.ingest_bthome(u16, bytes(v), rssi_val, mac=mac, name=name)
         except Exception:  # a scanner callback must never raise into bleak
             _LOG.exception("bleak callback failed")
 
@@ -83,6 +90,83 @@ class BleakSource:
         if self._scanner is not None and self.running:
             await self._scanner.stop()
         self.running = False
+
+
+class HaBluetoothSource:
+    """Subscribe passive BLE advertisements from Home Assistant's Bluetooth stack."""
+
+    def __init__(self, adapter: BleAdapter, hass: Any) -> None:
+        self.adapter = adapter
+        self.hass = hass
+        self._unsub: Callable[[], None] | None = None
+
+    @property
+    def active(self) -> bool:
+        return self._unsub is not None
+
+    def start(self) -> bool:
+        """Register passive callback for MiBeacon + BTHome frames; returns True if active."""
+        if self._unsub is not None or self.hass is None:
+            return self._unsub is not None
+        try:
+            from homeassistant.components import bluetooth  # type: ignore[import-not-found]
+        except Exception:
+            return False
+        unsubs: list[Callable[[], None]] = []
+
+        def _cb(service_info: Any, _change: Any) -> None:
+            svc = getattr(service_info, "service_data", None) or {}
+            mac = str(getattr(service_info, "address", "") or "")
+            rssi = getattr(service_info, "rssi", -75)
+            name = str(getattr(service_info, "name", "") or "")
+            adv = Advertisement(
+                mac=mac.upper() if is_mac(mac) else "",
+                rssi=rssi if isinstance(rssi, int) else -75,
+                name=name,
+                service_data={
+                    **(
+                        {0xFE95: bytes(svc[FE95_UUID128])}
+                        if FE95_UUID128 in svc
+                        else {}
+                    ),
+                    **{
+                        u16: bytes(v)
+                        for k, v in svc.items()
+                        if (u16 := BTHOME_UUID128_TO_16.get(str(k).lower())) is not None
+                    },
+                },
+            )
+            self.adapter.ingest_advertisement(adv)
+
+        for uuid128 in (FE95_UUID128, *BTHOME_UUID128_TO_16):
+            try:
+                unsubs.append(
+                    bluetooth.async_register_callback(
+                        self.hass,
+                        _cb,
+                        {"service_data_uuid": uuid128},
+                        bluetooth.BluetoothScanningMode.PASSIVE,
+                    )
+                )
+            except Exception as err:
+                _LOG.debug("HA bluetooth register %s skipped: %s", uuid128, err)
+        if not unsubs:
+            return False
+
+        def _stop_all() -> None:
+            for u in unsubs:
+                try:
+                    u()
+                except Exception:
+                    pass
+
+        self._unsub = _stop_all
+        return True
+
+    def stop(self) -> None:
+        if self._unsub is not None:
+            self._unsub()
+            self._unsub = None
 
 
 def hub_node_id(did: str) -> str:

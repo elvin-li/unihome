@@ -126,3 +126,7 @@ def test_central_ssh_card_redesign():
     assert 'data-bind="cssh.lan_port"' in card_src
     assert "undefined" not in card_src
     assert "lan_port: Number(c.lan_port || 18889)" in src
+    # panel.py serves versioned path + unihome-panel.js keeps lazy fallback
+    panel_py = (CC / "panel.py").read_text()
+    assert "{PANEL_STATIC_URL}/{ver}/{PANEL_FILE}" in panel_py
+    assert "/unihome_static/${name}-view.js" in src

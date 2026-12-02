@@ -441,7 +441,15 @@ class UniHomePanel extends HTMLElement {
 
   async _lazyMod(name) {
     const m = (this._mods = this._mods || {});
-    return m[name] || (m[name] = await import(`./${name}-view.js`));
+    if (m[name]) return m[name];
+    const url = typeof import.meta !== "undefined" ? String(import.meta.url || "") : "";
+    const qi = url.indexOf("?");
+    const qs = qi >= 0 ? url.slice(qi) : "";
+    try {
+      return (m[name] = await import(`./${name}-view.js${qs}`));
+    } catch (e) {
+      return (m[name] = await import(`/unihome_static/${name}-view.js?t=${Date.now()}`));
+    }
   }
 
   async _loadPage(page) {

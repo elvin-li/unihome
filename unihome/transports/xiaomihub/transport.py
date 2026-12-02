@@ -427,9 +427,8 @@ class XiaomiHubTransport(Transport):
             return
         t0, futs = item
         rtt = (now - t0) * 1000
-        h = self.health
         if rtt < 5000:
-            h.rtt_ms_ewma = rtt if h.rtt_ms_ewma is None else 0.7 * h.rtt_ms_ewma + 0.3 * rtt
+            self._record_rtt(rtt, clock=None)
         for f in futs:
             if not f.done():
                 f.set_result(True)

@@ -42,6 +42,18 @@ class Advertisement:
     def mesh_proxy(self) -> bytes | None:
         return self.service_data.get(0x1828)
 
+    @property
+    def bthome_v2(self) -> bytes | None:
+        return self.service_data.get(0xFCD2)
+
+    @property
+    def bthome_v1(self) -> bytes | None:
+        return self.service_data.get(0x181C)
+
+    @property
+    def bthome_v1_enc(self) -> bytes | None:
+        return self.service_data.get(0x181E)
+
 
 def mac_from_int(address: int) -> str:
     return ":".join(f"{b:02X}" for b in int(address).to_bytes(6, "big"))

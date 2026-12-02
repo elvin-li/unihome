@@ -798,7 +798,7 @@ class UniHomeRuntime:
 
     def counts(self) -> dict[str, int]:
         devs = list(self.hub.devices.values())
-        online = sum(1 for d in devs if d.online is not False)
+        online = sum(1 for d in devs if self.available(d.did))
         return {"devices": len(devs), "online": online, "offline": len(devs) - online,
                 "entities": len(self.manager.known)}
 
@@ -1025,7 +1025,7 @@ class UniHomeRuntime:
             "model": info.model,
             "room": room_of(info),
             "protocol": info.protocol,
-            "online": info.online is not False,
+            "online": self.available(did),
             "parent_did": info.parent_did,
             "category": dev_cat,
             "entity_groups": grp_counts,
@@ -1172,7 +1172,12 @@ class UniHomeRuntime:
 
     def available(self, did: str) -> bool:
         info = self.hub.device(did)
-        return info is not None and info.online is not False
+        if info is None:
+            return False
+        # Passive BLE beacons (blt.*) do not keep persistent cloud/hub sessions;
+        # keep them available alongside RestoreEntity so flood/smoke/contact automations
+        # do not break on transient unavailable states.
+        return info.online is not False or did.startswith("blt.")
 
     def value_list(self, did: str, siid: int, piid: int) -> list[tuple[Any, str]]:
         spec = self.hub.spec_for(did)
