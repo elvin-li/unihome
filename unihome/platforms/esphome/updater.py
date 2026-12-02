@@ -107,13 +107,13 @@ async def _run_exec(
     )
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-    except asyncio.TimeoutError:
+    except TimeoutError as err:
         try:
             proc.kill()
             await proc.wait()
         except Exception:
             pass
-        raise TimeoutError(f"Command timed out after {timeout_s}s: {' '.join(args)}")
+        raise TimeoutError(f"Command timed out after {timeout_s}s: {' '.join(args)}") from err
     stdout = (stdout_b or b"").decode("utf-8", errors="replace").strip()
     stderr = (stderr_b or b"").decode("utf-8", errors="replace").strip()
     return int(proc.returncode or 0), stdout, stderr

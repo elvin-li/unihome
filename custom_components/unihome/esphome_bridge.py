@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import os
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
-from homeassistant.components import binary_sensor as ha_binary_sensor
 from homeassistant.components import button as ha_button
-from homeassistant.components import light as ha_light
 from homeassistant.components import number as ha_number
-from homeassistant.components import select as ha_select
-from homeassistant.components import sensor as ha_sensor
 from homeassistant.components import switch as ha_switch
-from homeassistant.components import update as ha_update
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.components.button import ButtonEntity
 from homeassistant.components.light import (
@@ -39,7 +34,6 @@ from homeassistant.helpers.entity import Entity
 
 from unihome.platforms.esphome import (
     EspHomeManager,
-    EspHomeNodeSpec,
     get_esphome_versions,
     is_fake_ip,
     merge_esphome_specs,
@@ -163,7 +157,7 @@ class _UniHomeEspEntity(Entity):
         self._node_id = node_id
         self._mac = mac.upper()
         self._info = info
-        self._key = int(getattr(info, "key"))
+        self._key = int(info.key)
         self._esp_kind = esp_kind
         self._attr_name = str(getattr(info, "name", "") or f"{esp_kind}_{self._key}")
         self._attr_unique_id = esphome_unique_id(self._mac, esp_kind, self._attr_name)
