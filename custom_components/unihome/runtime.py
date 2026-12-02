@@ -963,9 +963,16 @@ class UniHomeRuntime:
         from .aqara import hub_rows
 
         aqara = hub_rows(opts, list(getattr(self.stack, "platforms", None) or []))
+        central_hosts = [
+            {"host": str(h.get("host") or ""), "port": int(h.get("port") or 18883),
+             "name": str(h.get("name") or "")}
+            for h in opts.get("central_hosts") or []
+            if isinstance(h, Mapping) and h.get("host")
+        ]
         return {
             "xiaomihub": xh,
             "central": central,
+            "central_hosts": central_hosts,
             "central_ssh": self.central_ssh_payload(opts),
             "gateways": gateways,
             "aqara": aqara,

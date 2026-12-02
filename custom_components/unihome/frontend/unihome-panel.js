@@ -6,6 +6,7 @@ export const WS = {
   DEVICES: "unihome/devices",
   CLOUD_START: "unihome/cloud_login_start",
   CLOUD_POLL: "unihome/cloud_login_poll",
+  CLOUD_OAUTH_SUBMIT: "unihome/cloud_oauth_submit",
   ROOT_DETECT: "unihome/root_detect",
   ROOT_ATTACH: "unihome/root_attach",
   ROOT_PLAN: "unihome/root_plan",
@@ -24,6 +25,8 @@ export const WS = {
   CENTRAL_SSH_PROBE: "unihome/central_ssh_probe",
   CENTRAL_SSH_SAVE: "unihome/central_ssh_save",
   CENTRAL_SSH_CLEAR: "unihome/central_ssh_clear",
+  CENTRAL_HOST_SAVE: "unihome/central_host_save",
+  CENTRAL_HOST_CLEAR: "unihome/central_host_clear",
   ECOSYSTEMS: "unihome/ecosystems",
   ESPHOME_ACTION: "unihome/esphome_action",
   SGCC_STATUS: "unihome/sgcc_status",
@@ -501,7 +504,8 @@ class UniHomePanel extends HTMLElement {
   _onInput(e) {
     const el = e.target, k = el.dataset.bind;
     if (!k) return;
-    if (k === "q" || k === "logQ") { this._s[k] = el.value; this._render(); }
+    if (k === "q" || k === "logQ" || k === "oauthCode") { this._s[k] = el.value; if (k !== "oauthCode") this._render(); }
+    else if (k.startsWith("chost.")) { (this._s.chost = this._s.chost || { host: "", port: 18883 })[k.slice(6)] = el.value; }
     else if (k.startsWith("wiz.")) { this._s.wiz[k.slice(4)] = el.value; this._render(); }
     else if (k.startsWith("key.")) { this._s.keyDraft[k.slice(4)] = el.value; this._render(); }
     else if (k.startsWith("cssh.")) { if (el.type === "checkbox" || el.type === "radio") return; this._ensureCssh()[k.slice(5)] = el.value; this._render(); }
@@ -630,11 +634,20 @@ class UniHomePanel extends HTMLElement {
           const method = ds.method || "qr";
           this._busy.add("cloud"); this._render();
           const r = await this._ws(WS.CLOUD_START, { method, region: s.cloudRegion || (s.status?.cloud?.region) || "cn" }).finally(() => this._busy.delete("cloud"));
-          s.cloud = { ...r, state: "pending", t0: Date.now() };
+          s.cloud = { ...r, state: "pending", t0: Date.now() }; s.oauthCode = "";
           if (method === "oauth" && r.url) window.open(r.url, "_blank", "noopener");
-          this._render(); this._pollCloud(); return;
+          this._render(); if (method !== "oauth") this._pollCloud(); return;
         }
-        case "cloud_cancel": clearTimeout(this._pollT); s.cloud = null; return this._render();
+        case "cloud_oauth_submit": {
+          const f = s.cloud, v = (s.oauthCode || "").trim();
+          if (!f || !v) return;
+          this._busy.add("cloud"); this._render();
+          const r = await this._ws(WS.CLOUD_OAUTH_SUBMIT, { flow_id: f.flow_id, code_or_url: v }).finally(() => this._busy.delete("cloud"));
+          if (r && r.state === "done") { clearTimeout(this._pollT); s.cloud = r; s.oauthCode = ""; }
+          else { s.cloud = { ...f, ...r }; }
+          return this._render();
+        }
+        case "cloud_cancel": clearTimeout(this._pollT); s.cloud = null; s.oauthCode = ""; return this._render();
         case "key_save": {
           const mac = ds.mac, v = (s.keyDraft[mac] || "").trim().toLowerCase();
           if (!/^[0-9a-f]{32}$/.test(v)) return this._toast(this.t.key_invalid);
@@ -690,6 +703,21 @@ class UniHomePanel extends HTMLElement {
           const r = await this._ws(WS.CENTRAL_SSH_CLEAR).finally(() => this._busy.delete("cssh"));
           s.csshProbe = null; s.csshAdv = null; s.csshShowPwd = false;
           s.cssh = r && r.central_ssh ? { ...r.central_ssh, lan_port: r.central_ssh.lan_port || 18889, password: "" } : null;
+          this._toast(this.t.saved);
+          return this._loadPage("hubs");
+        }
+        case "chost_save": {
+          const ch = s.chost || {}, host = String(ch.host || "").trim();
+          if (!host) return;
+          this._busy.add("chost"); this._render();
+          await this._ws(WS.CENTRAL_HOST_SAVE, { host, port: parseInt(ch.port, 10) || 18883 }).finally(() => this._busy.delete("chost"));
+          s.chost = { host: "", port: 18883 };
+          this._toast(this.t.saved);
+          return this._loadPage("hubs");
+        }
+        case "chost_clear": {
+          this._busy.add("chost"); this._render();
+          await this._ws(WS.CENTRAL_HOST_CLEAR, ds.host ? { host: ds.host } : {}).finally(() => this._busy.delete("chost"));
           this._toast(this.t.saved);
           return this._loadPage("hubs");
         }
@@ -1112,6 +1140,8 @@ ${hubRow("home-import-outline", xh.name || "xiaomihub", xh.found ? `${t.hub_host
 </div>
 <div class="card"><h2>${icon("hub")}${t.hubs_central}</h2>
 ${(h.central || []).length ? h.central.map((c) => hubRow("hub", c.name || c.did || c.host, `${t.hub_host}: <code>${esc(c.host)}</code>${c.channel ? ` · <span class="pill pri">${esc(this._chLabel(c.channel))}</span>` : ""}${c.rtt_ms != null ? ` · <span class="num ${this._latCls(c.rtt_ms)}">${fmtMs(c.rtt_ms)} ${t.ms}</span>` : ""}${c.devices != null ? ` · ${c.devices} ${t.devices}` : ""}${c.cert_expires ? ` · ${t.cert_expires || "cert"} ${esc(new Date(c.cert_expires * 1000).toLocaleDateString())}` : ""}`, c.state)).join("") + `<div style="margin-top:6px">${togKey("central_enabled")}</div>` : `<div class="empty" style="padding:20px">${t.hub_not_found}</div>`}
+${(h.central_hosts || []).length ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${h.central_hosts.map((x) => `<span class="pill"><code>${esc(x.host)}:${esc(x.port)}</code> <button class="ib" data-a="chost_clear" data-host="${esc(x.host)}" title="${t.close}">${icon("close", 14)}</button></span>`).join("")}</div>` : ""}
+<details class="sub-card" style="margin-top:10px"><summary><span>${esc(t.central_add_ip || "Manual non-SSH hub IP")}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body"><div style="display:flex;gap:8px;flex-wrap:wrap"><input style="flex:2;min-width:140px" data-bind="chost.host" value="${esc((s.chost && s.chost.host) || "")}" placeholder="10.0.0.1" inputmode="decimal"><input style="flex:1;min-width:80px" data-bind="chost.port" value="${esc((s.chost && s.chost.port) || 18883)}" placeholder="18883" inputmode="numeric"><button class="btn pri sm" data-a="chost_save" ${this._busy.has("chost") ? "disabled" : ""}>${t.save}</button></div></div></details>
 </div></div>
 ${this._centralSshCard(h)}
 <div class="card mt"><h2>${icon("router-wireless")}${t.hubs_gateways}<span class="sp"></span><button class="btn pri sm" data-a="nav" data-p="root">${icon("plus", 16)}${t.add_gateway}</button></h2>
@@ -1212,7 +1242,7 @@ ${(r.results || []).map((x) => `<div class="row" style="display:block"><b class=
 <div><p style="font-size:16px;margin:0 0 8px">${t.cloud_scan}</p><p class="muted">${icon("refresh", 16, "spin")} ${t.cloud_waiting}${left ? ` <span class="num">${left}s</span>` : ""}</p>
 ${f.url ? `<p><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${t.cloud_open_link}</a></p>` : ""}<button class="btn sm" data-a="cloud_cancel">${t.cancel}</button></div></div>`;
       } else if (f.state === "pending") {
-        flow = `<p class="muted">${icon("refresh", 16, "spin")} ${t.cloud_oauth_hint}</p>${f.url ? `<p><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${t.cloud_open_link}</a></p>` : ""}<button class="btn sm" data-a="cloud_cancel">${t.cancel}</button>`;
+        flow = `<p class="muted">${icon("refresh", 16, "spin")} ${t.cloud_oauth_hint}</p>${f.url ? `<p><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${t.cloud_open_link}</a></p>` : ""}<div class="form"><input data-bind="oauthCode" value="${esc(s.oauthCode || "")}" placeholder="${esc(t.cloud_oauth_paste || "http://homeassistant.local:8123/?code=...&state=...")}" autocomplete="off" spellcheck="false"><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri sm" data-a="cloud_oauth_submit" ${busy ? "disabled" : ""}>${esc(t.cloud_oauth_submit || t.save)}</button><button class="btn sm" data-a="cloud_cancel">${t.cancel}</button></div></div>`;
       } else if (f.state === "done") flow = `<div class="banner">${icon("check")}<div>${t.cloud_ok}</div></div>`;
       else flow = `<div class="banner err">${icon("alert-circle-outline")}<div>${f.state === "expired" ? t.cloud_expired : esc(f.error || t.error)}</div></div><button class="btn pri" data-a="cloud_start">${icon("qrcode", 16)}${t.cloud_login}</button>`;
     }

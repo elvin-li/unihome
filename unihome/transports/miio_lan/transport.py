@@ -92,6 +92,7 @@ class _Dev:
     rpc_backoff_until: float = 0.0
     rpc_ok: int = 0
     rpc_unsupported: bool = False
+    rpc_unsupported_until: float = 0.0
     batch_size: int = BATCH
     is_roborock: bool = False
     ka_task: Any = None
@@ -304,11 +305,33 @@ class MiioLanTransport(Transport):
         dev.info.ip = new_addr[0]
         dev.dead_until = 0.0
         dev.fails = 0
+        dev.rpc_unsupported = False
+        dev.rpc_unsupported_until = 0.0
+        dev.rpc_fails = 0
+        dev.rpc_backoff_until = 0.0
         self._by_addr.setdefault(new_addr, []).append(dev)
         _LOG.info("miio %s (%s): re-homed LAN IP %s -> %s", dev.info.did, dev.info.model, old_addr[0], new_addr[0])
 
+    def _broadcast_targets(self, extra_addr: str = "255.255.255.255") -> list[str]:
+        """Subnet ``/24`` broadcast addresses for known private IPv4 devices, then ``extra_addr``."""
+        targets: list[str] = []
+        seen: set[str] = set()
+        for d in self._devs.values():
+            try:
+                addr = ipaddress.ip_address(str(d.addr[0]).strip())
+            except ValueError:
+                continue
+            if isinstance(addr, ipaddress.IPv4Address) and addr.is_private and not addr.is_loopback:
+                bcast = str(ipaddress.IPv4Network(f"{addr}/24", strict=False).broadcast_address)
+                if bcast not in seen:
+                    seen.add(bcast)
+                    targets.append(bcast)
+        if extra_addr and extra_addr not in seen:
+            targets.append(extra_addr)
+        return targets
+
     async def rediscover_stale(self, broadcast_addr: str = "255.255.255.255") -> int:
-        """Broadcast a single UDP HELLO packet when stale/offline devices may have changed DHCP IP."""
+        """Broadcast UDP HELLO packets when stale/offline devices may have changed DHCP IP."""
         if self._udp is None:
             return 0
         stale = [d for d in self._devs.values() if d.online is False or d.last_seen == 0.0]
@@ -318,8 +341,9 @@ class MiioLanTransport(Transport):
         if sock is not None:
             with contextlib.suppress(OSError, AttributeError):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        with contextlib.suppress(OSError):
-            self._udp.sendto(HELLO, (broadcast_addr, PORT))
+        for target in self._broadcast_targets(broadcast_addr):
+            with contextlib.suppress(OSError):
+                self._udp.sendto(HELLO, (target, PORT))
         self._last_rediscover = time.monotonic()
         return len(stale)
 
@@ -336,11 +360,16 @@ class MiioLanTransport(Transport):
         dev = self._devs.get(did)
         if dev is None:
             return False
+        now = time.monotonic()
         if dev.rpc_unsupported:
-            return False
+            if dev.rpc_unsupported_until and now >= dev.rpc_unsupported_until:
+                dev.rpc_unsupported = False
+                dev.rpc_unsupported_until = 0.0
+                dev.rpc_fails = 0
+            else:
+                return False
         if self.subscribe and (dev.online is False or dev.last_seen == 0.0):
             return False
-        now = time.monotonic()
         if dev.dead_until and now < dev.dead_until:
             return False
         if dev.rpc_backoff_until and now < dev.rpc_backoff_until:
@@ -518,6 +547,8 @@ class MiioLanTransport(Transport):
                     if not was_offline:
                         dev.online = False
                         self.bus.publish(AVAILABILITY, (dev.info.did, False, self.kind))
+                    if (time.monotonic() - self._last_rediscover) >= 30.0:
+                        self._spawn(self.rediscover_stale())
                 else:
                     dev.fails = max(dev.fails, self.offline_after - 1)
                     if not was_offline:
@@ -643,8 +674,9 @@ class MiioLanTransport(Transport):
             dev.rpc_fails += 1
             if dev.rpc_fails >= 2:
                 dev.rpc_unsupported = True
+                dev.rpc_unsupported_until = time.monotonic() + 1800.0
                 _LOG.info(
-                    "miio %s (%s): answered hello but ignored encrypted RPC; falling back to cloud",
+                    "miio %s (%s): answered hello but ignored encrypted RPC; backing off for 30m",
                     dev.info.did, dev.info.model,
                 )
         elif count_error:
@@ -707,17 +739,31 @@ class MiioLanTransport(Transport):
             out.update(first)
         parallel = len(chunks) > 1 and self.max_inflight > 1 and dev.parallel_ok
         if not parallel:
-            for chunk in chunks:
+            downsize_retried = False
+            tried_step_1 = False
+            while chunks:
+                chunk = chunks.pop(0)
                 try:
                     part = await self._get_chunk(dev, chunk)
                 except TransportError:
-                    if len(chunk) > 4 and dev.last_hello is not None:
-                        dev.batch_size = 4
+                    if not downsize_retried and len(chunk) > 1 and dev.last_hello is not None:
+                        downsize_retried = True
+                        if len(chunk) > 4:
+                            new_step = 4
+                            dev.batch_size = min(dev.batch_size, 4)
+                        else:
+                            new_step = 1
+                            tried_step_1 = True
+                        pending_keys = [k for c in (chunk, *chunks) for k in c]
+                        chunks = [pending_keys[i:i + new_step] for i in range(0, len(pending_keys), new_step)]
+                        continue
                     raise
                 if part is None:
                     if dev.is_roborock:
                         return await self._get_roborock(dev, uniq)
                     return await self._get_legacy(dev, uniq)
+                if tried_step_1:
+                    dev.batch_size = 1
                 out.update(part)
             return out
         try:

@@ -31,9 +31,10 @@ from .certs import (
     CertProvider,
     CertSlot,
     CertsUnavailable,
-    build_ssl_context,
+    build_ssl_context_with_pin,
     cert_common_name,
     peer_common_name,
+    peer_common_name_der,
     uid_from_cn,
 )
 from .mqtt import MqttClient, MqttError
@@ -206,7 +207,7 @@ class CentralMipsTransport(Transport):
                     await asyncio.sleep(wait or self._rmax)
             else:
                 if self.idle_hub:
-                    wait = 3600.0
+                    wait = 300.0
                     waiter = getattr(self.cert_provider, "wait_changed", None)
                     if waiter is not None:
                         await waiter(wait, since=self._cert_gen)
@@ -347,7 +348,7 @@ class CentralMipsTransport(Transport):
                 host, port = await self._resolve()
             except TransportError:
                 if use_ssh and ssh_cfg is not None and ssh_cfg.host:
-                    host, port = ssh_cfg.host, self._port or mdns.DEFAULT_PORT
+                    host, port = ssh_cfg.host, self._port or 18883
                 else:
                     raise
 
@@ -360,10 +361,11 @@ class CentralMipsTransport(Transport):
         )
         self.client_id = client_id
         ctx = None
+        expected_pin: str | None = None
         own_uid = None
         if use_tls and bundle is not None:
             try:
-                ctx = await asyncio.to_thread(build_ssl_context, bundle)
+                ctx, expected_pin = await asyncio.to_thread(build_ssl_context_with_pin, bundle)
                 own_uid = uid_from_cn(cert_common_name(bundle.cert_pem))
             except Exception as exc:
                 if bridge is not None:
@@ -371,13 +373,36 @@ class CentralMipsTransport(Transport):
                 self._note_error(f"certs: {type(exc).__name__}")
                 raise TransportError(f"client certs unusable: {type(exc).__name__}") from exc
 
-        client = MqttClient(self.client_id, keepalive=self.keepalive,
-                            on_message=self._on_message, on_close=self._on_close,
-                            on_ping=self._on_ping_rtt, ping_tick=15.0,
-                            ack_timeout=self.request_timeout, version=P.MQTT_VERSION)
-        try:
-            await client.connect(host, port, ssl_ctx=ctx, timeout=self.connect_timeout)
-        except MqttError as exc:
+        ports = [port]
+        if bridge is None and use_tls and (self._port is None or ssh_err) and port in (8883, 18883):
+            alt = 18883 if port == 8883 else 8883
+            if alt not in ports:
+                ports.append(alt)
+
+        client: MqttClient | None = None
+        last_exc: MqttError | None = None
+        connected_port = port
+        for cand_port in ports:
+            cand_client = MqttClient(
+                self.client_id, keepalive=self.keepalive,
+                on_message=self._on_message, on_close=self._on_close,
+                on_ping=self._on_ping_rtt, ping_tick=15.0,
+                ack_timeout=self.request_timeout, version=P.MQTT_VERSION,
+            )
+            try:
+                await cand_client.connect(
+                    host, cand_port, ssl_ctx=ctx, timeout=self.connect_timeout,
+                    expected_peer_sha256=expected_pin,
+                )
+                client = cand_client
+                connected_port = cand_port
+                break
+            except MqttError as exc:
+                last_exc = exc
+                if exc.auth and use_tls:
+                    break
+        if client is None:
+            exc = last_exc or MqttError("connect failed")
             if bridge is not None:
                 await bridge.stop()
             if exc.auth and use_tls:
@@ -389,11 +414,14 @@ class CentralMipsTransport(Transport):
                 self.state = "idle"
                 self._note_error(str(exc))
             raise TransportError(str(exc)) from exc
+        port = connected_port
         if use_tls and bundle is not None:
             self._cert_pem = bundle.cert_pem
             self.cert_expires_at = cert_not_after(bundle.cert_pem)
             want_uid = self._expected_uid or own_uid
-            peer_uid = uid_from_cn(peer_common_name(client.peer_cert))
+            peer_uid = uid_from_cn(
+                peer_common_name(client.peer_cert) or peer_common_name_der(client.peer_cert_der)
+            )
             if want_uid and peer_uid and peer_uid != want_uid:
                 await client.disconnect()
                 if bridge is not None:

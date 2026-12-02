@@ -9,6 +9,7 @@ checking is off; the chain is still verified against the home CA.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import ssl
@@ -133,17 +134,73 @@ def peer_common_name(peercert: dict | None) -> str:
     return ""
 
 
-def build_ssl_context(bundle: CertBundle) -> ssl.SSLContext:
-    """Client context: verify the hub against the home CA, present our cert.
+def peer_common_name_der(der: bytes | None) -> str:
+    if not der:
+        return ""
+    try:
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
 
-    `ssl` can only load a private key from a file, so the key is written to a
-    private (0700) temp dir and removed before this returns.
+        cert = x509.load_der_x509_certificate(der)
+        attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        return str(attrs[0].value) if attrs else ""
+    except Exception:
+        return ""
+
+
+def _pem_cert_blocks(data: bytes) -> list[bytes]:
+    out, cur = [], []
+    for line in data.decode("ascii", "ignore").splitlines():
+        if "BEGIN CERTIFICATE" in line:
+            cur = [line]
+        elif cur:
+            cur.append(line)
+            if "END CERTIFICATE" in line:
+                out.append(("\n".join(cur) + "\n").encode("ascii"))
+                cur = []
+    return out
+
+
+def is_ca_cert(pem: bytes) -> bool:
+    """Return True when *pem* contains a certificate marked ``BasicConstraints(ca=True)``."""
+    from cryptography import x509
+
+    for block in _pem_cert_blocks(pem):
+        try:
+            cert = x509.load_pem_x509_certificate(block)
+            bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+            if bc.ca:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def cert_der_sha256(pem: bytes) -> str:
+    """SHA-256 hex digest of the DER bytes of the first PEM certificate."""
+    der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))
+    return hashlib.sha256(der).hexdigest()
+
+
+def build_ssl_context_with_pin(bundle: CertBundle) -> tuple[ssl.SSLContext, str | None]:
+    """Build client mTLS SSLContext plus optional pinned leaf SHA-256 fingerprint.
+
+    When ``bundle.ca_pem`` is a real CA (``BasicConstraints.ca=True``), OpenSSL
+    verifies the chain via ``CERT_REQUIRED`` and ``pin_sha256`` is ``None``.
+    When ``bundle.ca_pem`` is a TOFU-pinned leaf server certificate (no ``CA:TRUE``),
+    OpenSSL 3 rejects it as an invalid CA; we verify the peer via exact DER SHA-256
+    pinning in the transport immediately after handshake instead.
     """
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_REQUIRED
-    ctx.load_verify_locations(cadata=bundle.ca_pem.decode("ascii"))
+    pin_sha256: str | None = None
+    if is_ca_cert(bundle.ca_pem):
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cadata=bundle.ca_pem.decode("ascii"))
+    else:
+        pin_sha256 = cert_der_sha256(bundle.ca_pem)
+        ctx.verify_mode = ssl.CERT_NONE
     tmp = tempfile.mkdtemp(prefix="unihome-mips-")
     try:
         os.chmod(tmp, 0o700)
@@ -155,4 +212,14 @@ def build_ssl_context(bundle: CertBundle) -> ssl.SSLContext:
         ctx.load_cert_chain(cpath, kpath)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    return ctx, pin_sha256
+
+
+def build_ssl_context(bundle: CertBundle) -> ssl.SSLContext:
+    """Client context: verify the hub against the home CA, present our cert.
+
+    `ssl` can only load a private key from a file, so the key is written to a
+    private (0700) temp dir and removed before this returns.
+    """
+    ctx, _pin = build_ssl_context_with_pin(bundle)
     return ctx

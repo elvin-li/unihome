@@ -303,11 +303,25 @@ class PinningCertProvider:
                 if pin and pin.get("ca_pem"):
                     return _b(pin["ca_pem"])
             for hub in self._hubs:
-                host, port = str(hub["host"]), int(hub.get("port") or 8883)
-                try:
-                    pem = await self._fetch(host, port, bundle, self._timeout)
-                except (TimeoutError, OSError, ssl.SSLError) as exc:
-                    _LOG.info("central hub %s: certificate not fetched (%s)", host, type(exc).__name__)
+                host = str(hub["host"])
+                raw_port = hub.get("port")
+                first_port = int(raw_port or 18883)
+                cand_ports = [first_port]
+                if not raw_port and 8883 not in cand_ports:
+                    cand_ports.append(8883)
+                elif first_port in (8883, 18883):
+                    alt = 18883 if first_port == 8883 else 8883
+                    if alt not in cand_ports:
+                        cand_ports.append(alt)
+                pem = b""
+                for port in cand_ports:
+                    try:
+                        pem = await self._fetch(host, port, bundle, self._timeout)
+                        break
+                    except (TimeoutError, OSError, ssl.SSLError) as exc:
+                        _LOG.info("central hub %s:%s: certificate not fetched (%s)", host, port, type(exc).__name__)
+                        continue
+                if not pem:
                     continue
                 root = mijia_root_from(pem)
                 if root:   # the hub sent the known root: no trust-on-first-use needed

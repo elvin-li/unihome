@@ -5,6 +5,28 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.3] - 2026-12-02
+
+### Added
+
+* Enabled built-in Xiaomi OAuth2 login (`unihome/cloud_oauth_submit`) alongside QR login so
+  standalone non-SSH Xiaomi Central Hubs can obtain their signed client certificate
+  directly via UniHome without requiring a separate `xiaomi_home` installation.
+* Added `unihome/central_host_save` / `unihome/central_host_clear` and panel UI controls to
+  specify a non-SSH central hub IP/port when mDNS does not cross subnets or Docker bridges.
+
+### Fixed
+
+* Fixed OpenSSL 3 TOFU pinning for non-CA central hub leaf certificates by switching from
+  `CERT_REQUIRED` chain validation (which rejected non-CA server certs with `INVALID_CA`) to
+  strict pre-`CONNECT` DER SHA-256 leaf fingerprint verification in `MqttSession`, with
+  automatic dual-port fallback (`18883` / `8883`) and SSH-to-mTLS fallback hub preservation.
+* Kept sleeping passive `blt.*` BLE sensors on local `xiaomihub` while its bridge is online
+  instead of falling back to `cloud_http`.
+* Improved `miio_lan` local retention by sending `/24` subnet broadcast `HELLO` probes on
+  initial keepalive misses, adding an in-place batch step-down retry (`16 -> 4 -> 1`), and
+  expiring temporary `rpc_unsupported` markers so transient devices recover locally.
+
 ## [0.1.2] - 2026-12-02
 
 ### Fixed

@@ -147,6 +147,9 @@ class OAuthClient(_SessionOwner):
             raise AuthError("token endpoint returned no token")
         prev = self._token if isinstance(self._token, dict) else {}
         tok = {
+            "client_id": self.client_id,
+            "redirect_uri": self.redirect_uri,
+            "device_id": self.device_id,
             **{k: prev[k] for k in ("client_id", "redirect_uri", "device_id", "user_id", "region") if k in prev},
             "kind": "oauth",
             "access_token": res["access_token"],

@@ -20,7 +20,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .redact import MASK, mask_middle
 
@@ -213,10 +213,19 @@ def cloud_fw_version(extra: Any) -> str:
 
 
 def _default_login_manager(region: str, token_store: Any) -> Any:
-    from unihome.transports.cloud import CloudEndpoints, LegacyAuth, LoginManager
+    from .import_xh import DEFAULT_HA_OAUTH_CLIENT_ID, DEFAULT_HA_OAUTH_REDIRECT
+    from unihome.transports.cloud import CloudEndpoints, LegacyAuth, LoginManager, OAuthClient
 
     endpoints = CloudEndpoints.for_region(region)
-    return LoginManager(make_legacy=lambda: LegacyAuth(endpoints, token_store))
+    return LoginManager(
+        make_legacy=lambda: LegacyAuth(endpoints, token_store),
+        make_oauth=lambda: OAuthClient(
+            endpoints,
+            token_store,
+            client_id=DEFAULT_HA_OAUTH_CLIENT_ID,
+            redirect_uri=DEFAULT_HA_OAUTH_REDIRECT,
+        ),
+    )
 
 
 async def _default_sync(api: Any, region: str, client_id: str = "", want_central_cert: bool = True) -> Any:
@@ -743,6 +752,72 @@ class CloudAccountManager:
             self._done.pop(next(iter(self._done)))
         self._done[flow_id] = res
         _LOG.info("cloud login done: %d device(s)", len(self.data["devices"]))
+        return res
+
+    @staticmethod
+    def _parse_oauth_input(code_or_url: str, state: str = "") -> tuple[str, str]:
+        raw = str(code_or_url or "").strip()
+        parsed_state = str(state or "").strip()
+        if "code=" in raw:
+            q_str = urlsplit(raw).query or raw.lstrip("?")
+            qs = parse_qs(q_str)
+            code = str((qs.get("code") or [""])[0]).strip()
+            if not parsed_state:
+                parsed_state = str((qs.get("state") or [""])[0]).strip()
+            return code, parsed_state
+        return raw, parsed_state
+
+    async def async_oauth_submit(self, flow_id: str, code_or_url: str, *, state: str = "") -> dict[str, Any]:
+        """Complete an OAuth2 login flow from a pasted callback URL or raw ``code``."""
+        if flow_id in self._done:
+            return self._done[flow_id]
+        entry = self._logins.get(flow_id)
+        if entry is None:
+            return {"flow_id": flow_id, "method": "oauth", "state": "expired", "error": "unknown or expired login"}
+        mgr, region = entry
+        code, st_val = self._parse_oauth_input(code_or_url, state)
+        if not code:
+            return {"flow_id": flow_id, "method": "oauth", "state": "error", "error": "authorization code missing"}
+        if not st_val:
+            flow_obj = getattr(mgr, "_flows", {}).get(flow_id)
+            st_val = str(getattr(flow_obj, "oauth_state", "") or "")
+        try:
+            st = await mgr.submit_oauth_code(flow_id, code, st_val)
+        except Exception as exc:
+            _LOG.warning("OAuth code submit failed: %s", type(exc).__name__)
+            return {"flow_id": flow_id, "method": "oauth", "state": "error", "error": str(exc)[:200]}
+        if st.state != "done":
+            return {"flow_id": flow_id, "method": "oauth", "state": st.state, "error": str(st.error or st.state)[:200]}
+        api = mgr.take_api(flow_id)
+        self._logins.pop(flow_id, None)
+        await _close_obj(mgr)
+        if not self.client_id:
+            from unihome.transports.cloud.account import new_client_id
+
+            self.client_id = new_client_id()
+        old_central = dict(self.data.get("central") or {})
+        try:
+            snap = await self._run_sync(api, region)
+        except Exception as exc:
+            await _close_obj(api)
+            _LOG.warning("OAuth account sync failed: %s", type(exc).__name__)
+            return {"flow_id": flow_id, "method": "oauth", "state": "error",
+                    "error": f"account sync failed: {type(exc).__name__}"}
+        merged = snapshot_to_dict(snap)
+        if isinstance(merged.get("central"), dict) and not merged["central"].get("ca_pem") and old_central.get("ca_pem"):
+            merged["central"]["ca_pem"] = old_central["ca_pem"]
+        self.data = merged
+        old, self.api = self.api, api
+        await self._snap_store.async_save(self.data)
+        if old is not None and old is not api:
+            await _close_obj(old)
+        self._auth_restored()
+        res = {"flow_id": flow_id, "method": "oauth", "state": "done", "error": ""}
+        while len(self._done) >= MAX_DONE_LOGINS:
+            self._done.pop(next(iter(self._done)))
+        self._done[flow_id] = res
+        _LOG.info("OAuth login done: %d device(s), central_cert=%s",
+                  len(self.data["devices"]), bool(self.data.get("central")))
         return res
 
     async def async_renew(self) -> dict[str, Any]:

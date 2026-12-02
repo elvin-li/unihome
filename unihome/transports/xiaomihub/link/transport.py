@@ -487,7 +487,12 @@ class LinkedXiaomiHubTransport(Transport):
     def can_reach(self, did: str) -> bool:
         if self._link() is not None:
             real = self._resolve(did)
-            return real is not None and self._link_online(self._devs[real])
+            if real is None:
+                return False
+            dev = self._devs[real]
+            return self._link_online(dev) or (
+                self._bridge_online is not False and real.startswith("blt.")
+            )
         fb = self._fb_connected()
         return bool(fb and fb.can_reach(did))
 

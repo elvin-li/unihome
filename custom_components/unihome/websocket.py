@@ -173,6 +173,51 @@ async def ws_cloud_login_poll(hass: HomeAssistant, connection: Any, msg: dict) -
             hass.async_create_task(hass.config_entries.async_reload(rt.entry.entry_id))
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/cloud_oauth_submit",
+    vol.Required("flow_id"): str,
+    vol.Required("code_or_url"): str,
+    vol.Optional("state"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_cloud_oauth_submit(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Finish an OAuth2 cloud login from a callback URL or authorization code."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    if rt.account is None:
+        connection.send_error(msg["id"], "not_supported", "cloud login is not available")
+        return
+    flow_id = msg.get("flow_id")
+    code_or_url = msg.get("code_or_url")
+    if not isinstance(flow_id, str) or not 0 < len(flow_id) <= 128:
+        connection.send_error(msg["id"], "invalid_format", "flow_id is required")
+        return
+    if not isinstance(code_or_url, str) or not 0 < len(code_or_url.strip()) <= 2048:
+        connection.send_error(msg["id"], "invalid_format", "code_or_url is required")
+        return
+    fn = getattr(rt.account, "async_oauth_submit", None)
+    if not callable(fn):
+        connection.send_error(msg["id"], "not_supported", "OAuth submit is not available")
+        return
+    try:
+        res = await fn(flow_id, code_or_url, state=str(msg.get("state") or ""))
+    except Exception as e:
+        _LOG.warning("cloud OAuth submit failed: %s", type(e).__name__)
+        connection.send_error(msg["id"], "failed", f"OAuth login failed: {type(e).__name__}")
+        return
+    connection.send_result(msg["id"], res)
+    if res.get("state") == "done" and not rt.reload_scheduled:
+        rt.panel_push("cloud", rt.cloud_payload())
+        rt.reload_scheduled = True
+        if rt.pending_region:
+            hass.config_entries.async_update_entry(
+                rt.entry, options={**rt.entry.options, "cloud_region": rt.pending_region})
+        else:
+            hass.async_create_task(hass.config_entries.async_reload(rt.entry.entry_id))
+
+
 # ------------------------------------------------------------------ rooted gateway wizard
 
 @websocket_api.websocket_command({
@@ -648,6 +693,60 @@ def ws_central_ssh_clear(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     connection.send_result(msg["id"], {"ok": True, "central_ssh": rt.central_ssh_payload({"central_ssh": blank})})
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/central_host_save",
+    vol.Required("host"): str,
+    vol.Optional("port", default=18883): int,
+    vol.Optional("name"): str,
+})
+@websocket_api.require_admin
+@callback
+def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Save a manual non-SSH Xiaomi central hub host/port (for mTLS when mDNS cannot cross subnets)."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    import ipaddress
+    from .settings import _HOSTNAME
+
+    host = str(msg.get("host") or "").strip()
+    port = msg.get("port", 18883)
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        connection.send_error(msg["id"], "invalid_settings", "port must be 1..65535")
+        return
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if not host or not _HOSTNAME.match(host):
+            connection.send_error(msg["id"], "invalid_settings", "invalid central hub host")
+            return
+    name = str(msg.get("name") or host).strip()[:80]
+    hosts = [dict(h) for h in (rt.option("central_hosts") or []) if isinstance(h, dict) and h.get("host") != host]
+    hosts.append({"host": host, "port": port, "name": name, "manual": True})
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "central_hosts": hosts})
+    connection.send_result(msg["id"], {"ok": True, "central_hosts": hosts})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/central_host_clear",
+    vol.Optional("host"): str,
+})
+@websocket_api.require_admin
+@callback
+def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Remove saved central hub host entries (all or one)."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    target = str(msg.get("host") or "").strip()
+    if target:
+        hosts = [dict(h) for h in (rt.option("central_hosts") or []) if isinstance(h, dict) and h.get("host") != target]
+    else:
+        hosts = []
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "central_hosts": hosts})
+    connection.send_result(msg["id"], {"ok": True, "central_hosts": hosts})
+
+
 @websocket_api.websocket_command({vol.Required("type"): "unihome/ecosystems"})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -1015,11 +1114,12 @@ async def ws_customizes_set(hass: HomeAssistant, connection: Any, msg: dict) -> 
 
 
 COMMANDS = (
-    ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
+    ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_cloud_oauth_submit, ws_root_detect,
     ws_root_attach, ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
     ws_path_set, ws_filters_get, ws_filters_preview, ws_filters_set,
     ws_spec_refresh, ws_display_set, ws_gateway_control,
     ws_central_ssh_probe, ws_central_ssh_save, ws_central_ssh_clear,
+    ws_central_host_save, ws_central_host_clear,
     ws_ecosystems, ws_esphome_action,
     ws_sgcc_status, ws_sgcc_save, ws_sgcc_sync,
     ws_haier_probe, ws_haier_save,

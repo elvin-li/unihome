@@ -416,7 +416,16 @@ class Stack:
             topts = o["transports"].get(kind, {}).get("options", {})
             ssh = topts.get("ssh")
             if isinstance(ssh, Mapping) and ssh.get("enabled") and ssh.get("host"):
-                return True, f"SSH fast-link configured ({ssh['host']})", {}, []
+                found_hubs: list[dict[str, Any]] = []
+                if p.zeroconf is not None:
+                    try:
+                        found = await p.zeroconf.browse(CENTRAL_SERVICE, float(o["browse_timeout"]))
+                        found_hubs = [{"name": r.name, "host": r.host, "port": r.port} for r in found]
+                    except Exception:
+                        found_hubs = []
+                if not found_hubs:
+                    found_hubs = [{"name": str(ssh["host"]), "host": str(ssh["host"]), "port": 18883}]
+                return True, f"SSH fast-link configured ({ssh['host']})", {"hubs": found_hubs}, []
             if p.zeroconf is None:
                 return False, "no zeroconf browser provided", {}, []
             try:
@@ -457,7 +466,7 @@ class Stack:
             shared = {k: v for k, v in base.items() if k != "gateways"}
             # each instance sees its own gateway flat and as ``gateways: [gw]`` (older factories)
             instances = [{**shared, **dict(gw), "gateways": [dict(gw)]} for gw in base["gateways"]]
-        elif kind is TransportKind.CENTRAL_MIPS and len(base.get("hubs") or ()) > 1 and not base.get("host"):
+        elif kind is TransportKind.CENTRAL_MIPS and len(base.get("hubs") or ()) > 1 and not base.get("host") and not base.get("ssh"):
             # Build one central-hub transport per hub so multi-hub devices fail over per request.
             shared = {k: v for k, v in base.items() if k != "hubs"}
             instances = [{**shared, "hubs": [dict(h)], "host": h.get("host"), "port": h.get("port")}

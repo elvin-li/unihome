@@ -53,7 +53,7 @@ async def test_status_payload_matches_ui_doc(hass, loaded, ws):
     assert xh["state"] and xh["devices"] == 3 and xh["label"] == "xiaomihub"
     assert st["latency_history"]["xiaomihub"] == [4.0]
     assert st["cloud"] == {"logged_in": False, "user": "", "region": "cn", "devices": 0,
-                           "last_sync": None, "methods": ["qr"]}
+                           "last_sync": None, "methods": ["qr", "oauth"]}
     assert st["hubs"]["xiaomihub"]["found"] is True and st["hubs"]["xiaomihub"]["devices"] == 3
     assert st["hubs"]["central"] == [] and st["hubs"]["gateways"] == []
     assert isinstance(st["version"], str)

@@ -402,6 +402,7 @@ class MqttSession:
         self._closed = True
         self._wlock = asyncio.Lock()
         self.peer_cert: dict | None = None
+        self.peer_cert_der: bytes | None = None
         self.close_reason: BaseException | None = None
         self.last_rx = 0.0
         self.last_tx = 0.0
@@ -433,7 +434,8 @@ class MqttSession:
     # -- open / close
     async def open(self, host: str, port: int, *, ssl: _ssl.SSLContext | None = None,
                    server_hostname: str | None = None, timeout: float = 5.0,
-                   username: str | None = None, password: str | None = None) -> None:
+                   username: str | None = None, password: str | None = None,
+                   expected_peer_sha256: str | None = None) -> None:
         """Connect and wait for CONNACK.
 
         Link failures are raised as they come (OSError, TimeoutError, SSLError,
@@ -442,6 +444,7 @@ class MqttSession:
         """
         loop = asyncio.get_running_loop()
         self.peer_cert = None
+        self.peer_cert_der = None
         try:
             self.reader, self.writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port, ssl=ssl,
@@ -457,6 +460,17 @@ class MqttSession:
             ssl_obj = self.writer.get_extra_info("ssl_object")
             if ssl_obj is not None:
                 self.peer_cert = ssl_obj.getpeercert()
+                self.peer_cert_der = ssl_obj.getpeercert(binary_form=True)
+                if expected_peer_sha256:
+                    import hashlib
+
+                    actual = (
+                        hashlib.sha256(self.peer_cert_der).hexdigest().lower()
+                        if self.peer_cert_der
+                        else ""
+                    )
+                    if actual != expected_peer_sha256.lower():
+                        raise _ssl.SSLCertVerificationError(1, "pinned peer certificate fingerprint mismatch")
             self.writer.write(build_connect(self.client_id, self.keepalive, username, password,
                                             clean=self.clean, version=self.version, will=self.will))
             await self.writer.drain()

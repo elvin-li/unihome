@@ -300,3 +300,18 @@ async def test_link_resolves_xh_node_id_and_rejects_readonly_writes(world):
         assert "888002" in t._known_dids
     finally:
         await t.stop()
+
+
+async def test_sleeping_blt_sensor_stays_reachable_while_bridge_online(world):
+    _, _, _, make, serve_unix, _ = world
+    srv = await serve_unix()
+    t = await make()
+    srv.add("blt.3.sleep1", "lumi.flood.bmcn01", name="leak", protocol="ble", writable=False)
+    srv.inject_devices()
+    assert await until(lambda: t.can_reach("blt.3.sleep1"))
+    srv.inject_avail("blt.3.sleep1", False)
+    assert await until(lambda: t._devs["blt.3.sleep1"].online is False)
+    # Sleeping passive BLE sensor stays locally reachable while bridge is healthy
+    assert t.can_reach("blt.3.sleep1") is True
+    srv.inject_bridge(False)
+    assert await until(lambda: not t.can_reach("blt.3.sleep1"))

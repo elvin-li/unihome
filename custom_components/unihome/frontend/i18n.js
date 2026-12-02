@@ -77,6 +77,7 @@ export const STR = {
  ssh_pwd_saved: "已保存密码", show: "显示", hide: "隐藏",
  ssh_plaintext: "优先回环明文（更低延迟，免证书）", ssh_probe: "只读探测", ssh_enable: "保存并启用", ssh_clear: "清除",
  ssh_probe_ok: "已连通", ch_ssh_tunnel: "SSH 隧道", ch_lan_direct: "局域网直连", ch_mtls: "mTLS",
+ cloud_oauth_paste: "粘贴授权后跳转 URL 或 code", cloud_oauth_submit: "完成 OAuth 登录", central_add_ip: "无 SSH 手动添加中枢 IP",
  },
  en: {
  title: "UniHome",
@@ -156,6 +157,7 @@ export const STR = {
  ssh_pwd_saved: "Password saved", show: "Show", hide: "Hide",
  ssh_plaintext: "Prefer loopback plaintext (lower latency)", ssh_probe: "Probe (read-only)", ssh_enable: "Save & enable", ssh_clear: "Clear",
  ssh_probe_ok: "Reachable", ch_ssh_tunnel: "SSH tunnel", ch_lan_direct: "LAN direct", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Paste redirected URL or code", cloud_oauth_submit: "Complete OAuth login", central_add_ip: "Manual non-SSH hub IP",
  },
  "zh-Hant": {
  title: "UniHome",
@@ -235,6 +237,7 @@ export const STR = {
  ssh_pwd_saved: "已儲存密碼", show: "顯示", hide: "隱藏",
  ssh_plaintext: "優先回環明文（更低延遲）", ssh_probe: "唯讀探測", ssh_enable: "儲存並啟用", ssh_clear: "清除",
  ssh_probe_ok: "已連通", ch_ssh_tunnel: "SSH 通道", ch_lan_direct: "區網直連", ch_mtls: "mTLS",
+ cloud_oauth_paste: "貼上授權後跳轉 URL 或 code", cloud_oauth_submit: "完成 OAuth 登入", central_add_ip: "無 SSH 手動新增中樞 IP",
  },
  de: {
  title: "UniHome",
@@ -314,6 +317,7 @@ export const STR = {
  ssh_pwd_saved: "Passwort gespeichert", show: "Anzeigen", hide: "Verbergen",
  ssh_plaintext: "Loopback-Klartext bevorzugen", ssh_probe: "Nur-Lese-Test", ssh_enable: "Speichern & aktivieren", ssh_clear: "Löschen",
  ssh_probe_ok: "Erreichbar", ch_ssh_tunnel: "SSH-Tunnel", ch_lan_direct: "LAN direkt", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Weiterleitungs-URL oder Code einfügen", cloud_oauth_submit: "OAuth abschließen", central_add_ip: "Hub-IP manuell (ohne SSH)",
  },
  es: {
  title: "UniHome",
@@ -393,6 +397,7 @@ export const STR = {
  ssh_pwd_saved: "Contraseña guardada", show: "Mostrar", hide: "Ocultar",
  ssh_plaintext: "Preferir texto plano loopback", ssh_probe: "Sondear", ssh_enable: "Guardar y activar", ssh_clear: "Borrar",
  ssh_probe_ok: "Accesible", ch_ssh_tunnel: "Túnel SSH", ch_lan_direct: "LAN directo", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Pega la URL redirigida o el code", cloud_oauth_submit: "Completar OAuth", central_add_ip: "IP manual del hub (sin SSH)",
  },
  fr: {
  title: "UniHome",
@@ -472,6 +477,7 @@ export const STR = {
  ssh_pwd_saved: "Mot de passe enregistré", show: "Afficher", hide: "Masquer",
  ssh_plaintext: "Préférer loopback en clair", ssh_probe: "Sonder", ssh_enable: "Enregistrer et activer", ssh_clear: "Effacer",
  ssh_probe_ok: "Joignable", ch_ssh_tunnel: "Tunnel SSH", ch_lan_direct: "LAN direct", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Coller l’URL redirigée ou le code", cloud_oauth_submit: "Terminer OAuth", central_add_ip: "IP manuelle du hub (sans SSH)",
  },
  it: {
  title: "UniHome",
@@ -551,6 +557,7 @@ export const STR = {
  ssh_pwd_saved: "Password salvata", show: "Mostra", hide: "Nascondi",
  ssh_plaintext: "Preferisci loopback in chiaro", ssh_probe: "Sonda", ssh_enable: "Salva e attiva", ssh_clear: "Cancella",
  ssh_probe_ok: "Raggiungibile", ch_ssh_tunnel: "Tunnel SSH", ch_lan_direct: "LAN diretto", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Incolla URL reindirizzato o code", cloud_oauth_submit: "Completa OAuth", central_add_ip: "IP manuale hub (senza SSH)",
  },
  ja: {
  title: "UniHome",
@@ -630,6 +637,7 @@ export const STR = {
  ssh_pwd_saved: "パスワード保存済", show: "表示", hide: "隠す",
  ssh_plaintext: "ループバック平文を優先", ssh_probe: "読取専用テスト", ssh_enable: "保存して有効化", ssh_clear: "クリア",
  ssh_probe_ok: "接続可能", ch_ssh_tunnel: "SSH トンネル", ch_lan_direct: "LAN 直結", ch_mtls: "mTLS",
+ cloud_oauth_paste: "リダイレクト先URLまたはcodeを貼付", cloud_oauth_submit: "OAuth 完了", central_add_ip: "SSH なしでハブ IP を追加",
  },
  nl: {
  title: "UniHome",
@@ -709,6 +717,7 @@ export const STR = {
  ssh_pwd_saved: "Wachtwoord opgeslagen", show: "Tonen", hide: "Verbergen",
  ssh_plaintext: "Loopback-klare tekst verkiezen", ssh_probe: "Testen", ssh_enable: "Opslaan & inschakelen", ssh_clear: "Wissen",
  ssh_probe_ok: "Bereikbaar", ch_ssh_tunnel: "SSH-tunnel", ch_lan_direct: "LAN direct", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Plak omgeleide URL of code", cloud_oauth_submit: "OAuth voltooien", central_add_ip: "Handmatig hub-IP (zonder SSH)",
  },
  pt: {
  title: "UniHome",
@@ -788,6 +797,7 @@ export const STR = {
  ssh_pwd_saved: "Palavra-passe guardada", show: "Mostrar", hide: "Ocultar",
  ssh_plaintext: "Preferir loopback em texto simples", ssh_probe: "Testar", ssh_enable: "Guardar e ativar", ssh_clear: "Limpar",
  ssh_probe_ok: "Acessível", ch_ssh_tunnel: "Túnel SSH", ch_lan_direct: "LAN direto", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Cole a URL redirecionada ou o code", cloud_oauth_submit: "Concluir OAuth", central_add_ip: "IP manual do hub (sem SSH)",
  },
  "pt-BR": {
  title: "UniHome",
@@ -867,6 +877,7 @@ export const STR = {
  ssh_pwd_saved: "Senha salva", show: "Mostrar", hide: "Ocultar",
  ssh_plaintext: "Preferir loopback sem TLS", ssh_probe: "Testar", ssh_enable: "Salvar e ativar", ssh_clear: "Limpar",
  ssh_probe_ok: "Acessível", ch_ssh_tunnel: "Túnel SSH", ch_lan_direct: "LAN direto", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Cole a URL redirecionada ou o code", cloud_oauth_submit: "Concluir OAuth", central_add_ip: "IP manual do hub (sem SSH)",
  },
  ru: {
  title: "UniHome",
@@ -946,6 +957,7 @@ export const STR = {
  ssh_pwd_saved: "Пароль сохранён", show: "Показать", hide: "Скрыть",
  ssh_plaintext: "Предпочитать loopback без TLS", ssh_probe: "Проверить", ssh_enable: "Сохранить и включить", ssh_clear: "Очистить",
  ssh_probe_ok: "Доступен", ch_ssh_tunnel: "SSH-туннель", ch_lan_direct: "Прямой LAN", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Вставьте URL перенаправления или code", cloud_oauth_submit: "Завершить OAuth", central_add_ip: "IP хаба вручную (без SSH)",
  },
  tr: {
  title: "UniHome",
@@ -1025,6 +1037,7 @@ export const STR = {
  ssh_pwd_saved: "Parola kayıtlı", show: "Göster", hide: "Gizle",
  ssh_plaintext: "Loopback düz metni tercih et", ssh_probe: "Test et", ssh_enable: "Kaydet ve etkinleştir", ssh_clear: "Temizle",
  ssh_probe_ok: "Erişilebilir", ch_ssh_tunnel: "SSH tüneli", ch_lan_direct: "Doğrudan LAN", ch_mtls: "mTLS",
+ cloud_oauth_paste: "Yönlendirilen URL veya code yapıştırın", cloud_oauth_submit: "OAuth’u tamamla", central_add_ip: "SSH olmadan manuel hub IP",
  },
 };
 

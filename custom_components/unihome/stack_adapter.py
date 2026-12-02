@@ -107,7 +107,7 @@ class DiscoveredCentralHubs:
         seen: dict[tuple[str, int], Any] = {}
         for h in self._hosts:
             host = str(h["host"])
-            port = int(h.get("port") or 8883)
+            port = int(h.get("port") or 18883)
             seen[(host, port)] = ServiceRecord(name=str(h.get("name") or host), host=host, port=port)
         for rec in await self._from_ha_zeroconf(service_type, timeout):
             seen.setdefault((rec.host, rec.port), rec)
