@@ -131,6 +131,9 @@ class CentralMipsTransport(Transport):
         self._refresh_task: asyncio.Task | None = None
         self._changed: set[str] = set()
         self._devlist_timeouts: int = 0
+        self._ever_connected: bool = False
+        self._initial_setup: bool = False
+        self.idle_hub: bool = False
         self.endpoint: tuple[str, int] | None = None
 
     @property
@@ -199,7 +202,14 @@ class CentralMipsTransport(Transport):
                 else:
                     await asyncio.sleep(wait or self._rmax)
             else:
-                if self._devlist_timeouts >= 2:
+                if self.idle_hub:
+                    wait = 3600.0
+                    waiter = getattr(self.cert_provider, "wait_changed", None)
+                    if waiter is not None:
+                        await waiter(wait, since=self._cert_gen)
+                    else:
+                        await asyncio.sleep(wait)
+                elif self._devlist_timeouts >= 2:
                     wait = min(600.0, self._rmax * (2 ** min(4, self._devlist_timeouts - 1)))
                     waiter = getattr(self.cert_provider, "wait_changed", None)
                     if waiter is not None:
@@ -398,7 +408,11 @@ class CentralMipsTransport(Transport):
         self.endpoint = (host, port)
         try:
             await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id)])
-            await self.list_devices()
+            self._initial_setup = True
+            try:
+                await self.list_devices()
+            finally:
+                self._initial_setup = False
         except (MqttError, TransportError) as exc:
             await self._drop(str(exc), publish=False)
             self.state = "idle"
@@ -406,6 +420,9 @@ class CentralMipsTransport(Transport):
         self.state = "connected"
         self.health.connected = True
         self.health.last_ok = time.monotonic()
+        self.health.last_error = ""
+        self._ever_connected = True
+        self.idle_hub = False
         _LOG.info(
             "central_mips connected to %s:%d via %s (%d devices)",
             host, port, channel or "mtls", len(self._devices),
@@ -442,13 +459,16 @@ class CentralMipsTransport(Transport):
             self._devices = offline
         self._lost.set()
 
+    def _ssh_enabled(self) -> bool:
+        return bool(self.config.ssh and self.config.ssh.get("enabled") and self.config.ssh.get("host"))
+
     def _note_error(self, msg: str) -> None:
         self.health.errors += 1
         self.health.last_error = msg
 
     # ------------------------------------------------------------------ requests
     async def _request(self, method: str, payload: dict[str, Any],
-                       timeout: float | None = None) -> Any:
+                       timeout: float | None = None, *, count_error: bool = True) -> Any:
         client = self._mqtt
         if client is None or not client.connected:
             raise TransportError("central_mips not connected")
@@ -462,10 +482,12 @@ class CentralMipsTransport(Transport):
                                  qos=P.QOS)
             result = await asyncio.wait_for(fut, timeout or self.request_timeout)
         except TimeoutError as exc:
-            self._note_error(f"{method} timeout")
+            if count_error:
+                self._note_error(f"{method} timeout")
             raise TransportError(f"{method} timed out") from exc
         except MqttError as exc:
-            self._note_error(str(exc))
+            if count_error:
+                self._note_error(str(exc))
             raise TransportError(str(exc)) from exc
         finally:
             self._pending.pop(rid, None)
@@ -493,17 +515,30 @@ class CentralMipsTransport(Transport):
             if self.config.devlist_timeout is not None
             else (max(self.request_timeout, 15.0) if self.request_timeout >= 5.0 else self.request_timeout)
         )
+        quiet_idle_probe = self._initial_setup and not self._ever_connected and not self._ssh_enabled()
         try:
-            result = await self._request(P.M_DEVLIST, P.devlist_payload(), timeout=timeout)
+            result = await self._request(
+                P.M_DEVLIST, P.devlist_payload(), timeout=timeout, count_error=not quiet_idle_probe,
+            )
         except TransportError as exc:
             if "timed out" in str(exc):
                 self._devlist_timeouts += 1
-                if self._devlist_timeouts >= 2:
+                if quiet_idle_probe:
+                    if self._devlist_timeouts >= 2:
+                        self.idle_hub = True
+                        self.health.last_error = ""
+                        _LOG.info(
+                            "central_mips: hub %s ignored external proxy/getDevList twice; "
+                            "parking idle until SSH fast-link is configured",
+                            self.endpoint,
+                        )
+                elif self._devlist_timeouts >= 2:
                     self.health.last_error = "proxy/getDevList timeout (idle hub or needs SSH fast-link)"
             raise
         if not isinstance(result, dict) or "devList" not in result:
             raise TransportError("getDevList: reply has no devList")
         self._devlist_timeouts = 0
+        self.idle_hub = False
         devs = _parse_devlist(result)
         self._apply_devices({d.did: d for d in devs})
         await self._sync_subscriptions()

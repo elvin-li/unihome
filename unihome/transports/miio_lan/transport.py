@@ -82,6 +82,8 @@ class _Dev:
     dead_until: float = 0.0      # cooldown after repeated initial timeouts (non-miio host)
     rpc_fails: int = 0
     rpc_backoff_until: float = 0.0
+    rpc_ok: int = 0
+    rpc_unsupported: bool = False
     batch_size: int = BATCH
     ka_task: Any = None
 
@@ -284,6 +286,10 @@ class MiioLanTransport(Transport):
             return False
         dev = self._devs.get(did)
         if dev is None:
+            return False
+        if dev.rpc_unsupported:
+            return False
+        if self.subscribe and (dev.online is False or dev.last_seen == 0.0):
             return False
         now = time.monotonic()
         if dev.dead_until and now < dev.dead_until:
@@ -497,6 +503,8 @@ class MiioLanTransport(Transport):
             dev.fails = 0
             dev.dead_until = 0.0
             self.health.last_ok = time.time()
+            if dev.rpc_ok > 0:
+                self.health.last_error = ""
             if dev.online is not True:
                 dev.online = True
                 self.bus.publish(AVAILABILITY, (dev.info.did, True, self.kind))
@@ -524,10 +532,13 @@ class MiioLanTransport(Transport):
         loop = asyncio.get_running_loop()
         timeout = self.timeout
         last = "timeout"
+        quiet_probe = False
         async with dev.sem:
             for attempt in range(self.retries + 1):
                 sent = False
                 if attempt:
+                    if quiet_probe and attempt > 1:
+                        break
                     await asyncio.sleep(capped_doubling(self.retry_delay, float("inf"), attempt - 1))
                     dev.last_hello = None  # device may have rebooted: resync stamp
                 try:
@@ -549,23 +560,34 @@ class MiioLanTransport(Transport):
                         self._rtt(loop.time() - t0)
                 except (TimeoutError, OSError) as exc:
                     last = f"{method}: {type(exc).__name__}"
-                    if count_error:
+                    quiet_probe = self.subscribe and count_error and dev.rpc_ok == 0 and dev.last_hello is not None
+                    if count_error and not quiet_probe:
                         self.health.errors += 1
                     timeout = min(timeout * 2, self.max_timeout)
                     if sent and not retry:
                         break  # the device may have run it already: never resend
                     continue
+                dev.rpc_ok += 1
+                dev.rpc_fails = 0
+                dev.rpc_backoff_until = 0.0
+                dev.rpc_unsupported = False
                 if count_error:
                     self._mark(dev, True)
-                    dev.rpc_fails = 0
-                    dev.rpc_backoff_until = 0.0
                 err = msg.get("error")
                 if err:
                     if isinstance(err, dict):
                         raise MiioError(int(err.get("code", -1)), str(err.get("message", "")))
                     raise MiioError(-1, str(err))
                 return msg.get("result")
-        if count_error:
+        if quiet_probe:
+            dev.rpc_fails += 1
+            if dev.rpc_fails >= 2:
+                dev.rpc_unsupported = True
+                _LOG.info(
+                    "miio %s (%s): answered hello but ignored encrypted RPC; falling back to cloud",
+                    dev.info.did, dev.info.model,
+                )
+        elif count_error:
             dev.rpc_fails += 1
             if dev.rpc_fails >= 3:
                 dev.rpc_backoff_until = time.monotonic() + min(
@@ -647,13 +669,21 @@ class MiioLanTransport(Transport):
     async def _get_chunk(self, dev: _Dev, chunk: list[PropKey]) -> dict[PropKey, PropValue] | None:
         """One ``get_properties`` packet; None means the device turned out to be legacy."""
         params = [{"did": dev.info.did, "siid": k.siid, "piid": k.piid} for k in chunk]
+        legacy_probe = dev.legacy is None and bool(dev.legacy_map)
         try:
-            result = await self._request(dev, "get_properties", params)
+            result = await self._request(dev, "get_properties", params, count_error=not legacy_probe)
         except MiioError as exc:
-            if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_map:
+            if exc.code in METHOD_NOT_FOUND and legacy_probe:
                 dev.legacy = True
                 return None
             raise
+        except TransportError:
+            if legacy_probe and dev.last_hello is not None:
+                dev.legacy = True
+                return None
+            raise
+        if legacy_probe:
+            self._mark(dev, True)
         dev.legacy = False
         return self._match(dev, chunk, result, with_value=True)
 
@@ -713,6 +743,11 @@ class MiioLanTransport(Transport):
                 except MiioError as exc:
                     if exc.code in METHOD_NOT_FOUND and dev.legacy is None and dev.legacy_rules:
                         dev.legacy = True          # first contact was a write: learn it here
+                        return await self._set_legacy(dev, vals)
+                    raise
+                except TransportError:
+                    if dev.legacy is None and dev.legacy_rules and dev.last_hello is not None:
+                        dev.legacy = True
                         return await self._set_legacy(dev, vals)
                     raise
                 got = self._match(dev, [v.key for v in chunk], result, with_value=False)

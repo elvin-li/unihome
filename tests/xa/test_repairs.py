@@ -96,3 +96,18 @@ def test_issue_strings_in_both_languages():
         assert set(issues) >= {"login_expired", "central_unreachable", "cert_renewal_failed"}, name
         for v in issues.values():
             assert v["title"] and v["description"]
+
+
+async def test_idle_central_hub_does_not_raise_and_clears_stale_issue(hass, harness):
+    rt, t, clock = await _central(harness)
+    ir.async_create_issue(
+        hass, DOMAIN, "central_unreachable", is_fixable=False, is_persistent=True,
+        severity=ir.IssueSeverity.ERROR, translation_key="central_unreachable",
+        translation_placeholders={"count": "1"},
+    )
+    rt.supervisor.issues._cleared.clear()  # simulate issue persisted before boot
+    t.idle_hub = True
+    t.health.connected = False
+    tick(rt, clock, 0)
+    tick(rt, clock, 120)
+    assert issue(hass, "central_unreachable") is None

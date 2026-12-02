@@ -223,11 +223,15 @@ async def test_miio_lan_candidate_rules_wifi_light_wan_and_dhcp_collision():
         DeviceInfo(did="102", model="lemesh.switch.sw0a02", ip="36.249.160.23", token=FAKE_TOKEN,
                    urn="urn:miot-spec-v2:device:switch:0000A003:lemesh-sw0a02:1:0000C808"),
         # 2-way stale DHCP IP collision (no router/gateway) -> both kept for hello disambiguation
-        DeviceInfo(did="103", model="roborock.vacuum.s5", ip="10.0.0.57", token=FAKE_TOKEN),
+        DeviceInfo(did="103", model="dreame.vacuum.mc1808", ip="10.0.0.57", token=FAKE_TOKEN),
         DeviceInfo(did="104", model="hfjh.fishbowl.m100", ip="10.0.0.57", token=FAKE_TOKEN),
         # Gateway + child sharing gateway IP -> only gateway kept
-        DeviceInfo(did="105", model="xiaomi.router.rd08", ip="10.0.0.202", token=FAKE_TOKEN),
-        DeviceInfo(did="106", model="lumi.sensor.v1", ip="10.0.0.202", token=FAKE_TOKEN),
+        DeviceInfo(did="105", model="lumi.gateway.mgl03", ip="10.0.0.203", token=FAKE_TOKEN),
+        DeviceInfo(did="106", model="lumi.sensor.v1", ip="10.0.0.203", token=FAKE_TOKEN),
+        # Router + co-IP child & without_props legacy vacuum -> excluded
+        DeviceInfo(did="107", model="xiaomi.router.rd08", ip="10.0.0.202", token=FAKE_TOKEN),
+        DeviceInfo(did="108", model="lumi.sensor.v2", ip="10.0.0.202", token=FAKE_TOKEN),
+        DeviceInfo(did="109", model="roborock.vacuum.s5", ip="10.0.0.58", token=FAKE_TOKEN),
     ]
     cands = {d.did for d in _miio_lan_candidates(devs)}
     assert cands == {"101", "103", "104", "105"}

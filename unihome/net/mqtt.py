@@ -636,7 +636,9 @@ class MqttClient:
                  connect_timeout: float = 10.0, ack_timeout: float = 10.0,
                  max_packet: int = MAX_PACKET, ready_after_restore: bool = False,
                  ping_tick: float | None = None, ping_idle: float | None = None,
-                 dead_after: float | None = None, name: str = "mqtt") -> None:
+                 dead_after: float | None = None, name: str = "mqtt",
+                 version: int = 4, subscribe_chunk: int = 32,
+                 stable_after: float = 15.0) -> None:
         self.host, self.port = host, port
         self.client_id = client_id
         self._username, self._password = username, password
@@ -657,6 +659,9 @@ class MqttClient:
         self.ready_after_restore = ready_after_restore
         self._ping = (ping_tick, ping_idle, dead_after)
         self.name = name
+        self.version = version
+        self.subscribe_chunk = max(1, int(subscribe_chunk))
+        self.stable_after = max(0.0, float(stable_after))
         self.session: MqttSession | None = None
         self._connected = asyncio.Event()
         self._stopping = False
@@ -753,10 +758,18 @@ class MqttClient:
         s = self.session
         if s is None:
             raise MqttError("not connected")
-        codes = await s.subscribe(list(subs.items()), self.ack_timeout if timeout is None else timeout)
-        if any(c == 0x80 for c in codes):
-            bad = [t for t, c in zip(subs, codes) if c == 0x80]
-            _LOG.warning("broker refused subscription: %s", ", ".join(bad))
+        items = list(subs.items())
+        if not items:
+            return []
+        to = self.ack_timeout if timeout is None else timeout
+        codes: list[int] = []
+        for i in range(0, len(items), self.subscribe_chunk):
+            batch = items[i:i + self.subscribe_chunk]
+            part = await s.subscribe(batch, to)
+            codes.extend(part)
+            if any(c == 0x80 for c in part):
+                bad = [t for (t, _), c in zip(batch, part) if c == 0x80]
+                _LOG.warning("broker refused subscription: %s", ", ".join(bad))
         return codes
 
     async def unsubscribe(self, topic: str) -> None:
@@ -809,11 +822,10 @@ class MqttClient:
     def _new_session(self) -> MqttSession:
         tick, idle, dead = self._ping
         return MqttSession(
-            self.client_id, keepalive=self.keepalive, clean=self.clean_session, will=self.will,
-            on_message=self._deliver, ack_timeout=self.ack_timeout, max_packet=self.max_packet,
-            ping_tick=tick, ping_idle=idle, dead_after=dead,
-            pid_alloc=self._next_pid,
-            on_ack=self._on_ack, name=self.name)
+            self.client_id, keepalive=self.keepalive, version=self.version, clean=self.clean_session,
+            will=self.will, on_message=self._deliver, ack_timeout=self.ack_timeout,
+            max_packet=self.max_packet, ping_tick=tick, ping_idle=idle, dead_after=dead,
+            pid_alloc=self._next_pid, on_ack=self._on_ack, name=self.name)
 
     async def _creds(self) -> tuple[str | None, str | None]:
         if self._credentials is not None:
@@ -871,10 +883,12 @@ class MqttClient:
         """Run one connected period; returns why it ended."""
         s = self.session
         assert s is not None
-        self.backoff.reset()
+        loop = asyncio.get_running_loop()
+        restore_ok = False
+        connected_at: float | None = None
         self.connects += 1
         self.last_error = ""
-        lost = asyncio.get_running_loop().create_future()
+        lost = loop.create_future()
         s.on_close = lambda exc: lost.done() or lost.set_result(exc)
         err: BaseException | None = None
         try:
@@ -886,6 +900,9 @@ class MqttClient:
                 if self.ready_after_restore:
                     raise
                 _LOG.debug("restore after connect failed: %s", type(e).__name__)
+            else:
+                restore_ok = True
+                connected_at = loop.time()
             self._connected.set()
             if self.on_connect:
                 await call_maybe_async(self.on_connect)
@@ -896,6 +913,8 @@ class MqttClient:
             err = e
         finally:
             self._connected.clear()
+            if restore_ok and connected_at is not None and (loop.time() - connected_at) >= self.stable_after:
+                self.backoff.reset()
             await s.close(send_disconnect=False)
             if self.session is s:
                 self.session = None

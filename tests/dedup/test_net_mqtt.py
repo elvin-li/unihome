@@ -209,3 +209,48 @@ def test_backoff_current_failed_reset():
     assert b.current() == 4
     b.reset()
     assert b.current() == 1
+
+
+async def test_subscribe_many_chunks_large_batches(broker):
+    c = m.MqttClient("127.0.0.1", broker.port, client_id="chunk-c", keepalive=0, subscribe_chunk=16)
+    await c.start()
+    await c.wait_connected(2)
+    try:
+        subs = {f"d/{i}/p": 1 for i in range(50)}
+        codes = await c.subscribe_many(subs)
+        assert len(codes) == 50 and all(code == 1 for code in codes)
+        assert [len(batch) for batch in broker.subs] == [16, 16, 16, 2]
+    finally:
+        await c.stop()
+
+
+async def test_immediate_drop_after_connect_does_not_reset_backoff():
+    async def kick_on_sub(r, w):
+        try:
+            while True:
+                hdr, body = await m.read_packet(r)
+                kind = hdr & 0xF0
+                if kind == m.CONNECT:
+                    w.write(m.packet(m.CONNACK, b"\x00\x00"))
+                    await w.drain()
+                elif kind == m.SUBSCRIBE:
+                    w.close()
+                    return
+        except (asyncio.IncompleteReadError, ConnectionError, m.MqttError):
+            pass
+
+    srv = await asyncio.start_server(kick_on_sub, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    c = m.MqttClient(
+        "127.0.0.1", port, client_id="drop-c", keepalive=0,
+        backoff=Backoff(0.02, 0.2, jitter="none"), stable_after=5.0,
+    )
+    c.add_subscription("device/1/state/#", qos=1)
+    try:
+        await c.start()
+        await until(lambda: c.reconnects >= 3, timeout=3.0)
+        assert c.backoff.attempt >= 3
+    finally:
+        await c.stop()
+        srv.close()
+        await srv.wait_closed()

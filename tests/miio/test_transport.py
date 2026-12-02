@@ -426,3 +426,70 @@ async def test_shared_ip_disambiguation_sub_unsupported_and_quiet_never_seen(bus
     finally:
         await t.stop()
         f1.close()
+
+
+async def test_subscribe_mode_skips_never_seen_and_parks_rpc_unsupported_with_zero_errors(bus):
+    from unihome.transports.miio_lan import push as PU
+
+    class HelloOnlyDevice(FakeDevice):
+        def datagram_received(self, data: bytes, addr) -> None:
+            if PU.is_probe(data):
+                self.hellos += 1
+                self.udp.sendto(PU.build_probe_reply(self.hdr_did, self.stamp), addr)
+                return
+            return  # drop encrypted RPC silently after probe reply
+
+    online_hello_only = await HelloOnlyDevice.create(did=864676799)
+    offline_never_seen = DeviceInfo(did="999888", model="fake.miot.v1", ip="127.0.0.1", token=FAKE_TOKEN,
+                                    extra={"miio_port": 1})
+    online_info = DeviceInfo(did="864676799", model="fake.miot.v1", ip="127.0.0.1", token=FAKE_TOKEN,
+                             extra={"miio_port": online_hello_only.port})
+    t = await make(bus, online_info, offline_never_seen, timeout=0.05, retries=2, subscribe=True)
+    try:
+        # Never-seen offline device is not reachable in subscribe mode before hello reply
+        assert t.can_reach("999888") is False
+        # Wait for background keepalive hello to mark 864676799 seen/online
+        for _ in range(40):
+            if t.can_reach("864676799"):
+                break
+            await asyncio.sleep(0.02)
+        assert t.can_reach("864676799") is True
+        for _ in range(2):
+            with pytest.raises(TransportError):
+                await t.get_props([PropKey("864676799", 2, 1)])
+        assert t._devs["864676799"].rpc_unsupported is True
+        assert t.can_reach("864676799") is False
+        assert t.health.errors == 0
+    finally:
+        await t.stop()
+        online_hello_only.close()
+
+
+async def test_legacy_map_silent_drop_falls_back_with_zero_errors(bus):
+    class DropGetPropsLegacy(FakeDevice):
+        def handle(self, method, params):
+            if method == "get_properties":
+                return None  # unused; dropped in datagram_received
+            return super().handle(method, params)
+
+        def datagram_received(self, data: bytes, addr) -> None:
+            if len(data) > 32:
+                _did, _stamp, plain = self.codec.unpack(data)
+                req = json.loads(plain)
+                if req.get("method") == "get_properties":
+                    self.requests.append(req)
+                    return
+            super().datagram_received(data, addr)
+
+    import json
+    dev = await DropGetPropsLegacy.create()
+    dev.legacy_props = {"power": "on"}
+    t = await make(bus, info(dev, miio_legacy_map={"2.1": "power"}), timeout=0.05, retries=0)
+    try:
+        vals = await t.get_props([PropKey(DID, 2, 1)])
+        assert vals[0].value == "on"
+        assert t._devs[DID].legacy is True
+        assert t.health.errors == 0
+    finally:
+        await t.stop()
+        dev.close()

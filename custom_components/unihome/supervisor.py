@@ -319,10 +319,12 @@ class IssueTracker:
         self.hass = hass
         self.domain = domain
         self.active: dict[str, dict[str, str]] = {}
+        self._cleared: set[str] = set()
 
     def raise_issue(self, issue_id: str, placeholders: dict[str, str] | None = None,
                     severity: str = "error") -> None:
         ph = dict(placeholders or {})
+        self._cleared.discard(issue_id)
         if self.active.get(issue_id) == ph:
             return
         try:
@@ -336,8 +338,10 @@ class IssueTracker:
             translation_key=issue_id, translation_placeholders=ph or None)
 
     def clear(self, issue_id: str) -> None:
-        if self.active.pop(issue_id, None) is None:
+        was_active = self.active.pop(issue_id, None) is not None
+        if not was_active and issue_id in self._cleared:
             return
+        self._cleared.add(issue_id)
         try:
             from homeassistant.helpers import issue_registry as ir
         except ImportError:
@@ -398,12 +402,19 @@ class Supervisor:
         for t, first in self.watch.observe(paths):
             self.on_path_back(t, boot=first)
         central = [t for _, t in paths if kind_str(getattr(t, "kind", "")) == "central_mips"]
-        if central:
-            down = [t for t in central if self.watch.down_for(t) >= CENTRAL_DOWN_GRACE_S]
-            if down and len(down) == len(central):
+        active_central = [
+            t for t in central
+            if not getattr(t, "idle_hub", False)
+            and str(getattr(getattr(t, "health", None), "state", "") or "") not in ("disabled", "waiting_certs")
+        ]
+        if active_central:
+            down = [t for t in active_central if self.watch.down_for(t) >= CENTRAL_DOWN_GRACE_S]
+            if down and len(down) == len(active_central):
                 self.issues.raise_issue(ISSUE_CENTRAL, {"count": str(len(down))})
             elif not down:
                 self.issues.clear(ISSUE_CENTRAL)
+        elif central:
+            self.issues.clear(ISSUE_CENTRAL)
         cert = self.cert_error or next((e for e in (cert_renewal_error(t) for t in central) if e), "")
         if cert:
             self.issues.raise_issue(ISSUE_CERT, {"error": cert})

@@ -102,3 +102,27 @@ async def test_cloud_mqtt_sets_real_ssl_attr_and_reports_connect_error(cloud):
     finally:
         await t.stop()
         await oauth.close()
+
+
+async def test_cloud_mqtt_batches_initial_dids_into_chunks(cloud):
+    oauth = await logged_in(cloud)
+    broker = await FakeBroker(username=FAKE_CLIENT_ID, password=cloud.access_token).start()
+    ep = cloud.endpoints().with_overrides(mqtt_port=broker.port)
+    dids = [str(1000 + i) for i in range(20)]  # 20 * 3 = 60 topics -> chunks of 16
+    t = CloudMqttTransport(
+        EventBus(), oauth, endpoints=ep, initial_dids=dids,
+        backoff_min=0.02, backoff_max=0.05,
+    )
+    await t.start()
+    try:
+        await t.client.wait_connected(2)
+        for _ in range(50):
+            if broker.clients and len(broker.clients[0]["subs"]) == 60:
+                break
+            await asyncio.sleep(0.02)
+        assert len(broker.clients[0]["subs"]) == 60
+        assert t.health.connected and t.health.errors == 0
+    finally:
+        await t.stop()
+        await oauth.close()
+        await broker.close()

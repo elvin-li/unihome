@@ -89,6 +89,8 @@ class MqttClient(_n.MqttClient):
         backoff_max: float = 60.0,
         connect_timeout: float = 10.0,
         ack_timeout: float = 10.0,
+        subscribe_chunk: int = 32,
+        stable_after: float = 15.0,
         rng: Callable[[], float] = random.random,
     ) -> None:
         ka = float(keepalive)
@@ -99,7 +101,8 @@ class MqttClient(_n.MqttClient):
             on_connect=on_connect, on_disconnect=on_disconnect, on_auth_failed=on_auth_failed,
             reconnect=reconnect, backoff=Backoff(backoff_min, backoff_max, jitter="equal", rng=rng),
             connect_timeout=connect_timeout, ack_timeout=ack_timeout, max_packet=MAX_PACKET,
-            ping_tick=max(0.05, ka / 4), ping_idle=ka * 0.75, dead_after=ka * 1.5, name="mqtt")
+            ping_tick=max(0.05, ka / 4), ping_idle=ka * 0.75, dead_after=ka * 1.5, name="mqtt",
+            subscribe_chunk=subscribe_chunk, stable_after=stable_after)
         self._tasks: set[asyncio.Task] = set()
 
     # the tests (and older callers) set the backoff knobs through these names

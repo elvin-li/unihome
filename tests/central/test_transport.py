@@ -361,3 +361,23 @@ async def test_devlist_timeout_escalates_hint(tr, hub):
             await tr.list_devices()
     assert tr._devlist_timeouts >= 2
     assert "SSH fast-link" in tr.health.last_error
+
+
+async def test_initial_devlist_timeout_parks_idle_hub_with_zero_errors(hub, pki):
+    """Two initial proxy/getDevList timeouts without SSH park the idle hub with 0 errors."""
+    hub.mute.add("proxy/getDevList")
+    t = CentralMipsTransport(
+        EventBus(),
+        {**FAST, "request_timeout": 0.1, "reconnect_min": 0.02, "reconnect_max": 0.05},
+        cert_provider=StaticCertProvider(pki.client_bundle()),
+        browser=browser_for(hub),
+    )
+    await t.start()
+    try:
+        await until(lambda: t.idle_hub and t.state == "idle", timeout=2.0)
+        assert t.idle_hub is True
+        assert t.state == "idle"
+        assert t.health.errors == 0
+        assert t.health.last_error == ""
+    finally:
+        await t.stop()

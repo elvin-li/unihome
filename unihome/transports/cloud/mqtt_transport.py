@@ -61,6 +61,7 @@ class CloudMqttTransport(Transport):
         self._unsub_devices: Callable[[], None] | None = None
         self._watch_tasks: set[asyncio.Task[Any]] = set()
         self._need_default_ssl = ssl_context is None and self.endpoints.mqtt_tls
+        chunk = client_kw.pop("subscribe_chunk", 16)
         self.client = client_factory(
             self.endpoints.mqtt_host,
             self.endpoints.mqtt_port,
@@ -72,6 +73,7 @@ class CloudMqttTransport(Transport):
             on_connect=self._on_connect,
             on_disconnect=self._on_disconnect,
             on_auth_failed=self._on_auth_failed,
+            subscribe_chunk=chunk,
             **client_kw,
         )
 
@@ -128,10 +130,10 @@ class CloudMqttTransport(Transport):
             self.client.ssl = await asyncio.to_thread(_ssl.create_default_context)
         if self._unsub_devices is None:
             self._unsub_devices = self.bus.subscribe(topics.DEVICES, self._on_bus_devices)
-        self.health.state = "connecting"
-        await self.client.start()
         if self._initial_dids:
             await self.watch(self._initial_dids)
+        self.health.state = "connecting"
+        await self.client.start()
         if self.device_source is not None:
             try:
                 devs = await self.device_source.list_devices()
@@ -154,12 +156,23 @@ class CloudMqttTransport(Transport):
         self.health.state = "idle"
 
     async def watch(self, dids: Iterable[str]) -> None:
+        new_subs: dict[str, int] = {}
+        add_sub = getattr(self.client, "add_subscription", None)
         for did in dids:
             if did in self._watched:
                 continue
             self._watched.add(did)
             for t in device_topics(did):
-                await self.client.subscribe(t, qos=1)
+                new_subs[t] = 1
+                if callable(add_sub):
+                    add_sub(t, qos=1)
+                else:
+                    await self.client.subscribe(t, qos=1)
+        if new_subs and callable(add_sub) and self.client.connected:
+            try:
+                await self.client.subscribe_many(new_subs)
+            except Exception as exc:
+                _LOG.debug("cloud mqtt: batch subscribe deferred to reconnect (%s)", type(exc).__name__)
 
     async def unwatch(self, did: str) -> None:
         if did in self._watched:

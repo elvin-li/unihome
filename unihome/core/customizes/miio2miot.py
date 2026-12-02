@@ -187,6 +187,14 @@ def models() -> list[str]:
     return sorted(k for k in _data() if isinstance(k, str))
 
 
+def is_unsupported_legacy(model: str | None) -> bool:
+    """True when ``miio2miot`` marks the model ``without_props`` (custom RPCs instead of MIoT/get_prop)."""
+    if not isinstance(model, str) or not model:
+        return False
+    e = _entry(model)
+    return bool(e and e.get("without_props"))
+
+
 def for_model(model: str | None) -> MiioModelMap | None:
     """The map for ``model``, or None (unknown, or needs custom read commands)."""
     if not isinstance(model, str) or not model:
