@@ -4,9 +4,16 @@ const L = {
   zh: {
     title: "型号目录与定制规则 (MIoT Spec / Customizes)",
     hint: "兼容 hass-xiaomi-miot 的 device_customizes 规则：按型号屏蔽属性、指定传感器/开关/数值分类或比例偏移，保存后实时重建实体。",
-    shipped: "内置型号库",
+    shipped: "内置规则库",
+    market: "全市场型号",
     user_rules: "自定义规则",
+    tab_home: "本机设备",
+    tab_market: "全市场型号库",
     search: "按型号过滤…",
+    search_market: "搜索 15,000+ 全市场型号（如 yeelink、curtain、switch）…",
+    search_btn: "搜索",
+    search_hint: "输入品牌、型号或品类后点击「搜索」，即可浏览全市场 MIoT 型号与规格。",
+    matches: "匹配",
     model_key: "型号或 model:prop",
     exclude: "排除属性 (逗号分隔)",
     sensors: "强制传感器属性",
@@ -22,8 +29,15 @@ const L = {
     title: "Device Catalog & Customizes",
     hint: "Edit hass-xiaomi-miot compatible per-model rules (exclude properties, override platforms, scale/offset). Saved changes rebuild matching devices live.",
     shipped: "Shipped catalog",
+    market: "Market catalog",
     user_rules: "User rules",
+    tab_home: "My devices",
+    tab_market: "All market models",
     search: "Filter models…",
+    search_market: "Search 15,000+ market models (e.g. yeelink, curtain, switch)…",
+    search_btn: "Search",
+    search_hint: "Enter a brand, model, or category and click Search to browse all released MIoT models.",
+    matches: "matches",
     model_key: "Model or model:prop",
     exclude: "exclude_properties (comma-separated)",
     sensors: "sensor_properties",
@@ -47,26 +61,60 @@ function escHtml(v) {
 
 const asCsv = (v) => (Array.isArray(v) ? v.join(", ") : v ? String(v) : "");
 
+function renderRow(m, s, esc) {
+  const title = m.name ? `${esc(m.name)}${m.count ? ` <span class="muted num">×${m.count}</span>` : ""}` : `<code>${esc(m.model)}</code>`;
+  const sub = [
+    m.spec_url ? `<a class="speclnk" href="${esc(m.spec_url)}" target="_blank" rel="noopener noreferrer"><code>${esc(m.model)}</code> · ${esc(s.spec)}</a>` : `<code>${esc(m.model)}</code>`,
+    m.category ? esc(m.category) : "",
+  ].filter(Boolean).join(" · ");
+  return `<div class="row">
+    <div class="name"><b>${title}</b><small>${sub}</small></div>
+    ${m.has_shipped ? `<span class="pill ok">shipped</span>` : ""}
+    ${m.has_user ? `<span class="pill pri">custom</span>` : ""}
+    <button type="button" class="btn sm" data-a="lazy" data-mod="customizes" data-fn="pick" data-model="${esc(m.model)}">${esc(s.edit)}</button>
+  </div>`;
+}
+
 export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
   const s = loc(lang);
   if (!data) return `<div class="empty">${icon("refresh", 40, "spin")}<p>Loading…</p></div>`;
   const d = draft || {};
+  const scope = d.scope === "market" ? "market" : "home";
   const q = (d.q || "").trim().toLowerCase();
   const sh = data.shipped || {};
+  const mk = data.market || {};
   const loaded = (data.loaded_models || []).filter((m) => !q || m.model.toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q));
+  const searchRes = d.searchRes || null;
+  const marketItems = searchRes && Array.isArray(searchRes.items) ? searchRes.items : [];
   const user = data.user || {};
-  const selModel = d.model ?? (loaded[0] ? loaded[0].model : "");
+  const selModel = d.model ?? (loaded[0] ? loaded[0].model : (marketItems[0] ? marketItems[0].model : ""));
   const curRule = user[selModel] || {};
   const excludeVal = d.exclude !== undefined ? d.exclude : asCsv(curRule.exclude_properties);
   const sensorVal = d.sensors !== undefined ? d.sensors : asCsv(curRule.sensor_properties);
   const switchVal = d.switches !== undefined ? d.switches : asCsv(curRule.switch_properties);
   const extraVal = d.extra !== undefined ? d.extra : "";
   const isBusy = busy && busy.has("customizes");
+  const isSearching = busy && busy.has("customizes_search");
+
+  let listHtml;
+  if (scope === "market") {
+    if (!searchRes) {
+      listHtml = `<p class="muted">${esc(s.search_hint)}</p>`;
+    } else if (marketItems.length) {
+      listHtml = `<div class="muted num" style="margin-bottom:8px;font-size:12px">${esc(s.matches)}: ${marketItems.length} / ${searchRes.total ?? marketItems.length}</div>`
+        + marketItems.map((m) => renderRow(m, s, esc)).join("");
+    } else {
+      listHtml = `<p class="muted">${esc(s.no_models)}</p>`;
+    }
+  } else {
+    listHtml = loaded.length ? loaded.map((m) => renderRow(m, s, esc)).join("") : `<p class="muted">${esc(s.no_models)}</p>`;
+  }
 
   return `
 <article class="card" style="margin-bottom:16px">
   <h2>${icon("tune", 20)}${esc(s.title)}<span class="sp"></span>
-    <span class="pill pri num">${esc(s.shipped)}: ${sh.model_count || 0}</span>
+    ${mk.model_count ? `<span class="pill pri num">${esc(s.market)}: ${mk.model_count}</span>` : ""}
+    <span class="pill num">${esc(s.shipped)}: ${sh.model_count || 0}</span>
     <span class="pill num">${esc(s.user_rules)}: ${Object.keys(user).length}</span>
   </h2>
   <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(s.hint)}</p>
@@ -83,21 +131,42 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
   </div>
 </article>
 <article class="card">
-  <div class="toolbar"><div class="search">${icon("magnify")}<input type="search" data-bind="lazy.customizes.q" value="${esc(d.q || "")}" placeholder="${esc(s.search)}"></div></div>
-  ${loaded.length ? loaded.map((m) => `<div class="row">
-    <div class="name"><b>${esc(m.name)} <span class="muted num">×${m.count}</span></b>
-    <small><a class="speclnk" href="${esc(m.spec_url)}" target="_blank" rel="noopener noreferrer"><code>${esc(m.model)}</code> · ${esc(s.spec)}</a></small></div>
-    ${m.has_shipped ? `<span class="pill ok">shipped</span>` : ""}
-    ${m.has_user ? `<span class="pill pri">custom</span>` : ""}
-    <button type="button" class="btn sm" data-a="lazy" data-mod="customizes" data-fn="pick" data-model="${esc(m.model)}">${esc(s.edit)}</button>
-  </div>`).join("") : `<p class="muted">${esc(s.no_models)}</p>`}
+  <div class="toolbar">
+    <button type="button" class="btn sm ${scope === "home" ? "pri" : ""}" data-a="lazy" data-mod="customizes" data-fn="scope" data-scope="home">${esc(s.tab_home)} (${(data.loaded_models || []).length})</button>
+    <button type="button" class="btn sm ${scope === "market" ? "pri" : ""}" data-a="lazy" data-mod="customizes" data-fn="scope" data-scope="market">${esc(s.tab_market)}${mk.model_count ? ` (${mk.model_count})` : ""}</button>
+    <div class="search" style="flex:1;min-width:200px">${icon("magnify")}<input type="search" data-bind="lazy.customizes.q" value="${esc(d.q || "")}" placeholder="${esc(scope === "market" ? s.search_market : s.search)}"></div>
+    ${scope === "market" ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="customizes" data-fn="search" ${isSearching ? "disabled" : ""}>${esc(s.search_btn)}</button>` : ""}
+  </div>
+  ${listHtml}
 </article>`;
+}
+
+async function runSearch(panel, WS, d) {
+  panel._busy.add("customizes_search");
+  panel._render();
+  try {
+    d.searchRes = await panel._ws(WS.CUSTOMIZES_SEARCH, { query: (d.q || "").trim(), limit: 60 });
+  } finally {
+    panel._busy.delete("customizes_search");
+  }
 }
 
 export async function handleAction({ fn, ds, panel, WS }) {
   const s = panel._s;
   const d = (s.lazyDraft = s.lazyDraft || {}).customizes = s.lazyDraft.customizes || {};
   const data = s.customizes || { user: {}, loaded_models: [] };
+  if (fn === "scope") {
+    d.scope = ds.scope === "market" ? "market" : "home";
+    if (d.scope === "market" && !d.searchRes) {
+      await runSearch(panel, WS, d);
+    }
+    return panel._render();
+  }
+  if (fn === "search") {
+    d.scope = "market";
+    await runSearch(panel, WS, d);
+    return panel._render();
+  }
   if (fn === "pick") {
     d.model = ds.model || "";
     delete d.exclude; delete d.sensors; delete d.switches; delete d.extra;

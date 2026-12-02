@@ -1,6 +1,7 @@
 """UniHome: the whole local-first MIoT stack running inside Home Assistant."""
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import Any
 
@@ -82,6 +83,14 @@ async def _spec_loader(hass: HomeAssistant) -> Any:
         hass.config.path("unihome_spec_patches.json"))
 
 
+def _accepts_kw(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = hass.data.setdefault(DOMAIN, {})
     try:
@@ -98,7 +107,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     account = (data.get(INJECT_ACCOUNT) or _account)(hass, entry)
     if not getattr(account, "client_id", True):
         account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
-    await account.async_load()
+    allow_import = options[CONF_MODE] != MODE_LOCAL
+    if _accepts_kw(account.async_load, "auto_import"):
+        await account.async_load(auto_import=allow_import)
+    else:
+        await account.async_load()
     # If auto-import brought the central hub's client_id (matching the imported cert CN), keep it
     acc_cid = str(getattr(account, "client_id", "") or "")
     if acc_cid and acc_cid != str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or ""):

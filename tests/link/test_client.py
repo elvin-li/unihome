@@ -124,3 +124,43 @@ async def test_keepalive_detects_dead_peer():
     finally:
         await c.close()
         s.close()
+
+
+async def test_clean_eof_vs_truncated_frame():
+    async def clean_eof(r, w):
+        await C.read_frame(r)
+        w.write(C.encode_frame(C.WELCOME, 0, [1, "eof", b"n" * 16, False, None]))
+        await C.read_frame(r)
+        w.write(C.encode_frame(C.READY, 0, [0]))
+        await w.drain()
+        w.close()
+
+    async def truncated_frame(r, w):
+        await C.read_frame(r)
+        w.write(C.encode_frame(C.WELCOME, 0, [1, "trunc", b"n" * 16, False, None]))
+        await C.read_frame(r)
+        w.write(C.encode_frame(C.READY, 0, [0]))
+        w.write(b"\x05\x12")  # declared length 5, closed after 1 byte
+        await w.drain()
+        w.close()
+
+    s1 = await asyncio.start_server(clean_eof, "127.0.0.1", 0)
+    c1 = LinkClient(Endpoint("tcp", "127.0.0.1", s1.sockets[0].getsockname()[1]), keepalive=0.0)
+    try:
+        await c1.connect()
+        await asyncio.wait_for(c1.closed.wait(), 2.0)
+        assert isinstance(c1.close_reason, LinkError)
+        assert "peer closed" in str(c1.close_reason)
+    finally:
+        await c1.close()
+        s1.close()
+
+    s2 = await asyncio.start_server(truncated_frame, "127.0.0.1", 0)
+    c2 = LinkClient(Endpoint("tcp", "127.0.0.1", s2.sockets[0].getsockname()[1]), keepalive=0.0)
+    try:
+        await c2.connect()
+        await asyncio.wait_for(c2.closed.wait(), 2.0)
+        assert isinstance(c2.close_reason, asyncio.IncompleteReadError)
+    finally:
+        await c2.close()
+        s2.close()

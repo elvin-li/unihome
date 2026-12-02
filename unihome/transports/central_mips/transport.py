@@ -23,7 +23,7 @@ from unihome.core.types import (
     is_write_ok,
 )
 from unihome.net.backoff import Backoff
-from unihome.transports.base import NotSupported, Transport, TransportError
+from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
 
 from . import mdns, protocol as P
 from .browser import OneShotBrowser
@@ -491,7 +491,7 @@ class CentralMipsTransport(Transport):
             self.state = "idle"
         for fut in self._pending.values():
             if not fut.done():
-                fut.set_exception(TransportError(f"central_mips: {reason}"))
+                fut.set_exception(AmbiguousTransportError(f"central_mips: {reason}"))
         self._pending.clear()
         self._subscribed.clear()
         if client is not None:

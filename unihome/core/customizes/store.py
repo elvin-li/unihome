@@ -212,3 +212,6 @@ def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Cust
 def clear_shipped_cache() -> None:
     """Release the cached shipped customization table to reclaim RAM when idle."""
     _shipped.cache_clear()
+    from unihome.core.customizes.catalog import clear_market_index_cache
+
+    clear_market_index_cache()

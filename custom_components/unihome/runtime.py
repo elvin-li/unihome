@@ -51,6 +51,28 @@ class LogBuffer(logging.Handler):
                 pass
 
 
+def _trim_all_caches(loader: Any) -> None:
+    """Release spec, customize, market catalog, and miio2miot caches."""
+    trim = getattr(loader, "trim_caches", None)
+    if callable(trim):
+        try:
+            trim()
+        except Exception:
+            pass
+    try:
+        from unihome.core.customizes.store import clear_shipped_cache
+
+        clear_shipped_cache()
+    except Exception:
+        pass
+    try:
+        from unihome.core.customizes import miio2miot
+
+        miio2miot._data.cache_clear()
+    except Exception:
+        pass
+
+
 class UniHomeRuntime:
     def __init__(self, hass: HomeAssistant, entry: Any, stack: Any, bus: Any, account: Any = None,
                  wizard: Any = None) -> None:
@@ -71,6 +93,8 @@ class UniHomeRuntime:
         self.pending_region: str | None = None    # region of a running cloud login
         self.reload_scheduled = False
         self._poll_task: asyncio.Task | None = None
+        self._poll_interval: int = 0
+        self._poll_backoff: dict[str, tuple[int, float]] = {}
         self.manager = EntityManager(self)
         self._scene_adder: Callable[[list[Any]], None] | None = None
         self._scene_entities: dict[str, Any] = {}
@@ -272,6 +296,7 @@ class UniHomeRuntime:
     def start_polling(self) -> None:
         """Refresh devices that have no push transport every ``poll_interval`` s (0 = off)."""
         interval = int(self.options.get("poll_interval") or 0)
+        self._poll_interval = interval
         if interval > 0 and self._poll_task is None:
             bg = getattr(self.hass, "async_create_background_task", None)
             if callable(bg):
@@ -295,7 +320,12 @@ class UniHomeRuntime:
             else:
                 push.add(sa.kind_str(t.kind))
         fresh = getattr(getattr(self.stack, "router", None), "push_sources", None)
-        n = 0
+        poll_backoff = getattr(self, "_poll_backoff", None)
+        if poll_backoff is None:
+            poll_backoff = self._poll_backoff = {}
+        poll_interval = int(getattr(self, "_poll_interval", 0) or 0)
+        now = time.monotonic()
+        eligible: list[str] = []
         for did in list(self.hub.devices):
             srcs = {sa.kind_str(s) for s in self.hub.sources(did)}
             if not srcs or srcs & push or did in self.excluded:
@@ -304,12 +334,32 @@ class UniHomeRuntime:
                 continue      # LAN push live for this device; polling resumes if it lapses
             if callable(fresh) and self._pushed_recently(fresh, did):
                 continue      # e.g. BLE or a second hub pushed it within push_fresh_s
-            try:
-                await self.hub.refresh(did)
-                n += 1
-            except Exception as e:
-                _LOG.debug("poll of %s failed: %s", did, type(e).__name__)
-        return n
+            backoff = poll_backoff.get(did)
+            if backoff is not None and now < backoff[1]:
+                continue
+            eligible.append(did)
+        if not eligible:
+            return 0
+
+        sem = asyncio.Semaphore(4)
+
+        async def _poll_one(did: str) -> int:
+            async with sem:
+                try:
+                    await self.hub.refresh(did)
+                except Exception as e:
+                    _LOG.debug("poll of %s failed: %s", did, type(e).__name__)
+                    prev = poll_backoff.get(did)
+                    fails = (prev[0] if prev is not None else 0) + 1
+                    base = max(15.0, float(poll_interval or 60))
+                    delay = min(1800.0, base * (2 ** min(fails - 1, 5)))
+                    poll_backoff[did] = (fails, time.monotonic() + delay)
+                    return 0
+                poll_backoff.pop(did, None)
+                return 1
+
+        results = await asyncio.gather(*(_poll_one(did) for did in eligible))
+        return sum(results)
 
     @staticmethod
     def _pushed_recently(fresh: Any, did: str) -> bool:
@@ -343,6 +393,7 @@ class UniHomeRuntime:
         if self._poll_task is not None:
             self._poll_task.cancel()
             self._poll_task = None
+        self._poll_backoff.clear()
         try:
             await self.notices.async_stop()
         except Exception:
@@ -385,18 +436,16 @@ class UniHomeRuntime:
     def _trim_memory(self) -> None:
         self._trim_handle = None
         loader = getattr(self.hub, "specs", None)
-        trim = getattr(loader, "trim_caches", None)
-        if callable(trim):
-            exec_job = getattr(self.hass, "async_add_executor_job", None)
-            if callable(exec_job):
-                fut = exec_job(trim)
-                if hasattr(fut, "add_done_callback"):
-                    fut.add_done_callback(lambda f: None if f.cancelled() else f.exception())
-            else:
-                try:
-                    trim()
-                except Exception:
-                    pass
+        exec_job = getattr(self.hass, "async_add_executor_job", None)
+        if callable(exec_job):
+            fut = exec_job(lambda: _trim_all_caches(loader))
+            if hasattr(fut, "add_done_callback"):
+                fut.add_done_callback(lambda f: None if f.cancelled() else f.exception())
+        else:
+            try:
+                _trim_all_caches(loader)
+            except Exception:
+                pass
 
     async def async_add_all(self) -> int:
         n = 0
@@ -681,6 +730,9 @@ class UniHomeRuntime:
         key = getattr(pv, "key", None)
         if key is None or getattr(pv, "code", 0) != 0:
             return
+        poll_backoff = getattr(self, "_poll_backoff", None)
+        if poll_backoff is not None:
+            poll_backoff.pop(key.did, None)
         self.supervisor.reads.note_push(key.did)
         self.last_seen[key.did] = time.time()
         # call_soon: the core Hub may be subscribed after us; let it store first
@@ -703,6 +755,9 @@ class UniHomeRuntime:
             return
         online = len(payload) > 1 and payload[1] is True
         if online:
+            poll_backoff = getattr(self, "_poll_backoff", None)
+            if poll_backoff is not None:
+                poll_backoff.pop(did, None)
             if did in self.pending_pins:
                 self.hass.loop.call_soon(self._retry_pin, did)
             if (

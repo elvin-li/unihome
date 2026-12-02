@@ -12,10 +12,10 @@ import socket
 import struct
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from unihome.core.bus import AVAILABILITY, EVENT, PROP, EventBus
+from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
 from unihome.core.types import (
     ActionCall,
     DeviceInfo,
@@ -52,6 +52,8 @@ METHOD_NOT_FOUND = (-32601, -9999, -10000)
 CODE_UNMAPPED = -4004            # prop has no legacy name
 CODE_MISSING = -4005             # device answer did not include this prop
 EWMA_ALPHA = 0.2
+UPLINK_PRUNE_THRESHOLD = 64
+UPLINK_DEDUP_MAX = 512
 
 
 class MiioError(TransportError):
@@ -96,9 +98,17 @@ class _Dev:
     batch_size: int = BATCH
     is_roborock: bool = False
     ka_task: Any = None
+    seen_ev: asyncio.Event = field(default_factory=asyncio.Event)
 
     def stamp(self, now: float) -> int:
         return self.dev_stamp + int(now - self.stamp_base) + 1
+
+
+def _loop_time() -> float:
+    try:
+        return asyncio.get_running_loop().time()
+    except RuntimeError:
+        return time.monotonic()
 
 
 def _norm_ip(ip: str | None) -> str | None:
@@ -169,6 +179,7 @@ class MiioLanTransport(Transport):
         self._devs: dict[str, _Dev] = {}
         self._by_addr: dict[tuple[str, int], list[_Dev]] = {}
         self._by_did_int: dict[int, _Dev] = {}
+        self._ip_missing: dict[int, DeviceInfo] = {}
         self._pending: dict[tuple[tuple[str, int], int], asyncio.Future] = {}
         self._hello_wait: dict[tuple[tuple[str, int], str], asyncio.Future] = {}
         self._udp: asyncio.DatagramTransport | None = None
@@ -179,6 +190,7 @@ class MiioLanTransport(Transport):
         self.subscriber = PU.subscriber_id(client_id)
         self._probe = PU.build_probe(self.subscriber) if self.subscribe else HELLO
         self._seen_uplink: dict[tuple[str, int], float] = {}
+        self._last_uplink_prune: float = 0.0
         self._last_rediscover: float = 0.0
         self._tasks: set[asyncio.Task] = set()
 
@@ -206,6 +218,8 @@ class MiioLanTransport(Transport):
         if self.subscribe:
             for dev in self._devs.values():
                 self._start_keepalive(dev)
+        if self._ip_missing:
+            self._spawn(self.rediscover_stale())
 
     async def stop(self) -> None:
         tasks = [t for t in self._tasks if not t.done()]
@@ -230,6 +244,9 @@ class MiioLanTransport(Transport):
                 fut.set_exception(TransportError("transport stopped"))
         self._pending.clear()
         self._hello_wait.clear()
+        self._ip_missing.clear()
+        self._seen_uplink.clear()
+        self._last_uplink_prune = 0.0
         self.health.connected = False
         self.health.state = "idle"
 
@@ -243,10 +260,23 @@ class MiioLanTransport(Transport):
         if self._udp is None:
             self._configured.append(info)
             return True
-        if info.did.startswith("blt.") or info.parent_did or (info.protocol or "").lower() in ("ble", "bt", "mesh", "zigbee", "subdevice"):
+        if (
+            info.did.startswith("blt.")
+            or info.parent_did
+            or (info.protocol or "").strip().lower() in ("ble", "bt", "mesh", "zigbee", "subdevice")
+        ):
             return False
         ip = _norm_ip(info.ip)
-        if ip is None or not info.token:
+        if ip is None:
+            if info.token and info.did.isdigit():
+                try:
+                    Codec(info.token)
+                except ValueError:
+                    _LOG.warning("miio %s: invalid token (redacted)", info.did)
+                    return False
+                self._ip_missing[int(info.did)] = info
+            return False
+        if not info.token:
             return False
         try:
             codec = Codec(info.token)
@@ -278,6 +308,8 @@ class MiioLanTransport(Transport):
         return True
 
     def remove_device(self, did: str) -> None:
+        if did.isdigit():
+            self._ip_missing.pop(int(did), None)
         dev = self._devs.pop(did, None)
         if dev is not None:
             if did.isdigit():
@@ -330,22 +362,32 @@ class MiioLanTransport(Transport):
             targets.append(extra_addr)
         return targets
 
-    async def rediscover_stale(self, broadcast_addr: str = "255.255.255.255") -> int:
-        """Broadcast UDP HELLO packets when stale/offline devices may have changed DHCP IP."""
+    async def rediscover_stale(
+        self,
+        broadcast_addr: str = "255.255.255.255",
+        *,
+        min_interval: float = 0.0,
+    ) -> int:
+        """Broadcast UDP HELLO packets when stale/offline or IP-missing devices need discovery."""
         if self._udp is None:
             return 0
-        stale = [d for d in self._devs.values() if d.online is False or d.last_seen == 0.0]
-        if not stale:
+        now = time.monotonic()
+        if min_interval > 0.0 and self._last_rediscover > 0.0 and (now - self._last_rediscover) < min_interval:
             return 0
+        stale = [d for d in self._devs.values() if d.online is False or d.last_seen == 0.0]
+        count = len(stale) + len(self._ip_missing)
+        if count == 0:
+            return 0
+        self._last_rediscover = now
         sock = self._udp.get_extra_info("socket")
         if sock is not None:
             with contextlib.suppress(OSError, AttributeError):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        for target in self._broadcast_targets(broadcast_addr):
+        targets = self._broadcast_targets(broadcast_addr) or ("255.255.255.255",)
+        for target in targets:
             with contextlib.suppress(OSError):
                 self._udp.sendto(HELLO, (target, PORT))
-        self._last_rediscover = time.monotonic()
-        return len(stale)
+        return count
 
     async def list_devices(self) -> list[DeviceInfo]:
         out = []
@@ -394,12 +436,35 @@ class MiioLanTransport(Transport):
             reply = parse_hello_reply(data)
             if reply is None:
                 return
-            dev = self._match_dev(addr, reply.did)
-            if dev is None:
-                cand = self._by_did_int.get(reply.did)
-                if cand is not None and addr != cand.addr:
-                    self._rehome_dev(cand, addr)
-                    dev = cand
+            now = _loop_time()
+            dev: _Dev | None = None
+            if reply.did in self._ip_missing and _norm_ip(addr[0]) is not None:
+                pending_info = self._ip_missing.pop(reply.did)
+                discovered = replace(pending_info, ip=addr[0])
+                if self.add_device(discovered):
+                    dev = self._devs.get(discovered.did)
+                    if dev is not None:
+                        if "miio_port" not in discovered.extra and dev.addr != addr:
+                            self._rehome_dev(dev, addr)
+                        dev.last_seen = now
+                        dev.hdr_did = reply.did
+                        dev.dev_stamp = reply.stamp
+                        dev.stamp_base = now
+                        dev.last_hello = now
+                        dev.online = True
+                        dev.seen_ev.set()
+                        self.bus.publish(DEVICES, (self.kind, [discovered]))
+                        self.bus.publish(AVAILABILITY, (discovered.did, True, self.kind))
+            else:
+                dev = self._match_dev(addr, reply.did)
+                if dev is None:
+                    cand = self._by_did_int.get(reply.did)
+                    if cand is not None and addr != cand.addr:
+                        self._rehome_dev(cand, addr)
+                        dev = cand
+                if dev is not None:
+                    dev.last_seen = now
+                    dev.seen_ev.set()
             fut = (
                 self._hello_wait.get((addr, dev.info.did))
                 if dev is not None
@@ -428,6 +493,8 @@ class MiioLanTransport(Transport):
         if self.subscribe and PU.is_uplink(msg):
             self._on_uplink(dev, mid, msg)
             return
+        dev.last_seen = _loop_time()
+        dev.seen_ev.set()
         fut = self._pending.get((addr, mid))
         if fut is not None and not fut.done():
             fut.set_result(msg)
@@ -448,11 +515,12 @@ class MiioLanTransport(Transport):
             dev.ka_task = asyncio.get_running_loop().create_task(self._keepalive(dev))
 
     def _on_probe_reply(self, dev: _Dev, data: bytes, reply: Any) -> None:
-        loop = asyncio.get_running_loop()
-        dev.last_seen = loop.time()
+        now = _loop_time()
+        dev.last_seen = now
+        dev.seen_ev.set()
         # keep the stamp fresh for the next request (the device clock moves on)
-        dev.hdr_did, dev.dev_stamp, dev.stamp_base = reply.did, reply.stamp, loop.time()
-        dev.last_hello = loop.time()
+        dev.hdr_did, dev.dev_stamp, dev.stamp_base = reply.did, reply.stamp, now
+        dev.last_hello = now
         st = PU.parse_sub_status(data)
         if st is None:
             return
@@ -486,16 +554,24 @@ class MiioLanTransport(Transport):
             dev.sub_busy = False
 
     def _on_uplink(self, dev: _Dev, mid: int, msg: dict) -> None:
-        loop = asyncio.get_running_loop()
-        now = loop.time()
+        now = _loop_time()
         dev.last_seen = now
+        dev.seen_ev.set()
         self._mark(dev, True)
-        key = (dev.info.did, mid)
-        for k, t in list(self._seen_uplink.items()):
-            if now - t > PU.DUP_WINDOW:
+        if (
+            len(self._seen_uplink) > UPLINK_PRUNE_THRESHOLD
+            or (now - self._last_uplink_prune) >= PU.DUP_WINDOW
+        ):
+            self._last_uplink_prune = now
+            expired = [k for k, t in self._seen_uplink.items() if now - t > PU.DUP_WINDOW]
+            for k in expired:
                 del self._seen_uplink[k]
-        dup = key in self._seen_uplink
+        key = (dev.info.did, mid)
+        prev_ts = self._seen_uplink.pop(key, None)
+        dup = prev_ts is not None and (now - prev_ts) <= PU.DUP_WINDOW
         self._seen_uplink[key] = now
+        while len(self._seen_uplink) > UPLINK_DEDUP_MAX:
+            del self._seen_uplink[next(iter(self._seen_uplink))]
         try:
             pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), json.dumps(PU.ack(mid)).encode())
             self._send(pkt, dev.addr)
@@ -517,18 +593,27 @@ class MiioLanTransport(Transport):
             answered = False
             for _ in range(1 + PU.FAST_PINGS):
                 before = dev.last_seen
+                dev.seen_ev.clear()
                 try:
                     self._send(self._probe, dev.addr)
                 except (TransportError, OSError):
                     pass
-                end = loop.time() + PU.FAST_PING
-                while loop.time() < end and dev.last_seen == before:
-                    await asyncio.sleep(min(0.05, PU.FAST_PING))
+                deadline = loop.time() + PU.FAST_PING
+                while dev.last_seen == before:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        break
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(dev.seen_ev.wait(), timeout=remaining)
+                    if dev.last_seen == before:
+                        dev.seen_ev.clear()
                 if dev.last_seen != before:
                     answered = True
                     break
             if answered:
                 self._mark(dev, True)
+                if self._ip_missing and (time.monotonic() - self._last_rediscover) >= 60.0:
+                    self._spawn(self.rediscover_stale(min_interval=60.0))
                 interval = PU.next_keepalive(interval)
                 # uplink traffic also proves liveness: wait from the last packet seen
                 while True:
@@ -548,7 +633,7 @@ class MiioLanTransport(Transport):
                         dev.online = False
                         self.bus.publish(AVAILABILITY, (dev.info.did, False, self.kind))
                     if (time.monotonic() - self._last_rediscover) >= 30.0:
-                        self._spawn(self.rediscover_stale())
+                        self._spawn(self.rediscover_stale(min_interval=30.0))
                 else:
                     dev.fails = max(dev.fails, self.offline_after - 1)
                     if not was_offline:
@@ -603,7 +688,7 @@ class MiioLanTransport(Transport):
                 if self.subscribe and self._udp is not None and (time.monotonic() - self._last_rediscover) >= 60.0:
                     try:
                         loop = asyncio.get_running_loop()
-                        t = loop.create_task(self.rediscover_stale())
+                        t = loop.create_task(self.rediscover_stale(min_interval=60.0))
                         self._tasks.add(t)
                         t.add_done_callback(self._tasks.discard)
                     except RuntimeError:

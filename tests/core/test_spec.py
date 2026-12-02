@@ -163,3 +163,10 @@ async def test_loader_add_and_resolve(doc):
     assert await loader.resolve(s.type, None) is s
     with pytest.raises(SpecError):
         await loader.resolve(None, None)
+
+
+async def test_loader_bundled_market_catalog_offline():
+    loader = SpecLoader(None)
+    urn = await loader.urn_for_model("yeelink.light.ceiling1")
+    assert urn.startswith("urn:miot-spec-v2:device:light:")
+

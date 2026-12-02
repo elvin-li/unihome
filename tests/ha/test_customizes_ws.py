@@ -31,9 +31,18 @@ async def test_device_payload_includes_category_and_entity_groups(hass, loaded, 
 async def test_customizes_get_and_set_roundtrip(hass, loaded, ws) -> None:
     _, _, got = await ws("unihome/customizes_get")
     assert got["shipped"]["model_count"] > 0
+    assert got["market"]["model_count"] > 10000
     assert got["loaded_models"]
     model = got["loaded_models"][0]["model"]
     assert got["loaded_models"][0]["spec_url"].startswith("https://home.miot-spec.com/spec/")
+
+    _, _, found = await ws("unihome/customizes_search", query="yeelink.light", limit=10)
+    assert found["market_count"] > 10000
+    assert found["total"] >= len(found["items"]) > 0
+    first = found["items"][0]
+    assert first["urn"].startswith("urn:miot-spec-v2:")
+    assert first["category"] == "light"
+    assert first["spec_url"].startswith("https://home.miot-spec.com/spec/")
 
     _, _, res = await ws(
         "unihome/customizes_set",

@@ -27,7 +27,7 @@ WS_COMMANDS = {
     "unihome/ecosystems", "unihome/esphome_action",
     "unihome/sgcc_status", "unihome/sgcc_save", "unihome/sgcc_sync",
     "unihome/haier_probe", "unihome/haier_save",
-    "unihome/customizes_get", "unihome/customizes_set",
+    "unihome/customizes_get", "unihome/customizes_search", "unihome/customizes_set",
 }
 
 

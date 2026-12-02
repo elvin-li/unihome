@@ -189,6 +189,7 @@ class XiaomiHubTransport(Transport):
                 self._last_error = ""
                 self.health.connected = True
                 self.health.last_ok = time.monotonic()
+                self.health.last_error = ""
                 return client
         return None
 

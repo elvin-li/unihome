@@ -123,6 +123,10 @@ class LinkClient:
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 except OSError:
                     pass
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                except OSError:
+                    pass
         cnonce = secrets.token_bytes(NONCE_LEN)
         self._writer.write(C.encode_frame(C.HELLO, 0, [C.VERSION, self._name, cnonce, 0]))
         await self._writer.drain()
@@ -243,7 +247,9 @@ class LinkClient:
                         _LOG.exception("link push handler failed")
         except asyncio.CancelledError:
             raise
-        except (asyncio.IncompleteReadError, ConnectionError, OSError) as exc:
+        except asyncio.IncompleteReadError as exc:
+            reason = LinkError("peer closed") if not exc.partial else exc
+        except (ConnectionError, OSError) as exc:
             reason = exc
         except C.CodecError as exc:
             reason = exc

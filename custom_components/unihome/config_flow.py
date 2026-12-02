@@ -94,6 +94,11 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
             if mode == MODE_CLOUD:
                 return await self.async_step_cloud_qr()     # P1-5: scan right here
             options: dict[str, Any] = {}
+            if mode == MODE_LOCAL:
+                options["transports"] = {
+                    "cloud_http": {"enabled": False},
+                    "cloud_mqtt": {"enabled": False},
+                }
             if self._central:
                 options["central_hosts"] = self._central
             if self._aqara:

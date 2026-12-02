@@ -201,6 +201,8 @@ async def test_link_drop_fails_over_to_mqtt_and_back(world):
     assert t.channel == "link-unix"
     await srv.stop()
     assert await until(lambda: t.channel == "mqtt")
+    assert t.health.last_error == "link lost: peer closed"
+    assert t.status()["error"] == "link lost: peer closed"
     # the fallback learned the real DIDs from the link, so ids stay stable
     assert await until(lambda: t.can_reach("5001"))
     hub.state("5001", {"s2_p1": True})
@@ -211,6 +213,8 @@ async def test_link_drop_fails_over_to_mqtt_and_back(world):
     assert not [a for a in rig.avail if a[1] is False]
     srv2 = await serve_unix()
     assert await until(lambda: t.channel == "link-unix")
+    assert t.health.last_error == ""
+    assert t.status()["error"] == ""
     assert srv2.accepts == 1
     assert await until(lambda: not broker.sessions)
     assert not [a for a in rig.avail if a[1] is False]

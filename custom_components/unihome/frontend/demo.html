@@ -178,7 +178,16 @@ const HANDLERS = {
   "unihome/sgcc_sync": () => ({ skipped: false, accounts: 0, imported_series: 0, status: { enabled: true, account_masked: "***0000", has_password: true, tariff_override: "", daily_budget: { date: "2026-12-01", used: 1, budget: 2, remaining: 1 }, fresh_hours: 8, cooldown_active: false, last_sync_at: 1700000000, last_error: "", browser_fallback_note: "external", accounts: [] } }),
   "unihome/haier_probe": (m) => ({ reachable: true, host: m.host, port: m.port || 56800, mac: m.mac || "001122334455", model: m.model || "LHPA200-1.0HU1", attrs: { target_temp: 50, current_temp: 48 }, error: "" }),
   "unihome/haier_save": (m) => ({ ok: true, haier_lan: [{ host: m.host, port: m.port || 56800, mac: m.mac || "", model: m.model || "LHPA200-1.0HU1", name: m.name || "", enabled: true, has_key: !!m.key }] }),
-  "unihome/customizes_get": () => ({ shipped: { model_count: 1500, pattern_count: 200, entity_pattern_count: 100, meta: {}, models: ["yeelink.light.ceiling1"] }, user: {}, loaded_models: [{ model: "yeelink.light.ceiling1", name: "Ceiling Light", count: 1, spec_url: "https://home.miot-spec.com/spec/yeelink.light.ceiling1", has_shipped: true, has_user: false, effective: {} }] }),
+  "unihome/customizes_get": () => ({ shipped: { model_count: 1500, pattern_count: 200, entity_pattern_count: 100, meta: {}, models: ["yeelink.light.ceiling1"] }, market: { model_count: 15185, meta: { synced_at: "2026-12-02" } }, user: {}, loaded_models: [{ model: "yeelink.light.ceiling1", name: "Ceiling Light", count: 1, spec_url: "https://home.miot-spec.com/spec/yeelink.light.ceiling1", has_shipped: true, has_user: false, effective: {} }] }),
+  "unihome/customizes_search": (m) => {
+    const q = String(m.query || "").trim().toLowerCase();
+    const all = [
+      { model: "yeelink.light.ceiling1", urn: "urn:miot-spec-v2:device:light:0000A001:yeelink-ceiling1:1", category: "light", spec_url: "https://home.miot-spec.com/spec/yeelink.light.ceiling1", has_shipped: true, has_user: false, count: 1, name: "Ceiling Light" },
+      { model: "lumi.curtain.hagl04", urn: "urn:miot-spec-v2:device:curtain:0000A00C:lumi-hagl04:1", category: "curtain", spec_url: "https://home.miot-spec.com/spec/lumi.curtain.hagl04", has_shipped: true, has_user: false, count: 0, name: "" },
+    ];
+    const items = q ? all.filter((x) => `${x.model} ${x.category} ${x.name}`.toLowerCase().includes(q)) : all;
+    return { query: m.query || "", total: items.length, limit: m.limit || 60, market_count: 15185, items };
+  },
   "unihome/customizes_set": (m) => ({ ok: true, user: m.customizes || {}, rebuilt: 1 }),
   "unihome/display_set": (m) => ({ did: m.did, key: m.key, display: m.options }),
   "unihome/gateway_control": (m) => ({ plan: { action: m.action, gateway: m.gateway || "10.0.0.20", warning: m.action === "force_pair" ? "Local force pairing without cloud approval." : "", steps: [{ via: "mqtt", target: "zigbee/send", summary: `(demo) ${m.action}` }] }, ran: m.dry_run === false && m.confirm === m.action, dry_run: m.dry_run !== false, results: [] }),

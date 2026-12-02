@@ -24,6 +24,18 @@ from unihome.transports.cloud.regions import CloudEndpoints
 
 _LOG = logging.getLogger(__name__)
 
+_NON_CLOUD_DID_PREFIXES = ("xh_", "gwroot:", "aqara:", "esphome:", "haier:")
+_INVALID_MQTT_DID_CHARS = frozenset("/+#")
+
+
+def _is_cloud_watchable_did(did: str) -> bool:
+    """Return True if ``did`` is a real Xiaomi cloud DID safe for MQTT topic filters."""
+    if not isinstance(did, str) or not did:
+        return False
+    if any(ch.isspace() for ch in did) or any(ch in _INVALID_MQTT_DID_CHARS for ch in did):
+        return False
+    return not did.lower().startswith(_NON_CLOUD_DID_PREFIXES)
+
 
 def device_topics(did: str) -> list[str]:
     return [
@@ -54,10 +66,13 @@ class CloudMqttTransport(Transport):
         self.oauth = oauth
         self.endpoints = endpoints or oauth.endpoints
         self.device_source = device_source
-        self._initial_dids: tuple[str, ...] = tuple(str(d) for d in initial_dids if d)
+        self._initial_dids: tuple[str, ...] = tuple(
+            dict.fromkeys(did for d in initial_dids if d and _is_cloud_watchable_did(did := str(d)))
+        )
         self.client_uuid = client_uuid or secrets.token_hex(16)
         self._force_refresh = False
         self._watched: set[str] = set()
+        self._pending_watch: set[str] = set()
         self._unsub_devices: Callable[[], None] | None = None
         self._watch_tasks: set[asyncio.Task[Any]] = set()
         self._need_default_ssl = ssl_context is None and self.endpoints.mqtt_tls
@@ -113,13 +128,28 @@ class CloudMqttTransport(Transport):
             _src, infos = payload
         except (TypeError, ValueError):
             return
-        dids = [d.did for d in infos if getattr(d, "did", None) and d.did not in self._watched]
+        dids: list[str] = []
+        seen: set[str] = set()
+        for d in infos:
+            did = getattr(d, "did", None)
+            if (
+                not did
+                or not isinstance(did, str)
+                or did in seen
+                or did in self._watched
+                or did in self._pending_watch
+                or not _is_cloud_watchable_did(did)
+            ):
+                continue
+            seen.add(did)
+            dids.append(did)
         if not dids:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        self._pending_watch.update(dids)
         task = loop.create_task(self.watch(dids))
         self._watch_tasks.add(task)
         task.add_done_callback(self._watch_tasks.discard)
@@ -151,23 +181,31 @@ class CloudMqttTransport(Transport):
         if self._watch_tasks:
             await asyncio.gather(*tuple(self._watch_tasks), return_exceptions=True)
             self._watch_tasks.clear()
+        self._pending_watch.clear()
         await self.client.stop()
         self.health.connected = False
         self.health.state = "idle"
 
     async def watch(self, dids: Iterable[str]) -> None:
+        did_list = [did for did in dids if _is_cloud_watchable_did(did)]
+        if not did_list:
+            return
         new_subs: dict[str, int] = {}
         add_sub = getattr(self.client, "add_subscription", None)
-        for did in dids:
-            if did in self._watched:
-                continue
-            self._watched.add(did)
-            for t in device_topics(did):
-                new_subs[t] = 1
-                if callable(add_sub):
-                    add_sub(t, qos=1)
-                else:
-                    await self.client.subscribe(t, qos=1)
+        try:
+            for did in did_list:
+                if did in self._watched:
+                    continue
+                self._watched.add(did)
+                self._pending_watch.discard(did)
+                for t in device_topics(did):
+                    new_subs[t] = 1
+                    if callable(add_sub):
+                        add_sub(t, qos=1)
+                    else:
+                        await self.client.subscribe(t, qos=1)
+        finally:
+            self._pending_watch.difference_update(did_list)
         if new_subs and callable(add_sub) and self.client.connected:
             try:
                 await self.client.subscribe_many(new_subs)
@@ -175,6 +213,7 @@ class CloudMqttTransport(Transport):
                 _LOG.debug("cloud mqtt: batch subscribe deferred to reconnect (%s)", type(exc).__name__)
 
     async def unwatch(self, did: str) -> None:
+        self._pending_watch.discard(did)
         if did in self._watched:
             self._watched.discard(did)
             for t in device_topics(did):

@@ -1049,20 +1049,21 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    """Return shipped model catalog summary, loaded models with spec links, and user rules."""
+    """Return shipped/market model catalog summary, loaded models with spec links, and user rules."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
+    from unihome.core.customizes.catalog import market_catalog_summary
     from unihome.core.customizes.store import get_user_customizes, load_customizes, shipped_summary
     from unihome.core.spec import spec_page_url
 
     opt_user = dict(rt.option("customizes") or {})
 
-    def _load() -> tuple[dict[str, Any], dict[str, Any], Any]:
+    def _load() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], Any]:
         u = get_user_customizes() or opt_user
-        return shipped_summary(), u, load_customizes(u)
+        return shipped_summary(), market_catalog_summary(), u, load_customizes(u)
 
-    summary, user, cz = await _run_blocking(hass, _load)
+    summary, market, user, cz = await _run_blocking(hass, _load)
     by_model: dict[str, dict[str, Any]] = {}
     for _did, info in rt.hub.devices.items():
         model = str(getattr(info, "model", "") or "")
@@ -1080,9 +1081,54 @@ async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> 
         rec["count"] += 1
     connection.send_result(msg["id"], {
         "shipped": summary,
+        "market": market,
         "user": user,
         "loaded_models": sorted(by_model.values(), key=lambda x: x["model"]),
     })
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/customizes_search",
+    vol.Optional("query", default=""): str,
+    vol.Optional("limit", default=60): int,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Search across the full bundled MIoT market model catalog and shipped/user rules."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from unihome.core.customizes.catalog import search_market_models
+    from unihome.core.customizes.store import get_user_customizes, shipped_summary
+
+    query = str(msg.get("query") or "")
+    raw_limit = msg.get("limit", 60)
+    limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 60
+    limit = max(1, min(limit, 200))
+    opt_user = dict(rt.option("customizes") or {})
+    loaded: dict[str, dict[str, Any]] = {}
+    for _did, info in rt.hub.devices.items():
+        model = str(getattr(info, "model", "") or "")
+        if not model:
+            continue
+        rec = loaded.setdefault(model, {"count": 0, "name": str(getattr(info, "name", "") or model)})
+        rec["count"] += 1
+
+    def _search() -> dict[str, Any]:
+        u = get_user_customizes() or opt_user
+        user_models = {k.partition(":")[0] for k in u}
+        sh = shipped_summary()
+        return search_market_models(
+            query,
+            limit=limit,
+            shipped_models=sh["models"],
+            user_models=user_models,
+            loaded=loaded,
+        )
+
+    res = await _run_blocking(hass, _search)
+    connection.send_result(msg["id"], res)
 
 
 @websocket_api.websocket_command({
@@ -1123,7 +1169,7 @@ COMMANDS = (
     ws_ecosystems, ws_esphome_action,
     ws_sgcc_status, ws_sgcc_save, ws_sgcc_sync,
     ws_haier_probe, ws_haier_save,
-    ws_customizes_get, ws_customizes_set,
+    ws_customizes_get, ws_customizes_search, ws_customizes_set,
 )
 
 

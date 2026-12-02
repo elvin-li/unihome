@@ -1,5 +1,5 @@
 name: UniHome
-version: "0.1.0"
+version: "0.1.4"
 slug: unihome
 description: Local-first MIoT control with MQTT discovery for Home Assistant
 url: https://github.com/elvin-li/unihome

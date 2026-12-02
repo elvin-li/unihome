@@ -5,6 +5,40 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.4] - 2026-12-02
+
+### Added
+
+* Bundled the full official `miot-spec.org` released market model catalog (`15,185` models in
+  `unihome/core/customizes/data/miot_models.json.gz`, ~143 KB) with zero-network `SpecLoader`
+  lookup, indexed search (`unihome/customizes_search`), and full-market model browsing in the
+  Customizes panel, plus `scripts/sync_miot_catalog.py`.
+* Enabled LAN auto-discovery (`_ip_missing` + `HELLO` subnet broadcast) in `MiioLanTransport` for
+  Wi-Fi miIO devices whose cloud snapshot lacks a local IP address.
+
+### Fixed
+
+* Prevented duplicate non-idempotent `call_action` retries across `TransportRouter`, `CentralMipsTransport`,
+  and `LinkedXiaomiHubTransport` on mid-flight disconnects by distinguishing pre-send errors from
+  post-send `AmbiguousTransportError`.
+* Isolated `MODE_LOCAL` setups from auto-importing `xiaomi_home` cloud credentials and explicitly
+  disabled `cloud_http` / `cloud_mqtt` transports by default in local-only config entries.
+* Fixed non-demo `unihome/daemon/integration.py` `default_stack_factory()` wiring to match real
+  `TransportRouter`, `RouterConfig`, `Hub`, `SpecLoader`, and `Providers` signatures.
+* Cleared stale `health.last_error` on reconnect in `LinkedXiaomiHubTransport`, `XiaomiHubTransport`,
+  and `GatewayRootTransport`, and mapped clean frame-boundary EOF in `LinkClient` to
+  `LinkError("peer closed")` instead of spurious `IncompleteReadError`.
+
+### Performance & Resource Optimization
+
+* Replaced `miio_lan` 20 Hz keepalive polling with event-driven `asyncio.Event` (`seen_ev`) wakeups
+  and throttled `_seen_uplink` dedup cleanup.
+* Enabled TCP `SO_KEEPALIVE` on shared `MqttSession` and `LinkClient` sockets, filtered out synthetic
+  non-Xiaomi DIDs (`xh_*`, `gwroot:*`, `aqara:*`, `esphome:*`, `haier:*`) in `CloudMqttTransport`,
+  expanded runtime idle cache trimming (`SpecLoader`, `store`, `catalog`, `miio2miot`), added bounded
+  concurrent polling (`Semaphore(4)`) with exponential offline backoff, and sped up market catalog
+  search to ~4–6 ms via pre-indexed rows and `heapq.nsmallest`.
+
 ## [0.1.3] - 2026-12-02
 
 ### Added

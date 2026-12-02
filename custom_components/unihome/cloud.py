@@ -327,7 +327,7 @@ class CloudAccountManager:
 
     # ---------------------------------------------------------------- persistence
 
-    async def async_load(self) -> None:
+    async def async_load(self, *, auto_import: bool = True) -> None:
         self.data = dict(await self._snap_store.async_load() or {})
         tok = await self.token_store.load()
         if self.data and self.api is None and self._restore is not None and tok:
@@ -335,7 +335,7 @@ class CloudAccountManager:
                 self.api = _call_restore(self._restore, self.data.get("region", "cn"), self.token_store, tok)
             except Exception as exc:
                 _LOG.warning("cloud session could not be restored: %s", type(exc).__name__)
-        if not self.data and self.api is None and self.hass is not None:
+        if auto_import and not self.data and self.api is None and self.hass is not None:
             await self.async_import_xiaomi_home()
         if self.data and self.hass is not None:
             await self._dedupe_active_xiaomi_home_identity()

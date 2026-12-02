@@ -35,7 +35,8 @@ Semantics callers can rely on:
   timeout or an unexpected exception counts against the path's circuit breaker
   and the next path is tried. ``call_action`` never fails over after a
   timeout (the router's own, a ``TimeoutError`` in the cause chain, or a transport
-  error that says it timed out), since the action may already have run.
+  error that says it timed out) or an ``AmbiguousTransportError`` (such as a
+  mid-flight disconnect), since the action may already have run.
 * Paths with an open circuit are skipped; after the cooldown one real request
   is let through as the half-open probe.
 * ``get_props`` / ``set_props`` accept keys for several devices. Each device is
@@ -65,7 +66,7 @@ from typing import Any, TypeVar
 
 from unihome.core.bus import AVAILABILITY, EVENT, PROP, EventBus
 from unihome.core.types import ActionCall, Event, PropKey, PropValue, TransportKind, is_write_ok
-from unihome.transports.base import NotSupported, Transport, TransportError
+from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
 
 from .breaker import BreakerState, CircuitBreaker
 from .config import RouterConfig, is_cloud
@@ -744,7 +745,7 @@ class TransportRouter:
                     _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
                     if cuts is not None and _is_timeout(exc):
                         cuts.append((t, self._clock()))
-                    if not timeout_failover and _is_timeout(exc):
+                    if not timeout_failover and (_is_timeout(exc) or _is_ambiguous(exc)):
                         break
             return self._route_failed(op, did, errors, skipped)
 
@@ -786,7 +787,7 @@ class TransportRouter:
                         continue
                     errors.append((t, exc))
                     _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
-                    if not timeout_failover and _is_timeout(exc):
+                    if not timeout_failover and (_is_timeout(exc) or _is_ambiguous(exc)):
                         stop_failover = True
                 if stop_failover and not running:
                     break
@@ -1397,6 +1398,19 @@ def _is_timeout(exc: BaseException) -> bool:
             return True
         msg = str(e).lower()
         if "timeout" in msg or "timed out" in msg:
+            return True
+        e = e.__cause__ or e.__context__
+        seen += 1
+    return False
+
+
+def _is_ambiguous(exc: BaseException) -> bool:
+    """True when ``exc`` has ``AmbiguousTransportError`` in its cause/context chain,
+    meaning the request may already have been sent before a mid-flight disconnect."""
+    seen = 0
+    e: BaseException | None = exc
+    while e is not None and seen < 8:
+        if isinstance(e, AmbiguousTransportError):
             return True
         e = e.__cause__ or e.__context__
         seen += 1

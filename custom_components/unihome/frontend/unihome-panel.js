@@ -35,6 +35,7 @@ export const WS = {
   HAIER_PROBE: "unihome/haier_probe",
   HAIER_SAVE: "unihome/haier_save",
   CUSTOMIZES_GET: "unihome/customizes_get",
+  CUSTOMIZES_SEARCH: "unihome/customizes_search",
   CUSTOMIZES_SET: "unihome/customizes_set",
 };
 const FILTER_CATS = ["rooms", "connection", "models", "devices"];

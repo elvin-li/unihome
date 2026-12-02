@@ -480,8 +480,24 @@ class SpecLoader:
         return await asyncio.shield(fut)
 
     async def urn_for_model(self, model: str) -> str:
+        from unihome.core.customizes.catalog import bundled_model_urn
+
         urn = self._model_urn.get(model)
         if urn:
+            return urn
+        if self._index_loaded_at is None and self._dir is not None:
+            async with self._index_lock:
+                if self._index_loaded_at is None:
+                    cached = _index_doc(await asyncio.to_thread(_read_json, self._dir / "index.json"))
+                    if cached and time.time() - cached["fetched_at"] < self._index_ttl:
+                        self._apply_index(cached["instances"])
+                        self._index_loaded_at = cached["fetched_at"]
+            urn = self._model_urn.get(model)
+            if urn:
+                return urn
+        urn = bundled_model_urn(model)
+        if urn:
+            self._model_urn[model] = urn
             return urn
         await self._ensure_index()
         urn = self._model_urn.get(model)
@@ -554,6 +570,9 @@ class SpecLoader:
 
     def trim_caches(self) -> int:
         """Release transient disk-backed caches (translations & full model index) to reduce RAM."""
+        from unihome.core.customizes.catalog import clear_market_index_cache
+
+        clear_market_index_cache()
         if self._dir is None:
             return 0
         dropped = len(self._trans)

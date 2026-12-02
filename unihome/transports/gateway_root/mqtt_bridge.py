@@ -291,6 +291,8 @@ class GatewayRootTransport(Transport):
         self.health.state = "connected" if connected else "connecting"
         if not connected:
             self.health.last_error = "broker connection lost"
+        else:
+            self.health.last_error = ""
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:

@@ -1,6 +1,6 @@
 [project]
 name = "unihome"
-version = "0.1.3"
+version = "0.1.4"
 description = "Local-first, lowest-latency MIoT control: rooted gateways, local hubs (MQTT), miio LAN, central hub and cloud fallback"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
@@ -22,7 +22,7 @@ build-backend = "setuptools.build_meta"
 include = ["unihome*"]
 
 [tool.setuptools.package-data]
-"unihome.core.customizes" = ["data/*.json"]
+"unihome.core.customizes" = ["data/*.json", "data/*.json.gz"]
 "unihome.transports.gateway_root.converters" = ["data/*.json"]
 
 [tool.ruff]

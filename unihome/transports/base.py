@@ -21,6 +21,10 @@ class TransportError(Exception):
     """Transport could not complete; router may fail over."""
 
 
+class AmbiguousTransportError(TransportError):
+    """Request may already have been sent; retrying a non-idempotent action is unsafe."""
+
+
 class NotSupported(TransportError):
     """This transport cannot reach this device; router skips it silently."""
 

@@ -25,11 +25,14 @@ async def test_form_has_mode_and_esphome_fields(hass):
     assert [getattr(k, "key", k) for k in res["data_schema"].schema] == ["mode", "enable_esphome"]
 
 
+_LOCAL_TRANSPORTS = {"cloud_http": {"enabled": False}, "cloud_mqtt": {"enabled": False}}
+
+
 async def test_create_entry_local(hass):
     res = await make_flow(hass).async_step_user({"mode": "local"})
     assert res["type"] == "create_entry"
     assert res["data"] == {"mode": "local"}
-    assert res["options"] == {}
+    assert res["options"] == {"transports": _LOCAL_TRANSPORTS}
     assert res["unique_id"] == DOMAIN
 
 
@@ -37,7 +40,7 @@ async def test_create_entry_local_esphome_disabled(hass):
     res = await make_flow(hass).async_step_user({"mode": "local", "enable_esphome": False})
     assert res["type"] == "create_entry"
     assert res["data"] == {"mode": "local"}
-    assert res["options"] == {"esphome": {"enabled": False}}
+    assert res["options"] == {"transports": _LOCAL_TRANSPORTS, "esphome": {"enabled": False}}
 
 
 async def test_cloud_goes_to_qr_step(hass):
@@ -82,7 +85,10 @@ async def test_zeroconf_new_install_shows_the_one_step_form(hass):
     res = await flow.async_step_zeroconf(Discovery("192.0.2.30", 8883))
     assert res["type"] == "form"
     res = await flow.async_step_user({"mode": "local"})
-    assert res["options"] == {"central_hosts": [{"host": "192.0.2.30", "port": 8883}]}
+    assert res["options"] == {
+        "transports": _LOCAL_TRANSPORTS,
+        "central_hosts": [{"host": "192.0.2.30", "port": 8883}],
+    }
 
 
 async def test_zeroconf_without_host(hass):

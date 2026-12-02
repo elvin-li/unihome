@@ -26,7 +26,7 @@ from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.net.backoff import Backoff
-from unihome.transports.base import NotSupported, Transport, TransportError
+from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
 
 from .. import protocol as P
 from ..config import XhubConfig
@@ -224,7 +224,13 @@ class LinkedXiaomiHubTransport(Transport):
             self._client = None
             if self._stopping:
                 return
-            self._note_error(f"link lost: {type(reason).__name__ if reason else 'closed'}")
+            if isinstance(reason, LinkError) and str(reason):
+                detail = str(reason)
+            elif reason is not None:
+                detail = type(reason).__name__
+            else:
+                detail = "closed"
+            self._note_error(f"link lost: {detail}")
             self._link_lost()
             await asyncio.sleep(lc.reconnect_min_s)
 
@@ -236,7 +242,7 @@ class LinkedXiaomiHubTransport(Transport):
         self._state = "connected"
         self._last_error = ""
         h = self.health
-        h.connected, h.state, h.last_ok = True, "connected", time.monotonic()
+        h.connected, h.state, h.last_ok, h.last_error = True, "connected", time.monotonic(), ""
         if self._grace:
             self._grace.cancel()
             self._grace = None
@@ -593,6 +599,9 @@ class LinkedXiaomiHubTransport(Transport):
         except C.CodecError as exc:
             raise TransportError(f"invalid action: {exc}") from exc
         except LinkError as exc:
+            msg = str(exc).lower()
+            if "link closed" in msg or "timeout" in msg:
+                raise AmbiguousTransportError(f"xiaomihub link: {exc}") from exc
             return await self._fallback_or_raise(exc).call_action(call)
         self._note_rtt(t0)
         if not isinstance(res, dict):
