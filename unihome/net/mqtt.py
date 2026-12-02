@@ -312,6 +312,7 @@ class MqttSession:
                  dead_after: float | None = None,
                  pid_alloc: Callable[[Callable[[int], bool]], int] | None = None,
                  on_ack: Callable[[int, int, bytes], bool] | None = None,
+                 on_ping: Callable[[float], Any] | None = None,
                  name: str = "mqtt") -> None:
         if version not in (4, 5):
             raise ValueError("MQTT version must be 4 (3.1.1) or 5")
@@ -324,11 +325,13 @@ class MqttSession:
         self.name = name
         self._pid_alloc = pid_alloc
         self._on_ack = on_ack
+        self._on_ping = on_ping
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
         self._rx_task: asyncio.Task | None = None
         self._ping_task: asyncio.Task | None = None
         self._pending: dict[tuple[int, int], asyncio.Future] = {}
+        self._ping_wait: asyncio.Future[float] | None = None
         self._rx_qos2: set[int] = set()
         self._next_id = 0
         self._closed = True
@@ -460,10 +463,14 @@ class MqttSession:
 
     def _fail_pending(self, exc: BaseException | None) -> None:
         why = type(exc).__name__ if exc else "closed"
+        err = MqttError(f"connection lost: {why}")
         for fut in self._pending.values():
             if not fut.done():
-                fut.set_exception(MqttError(f"connection lost: {why}"))
+                fut.set_exception(err)
         self._pending.clear()
+        pw, self._ping_wait = self._ping_wait, None
+        if pw is not None and not pw.done():
+            pw.set_exception(err)
 
     # -- sending
     async def send(self, data: bytes) -> None:
@@ -517,6 +524,23 @@ class MqttSession:
         body = await self.request(SUBACK, pid, build_subscribe(pid, filters, self.version), timeout)
         return ack_codes(body, self.version)
 
+    async def ping(self, timeout: float = 5.0) -> float:
+        """Send an MQTT PINGREQ and return measured link RTT in milliseconds."""
+        if self._closed or self.writer is None:
+            raise MqttError("not connected")
+        loop = asyncio.get_running_loop()
+        if self._ping_wait is not None and not self._ping_wait.done():
+            return await asyncio.wait_for(asyncio.shield(self._ping_wait), timeout)
+        fut: asyncio.Future[float] = loop.create_future()
+        self._ping_wait = fut
+        self._ping_sent = loop.time()
+        try:
+            await self.send(bytes((PINGREQ, 0)))
+            return await asyncio.wait_for(fut, timeout)
+        finally:
+            if self._ping_wait is fut:
+                self._ping_wait = None
+
     async def unsubscribe(self, filters: list[str]) -> None:
         pid = self.next_pid()
         await self.request(UNSUBACK, pid, build_unsubscribe(pid, filters, self.version))
@@ -560,9 +584,22 @@ class MqttSession:
                         fut.set_result(body)
                 elif kind == PINGRESP:
                     if self._ping_sent is not None:
-                        rtt = (loop.time() - self._ping_sent) * 1000
+                        rtt = max(0.0, (loop.time() - self._ping_sent) * 1000.0)
                         self.ping_rtt_ms = rtt if self.ping_rtt_ms is None else 0.7 * self.ping_rtt_ms + 0.3 * rtt
                         self._ping_sent = None
+                        pw, self._ping_wait = self._ping_wait, None
+                        if pw is not None and not pw.done():
+                            pw.set_result(rtt)
+                        if self._on_ping is not None:
+                            try:
+                                r = self._on_ping(rtt)
+                                if r is not None and inspect.isawaitable(r):
+                                    await r
+                            except Exception:
+                                _LOG.debug("mqtt ping callback failed")
+                    elif self._ping_wait is not None and not self._ping_wait.done():
+                        pw, self._ping_wait = self._ping_wait, None
+                        pw.set_result(self.ping_rtt_ms or 0.0)
                 elif kind == DISCONNECT:
                     raise MqttError(f"broker disconnect rc=0x{body[0] if body else 0:02x}")
                 else:

@@ -315,6 +315,18 @@ async def _wait_tcp_open(host: str, port: int, timeout: float, proc: Any = None)
     raise CentralSshError(f"fast-link endpoint {host}:{port} did not open within {timeout:.1f}s")
 
 
+async def _probe_tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
+    """Fast single-attempt TCP connect probe (returns True if endpoint accepts TCP)."""
+    try:
+        _r, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+    except (OSError, TimeoutError):
+        return False
+    writer.close()
+    with contextlib.suppress(Exception):
+        await writer.wait_closed()
+    return True
+
+
 class CentralSshBridge:
     """Manages one persistent SSH tunnel or RAM-only LAN fast-link to a hardware central hub."""
 
@@ -325,12 +337,19 @@ class CentralSshBridge:
         probe_fn: Callable[[CentralSshConfig], Awaitable[CentralSshProbe]] | None = None,
         spawn_fn: Callable[..., Awaitable[Any]] | None = None,
         wait_fn: Callable[[str, int, float, Any], Awaitable[None]] | None = None,
+        direct_probe_fn: Callable[[str, int, float], Awaitable[bool]] | None = None,
     ) -> None:
         raw = config if isinstance(config, CentralSshConfig) else CentralSshConfig.from_dict(config)
         self.config = raw
         self._probe_fn = probe_fn or probe_central_ssh
         self._spawn_fn = spawn_fn
         self._wait_fn = wait_fn or _wait_tcp_open
+        if direct_probe_fn is not None:
+            self._direct_probe_fn = direct_probe_fn
+        elif probe_fn is None and spawn_fn is None:
+            self._direct_probe_fn = _probe_tcp_open
+        else:
+            self._direct_probe_fn = None
         self._proc: Any = None
         self._askpass: str | None = None
         self.endpoint: tuple[str, int] | None = None
@@ -351,6 +370,20 @@ class CentralSshBridge:
         remote_port = cfg.remote_port
         plaintext = cfg.plaintext
         mode = cfg.mode
+        if (
+            mode == "lan_direct"
+            and plaintext
+            and cfg.lan_port > 0
+            and self._direct_probe_fn is not None
+            and await self._direct_probe_fn(cfg.host, cfg.lan_port, min(0.4, cfg.connect_timeout))
+        ):
+            # Router-side iptables/listener direct bridge is already open: zero SSH process needed.
+            self.remote_port = remote_port or 8884
+            self.use_tls = False
+            self.active_mode = "lan_direct"
+            self.endpoint = (cfg.host, cfg.lan_port)
+            _LOG.info("central_ssh fast-link ready (lan_direct -> %s:%d, tls=False, direct)", cfg.host, cfg.lan_port)
+            return self.endpoint
         if remote_port == 0:
             probe = await self._probe_fn(cfg)
             if not probe.reachable:

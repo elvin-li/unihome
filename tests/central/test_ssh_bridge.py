@@ -450,3 +450,111 @@ async def test_central_transport_local_mips_bus_8884_protocol():
     finally:
         await tr.stop()
         await hub.stop()
+
+
+async def test_bridge_lan_direct_preprobe_skips_ssh_and_falls_back():
+    spawned: list[list[str]] = []
+
+    async def fail_probe(cfg):
+        raise AssertionError("SSH probe should not run when direct TCP probe succeeds")
+
+    async def direct_ok(host, port, timeout):
+        assert host == "10.0.0.2" and port == 18889
+        return True
+
+    b_fast = CentralSshBridge(
+        {"enabled": True, "host": "10.0.0.2", "mode": "lan_direct", "lan_port": 18889, "plaintext": True},
+        probe_fn=fail_probe,
+        direct_probe_fn=direct_ok,
+    )
+    ep = await b_fast.start()
+    assert ep == ("10.0.0.2", 18889)
+    assert b_fast.use_tls is False
+    assert b_fast.active_mode == "lan_direct"
+    assert b_fast._proc is None
+    assert b_fast.running is True
+    await b_fast.stop()
+
+    async def direct_closed(host, port, timeout):
+        return False
+
+    async def fake_probe(cfg):
+        return CentralSshProbe(
+            reachable=True, host=cfg.host, local_mips_port=8884, plaintext_available=True, has_socat=False
+        )
+
+    async def fake_spawn(argv, env):
+        spawned.append(list(argv))
+        return _FakeProc()
+
+    async def fake_wait(host, port, timeout, proc):
+        return None
+
+    b_fallback = CentralSshBridge(
+        {"enabled": True, "host": "10.0.0.2", "mode": "lan_direct", "lan_port": 18889, "plaintext": True},
+        probe_fn=fake_probe,
+        spawn_fn=fake_spawn,
+        wait_fn=fake_wait,
+        direct_probe_fn=direct_closed,
+    )
+    ep2 = await b_fallback.start()
+    assert ep2[0] == "127.0.0.1"
+    assert b_fallback.active_mode == "ssh_tunnel"
+    assert len(spawned) == 1
+    await b_fallback.stop()
+
+
+async def test_central_mqtt_ping_tracks_link_rtt_without_slow_get_pollution():
+    import asyncio
+    from unihome.transports.central_mips.mqtt import MqttClient
+    from unihome.transports.central_mips import protocol as P
+
+    hub = FakeHub(ssl_ctx=None)
+    await hub.start()
+    ping_rtts: list[float] = []
+
+    mc = MqttClient("ping_test", keepalive=30, on_ping=ping_rtts.append, ack_timeout=3.0, version=P.MQTT_VERSION)
+    await mc.connect("127.0.0.1", hub.port, ssl_ctx=None, timeout=2.0)
+    rtt = await mc.ping(timeout=2.0)
+    assert rtt >= 0.0 and ping_rtts and mc.ping_rtt_ms is not None
+    await mc.disconnect()
+
+    class _LanDirectBridge:
+        def __init__(self, cfg):
+            self.remote_port = 0
+            self.use_tls = False
+            self.active_mode = "lan_direct"
+
+        async def start(self):
+            return ("127.0.0.1", hub.port)
+
+        async def stop(self):
+            return None
+
+    bus = EventBus()
+    tr = CentralMipsTransport(
+        bus,
+        {**FAST, "ssh": {"enabled": True, "host": "10.0.0.2", "mode": "lan_direct", "plaintext": True}},
+        cert_provider=CertSlot(),
+        ssh_bridge_factory=_LanDirectBridge,
+    )
+    try:
+        await tr.start()
+        assert tr.connected and tr._local_bus is False
+        assert tr.health.rtt_ms_ewma is not None and tr.health.rtt_ms_ewma < 50.0
+        # Seeded RTT is fixed once populated; slow GET responses must not overwrite it.
+        tr.health.rtt_ms_ewma = 2.0
+        orig_request = tr._request
+
+        async def slow_get(method, payload, timeout=None, *, count_error=True):
+            await asyncio.sleep(0.06)
+            return await orig_request(method, payload, timeout=timeout, count_error=count_error)
+
+        await slow_get(P.M_DEVLIST, P.devlist_payload())
+        assert tr.health.rtt_ms_ewma == 2.0
+        # MQTT PING callback updates link RTT EWMA cleanly.
+        tr._on_ping_rtt(4.0)
+        assert abs(tr.health.rtt_ms_ewma - 2.6) < 1e-6
+    finally:
+        await tr.stop()
+        await hub.stop()

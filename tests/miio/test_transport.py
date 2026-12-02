@@ -493,3 +493,36 @@ async def test_legacy_map_silent_drop_falls_back_with_zero_errors(bus):
     finally:
         await t.stop()
         dev.close()
+
+
+async def test_miio_lan_retry_recovery_has_zero_errors_and_exhausted_retry_counts_once(bus):
+    from unihome.transports.miio_lan import push as PU
+
+    class SubscribeFakeDevice(FakeDevice):
+        def datagram_received(self, data: bytes, addr) -> None:
+            if PU.is_probe(data):
+                self.hellos += 1
+                self.udp.sendto(PU.build_probe_reply(self.hdr_did, self.stamp), addr)
+                return
+            super().datagram_received(data, addr)
+
+    dev = await SubscribeFakeDevice.create()
+    dev.props[(2, 2)] = 20
+    t = await make(bus, info(dev), timeout=0.04, retries=1, retry_delay=0.01, subscribe=True)
+    try:
+        # First establish rpc_ok via normal reply, then test transient drop recovery
+        vals0 = await t.get_props([PropKey(DID, 2, 2)])
+        assert vals0[0].value == 20
+        dev.drop_next = 1
+        vals = await t.get_props([PropKey(DID, 2, 2)])
+        assert vals[0].value == 20
+        assert t.health.errors == 0
+
+        # Now drop both initial attempt and retry: exhausted retries increment errors by 1 (not 2).
+        dev.silent = True
+        with pytest.raises(TransportError):
+            await t.get_props([PropKey(DID, 2, 2)])
+        assert t.health.errors == 1
+    finally:
+        await t.stop()
+        dev.close()

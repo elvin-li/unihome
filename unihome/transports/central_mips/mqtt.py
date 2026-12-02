@@ -56,11 +56,14 @@ class MqttClient:
     def __init__(self, client_id: str, *, keepalive: int = 30,
                  on_message: MessageHandler | None = None,
                  on_close: Callable[[BaseException | None], None] | None = None,
+                 on_ping: Callable[[float], None] | None = None,
+                 ping_tick: float | None = None,
                  ack_timeout: float = 5.0, version: int = 4) -> None:
         self.on_message = on_message
         self._s = _n.MqttSession(
             client_id, keepalive=keepalive, version=version, on_message=self._deliver,
             on_close=lambda exc: self.on_close(exc) if self.on_close else None,
+            on_ping=on_ping, ping_tick=ping_tick,
             ack_timeout=ack_timeout, max_packet=MAX_PACKET, name="mips-mqtt")
         self.on_close = on_close
 
@@ -83,6 +86,13 @@ class MqttClient:
     @property
     def peer_cert(self) -> dict | None:
         return self._s.peer_cert
+
+    @property
+    def ping_rtt_ms(self) -> float | None:
+        return self._s.ping_rtt_ms
+
+    async def ping(self, timeout: float = 5.0) -> float:
+        return await self._s.ping(timeout)
 
     def _deliver(self, msg: _n.Publish) -> None:
         if self.on_message is not None:

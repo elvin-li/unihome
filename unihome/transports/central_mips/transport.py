@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import random
@@ -125,6 +126,7 @@ class CentralMipsTransport(Transport):
         self._req_id = random.randint(0, P.U32_MAX - 1)
         self._did_locks: dict[str, asyncio.Lock] = {}
         self._pending: dict[int, asyncio.Future] = {}
+        self._inflight = asyncio.Semaphore(8)
         self._devices: dict[str, DeviceInfo] = {}
         self._subscribed: set[str] = set()
         self._devlist_known = False
@@ -371,6 +373,7 @@ class CentralMipsTransport(Transport):
 
         client = MqttClient(self.client_id, keepalive=self.keepalive,
                             on_message=self._on_message, on_close=self._on_close,
+                            on_ping=self._on_ping_rtt, ping_tick=15.0,
                             ack_timeout=self.request_timeout, version=P.MQTT_VERSION)
         try:
             await client.connect(host, port, ssl_ctx=ctx, timeout=self.connect_timeout)
@@ -403,7 +406,11 @@ class CentralMipsTransport(Transport):
             self.cert_expires_at = None
         self._ssh_bridge = bridge
         self.channel = channel
-        self._local_bus = bool(bridge is not None and not use_tls and getattr(bridge, "remote_port", 0) == 8884)
+        self._local_bus = bool(
+            bridge is not None
+            and not use_tls
+            and (getattr(bridge, "remote_port", 0) == 8884 or channel == "lan_direct")
+        )
         self._mqtt = client
         self._lost = asyncio.Event()
         self._subscribed.clear()
@@ -415,14 +422,16 @@ class CentralMipsTransport(Transport):
                 try:
                     await self.list_devices()
                 except TransportError:
-                    if bridge is not None and not use_tls and not self._local_bus:
-                        self._local_bus = True
-                        await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id, local_bus=True)])
+                    if bridge is not None and not use_tls:
+                        self._local_bus = not self._local_bus
+                        await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id, local_bus=self._local_bus)])
                         await self.list_devices()
                     else:
                         raise
             finally:
                 self._initial_setup = False
+            with contextlib.suppress(Exception):
+                await client.ping(timeout=2.0)
         except (MqttError, TransportError) as exc:
             await self._drop(str(exc), publish=False)
             self.state = "idle"
@@ -477,6 +486,11 @@ class CentralMipsTransport(Transport):
         self.health.errors += 1
         self.health.last_error = msg
 
+    def _on_ping_rtt(self, rtt_ms: float) -> None:
+        h = self.health
+        h.rtt_ms_ewma = rtt_ms if h.rtt_ms_ewma is None else 0.7 * h.rtt_ms_ewma + 0.3 * rtt_ms
+        h.last_ok = time.monotonic()
+
     # ------------------------------------------------------------------ requests
     async def _request(self, method: str, payload: dict[str, Any],
                        timeout: float | None = None, *, count_error: bool = True) -> Any:
@@ -505,7 +519,9 @@ class CentralMipsTransport(Transport):
             self._pending.pop(rid, None)
         rtt = (time.monotonic() - t0) * 1000.0
         h = self.health
-        h.rtt_ms_ewma = rtt if h.rtt_ms_ewma is None else 0.8 * h.rtt_ms_ewma + 0.2 * rtt
+        # Only seed RTT when ping hasn't populated it yet; ongoing link RTT comes from MQTT PING.
+        if h.rtt_ms_ewma is None:
+            h.rtt_ms_ewma = rtt
         h.last_ok = time.monotonic()
         return result
 
@@ -626,7 +642,7 @@ class CentralMipsTransport(Transport):
             # Hub protocol fact (docs/central-protocol.md): reads are serialised per device
             lock = self._did_locks.setdefault(k.did, asyncio.Lock())
             try:
-                async with lock:
+                async with lock, self._inflight:
                     res = await self._request(
                         P.M_GET, P.get_payload(k.did, k.siid, k.piid, local_bus=self._local_bus),
                     )

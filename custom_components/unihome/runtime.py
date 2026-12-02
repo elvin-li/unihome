@@ -82,6 +82,7 @@ class UniHomeRuntime:
         self._dirty: set[str] = set()
         self._flush_handle: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task] = set()
+        self._init_sem = asyncio.Semaphore(6)
         self.applied_options: dict[str, Any] = dict(entry.options)
         self.pins: dict[str, str] = {}
         self.pending_pins: dict[str, str] = {}   # stored pins whose path cannot reach yet
@@ -602,7 +603,8 @@ class UniHomeRuntime:
 
     async def _initial_refresh(self, did: str) -> None:
         try:
-            res = await self.hub.refresh(did)
+            async with self._init_sem:
+                res = await self.hub.refresh(did)
             if any(getattr(pv, "code", -1) == 0 for pv in res or ()):
                 self.supervisor.reads.mark_read(did)    # a path coming up right after skips it
         except Exception as e:
