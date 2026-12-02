@@ -187,9 +187,36 @@ async def ws_root_detect(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     if rt is None:
         return
     try:
-        connection.send_result(msg["id"], await rt.wizard.detect(msg.get("host"), msg.get("model")))
+        connection.send_result(
+            msg["id"],
+            await rt.wizard.detect(msg.get("host"), msg.get("model"), probe_mqtt=True),
+        )
     except Exception as e:
         _fail(connection, msg, e)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/root_attach",
+    vol.Required("host"): str,
+    vol.Optional("model"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_root_attach(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Directly register an already-rooted gateway whose MQTT port 1883 is open."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    try:
+        row = await rt.wizard.attach_existing(msg.get("host"), msg.get("model"))
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
+    saved_host = str(row["host"])
+    gws = [g for g in rt.options.get("gateways") or [] if g.get("host") != saved_host]
+    gws.append(row)
+    hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "gateways": gws})
+    connection.send_result(msg["id"], {"ok": True, "gateway": row})
 
 
 @websocket_api.websocket_command({
@@ -989,7 +1016,7 @@ async def ws_customizes_set(hass: HomeAssistant, connection: Any, msg: dict) -> 
 
 COMMANDS = (
     ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_root_detect,
-    ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
+    ws_root_attach, ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
     ws_path_set, ws_filters_get, ws_filters_preview, ws_filters_set,
     ws_spec_refresh, ws_display_set, ws_gateway_control,
     ws_central_ssh_probe, ws_central_ssh_save, ws_central_ssh_clear,

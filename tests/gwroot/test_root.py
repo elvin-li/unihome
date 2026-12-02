@@ -149,8 +149,8 @@ def test_s5_host_step_is_argv_not_shell(mgr):
     dev = DeviceInfo(did="d", model="lumi.gateway.mgl03", ip="10.0.0.5", token=FAKE_TOKEN)
     plan = mgr.plan(dev, reveal_token=True)
     first = plan.steps[0]
-    assert first.where == "host" and first.argv[:3] == ("miiocli", "miotdevice", "-i")
-    assert first.argv[3] == "10.0.0.5" and first.argv[5] == FAKE_TOKEN
+    assert first.where == "host" and first.argv[:3] == ("miiocli", "miotdevice", "--ip")
+    assert first.argv[3] == "10.0.0.5" and first.argv[4] == "--token" and first.argv[5] == FAKE_TOKEN
     assert all(s.where == "device" for s in plan.steps[1:])
 
 
@@ -214,3 +214,61 @@ async def test_rd08_has_no_host_steps_and_runs_on_device_only(mgr):
     runner = FakeRunner()
     res = await mgr.enable(dev, dry_run=False, confirm=CONFIRM_TOKEN, runner=runner)
     assert res.message == "ok" and len(runner.ran) == 3
+
+
+async def test_local_exec_runner_native_miio_udp_loopback(mgr, monkeypatch):
+    import json
+    import socket
+    import threading
+    import unihome.transports.miio_lan.protocol as proto
+    from unihome.transports.gateway_root.root import LocalExecRunner
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(3.0)
+    port = sock.getsockname()[1]
+    seen: list[dict] = []
+
+    def serve():
+        try:
+            _, addr = sock.recvfrom(1024)
+            sock.sendto(proto.build_hello_reply(42, 100), addr)
+            req, addr = sock.recvfrom(4096)
+            codec = proto.Codec(FAKE_TOKEN)
+            did, _stamp, plain = codec.unpack(req)
+            body = proto.decode_json(plain)
+            seen.append(body)
+            resp = json.dumps({"id": body["id"], "result": ["ok"]}).encode("utf-8")
+            sock.sendto(codec.pack(did, 101, resp), addr)
+        finally:
+            sock.close()
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    monkeypatch.setattr(proto, "PORT", port)
+    dev = DeviceInfo(did="d", model="lumi.gateway.mgl03", ip="127.0.0.1", token=FAKE_TOKEN)
+    plan = mgr.plan(dev, reveal_token=True)
+    res = await LocalExecRunner().run_argv(plan.steps[0].argv)
+    t.join(timeout=2.0)
+    assert res.ok and '"ok"' in res.stdout
+    assert seen and seen[0]["method"] == "set_ip_info"
+
+
+async def test_wizard_detect_and_attach_existing_rooted_gateway():
+    from custom_components.unihome.wizard import RootWizard, WizardError
+
+    wiz_ok = RootWizard(
+        lambda: [DeviceInfo(did="gw1", model="lumi.gateway.mgl03", ip="10.0.0.20")],
+        tcp_probe=lambda h, p, t: __import__("asyncio").sleep(0, result=True),
+    )
+    det = await wiz_ok.detect("10.0.0.20", probe_mqtt=True)
+    assert det["mqtt_open"] is True and det["profile"] == "multimode_gw1"
+    attached = await wiz_ok.attach_existing("10.0.0.20")
+    assert attached == {"host": "10.0.0.20", "port": 1883, "model_class": "multimode_gw1", "model": "lumi.gateway.mgl03"}
+
+    wiz_closed = RootWizard(
+        lambda: [],
+        tcp_probe=lambda h, p, t: __import__("asyncio").sleep(0, result=False),
+    )
+    with pytest.raises(WizardError, match="1883"):
+        await wiz_closed.attach_existing("10.0.0.20", "lumi.gateway.mgl03")

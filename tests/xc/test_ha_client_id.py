@@ -50,6 +50,8 @@ async def test_bundle_client_id_is_install_id_not_cn():
     assert m.central_cert().client_id == "9000001"
     m.data["central"].pop("client_id")               # stored before R4
     assert m.central_cert().client_id == "9000001"
+    m.data["central"].pop("ca_pem")
+    assert m.central_cert().ca_pem == b""
     assert m.summary()["central_cert_expires"] > 0
 
 

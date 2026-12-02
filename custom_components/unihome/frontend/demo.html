@@ -192,7 +192,8 @@ const HANDLERS = {
   "unihome/path_set": (m) => { const d = DEVICES.find((x) => x.did === m.did); d.pinned = m.path; if (m.path) { d.path = m.path; d.kind = TRANSPORTS.find((t) => t.name === m.path).kind; d.p50_ms = d.paths.find((p) => p.name === m.path).p50_ms; } d.badge = badge(d.path, { pinned: m.path, fallbacks: d.fallbacks, paths: d.paths }); return { did: m.did, path: m.path }; },
   "unihome/cloud_login_start": (m) => { flow = { flow_id: "demo-flow", method: m.method || "qr", url: "https://example.invalid/login", qr_image_url: PNG_QR, expires_in: 120, polls: 0 }; return { ...flow }; },
   "unihome/cloud_login_poll": (m) => { if (!flow) return { flow_id: m.flow_id, state: "expired", error: "" }; flow.polls++; const done = qs.get("cloudflow") !== "hold" && flow.polls > 4; if (done) cloudState = { ...cloudState, logged_in: true, last_sync: now() }; return { flow_id: flow.flow_id, method: flow.method, state: done ? "done" : "pending", error: "" }; },
-  "unihome/root_detect": (m) => ({ host: m.host, did: `gwroot:${m.host}`, model: m.model || "lumi.gateway.mgl03", profile: "mgl03", method: "telnet", reaches_hub: true, recognised: true }),
+  "unihome/root_detect": (m) => ({ host: m.host, did: `gwroot:${m.host}`, model: m.model || "lumi.gateway.mgl03", profile: "mgl03", method: "telnet", reaches_hub: true, recognised: true, mqtt_open: true }),
+  "unihome/root_attach": (m) => ({ ok: true, gateway: { host: m.host, port: 1883, model_class: "multimode_gw1", model: m.model || "lumi.gateway.mgl03" } }),
   "unihome/root_plan": (m) => ({ host: m.host, model_class: "mgl03", method: "telnet", reaches_hub: true, auto_runnable: true, requires_confirm: true, confirm_token: "I-UNDERSTAND",
     warnings: ["演示数据：不会连接任何设备 / demo data: nothing is contacted"],
     steps: [

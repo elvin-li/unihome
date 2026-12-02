@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 PANEL_FILES = ["unihome-panel.js", "i18n.js", "mdi-icons.js"]
 WS_COMMANDS = {
     "unihome/devices", "unihome/status", "unihome/cloud_login_start", "unihome/cloud_login_poll",
-    "unihome/root_detect", "unihome/root_plan", "unihome/root_execute", "unihome/settings_get",
+    "unihome/root_detect", "unihome/root_attach", "unihome/root_plan", "unihome/root_execute", "unihome/settings_get",
     "unihome/settings_set", "unihome/logs", "unihome/subscribe", "unihome/path_set",
     "unihome/filters_get", "unihome/filters_preview", "unihome/filters_set", "unihome/spec_refresh", "unihome/display_set",
     "unihome/gateway_control", "unihome/central_ssh_probe", "unihome/central_ssh_save", "unihome/central_ssh_clear",

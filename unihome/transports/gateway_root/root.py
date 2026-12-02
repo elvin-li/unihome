@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
 import re
 import shlex
+import socket
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -70,10 +72,58 @@ class HostRunner(Protocol):
     async def run_argv(self, argv: Sequence[str], *, timeout: float = 30.0) -> ShellResult: ...
 
 
+def _send_miio_udp_sync(ip: str, token: str, method: str, params_raw: str, timeout: float) -> ShellResult:
+    from unihome.transports.miio_lan.protocol import (
+        HELLO,
+        PORT,
+        Codec,
+        decode_json,
+        encode_request,
+        parse_hello_reply,
+    )
+
+    try:
+        params = json.loads(params_raw) if params_raw.strip() else []
+    except json.JSONDecodeError:
+        params = [params_raw]
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(max(1.0, min(float(timeout), 10.0)))
+    try:
+        sock.sendto(HELLO, (ip, PORT))
+        hello_data, _ = sock.recvfrom(4096)
+        hello = parse_hello_reply(hello_data)
+        if hello is None:
+            return ShellResult(stdout="", stderr="miio UDP 54321: invalid hello reply", exit_code=1)
+        codec = Codec(token)
+        req = codec.pack(hello.did, hello.stamp, encode_request(1, method, params))
+        sock.sendto(req, (ip, PORT))
+        resp_data, _ = sock.recvfrom(65535)
+        _did, _stamp, plain = codec.unpack(resp_data)
+        reply = decode_json(plain)
+        if isinstance(reply, dict) and "error" in reply:
+            return ShellResult(stdout="", stderr=str(reply["error"]), exit_code=1)
+        return ShellResult(stdout=json.dumps(reply, ensure_ascii=False), stderr="", exit_code=0)
+    except (TimeoutError, OSError, ValueError) as exc:
+        return ShellResult(stdout="", stderr=f"miio UDP 54321 failed: {exc}", exit_code=1)
+    finally:
+        sock.close()
+
+
 class LocalExecRunner:
-    """Default :class:`HostRunner`: ``asyncio.create_subprocess_exec``, no shell."""
+    """Default :class:`HostRunner`: runs miIO commands natively via UDP 54321, else subprocess."""
 
     async def run_argv(self, argv: Sequence[str], *, timeout: float = 30.0) -> ShellResult:
+        if (
+            len(argv) == 9
+            and argv[0] == "miiocli"
+            and argv[1] == "miotdevice"
+            and argv[2] == "--ip"
+            and argv[4] == "--token"
+            and argv[6] == "raw_command"
+        ):
+            return await asyncio.to_thread(
+                _send_miio_udp_sync, argv[3], argv[5], argv[7], argv[8], timeout
+            )
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -142,8 +192,8 @@ class RootResult:
 
 
 def _miio_raw(ip: str, token: str, method: str, params: str) -> tuple[tuple[str, ...], str]:
-    argv = ("miiocli", "miotdevice", "-i", ip, "-t", token, "raw_command", method, params)
-    shown = ("miiocli", "miotdevice", "-i", ip, "-t",
+    argv = ("miiocli", "miotdevice", "--ip", ip, "--token", token, "raw_command", method, params)
+    shown = ("miiocli", "miotdevice", "--ip", ip, "--token",
              token if token.startswith("<") else TOKEN_PLACEHOLDER, "raw_command", method, params)
     return argv, shlex.join(shown)
 

@@ -518,12 +518,12 @@ class CloudAccountManager:
 
     def central_cert(self) -> Any | None:
         c = self.data.get("central") or {}
-        if not c.get("cert_pem") or not c.get("key_pem") or not c.get("ca_pem"):
-            return None      # the hub's CA is needed for mutual TLS; see contract request
+        if not c.get("cert_pem") or not c.get("key_pem"):
+            return None      # CA can come from options, local file, or TOFU pin via PinningCertProvider
         from unihome.transports.central_mips import CertBundle
 
         # the MQTT client id is the install id the CN was built from (never the CN)
-        return CertBundle(ca_pem=c["ca_pem"].encode(), cert_pem=c["cert_pem"].encode(),
+        return CertBundle(ca_pem=str(c.get("ca_pem") or "").encode(), cert_pem=c["cert_pem"].encode(),
                           key_pem=c["key_pem"].encode(),
                           client_id=str(c.get("client_id") or self.client_id or ""))
 

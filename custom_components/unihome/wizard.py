@@ -11,9 +11,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .const import ROOT_CONFIRM_WORD
@@ -71,16 +72,31 @@ def _default_host_runner():
     return LocalExecRunner()
 
 
+async def _probe_tcp(host: str, port: int, timeout: float = 1.0) -> bool:
+    try:
+        _r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+    except (OSError, TimeoutError):
+        return False
+    w.close()
+    try:
+        await asyncio.wait_for(w.wait_closed(), 0.5)
+    except Exception:
+        pass
+    return True
+
+
 class RootWizard:
     def __init__(self, devices: Callable[[], list[Any]], *,
                  manager_factory: Callable[[], Any] = _root_manager,
                  runner_factory: RunnerFactory = default_runner,
-                 panel_module: Callable[[], Any] = _panel) -> None:
+                 panel_module: Callable[[], Any] = _panel,
+                 tcp_probe: Callable[[str, int, float], Awaitable[bool]] | None = None) -> None:
         self._devices = devices
         self._manager_factory = manager_factory
         self._runner_factory = runner_factory
         self._panel = panel_module
         self._host_runner_factory: Callable[[], Any] = _default_host_runner
+        self._tcp_probe = tcp_probe or _probe_tcp
 
     def _known(self, host: str) -> Any:
         return next((d for d in self._devices() if d.ip == host), None)
@@ -94,11 +110,31 @@ class RootWizard:
             return known
         return DeviceInfo(did=did or f"gwroot:{host}", model=model, ip=host)
 
-    async def detect(self, host: Any, model: Any = None) -> dict[str, Any]:
+    async def detect(self, host: Any, model: Any = None, *, probe_mqtt: bool = False) -> dict[str, Any]:
         host = _check_host(host)
         hint = _str(model) or getattr(self._known(host), "model", "") or None
         did = getattr(self._known(host), "did", None)
-        return await self._panel().detect(host, model=hint, did=did)
+        res = await self._panel().detect(host, model=hint, did=did)
+        if probe_mqtt:
+            res["mqtt_open"] = await self._tcp_probe(host, 1883, 1.0)
+        return res
+
+    async def attach_existing(self, host: Any, model: Any = None) -> dict[str, Any]:
+        """Attach a gateway whose internal MQTT port 1883 is already open (e.g. via XiaomiGateway3)."""
+        host = _check_host(host)
+        if not await self._tcp_probe(host, 1883, 2.0):
+            raise WizardError(
+                "mqtt_unreachable",
+                "Port 1883 is not reachable on this gateway; ensure telnet/MQTT is enabled first",
+            )
+        model_hint = _str(model) or getattr(self._known(host), "model", "")
+        klass = self._manager_factory().classify(self._device(host, model_hint, ""))
+        if klass == "unknown":
+            klass = "multimode_gw1"
+        row = gateway_entry(host, {"model_class": klass})
+        if model_hint:
+            row["model"] = model_hint
+        return row
 
     async def plan(self, host: Any, profile: Any = None) -> dict[str, Any]:
         host = _check_host(host)

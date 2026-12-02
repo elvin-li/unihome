@@ -7,6 +7,7 @@ export const WS = {
   CLOUD_START: "unihome/cloud_login_start",
   CLOUD_POLL: "unihome/cloud_login_poll",
   ROOT_DETECT: "unihome/root_detect",
+  ROOT_ATTACH: "unihome/root_attach",
   ROOT_PLAN: "unihome/root_plan",
   ROOT_EXECUTE: "unihome/root_execute",
   SETTINGS_GET: "unihome/settings_get",
@@ -605,6 +606,13 @@ class UniHomePanel extends HTMLElement {
           s.wiz.det = await this._ws(WS.ROOT_DETECT, q).finally(() => this._busy.delete("wiz"));
           return this._render();
         }
+        case "wiz_attach": {
+          const det = s.wiz.det || {};
+          if (!det.host) return;
+          this._busy.add("wiz"); this._render();
+          await this._ws(WS.ROOT_ATTACH, { host: det.host, model: det.model || s.wiz.model || "" }).finally(() => this._busy.delete("wiz"));
+          s.wiz = null; this._toast(this.t.saved); return this._go("hubs");
+        }
         case "wiz_plan": {
           this._busy.add("wiz"); this._render();
           s.wiz.plan = await this._ws(WS.ROOT_PLAN, { host: s.wiz.det.host, profile: s.wiz.det }).finally(() => this._busy.delete("wiz"));
@@ -1171,7 +1179,8 @@ ${saved.enabled || saved.host ? `<button type="button" class="btn sm danger-ghos
 <div><button class="btn" data-a="wiz_detect" ${busy || !w.host.trim() ? "disabled" : ""}>${spin || icon("magnify", 16)}${t.wiz_detect}</button></div></div>
 ${det ? `<div class="card" style="margin-top:16px"><div class="kv"><span>${t.wiz_host}</span><span><code>${esc(det.host)}</code></span><span>${t.wiz_model}</span><span><code>${esc(det.model || "–")}</code></span><span>${t.wiz_profile}</span><span>${esc(det.profile)}</span><span>${t.wiz_method}</span><span>${esc(det.method)}</span></div>
 ${det.recognised ? "" : `<div class="banner warn" style="margin:12px 0 0">${icon("alert-outline")}<div>${t.wiz_unrecognised}</div></div>`}
-<div style="margin-top:12px"><button class="btn pri" data-a="wiz_plan" ${busy ? "disabled" : ""}>${spin}${t.wiz_make_plan}${icon("chevron-right", 16)}</button></div></div>` : ""}`;
+${det.mqtt_open ? `<div class="banner ok" style="margin:12px 0 0">${icon("check")}<div>${t.wiz_mqtt_open}</div></div>` : ""}
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">${det.mqtt_open ? `<button class="btn pri" data-a="wiz_attach" ${busy ? "disabled" : ""}>${spin || icon("check", 16)}${t.wiz_attach}</button>` : ""}<button class="btn ${det.mqtt_open ? "" : "pri"}" data-a="wiz_plan" ${busy ? "disabled" : ""}>${spin}${t.wiz_make_plan}${icon("chevron-right", 16)}</button></div></div>` : ""}`;
     } else if (w.step === 2) {
       const p = w.plan || {};
       body = `<div class="banner">${icon("information-outline")}<div>${t.wiz_plan_note}</div></div>
