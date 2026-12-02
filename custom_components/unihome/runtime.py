@@ -341,7 +341,9 @@ class UniHomeRuntime:
         if callable(trim):
             exec_job = getattr(self.hass, "async_add_executor_job", None)
             if callable(exec_job):
-                self.hass.async_create_task(exec_job(trim))
+                fut = exec_job(trim)
+                if hasattr(fut, "add_done_callback"):
+                    fut.add_done_callback(lambda f: None if f.cancelled() else f.exception())
             else:
                 try:
                     trim()

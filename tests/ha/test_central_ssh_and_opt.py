@@ -165,3 +165,49 @@ def test_panel_version_caches():
     v1 = panel._version()
     v2 = panel._version()
     assert v1 == v2 and isinstance(v1, str) and len(v1) > 0
+
+
+async def test_enum_sensor_returns_none_for_out_of_options_value(hass, harness, monkeypatch):
+    from custom_components.unihome.sensor import UniHomeSensor
+    from unihome.core.entities import EntityDesc, Platform, PropRef
+
+    harness.add(TransportKind.XIAOMIHUB, [light_info()], state={("1001", 2, 2): 1})
+    harness.probe_open.add(("127.0.0.1", 1883))
+    entry = await harness.setup()
+    rt = entry.runtime_data
+    t = harness.transports[TransportKind.XIAOMIHUB]
+    t.emit("1001", 2, 2, 1)
+    desc = EntityDesc(
+        platform=Platform.SENSOR, key="mode", name="Mode", siid=2,
+        device_class="enum", props={"value": PropRef(2, 2)},
+    )
+    ent = UniHomeSensor(rt, light_info(), desc)
+    monkeypatch.setattr(ent, "vlist", lambda role="value": [(0, "Off"), (1, "On")])
+    assert ent.native_value == "On"
+    t.emit("1001", 2, 2, 99)
+    assert ent.native_value is None
+
+
+async def test_trim_memory_handles_executor_future_without_create_task(hass, harness, monkeypatch):
+    harness.add(TransportKind.XIAOMIHUB, [light_info()], state={("1001", 2, 1): False})
+    entry = await harness.setup()
+    rt = entry.runtime_data
+    called = []
+    rt.hub.specs = type("_S", (), {"trim_caches": staticmethod(lambda: called.append(1))})()
+    loop = asyncio.get_running_loop()
+
+    def fake_exec(fn):
+        fn()
+        f = loop.create_future()
+        f.set_result(None)
+        return f
+
+    def strict_create_task(coro):
+        if not asyncio.iscoroutine(coro):
+            raise TypeError("a coroutine was expected")
+        return asyncio.create_task(coro)
+
+    monkeypatch.setattr(hass, "async_add_executor_job", fake_exec, raising=False)
+    monkeypatch.setattr(hass, "async_create_task", strict_create_task, raising=False)
+    rt._trim_memory()
+    assert called == [1]

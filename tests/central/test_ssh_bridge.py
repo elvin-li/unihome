@@ -371,3 +371,82 @@ def test_ssh_argv_includes_dropbear_ssh_rsa_and_password_only_flags():
     assert "HostKeyAlgorithms=+ssh-rsa" in key_argv
     assert "IdentitiesOnly=yes" in key_argv
     assert "PubkeyAuthentication=no" not in key_argv
+
+
+async def test_central_transport_local_mips_bus_8884_protocol():
+    import asyncio
+    import json
+    from unihome.transports.central_mips import mqtt as M
+    from unihome.transports.central_mips import protocol as P
+
+    class _LocalBusFakeHub(FakeHub):
+        async def _handle(self, w, topic: str, raw: bytes) -> None:
+            if not topic.startswith("local/"):
+                return
+            method = topic[len("local/"):]
+            fr = P.unpack_frame(raw)
+            inner = json.loads(fr.payload)
+            self.requests.append((method, inner))
+            if method == "appMsg/getDevList":
+                res = self._answer("proxy/getDevList", inner)
+            elif method == "appMsg/get":
+                assert inner["type"] == "iot"
+                res = self._answer("proxy/get", inner["params"])
+            elif method == "appMsg/rpcReq":
+                assert inner["type"] == "iot" and "RPC" in inner["params"]
+                rpc = inner["params"]["RPC"]
+                res = self._answer("proxy/rpcReq", {"did": inner["params"]["did"], "rpc": rpc})
+            elif method == "automation/getMijiaActionGroupList":
+                res = {"result": ["sc1"]}
+            else:
+                res = {"error": {"code": -1}}
+            await self._send(w, fr.ret_topic, self.frame(res, fr.mid))
+
+        async def notify_local(self, did: str, siid: int, piid: int, value):
+            topic = f"local/appMsg/notify/iot/{did}/property/{siid}.{piid}"
+            for w in list(self.clients):
+                if any(M.topic_matches(f, topic) for f in self.subs[w]):
+                    await self._send(w, topic, self.frame({"did": did, "siid": siid, "piid": piid, "value": value}))
+
+    hub = _LocalBusFakeHub(ssl_ctx=None)
+    await hub.start()
+
+    class _FakeBridge8884:
+        def __init__(self, cfg):
+            self.remote_port = 8884
+            self.use_tls = False
+            self.active_mode = "ssh_tunnel"
+
+        async def start(self):
+            return ("127.0.0.1", hub.port)
+
+        async def stop(self):
+            return None
+
+    bus = EventBus()
+    pushes = []
+    bus.subscribe(B.PROP, pushes.append)
+    tr = CentralMipsTransport(
+        bus,
+        {**FAST, "ssh": {"enabled": True, "host": "10.0.0.2", "mode": "ssh_tunnel", "plaintext": True}},
+        cert_provider=CertSlot(),
+        ssh_bridge_factory=_FakeBridge8884,
+    )
+    try:
+        await tr.start()
+        assert tr.connected and tr._local_bus is True and tr.health.errors == 0
+        vals = await tr.get_props([PropKey("1001", 2, 1)])
+        assert vals[0].value is True and vals[0].code == 0
+        out = await tr.set_props([PropValue(PropKey("1001", 2, 1), False)])
+        assert out[0].code == 0 and hub.props[("1001", 2, 1)] is False
+        assert await tr.list_scenes() == ["sc1"]
+        await hub.notify_local("1001", 2, 2, 77)
+        for _ in range(30):
+            if pushes:
+                break
+            await asyncio.sleep(0.02)
+        assert pushes and pushes[0].value == 77
+        assert tr.health.errors == 0
+    finally:
+        await tr.stop()
+        await hub.stop()

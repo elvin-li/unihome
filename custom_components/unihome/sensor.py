@@ -42,7 +42,18 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
         if v is None:
             return None
         if self._enum:
-            return self.label_of("value", v) or str(v)
+            lbl = self.label_of("value", v)
+            if lbl is not None:
+                return lbl
+            if isinstance(v, bool):
+                lbl = self.label_of("value", int(v))
+                if lbl is not None:
+                    return lbl
+            s = str(v)
+            opts = self.options
+            if opts and s not in opts:
+                return None
+            return s
         return v
 
 

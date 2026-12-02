@@ -36,8 +36,17 @@ M_SCENES = "proxy/getMijiaActionGroupList"
 M_SCENE_RUN = "proxy/execMijiaActionGroup"
 
 REQUEST_PREFIX = "master/"
+LOCAL_PREFIX = "local/"
 NOTIFY = "appMsg/notify/iot"
 DEVLIST_CHANGE = "appMsg/devListChange"
+
+_LOCAL_METHODS = {
+    M_GET: "appMsg/get",
+    M_RPC: "appMsg/rpcReq",
+    M_DEVLIST: "appMsg/getDevList",
+    M_SCENES: "automation/getMijiaActionGroupList",
+    M_SCENE_RUN: "automation/execMijiaActionGroup",
+}
 
 MQTT_VERSION = 5
 QOS = 2
@@ -109,7 +118,9 @@ def unpack_frame(raw: bytes) -> Frame | None:
     return fr if seen else None
 
 
-def request_topic(method: str) -> str:
+def request_topic(method: str, *, local_bus: bool = False) -> str:
+    if local_bus:
+        return LOCAL_PREFIX + _LOCAL_METHODS.get(method, method)
     return REQUEST_PREFIX + method
 
 
@@ -117,23 +128,28 @@ def reply_topic(client_id: str) -> str:
     return f"{client_id}/reply"
 
 
-def devlist_change_topic(client_id: str) -> str:
+def devlist_change_topic(client_id: str, *, local_bus: bool = False) -> str:
     """Topic the hub delivers device-list changes on."""
+    if local_bus:
+        return LOCAL_PREFIX + DEVLIST_CHANGE
     return f"{client_id}/{DEVLIST_CHANGE}"
 
 
-def base_filters(client_id: str) -> list[str]:
+def base_filters(client_id: str, *, local_bus: bool = False) -> list[str]:
     """Subscribed once per connection."""
-    return [f"{client_id}/#", REQUEST_PREFIX + DEVLIST_CHANGE]
+    prefix = LOCAL_PREFIX if local_bus else REQUEST_PREFIX
+    return [f"{client_id}/#", prefix + DEVLIST_CHANGE]
 
 
-def prop_filter(did: str) -> str:
+def prop_filter(did: str, *, local_bus: bool = False) -> str:
     """Subscription that turns on property push for one device."""
-    return f"{REQUEST_PREFIX}{NOTIFY}/{did}/property/#"
+    prefix = LOCAL_PREFIX if local_bus else REQUEST_PREFIX
+    return f"{prefix}{NOTIFY}/{did}/property/#"
 
 
-def event_filter(did: str) -> str:
-    return f"{REQUEST_PREFIX}{NOTIFY}/{did}/event/#"
+def event_filter(did: str, *, local_bus: bool = False) -> str:
+    prefix = LOCAL_PREFIX if local_bus else REQUEST_PREFIX
+    return f"{prefix}{NOTIFY}/{did}/event/#"
 
 
 def encode_request(req_id: int, client_id: str, payload: dict[str, Any] | str) -> bytes:
@@ -159,19 +175,29 @@ def devlist_payload(dids: list[str] | None = None) -> dict[str, Any]:
     return p
 
 
-def get_payload(did: str, siid: int, piid: int) -> dict[str, Any]:
+def get_payload(did: str, siid: int, piid: int, *, local_bus: bool = False) -> dict[str, Any]:
+    if local_bus:
+        return {"type": "iot", "params": {"did": did, "siid": siid, "piid": piid}}
     return {"did": did, "siid": siid, "piid": piid}
 
 
-def set_payload(did: str, siid: int, piid: int, value: Any, rpc_id: int) -> dict[str, Any]:
+def set_payload(did: str, siid: int, piid: int, value: Any, rpc_id: int,
+                *, local_bus: bool = False) -> dict[str, Any]:
     """One property per request: the hub's reply carries one result per call."""
-    return {"did": did, "rpc": {"id": rpc_id, "method": "set_properties",
-                                "params": [{"did": did, "siid": siid, "piid": piid, "value": value}]}}
+    rpc = {"id": rpc_id, "method": "set_properties",
+           "params": [{"did": did, "siid": siid, "piid": piid, "value": value}]}
+    if local_bus:
+        return {"type": "iot", "params": {"did": did, "RPC": rpc}}
+    return {"did": did, "rpc": rpc}
 
 
-def action_payload(did: str, siid: int, aiid: int, params: list[Any], rpc_id: int) -> dict[str, Any]:
-    return {"did": did, "rpc": {"id": rpc_id, "method": "action",
-                                "params": {"did": did, "siid": siid, "aiid": aiid, "in": params}}}
+def action_payload(did: str, siid: int, aiid: int, params: list[Any], rpc_id: int,
+                   *, local_bus: bool = False) -> dict[str, Any]:
+    rpc = {"id": rpc_id, "method": "action",
+           "params": {"did": did, "siid": siid, "aiid": aiid, "in": params}}
+    if local_bus:
+        return {"type": "iot", "params": {"did": did, "RPC": rpc}}
+    return {"did": did, "rpc": rpc}
 
 
 def scene_run_payload(scene_id: str) -> dict[str, Any]:
@@ -202,11 +228,16 @@ class Notify:
     body: dict[str, Any]
 
 
-def parse_notify(client_id: str, topic: str, raw: bytes) -> Notify | None:
-    prefix = f"{client_id}/{NOTIFY}/"
-    if not topic.startswith(prefix):
+def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = False) -> Notify | None:
+    prefixes = (f"{client_id}/{NOTIFY}/", f"{LOCAL_PREFIX}{NOTIFY}/") if local_bus else (f"{client_id}/{NOTIFY}/",)
+    rest: str | None = None
+    for pfx in prefixes:
+        if topic.startswith(pfx):
+            rest = topic[len(pfx):]
+            break
+    if rest is None:
         return None
-    parts = topic[len(prefix):].split("/")
+    parts = rest.split("/")
     if len(parts) != 3 or parts[1] not in ("property", "event"):
         return None
     did, kind, ids = parts

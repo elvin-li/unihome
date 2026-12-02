@@ -74,6 +74,8 @@ def to_stack_options(options: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(cssh, Mapping) and cssh.get("enabled") and cssh.get("host"):
         cm = transports.setdefault("central_mips", {"enabled": None})
         cm.setdefault("options", {})["ssh"] = dict(cssh)
+        if options.get("central_client_id"):
+            cm["options"].setdefault("client_id", str(options["central_client_id"]))
     xh = options.get("xiaomihub") or {}
     gateways = [dict(g) for g in options.get("gateways") or () if isinstance(g, Mapping) and g.get("host")]
     return {

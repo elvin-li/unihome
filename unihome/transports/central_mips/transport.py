@@ -133,6 +133,7 @@ class CentralMipsTransport(Transport):
         self._devlist_timeouts: int = 0
         self._ever_connected: bool = False
         self._initial_setup: bool = False
+        self._local_bus: bool = False
         self.idle_hub: bool = False
         self.endpoint: tuple[str, int] | None = None
 
@@ -402,15 +403,24 @@ class CentralMipsTransport(Transport):
             self.cert_expires_at = None
         self._ssh_bridge = bridge
         self.channel = channel
+        self._local_bus = bool(bridge is not None and not use_tls and getattr(bridge, "remote_port", 0) == 8884)
         self._mqtt = client
         self._lost = asyncio.Event()
         self._subscribed.clear()
         self.endpoint = (host, port)
         try:
-            await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id)])
+            await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id, local_bus=self._local_bus)])
             self._initial_setup = True
             try:
-                await self.list_devices()
+                try:
+                    await self.list_devices()
+                except TransportError:
+                    if bridge is not None and not use_tls and not self._local_bus:
+                        self._local_bus = True
+                        await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id, local_bus=True)])
+                        await self.list_devices()
+                    else:
+                        raise
             finally:
                 self._initial_setup = False
         except (MqttError, TransportError) as exc:
@@ -436,6 +446,7 @@ class CentralMipsTransport(Transport):
         client, self._mqtt = self._mqtt, None
         bridge, self._ssh_bridge = self._ssh_bridge, None
         self.channel = None
+        self._local_bus = False
         self.health.connected = False
         if self.state == "connected":
             self.state = "idle"
@@ -478,7 +489,8 @@ class CentralMipsTransport(Transport):
         self._pending[rid] = fut
         t0 = time.monotonic()
         try:
-            await client.publish(P.request_topic(method), P.encode_request(rid, self.client_id, payload),
+            await client.publish(P.request_topic(method, local_bus=self._local_bus),
+                                 P.encode_request(rid, self.client_id, payload),
                                  qos=P.QOS)
             result = await asyncio.wait_for(fut, timeout or self.request_timeout)
         except TimeoutError as exc:
@@ -579,14 +591,20 @@ class CentralMipsTransport(Transport):
             chunk = new[i:i + _SUB_CHUNK // 2]
             filters = []
             for did in chunk:
-                filters += [(P.prop_filter(did), P.QOS), (P.event_filter(did), P.QOS)]
+                filters += [
+                    (P.prop_filter(did, local_bus=self._local_bus), P.QOS),
+                    (P.event_filter(did, local_bus=self._local_bus), P.QOS),
+                ]
             await client.subscribe(filters)
             self._subscribed.update(chunk)
         gone = [did for did in self._subscribed if did not in want]
         if gone:
             filters = []
             for did in gone:
-                filters += [P.prop_filter(did), P.event_filter(did)]
+                filters += [
+                    P.prop_filter(did, local_bus=self._local_bus),
+                    P.event_filter(did, local_bus=self._local_bus),
+                ]
             await client.unsubscribe(filters)
             self._subscribed.difference_update(gone)
 
@@ -609,7 +627,9 @@ class CentralMipsTransport(Transport):
             lock = self._did_locks.setdefault(k.did, asyncio.Lock())
             try:
                 async with lock:
-                    res = await self._request(P.M_GET, P.get_payload(k.did, k.siid, k.piid))
+                    res = await self._request(
+                        P.M_GET, P.get_payload(k.did, k.siid, k.piid, local_bus=self._local_bus),
+                    )
             except TransportError as exc:
                 return exc
             code = P.result_code(res)
@@ -635,8 +655,11 @@ class CentralMipsTransport(Transport):
         async def one(v: PropValue) -> PropValue:
             k = v.key
             try:
-                res = await self._request(P.M_SET, P.set_payload(k.did, k.siid, k.piid, v.value,
-                                                                 self._next_rpc_id()))
+                res = await self._request(
+                    P.M_SET,
+                    P.set_payload(k.did, k.siid, k.piid, v.value, self._next_rpc_id(),
+                                  local_bus=self._local_bus),
+                )
             except TransportError:
                 return PropValue(key=k, value=v.value, code=CODE_TIMEOUT, source=self.kind)
             return PropValue(key=k, value=v.value, code=_set_code(res, k.did), source=self.kind)
@@ -648,8 +671,11 @@ class CentralMipsTransport(Transport):
 
     async def call_action(self, call: ActionCall) -> dict:
         self._check(call.did)
-        res = await self._request(P.M_RPC, P.action_payload(call.did, call.siid, call.aiid,
-                                                            list(call.params), self._next_rpc_id()))
+        res = await self._request(
+            P.M_RPC,
+            P.action_payload(call.did, call.siid, call.aiid, list(call.params),
+                             self._next_rpc_id(), local_bus=self._local_bus),
+        )
         if isinstance(res, dict) and isinstance(res.get("result"), dict) and "code" in res["result"]:
             return dict(res["result"])
         if isinstance(res, dict) and isinstance(res.get("error"), dict):
@@ -685,12 +711,15 @@ class CentralMipsTransport(Transport):
             if fut is not None and not fut.done():
                 fut.set_result(rep[1])
             return
-        if topic == P.devlist_change_topic(self.client_id):
+        if topic in (
+            P.devlist_change_topic(self.client_id),
+            P.devlist_change_topic(self.client_id, local_bus=True),
+        ):
             dids = P.parse_devlist_change(payload)
             if dids:
                 self._schedule_refresh(dids)
             return
-        n = P.parse_notify(self.client_id, topic, payload)
+        n = P.parse_notify(self.client_id, topic, payload, local_bus=self._local_bus)
         if n is None:
             return
         if n.kind == "property":
