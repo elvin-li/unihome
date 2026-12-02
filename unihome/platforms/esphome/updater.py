@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -155,18 +156,78 @@ async def get_esphome_versions(force: bool = False) -> dict[str, Any]:
 
 
 def _is_homebrew_cli(cli_path: str | None) -> bool:
-    """Return True if the esphome CLI is managed by Homebrew."""
+    """Return True only when the esphome CLI itself is managed by a Homebrew formula."""
     if not cli_path:
         return False
     try:
         resolved = str(Path(cli_path).resolve())
     except Exception:
         resolved = str(cli_path)
-    return (
-        "/Cellar/esphome/" in resolved
-        or "/opt/homebrew/" in str(cli_path)
-        or "/opt/homebrew/" in resolved
-    )
+    return "/Cellar/esphome/" in resolved or "/opt/esphome/" in resolved
+
+
+def _cli_python(cli_path: str | None) -> str | None:
+    """Return the Python interpreter from the CLI script's shebang, if any."""
+    if not cli_path:
+        return None
+    p = Path(cli_path)
+    if not p.is_file():
+        return None
+    try:
+        with p.open("rb") as fh:
+            first = fh.readline(256).decode("utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not first.startswith("#!"):
+        return None
+    parts = shlex.split(first[2:].strip())
+    if not parts:
+        return None
+    exe = parts[0]
+    if os.path.basename(exe) == "env":
+        idx = 1
+        while idx < len(parts) and parts[idx].startswith("-"):
+            idx += 1
+        if idx >= len(parts):
+            return None
+        resolved_env = shutil.which(parts[idx])
+        if not resolved_env:
+            return None
+        exe = resolved_env
+    if "python" not in os.path.basename(exe).lower():
+        return None
+    return exe if os.path.isfile(exe) and os.access(exe, os.X_OK) else None
+
+
+def _needs_break_system_packages(py_exe: str) -> bool:
+    """True when *py_exe* belongs to a PEP-668 EXTERNALLY-MANAGED Python install."""
+    roots: list[Path] = []
+    p = Path(py_exe)
+    roots.append(p.parent.parent)
+    try:
+        roots.append(p.resolve().parent.parent)
+    except OSError:
+        pass
+    for root in roots:
+        lib_dir = root / "lib"
+        if not lib_dir.is_dir():
+            continue
+        try:
+            for sub in lib_dir.glob("python*"):
+                if (sub / "EXTERNALLY-MANAGED").is_file():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _pip_upgrade_cmd(py_exe: str, *pkgs: str) -> list[str]:
+    """Build a `pip install -U` command respecting PEP-668 EXTERNALLY-MANAGED markers."""
+    cmd = [py_exe, "-m", "pip", "install", "-U"]
+    if _needs_break_system_packages(py_exe):
+        cmd.append("--break-system-packages")
+    cmd.extend(pkgs)
+    return cmd
 
 
 async def ota_update_node(
@@ -226,46 +287,67 @@ async def upgrade_esphome_core(
         "/opt/homebrew/bin/brew" if os.path.isfile("/opt/homebrew/bin/brew") else None
     )
 
-    commands: list[list[str]] = []
-    if _is_homebrew_cli(exe) and brew:
-        commands.append([brew, "upgrade", "esphome"])
-    elif exe:
-        commands.append([sys.executable, "-m", "pip", "install", "-U", "esphome", "aioesphomeapi"])
-    else:
-        commands.append([sys.executable, "-m", "pip", "install", "-U", "aioesphomeapi"])
-
     outputs: list[str] = []
-    for cmd in commands:
+
+    async def _run_upgrade(cmd: list[str]) -> tuple[int, str, str]:
         rc, out, err = await _run_exec(cmd, timeout_s=timeout_s)
         if out:
             outputs.append(out)
         if err:
             outputs.append(err)
-        # `brew upgrade esphome` exits 0 even if already up-to-date, or non-zero on failure
-        if rc != 0:
-            after_fail = await get_esphome_versions(force=True)
-            return {
-                "ok": False,
-                "returncode": rc,
-                "command": cmd[0],
-                "error": (err.splitlines()[-1] if err else f"upgrade exited with code {rc}"),
-                "before": before,
-                "after": after_fail,
-                "output": "\n".join("\n".join(outputs).splitlines()[-40:]),
-            }
+        return rc, out, err
 
-    # Also ensure aioesphomeapi stays current inside the runtime Python environment
-    if _is_homebrew_cli(exe):
-        rc_pip, out_pip, err_pip = await _run_exec(
-            [sys.executable, "-m", "pip", "install", "-U", "aioesphomeapi"],
-            timeout_s=timeout_s,
-        )
-        if out_pip:
-            outputs.append(out_pip)
-        if err_pip:
-            outputs.append(err_pip)
+    def _fail_result(rc: int, cmd: list[str], err: str, after_fail: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "returncode": rc,
+            "command": cmd[0],
+            "error": (err.splitlines()[-1] if err else f"upgrade exited with code {rc}"),
+            "before": before,
+            "after": after_fail,
+            "output": "\n".join("\n".join(outputs).splitlines()[-40:]),
+        }
+
+    cli_py = await asyncio.to_thread(_cli_python, exe)
+    use_brew = _is_homebrew_cli(exe) and bool(brew)
+    if use_brew:
+        assert brew is not None
+        cmd = [brew, "upgrade", "esphome"]
+        rc, _out, err = await _run_upgrade(cmd)
+        if rc != 0 and "not installed" in err.lower():
+            pip_cmd = _pip_upgrade_cmd(cli_py or sys.executable, "esphome")
+            rc, _out, err = await _run_upgrade(pip_cmd)
+            cmd = pip_cmd
+        if rc != 0:
+            return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
+        rc_pip, _o2, e2 = await _run_upgrade(_pip_upgrade_cmd(sys.executable, "aioesphomeapi"))
         if rc_pip != 0:
-            _LOG.warning("pip upgrade of aioesphomeapi exited with %s", rc_pip)
+            _LOG.warning("pip upgrade of aioesphomeapi exited with %s: %s", rc_pip, e2)
+    elif exe:
+        target_py = cli_py or sys.executable
+        same_py = False
+        try:
+            same_py = Path(target_py).resolve() == Path(sys.executable).resolve()
+        except OSError:
+            same_py = target_py == sys.executable
+        if same_py:
+            cmd = _pip_upgrade_cmd(sys.executable, "esphome", "aioesphomeapi")
+            rc, _out, err = await _run_upgrade(cmd)
+            if rc != 0:
+                return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
+        else:
+            cmd = _pip_upgrade_cmd(target_py, "esphome")
+            rc, _out, err = await _run_upgrade(cmd)
+            if rc != 0:
+                return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
+            rc_pip, _o2, e2 = await _run_upgrade(_pip_upgrade_cmd(sys.executable, "aioesphomeapi"))
+            if rc_pip != 0:
+                _LOG.warning("pip upgrade of aioesphomeapi exited with %s: %s", rc_pip, e2)
+    else:
+        cmd = _pip_upgrade_cmd(sys.executable, "aioesphomeapi")
+        rc, _out, err = await _run_upgrade(cmd)
+        if rc != 0:
+            return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
 
     after = await get_esphome_versions(force=True)
     return {

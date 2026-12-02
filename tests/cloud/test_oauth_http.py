@@ -148,6 +148,35 @@ async def test_start_survives_failure(cloud):
     await t.stop()
 
 
+async def test_seeded_devices_and_background_retry_recovery(cloud):
+    import asyncio
+    from unihome.core.types import DeviceInfo
+
+    bus = EventBus()
+    seen_dev: list = []
+    bus.subscribe(topics.DEVICES, seen_dev.append)
+
+    seeded = [DeviceInfo(did="1001", model="lumi.light.v1", name="Lamp")]
+    client = make_client(cloud)  # not logged in yet -> initial start() fails
+    t = CloudHttpTransport(bus, OAuthApi(client), initial_devices=seeded, retry_delay_s=0.02)
+    await t.start()
+    assert t.can_reach("1001") is True
+    assert not t.health.connected and t.health.errors == 1
+
+    # Complete login so background _retry_list_devices recovers automatically
+    client.authorize_url(state="st0")
+    await client.exchange_code("fake-code", state="st0")
+    for _ in range(40):
+        if t.health.connected and seen_dev:
+            break
+        await asyncio.sleep(0.02)
+    assert t.health.connected is True
+    assert t.health.state == "connected"
+    assert len(seen_dev) == 1 and seen_dev[0][0] is TransportKind.CLOUD_HTTP
+    assert t.can_reach("blt.3.abc") is True
+    await t.stop()
+
+
 # -- R2 sec regression (S8): exchange_code fails closed on state ------------
 
 async def test_s8_missing_state_is_refused(cloud):

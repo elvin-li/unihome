@@ -49,7 +49,12 @@ def create_transport(kind, bus, options=None, providers=None):
         api = session.get("api")
         if api is None:
             raise LookupError("cloud session has no API object")
-        return CloudHttpTransport(bus, api)
+        initial_devices = (
+            list(providers.tokens.devices() or ())
+            if providers is not None and getattr(providers, "tokens", None) is not None
+            else ()
+        )
+        return CloudHttpTransport(bus, api, initial_devices=initial_devices)
     if kind is TransportKind.CLOUD_MQTT:
         oauth = session.get("oauth")
         if oauth is None:

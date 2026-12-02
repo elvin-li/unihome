@@ -141,6 +141,7 @@ class UniHomeRuntime:
         prop, event, avail, devices = sa.bus_topics()
         self._unsubs += [
             self.bus.subscribe(devices, self.notices.on_devices),
+            self.bus.subscribe(devices, self._on_devices_refresh),
             self.bus.subscribe(prop, self._on_prop),
             self.bus.subscribe(event, self._on_event),
             self.bus.subscribe(avail, self._on_avail),
@@ -706,6 +707,25 @@ class UniHomeRuntime:
                 self._refreshing.add(did)
                 self._spawn(self._initial_refresh(did))
         self.hass.loop.call_soon(self._notify, did, "avail", None)
+
+    @callback
+    def _on_devices_refresh(self, payload: Any) -> None:
+        if not isinstance(payload, tuple) or len(payload) < 2:
+            return
+        _source, infos = payload[0], payload[1]
+        now = time.monotonic()
+        for info in infos or ():
+            did = getattr(info, "did", None)
+            if (
+                did
+                and did not in self._refreshed
+                and did not in self._refreshing
+                and did not in self.excluded
+                and self.hub.spec_for(did) is not None
+                and now - self._refresh_failed_at.get(did, -999.0) >= 10.0
+            ):
+                self._refreshing.add(did)
+                self._spawn(self._initial_refresh(did))
 
     @callback
     def _on_device(self, info: Any, is_new: bool) -> None:

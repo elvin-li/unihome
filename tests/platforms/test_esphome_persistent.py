@@ -393,7 +393,7 @@ async def test_updater_ota_versions_and_upgrade_core(tmp_path: Path) -> None:
         vers = await get_esphome_versions(force=True)
         assert vers["cli_version"] == "2026.10.1"
         assert vers["api_version"] == "46.6.0"
-        assert vers["homebrew"] is True
+        assert vers["homebrew"] is False
 
         # Cached hit doesn't re-run CLI
         count_before = len(calls)
@@ -407,9 +407,53 @@ async def test_updater_ota_versions_and_upgrade_core(tmp_path: Path) -> None:
         assert "--device" in calls[-2]
         assert "--device" not in calls[-1]
 
-        up_res = await upgrade_esphome_core(cli_path="/opt/homebrew/bin/esphome")
-        assert up_res["ok"] is True
+    # Case 1: True Homebrew Cellar CLI -> brew upgrade esphome + pip aioesphomeapi
+    cellar_cli = tmp_path / "Cellar" / "esphome" / "2026.10.1" / "bin" / "esphome"
+    cellar_cli.parent.mkdir(parents=True)
+    cellar_cli.write_text("#!/opt/homebrew/Cellar/esphome/2026.10.1/libexec/bin/python\n", encoding="utf-8")
+    with (
+        patch("unihome.platforms.esphome.updater.find_esphome_cli", return_value=str(cellar_cli)),
+        patch("unihome.platforms.esphome.updater.asyncio.create_subprocess_exec", side_effect=fake_exec),
+        patch("unihome.platforms.esphome.updater._read_api_version", return_value="46.6.0"),
+        patch("unihome.platforms.esphome.updater.shutil.which", return_value="/opt/homebrew/bin/brew"),
+    ):
+        calls.clear()
+        vers_cellar = await get_esphome_versions(force=True)
+        assert vers_cellar["homebrew"] is True
+        up_cellar = await upgrade_esphome_core(cli_path=str(cellar_cli))
+        assert up_cellar["ok"] is True
         assert any("brew" in c[0] and "upgrade" in c and "esphome" in c for c in calls)
+        assert any("aioesphomeapi" in c for c in calls)
+
+    # Case 2: Pip-installed CLI under /opt/homebrew/bin with EXTERNALLY-MANAGED marker
+    py_root = tmp_path / "hb_py"
+    fake_py = py_root / "bin" / "python3.14"
+    fake_py.parent.mkdir(parents=True)
+    fake_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_py.chmod(0o755)
+    marker = py_root / "lib" / "python3.14" / "EXTERNALLY-MANAGED"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("[externally-managed]\n", encoding="utf-8")
+    pip_cli = py_root / "bin" / "esphome"
+    pip_cli.write_text(f"#!{fake_py}\nimport sys\n", encoding="utf-8")
+    pip_cli.chmod(0o755)
+    with (
+        patch("unihome.platforms.esphome.updater.find_esphome_cli", return_value=str(pip_cli)),
+        patch("unihome.platforms.esphome.updater.asyncio.create_subprocess_exec", side_effect=fake_exec),
+        patch("unihome.platforms.esphome.updater._read_api_version", return_value="46.6.0"),
+        patch("unihome.platforms.esphome.updater.shutil.which", return_value="/opt/homebrew/bin/brew"),
+    ):
+        calls.clear()
+        vers_pip = await get_esphome_versions(force=True)
+        assert vers_pip["homebrew"] is False
+        up_pip = await upgrade_esphome_core(cli_path=str(pip_cli))
+        assert up_pip["ok"] is True
+        assert any(
+            c[0] == str(fake_py) and "--break-system-packages" in c and "esphome" in c
+            for c in calls
+        )
+        assert any("aioesphomeapi" in c for c in calls)
+        assert not any("brew" in c[0] for c in calls)
 
 
 @pytest.mark.asyncio
