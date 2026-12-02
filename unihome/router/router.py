@@ -861,9 +861,37 @@ class TransportRouter:
         return [dataclasses.replace(pv) for pv in res]
 
     async def _read(self, did: str, keys: list[PropKey]) -> list[PropValue]:
+        _ERR_NO_VALUE = -4001
         res, t = await self._route(did, "get_props", lambda tr: tr.get_props(keys),
                                    hedge=self.config.hedge_reads)
         out = _align(keys, res, t.kind)
+        missing = [pv.key for pv in out if pv.code == _ERR_NO_VALUE]
+        if missing and self._pins.get(did) is None:
+            # Push-only caches (e.g. xiaomihub) return -4001 before any push arrived.
+            # Fall through to remaining readable paths without penalizing t's breaker.
+            rest = [c for c in self.candidates(did, "read") if c is not t]
+            by_key = {pv.key: pv for pv in out}
+            for i, nxt in enumerate(rest):
+                if not missing:
+                    break
+                if not self._breaker(nxt, did).acquire():
+                    continue
+                to = self.attempt_timeout(nxt, did, "read", i + 1 < len(rest))
+                try:
+                    sub_res = await self._attempt(
+                        nxt, did, lambda tr, ks=list(missing): tr.get_props(ks), "read", to,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    _LOG.debug("cache-miss fallthrough %s via %s failed: %s",
+                               did, self.name_of(nxt), type(exc).__name__)
+                    continue
+                for pv in _align(missing, sub_res, nxt.kind):
+                    if pv.code != _ERR_NO_VALUE:
+                        by_key[pv.key] = pv
+                missing = [k for k in missing if by_key[k].code == _ERR_NO_VALUE]
+            out = [by_key[k] for k in keys]
         if self._guards and did in self._guards:
             for pv in out:
                 if pv.code == 0:

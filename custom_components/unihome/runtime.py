@@ -66,6 +66,8 @@ class UniHomeRuntime:
             wizard = RootWizard(lambda: list(self.hub.devices.values()))
         self.wizard = wizard
         self._refreshed: set[str] = set()
+        self._refreshing: set[str] = set()
+        self._refresh_failed_at: dict[str, float] = {}
         self.pending_region: str | None = None    # region of a running cloud login
         self.reload_scheduled = False
         self._poll_task: asyncio.Task | None = None
@@ -391,7 +393,7 @@ class UniHomeRuntime:
     async def async_add_all(self) -> int:
         n = 0
         for did in list(self.hub.devices):
-            n += await self.async_add_device(did)
+            n += await self.async_add_device(did, force_retry=True)
         self._schedule_memory_trim()
         return n
 
@@ -613,6 +615,8 @@ class UniHomeRuntime:
             except Exception:
                 _LOG.debug("entity removal failed for one excluded device")
         self._refreshed.discard(did)
+        self._refreshing.discard(did)
+        self._refresh_failed_at.pop(did, None)
         dev_reg = dr.async_get(self.hass)
         dev = dev_reg.async_get_device(identifiers={(DOMAIN, did)})
         if dev is not None:
@@ -622,7 +626,7 @@ class UniHomeRuntime:
             n = max(n, 1)
         return n
 
-    async def async_add_device(self, did: str) -> int:
+    async def async_add_device(self, did: str, *, force_retry: bool = False) -> int:
         """Device registry entry (room -> area), its entities, one initial read."""
         info = self.hub.device(did)
         if info is None:
@@ -633,19 +637,33 @@ class UniHomeRuntime:
             return 0
         self.async_register_device(info)
         n = await self.manager.async_add_device(did)
-        if did not in self._refreshed and self.hub.spec_for(did) is not None:
-            self._refreshed.add(did)
+        if (
+            did not in self._refreshed
+            and did not in self._refreshing
+            and self.hub.spec_for(did) is not None
+            and (force_retry or time.monotonic() - self._refresh_failed_at.get(did, -999.0) >= 10.0)
+        ):
+            self._refreshing.add(did)
             self._spawn(self._initial_refresh(did))
         return n
 
     async def _initial_refresh(self, did: str) -> None:
+        ok = False
         try:
             async with self._init_sem:
                 res = await self.hub.refresh(did)
             if any(getattr(pv, "code", -1) == 0 for pv in res or ()):
+                ok = True
+                self._refreshed.add(did)
+                self._refresh_failed_at.pop(did, None)
                 self.supervisor.reads.mark_read(did)    # a path coming up right after skips it
         except Exception as e:
             _LOG.debug("initial read of %s failed: %s", did, type(e).__name__)
+        finally:
+            self._refreshing.discard(did)
+            if not ok:
+                self._refreshed.discard(did)
+                self._refresh_failed_at[did] = time.monotonic()
         self._notify(did, "prop", None)
 
     # ------------------------------------------------------------ bus input
@@ -675,8 +693,18 @@ class UniHomeRuntime:
             did = payload[0]
         except (TypeError, IndexError):
             return
-        if did in self.pending_pins and len(payload) > 1 and payload[1] is True:
-            self.hass.loop.call_soon(self._retry_pin, did)
+        online = len(payload) > 1 and payload[1] is True
+        if online:
+            if did in self.pending_pins:
+                self.hass.loop.call_soon(self._retry_pin, did)
+            if (
+                did not in self._refreshed
+                and did not in self._refreshing
+                and did not in self.excluded
+                and self.hub.spec_for(did) is not None
+            ):
+                self._refreshing.add(did)
+                self._spawn(self._initial_refresh(did))
         self.hass.loop.call_soon(self._notify, did, "avail", None)
 
     @callback
