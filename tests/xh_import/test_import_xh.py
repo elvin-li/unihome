@@ -250,3 +250,112 @@ async def test_sync_account_404_on_scenes_and_bindkeys_produces_zero_spam_warnin
     assert snap.warnings == []
     # Stopped probing bindkeys after first 404 (only 1 call instead of 3!)
     assert calls.count("/v2/device/blt_get_beaconkey") == 1
+
+
+@pytest.mark.asyncio
+async def test_import_alongside_active_xiaomi_home_issues_independent_client_id(tmp_path: Path):
+    _populate_fake_xh_storage(tmp_path)
+    (tmp_path / ".storage" / "xiaomi_home" / "cert" / "mihome_ca.cert").write_text(
+        "-----BEGIN CERTIFICATE-----\nFAKE-CA\n-----END CERTIFICATE-----\n",
+        encoding="utf-8",
+    )
+    xh_entry = SimpleNamespace(
+        entry_id="xh1",
+        domain="xiaomi_home",
+        disabled_by=None,
+        data={"uid": "1234567890", "cloud_server": "cn", "virtual_did": "9988776655443322"},
+    )
+    hass = SimpleNamespace(
+        config=SimpleNamespace(config_dir=str(tmp_path)),
+        config_entries=SimpleNamespace(async_entries=lambda dom: [xh_entry] if dom == "xiaomi_home" else []),
+    )
+    stores: dict[str, _MemStore] = {}
+    sync_calls: list[dict[str, Any]] = []
+
+    async def fake_sync(api: Any, region: str, client_id: str = "", want_central_cert: bool = True):
+        sync_calls.append({"client_id": client_id, "want_central_cert": want_central_cert})
+        from unihome.transports.cloud.account import CentralCert
+
+        return AccountSnapshot(
+            region=region,
+            auth_style="oauth",
+            user_id="1234567890",
+            central_cert=CentralCert(
+                cn=default_central_cn("1234567890", client_id),
+                cert_pem="NEW-CERT",
+                key_pem="NEW-KEY",
+                client_id=client_id,
+            ),
+        )
+
+    # Even if mihome_ca parsing is skipped for fake PEM, stub mijia_root_from clean
+    import custom_components.unihome.import_xh as ixh
+    orig_ca = ixh.mijia_root_from
+    ixh.mijia_root_from = lambda raw: raw
+    try:
+        acc = CloudAccountManager(
+            hass,
+            store_factory=lambda k: stores.setdefault(k, _MemStore()),
+            sync=fake_sync,
+            client_id="9988776655443322",
+        )
+        await acc.async_load()
+        assert acc.client_id and acc.client_id != "9988776655443322"
+        assert sync_calls == [{"client_id": acc.client_id, "want_central_cert": True}]
+        assert acc.data["central"]["client_id"] == acc.client_id
+        assert "FAKE-CA" in acc.data["central"]["ca_pem"]
+    finally:
+        ixh.mijia_root_from = orig_ca
+        await acc.async_close()
+
+
+@pytest.mark.asyncio
+async def test_async_load_rotates_colliding_client_id_when_xiaomi_home_active(tmp_path: Path):
+    xh_entry = SimpleNamespace(
+        entry_id="xh1",
+        domain="xiaomi_home",
+        disabled_by=None,
+        data={"uid": "1234567890", "cloud_server": "cn", "virtual_did": "9988776655443322"},
+    )
+    hass = SimpleNamespace(
+        config=SimpleNamespace(config_dir=str(tmp_path)),
+        config_entries=SimpleNamespace(async_entries=lambda dom: [xh_entry] if dom == "xiaomi_home" else []),
+    )
+    snap_store = _MemStore()
+    snap_store.val = {
+        "region": "cn",
+        "auth_style": "oauth",
+        "user_id": "1234567890",
+        "devices": [],
+        "central": {
+            "cn": "mips.old",
+            "cert_pem": "OLD-CERT",
+            "key_pem": "OLD-KEY",
+            "ca_pem": "ROOT-CA",
+            "client_id": "9988776655443322",
+        },
+    }
+    tok_store = _MemStore()
+    tok_store.val = {"kind": "oauth", "access_token": "a", "refresh_token": "r", "expires_at": 4102444800}
+
+    class _FakeOAuthApi:
+        style = "oauth"
+        auth = None
+
+        async def central_cert(self, csr_pem: bytes) -> str:
+            return "ROTATED-CERT"
+
+    acc = CloudAccountManager(
+        hass,
+        store_factory=lambda k: snap_store if k == SNAPSHOT_KEY else tok_store,
+        restore=lambda r, s, t: _FakeOAuthApi(),
+        client_id="9988776655443322",
+    )
+    await acc.async_load()
+    try:
+        assert acc.client_id and acc.client_id != "9988776655443322"
+        assert acc.data["central"]["client_id"] == acc.client_id
+        assert acc.data["central"]["cert_pem"] == "ROTATED-CERT"
+        assert acc.data["central"]["ca_pem"] == "ROOT-CA"
+    finally:
+        await acc.async_close()

@@ -5,6 +5,16 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.2] - 2026-12-02
+
+### Fixed
+
+* Prevented central hub MQTT `client_id` collision when `UniHome` runs alongside an
+  enabled `xiaomi_home` integration: auto-import now preserves an independent
+  `client_id` and requests a separate central certificate, and startup automatically
+  rotates any previously imported colliding `client_id` (fixing repeated `mips
+  disconnect` / `on mips request timeout` kick-off loops).
+
 ## [0.1.1] - 2026-12-02
 
 ### Fixed

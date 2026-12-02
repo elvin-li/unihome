@@ -26,6 +26,30 @@ from .redact import MASK, mask_middle
 
 _LOG = logging.getLogger(__name__)
 
+
+def _active_xiaomi_home_entries(hass: Any) -> list[Any]:
+    """Return enabled ``xiaomi_home`` config entries (empty when disabled/absent)."""
+    mgr = getattr(hass, "config_entries", None)
+    fn = getattr(mgr, "async_entries", None) if mgr is not None else None
+    if not callable(fn):
+        return []
+    try:
+        return [e for e in fn("xiaomi_home") if getattr(e, "disabled_by", None) is None]
+    except Exception:
+        return []
+
+
+def _active_xiaomi_home_client_ids(hass: Any) -> set[str]:
+    """Return virtual_did values used by active ``xiaomi_home`` entries."""
+    ids: set[str] = set()
+    for entry in _active_xiaomi_home_entries(hass):
+        data = getattr(entry, "data", None)
+        if isinstance(data, Mapping):
+            vid = str(data.get("virtual_did") or "").strip()
+            if vid:
+                ids.add(vid)
+    return ids
+
 SNAPSHOT_KEY = "unihome.cloud_account"
 TOKEN_KEY = "unihome.cloud_token"
 STORE_VERSION = 1
@@ -304,6 +328,40 @@ class CloudAccountManager:
                 _LOG.warning("cloud session could not be restored: %s", type(exc).__name__)
         if not self.data and self.api is None and self.hass is not None:
             await self.async_import_xiaomi_home()
+        if self.data and self.hass is not None:
+            await self._dedupe_active_xiaomi_home_identity()
+
+    async def _dedupe_active_xiaomi_home_identity(self) -> None:
+        """Rotate client_id & cert if they collide with an active ``xiaomi_home`` integration."""
+        active_ids = _active_xiaomi_home_client_ids(self.hass)
+        if not active_ids:
+            return
+        cur_central = self.data.get("central") if isinstance(self.data.get("central"), dict) else None
+        cur_central_cid = str((cur_central or {}).get("client_id") or "")
+        if self.client_id not in active_ids and cur_central_cid not in active_ids:
+            return
+        from unihome.transports.cloud.account import new_client_id
+
+        _LOG.warning(
+            "Rotating UniHome central client_id to avoid MQTT kick-off conflict with active xiaomi_home"
+        )
+        new_cid = new_client_id()
+        while new_cid in active_ids:
+            new_cid = new_client_id()
+        self.client_id = new_cid
+        old_ca = str((cur_central or {}).get("ca_pem") or "")
+        self.data["central"] = None
+        if self.api is not None:
+            try:
+                if await self._issue_central("xiaomi_home_coexist_dedupe"):
+                    c = self.data.get("central")
+                    if isinstance(c, dict) and not c.get("ca_pem") and old_ca:
+                        c["ca_pem"] = old_ca
+                        await self._snap_store.async_save(self.data)
+                    return
+            except Exception as exc:
+                _LOG.warning("central cert rotation after xiaomi_home dedupe failed: %s", type(exc).__name__)
+        await self._snap_store.async_save(self.data)
 
     async def async_import_xiaomi_home(self, *, sync: bool = True) -> bool:
         """Import OAuth credentials & central cert from an existing HA ``xiaomi_home`` install."""
@@ -326,9 +384,20 @@ class CloudAccountManager:
             _LOG.warning("imported xiaomi_home session could not be restored: %s", type(exc).__name__)
             return False
 
-        if imported.central_client_id:
-            self.client_id = imported.central_client_id
-        central_rec = imported.central_record()
+        xh_active = bool(_active_xiaomi_home_entries(self.hass))
+        imported_ca = str(imported.central_ca_pem or "")
+        if xh_active:
+            # Active xiaomi_home keeps its own MQTT virtual_did; mint a separate client_id for UniHome.
+            if not self.client_id or self.client_id == imported.central_client_id:
+                from unihome.transports.cloud.account import new_client_id
+
+                self.client_id = new_client_id()
+            central_rec = None
+        else:
+            if imported.central_client_id:
+                self.client_id = imported.central_client_id
+            central_rec = imported.central_record()
+
         self.api = api
         self.data = {
             "region": imported.region,
@@ -353,12 +422,14 @@ class CloudAccountManager:
                 merged = snapshot_to_dict(snap)
                 if not merged.get("user_id"):
                     merged["user_id"] = imported.user_id
+                cur_c = merged.get("central")
                 if central_rec is not None:
-                    cur_c = merged.get("central")
                     if not cur_c or keep_existing:
                         merged["central"] = central_rec
                     elif not cur_c.get("ca_pem") and central_rec.get("ca_pem"):
                         cur_c["ca_pem"] = central_rec["ca_pem"]
+                elif isinstance(cur_c, dict) and not cur_c.get("ca_pem") and imported_ca:
+                    cur_c["ca_pem"] = imported_ca
                 self.data = merged
         await self._snap_store.async_save(self.data)
         self._auth_restored()
