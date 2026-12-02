@@ -496,7 +496,7 @@ class UniHomePanel extends HTMLElement {
     else if (k.startsWith("wiz.")) { this._s.wiz[k.slice(4)] = el.value; this._render(); }
     else if (k.startsWith("key.")) { this._s.keyDraft[k.slice(4)] = el.value; this._render(); }
     else if (k.startsWith("cssh.")) { if (el.type === "checkbox" || el.type === "radio") return; this._ensureCssh()[k.slice(5)] = el.value; this._render(); }
-    else if (k.startsWith("esp.")) { (this._s.espDraft = this._s.espDraft || {})[k.slice(4)] = el.value; }
+    else if (k.startsWith("esp.")) { if (el.type === "checkbox") return; (this._s.espDraft = this._s.espDraft || {})[k.slice(4)] = el.value; }
     else if (k.startsWith("lazy.")) { if (el.type === "checkbox") return; this._setLazy(k, el.value); this._render(); }
     else if (k.startsWith("set.")) { this._setDraft(k.slice(4), el); }
   }
@@ -520,6 +520,7 @@ class UniHomePanel extends HTMLElement {
       this._render();
     }
     else if (k.startsWith("flt.")) this._fltChange(k.slice(4), el);
+    else if (k.startsWith("esp.") && el.type === "checkbox") { (this._s.espDraft = this._s.espDraft || {})[k.slice(4)] = !!el.checked; this._render(); }
     else if (k.startsWith("lazy.")) { this._setLazy(k, el.type === "checkbox" ? el.checked : el.value); this._render(); }
     else if (k.startsWith("set.")) this._setDraft(k.slice(4), el);
   }
@@ -730,10 +731,18 @@ class UniHomePanel extends HTMLElement {
             action: "save_config",
             yaml_dir: d.yaml_dir !== undefined ? d.yaml_dir : (eco.yaml_dir || ""),
             idle_ttl_s: Number(d.idle_ttl_s !== undefined ? d.idle_ttl_s : (eco.idle_ttl_s || 120)),
+            persistent: d.persistent !== undefined ? !!d.persistent : (eco.persistent !== undefined ? !!eco.persistent : true),
           });
           s.espDraft = null; this._toast(this.t.saved); return this._render();
         }
-        case "esp_connect": case "esp_disconnect": case "esp_switch": {
+        case "esp_upgrade_core": {
+          if (this._busy.has("esp_core")) return;
+          this._busy.add("esp_core"); this._render();
+          const r = await this._ws(WS.ESPHOME_ACTION, { action: "upgrade_core" }).finally(() => this._busy.delete("esp_core"));
+          if (r && r.payload) s.eco = r.payload;
+          this._toast(this.t.saved); return this._render();
+        }
+        case "esp_connect": case "esp_disconnect": case "esp_switch": case "esp_ota_update": {
           const id = ds.node, bk = "esp:" + id;
           if (this._busy.has(bk)) return;
           this._busy.add(bk); this._render();
@@ -746,6 +755,7 @@ class UniHomePanel extends HTMLElement {
             if (i >= 0) list[i] = { ...list[i], ...r.node };
             s.eco.counts.esphome_connected = list.filter((n) => n.connected).length;
           }
+          if (a === "esp_ota_update") this._toast(this.t.saved);
           return this._render();
         }
         case "lazy": {

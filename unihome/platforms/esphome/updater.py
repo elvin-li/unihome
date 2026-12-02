@@ -126,7 +126,7 @@ async def get_esphome_versions(force: bool = False) -> dict[str, Any]:
     if not force and _version_cache and (now - _version_cache_ts) < _VERSION_CACHE_TTL_S:
         return dict(_version_cache)
 
-    cli_path = find_esphome_cli()
+    cli_path = await asyncio.to_thread(find_esphome_cli)
     cli_version = ""
     if cli_path:
         try:
@@ -139,11 +139,15 @@ async def get_esphome_versions(force: bool = False) -> dict[str, Any]:
         except Exception as exc:
             _LOG.debug("Failed to query esphome CLI version: %s", exc)
 
+    api_version, homebrew = await asyncio.gather(
+        asyncio.to_thread(_read_api_version),
+        asyncio.to_thread(_is_homebrew_cli, cli_path),
+    )
     info = {
         "cli_path": cli_path or "",
         "cli_version": cli_version,
-        "api_version": _read_api_version(),
-        "homebrew": _is_homebrew_cli(cli_path),
+        "api_version": api_version,
+        "homebrew": homebrew,
     }
     _version_cache = dict(info)
     _version_cache_ts = time.monotonic()

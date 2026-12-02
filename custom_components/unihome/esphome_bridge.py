@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 from typing import Any
 from collections.abc import Callable
 
@@ -482,7 +481,7 @@ class UniHomeEspUpdate(UpdateEntity):
     @property
     def supported_features(self) -> UpdateEntityFeature:
         spec = self._bridge.manager.get_spec(self._node_id)
-        if spec is not None and spec.yaml_path and os.path.isfile(spec.yaml_path):
+        if spec is not None and spec.yaml_path and spec.yaml_path.lower().endswith((".yaml", ".yml")):
             return UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
         return UpdateEntityFeature(0)
 
@@ -682,7 +681,7 @@ async def async_setup_esphome_entities(
     entry_id = getattr(entry, "entry_id", None)
     if hass is None or not entry_id:
         return
-    rt = (getattr(hass, "data", None) or {}).get(DOMAIN, {}).get(entry_id)
+    rt = getattr(entry, "runtime_data", None) or (getattr(hass, "data", None) or {}).get(DOMAIN, {}).get(entry_id)
     bridge = getattr(rt, "esphome_bridge", None)
     if bridge is not None:
         bridge.register_platform(domain, async_add_entities)

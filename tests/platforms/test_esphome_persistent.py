@@ -410,3 +410,34 @@ async def test_updater_ota_versions_and_upgrade_core(tmp_path: Path) -> None:
         up_res = await upgrade_esphome_core(cli_path="/opt/homebrew/bin/esphome")
         assert up_res["ok"] is True
         assert any("brew" in c[0] and "upgrade" in c and "esphome" in c for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_setup_esphome_entities_uses_entry_runtime_data() -> None:
+    from custom_components.unihome.esphome_bridge import async_setup_esphome_entities
+
+    mgr = EspHomeManager(persistent=True)
+    mgr.set_specs([
+        EspHomeNodeSpec(
+            node_id="n1",
+            name="n1",
+            friendly_name="Strip 1",
+            host="10.0.0.21",
+            mac="aa:bb:cc:dd:ee:02",
+            yaml_path="/tmp/fake.yaml",
+        )
+    ])
+    rt = SimpleNamespace(esphome=mgr)
+    bridge = EspHomeHaBridge(rt)
+    rt.esphome_bridge = bridge
+
+    added: list = []
+    hass = SimpleNamespace(data={})
+    entry = SimpleNamespace(entry_id="e1", runtime_data=rt)
+    await async_setup_esphome_entities(hass, entry, added.extend, "update")
+
+    assert len(added) == 1
+    assert added[0].unique_id == "esphome:AA:BB:CC:DD:EE:02:update:firmware"
+    assert int(added[0].supported_features) != 0
+    bridge.close()
+    await mgr.async_close()
