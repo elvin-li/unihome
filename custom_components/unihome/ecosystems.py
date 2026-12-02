@@ -218,6 +218,11 @@ def redact_haier_devices(devices: list[dict[str, Any]] | None) -> list[dict[str,
     return out
 
 
+def is_esphome_enabled(options: dict[str, Any] | None) -> bool:
+    """Return True unless the user explicitly disabled built-in ESPHome."""
+    return bool(((options or {}).get("esphome") or {}).get("enabled", True))
+
+
 def build_ecosystems_payload(
     hass: Any,
     esphome_manager: EspHomeManager,
@@ -230,32 +235,36 @@ def build_ecosystems_payload(
     esp_cfg = (options or {}).get("esphome") or {}
     haier_cfg = (options or {}).get("haier") or {}
     yaml_dir = str(esp_cfg.get("yaml_dir") or "")
-    sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
+    enabled = is_esphome_enabled(options)
     ha_groups = _collect_ha_devices(hass)
 
-    ha_esp_by_mac = {d["mac"].upper(): d for d in ha_groups["esphome"] if d.get("mac")}
-    ha_esp_by_name = {d["name"].lower(): d for d in ha_groups["esphome"]}
-    nodes = esphome_manager.snapshot_all()
-    for node in nodes:
-        matched = (
-            ha_esp_by_mac.get((node.get("mac") or "").upper())
-            or ha_esp_by_name.get((node["friendly_name"] or "").lower())
-            or ha_esp_by_name.get((node["name"] or "").lower())
-        )
-        if matched is not None:
-            node["ha_entities"] = matched["entities"]
-            node["ha_entity_count"] = matched["entity_count"]
-        else:
-            node["ha_entities"] = []
-            node["ha_entity_count"] = 0
+    nodes: list[dict[str, Any]] = []
+    if enabled:
+        sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
+        ha_esp_by_mac = {d["mac"].upper(): d for d in ha_groups["esphome"] if d.get("mac")}
+        ha_esp_by_name = {d["name"].lower(): d for d in ha_groups["esphome"]}
+        nodes = esphome_manager.snapshot_all()
+        for node in nodes:
+            matched = (
+                ha_esp_by_mac.get((node.get("mac") or "").upper())
+                or ha_esp_by_name.get((node["friendly_name"] or "").lower())
+                or ha_esp_by_name.get((node["name"] or "").lower())
+            )
+            if matched is not None:
+                node["ha_entities"] = matched["entities"]
+                node["ha_entity_count"] = matched["entity_count"]
+            else:
+                node["ha_entities"] = []
+                node["ha_entity_count"] = 0
 
     haier_lan = redact_haier_devices(haier_cfg.get("devices"))
     return {
         "esphome": {
+            "enabled": enabled,
             "yaml_dir": yaml_dir,
             "persistent": esphome_manager.persistent,
             "idle_ttl_s": esphome_manager.idle_ttl_s,
-            "versions": dict(versions or {}),
+            "versions": dict(versions or {}) if enabled else {},
             "nodes": nodes,
         },
         "appliances": ha_groups["appliances"],
@@ -300,6 +309,14 @@ async def async_build_ecosystems_payload(
     options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Non-blocking wrapper that scans YAML files off the event loop."""
+    if not is_esphome_enabled(options):
+        return build_ecosystems_payload(
+            hass,
+            esphome_manager,
+            options,
+            yaml_specs=[],
+            versions={},
+        )
     yaml_dir = str(((options or {}).get("esphome") or {}).get("yaml_dir") or "")
     yaml_specs, versions = await asyncio.gather(
         _scan_yaml_offload(hass, yaml_dir),

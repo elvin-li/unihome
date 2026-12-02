@@ -647,6 +647,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict) -> None
     vol.Optional("node_id", default=""): str,
     vol.Optional("entity", default="A1.开关"): str,
     vol.Optional("state"): bool,
+    vol.Optional("enabled"): bool,
     vol.Optional("yaml_dir", default=""): str,
     vol.Optional("idle_ttl_s"): vol.Any(int, float),
     vol.Optional("persistent"): bool,
@@ -660,13 +661,15 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
         return
     from unihome.platforms.esphome import ota_update_node, upgrade_esphome_core
 
-    from .ecosystems import async_build_ecosystems_payload, async_sync_esphome_specs
+    from .ecosystems import async_build_ecosystems_payload, async_sync_esphome_specs, is_esphome_enabled
 
     action = str(msg["action"])
     node_id = str(msg.get("node_id") or "").strip()
 
     if action == "save_config":
         esp_opt = dict(rt.option("esphome") or {})
+        if "enabled" in msg:
+            esp_opt["enabled"] = bool(msg["enabled"])
         esp_opt["yaml_dir"] = str(msg.get("yaml_dir") or "").strip()
         if "idle_ttl_s" in msg:
             esp_opt["idle_ttl_s"] = max(10, min(3600, int(msg["idle_ttl_s"])))
@@ -675,18 +678,27 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
             esp_opt["persistent"] = bool(msg["persistent"])
             rt.esphome.persistent = bool(esp_opt["persistent"])
         hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "esphome": esp_opt})
-        await async_sync_esphome_specs(
-            hass,
-            rt.esphome,
-            yaml_dir=esp_opt["yaml_dir"],
-            options={**rt.options, "esphome": esp_opt},
-        )
-        if rt.esphome.persistent:
-            await rt.esphome.start_persistent()
+        next_opts = {**rt.options, "esphome": esp_opt}
+        if not bool(esp_opt.get("enabled", True)):
+            await rt.esphome.async_close()
+            rt.esphome.set_specs([])
+        else:
+            await async_sync_esphome_specs(
+                hass,
+                rt.esphome,
+                yaml_dir=esp_opt["yaml_dir"],
+                options=next_opts,
+            )
+            if rt.esphome.persistent:
+                await rt.esphome.start_persistent()
         connection.send_result(
             msg["id"],
-            await async_build_ecosystems_payload(hass, rt.esphome, {**rt.options, "esphome": esp_opt}),
+            await async_build_ecosystems_payload(hass, rt.esphome, next_opts),
         )
+        return
+
+    if not is_esphome_enabled(rt.options):
+        connection.send_error(msg["id"], "esphome_disabled", "ESPHome integration is disabled")
         return
 
     if action == "upgrade_core":

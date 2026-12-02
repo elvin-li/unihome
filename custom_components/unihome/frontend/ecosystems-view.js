@@ -4,6 +4,10 @@ const L = {
   zh: {
     esp_title: "ESPHome 节点管理",
     esp_hint: "保持长连接实时同步 280+ 实体（完全替代独立 ESPHome），支持在线 OTA 刷机与核心升级。",
+    esp_enabled: "启用内置 ESPHome 节点管理（关闭后零连接/零占用，适合低配 ARM 盒子或独立 ESPHome 用户）",
+    esp_disabled_hint: "内置 ESPHome 已关闭：UniHome 不建立任何 ESPHome 连接、不扫描 YAML、不调用 ESPHome CLI，适合低内存 ARM 盒子（N1 / 树莓派等）或继续使用独立 ESPHome。",
+    esp_arm_hint: "提示：轻量长连接控制（aioesphomeapi）在 ARM 盒子上可低占用运行；但本机 OTA 固件编译较耗内存，1GB 以下 ARM 盒子建议仅做控制或关闭此项。",
+    disabled_badge: "已关闭",
     yaml_dir: "YAML 配置目录",
     yaml_ph: "例如配置文件夹下 esphome/config",
     idle_ttl: "休眠阈值(秒)",
@@ -44,6 +48,10 @@ const L = {
   en: {
     esp_title: "ESPHome Manager",
     esp_hint: "Persistent ReconnectLogic sync (replaces standalone ESPHome) or idle sleep, plus OTA & core upgrades.",
+    esp_enabled: "Enable built-in ESPHome manager (zero connections & zero overhead when off; ideal for low-RAM ARM boxes or standalone ESPHome)",
+    esp_disabled_hint: "Built-in ESPHome is disabled: UniHome opens no ESPHome connections, skips YAML scans, and runs no ESPHome CLI. Recommended for low-RAM ARM boxes (RPi / N1) or standalone ESPHome.",
+    esp_arm_hint: "Tip: persistent aioesphomeapi control is lightweight on ARM boxes, whereas local OTA firmware builds need 1-2 GB+ RAM; keep OTA for stronger hosts or toggle off.",
+    disabled_badge: "Disabled",
     yaml_dir: "YAML directory",
     yaml_ph: "Path to esphome YAML configs",
     idle_ttl: "Idle TTL (s)",
@@ -115,9 +123,10 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft,
   if (!data) {
     return `<div class="empty">${icon("refresh", 40, "spin")}<p>Loading…</p></div>`;
   }
-  const esp = data.esphome || { yaml_dir: "", idle_ttl_s: 120, persistent: true, versions: {}, nodes: [] };
+  const esp = data.esphome || { enabled: true, yaml_dir: "", idle_ttl_s: 120, persistent: true, versions: {}, nodes: [] };
   const nodes = esp.nodes || [];
   const vers = esp.versions || {};
+  const enabled = espDraft && espDraft.enabled !== undefined ? !!espDraft.enabled : (esp.enabled !== undefined ? !!esp.enabled : true);
   const yamlDir = espDraft && espDraft.yaml_dir !== undefined ? espDraft.yaml_dir : (esp.yaml_dir || "");
   const idleTtl = espDraft && espDraft.idle_ttl_s !== undefined ? espDraft.idle_ttl_s : (esp.idle_ttl_s || 120);
   const persistent = espDraft && espDraft.persistent !== undefined ? !!espDraft.persistent : (esp.persistent !== undefined ? !!esp.persistent : true);
@@ -164,23 +173,29 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft,
   const counts = data.counts || {};
   return `
 <article class="card mt" style="margin-top:0">
-  <h2>${icon("power-socket-eu", 20)}${esc(s.esp_title)} <span class="pill pri num">${counts.esphome_connected || 0} / ${counts.esphome || 0}</span>
-    ${vers.cli_version ? `<span class="pill">CLI ${esc(vers.cli_version)}</span>` : ""}
-    ${vers.api_version ? `<span class="pill">API ${esc(vers.api_version)}</span>` : ""}
+  <h2>${icon("power-socket-eu", 20)}${esc(s.esp_title)}
+    ${enabled
+      ? `<span class="pill pri num">${counts.esphome_connected || 0} / ${counts.esphome || 0}</span>`
+      : `<span class="pill">${esc(s.disabled_badge)}</span>`}
+    ${enabled && vers.cli_version ? `<span class="pill">CLI ${esc(vers.cli_version)}</span>` : ""}
+    ${enabled && vers.api_version ? `<span class="pill">API ${esc(vers.api_version)}</span>` : ""}
     <span class="sp"></span>
-    <button type="button" class="btn sm" data-a="esp_upgrade_core" ${coreBusy ? "disabled" : ""}>${coreBusy ? icon("refresh", 14, "spin") : ""}${esc(s.upgrade_core)}</button>
+    ${enabled ? `<button type="button" class="btn sm" data-a="esp_upgrade_core" ${coreBusy ? "disabled" : ""}>${coreBusy ? icon("refresh", 14, "spin") : ""}${esc(s.upgrade_core)}</button>` : ""}
     <button type="button" class="btn sm" data-a="esp_refresh">${icon("refresh", 15)}${esc(s.refresh)}</button>
   </h2>
   <p class="muted" style="margin:0 0 12px;font-size:13px">${esc(s.esp_hint)}</p>
   <div class="form-grid" style="margin-bottom:12px">
+    <label class="field span2" style="flex-direction:row;align-items:center;gap:10px"><input type="checkbox" class="sw" role="switch" data-bind="esp.enabled" ${enabled ? "checked" : ""}><span>${esc(s.esp_enabled)}</span></label>
+    ${enabled ? `
     <label class="field"><span>${esc(s.yaml_dir)}</span><input data-bind="esp.yaml_dir" value="${esc(yamlDir)}" placeholder="${esc(s.yaml_ph)}" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="none"></label>
     <label class="field"><span>${esc(s.idle_ttl)}</span><input type="number" data-bind="esp.idle_ttl_s" value="${esc(idleTtl)}" min="10" max="3600" inputmode="numeric"></label>
-    <label class="field span2" style="flex-direction:row;align-items:center;gap:10px"><input type="checkbox" class="sw" role="switch" data-bind="esp.persistent" ${persistent ? "checked" : ""}><span>${esc(s.persistent)}</span></label>
+    <label class="field span2" style="flex-direction:row;align-items:center;gap:10px"><input type="checkbox" class="sw" role="switch" data-bind="esp.persistent" ${persistent ? "checked" : ""}><span>${esc(s.persistent)}</span></label>` : ""}
   </div>
-  <div class="card-foot" style="margin-bottom:14px">
+  ${enabled ? `<p class="muted" style="margin:0 0 12px;font-size:12px">${esc(s.esp_arm_hint)}</p>` : `<p class="muted" style="margin:0 0 12px;font-size:13px">${esc(s.esp_disabled_hint)}</p>`}
+  <div class="card-foot" style="margin-bottom:${enabled ? "14px" : "0"}">
     <button type="button" class="btn sm pri" data-a="esp_save">${esc(s.save)}</button>
   </div>
-  ${nodeCards}
+  ${enabled ? nodeCards : ""}
 </article>
 <article class="card mt">
   <h2>${icon("home-automation", 20)}${esc(s.appliances_title)} <span class="pill pri num">${(data.appliances || []).length}</span></h2>

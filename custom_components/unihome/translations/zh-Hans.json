@@ -6,7 +6,8 @@
         "title": "UniHome",
         "description": "选择 UniHome 如何发现你的设备。其余设置都在侧边栏的 UniHome 面板里完成({panel})。",
         "data": {
-          "mode": "接入方式"
+          "mode": "接入方式",
+          "enable_esphome": "启用内置 ESPHome 节点管理（低配 ARM 盒子或已使用独立 ESPHome 时建议关闭）"
         }
       },
       "reauth_confirm": {

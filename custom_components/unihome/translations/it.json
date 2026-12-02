@@ -6,7 +6,8 @@
         "title": "UniHome",
         "description": "Scegli come UniHome trova i tuoi dispositivi. Tutto il resto si configura in seguito nel pannello UniHome nella barra laterale ({panel}).",
         "data": {
-          "mode": "Configurazione"
+          "mode": "Configurazione",
+          "enable_esphome": "Abilita il gestore ESPHome integrato (disattiva su box ARM con poca RAM o con ESPHome autonomo)"
         }
       },
       "reauth_confirm": {

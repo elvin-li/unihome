@@ -5,7 +5,7 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-02
 
 First public version.
 
@@ -15,10 +15,17 @@ First public version.
   local, or local only), zeroconf discovery of central hubs, diagnostics, device triggers,
   services, reauth and 13 languages.
 * One sidebar panel (no build step, HA theme variables, Chinese first): overview,
-  devices, hubs and links, cloud account with QR login, BLE / Mesh keys, logs, settings.
+  devices, hubs and links, cloud account with QR login, BLE / Mesh keys, multi-ecosystem
+  management, energy view, logs, settings.
 * Transport router that picks the lowest-latency healthy path per device and fails over:
-  xiaomihub link, rooted gateway, central hub local TLS link, miio LAN (with LAN push),
-  BLE / Mesh, cloud MQTT and cloud HTTP, plus Aqara.
+  xiaomihub link, rooted gateway, central hub local LAN / TLS link, miio LAN (with LAN
+  push), BLE / Mesh, cloud MQTT and cloud HTTP, plus Aqara.
+* Unified connection engine (`unihome/net/engine.py`) with direct LAN central hub link
+  (bypassing SSH when LAN port is enabled), native Roborock S5 miIO LAN driver with DHCP
+  IP self-healing, and native BTHome v1/v2 + ESPHome BLE proxy decoding.
+* Persistent ESPHome node manager & Home Assistant entity bridge with online OTA firmware
+  updates, Homebrew/PEP-668 core upgrades, and an explicit enable/disable toggle
+  (`esphome.enabled`) for lightweight ARM boxes or standalone ESPHome setups.
 * Cloud account: QR login, home and room sync (rooms become HA areas), multi-account,
   central hub certificate with renewal and a persistent client id.
 * Entity platforms: alarm control panel, binary sensor, button, climate, cover, event,
@@ -31,6 +38,15 @@ First public version.
   `docs/PARITY.md` and `docs/VS_XIAOMI_HOME.md`.
 * Packaging: `hacs.json`, `info.md`, zh and en README, ruff and pytest CI on Python 3.12
   and 3.13, hassfest and HACS validation, tag-triggered release zip.
+
+### Fixed
+
+* Transparent `-4001` (`ERR_NO_VALUE`) fallthrough from push-cache transports (`xiaomihub`)
+  to local LAN hubs (`central_mips`) without tripping circuit breakers.
+* Startup device-list retry for `cloud_http` and startup refresh retry on availability
+  transitions.
+* Stale-hash frontend module recovery and safe 3-tuple device registry identifier
+  handling.
 
 ### Security
 

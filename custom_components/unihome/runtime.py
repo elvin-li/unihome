@@ -135,6 +135,10 @@ class UniHomeRuntime:
         v = self._opt_merged.get(key, default)
         return copy.deepcopy(v) if isinstance(v, (dict, list, set)) else v
 
+    def is_esphome_enabled(self) -> bool:
+        """Return True unless built-in ESPHome integration is explicitly disabled."""
+        return bool((self.option("esphome") or {}).get("enabled", True))
+
     # -------------------------------------------------------------- wiring
 
     def start(self) -> None:
@@ -155,9 +159,12 @@ class UniHomeRuntime:
         self.supervisor.start()
         self.sgcc.start()
         self._spawn(self.notices.async_start())
-        self._spawn(self._async_start_esphome())
+        if self.is_esphome_enabled():
+            self._spawn(self._async_start_esphome())
 
     async def _async_start_esphome(self) -> None:
+        if not self.is_esphome_enabled():
+            return
         from .ecosystems import async_sync_esphome_specs
 
         try:

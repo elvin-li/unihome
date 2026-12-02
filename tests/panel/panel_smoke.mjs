@@ -148,7 +148,20 @@ const ecoHtml = Eco.renderEcosystems({
 assert.match(ecoHtml, /1 \/ 1/);
 assert.match(ecoHtml, /esp_upgrade_core/);
 assert.match(ecoHtml, /esp_ota_update/);
+assert.match(ecoHtml, /esp\.enabled/);
 assert.match(ecoHtml, /esp\.persistent/);
+const ecoDisabledHtml = Eco.renderEcosystems({
+  data: {
+    esphome: { enabled: false, yaml_dir: "", idle_ttl_s: 120, persistent: true, versions: {}, nodes: [] },
+    appliances: [], ble: [], haier_lan: [], cameras: [],
+    counts: { esphome: 0, esphome_connected: 0, appliances: 0, ble: 0, cameras: 0 },
+  },
+  busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", espDraft: null, draft: null, haierProbe: null,
+});
+assert.doesNotMatch(ecoDisabledHtml, /esp_upgrade_core/);
+assert.match(ecoDisabledHtml, /esp\.enabled/);
+assert.match(ecoDisabledHtml, /已关闭/);
+assert.doesNotMatch(ecoDisabledHtml, /undefined|NaN|\[object /);
 assert.match(ecoHtml, /BTHome Button/);
 assert.doesNotMatch(ecoHtml, /<b>x<\/b>/);
 assert(!ecoHtml.includes("undefined"), "ecosystems-view must not render literal undefined");

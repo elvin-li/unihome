@@ -6,7 +6,8 @@
         "title": "UniHome",
         "description": "Choose how UniHome finds your devices. Everything else is set up later in the UniHome panel in the sidebar ({panel}).",
         "data": {
-          "mode": "Setup"
+          "mode": "Setup",
+          "enable_esphome": "Enable built-in ESPHome manager (turn off on low-RAM ARM boxes or when using standalone ESPHome)"
         }
       },
       "reauth_confirm": {

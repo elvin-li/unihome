@@ -68,7 +68,7 @@ UniHome 融合三个项目的思路和我们自己的本地中枢工作:
 | [XiaoMi/ha_xiaomi_home](https://github.com/XiaoMi/ha_xiaomi_home) | 云端 OAuth、云端 MQTT、中枢本地链路的协议事实 | 净室实现,没有复制代码 |
 | [elvin-li/xiaomihub](https://github.com/elvin-li/xiaomihub) | 本地备用中枢,BLE / Mesh 2.0 网关 | 自有 |
 
-代码许可: Apache-2.0。
+代码许可: 保留所有权利，仅限个人非商业使用，未经授权禁止复制、修改、再分发或商用（详见 [LICENSE](LICENSE)）；`third_party/` 下的第三方组件沿用其原开源协议。
 
 ### 上游同步
 
@@ -142,7 +142,7 @@ UniHome merges the ideas of three projects with our own local hub work:
 | [XiaoMi/ha_xiaomi_home](https://github.com/XiaoMi/ha_xiaomi_home) | protocol facts for OAuth cloud, cloud MQTT, central hub local link | clean-room: no code copied |
 | [elvin-li/xiaomihub](https://github.com/elvin-li/xiaomihub) | local standby hub, BLE / Mesh 2.0 gateway | ours |
 
-Code license: Apache-2.0.
+Code license: All Rights Reserved — Personal Non-Commercial Use Only. Unauthorized copying, modification, redistribution, or commercial use is prohibited (see [LICENSE](LICENSE)). Third-party files under `third_party/` remain under their respective licenses.
 
 ### Upstream sync
 

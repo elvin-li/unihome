@@ -19,10 +19,10 @@ def make_flow(hass) -> UniHomeConfigFlow:
     return flow
 
 
-async def test_form_has_single_mode_field(hass):
+async def test_form_has_mode_and_esphome_fields(hass):
     res = await make_flow(hass).async_step_user()
     assert res["type"] == "form" and res["step_id"] == "user"
-    assert [getattr(k, "key", k) for k in res["data_schema"].schema] == ["mode"]
+    assert [getattr(k, "key", k) for k in res["data_schema"].schema] == ["mode", "enable_esphome"]
 
 
 async def test_create_entry_local(hass):
@@ -31,6 +31,13 @@ async def test_create_entry_local(hass):
     assert res["data"] == {"mode": "local"}
     assert res["options"] == {}
     assert res["unique_id"] == DOMAIN
+
+
+async def test_create_entry_local_esphome_disabled(hass):
+    res = await make_flow(hass).async_step_user({"mode": "local", "enable_esphome": False})
+    assert res["type"] == "create_entry"
+    assert res["data"] == {"mode": "local"}
+    assert res["options"] == {"esphome": {"enabled": False}}
 
 
 async def test_cloud_goes_to_qr_step(hass):

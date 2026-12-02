@@ -132,7 +132,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     # Aqara hubs (panel "Local hubs"); detected ones land in aqara_hubs, see aqara.py
     "aqara": {"enabled": None, "hosts": [], "lan_password": ""},
     "aqara_hubs": [],                           # filled by HA zeroconf discovery (browse only)
-    "esphome": {"yaml_dir": "", "idle_ttl_s": 120},
+    "esphome": {"enabled": True, "yaml_dir": "", "idle_ttl_s": 120, "persistent": True},
     "sgcc": {
         "enabled": False,
         "account": "",

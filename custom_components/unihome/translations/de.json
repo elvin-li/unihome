@@ -6,7 +6,8 @@
         "title": "UniHome",
         "description": "Wählen Sie aus, wie UniHome Ihre Geräte findet. Alle weiteren Einstellungen nehmen Sie später im UniHome-Panel in der Seitenleiste vor ({panel}).",
         "data": {
-          "mode": "Einrichtung"
+          "mode": "Einrichtung",
+          "enable_esphome": "Integrierten ESPHome-Manager aktivieren (auf schwachen ARM-Boxen oder bei eigenständigem ESPHome deaktivieren)"
         }
       },
       "reauth_confirm": {

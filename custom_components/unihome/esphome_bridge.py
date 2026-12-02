@@ -588,6 +588,8 @@ class EspHomeHaBridge:
         return DeviceInfo(**kw)
 
     async def async_refresh_versions(self, force: bool = False) -> None:
+        if hasattr(self._rt, "is_esphome_enabled") and not self._rt.is_esphome_enabled():
+            return
         try:
             vers = await get_esphome_versions(force=force)
             self._latest_cli_version = str(vers.get("cli_version") or "")
@@ -682,6 +684,8 @@ async def async_setup_esphome_entities(
     if hass is None or not entry_id:
         return
     rt = getattr(entry, "runtime_data", None) or (getattr(hass, "data", None) or {}).get(DOMAIN, {}).get(entry_id)
+    if hasattr(rt, "is_esphome_enabled") and not rt.is_esphome_enabled():
+        return
     bridge = getattr(rt, "esphome_bridge", None)
     if bridge is not None:
         bridge.register_platform(domain, async_add_entities)

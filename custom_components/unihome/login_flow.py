@@ -64,6 +64,8 @@ class CloudLoginSteps:
         central = getattr(self, "_central", None)
         if central:
             options["central_hosts"] = central
+        if not getattr(self, "_enable_esphome", True):
+            options["esphome"] = {"enabled": False}
         return self.async_create_entry(title="UniHome", data={CONF_MODE: MODE_CLOUD}, options=options)
 
     async def _login_new_qr(self) -> bool:

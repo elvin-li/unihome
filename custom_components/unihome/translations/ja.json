@@ -6,7 +6,8 @@
         "title": "UniHome",
         "description": "UniHome がデバイスを検出する方法を選択してください。その他の設定はサイドバーの UniHome パネル（{panel}）で行えます。",
         "data": {
-          "mode": "セットアップ方法"
+          "mode": "セットアップ方法",
+          "enable_esphome": "組み込み ESPHome 管理を有効にする（低メモリ ARM 環境や独立した ESPHome 利用時はオフ推奨）"
         }
       },
       "reauth_confirm": {

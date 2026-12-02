@@ -232,3 +232,92 @@ def test_collect_ha_devices_handles_3tuple_identifiers_and_bthome(monkeypatch) -
     assert payload["counts"]["ble"] == 1
     assert payload["ble"][0]["name"] == "BTHome Temp"
     assert payload["ble"][0]["brand"] == "BTHome"
+
+
+@pytest.mark.asyncio
+async def test_esphome_disabled_skips_sync_versions_and_closes_manager(tmp_path: Path, monkeypatch) -> None:
+    from custom_components.unihome import ecosystems as eco_mod
+    from custom_components.unihome.const import DOMAIN
+    from custom_components.unihome.websocket import ws_esphome_action
+
+    (tmp_path / "node1.yaml").write_text(
+        "substitutions:\n  node_name: node1\n  device_address: 10.0.0.55\n",
+        encoding="utf-8",
+    )
+
+    called_versions = False
+
+    async def _fail_versions(*_a, **_kw):
+        nonlocal called_versions
+        called_versions = True
+        return {"cli_version": "bad", "api_version": "bad"}
+
+    monkeypatch.setattr(eco_mod, "get_esphome_versions", _fail_versions)
+
+    mgr = EspHomeManager(client_factory=lambda s: _FakeClient([], []))
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda *a: []))
+    payload = await eco_mod.async_build_ecosystems_payload(
+        hass,
+        mgr,
+        {"esphome": {"enabled": False, "yaml_dir": str(tmp_path)}},
+    )
+    assert called_versions is False
+    assert payload["esphome"]["enabled"] is False
+    assert payload["esphome"]["nodes"] == []
+    assert payload["esphome"]["versions"] == {}
+    assert payload["counts"]["esphome"] == 0
+
+    # Websocket toggle off -> closes manager and rejects node actions while disabled.
+    closed_calls = 0
+
+    async def _close():
+        nonlocal closed_calls
+        closed_calls += 1
+
+    mgr.async_close = _close  # type: ignore[method-assign]
+    entry = SimpleNamespace(
+        entry_id="e1",
+        domain=DOMAIN,
+        options={"esphome": {"enabled": True, "yaml_dir": str(tmp_path)}},
+    )
+    rt = SimpleNamespace(
+        entry=entry,
+        esphome=mgr,
+        options=dict(entry.options),
+        option=lambda k, d=None: rt.options.get(k, d),
+    )
+
+    def _update_entry(_e, *, options):
+        entry.options = dict(options)
+        rt.options = dict(options)
+
+    entry.runtime_data = rt
+    fake_hass = SimpleNamespace(
+        data={DOMAIN: {"e1": rt}},
+        config_entries=SimpleNamespace(
+            async_entries=lambda dom=None: [entry] if dom in (None, DOMAIN) else [],
+            async_update_entry=_update_entry,
+        ),
+    )
+    results: list[tuple[int, dict]] = []
+    errors: list[tuple[int, str, str]] = []
+    conn = SimpleNamespace(
+        send_result=lambda mid, res: results.append((mid, res)),
+        send_error=lambda mid, code, msg: errors.append((mid, code, msg)),
+    )
+
+    await ws_esphome_action.__wrapped__.__wrapped__(
+        fake_hass,
+        conn,
+        {"id": 1, "type": "unihome/esphome_action", "action": "save_config", "enabled": False, "yaml_dir": ""},
+    )
+    assert closed_calls == 1
+    assert results[0][1]["esphome"]["enabled"] is False
+
+    await ws_esphome_action.__wrapped__.__wrapped__(
+        fake_hass,
+        conn,
+        {"id": 2, "type": "unihome/esphome_action", "action": "connect", "node_id": "node1"},
+    )
+    assert errors == [(2, "esphome_disabled", "ESPHome integration is disabled")]
+    await mgr.async_close()

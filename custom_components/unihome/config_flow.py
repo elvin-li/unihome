@@ -28,6 +28,7 @@ def _mode_schema(default: str = MODE_CLOUD) -> vol.Schema:
             mode=SelectSelectorMode.LIST,
             translation_key="mode",
         )),
+        vol.Optional("enable_esphome", default=True): bool,
     })
 
 
@@ -73,6 +74,7 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
     def __init__(self) -> None:
         self._central: list[dict[str, Any]] = []
         self._aqara: list[dict[str, Any]] = []
+        self._enable_esphome: bool = True
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> Any:
         if self._async_current_entries():
@@ -82,6 +84,7 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
             if mode not in (MODE_CLOUD, MODE_LOCAL):
                 return self.async_show_form(step_id="user", data_schema=_mode_schema(),
                                             errors={"base": "invalid_mode"})
+            self._enable_esphome = bool(user_input.get("enable_esphome", True))
             await self.async_set_unique_id(DOMAIN)
             self._abort_if_unique_id_configured()
             if mode == MODE_CLOUD:
@@ -91,6 +94,8 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
                 options["central_hosts"] = self._central
             if self._aqara:
                 options["aqara_hubs"] = self._aqara
+            if not self._enable_esphome:
+                options["esphome"] = {"enabled": False}
             return self.async_create_entry(title="UniHome", data={CONF_MODE: mode}, options=options)
         return self.async_show_form(
             step_id="user",

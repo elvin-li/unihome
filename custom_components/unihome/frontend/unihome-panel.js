@@ -737,6 +737,7 @@ class UniHomePanel extends HTMLElement {
           const d = s.espDraft || {}, eco = (s.eco && s.eco.esphome) || {};
           s.eco = await this._ws(WS.ESPHOME_ACTION, {
             action: "save_config",
+            enabled: d.enabled !== undefined ? !!d.enabled : (eco.enabled !== undefined ? !!eco.enabled : true),
             yaml_dir: d.yaml_dir !== undefined ? d.yaml_dir : (eco.yaml_dir || ""),
             idle_ttl_s: Number(d.idle_ttl_s !== undefined ? d.idle_ttl_s : (eco.idle_ttl_s || 120)),
             persistent: d.persistent !== undefined ? !!d.persistent : (eco.persistent !== undefined ? !!eco.persistent : true),

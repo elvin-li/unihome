@@ -6,7 +6,8 @@
         "title": "UniHome",
         "description": "UniHome'un cihazlarınızı nasıl bulacağını seçin. Diğer tüm ayarlar daha sonra kenar çubuğundaki UniHome panelinden yapılır ({panel}).",
         "data": {
-          "mode": "Kurulum"
+          "mode": "Kurulum",
+          "enable_esphome": "Yerleşik ESPHome yöneticisini etkinleştir (düşük RAM'li ARM cihazlarda veya bağımsız ESPHome ile kapatın)"
         }
       },
       "reauth_confirm": {

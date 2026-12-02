@@ -6,7 +6,8 @@
         "title": "UniHome",
         "description": "Kies hoe UniHome je apparaten vindt. Al het andere stel je later in via het UniHome-paneel in de zijbalk ({panel}).",
         "data": {
-          "mode": "Installatie"
+          "mode": "Installatie",
+          "enable_esphome": "Ingebouwde ESPHome-beheerder inschakelen (uitschakelen op lichte ARM-apparaten of bij losse ESPHome)"
         }
       },
       "reauth_confirm": {

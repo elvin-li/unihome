@@ -3,7 +3,7 @@ name = "unihome"
 version = "0.1.0"
 description = "Local-first, lowest-latency MIoT control: rooted gateways, local hubs (MQTT), miio LAN, central hub and cloud fallback"
 requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
+license = { file = "LICENSE" }
 dependencies = ["cryptography>=41", "aiohttp>=3.9"]
 
 [project.scripts]

@@ -6,7 +6,8 @@
         "title": "UniHome",
         "description": "Choisissez comment UniHome détecte vos appareils. Tous les autres réglages se font ensuite dans le panneau UniHome de la barre latérale ({panel}).",
         "data": {
-          "mode": "Configuration"
+          "mode": "Configuration",
+          "enable_esphome": "Activer le gestionnaire ESPHome intégré (désactiver sur les boîtiers ARM légers ou avec ESPHome autonome)"
         }
       },
       "reauth_confirm": {
