@@ -109,6 +109,8 @@ def test_tag_must_match_manifest(build, tmp_path):
 def test_changelog_section():
     sec = _load("changelog_section")
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    body011 = sec.section("0.1.1", text)
+    assert "Receive Maximum" in body011 and "_lib/unihome/" in body011
     body = sec.section("0.1.0", text)
     assert body.startswith("First public version.")
     assert "## [" not in body

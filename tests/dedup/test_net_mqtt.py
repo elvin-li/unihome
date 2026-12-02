@@ -254,3 +254,70 @@ async def test_immediate_drop_after_connect_does_not_reset_backoff():
         await c.stop()
         srv.close()
         await srv.wait_closed()
+
+
+def test_parse_connack_props_receive_maximum():
+    assert m.parse_connack_props(bytes.fromhex("00000622000a210014"), 5) == {0x22: 10, 0x21: 20}
+    assert m.parse_connack_props(bytes.fromhex("00000622000a210014"), 4) == {}
+    assert m.parse_connack_props(b"\x00\x00", 5) == {}
+    assert m.parse_connack_props(b"\x00\x00\x05\x21", 5) == {}
+
+
+async def test_session_v5_receive_maximum_and_quota_retry():
+    import struct
+
+    active = 0
+    peak = 0
+    calls = 0
+    refuse_count = 2
+
+    async def serve(r, w):
+        nonlocal active, peak, calls
+        try:
+            while True:
+                hdr, body = await m.read_packet(r)
+                kind = hdr & 0xF0
+                if kind == m.CONNECT:
+                    w.write(m.packet(m.CONNACK, bytes.fromhex("000003210002")))
+                elif kind == m.PUBLISH:
+                    msg = m.parse_publish(hdr, body, 5)
+                    calls += 1
+                    active += 1
+                    peak = max(peak, active)
+                    await asyncio.sleep(0.01)
+                    assert msg.packet_id is not None
+                    if calls <= refuse_count:
+                        active -= 1
+                        w.write(m.packet(m.PUBREC, struct.pack(">HB", msg.packet_id, m.RC_QUOTA_EXCEEDED)))
+                    else:
+                        w.write(m.build_ack(m.PUBREC, msg.packet_id))
+                elif kind == m.PUBREL:
+                    pid = struct.unpack(">H", body[:2])[0]
+                    active = max(0, active - 1)
+                    w.write(m.build_ack(m.PUBCOMP, pid))
+                elif kind == m.DISCONNECT:
+                    return
+                await w.drain()
+        except (asyncio.IncompleteReadError, ConnectionError, m.MqttError):
+            pass
+        finally:
+            w.close()
+
+    srv = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    s = m.MqttSession("v5-test", keepalive=0, version=5)
+    try:
+        await s.open("127.0.0.1", port)
+        assert s.receive_maximum == 2
+        await asyncio.gather(*(s.publish("t/q2", b"x", qos=2) for _ in range(6)))
+        assert peak <= 2
+        assert calls == 8  # 2 initial 0x97 refusals + 6 successful publishes
+
+        refuse_count = calls + 10
+        with pytest.raises(m.MqttError, match="rc=0x97") as err:
+            await s.publish("t/q2", b"x", qos=2)
+        assert err.value.code == m.RC_QUOTA_EXCEEDED
+    finally:
+        await s.close()
+        srv.close()
+        await srv.wait_closed()

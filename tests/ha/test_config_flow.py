@@ -122,3 +122,37 @@ async def test_options_flow_points_to_panel_and_changes_nothing(hass):
     assert res["type"] == "form" and res["description_placeholders"] == {"panel": "/unihome"}
     res = await flow.async_step_init({})
     assert res["type"] == "create_entry" and res["data"] == {"poll_interval": 30}
+
+
+async def test_cloud_qr_skips_broken_xiaomi_home_import(hass):
+    flow = make_flow(hass)
+
+    class _Acc:
+        client_id = "cid-1"
+        data = {}
+
+        async def async_import_xiaomi_home(self):
+            raise RuntimeError("corrupt storage")
+
+        async def async_login_start(self, region, method):
+            return {"flow_id": "f1", "qr_image_url": "https://example.invalid/qr.png", "url": "https://example.invalid"}
+
+    flow._login_client_id = "cid-1"
+    flow._login_account = _Acc()
+    res = await flow.async_step_cloud_qr()
+    assert res["type"] == "form" and res["step_id"] == "cloud_qr" and res["errors"] == {}
+
+
+async def test_cloud_qr_aborts_cleanly_when_core_missing(hass, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _fail_core(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "unihome.transports.cloud.account":
+            raise ImportError("missing unihome")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _fail_core)
+    res = await make_flow(hass).async_step_cloud_qr()
+    assert res == {"type": "abort", "reason": "core_missing"}
