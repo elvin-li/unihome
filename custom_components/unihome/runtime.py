@@ -96,7 +96,13 @@ class UniHomeRuntime:
         from unihome.platforms.esphome import EspHomeManager
 
         esp_opt = self.option("esphome") or {}
-        self.esphome = EspHomeManager(idle_ttl_s=float(esp_opt.get("idle_ttl_s") or 120.0))
+        self.esphome = EspHomeManager(
+            idle_ttl_s=float(esp_opt.get("idle_ttl_s") or 120.0),
+            persistent=bool(esp_opt.get("persistent", True)),
+        )
+        from .esphome_bridge import EspHomeHaBridge
+
+        self.esphome_bridge = EspHomeHaBridge(self)
         from .sgcc_hub import SgccHub
 
         self.sgcc = SgccHub(hass, self)
@@ -146,6 +152,33 @@ class UniHomeRuntime:
         self.supervisor.start()
         self.sgcc.start()
         self._spawn(self.notices.async_start())
+        self._spawn(self._async_start_esphome())
+
+    async def _async_start_esphome(self) -> None:
+        from .ecosystems import async_sync_esphome_specs
+
+        try:
+            try:
+                from homeassistant.components import zeroconf as ha_zc
+
+                zc = await ha_zc.async_get_instance(self.hass)
+                self.esphome.set_zeroconf_instance(zc)
+            except Exception:
+                pass
+            esp_opt = self.option("esphome") or {}
+            await async_sync_esphome_specs(
+                self.hass,
+                self.esphome,
+                yaml_dir=str(esp_opt.get("yaml_dir") or ""),
+                options=self.options,
+            )
+            for nid in self.esphome.node_ids():
+                self.esphome_bridge.sync_node_entities(nid, only_domain="update")
+            if self.esphome.persistent:
+                await self.esphome.start_persistent()
+            await self.esphome_bridge.async_refresh_versions()
+        except Exception as err:
+            _LOG.warning("ESPHome startup failed: %s", err)
 
     # ------------------------------------------------------------ cloud auth
 
@@ -304,6 +337,10 @@ class UniHomeRuntime:
             await self.notices.async_stop()
         except Exception:
             _LOG.debug("device notices did not stop cleanly")
+        try:
+            self.esphome_bridge.close()
+        except Exception:
+            _LOG.debug("esphome bridge did not close cleanly")
         try:
             await self.esphome.async_close()
         except Exception:

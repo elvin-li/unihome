@@ -6,7 +6,13 @@ import asyncio
 from collections.abc import Iterable
 from typing import Any
 
-from unihome.platforms.esphome import EspHomeManager, EspHomeNodeSpec, scan_yaml_dir
+from unihome.platforms.esphome import (
+    EspHomeManager,
+    EspHomeNodeSpec,
+    get_esphome_versions,
+    merge_esphome_specs,
+    scan_yaml_dir,
+)
 
 ECOSYSTEM_DOMAINS: dict[str, tuple[str, str]] = {
     "esphome": ("esphome", "ESPHome"),
@@ -28,12 +34,21 @@ def sync_esphome_specs(
     yaml_dir: str = "",
     *,
     yaml_specs: Iterable[EspHomeNodeSpec] | None = None,
+    options: dict[str, Any] | None = None,
 ) -> list[EspHomeNodeSpec]:
-    """Merge HA ESPHome config entries with optional local YAML specs and update *manager*."""
-    by_id: dict[str, EspHomeNodeSpec] = {}
-    specs_iter = scan_yaml_dir(yaml_dir) if yaml_specs is None else yaml_specs
-    for spec in specs_iter:
-        by_id[spec.node_id] = spec
+    """Merge HA ESPHome config/unihome nodes with local YAML specs and update *manager*."""
+    specs_list = list(scan_yaml_dir(yaml_dir) if yaml_specs is None else yaml_specs)
+    opts = dict(options or {})
+    if not opts and hass is not None:
+        try:
+            u_entries = hass.config_entries.async_entries("unihome")
+            if u_entries:
+                opts = dict(getattr(u_entries[0], "options", {}) or {})
+        except Exception:
+            pass
+
+    merged_list = merge_esphome_specs(opts, specs_list)
+    by_id: dict[str, EspHomeNodeSpec] = {s.node_id: s for s in merged_list}
 
     if hass is not None:
         try:
@@ -130,11 +145,15 @@ def _collect_ha_devices(hass: Any) -> dict[str, list[dict[str, Any]]]:
         matched_cat = ""
         matched_dom = ""
         matched_label = ""
-        for dom in domains:
-            if dom in ECOSYSTEM_DOMAINS:
-                matched_cat, matched_label = ECOSYSTEM_DOMAINS[dom]
-                matched_dom = dom
-                break
+        if any(ns == "unihome" and str(ident).startswith("esphome:") for ns, ident in dev.identifiers):
+            matched_cat, matched_label = ("esphome", "ESPHome")
+            matched_dom = "esphome"
+        else:
+            for dom in domains:
+                if dom in ECOSYSTEM_DOMAINS:
+                    matched_cat, matched_label = ECOSYSTEM_DOMAINS[dom]
+                    matched_dom = dom
+                    break
         if not matched_cat:
             continue
 
@@ -145,10 +164,22 @@ def _collect_ha_devices(hass: Any) -> dict[str, list[dict[str, Any]]]:
         ):
             continue
 
+        dev_mac = ""
+        for ns, ident in getattr(dev, "identifiers", ()) or ():
+            if ns == "unihome" and str(ident).startswith("esphome:"):
+                dev_mac = str(ident).split(":", 1)[1].strip().upper()
+                break
+        if not dev_mac:
+            for c_kind, c_val in getattr(dev, "connections", ()) or ():
+                if c_kind == "mac" and c_val:
+                    dev_mac = str(c_val).strip().upper()
+                    break
+
         name = dev.name_by_user or dev.name or dev.model or dev.id
         groups[matched_cat].append({
             "id": dev.id,
             "name": name,
+            "mac": dev_mac,
             "brand": matched_label,
             "domain": matched_dom,
             "manufacturer": dev.manufacturer or "",
@@ -184,19 +215,23 @@ def build_ecosystems_payload(
     options: dict[str, Any] | None = None,
     *,
     yaml_specs: Iterable[EspHomeNodeSpec] | None = None,
+    versions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble full UniHome Ecosystems payload (ESPHome nodes + HA multi-brand devices)."""
     esp_cfg = (options or {}).get("esphome") or {}
     haier_cfg = (options or {}).get("haier") or {}
     yaml_dir = str(esp_cfg.get("yaml_dir") or "")
-    sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs)
+    sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
     ha_groups = _collect_ha_devices(hass)
 
+    ha_esp_by_mac = {d["mac"].upper(): d for d in ha_groups["esphome"] if d.get("mac")}
     ha_esp_by_name = {d["name"].lower(): d for d in ha_groups["esphome"]}
     nodes = esphome_manager.snapshot_all()
     for node in nodes:
-        matched = ha_esp_by_name.get((node["friendly_name"] or "").lower()) or ha_esp_by_name.get(
-            (node["name"] or "").lower()
+        matched = (
+            ha_esp_by_mac.get((node.get("mac") or "").upper())
+            or ha_esp_by_name.get((node["friendly_name"] or "").lower())
+            or ha_esp_by_name.get((node["name"] or "").lower())
         )
         if matched is not None:
             node["ha_entities"] = matched["entities"]
@@ -209,7 +244,9 @@ def build_ecosystems_payload(
     return {
         "esphome": {
             "yaml_dir": yaml_dir,
+            "persistent": esphome_manager.persistent,
             "idle_ttl_s": esphome_manager.idle_ttl_s,
+            "versions": dict(versions or {}),
             "nodes": nodes,
         },
         "appliances": ha_groups["appliances"],
@@ -234,10 +271,16 @@ async def _scan_yaml_offload(hass: Any, yaml_dir: str) -> list[EspHomeNodeSpec]:
     return await asyncio.to_thread(scan_yaml_dir, yaml_dir)
 
 
-async def async_sync_esphome_specs(hass: Any, manager: EspHomeManager, yaml_dir: str = "") -> list[EspHomeNodeSpec]:
+async def async_sync_esphome_specs(
+    hass: Any,
+    manager: EspHomeManager,
+    yaml_dir: str = "",
+    *,
+    options: dict[str, Any] | None = None,
+) -> list[EspHomeNodeSpec]:
     """Non-blocking wrapper that scans YAML files in executor before reading HA registries."""
     yaml_specs = await _scan_yaml_offload(hass, yaml_dir)
-    return sync_esphome_specs(hass, manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs)
+    return sync_esphome_specs(hass, manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
 
 
 async def async_build_ecosystems_payload(
@@ -247,5 +290,14 @@ async def async_build_ecosystems_payload(
 ) -> dict[str, Any]:
     """Non-blocking wrapper that scans YAML files off the event loop."""
     yaml_dir = str(((options or {}).get("esphome") or {}).get("yaml_dir") or "")
-    yaml_specs = await _scan_yaml_offload(hass, yaml_dir)
-    return build_ecosystems_payload(hass, esphome_manager, options, yaml_specs=yaml_specs)
+    yaml_specs, versions = await asyncio.gather(
+        _scan_yaml_offload(hass, yaml_dir),
+        get_esphome_versions(),
+    )
+    return build_ecosystems_payload(
+        hass,
+        esphome_manager,
+        options,
+        yaml_specs=yaml_specs,
+        versions=versions,
+    )

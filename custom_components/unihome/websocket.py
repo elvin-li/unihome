@@ -636,20 +636,30 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict) -> None
 
 @websocket_api.websocket_command({
     vol.Required("type"): "unihome/esphome_action",
-    vol.Required("action"): vol.In(("connect", "disconnect", "switch", "save_config")),
+    vol.Required("action"): vol.In((
+        "connect",
+        "disconnect",
+        "switch",
+        "save_config",
+        "ota_update",
+        "upgrade_core",
+    )),
     vol.Optional("node_id", default=""): str,
     vol.Optional("entity", default="A1.开关"): str,
     vol.Optional("state"): bool,
     vol.Optional("yaml_dir", default=""): str,
     vol.Optional("idle_ttl_s"): vol.Any(int, float),
+    vol.Optional("persistent"): bool,
 })
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    """Control an ESPHome node on demand or save YAML directory settings."""
+    """Control an ESPHome node, save settings, OTA-flash firmware, or upgrade core."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
+    from unihome.platforms.esphome import ota_update_node, upgrade_esphome_core
+
     from .ecosystems import async_build_ecosystems_payload, async_sync_esphome_specs
 
     action = str(msg["action"])
@@ -661,10 +671,37 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
         if "idle_ttl_s" in msg:
             esp_opt["idle_ttl_s"] = max(10, min(3600, int(msg["idle_ttl_s"])))
             rt.esphome._idle_ttl_s = float(esp_opt["idle_ttl_s"])
+        if "persistent" in msg:
+            esp_opt["persistent"] = bool(msg["persistent"])
+            rt.esphome.persistent = bool(esp_opt["persistent"])
         hass.config_entries.async_update_entry(rt.entry, options={**rt.entry.options, "esphome": esp_opt})
+        await async_sync_esphome_specs(
+            hass,
+            rt.esphome,
+            yaml_dir=esp_opt["yaml_dir"],
+            options={**rt.options, "esphome": esp_opt},
+        )
+        if rt.esphome.persistent:
+            await rt.esphome.start_persistent()
         connection.send_result(
             msg["id"],
             await async_build_ecosystems_payload(hass, rt.esphome, {**rt.options, "esphome": esp_opt}),
+        )
+        return
+
+    if action == "upgrade_core":
+        res = await upgrade_esphome_core()
+        await rt.esphome_bridge.async_refresh_versions(force=True)
+        if not res.get("ok"):
+            connection.send_error(msg["id"], "upgrade_failed", str(res.get("error") or "upgrade failed"))
+            return
+        connection.send_result(
+            msg["id"],
+            {
+                "ok": True,
+                "result": res,
+                "payload": await async_build_ecosystems_payload(hass, rt.esphome, rt.options),
+            },
         )
         return
 
@@ -673,11 +710,26 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
         return
 
     try:
-        await async_sync_esphome_specs(hass, rt.esphome, yaml_dir=str((rt.option("esphome") or {}).get("yaml_dir") or ""))
+        esp_opt = rt.option("esphome") or {}
+        await async_sync_esphome_specs(
+            hass,
+            rt.esphome,
+            yaml_dir=str(esp_opt.get("yaml_dir") or ""),
+            options=rt.options,
+        )
         if action == "connect":
             node = await rt.esphome.connect(node_id)
         elif action == "disconnect":
             node = await rt.esphome.disconnect(node_id)
+        elif action == "ota_update":
+            spec = rt.esphome.get_spec(node_id)
+            if spec is None or not spec.yaml_path:
+                raise KeyError(f"yaml_path_missing:{node_id}")
+            res = await ota_update_node(spec.yaml_path, host=spec.host)
+            if not res.get("ok"):
+                raise RuntimeError(str(res.get("error") or "ota_failed"))
+            await rt.esphome_bridge.async_refresh_versions(force=True)
+            node = rt.esphome.snapshot_node(node_id)
         else:
             if "state" not in msg:
                 connection.send_error(msg["id"], "invalid_args", "state is required")

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import ipaddress
 import logging
+import os
 from pathlib import Path
 import re
 import time
@@ -158,39 +159,153 @@ class EspHomeNodeSpec:
     project: str = ""
     yaml_path: str = ""
     ha_entry_id: str = ""
+    mac: str = ""
 
 
 @dataclass(slots=True)
 class _NodeRuntime:
-    """Volatile connection state for an on-demand ESPHome client."""
+    """Volatile connection state for an ESPHome client."""
 
     spec: EspHomeNodeSpec
     client: Any = None
     entities: dict[int, dict[str, Any]] = field(default_factory=dict)
+    raw_infos: dict[int, Any] = field(default_factory=dict)
     states: dict[int, Any] = field(default_factory=dict)
+    raw_states: dict[int, Any] = field(default_factory=dict)
+    device_info: dict[str, Any] = field(default_factory=dict)
     connected: bool = False
     last_active: float = 0.0
     last_error: str = ""
+    reconnect_logic: Any = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
+class _SimpleReconnectLoop:
+    """Lightweight fallback reconnect runner when aioesphomeapi.ReconnectLogic is unavailable."""
+
+    def __init__(
+        self,
+        *,
+        client: Any,
+        on_connect: Callable[[], Any],
+        on_disconnect: Callable[[bool], Any],
+        on_connect_error: Callable[[Exception], Any] | None = None,
+        retry_delay_s: float = 5.0,
+    ) -> None:
+        self._client = client
+        self._on_connect = on_connect
+        self._on_disconnect = on_disconnect
+        self._on_connect_error = on_connect_error
+        self._retry_delay_s = max(0.05, float(retry_delay_s))
+        self._stopped = True
+        self._task: asyncio.Task[None] | None = None
+
+    async def start(self) -> None:
+        if not self._stopped:
+            return
+        self._stopped = False
+        self._task = asyncio.get_running_loop().create_task(self._run())
+
+    async def stop(self) -> None:
+        self._stopped = True
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        self._task = None
+        try:
+            await self._client.disconnect()
+        except Exception:
+            pass
+
+    async def _run(self) -> None:
+        while not self._stopped:
+            try:
+                await asyncio.wait_for(self._client.connect(login=True), timeout=CONNECT_TIMEOUT_S)
+                await self._on_connect()
+                # Wait until client disconnects or task is cancelled; test mocks may remain idle.
+                while not self._stopped and bool(getattr(self._client, "connected", True)):
+                    await asyncio.sleep(self._retry_delay_s)
+                if not self._stopped:
+                    await self._on_disconnect(False)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                if self._on_connect_error is not None:
+                    await self._on_connect_error(err)
+                try:
+                    await self._client.disconnect()
+                except Exception:
+                    pass
+                await asyncio.sleep(self._retry_delay_s)
+
+
 class EspHomeManager:
-    """Manage on-demand ESPHome connections and idle disconnects."""
+    """Manage persistent or on-demand ESPHome connections and idle disconnects."""
 
     def __init__(
         self,
         *,
         idle_ttl_s: float = DEFAULT_IDLE_TTL_S,
+        persistent: bool = False,
+        zeroconf_instance: Any = None,
         client_factory: Callable[[EspHomeNodeSpec], Any] | None = None,
+        reconnect_retry_s: float = 5.0,
     ) -> None:
         self._idle_ttl_s = max(10.0, float(idle_ttl_s))
+        self._persistent = bool(persistent)
+        self._zeroconf_instance = zeroconf_instance
         self._client_factory = client_factory
+        self._reconnect_retry_s = max(0.05, float(reconnect_retry_s))
         self._nodes: dict[str, _NodeRuntime] = {}
         self._reaper_task: asyncio.Task[None] | None = None
+        self._state_listeners: set[Callable[[str, int, Any], Any]] = set()
+        self._node_listeners: set[Callable[[str, bool], Any]] = set()
 
     @property
     def idle_ttl_s(self) -> float:
         return self._idle_ttl_s
+
+    @property
+    def persistent(self) -> bool:
+        return self._persistent
+
+    @persistent.setter
+    def persistent(self, value: bool) -> None:
+        self._persistent = bool(value)
+
+    def set_zeroconf_instance(self, instance: Any) -> None:
+        self._zeroconf_instance = instance
+
+    def add_state_listener(self, cb: Callable[[str, int, Any], Any]) -> Callable[[], None]:
+        """Register callback(node_id, key, raw_state) invoked on incoming ESPHome frames."""
+        self._state_listeners.add(cb)
+        return lambda: self._state_listeners.discard(cb)
+
+    def add_node_listener(self, cb: Callable[[str, bool], Any]) -> Callable[[], None]:
+        """Register callback(node_id, connected) invoked when a node connects or disconnects."""
+        self._node_listeners.add(cb)
+        return lambda: self._node_listeners.discard(cb)
+
+    def _emit_state(self, node_id: str, key: int, state: Any) -> None:
+        for cb in list(self._state_listeners):
+            try:
+                res = cb(node_id, key, state)
+                if asyncio.iscoroutine(res):
+                    asyncio.get_running_loop().create_task(res)
+            except Exception as err:
+                _LOG.debug("esphome state listener error for %s/%s: %s", node_id, key, err)
+
+    def _emit_node(self, node_id: str, connected: bool) -> None:
+        for cb in list(self._node_listeners):
+            try:
+                res = cb(node_id, connected)
+                if asyncio.iscoroutine(res):
+                    asyncio.get_running_loop().create_task(res)
+            except Exception as err:
+                _LOG.debug("esphome node listener error for %s: %s", node_id, err)
 
     def set_specs(self, specs: list[EspHomeNodeSpec]) -> None:
         """Replace known specs while keeping any still-valid live connections."""
@@ -205,19 +320,41 @@ class EspHomeManager:
         for nid in list(self._nodes):
             if nid not in seen:
                 cur = self._nodes.pop(nid, None)
-                if cur is not None and cur.client is not None:
-                    client = cur.client
-                    cur.client = None
-                    cur.connected = False
-                    try:
-                        loop = asyncio.get_running_loop()
-                    except RuntimeError:
-                        pass
-                    else:
+                if cur is None:
+                    continue
+                rl = cur.reconnect_logic
+                cur.reconnect_logic = None
+                client = cur.client
+                cur.client = None
+                cur.connected = False
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    pass
+                else:
+                    if rl is not None:
+                        loop.create_task(rl.stop())
+                    elif client is not None:
                         loop.create_task(client.disconnect())
 
     def node_ids(self) -> list[str]:
         return list(self._nodes)
+
+    def raw_infos(self, node_id: str) -> dict[int, Any]:
+        rt = self._nodes.get(node_id)
+        return dict(rt.raw_infos) if rt is not None else {}
+
+    def raw_states(self, node_id: str) -> dict[int, Any]:
+        rt = self._nodes.get(node_id)
+        return dict(rt.raw_states) if rt is not None else {}
+
+    def device_info(self, node_id: str) -> dict[str, Any]:
+        rt = self._nodes.get(node_id)
+        return dict(rt.device_info) if rt is not None else {}
+
+    def get_spec(self, node_id: str) -> EspHomeNodeSpec | None:
+        rt = self._nodes.get(node_id)
+        return rt.spec if rt is not None else None
 
     def _resolve_client(self, spec: EspHomeNodeSpec) -> Any:
         if self._client_factory is not None:
@@ -233,11 +370,144 @@ class EspHomeManager:
             noise_psk=spec.noise_psk,
         )
 
+    async def _populate_runtime(self, node_id: str, rt: _NodeRuntime, client: Any) -> None:
+        """Fetch device_info + entity list and subscribe to state updates."""
+        if callable(getattr(client, "device_info", None)):
+            try:
+                dinfo = await asyncio.wait_for(client.device_info(), timeout=CONNECT_TIMEOUT_S)
+                if dinfo is not None:
+                    rt.device_info = {
+                        "name": str(getattr(dinfo, "name", "") or ""),
+                        "friendly_name": str(getattr(dinfo, "friendly_name", "") or ""),
+                        "mac_address": str(getattr(dinfo, "mac_address", "") or ""),
+                        "esphome_version": str(getattr(dinfo, "esphome_version", "") or ""),
+                        "compilation_time": str(getattr(dinfo, "compilation_time", "") or ""),
+                        "model": str(getattr(dinfo, "model", "") or ""),
+                        "manufacturer": str(getattr(dinfo, "manufacturer", "") or ""),
+                        "project_name": str(getattr(dinfo, "project_name", "") or ""),
+                        "project_version": str(getattr(dinfo, "project_version", "") or ""),
+                        "suggested_area": str(getattr(dinfo, "suggested_area", "") or ""),
+                    }
+                    if not rt.spec.mac and rt.device_info["mac_address"]:
+                        rt.spec.mac = rt.device_info["mac_address"].upper()
+            except Exception as err:
+                _LOG.debug("device_info failed for %s: %s", node_id, err)
+
+        infos, _services = await asyncio.wait_for(
+            client.list_entities_services(),
+            timeout=CONNECT_TIMEOUT_S,
+        )
+        rt.client = client
+        rt.connected = True
+        rt.last_error = ""
+        rt.last_active = time.monotonic()
+        rt.entities.clear()
+        rt.raw_infos.clear()
+        for info in infos:
+            key = getattr(info, "key", None)
+            if key is None:
+                continue
+            ikey = int(key)
+            rt.raw_infos[ikey] = info
+            rt.entities[ikey] = {
+                "key": ikey,
+                "name": str(getattr(info, "name", "") or ""),
+                "object_id": str(getattr(info, "object_id", "") or ""),
+                "kind": type(info).__name__,
+            }
+
+        def _on_state(state: Any) -> None:
+            key = getattr(state, "key", None)
+            if key is not None:
+                ikey = int(key)
+                rt.raw_states[ikey] = state
+                rt.states[ikey] = getattr(state, "state", None)
+                rt.last_active = time.monotonic()
+                self._emit_state(node_id, ikey, state)
+
+        try:
+            client.subscribe_states(_on_state)
+        except Exception as err:
+            _LOG.debug("subscribe_states failed for %s: %s", node_id, err)
+
+    async def start_persistent(self) -> list[str]:
+        """Start persistent ReconnectLogic tasks for all configured non-fake nodes."""
+        if not self._persistent:
+            return []
+        started: list[str] = []
+        ReconnectLogic = None
+        try:
+            from aioesphomeapi import ReconnectLogic as _RL  # type: ignore[import-not-found]
+
+            ReconnectLogic = _RL
+        except ImportError:
+            ReconnectLogic = None
+
+        for node_id, rt in list(self._nodes.items()):
+            if rt.reconnect_logic is not None:
+                continue
+            if is_fake_ip(rt.spec.host):
+                rt.last_error = f"fake_ip_rejected:{rt.spec.host}"
+                continue
+            client = self._resolve_client(rt.spec)
+
+            async def _on_connect(_nid: str = node_id, _rt: _NodeRuntime = rt, _cli: Any = client) -> None:
+                async with _rt.lock:
+                    try:
+                        await self._populate_runtime(_nid, _rt, _cli)
+                    except Exception as err:
+                        _rt.last_error = str(err)
+                        _rt.connected = False
+                        raise
+                self._emit_node(_nid, True)
+
+            async def _on_disconnect(_expected: bool, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
+                _rt.connected = False
+                self._emit_node(_nid, False)
+
+            async def _on_connect_error(err: Exception, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
+                _rt.last_error = str(err)
+                _rt.connected = False
+                self._emit_node(_nid, False)
+
+            if ReconnectLogic is not None and hasattr(client, "zeroconf_manager"):
+                rl = ReconnectLogic(
+                    client=client,
+                    on_connect=_on_connect,
+                    on_disconnect=_on_disconnect,
+                    zeroconf_instance=self._zeroconf_instance,
+                    name=rt.spec.name or rt.spec.node_id,
+                    on_connect_error=_on_connect_error,
+                )
+            else:
+                rl = _SimpleReconnectLoop(
+                    client=client,
+                    on_connect=_on_connect,
+                    on_disconnect=_on_disconnect,
+                    on_connect_error=_on_connect_error,
+                    retry_delay_s=self._reconnect_retry_s,
+                )
+            rt.client = client
+            rt.reconnect_logic = rl
+            await rl.start()
+            started.append(node_id)
+        return started
+
     async def connect(self, node_id: str) -> dict[str, Any]:
-        """Connect to *node_id* on demand and load current entity metadata + states."""
+        """Connect to *node_id* on demand (or restart persistent connection) and load states."""
         rt = self._nodes.get(node_id)
         if rt is None:
             raise KeyError(f"unknown_esphome_node:{node_id}")
+        if rt.reconnect_logic is not None:
+            if rt.connected and rt.client is not None:
+                return self.snapshot_node(node_id)
+            rl = rt.reconnect_logic
+            rt.reconnect_logic = None
+            await rl.stop()
+            await self.start_persistent()
+            await asyncio.sleep(0.1)
+            return self.snapshot_node(node_id)
+
         async with rt.lock:
             rt.last_active = time.monotonic()
             if rt.connected and rt.client is not None:
@@ -251,10 +521,7 @@ class EspHomeManager:
             client = self._resolve_client(rt.spec)
             try:
                 await asyncio.wait_for(client.connect(login=True), timeout=CONNECT_TIMEOUT_S)
-                infos, _services = await asyncio.wait_for(
-                    client.list_entities_services(),
-                    timeout=CONNECT_TIMEOUT_S,
-                )
+                await self._populate_runtime(node_id, rt, client)
             except Exception as err:
                 rt.last_error = str(err)
                 try:
@@ -263,32 +530,7 @@ class EspHomeManager:
                     pass
                 raise
 
-            rt.client = client
-            rt.connected = True
-            rt.last_error = ""
-            rt.entities.clear()
-            for info in infos:
-                key = getattr(info, "key", None)
-                if key is None:
-                    continue
-                rt.entities[int(key)] = {
-                    "key": int(key),
-                    "name": str(getattr(info, "name", "") or ""),
-                    "object_id": str(getattr(info, "object_id", "") or ""),
-                    "kind": type(info).__name__,
-                }
-
-            def _on_state(state: Any) -> None:
-                key = getattr(state, "key", None)
-                if key is not None:
-                    rt.states[int(key)] = getattr(state, "state", None)
-                    rt.last_active = time.monotonic()
-
-            try:
-                client.subscribe_states(_on_state)
-            except Exception as err:
-                _LOG.debug("subscribe_states failed for %s: %s", node_id, err)
-
+            self._emit_node(node_id, True)
             # Brief yield so immediate state frames settle if client pushes synchronously/quickly.
             await asyncio.sleep(0.05)
             self._ensure_reaper()
@@ -299,6 +541,13 @@ class EspHomeManager:
         rt = self._nodes.get(node_id)
         if rt is None:
             raise KeyError(f"unknown_esphome_node:{node_id}")
+        rl = rt.reconnect_logic
+        rt.reconnect_logic = None
+        if rl is not None:
+            try:
+                await rl.stop()
+            except Exception as err:
+                _LOG.debug("esphome reconnect_logic stop %s failed: %s", node_id, err)
         async with rt.lock:
             client = rt.client
             rt.client = None
@@ -308,7 +557,18 @@ class EspHomeManager:
                     await client.disconnect()
                 except Exception as err:
                     _LOG.debug("esphome disconnect %s failed: %s", node_id, err)
+            self._emit_node(node_id, False)
             return self.snapshot_node(node_id)
+
+    async def _ensure_connected_for_cmd(self, node_id: str) -> _NodeRuntime:
+        rt = self._nodes.get(node_id)
+        if rt is None:
+            raise KeyError(f"unknown_esphome_node:{node_id}")
+        if not (rt.connected and rt.client is not None):
+            if rt.reconnect_logic is not None:
+                raise RuntimeError(f"esphome_node_disconnected:{node_id}")
+            await self.connect(node_id)
+        return rt
 
     async def set_switch(self, node_id: str, entity_name: str, state: bool) -> dict[str, Any]:
         """Toggle an allowed switch on *node_id* (auto-connecting on demand)."""
@@ -324,21 +584,57 @@ class EspHomeManager:
             )
             if target_key is None:
                 raise KeyError(f"switch_entity_missing:{entity_name}")
+            if rt.client is None or not rt.connected:
+                raise RuntimeError(f"esphome_node_disconnected:{node_id}")
             rt.client.switch_command(target_key, bool(state))
             rt.states[target_key] = bool(state)
             return self.snapshot_node(node_id)
 
+    async def send_switch(self, node_id: str, key: int, state: bool) -> None:
+        rt = await self._ensure_connected_for_cmd(node_id)
+        async with rt.lock:
+            rt.last_active = time.monotonic()
+            rt.client.switch_command(int(key), bool(state))
+
+    async def send_number(self, node_id: str, key: int, value: float) -> None:
+        rt = await self._ensure_connected_for_cmd(node_id)
+        async with rt.lock:
+            rt.last_active = time.monotonic()
+            rt.client.number_command(int(key), float(value))
+
+    async def send_button(self, node_id: str, key: int) -> None:
+        rt = await self._ensure_connected_for_cmd(node_id)
+        async with rt.lock:
+            rt.last_active = time.monotonic()
+            rt.client.button_command(int(key))
+
+    async def send_light(self, node_id: str, key: int, **kwargs: Any) -> None:
+        rt = await self._ensure_connected_for_cmd(node_id)
+        async with rt.lock:
+            rt.last_active = time.monotonic()
+            rt.client.light_command(int(key), **kwargs)
+
+    async def send_select(self, node_id: str, key: int, option: str) -> None:
+        rt = await self._ensure_connected_for_cmd(node_id)
+        async with rt.lock:
+            rt.last_active = time.monotonic()
+            rt.client.select_command(int(key), str(option))
+
     async def sweep_idle(self, now: float | None = None) -> list[str]:
-        """Disconnect any node whose last_active exceeds idle_ttl_s."""
+        """Disconnect any node whose last_active exceeds idle_ttl_s (unless persistent)."""
+        if self._persistent:
+            return []
         ts = time.monotonic() if now is None else now
         closed: list[str] = []
         for node_id, rt in list(self._nodes.items()):
-            if rt.connected and (ts - rt.last_active) >= self._idle_ttl_s:
+            if rt.connected and rt.reconnect_logic is None and (ts - rt.last_active) >= self._idle_ttl_s:
                 await self.disconnect(node_id)
                 closed.append(node_id)
         return closed
 
     def _ensure_reaper(self) -> None:
+        if self._persistent:
+            return
         if self._reaper_task is not None and not self._reaper_task.done():
             return
         try:
@@ -349,14 +645,14 @@ class EspHomeManager:
 
     async def _reaper_loop(self) -> None:
         try:
-            while any(rt.connected for rt in self._nodes.values()):
+            while not self._persistent and any(rt.connected for rt in self._nodes.values()):
                 await asyncio.sleep(min(30.0, self._idle_ttl_s / 2))
                 await self.sweep_idle()
         except asyncio.CancelledError:
             pass
 
     async def async_close(self) -> None:
-        """Stop background reaper and disconnect every open ESPHome client."""
+        """Stop background reaper, reconnect loops, and disconnect every open ESPHome client."""
         if self._reaper_task is not None and not self._reaper_task.done():
             self._reaper_task.cancel()
             try:
@@ -366,7 +662,7 @@ class EspHomeManager:
         self._reaper_task = None
         for node_id in list(self._nodes):
             rt = self._nodes.get(node_id)
-            if rt is not None and rt.connected:
+            if rt is not None and (rt.connected or rt.reconnect_logic is not None or rt.client is not None):
                 await self.disconnect(node_id)
 
     def snapshot_node(self, node_id: str) -> dict[str, Any]:
@@ -390,20 +686,114 @@ class EspHomeManager:
             if key is not None:
                 switches.append({"name": sw_name, "state": bool(rt.states.get(key, False))})
 
+        dinfo = rt.device_info
         return {
             "node_id": rt.spec.node_id,
             "name": rt.spec.name,
             "friendly_name": rt.spec.friendly_name,
             "host": rt.spec.host,
             "port": rt.spec.port,
+            "mac": rt.spec.mac or str(dinfo.get("mac_address") or "").upper(),
+            "esphome_version": str(dinfo.get("esphome_version") or ""),
+            "model": str(dinfo.get("model") or ""),
+            "manufacturer": str(dinfo.get("manufacturer") or ""),
             "project": rt.spec.project,
             "yaml_path": rt.spec.yaml_path,
             "ha_entry_id": rt.spec.ha_entry_id,
+            "persistent": self._persistent,
             "connected": rt.connected,
             "last_error": rt.last_error,
+            "entity_count": len(rt.entities),
             "metrics": metrics,
             "switches": switches,
         }
 
     def snapshot_all(self) -> list[dict[str, Any]]:
         return [self.snapshot_node(nid) for nid in self._nodes]
+
+
+def _norm_yaml_path(path: str | None) -> str:
+    p = str(path or "").strip()
+    return os.path.normpath(p) if p else ""
+
+
+def merge_esphome_specs(
+    options: dict[str, Any] | None,
+    yaml_specs: list[EspHomeNodeSpec],
+) -> list[EspHomeNodeSpec]:
+    """Merge HA-stored ESPHome node overrides with discovered YAML specs.
+
+    Configured values in ``options["esphome"]["nodes"]`` (such as live ``host``,
+    ``mac``, ``noise_psk``, ``password``, ``friendly_name``) override YAML defaults
+    and deduplicate matching YAML specs.
+    """
+    esp_opt = dict((options or {}).get("esphome") or {})
+    nodes_cfg = list(esp_opt.get("nodes") or [])
+
+    by_path: dict[str, EspHomeNodeSpec] = {}
+    by_id: dict[str, EspHomeNodeSpec] = {}
+    for ys in yaml_specs:
+        np = _norm_yaml_path(ys.yaml_path)
+        if np:
+            by_path[np] = ys
+        if ys.node_id:
+            by_id[ys.node_id] = ys
+        if ys.name:
+            by_id.setdefault(ys.name, ys)
+
+    claimed: set[int] = set()
+    merged: list[EspHomeNodeSpec] = []
+
+    for cfg in nodes_cfg:
+        if not isinstance(cfg, dict):
+            continue
+        cfg_path = _norm_yaml_path(cfg.get("yaml_path"))
+        cfg_nid = str(cfg.get("node_id") or "").strip()
+        cfg_name = str(cfg.get("name") or "").strip()
+        ys = by_path.get(cfg_path) or by_id.get(cfg_nid) or by_id.get(cfg_name)
+        if ys is not None:
+            claimed.add(id(ys))
+
+        node_id = cfg_nid or cfg_name or (ys.node_id if ys else "")
+        if not node_id:
+            continue
+        name = cfg_name or (ys.name if ys else node_id)
+        friendly_name = str(cfg.get("friendly_name") or (ys.friendly_name if ys else name)).strip()
+        host = str(cfg.get("host") or (ys.host if ys else "")).strip()
+        port = int(cfg.get("port") or (ys.port if ys else 6053) or 6053)
+        noise_psk = (
+            cfg.get("noise_psk")
+            if cfg.get("noise_psk") is not None
+            else (ys.noise_psk if ys else None)
+        )
+        password = str(
+            cfg.get("password")
+            if cfg.get("password") is not None
+            else (ys.password if ys else "")
+        )
+        project = str(cfg.get("project") or (ys.project if ys else ""))
+        yaml_path = str(cfg.get("yaml_path") or (ys.yaml_path if ys else ""))
+        ha_entry_id = str(cfg.get("ha_entry_id") or (ys.ha_entry_id if ys else ""))
+        mac = str(cfg.get("mac") or (ys.mac if ys else "")).strip().upper()
+
+        merged.append(
+            EspHomeNodeSpec(
+                node_id=node_id,
+                name=name,
+                friendly_name=friendly_name,
+                host=host,
+                port=port,
+                noise_psk=noise_psk,
+                password=password,
+                project=project,
+                yaml_path=yaml_path,
+                ha_entry_id=ha_entry_id,
+                mac=mac,
+            )
+        )
+
+    for ys in yaml_specs:
+        if id(ys) not in claimed:
+            merged.append(ys)
+
+    return merged

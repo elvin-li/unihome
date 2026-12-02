@@ -1,0 +1,694 @@
+"""HA entity & device bridge for persistent UniHome ESPHome nodes."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import os
+from typing import Any, Callable
+
+from homeassistant.components import binary_sensor as ha_binary_sensor
+from homeassistant.components import button as ha_button
+from homeassistant.components import light as ha_light
+from homeassistant.components import number as ha_number
+from homeassistant.components import select as ha_select
+from homeassistant.components import sensor as ha_sensor
+from homeassistant.components import switch as ha_switch
+from homeassistant.components import update as ha_update
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
+from homeassistant.components.button import ButtonEntity
+from homeassistant.components.light import (
+    ATTR_BRIGHTNESS,
+    ATTR_COLOR_TEMP_KELVIN,
+    ATTR_EFFECT,
+    ATTR_RGB_COLOR,
+    ColorMode,
+    LightEntity,
+    LightEntityFeature,
+)
+from homeassistant.components.number import NumberEntity, NumberMode
+from homeassistant.components.select import SelectEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.components.switch import SwitchEntity
+from homeassistant.components.update import UpdateDeviceClass, UpdateEntity, UpdateEntityFeature
+from homeassistant.const import EntityCategory
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity import Entity
+
+from unihome.platforms.esphome import (
+    EspHomeManager,
+    EspHomeNodeSpec,
+    get_esphome_versions,
+    is_fake_ip,
+    merge_esphome_specs,
+    ota_update_node,
+)
+
+from .const import DOMAIN
+
+__all__ = [
+    "EspHomeHaBridge",
+    "UniHomeEspBinarySensor",
+    "UniHomeEspButton",
+    "UniHomeEspLight",
+    "UniHomeEspNumber",
+    "UniHomeEspSelect",
+    "UniHomeEspSensor",
+    "UniHomeEspSwitch",
+    "UniHomeEspUpdate",
+    "async_setup_esphome_entities",
+    "esphome_kind_for_info",
+    "esphome_unique_id",
+    "merge_esphome_specs",
+]
+
+_LOG = logging.getLogger(__name__)
+
+_INFO_KIND_MAP: dict[str, tuple[str, str]] = {
+    "SensorInfo": ("sensor", "sensor"),
+    "TextSensorInfo": ("sensor", "text_sensor"),
+    "BinarySensorInfo": ("binary_sensor", "binary_sensor"),
+    "SwitchInfo": ("switch", "switch"),
+    "NumberInfo": ("number", "number"),
+    "ButtonInfo": ("button", "button"),
+    "LightInfo": ("light", "light"),
+    "SelectInfo": ("select", "select"),
+}
+
+_STATE_CLASS_INT_MAP: dict[int, str] = {
+    1: "measurement",
+    2: "total_increasing",
+    3: "total",
+    4: "measurement_angle",
+}
+
+_NUMBER_MODE_INT_MAP: dict[int, NumberMode] = {
+    0: NumberMode.AUTO,
+    1: NumberMode.BOX,
+    2: NumberMode.SLIDER,
+}
+
+
+def esphome_kind_for_info(info: Any) -> tuple[str, str] | None:
+    """Return ``(ha_domain, esp_kind)`` for an aioesphomeapi EntityInfo object."""
+    return _INFO_KIND_MAP.get(type(info).__name__)
+
+
+def esphome_unique_id(mac: str, esp_kind: str, name_or_obj: str) -> str:
+    """Return canonical HA entity unique_id matching migrated ESPHome entities."""
+    clean_mac = str(mac or "").strip().upper()
+    return f"esphome:{clean_mac}:{esp_kind}:{name_or_obj}"
+
+
+def _coerce_enum(enum_cls: Any, raw: Any) -> Any:
+    if enum_cls is None or raw in (None, ""):
+        return None
+    if isinstance(raw, str):
+        try:
+            return enum_cls(raw.lower())
+        except ValueError:
+            try:
+                return enum_cls(raw)
+            except ValueError:
+                return None
+    return None
+
+
+def _coerce_entity_category(raw: Any) -> EntityCategory | None:
+    if raw is None or raw == 0:
+        return None
+    if isinstance(raw, int):
+        if raw == 1:
+            return EntityCategory.CONFIG
+        if raw == 2:
+            return EntityCategory.DIAGNOSTIC
+        return None
+    name = str(getattr(raw, "name", raw) or "").lower()
+    if "config" in name:
+        return EntityCategory.CONFIG
+    if "diagnostic" in name:
+        return EntityCategory.DIAGNOSTIC
+    return None
+
+
+def _mireds_to_kelvin(mireds: float | None) -> int | None:
+    if not mireds or mireds <= 0:
+        return None
+    return max(1, int(round(1_000_000.0 / float(mireds))))
+
+
+def _kelvin_to_mireds(kelvin: float | None) -> float | None:
+    if not kelvin or kelvin <= 0:
+        return None
+    return round(1_000_000.0 / float(kelvin), 2)
+
+
+class _UniHomeEspEntity(Entity):
+    """Base mixin shared by all bridged ESPHome HA entities."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    def __init__(
+        self,
+        bridge: EspHomeHaBridge,
+        node_id: str,
+        mac: str,
+        info: Any,
+        esp_kind: str,
+    ) -> None:
+        self._bridge = bridge
+        self._node_id = node_id
+        self._mac = mac.upper()
+        self._info = info
+        self._key = int(getattr(info, "key"))
+        self._esp_kind = esp_kind
+        self._attr_name = str(getattr(info, "name", "") or f"{esp_kind}_{self._key}")
+        self._attr_unique_id = esphome_unique_id(self._mac, esp_kind, self._attr_name)
+        icon = str(getattr(info, "icon", "") or "").strip()
+        if icon:
+            self._attr_icon = icon
+        self._attr_entity_category = _coerce_entity_category(getattr(info, "entity_category", None))
+        self._attr_entity_registry_enabled_default = not bool(
+            getattr(info, "disabled_by_default", False)
+        )
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return self._bridge.build_device_info(self._node_id, self._mac)
+
+    def _raw_state(self) -> Any:
+        return self._bridge.manager.raw_states(self._node_id).get(self._key)
+
+    @property
+    def available(self) -> bool:
+        if not self._bridge.is_node_connected(self._node_id):
+            return False
+        st = self._raw_state()
+        if st is not None and bool(getattr(st, "missing_state", False)):
+            return False
+        return True
+
+    def notify_state(self) -> None:
+        if self.hass is not None:
+            self.async_write_ha_state()
+
+
+class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
+    """Bridged ESPHome numeric or text sensor."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        is_text = esp_kind == "text_sensor"
+        self._is_text = is_text
+        self._attr_device_class = _coerce_enum(SensorDeviceClass, getattr(info, "device_class", None))
+        if not is_text:
+            unit = str(getattr(info, "unit_of_measurement", "") or "").strip()
+            self._attr_native_unit_of_measurement = unit or None
+            dec = getattr(info, "accuracy_decimals", None)
+            if isinstance(dec, int) and not isinstance(dec, bool) and 0 <= dec <= 6:
+                self._attr_suggested_display_precision = dec
+            sc = getattr(info, "state_class", None)
+            if isinstance(sc, int) and sc in _STATE_CLASS_INT_MAP:
+                self._attr_state_class = _coerce_enum(SensorStateClass, _STATE_CLASS_INT_MAP[sc])
+            elif sc not in (None, 0, ""):
+                self._attr_state_class = _coerce_enum(SensorStateClass, str(getattr(sc, "name", sc)))
+            self._attr_force_update = bool(getattr(info, "force_update", False))
+
+    @property
+    def native_value(self) -> Any:
+        st = self._raw_state()
+        if st is None or bool(getattr(st, "missing_state", False)):
+            return None
+        val = getattr(st, "state", None)
+        if isinstance(val, float) and math.isnan(val):
+            return None
+        if isinstance(val, str) and len(val) > 255:
+            return val[:252] + "..."
+        return val
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        st = self._raw_state()
+        val = getattr(st, "state", None) if st is not None else None
+        if isinstance(val, str) and len(val) > 255:
+            return {"full_value": val}
+        return None
+
+
+class UniHomeEspBinarySensor(_UniHomeEspEntity, BinarySensorEntity):
+    """Bridged ESPHome binary sensor."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        self._attr_device_class = _coerce_enum(BinarySensorDeviceClass, getattr(info, "device_class", None))
+
+    @property
+    def is_on(self) -> bool | None:
+        st = self._raw_state()
+        if st is None or bool(getattr(st, "missing_state", False)):
+            return None
+        val = getattr(st, "state", None)
+        return None if val is None else bool(val)
+
+
+class UniHomeEspSwitch(_UniHomeEspEntity, SwitchEntity):
+    """Bridged ESPHome switch."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        dc_cls = getattr(ha_switch, "SwitchDeviceClass", None)
+        self._attr_device_class = _coerce_enum(dc_cls, getattr(info, "device_class", None))
+        self._attr_assumed_state = bool(getattr(info, "assumed_state", False))
+
+    @property
+    def is_on(self) -> bool | None:
+        st = self._raw_state()
+        if st is None or bool(getattr(st, "missing_state", False)):
+            return None
+        val = getattr(st, "state", None)
+        return None if val is None else bool(val)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_switch(self._node_id, self._key, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_switch(self._node_id, self._key, False)
+
+
+class UniHomeEspNumber(_UniHomeEspEntity, NumberEntity):
+    """Bridged ESPHome number entity."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        self._attr_native_min_value = float(getattr(info, "min_value", 0.0) or 0.0)
+        max_v = getattr(info, "max_value", 100.0)
+        self._attr_native_max_value = float(100.0 if max_v is None else max_v)
+        step = float(getattr(info, "step", 1.0) or 1.0)
+        self._attr_native_step = step if step > 0 else 1.0
+        unit = str(getattr(info, "unit_of_measurement", "") or "").strip()
+        self._attr_native_unit_of_measurement = unit or None
+        dc_cls = getattr(ha_number, "NumberDeviceClass", None)
+        self._attr_device_class = _coerce_enum(dc_cls, getattr(info, "device_class", None))
+        raw_mode = getattr(info, "mode", 0)
+        if isinstance(raw_mode, int):
+            self._attr_mode = _NUMBER_MODE_INT_MAP.get(raw_mode, NumberMode.AUTO)
+        else:
+            self._attr_mode = _coerce_enum(NumberMode, str(getattr(raw_mode, "name", raw_mode))) or NumberMode.AUTO
+
+    @property
+    def native_value(self) -> float | None:
+        st = self._raw_state()
+        if st is None or bool(getattr(st, "missing_state", False)):
+            return None
+        val = getattr(st, "state", None)
+        if val is None:
+            return None
+        fval = float(val)
+        return None if math.isnan(fval) else fval
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._bridge.manager.send_number(self._node_id, self._key, float(value))
+
+
+class UniHomeEspButton(_UniHomeEspEntity, ButtonEntity):
+    """Bridged ESPHome button entity."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        dc_cls = getattr(ha_button, "ButtonDeviceClass", None)
+        self._attr_device_class = _coerce_enum(dc_cls, getattr(info, "device_class", None))
+
+    @property
+    def available(self) -> bool:
+        return self._bridge.is_node_connected(self._node_id)
+
+    async def async_press(self) -> None:
+        await self._bridge.manager.send_button(self._node_id, self._key)
+
+
+class UniHomeEspSelect(_UniHomeEspEntity, SelectEntity):
+    """Bridged ESPHome select entity."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        self._attr_options = [str(o) for o in (getattr(info, "options", None) or [])]
+
+    @property
+    def current_option(self) -> str | None:
+        st = self._raw_state()
+        if st is None or bool(getattr(st, "missing_state", False)):
+            return None
+        val = getattr(st, "state", None)
+        return None if val is None else str(val)
+
+    async def async_select_option(self, option: str) -> None:
+        await self._bridge.manager.send_select(self._node_id, self._key, option)
+
+
+class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
+    """Bridged ESPHome light entity."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        modes = self._map_color_modes(getattr(info, "supported_color_modes", None) or [])
+        self._attr_supported_color_modes = modes
+        effects = [str(e) for e in (getattr(info, "effects", None) or []) if str(e)]
+        self._attr_effect_list = effects or None
+        if effects:
+            self._attr_supported_features = LightEntityFeature.EFFECT
+        min_k = _mireds_to_kelvin(getattr(info, "max_mireds", None))
+        max_k = _mireds_to_kelvin(getattr(info, "min_mireds", None))
+        if min_k:
+            self._attr_min_color_temp_kelvin = min_k
+        if max_k:
+            self._attr_max_color_temp_kelvin = max_k
+
+    @staticmethod
+    def _map_color_modes(raw_modes: list[Any]) -> set[ColorMode]:
+        out: set[ColorMode] = set()
+        for m in raw_modes:
+            val = int(m) if isinstance(m, int) else -1
+            name = str(getattr(m, "name", m) or "").upper()
+            if val in (35, 39, 47, 51) or "RGB" in name:
+                out.add(ColorMode.RGB)
+            elif val in (11, 19) or "COLOR_TEMP" in name:
+                out.add(ColorMode.COLOR_TEMP)
+            elif val == 7 or name == "WHITE":
+                out.add(ColorMode.WHITE)
+            elif val in (2, 3) or "BRIGHTNESS" in name:
+                out.add(ColorMode.BRIGHTNESS)
+            elif val == 1 or "ON_OFF" in name or "ONOFF" in name:
+                out.add(ColorMode.ONOFF)
+        if len(out) > 1:
+            out.discard(ColorMode.ONOFF)
+            out.discard(ColorMode.BRIGHTNESS)
+        if not out:
+            out.add(ColorMode.ONOFF)
+        return out
+
+    @property
+    def color_mode(self) -> ColorMode:
+        st = self._raw_state()
+        raw_cm = getattr(st, "color_mode", None) if st is not None else None
+        if raw_cm is not None:
+            mapped = self._map_color_modes([raw_cm])
+            for cm in mapped:
+                if cm in self._attr_supported_color_modes:
+                    return cm
+        return next(iter(self._attr_supported_color_modes), ColorMode.ONOFF)
+
+    @property
+    def is_on(self) -> bool | None:
+        st = self._raw_state()
+        if st is None:
+            return None
+        val = getattr(st, "state", None)
+        return None if val is None else bool(val)
+
+    @property
+    def brightness(self) -> int | None:
+        if self._attr_supported_color_modes == {ColorMode.ONOFF}:
+            return None
+        st = self._raw_state()
+        b = getattr(st, "brightness", None) if st is not None else None
+        if b is None or (isinstance(b, float) and math.isnan(b)):
+            return None
+        return max(0, min(255, int(round(float(b) * 255.0))))
+
+    @property
+    def rgb_color(self) -> tuple[int, int, int] | None:
+        st = self._raw_state()
+        if st is None:
+            return None
+        r = getattr(st, "red", None)
+        g = getattr(st, "green", None)
+        b = getattr(st, "blue", None)
+        if r is None or g is None or b is None:
+            return None
+        return (
+            max(0, min(255, int(round(float(r) * 255.0)))),
+            max(0, min(255, int(round(float(g) * 255.0)))),
+            max(0, min(255, int(round(float(b) * 255.0)))),
+        )
+
+    @property
+    def color_temp_kelvin(self) -> int | None:
+        st = self._raw_state()
+        ct = getattr(st, "color_temperature", None) if st is not None else None
+        return _mireds_to_kelvin(ct)
+
+    @property
+    def effect(self) -> str | None:
+        st = self._raw_state()
+        eff = getattr(st, "effect", None) if st is not None else None
+        return str(eff) if eff else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        cmd: dict[str, Any] = {"state": True}
+        if ATTR_BRIGHTNESS in kwargs:
+            cmd["brightness"] = max(0.0, min(1.0, float(kwargs[ATTR_BRIGHTNESS]) / 255.0))
+        if ATTR_RGB_COLOR in kwargs:
+            r, g, b = kwargs[ATTR_RGB_COLOR]
+            cmd["rgb"] = (float(r) / 255.0, float(g) / 255.0, float(b) / 255.0)
+        if ATTR_COLOR_TEMP_KELVIN in kwargs:
+            mireds = _kelvin_to_mireds(kwargs[ATTR_COLOR_TEMP_KELVIN])
+            if mireds is not None:
+                cmd["color_temperature"] = mireds
+        if ATTR_EFFECT in kwargs:
+            cmd["effect"] = str(kwargs[ATTR_EFFECT])
+        await self._bridge.manager.send_light(self._node_id, self._key, **cmd)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_light(self._node_id, self._key, state=False)
+
+
+class UniHomeEspUpdate(UpdateEntity):
+    """Firmware OTA update entity for an ESPHome node."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_device_class = UpdateDeviceClass.FIRMWARE
+    _attr_name = "Firmware"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str) -> None:
+        self._bridge = bridge
+        self._node_id = node_id
+        self._mac = mac.upper()
+        self._attr_unique_id = esphome_unique_id(self._mac, "update", "firmware")
+        self._attr_in_progress = False
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return self._bridge.build_device_info(self._node_id, self._mac)
+
+    @property
+    def supported_features(self) -> UpdateEntityFeature:
+        spec = self._bridge.manager.get_spec(self._node_id)
+        if spec is not None and spec.yaml_path and os.path.isfile(spec.yaml_path):
+            return UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
+        return UpdateEntityFeature(0)
+
+    @property
+    def available(self) -> bool:
+        return self._bridge.is_node_connected(self._node_id)
+
+    @property
+    def installed_version(self) -> str | None:
+        dinfo = self._bridge.manager.device_info(self._node_id)
+        ver = str(dinfo.get("esphome_version") or "").strip()
+        return ver or None
+
+    @property
+    def latest_version(self) -> str | None:
+        cli_ver = str(self._bridge.latest_cli_version or "").strip()
+        return cli_ver or self.installed_version
+
+    def notify_state(self) -> None:
+        if self.hass is not None:
+            self.async_write_ha_state()
+
+    async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
+        spec = self._bridge.manager.get_spec(self._node_id)
+        if spec is None or not spec.yaml_path:
+            raise HomeAssistantError(f"Missing YAML config for ESPHome node {self._node_id}")
+        self._attr_in_progress = True
+        self.notify_state()
+        try:
+            res = await ota_update_node(spec.yaml_path, host=spec.host)
+            if not res.get("ok"):
+                raise HomeAssistantError(str(res.get("error") or "ESPHome OTA failed"))
+            await self._bridge.async_refresh_versions(force=True)
+        finally:
+            self._attr_in_progress = False
+            self.notify_state()
+
+
+_ENTITY_CLASS_MAP: dict[str, type[_UniHomeEspEntity]] = {
+    "sensor": UniHomeEspSensor,
+    "binary_sensor": UniHomeEspBinarySensor,
+    "switch": UniHomeEspSwitch,
+    "number": UniHomeEspNumber,
+    "button": UniHomeEspButton,
+    "light": UniHomeEspLight,
+    "select": UniHomeEspSelect,
+}
+
+
+class EspHomeHaBridge:
+    """Connect `EspHomeManager` state streams to dynamic Home Assistant entities."""
+
+    def __init__(self, runtime: Any) -> None:
+        self._rt = runtime
+        self._manager: EspHomeManager = runtime.esphome
+        self._adders: dict[str, Callable[[list[Entity]], None]] = {}
+        self._added_uids: set[str] = set()
+        self._entities_by_key: dict[tuple[str, int], _UniHomeEspEntity] = {}
+        self._entities_by_node: dict[str, list[Entity]] = {}
+        self._update_entities: dict[str, UniHomeEspUpdate] = {}
+        self._latest_cli_version: str = ""
+        self._unsub_state = self._manager.add_state_listener(self._on_state_frame)
+        self._unsub_node = self._manager.add_node_listener(self._on_node_state)
+
+    @property
+    def manager(self) -> EspHomeManager:
+        return self._manager
+
+    @property
+    def latest_cli_version(self) -> str:
+        return self._latest_cli_version
+
+    def is_node_connected(self, node_id: str) -> bool:
+        try:
+            snap = self._manager.snapshot_node(node_id)
+            return bool(snap.get("connected"))
+        except KeyError:
+            return False
+
+    def build_device_info(self, node_id: str, mac: str) -> DeviceInfo:
+        spec = self._manager.get_spec(node_id)
+        dinfo = self._manager.device_info(node_id)
+        clean_mac = (mac or (spec.mac if spec else "") or str(dinfo.get("mac_address") or "")).strip().upper()
+        name = (
+            str(dinfo.get("friendly_name") or "").strip()
+            or (spec.friendly_name if spec else "")
+            or (spec.name if spec else node_id)
+        )
+        kw: dict[str, Any] = {
+            "identifiers": {(DOMAIN, f"esphome:{clean_mac}" if clean_mac else f"esphome:{node_id}")},
+            "name": name,
+            "manufacturer": str(dinfo.get("manufacturer") or "Espressif / ESPHome"),
+            "model": str(dinfo.get("model") or (spec.project if spec else "") or "ESPHome Node"),
+        }
+        if len(clean_mac) == 17 and clean_mac.count(":") == 5:
+            kw["connections"] = {("mac", clean_mac.lower())}
+        sw = str(dinfo.get("esphome_version") or "").strip()
+        if sw:
+            kw["sw_version"] = sw
+        if spec is not None and spec.host and not is_fake_ip(spec.host):
+            kw["configuration_url"] = f"http://{spec.host}"
+        if dinfo.get("suggested_area"):
+            kw["suggested_area"] = str(dinfo["suggested_area"])
+        return DeviceInfo(**kw)
+
+    async def async_refresh_versions(self, force: bool = False) -> None:
+        try:
+            vers = await get_esphome_versions(force=force)
+            self._latest_cli_version = str(vers.get("cli_version") or "")
+            for ent in self._update_entities.values():
+                ent.notify_state()
+        except Exception as err:
+            _LOG.debug("ESPHome version check failed: %s", err)
+
+    def register_platform(self, domain: str, async_add_entities: Callable[[list[Entity]], None]) -> None:
+        """Register an entity adder for *domain* and flush any already-known nodes."""
+        self._adders[domain] = async_add_entities
+        for node_id in self._manager.node_ids():
+            self.sync_node_entities(node_id, only_domain=domain)
+
+    def sync_node_entities(self, node_id: str, *, only_domain: str | None = None) -> int:
+        """Create and register any newly discovered HA entities for *node_id*."""
+        spec = self._manager.get_spec(node_id)
+        dinfo = self._manager.device_info(node_id)
+        mac = (
+            (spec.mac if spec else "")
+            or str(dinfo.get("mac_address") or "")
+            or node_id
+        ).strip().upper()
+
+        to_add: dict[str, list[Entity]] = {}
+
+        if only_domain in (None, "update") and "update" in self._adders and node_id not in self._update_entities:
+            upd = UniHomeEspUpdate(self, node_id, mac)
+            if upd.unique_id not in self._added_uids:
+                self._added_uids.add(upd.unique_id)
+                self._update_entities[node_id] = upd
+                self._entities_by_node.setdefault(node_id, []).append(upd)
+                to_add.setdefault("update", []).append(upd)
+
+        raw_infos = self._manager.raw_infos(node_id)
+        for key, info in raw_infos.items():
+            mapping = esphome_kind_for_info(info)
+            if mapping is None:
+                continue
+            domain, esp_kind = mapping
+            if only_domain is not None and domain != only_domain:
+                continue
+            if domain not in self._adders:
+                continue
+            cls = _ENTITY_CLASS_MAP.get(domain)
+            if cls is None:
+                continue
+            name = str(getattr(info, "name", "") or f"{esp_kind}_{key}")
+            uid = esphome_unique_id(mac, esp_kind, name)
+            if uid in self._added_uids:
+                continue
+            ent = cls(self, node_id, mac, info, esp_kind)
+            self._added_uids.add(uid)
+            self._entities_by_key[(node_id, int(key))] = ent
+            self._entities_by_node.setdefault(node_id, []).append(ent)
+            to_add.setdefault(domain, []).append(ent)
+
+        added_total = 0
+        for domain, ents in to_add.items():
+            adder = self._adders.get(domain)
+            if adder is not None and ents:
+                adder(ents)
+                added_total += len(ents)
+        return added_total
+
+    def _on_state_frame(self, node_id: str, key: int, _state: Any) -> None:
+        ent = self._entities_by_key.get((node_id, int(key)))
+        if ent is not None:
+            ent.notify_state()
+
+    def _on_node_state(self, node_id: str, connected: bool) -> None:
+        if connected:
+            self.sync_node_entities(node_id)
+        for ent in list(self._entities_by_node.get(node_id, ())):
+            if hasattr(ent, "notify_state"):
+                ent.notify_state()
+
+    def close(self) -> None:
+        self._unsub_state()
+        self._unsub_node()
+        self._adders.clear()
+
+
+async def async_setup_esphome_entities(
+    hass: Any,
+    entry: Any,
+    async_add_entities: Callable[[list[Entity]], None],
+    domain: str,
+) -> None:
+    """Hook called by each HA platform's `async_setup_entry` to bridge ESPHome."""
+    entry_id = getattr(entry, "entry_id", None)
+    if hass is None or not entry_id:
+        return
+    rt = (getattr(hass, "data", None) or {}).get(DOMAIN, {}).get(entry_id)
+    bridge = getattr(rt, "esphome_bridge", None)
+    if bridge is not None:
+        bridge.register_platform(domain, async_add_entities)

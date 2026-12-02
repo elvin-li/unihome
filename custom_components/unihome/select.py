@@ -22,3 +22,6 @@ class UniHomeSelect(UniHomeEntity, SelectEntity):
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     await async_setup_platform_entities(hass, entry, async_add_entities, "select", UniHomeSelect)
+    from .esphome_bridge import async_setup_esphome_entities
+
+    await async_setup_esphome_entities(hass, entry, async_add_entities, "select")

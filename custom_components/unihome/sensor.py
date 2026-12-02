@@ -44,17 +44,33 @@ class UniHomeSensor(UniHomeEntity, SensorEntity):
         if self._enum:
             lbl = self.label_of("value", v)
             if lbl is not None:
-                return lbl
-            if isinstance(v, bool):
+                v = lbl
+            elif isinstance(v, bool):
                 lbl = self.label_of("value", int(v))
                 if lbl is not None:
-                    return lbl
-            s = str(v)
-            opts = self.options
-            if opts and s not in opts:
-                return None
-            return s
+                    v = lbl
+                else:
+                    s = str(v)
+                    opts = self.options
+                    if opts and s not in opts:
+                        return None
+                    v = s
+            else:
+                s = str(v)
+                opts = self.options
+                if opts and s not in opts:
+                    return None
+                v = s
+        if isinstance(v, str) and len(v) > 255:
+            return v[:252] + "..."
         return v
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        v = self.pv()
+        if isinstance(v, str) and len(v) > 255:
+            return {"full_value": v}
+        return None
 
 
 class UniHomeBinaryText(UniHomeEntity, SensorEntity):
@@ -159,3 +175,6 @@ def _factory(rt, info, desc, use_device_name=False):
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     await async_setup_platform_entities(hass, entry, async_add_entities, "sensor", _factory)
+    from .esphome_bridge import async_setup_esphome_entities
+
+    await async_setup_esphome_entities(hass, entry, async_add_entities, "sensor")
