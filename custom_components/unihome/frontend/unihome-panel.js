@@ -136,154 +136,128 @@ const LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"];
 const HISTORY = 60;
 
 const CSS = `
-:host{display:block;min-height:100vh;color-scheme:light dark;container-type:inline-size;
- --uh-s0:var(--primary-background-color,light-dark(#f6f7f9,#121417));--uh-s1:var(--ha-card-background,var(--card-background-color,light-dark(#fff,#1b1e23)));--uh-s2:var(--secondary-background-color,light-dark(#eef1f6,#252a32));
- --uh-card:var(--uh-s1);--uh-radius:var(--ha-card-border-radius,14px);--uh-div:var(--divider-color,light-dark(rgba(0,0,0,.09),rgba(255,255,255,.1)));
- --uh-pri:var(--primary-color,#03a9f4);--uh-sec:var(--secondary-text-color,#727272);--uh-ok:var(--success-color,#43a047);--uh-warn:var(--warning-color,#ffa600);--uh-err:var(--error-color,#db4437);
- --uh-soft:color-mix(in srgb,var(--uh-pri) 12%,transparent);--uh-elev:0 2px 10px color-mix(in srgb,var(--primary-text-color,#212121) 8%,transparent);
- background:var(--uh-s0);color:var(--primary-text-color,light-dark(#1e2329,#eef1f4));font-family:var(--paper-font-body1_-_font-family,Roboto,"Noto Sans SC","PingFang SC",sans-serif)}
-@media (prefers-color-scheme:dark){:host{--uh-s0:var(--primary-background-color,#121417);--uh-s1:var(--ha-card-background,var(--card-background-color,#1b1e23));--uh-s2:var(--secondary-background-color,#252a32);--uh-div:var(--divider-color,rgba(255,255,255,.1));color:var(--primary-text-color,#eef1f4)}}
-*{box-sizing:border-box}a{color:var(--uh-pri)}:is(button,input,select,textarea,a):focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}
+:host{display:block;min-height:100vh;color-scheme:light dark;container-type:inline-size;scrollbar-gutter:stable;
+ --uh-s0:var(--primary-background-color,light-dark(#f4f6f9,#101318));--uh-s1:var(--ha-card-background,var(--card-background-color,light-dark(#fff,#191d24)));--uh-s2:var(--secondary-background-color,light-dark(#eaeef4,#222731));
+ --uh-card:var(--uh-s1);--uh-radius:var(--ha-card-border-radius,16px);--uh-div:var(--divider-color,light-dark(rgba(15,23,42,.1),rgba(241,245,249,.12)));--uh-bdr:light-dark(rgba(15,23,42,.26),rgba(241,245,249,.26));
+ --uh-pri:var(--primary-color,light-dark(#0277bd,#38bdf8));--uh-sec:var(--secondary-text-color,light-dark(#525e6b,#9aa5b4));--uh-ok:var(--success-color,light-dark(#2e7d32,#4ade80));--uh-warn:var(--warning-color,light-dark(#9a5b00,#fbbf24));--uh-err:var(--error-color,light-dark(#c62828,#f87171));
+ --uh-soft:color-mix(in oklab,var(--uh-pri) 12%,transparent);--uh-okb:color-mix(in oklab,var(--uh-ok) 14%,transparent);--uh-warnb:color-mix(in oklab,var(--uh-warn) 16%,transparent);--uh-errb:color-mix(in oklab,var(--uh-err) 14%,transparent);
+ --uh-elev:light-dark(0 2px 10px rgba(15,23,42,.08),0 2px 10px rgba(0,0,0,.35));--uh-sh:var(--ha-card-box-shadow,light-dark(0 1px 3px rgba(15,23,42,.05),0 6px 18px -6px rgba(15,23,42,.07),none));
+ background:var(--uh-s0);color:var(--primary-text-color,light-dark(#1a202c,#eef1f4));font-family:var(--paper-font-body1_-_font-family,Roboto,"Noto Sans SC","PingFang SC",sans-serif)}
+@media (prefers-color-scheme:dark){:host{--uh-s0:var(--primary-background-color,#101318);--uh-s1:var(--ha-card-background,var(--card-background-color,#191d24));--uh-s2:var(--secondary-background-color,#222731);--uh-div:var(--divider-color,rgba(241,245,249,.12));--uh-bdr:rgba(241,245,249,.26);color:var(--primary-text-color,#eef1f4)}}
+*{box-sizing:border-box}a{color:var(--uh-pri)}:is(button,input,select,textarea,a,summary):focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}
 .mdi{fill:currentColor;flex:none;vertical-align:middle}
-header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;height:var(--header-height,56px);padding:0 12px;background:var(--app-header-background-color,var(--uh-pri));color:var(--app-header-text-color,#fff);border-bottom:var(--app-header-border-bottom,none)}
-header h1{font-size:20px;font-weight:500;margin:0 8px 0 4px;white-space:nowrap;letter-spacing:-.01em}header .sub{opacity:.8;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}header .sp{flex:1}
+header{position:sticky;top:0;z-index:4;display:flex;align-items:center;gap:8px;height:var(--header-height,56px);padding:0 16px;background:var(--app-header-background-color,color-mix(in oklab,var(--uh-pri) 92%,var(--uh-s0)));backdrop-filter:blur(12px);color:var(--app-header-text-color,#fff);border-bottom:var(--app-header-border-bottom,1px solid color-mix(in oklab,var(--uh-div) 60%,transparent))}
+header h1{font-size:19px;font-weight:600;margin:0 8px 0 4px;white-space:nowrap;letter-spacing:-.015em}header .sub{opacity:.85;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}header .sp{flex:1}
 .ib{background:none;border:0;color:inherit;width:40px;height:40px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .15s}.ib:hover{background:rgba(127,127,127,.18)}
-nav,.logs{scrollbar-color:color-mix(in srgb,var(--uh-sec) 45%,transparent) transparent;scrollbar-width:thin}
-nav{position:sticky;top:var(--header-height,56px);z-index:2;display:flex;gap:4px;overflow-x:auto;padding:6px 12px;background:color-mix(in srgb,var(--uh-s0) 90%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--uh-div)}
-nav button{position:relative;display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--uh-sec);padding:8px 14px;border-radius:10px;font:inherit;font-size:14px;line-height:20px;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
-nav button:hover{background:var(--uh-soft)}nav button.on{background:var(--uh-soft);color:var(--uh-pri);font-weight:500}
-nav button.on::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:2px;border-radius:2px;background:var(--uh-pri)}
-main{max-width:1280px;margin:0 auto;padding:16px}
-.grid{display:grid;gap:16px}
-.g4{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
-.g2{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
-.gd{grid-template-columns:repeat(auto-fill,minmax(280px,1fr));align-items:start}
-.card{background:var(--uh-card);border-radius:var(--uh-radius);box-shadow:var(--ha-card-box-shadow,none);border:1px solid var(--ha-card-border-color,var(--uh-div));padding:16px;min-width:0}
-.card h2{font-size:16px;font-weight:500;margin:0 0 12px;display:flex;align-items:center;gap:8px}
-.card h2 .sp{flex:1}
+nav,.logs{scrollbar-color:color-mix(in oklab,var(--uh-sec) 45%,transparent) transparent;scrollbar-width:thin}
+nav{position:sticky;top:var(--header-height,56px);z-index:3;display:flex;gap:6px;overflow-x:auto;padding:8px 16px;background:color-mix(in oklab,var(--uh-s0) 86%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--uh-div);scrollbar-gutter:stable}
+nav button{position:relative;display:flex;align-items:center;gap:6px;border:1px solid transparent;background:none;color:var(--uh-sec);padding:7px 14px;border-radius:999px;font:inherit;font-size:13.5px;font-weight:500;line-height:20px;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,border-color .15s,box-shadow .15s}
+nav button:hover{background:var(--uh-soft);color:var(--primary-text-color)}nav button.on{background:var(--uh-s1);color:var(--uh-pri);font-weight:600;border-color:var(--uh-div);box-shadow:light-dark(0 1px 3px rgba(15,23,42,.08),none)}
+nav.subnav{top:calc(var(--header-height,56px) + 52px);padding:6px 16px;background:color-mix(in oklab,var(--uh-s0) 92%,transparent)}nav.subnav button{font-size:13px;padding:5px 12px}
+main{max-width:1280px;margin:0 auto;padding:20px 16px}
+.grid{display:grid;gap:16px}.mt{margin-top:16px}.acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.g4{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}.g2{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}.gd{grid-template-columns:repeat(auto-fill,minmax(280px,1fr));align-items:start}
+.card{background:var(--uh-card);border-radius:var(--uh-radius);box-shadow:var(--uh-sh);border:1px solid var(--ha-card-border-color,var(--uh-div));padding:20px;min-inline-size:0;container-type:inline-size}
+.card h2{font-size:16px;font-weight:600;margin:0 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.card h2 .sp,.sp{flex:1}
 .tile{display:flex;align-items:center;gap:14px}
-.tile .ic{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:var(--uh-soft);color:var(--uh-pri)}
-.tile .n{font-size:28px;font-weight:500;line-height:1}
-.tile .l{color:var(--uh-sec);font-size:13px;margin-top:4px}
+.tile .ic{width:46px;height:46px;border-radius:14px;display:flex;align-items:center;justify-content:center;background:var(--uh-soft);color:var(--uh-pri);flex:none}
+.tile .n{font-size:28px;font-weight:600;line-height:1;letter-spacing:-.02em}.tile .l{color:var(--uh-sec);font-size:13px;margin-top:4px}
 .ok{color:var(--uh-ok)}.warn{color:var(--uh-warn)}.err{color:var(--uh-err)}.muted{color:var(--uh-sec)}
-.ic.ok{background:color-mix(in srgb,var(--uh-ok) 14%,transparent);color:var(--uh-ok)}
-.ic.err{background:color-mix(in srgb,var(--uh-err) 14%,transparent);color:var(--uh-err)}
-.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--uh-div)}
-.row:first-of-type{border-top:0}
-.row .name{flex:1;min-width:0}
-.row .name b{font-weight:500;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row .name small{color:var(--uh-sec)}
-.pill{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:1;padding:4px 8px;border-radius:999px;background:rgba(127,127,127,.14);color:var(--uh-sec);white-space:nowrap}
-.pill.ok{background:color-mix(in srgb,var(--uh-ok) 15%,transparent);color:var(--uh-ok)}
-.pill.warn{background:color-mix(in srgb,var(--uh-warn) 18%,transparent);color:var(--uh-warn)}
-.pill.err{background:color-mix(in srgb,var(--uh-err) 15%,transparent);color:var(--uh-err)}
-.pill.pri{background:var(--uh-soft);color:var(--uh-pri)}
-.num{font-variant-numeric:tabular-nums;white-space:nowrap}
-.spark{color:var(--uh-pri);display:block}
-.bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:rgba(127,127,127,.12);margin:8px 0 12px}
-.bar i{display:block;height:100%}
-.legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--uh-sec)}
-.legend span{display:inline-flex;align-items:center;gap:6px}
-.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.ic.ok{background:var(--uh-okb);color:var(--uh-ok)}.ic.err{background:var(--uh-errb);color:var(--uh-err)}.ic.warn{background:var(--uh-warnb);color:var(--uh-warn)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:11px 0;border-top:1px solid var(--uh-div)}.row:first-of-type{border-top:0}
+.row .name{flex:1;min-inline-size:0}.row .name b{font-weight:500;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row .name small{color:var(--uh-sec)}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:500;line-height:1;padding:5px 9px;border-radius:999px;background:color-mix(in oklab,var(--uh-sec) 13%,transparent);color:var(--uh-sec);white-space:nowrap}
+.pill.ok{background:var(--uh-okb);color:var(--uh-ok)}.pill.warn{background:var(--uh-warnb);color:var(--uh-warn)}.pill.err{background:var(--uh-errb);color:var(--uh-err)}.pill.pri{background:var(--uh-soft);color:var(--uh-pri)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none;display:inline-block}.pill.ok .dot{box-shadow:0 0 0 3px var(--uh-okb)}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}.spark{color:var(--uh-pri);display:block}
+.bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:color-mix(in oklab,var(--uh-sec) 14%,transparent);margin:8px 0 12px}.bar i{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--uh-sec)}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;align-items:center}
-input,select,textarea{font:inherit;font-size:14px;color:var(--primary-text-color);background:var(--uh-card);border:1px solid var(--uh-div);border-radius:8px;padding:8px 10px;min-height:38px}
-input:focus,select:focus{outline:2px solid var(--uh-pri);outline-offset:-1px;border-color:transparent}
-.search{flex:1;min-width:200px;position:relative}
-.search input{width:100%;padding-left:36px}
-.search .mdi{position:absolute;left:10px;top:9px;color:var(--uh-sec)}
-.btn{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:14px;font-weight:500;border-radius:8px;padding:8px 14px;min-height:36px;border:1px solid var(--uh-div);background:var(--uh-card);color:var(--uh-pri);cursor:pointer}
-.btn:hover{background:var(--uh-soft)}
-.btn.pri{background:var(--uh-pri);color:var(--text-primary-color,#fff);border-color:transparent}
-.btn.pri:hover{filter:brightness(1.08)}
+input,select,textarea{font:inherit;font-size:14px;color:var(--primary-text-color);background:var(--uh-s1);border:1px solid var(--uh-bdr);border-radius:10px;padding:8px 11px;min-height:38px;transition:border-color .15s,box-shadow .15s}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--uh-pri);outline-offset:-1px;border-color:transparent}
+.search{flex:1;min-width:200px;position:relative}.search input{width:100%;padding-left:36px}.search .mdi{position:absolute;left:11px;top:9px;color:var(--uh-sec)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font:inherit;font-size:14px;font-weight:500;border-radius:10px;padding:8px 14px;min-height:36px;border:1px solid var(--uh-bdr);background:var(--uh-s1);color:var(--uh-pri);cursor:pointer;transition:background .15s,border-color .15s,filter .15s}
+.btn:hover{background:var(--uh-soft);border-color:color-mix(in oklab,var(--uh-pri) 45%,var(--uh-bdr))}
+.btn.pri{background:var(--uh-pri);color:var(--text-primary-color,#fff);border-color:transparent}.btn.pri:hover{filter:brightness(1.08)}
 .btn.danger{background:var(--uh-err);color:#fff;border-color:transparent}
-.btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
-.btn.sm{padding:4px 10px;min-height:30px;font-size:13px}
-.dev{container-type:inline-size;content-visibility:auto;contain-intrinsic-size:auto 180px;display:flex;flex-direction:column;gap:10px;transition:border-color .15s,box-shadow .15s}
+.btn.danger-ghost{color:var(--uh-err);border-color:color-mix(in oklab,var(--uh-err) 38%,var(--uh-bdr));background:transparent;margin-inline-start:auto}
+.btn.danger-ghost:hover{background:var(--uh-errb)}
+.btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}.btn.sm{padding:5px 11px;min-height:32px;font-size:13px}
+.dev{padding:16px;content-visibility:auto;contain-intrinsic-size:auto 180px;display:flex;flex-direction:column;gap:12px;transition:border-color .15s,box-shadow .15s}
 @supports not (content-visibility:auto){.dev{contain:layout style paint}}
-.dev:hover{border-color:color-mix(in srgb,var(--uh-pri) 36%,var(--uh-div));box-shadow:var(--uh-elev)}
-.dev.off{opacity:.62}
-.dev .top{display:flex;align-items:center;gap:12px}
-.dev .di{width:42px;height:42px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(127,127,127,.12);color:var(--uh-sec);flex:none;transition:background .15s,color .15s}
-.dev .di.act{background:color-mix(in srgb,var(--state-active-color,var(--uh-warn)) 18%,transparent);color:var(--state-active-color,var(--uh-warn));box-shadow:0 0 0 3px color-mix(in srgb,var(--state-active-color,var(--uh-warn)) 10%,transparent)}
-.dev .t{flex:1;min-width:0}
-.dev .t b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dev .t small{color:var(--uh-sec);font-size:12px}
-.dev .st{font-size:15px;font-weight:500;white-space:nowrap}
-.dev .meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.dev .ctl{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.dev .ctl input[type=range]{flex:1;min-width:100px;padding:0;border:0;accent-color:var(--uh-pri);background:none}
+.dev:hover{border-color:color-mix(in oklab,var(--uh-pri) 40%,var(--uh-div));box-shadow:var(--uh-elev)}.dev.off{opacity:.62}
+.dev .top{display:flex;align-items:center;gap:12px;min-inline-size:0}
+.dev .di{width:42px;height:42px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:color-mix(in oklab,var(--uh-sec) 12%,transparent);color:var(--uh-sec);flex:none;transition:background .15s,color .15s,box-shadow .15s}
+.dev .di.act{background:color-mix(in oklab,var(--state-active-color,var(--uh-warn)) 18%,transparent);color:var(--state-active-color,var(--uh-warn));box-shadow:0 0 0 4px color-mix(in oklab,var(--state-active-color,var(--uh-warn)) 13%,transparent)}
+.dev .t{flex:1;min-inline-size:0}.dev .t b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dev .t small{color:var(--uh-sec);font-size:12px}
+.dev .st{font-size:15px;font-weight:600;white-space:nowrap}.dev .meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dev .ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.dev .ctl input[type=range]{flex:1;min-width:100px;padding:0;border:0;accent-color:var(--uh-pri);background:none}
 .dev .x{border-top:1px solid var(--uh-div);padding-top:10px;font-size:13px;display:grid;gap:6px}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px}
-.kv span:nth-child(odd){color:var(--uh-sec)}
-details.egrp{border:1px solid var(--uh-div);border-radius:10px;padding:6px 10px;background:var(--uh-s2)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;font-size:13px}.kv span:nth-child(odd){color:var(--uh-sec)}
+details.egrp{border:1px solid var(--uh-div);border-radius:12px;padding:8px 12px;background:var(--uh-s2)}
 details.egrp summary{cursor:pointer;font-size:13px;font-weight:500;display:flex;align-items:center;gap:6px}
-.tog{position:relative;width:44px;height:24px;border-radius:12px;border:0;background:rgba(127,127,127,.35);cursor:pointer;flex:none;transition:background .15s}
-.tog::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
-.tog.on{background:var(--uh-pri)}
-.tog.on::after{left:23px}
-.tog[disabled]{opacity:.4;cursor:not-allowed}
-.empty{text-align:center;color:var(--uh-sec);padding:48px 16px}
-.empty .mdi{opacity:.4}
-.banner{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:10px;background:var(--uh-soft);color:var(--primary-text-color);font-size:14px;margin-bottom:16px}
+.tog{position:relative;width:44px;height:24px;border-radius:999px;border:1px solid transparent;background:color-mix(in oklab,var(--uh-sec) 35%,transparent);cursor:pointer;flex:none;transition:background .15s}
+.tog::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.tog.on{background:var(--uh-pri)}.tog.on::after{transform:translateX(20px)}.tog[disabled]{opacity:.4;cursor:not-allowed}
+.empty{text-align:center;color:var(--uh-sec);padding:48px 16px}.empty .mdi{opacity:.4}
+.banner{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--uh-soft);color:var(--primary-text-color);font-size:13.5px;margin-bottom:16px}
 .banner .mdi{color:var(--uh-pri);margin-top:1px}
-.banner.warn{background:color-mix(in srgb,var(--uh-warn) 14%,transparent)}.banner.warn .mdi{color:var(--uh-warn)}
-.banner.err{background:color-mix(in srgb,var(--uh-err) 12%,transparent)}.banner.err .mdi{color:var(--uh-err)}
-.banner.ok{background:color-mix(in srgb,var(--uh-ok) 13%,transparent)}.banner.ok .mdi{color:var(--uh-ok)}
+.banner.warn{background:var(--uh-warnb)}.banner.warn .mdi{color:var(--uh-warn)}
+.banner.err{background:var(--uh-errb)}.banner.err .mdi{color:var(--uh-err)}
+.banner.ok{background:var(--uh-okb)}.banner.ok .mdi{color:var(--uh-ok)}
 .loc-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.ssh-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px 14px;margin:10px 0}
-.ssh-grid label{display:grid;gap:4px;font-size:13px;color:var(--uh-sec)}
-.ssh-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--primary-text-color);cursor:pointer;margin:6px 0 12px}
-.ssh-check input{width:18px;height:18px;min-height:0;accent-color:var(--uh-pri)}
-.steps{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}
-.steps span{font-size:13px;padding:6px 12px;border-radius:999px;background:rgba(127,127,127,.12);color:var(--uh-sec)}
-.steps span.on{background:var(--uh-pri);color:var(--text-primary-color,#fff)}
-.steps span.done{background:var(--uh-soft);color:var(--uh-pri)}
-ol.plan{margin:0;padding-left:22px;display:grid;gap:10px}
-ol.plan li{padding-left:4px}
+.mode-fs,.fg-fs{border:0;padding:0;margin:0 0 14px;min-inline-size:0}
+.mode-fs legend,.fg-fs legend{font-size:12px;font-weight:600;color:var(--uh-sec);margin-bottom:8px;padding:0;letter-spacing:.02em}
+.mode-grid,.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px}
+.mode-card{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:12px;border:1.5px solid var(--uh-bdr);background:var(--uh-s1);cursor:pointer;min-inline-size:0;transition:border-color .15s,background .15s,box-shadow .15s}
+.mode-card:hover{border-color:color-mix(in oklab,var(--uh-pri) 55%,var(--uh-bdr))}
+.mode-card:has(> input:checked){border-color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 8%,var(--uh-s1));box-shadow:0 0 0 1px color-mix(in oklab,var(--uh-pri) 30%,transparent)}
+.mode-card:has(> input:focus-visible){outline:2px solid var(--uh-pri);outline-offset:2px}
+.mode-card input[type=radio]{margin:2px 0 0;flex:none;accent-color:var(--uh-pri);width:16px;height:16px;min-height:0}
+.mc-body{display:grid;gap:3px;min-inline-size:0}.mc-body b{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px;font-weight:600;color:var(--primary-text-color)}.mc-body small{font-size:12.5px;color:var(--uh-sec);line-height:1.35}
+.field{display:flex;flex-direction:column;gap:5px;min-inline-size:0;font-size:13px;color:var(--uh-sec)}
+.field>span{display:flex;align-items:center;gap:6px;font-weight:500}.field.span2{grid-column:1/-1}
+.field input,.field select{width:100%;min-inline-size:0}
+.pwd-wrap{display:flex;align-items:stretch;gap:6px}.pwd-wrap input{flex:1;min-inline-size:0}.pwd-btn{flex:none;white-space:nowrap}
+.sub-card{border:1px solid var(--uh-div);border-radius:12px;background:var(--uh-s2);margin:0 0 14px;overflow:hidden}
+.sub-card summary{list-style:none;cursor:pointer;padding:11px 14px;font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px;user-select:none}
+.sub-card summary::-webkit-details-marker{display:none}.sub-card summary .chev{transition:transform .15s;color:var(--uh-sec)}.sub-card[open] summary .chev{transform:rotate(180deg)}
+.sub-card-body{padding:12px 14px 14px;border-top:1px solid var(--uh-div);display:grid;gap:12px}
+.tog-row{display:inline-flex;align-items:center;gap:10px;font-size:13px;color:var(--primary-text-color);cursor:pointer;min-height:36px}
+input.sw[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;width:40px;height:22px;min-height:0;padding:0;border-radius:999px;border:1.5px solid var(--uh-bdr);background:color-mix(in oklab,var(--uh-sec) 28%,transparent);cursor:pointer;flex:none;transition:background .15s,border-color .15s}
+input.sw[type=checkbox]::before{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .15s}
+input.sw[type=checkbox]:checked{background:var(--uh-pri);border-color:var(--uh-pri)}input.sw[type=checkbox]:checked::before{transform:translateX(18px)}
+.card-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px;margin-top:4px;border-top:1px solid var(--uh-div)}
+.steps{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}.steps span{font-size:13px;padding:6px 12px;border-radius:999px;background:color-mix(in oklab,var(--uh-sec) 12%,transparent);color:var(--uh-sec)}
+.steps span.on{background:var(--uh-pri);color:var(--text-primary-color,#fff)}.steps span.done{background:var(--uh-soft);color:var(--uh-pri)}
+ol.plan{margin:0;padding-left:22px;display:grid;gap:10px}ol.plan li{padding-left:4px}
 code,pre{font-family:var(--code-font-family,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12.5px}
-pre{background:rgba(127,127,127,.1);border-radius:8px;padding:8px 10px;margin:6px 0 0;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto}
-.form{display:grid;gap:12px;max-width:520px}
-.form label{display:grid;gap:4px;font-size:13px;color:var(--uh-sec)}
-.qr{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
-.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div)}
-.qr .ph{display:flex;align-items:center;justify-content:center;color:var(--uh-sec)}
-.logs{font-family:var(--code-font-family,ui-monospace,Menlo,monospace);font-size:12.5px;line-height:1.55;max-height:calc(100vh - 260px);min-height:300px;overflow:auto;padding:8px 0}
-.logs div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px;white-space:pre-wrap;word-break:break-word}
-.logs div:hover{background:rgba(127,127,127,.08)}
-.logs .lv{font-weight:600;width:58px}
-.lv.DEBUG{color:var(--uh-sec)}.lv.INFO{color:var(--uh-pri)}.lv.WARNING{color:var(--uh-warn)}.lv.ERROR{color:var(--uh-err)}
-.set{display:grid;grid-template-columns:1fr minmax(160px,260px) auto;gap:8px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--uh-div)}
-.set:first-of-type{border-top:0}
-.set b{font-weight:500;font-size:14px}
-.set small{display:block;color:var(--uh-sec);font-size:12px;margin-top:2px}
-.set input:not([type=checkbox]),.set select{width:100%}
+pre{background:color-mix(in oklab,var(--uh-sec) 11%,transparent);border-radius:10px;padding:8px 10px;margin:6px 0 0;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto}
+.form{display:grid;gap:12px;max-width:520px}.form label{display:grid;gap:4px;font-size:13px;color:var(--uh-sec)}
+.qr{display:flex;gap:20px;align-items:center;flex-wrap:wrap}.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div)}.qr .ph{display:flex;align-items:center;justify-content:center;color:var(--uh-sec)}
+.logs{font-family:var(--code-font-family,ui-monospace,Menlo,monospace);font-size:12.5px;line-height:1.55;max-height:calc(100dvh - 260px);min-height:300px;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;padding:8px 0}
+.logs div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px;white-space:pre-wrap;word-break:break-word}.logs div:hover{background:color-mix(in oklab,var(--uh-sec) 8%,transparent)}
+.logs .lv{font-weight:600;width:58px}.lv.DEBUG{color:var(--uh-sec)}.lv.INFO{color:var(--uh-pri)}.lv.WARNING{color:var(--uh-warn)}.lv.ERROR{color:var(--uh-err)}
+.set{display:grid;grid-template-columns:1fr minmax(160px,260px) auto;gap:8px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--uh-div)}.set:first-of-type{border-top:0}
+.set b{font-weight:500;font-size:14px}.set small{display:block;color:var(--uh-sec);font-size:12px;margin-top:2px}.set input:not([type=checkbox]),.set select{width:100%}
 .dirty{color:var(--uh-warn);font-size:13px}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}
-.chips label{display:inline-flex;align-items:center;gap:4px;font-size:13px;padding:4px 10px;border-radius:999px;border:1px solid var(--uh-div);cursor:pointer}
-.chips label.on{border-color:var(--uh-pri);color:var(--uh-pri)}
-.chips input{margin:0;accent-color:var(--uh-pri)}
-nav.subnav{top:calc(var(--header-height,56px) + 49px);padding:6px 12px}
-nav.subnav button{font-size:13px;padding:6px 10px}
-section.room{margin-bottom:20px}
-section.room h2{font-size:15px;font-weight:500;margin:0 0 10px 2px;display:flex;align-items:center;gap:8px;color:var(--primary-text-color)}
-.chips.rooms{margin:0 0 16px}
-.chip{font:inherit;font-size:13px;padding:5px 12px;border-radius:999px;border:1px solid var(--uh-div);background:var(--uh-card);color:var(--uh-sec);cursor:pointer}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}.chips label{display:inline-flex;align-items:center;gap:4px;font-size:13px;padding:4px 10px;border-radius:999px;border:1px solid var(--uh-bdr);cursor:pointer}.chips label.on{border-color:var(--uh-pri);color:var(--uh-pri)}.chips input{margin:0;accent-color:var(--uh-pri)}
+section.room{margin-bottom:22px}section.room h2{font-size:15px;font-weight:600;margin:0 0 12px;padding-bottom:8px;border-bottom:1px solid var(--uh-div);display:flex;align-items:center;gap:8px;color:var(--primary-text-color)}
+.chips.rooms{margin:0 0 16px}.chip{font:inherit;font-size:13px;padding:5px 12px;border-radius:999px;border:1px solid var(--uh-bdr);background:var(--uh-card);color:var(--uh-sec);cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 .chip.on{border-color:var(--uh-pri);color:var(--uh-pri);background:var(--uh-soft)}
-.badge{flex:none;font-size:11px;line-height:1;padding:3px 6px;border-radius:6px;cursor:help;white-space:nowrap;align-self:flex-start}
-.badge.local{background:color-mix(in srgb,var(--uh-ok) 15%,transparent);color:var(--uh-ok)}
-.badge.cloud{background:color-mix(in srgb,var(--uh-warn) 18%,transparent);color:var(--uh-warn)}
-.badge.none{background:color-mix(in srgb,var(--uh-err) 15%,transparent);color:var(--uh-err)}
-.prow .badge{align-self:center}
-.prow .ib{width:32px;height:32px;color:var(--uh-sec)}
-.pdet{padding:0 0 10px 42px}
-.pdet .x{border-top:0;padding-top:0;font-size:13px;display:grid;gap:6px}
-.speclnk{color:inherit;text-decoration:none;border-bottom:1px dotted color-mix(in srgb,currentColor 45%,transparent)}.speclnk:hover{color:var(--uh-pri);border-bottom-color:var(--uh-pri)}
-.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;z-index:9;box-shadow:0 3px 10px rgba(0,0,0,.3)}
+.badge{flex:none;font-size:11px;font-weight:600;line-height:1;padding:4px 7px;border-radius:6px;cursor:help;white-space:nowrap;align-self:flex-start}
+.badge.local{background:var(--uh-okb);color:var(--uh-ok)}.badge.cloud{background:var(--uh-warnb);color:var(--uh-warn)}.badge.none{background:var(--uh-errb);color:var(--uh-err)}
+.prow .badge{align-self:center}.prow .ib{width:32px;height:32px;color:var(--uh-sec)}
+.pdet{padding:0 0 10px 42px}.pdet .x{border-top:0;padding-top:0;font-size:13px;display:grid;gap:6px}
+.speclnk{color:inherit;text-decoration:none;border-bottom:1px dotted color-mix(in oklab,currentColor 45%,transparent)}.speclnk:hover{color:var(--uh-pri);border-bottom-color:var(--uh-pri)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:10px;font-size:14px;z-index:9;box-shadow:0 4px 14px rgba(0,0,0,.3)}
 .spin{animation:uhspin 1s linear infinite}@keyframes uhspin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}}
 @media (pointer:coarse){.chip,.btn.sm{min-height:38px;padding:6px 14px}}
-@container (max-width:640px){main{padding:10px}.grid{gap:10px}.g2,.gd{grid-template-columns:1fr}.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}header .sub{display:none}}
-@media (max-width:600px){main{padding:10px}.grid{gap:10px}.g2,.gd{grid-template-columns:1fr}.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}header .sub{display:none}}
+@media (forced-colors:active){.card,.mode-card,.sub-card{border-color:CanvasText}.mode-card:has(> input:checked){border-color:Highlight;outline:2px solid Highlight}.btn.pri{background:Highlight;color:HighlightText;border-color:Highlight}.pill,.badge{border:1px solid CanvasText}nav button.on{border:1px solid Highlight;color:Highlight}.tog,input.sw[type=checkbox]{border:1px solid ButtonText}.tog.on,input.sw[type=checkbox]:checked{background:Highlight;border-color:Highlight}.tog::after,input.sw[type=checkbox]::before{background:ButtonText}.tog.on::after,input.sw[type=checkbox]:checked::before{background:HighlightText}:is(button,input,select,textarea,a,summary):focus-visible{outline:2px solid Highlight;outline-offset:2px}}
+@container (max-width:580px){.mode-grid,.form-grid{grid-template-columns:1fr}.field.span2{grid-column:auto}}
+@container (max-width:640px){main{padding:12px}.card{padding:14px}.grid{gap:12px}.g2,.gd{grid-template-columns:1fr}.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}header .sub{display:none}}
+@media (max-width:600px){main{padding:12px}.card{padding:14px}.grid{gap:12px}.g2,.gd{grid-template-columns:1fr}.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}header .sub{display:none}}
 `;
 
 const PATH_COLORS = ["var(--uh-pri)", "#26a69a", "#7e57c2", "#ef6c00", "#8d6e63", "#5c6bc0", "#78909c"];
@@ -297,7 +271,7 @@ class UniHomePanel extends HTMLElement {
       q: "", room: "", online: "", loc: "", cat: "", expanded: new Set(),
       hist: {}, logs: [], logLevel: "INFO", logQ: "", follow: true,
       settings: null, schema: [], draft: {},
-      wiz: null, cloud: null, keyDraft: {}, cssh: null, csshProbe: null, eco: null, espDraft: null, toast: "",
+      wiz: null, cloud: null, keyDraft: {}, cssh: null, csshProbe: null, csshAdv: null, csshShowPwd: false, eco: null, espDraft: null, toast: "",
       langPref: (typeof localStorage !== "undefined" && localStorage.getItem("unihome.lang")) || "auto",
     };
     this._busy = new Set();
@@ -309,6 +283,9 @@ class UniHomePanel extends HTMLElement {
     this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
     this.shadowRoot.addEventListener("input", (e) => this._onInput(e));
     this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
+    this.shadowRoot.addEventListener("toggle", (e) => {
+      if (e.target && e.target.dataset && e.target.dataset.bind === "cssh.adv") this._s.csshAdv = !!e.target.open;
+    }, true);
     this.shadowRoot.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && e.target.dataset && e.target.dataset.enter) this._act(e.target.dataset.enter, e.target);
     });
@@ -402,6 +379,7 @@ class UniHomePanel extends HTMLElement {
       enabled: !!cs.enabled,
       host: cs.host || hintHost || "",
       port: cs.port || 22,
+      lan_port: cs.lan_port || 18889,
       user: cs.user || "root",
       key_path: cs.key_path || "",
       password: "",
@@ -517,7 +495,7 @@ class UniHomePanel extends HTMLElement {
     if (k === "q" || k === "logQ") { this._s[k] = el.value; this._render(); }
     else if (k.startsWith("wiz.")) { this._s.wiz[k.slice(4)] = el.value; this._render(); }
     else if (k.startsWith("key.")) { this._s.keyDraft[k.slice(4)] = el.value; this._render(); }
-    else if (k.startsWith("cssh.")) { if (el.type === "checkbox") return; this._ensureCssh()[k.slice(5)] = el.value; this._render(); }
+    else if (k.startsWith("cssh.")) { if (el.type === "checkbox" || el.type === "radio") return; this._ensureCssh()[k.slice(5)] = el.value; this._render(); }
     else if (k.startsWith("esp.")) { (this._s.espDraft = this._s.espDraft || {})[k.slice(4)] = el.value; }
     else if (k.startsWith("lazy.")) { if (el.type === "checkbox") return; this._setLazy(k, el.value); this._render(); }
     else if (k.startsWith("set.")) { this._setDraft(k.slice(4), el); }
@@ -537,7 +515,8 @@ class UniHomePanel extends HTMLElement {
     else if (k === "region") { this._s.cloudRegion = el.value; }
     else if (k.startsWith("cssh.")) {
       const f = k.slice(5), c = this._ensureCssh();
-      c[f] = el.type === "checkbox" ? el.checked : (f === "port" ? parseInt(el.value, 10) || 22 : el.value);
+      c[f] = el.type === "checkbox" ? el.checked : (f === "port" ? parseInt(el.value, 10) || 22 : f === "lan_port" ? parseInt(el.value, 10) || 18889 : el.value);
+      if (f === "mode") this._s.csshAdv = c.mode !== "lan_direct" || !(this._s.status?.hubs?.central_ssh?.enabled);
       this._render();
     }
     else if (k.startsWith("flt.")) this._fltChange(k.slice(4), el);
@@ -546,6 +525,7 @@ class UniHomePanel extends HTMLElement {
   }
   _ensureCssh() {
     if (!this._s.cssh) this._syncCssh(this._s.status && this._s.status.hubs);
+    if (!this._s.cssh.lan_port) this._s.cssh.lan_port = 18889;
     return this._s.cssh;
   }
 
@@ -661,9 +641,11 @@ class UniHomePanel extends HTMLElement {
           return this._render();
         }
         case "gw_ctl_close": s.gwCtl = null; return this._render();
+        case "cssh_pwd_vis": s.csshShowPwd = !s.csshShowPwd; return this._render();
         case "cssh_probe": {
           const c = this._ensureCssh();
           if (!c.host.trim()) return;
+          c.lan_port = Number(c.lan_port || 18889);
           this._busy.add("cssh"); this._render();
           s.csshProbe = await this._ws(WS.CENTRAL_SSH_PROBE, {
             host: c.host.trim(), port: Number(c.port) || 22, user: c.user || "root",
@@ -677,19 +659,20 @@ class UniHomePanel extends HTMLElement {
           if (!c.host.trim()) return;
           this._busy.add("cssh"); this._render();
           const r = await this._ws(WS.CENTRAL_SSH_SAVE, {
-            enabled: true, host: c.host.trim(), port: Number(c.port) || 22, user: c.user || "root",
+            enabled: true, host: c.host.trim(), port: Number(c.port) || 22,
+            lan_port: Number(c.lan_port || 18889), user: c.user || "root",
             key_path: c.key_path || "", password: c.password || "", keep_password: !c.password && !!c.has_password,
             mode: c.mode || "ssh_tunnel", plaintext: c.plaintext !== false,
           }).finally(() => this._busy.delete("cssh"));
-          if (r && r.central_ssh) s.cssh = { ...r.central_ssh, password: "" };
+          if (r && r.central_ssh) s.cssh = { ...r.central_ssh, lan_port: r.central_ssh.lan_port || 18889, password: "" };
           this._toast(this.t.saved);
           return this._loadPage("hubs");
         }
         case "cssh_clear": {
           this._busy.add("cssh"); this._render();
           const r = await this._ws(WS.CENTRAL_SSH_CLEAR).finally(() => this._busy.delete("cssh"));
-          s.csshProbe = null;
-          s.cssh = r && r.central_ssh ? { ...r.central_ssh, password: "" } : null;
+          s.csshProbe = null; s.csshAdv = null; s.csshShowPwd = false;
+          s.cssh = r && r.central_ssh ? { ...r.central_ssh, lan_port: r.central_ssh.lan_port || 18889, password: "" } : null;
           this._toast(this.t.saved);
           return this._loadPage("hubs");
         }
@@ -842,6 +825,7 @@ ${s.page === "advanced" ? `<nav class="subnav" aria-label="${esc(t.nav_advanced)
 
   _stateLabel(st) { return this.t["state_" + st] || st || this.t.unknown; }
   _stateCls(st) { return { connected: "ok", error: "err", waiting_login: "warn", connecting: "warn", searching: "warn" }[st] || ""; }
+  _latCls(ms) { return ms == null || isNaN(ms) ? "muted" : ms <= 25 ? "ok" : ms <= 100 ? "warn" : "err"; }
 
   _p_paths() {
     const t = this.t, s = this._s, st = s.status, devs = s.devices || [];
@@ -859,14 +843,14 @@ ${s.page === "advanced" ? `<nav class="subnav" aria-label="${esc(t.nav_advanced)
     return `
 ${!cloud.logged_in ? `<div class="banner warn">${icon("cloud-outline")}<div>${t.not_logged_in}. ${t.cloud_fills} <button class="btn sm" data-a="nav" data-p="cloud">${t.cloud_login}</button></div></div>` : ""}
 <div class="grid g4">${tiles.map(([ic, v, l, cls]) => `<div class="card tile"><div class="ic ${cls}">${icon(ic, 24)}</div><div><div class="n num">${v}</div><div class="l">${l}</div></div></div>`).join("")}</div>
-<div class="grid g2" style="margin-top:16px">
+<div class="grid g2 mt">
 <div class="card"><h2>${icon("lan-connect")}${t.path_health}</h2>
 ${trs.length ? trs.map((x) => `<div class="row">${icon(KIND_ICONS[x.kind] || "lan-connect", 22, "muted")}<div class="name"><b>${esc(x.label || x.name)}</b><small>${x.devices ?? 0} ${t.devices}${x.errors ? ` · <span class="err">${x.errors} ${t.errors}</span>` : ""}${x.last_error ? ` · ${esc(x.last_error)}` : ""}</small></div>
-${x.kind === "central_mips" ? `<button class="btn sm" data-a="nav" data-p="hubs" title="${esc(t.ssh_title)}">${icon("flash", 14)}SSH</button>` : ""}<span class="muted">${sparkline(s.hist[x.name], 90, 28)}</span><span class="num" style="width:60px;text-align:right">${fmtMs(x.rtt_ms)} ${t.ms}</span><span class="pill ${this._stateCls(x.state)}">${this._stateLabel(x.state)}</span></div>`).join("") : `<div class="empty">${t.no_path}</div>`}
+${x.kind === "central_mips" ? `<button class="btn sm" data-a="nav" data-p="hubs" title="${esc(t.ssh_title)}">${icon("flash", 14)}SSH</button>` : ""}<span class="muted">${sparkline(s.hist[x.name], 90, 28)}</span><span class="num ${this._latCls(x.rtt_ms)}" style="min-width:56px;text-align:right">${fmtMs(x.rtt_ms)} ${t.ms}</span><span class="pill ${this._stateCls(x.state)}"><span class="dot" aria-hidden="true"></span>${this._stateLabel(x.state)}</span></div>`).join("") : `<div class="empty">${t.no_path}</div>`}
 </div>
 <div class="card"><h2>${icon("timer-outline")}${t.latency_trend}<span class="sp"></span><span class="num muted">${fmtMs(allHist[allHist.length - 1])} ${t.ms}</span></h2>
 ${sparkline(allHist, 600, 90).replace('width="600"', 'width="100%"').replace("<svg ", '<svg preserveAspectRatio="none" ')}
-<h2 style="margin-top:16px">${icon("swap-horizontal")}${t.by_path}</h2>
+<h2 class="mt">${icon("swap-horizontal")}${t.by_path}</h2>
 <div class="bar">${order.map((k, i) => `<i style="width:${(byPath[k] / total) * 100}%;background:${k === "-" ? "var(--uh-err)" : PATH_COLORS[i % PATH_COLORS.length]}" title="${esc(k)}"></i>`).join("")}</div>
 <div class="legend">${order.map((k, i) => `<span><i style="background:${k === "-" ? "var(--uh-err)" : PATH_COLORS[i % PATH_COLORS.length]}"></i>${esc(k === "-" ? t.no_path : this._pathLabel(k))} <b class="num">${byPath[k]}</b></span>`).join("")}</div>
 </div></div>
@@ -931,7 +915,7 @@ ${list.length ? list.map((d) => this._pathRow(d)).join("") : `<div class="empty"
 ${all.length ? `<div class="loc-pills">${lchip("", t.loc_all, all.length)}${lchip("local", t.loc_local, nLoc)}${nCld ? lchip("cloud", t.loc_cloud, nCld) : ""}${nOff ? lchip("off", t.offline, nOff) : ""}</div>` : ""}</div>
 ${rooms.length > 1 ? `<div class="chips rooms">${chip("room", s.room, "", t.all_rooms)}${rooms.map((r) => chip("room", s.room, r, r)).join("")}${all.some((d) => !d.room) ? chip("room", s.room, "-", t.no_room) : ""}</div>` : ""}
 ${cats.length > 1 ? `<div class="chips rooms">${chip("cat", s.cat, "", t.loc_all)}${cats.map((c) => chip("cat", s.cat, c, t["type_" + c] || c)).join("")}</div>` : ""}
-${list.length ? keys.map((k) => `<section class="room"><h2>${esc(k || t.no_room)}<span class="muted num">${groups.get(k).length}</span></h2>
+${list.length ? keys.map((k) => `<section class="room"><h2>${esc(k || t.no_room)}<span class="pill num">${groups.get(k).length}</span></h2>
 <div class="grid gd">${groups.get(k).map((d) => this._devCard(d)).join("")}</div></section>`).join("")
       : `<div class="empty">${icon("devices", 48)}<p>${t.no_devices}</p></div>`}`;
   }
@@ -1087,50 +1071,68 @@ ${this._entityGroups(d)}
 
   _chLabel(ch) {
     const t = this.t;
-    return ch === "ssh_tunnel" ? t.ch_ssh_tunnel : ch === "lan_direct" ? t.ch_lan_direct : t.ch_mtls;
+    return ch === "ssh_tunnel" ? (t.ch_ssh_tunnel || "SSH 隧道") : ch === "lan_direct" ? (t.ch_lan_direct || "局域网直连") : (t.ch_mtls || "mTLS");
   }
 
   _p_hubs() {
     const t = this.t, s = this._s, h = (s.status && s.status.hubs) || {}, xh = h.xiaomihub || {}, so = s.settings || {};
-    const hubRow = (ic, name, sub, st, right = "") => `<div class="row">${icon(ic, 22, "muted")}<div class="name"><b>${esc(name)}</b><small>${sub}</small></div>${right}<span class="pill ${this._stateCls(st)}">${this._stateLabel(st)}</span></div>`;
+    const hubRow = (ic, name, sub, st, right = "") => `<div class="row">${icon(ic, 22, "muted")}<div class="name"><b>${esc(name)}</b><small>${sub}</small></div>${right}<span class="pill ${this._stateCls(st)}"><span class="dot" aria-hidden="true"></span>${this._stateLabel(st)}</span></div>`;
     const togKey = (key) => key in so ? `<button class="tog ${so[key] ? "on" : ""}" aria-pressed="${!!so[key]}" data-a="set_toggle" data-key="${key}" title="${t.enabled}"></button>` : "";
     return `<div class="banner">${icon("information-outline")}<div>${t.hubs_hint}</div></div>
 <div class="grid g2">
 <div class="card"><h2>${icon("home-import-outline")}${t.hubs_xiaomihub}</h2>
-${hubRow("home-import-outline", xh.name || "xiaomihub", xh.found ? `${t.hub_host}: <code>${esc(xh.host)}</code>${xh.channel ? ` · <span class="pill pri">${esc(xh.channel)}</span>` : ""}${xh.rtt_ms != null ? ` · ${fmtMs(xh.rtt_ms)} ${t.ms}` : ""}${xh.devices != null ? ` · ${xh.devices} ${t.devices}` : ""}` : t.hub_not_found, xh.state || (xh.found ? "idle" : "searching"), togKey("xiaomihub_enabled"))}
+${hubRow("home-import-outline", xh.name || "xiaomihub", xh.found ? `${t.hub_host}: <code>${esc(xh.host)}</code>${xh.channel ? ` · <span class="pill pri">${esc(xh.channel)}</span>` : ""}${xh.rtt_ms != null ? ` · <span class="num ${this._latCls(xh.rtt_ms)}">${fmtMs(xh.rtt_ms)} ${t.ms}</span>` : ""}${xh.devices != null ? ` · ${xh.devices} ${t.devices}` : ""}` : t.hub_not_found, xh.state || (xh.found ? "idle" : "searching"), togKey("xiaomihub_enabled"))}
 </div>
 <div class="card"><h2>${icon("hub")}${t.hubs_central}</h2>
-${(h.central || []).length ? h.central.map((c) => hubRow("hub", c.name || c.did || c.host, `${t.hub_host}: <code>${esc(c.host)}</code>${c.channel ? ` · <span class="pill pri">${esc(this._chLabel(c.channel))}</span>` : ""}${c.rtt_ms != null ? ` · ${fmtMs(c.rtt_ms)} ${t.ms}` : ""}${c.devices != null ? ` · ${c.devices} ${t.devices}` : ""}${c.cert_expires ? ` · ${t.cert_expires || "cert"} ${esc(new Date(c.cert_expires * 1000).toLocaleDateString())}` : ""}`, c.state)).join("") + `<div style="margin-top:6px">${togKey("central_enabled")}</div>` : `<div class="empty" style="padding:20px">${t.hub_not_found}</div>`}
+${(h.central || []).length ? h.central.map((c) => hubRow("hub", c.name || c.did || c.host, `${t.hub_host}: <code>${esc(c.host)}</code>${c.channel ? ` · <span class="pill pri">${esc(this._chLabel(c.channel))}</span>` : ""}${c.rtt_ms != null ? ` · <span class="num ${this._latCls(c.rtt_ms)}">${fmtMs(c.rtt_ms)} ${t.ms}</span>` : ""}${c.devices != null ? ` · ${c.devices} ${t.devices}` : ""}${c.cert_expires ? ` · ${t.cert_expires || "cert"} ${esc(new Date(c.cert_expires * 1000).toLocaleDateString())}` : ""}`, c.state)).join("") + `<div style="margin-top:6px">${togKey("central_enabled")}</div>` : `<div class="empty" style="padding:20px">${t.hub_not_found}</div>`}
 </div></div>
 ${this._centralSshCard(h)}
-<div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}${t.hubs_gateways}<span class="sp"></span><button class="btn pri sm" data-a="nav" data-p="root">${icon("plus", 16)}${t.add_gateway}</button></h2>
-${(h.gateways || []).length ? h.gateways.map((g) => hubRow("router-wireless", g.name || g.model || g.host, `<code>${esc(g.host)}</code> · ${esc(g.model || "")} · ${g.rooted ? `<span class="ok">${t.rooted}</span>` : t.not_rooted}${g.devices != null ? ` · ${g.devices} ${t.devices}` : ""}`, g.state, g.rooted ? `<span style="display:flex;gap:4px;flex-wrap:wrap"><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="pair">${t.gw_pair}</button><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="force_pair">${t.gw_force_pair}</button><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="parent_scan">${t.gw_parent_scan}</button></span>` : "")).join("") : `<div class="empty" style="padding:20px">${icon("router-wireless", 36)}<p>${t.hub_not_found}</p></div>`}
-${s.gwCtl ? `<div class="banner" style="margin-top:12px;align-items:flex-start">${icon("information-outline")}<div style="flex:1"><b>${esc(s.gwCtl.host)} · ${esc(s.gwCtl.action)}</b>${s.gwCtl.plan?.warning ? `<p class="muted" style="margin:4px 0">${esc(s.gwCtl.plan.warning)}</p>` : ""}<ul style="margin:6px 0;padding-left:18px">${(s.gwCtl.plan?.steps || []).map((st) => `<li>${esc(st.summary)}</li>`).join("")}</ul><div style="display:flex;gap:8px;margin-top:8px"><button class="btn pri sm" data-a="gw_ctl_run">${t.gw_confirm_run}</button><button class="btn sm" data-a="gw_ctl_close">${t.cancel}</button></div></div></div>` : ""}
+<div class="card mt"><h2>${icon("router-wireless")}${t.hubs_gateways}<span class="sp"></span><button class="btn pri sm" data-a="nav" data-p="root">${icon("plus", 16)}${t.add_gateway}</button></h2>
+${(h.gateways || []).length ? h.gateways.map((g) => hubRow("router-wireless", g.name || g.model || g.host, `<code>${esc(g.host)}</code> · ${esc(g.model || "")} · ${g.rooted ? `<span class="ok">${t.rooted}</span>` : t.not_rooted}${g.devices != null ? ` · ${g.devices} ${t.devices}` : ""}`, g.state, g.rooted ? `<span class="acts" style="gap:4px"><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="pair">${t.gw_pair}</button><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="force_pair">${t.gw_force_pair}</button><button class="btn sm" data-a="gw_ctl" data-host="${esc(g.host)}" data-act="parent_scan">${t.gw_parent_scan}</button></span>` : "")).join("") : `<div class="empty" style="padding:20px">${icon("router-wireless", 36)}<p>${t.hub_not_found}</p></div>`}
+${s.gwCtl ? `<div class="banner" style="margin-top:12px;align-items:flex-start">${icon("information-outline")}<div style="flex:1"><b>${esc(s.gwCtl.host)} · ${esc(s.gwCtl.action)}</b>${s.gwCtl.plan?.warning ? `<p class="muted" style="margin:4px 0">${esc(s.gwCtl.plan.warning)}</p>` : ""}<ul style="margin:6px 0;padding-left:18px">${(s.gwCtl.plan?.steps || []).map((st) => `<li>${esc(st.summary)}</li>`).join("")}</ul><div class="acts" style="margin-top:8px"><button class="btn pri sm" data-a="gw_ctl_run">${t.gw_confirm_run}</button><button class="btn sm" data-a="gw_ctl_close">${t.cancel}</button></div></div></div>` : ""}
 </div>
-${(h.aqara || []).length ? `<div class="card" style="margin-top:16px"><h2>${icon("router-wireless")}Aqara</h2>${h.aqara.map((a) => hubRow("router-wireless", a.name || a.model || a.host, `<code>${esc(a.host)}</code> · ${esc(a.model || "")} · ${esc(a.source)}${a.paths.length ? ` · ${esc(a.paths.join(", "))}` : ` · ${esc(a.needs === "root" ? t.not_rooted : "cloud")}`}`, a.running ? "connected" : "idle")).join("")}</div>` : ""}`;
+${(h.aqara || []).length ? `<div class="card mt"><h2>${icon("router-wireless")}Aqara</h2>${h.aqara.map((a) => hubRow("router-wireless", a.name || a.model || a.host, `<code>${esc(a.host)}</code> · ${esc(a.model || "")} · ${esc(a.source)}${a.paths.length ? ` · ${esc(a.paths.join(", "))}` : ` · ${esc(a.needs === "root" ? t.not_rooted : "cloud")}`}`, a.running ? "connected" : "idle")).join("")}</div>` : ""}`;
   }
 
   _centralSshCard(h) {
     const t = this.t, s = this._s, c = this._ensureCssh(), busy = this._busy.has("cssh"), pr = s.csshProbe;
     const saved = (h && h.central_ssh) || {};
     const spin = busy ? icon("refresh", 16, "spin") : "";
-    return `<div class="card" style="margin-top:16px"><h2>${icon("flash")}${t.ssh_title}<span class="sp"></span>${saved.enabled ? `<span class="pill ok">${esc(this._chLabel(saved.mode))}</span>` : ""}</h2>
-<p class="muted" style="margin:0 0 8px;font-size:13px">${t.ssh_hint}</p>
-<div class="ssh-grid">
-<label>${t.hub_host}<input data-bind="cssh.host" data-enter="cssh_probe" value="${esc(c.host)}" placeholder="10.0.0.1" autocomplete="off"></label>
-<label>${t.ssh_port}<input type="number" min="1" max="65535" data-bind="cssh.port" value="${esc(c.port)}"></label>
-<label>${t.ssh_user}<input data-bind="cssh.user" value="${esc(c.user)}" autocomplete="off"></label>
-<label>${t.ssh_mode}<select data-bind="cssh.mode"><option value="ssh_tunnel" ${c.mode === "ssh_tunnel" ? "selected" : ""}>${t.ssh_mode_tunnel}</option><option value="lan_direct" ${c.mode === "lan_direct" ? "selected" : ""}>${t.ssh_mode_direct}</option></select></label>
-<label>${t.ssh_key}<input data-bind="cssh.key_path" value="${esc(c.key_path)}" placeholder="~/.ssh/id_ed25519" autocomplete="off"></label>
-<label>${t.ssh_pass}<input type="password" data-bind="cssh.password" value="${esc(c.password)}" placeholder="${c.has_password ? "***" : ""}" autocomplete="new-password"></label>
+    const hostOk = !!String(c.host || "").trim();
+    const advOpen = s.csshAdv != null ? s.csshAdv : (c.mode !== "lan_direct" || !saved.enabled);
+    const activePort = saved.mode === "lan_direct" ? (saved.lan_port || 18889) : (saved.port || 22);
+    return `<article class="card mt">
+<h2>${icon("flash")}${esc(t.ssh_title || "硬件中枢快速直连")}<span class="sp"></span>
+${saved.enabled ? `<span class="pill ok"><span class="dot" aria-hidden="true"></span>${esc(this._chLabel(saved.mode))}</span>` : `<span class="pill"><span class="dot" aria-hidden="true"></span>${esc(t.state_disabled || "已停用")}</span>`}
+${saved.host ? `<span class="pill"><code>${esc(saved.host)}:${esc(activePort)}</code></span>` : ""}</h2>
+<p class="muted" style="margin:0 0 14px;font-size:13px">${esc(t.ssh_hint || "路由器具备 SSH 权限时，直连中枢内部回环通道以绕过外部 mTLS，压缩延迟（不写路由器闪存）。")}</p>
+<fieldset class="mode-fs"><legend>${esc(t.ssh_mode || "连接模式")}</legend>
+<div class="mode-grid">
+<label class="mode-card"><input type="radio" name="cssh-mode" data-bind="cssh.mode" value="lan_direct" ${c.mode === "lan_direct" ? "checked" : ""}><div class="mc-body"><b>${esc(t.ch_lan_direct || "局域网直连")}<span class="pill pri">${esc(t.ssh_rec || "推荐")}</span></b><small>${esc(t.ssh_mode_direct || "秒连 <5ms · 内存转发")}</small></div></label>
+<label class="mode-card"><input type="radio" name="cssh-mode" data-bind="cssh.mode" value="ssh_tunnel" ${c.mode !== "lan_direct" ? "checked" : ""}><div class="mc-body"><b>${esc(t.ch_ssh_tunnel || "SSH 隧道")}</b><small>${esc(t.ssh_mode_tunnel || "SSH 加密隧道 · 零路由器配置")}</small></div></label>
+</div></fieldset>
+<fieldset class="fg-fs"><legend>${esc(t.ssh_target || "连接目标")}</legend>
+<div class="form-grid">
+<label class="field span2"><span>${esc(t.hub_host || "地址")}</span><input data-bind="cssh.host" data-enter="cssh_probe" value="${esc(c.host)}" placeholder="10.0.0.1" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" inputmode="decimal"></label>
+<label class="field"><span>${esc(t.ssh_lan_port || "直连端口")}</span><input type="text" inputmode="numeric" pattern="[0-9]*" data-bind="cssh.lan_port" value="${esc(c.lan_port ?? 18889)}" placeholder="18889"></label>
+<label class="field"><span>${esc(t.ssh_port || "SSH 端口")}</span><input type="text" inputmode="numeric" pattern="[0-9]*" data-bind="cssh.port" value="${esc(c.port ?? 22)}" placeholder="22"></label>
+</div></fieldset>
+<details class="sub-card" data-bind="cssh.adv" ${advOpen ? "open" : ""}>
+<summary>${icon("shield-key-outline", 16)}<span>${esc(t.ssh_adv || "SSH 凭据与高级选项")}</span>${c.has_password ? `<span class="pill ok">${esc(t.ssh_pwd_saved || "已保存密码")}</span>` : ""}<span class="sp"></span>${icon("chevron-down", 18, "chev")}</summary>
+<div class="sub-card-body">
+<div class="form-grid">
+<label class="field"><span>${esc(t.ssh_user || "用户名")}</span><input data-bind="cssh.user" value="${esc(c.user)}" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+<label class="field"><span>${esc(t.ssh_pass || "密码（留空则保留已存）")}</span><div class="pwd-wrap"><input type="${s.csshShowPwd ? "text" : "password"}" data-bind="cssh.password" value="${esc(c.password)}" placeholder="${c.has_password ? "***" : ""}" autocomplete="new-password"><button type="button" class="btn sm pwd-btn" data-a="cssh_pwd_vis" aria-pressed="${!!s.csshShowPwd}">${esc(s.csshShowPwd ? (t.hide || "隐藏") : (t.show || "显示"))}</button></div></label>
+<label class="field span2"><span>${esc(t.ssh_key || "私钥路径（可选）")}</span><input data-bind="cssh.key_path" value="${esc(c.key_path)}" placeholder="~/.ssh/id_ed25519" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
 </div>
-<label class="ssh-check"><input type="checkbox" data-bind="cssh.plaintext" ${c.plaintext !== false ? "checked" : ""}><span>${t.ssh_plaintext}</span></label>
-${pr ? `<div class="banner ${pr.reachable ? "ok" : "err"}" style="margin:0 0 12px">${icon(pr.reachable ? "check" : "alert-circle-outline")}<div>${pr.reachable ? `<b>${t.ssh_probe_ok}</b>${pr.model ? ` · <code>${esc(pr.model)}</code>` : ""}${pr.local_mips_port ? ` · MIPS <code>:${esc(pr.local_mips_port)}</code>` : ""}${pr.has_socat ? " · socat ✓" : ""} · ${esc(this._chLabel(pr.recommended_mode))}` : esc(pr.error || t.error)}</div></div>` : ""}
-<div style="display:flex;gap:8px;flex-wrap:wrap">
-<button class="btn sm" data-a="cssh_probe" ${busy || !String(c.host || "").trim() ? "disabled" : ""}>${spin || icon("magnify", 16)}${t.ssh_probe}</button>
-<button class="btn pri sm" data-a="cssh_save" ${busy || !String(c.host || "").trim() ? "disabled" : ""}>${spin || icon("flash", 16)}${t.ssh_enable}</button>
-${saved.enabled || saved.host ? `<button class="btn sm" data-a="cssh_clear" ${busy ? "disabled" : ""}>${t.ssh_clear}</button>` : ""}
-</div></div>`;
+<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-bind="cssh.plaintext" ${c.plaintext !== false ? "checked" : ""}><span>${esc(t.ssh_plaintext || "优先回环明文（更低延迟，免证书）")}</span></label>
+</div></details>
+${pr ? `<div class="banner ${pr.reachable ? "ok" : "err"}" style="margin:0 0 12px">${icon(pr.reachable ? "check" : "alert-circle-outline")}<div>${pr.reachable ? `<b>${esc(t.ssh_probe_ok || "已连通")}</b>${pr.model ? ` · <code>${esc(pr.model)}</code>` : ""}${pr.local_mips_port ? ` · MIPS <code>:${esc(pr.local_mips_port)}</code>` : ""}${pr.has_socat ? " · socat ✓" : ""} · ${esc(this._chLabel(pr.recommended_mode))}` : esc(pr.error || t.error || "Error")}</div></div>` : ""}
+<div class="card-foot">
+<button type="button" class="btn sm" data-a="cssh_probe" ${busy || !hostOk ? "disabled" : ""}>${spin || icon("magnify", 16)}${esc(t.ssh_probe || "只读探测")}</button>
+<button type="button" class="btn pri sm" data-a="cssh_save" ${busy || !hostOk ? "disabled" : ""}>${spin || icon("flash", 16)}${esc(t.ssh_enable || "保存并启用")}</button>
+${saved.enabled || saved.host ? `<button type="button" class="btn sm danger-ghost" data-a="cssh_clear" ${busy ? "disabled" : ""}>${esc(t.ssh_clear || "清除")}</button>` : ""}
+</div></article>`;
   }
 
   _p_root() {

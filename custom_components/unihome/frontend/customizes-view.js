@@ -66,22 +66,20 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
   return `
 <article class="card" style="margin-bottom:16px">
   <h2>${icon("tune", 20)}${esc(s.title)}<span class="sp"></span>
-    <span class="pill pri">${esc(s.shipped)}: ${sh.model_count || 0}</span>
-    <span class="pill">${esc(s.user_rules)}: ${Object.keys(user).length}</span>
+    <span class="pill pri num">${esc(s.shipped)}: ${sh.model_count || 0}</span>
+    <span class="pill num">${esc(s.user_rules)}: ${Object.keys(user).length}</span>
   </h2>
-  <p class="muted" style="margin:0 0 12px;font-size:13px">${esc(s.hint)}</p>
-  <div class="grid g2" style="gap:10px;margin-bottom:12px">
-    <label>${esc(s.model_key)}<input data-bind="lazy.customizes.model" value="${esc(selModel)}" placeholder="yeelink.light.ceiling1" autocomplete="off"></label>
-    <label>${esc(s.exclude)}<input data-bind="lazy.customizes.exclude" value="${esc(excludeVal)}" placeholder="prop_a, prop_b" autocomplete="off"></label>
-    <label>${esc(s.sensors)}<input data-bind="lazy.customizes.sensors" value="${esc(sensorVal)}" autocomplete="off"></label>
-    <label>${esc(s.switches)}<input data-bind="lazy.customizes.switches" value="${esc(switchVal)}" autocomplete="off"></label>
+  <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(s.hint)}</p>
+  <div class="form-grid" style="margin-bottom:14px">
+    <label class="field"><span>${esc(s.model_key)}</span><input data-bind="lazy.customizes.model" value="${esc(selModel)}" placeholder="yeelink.light.ceiling1" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field"><span>${esc(s.exclude)}</span><input data-bind="lazy.customizes.exclude" value="${esc(excludeVal)}" placeholder="prop_a, prop_b" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field"><span>${esc(s.sensors)}</span><input data-bind="lazy.customizes.sensors" value="${esc(sensorVal)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field"><span>${esc(s.switches)}</span><input data-bind="lazy.customizes.switches" value="${esc(switchVal)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field span2"><span>${esc(s.extra_json)}</span><input data-bind="lazy.customizes.extra" value="${esc(extraVal)}" placeholder='{"chunk_properties": 1}' autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
   </div>
-  <label style="display:grid;gap:4px;font-size:13px;color:var(--uh-sec);margin-bottom:10px">${esc(s.extra_json)}
-    <input data-bind="lazy.customizes.extra" value="${esc(extraVal)}" placeholder='{"chunk_properties": 1}' autocomplete="off">
-  </label>
-  <div class="row" style="padding:0;border:0;gap:8px;flex-wrap:wrap">
-    <button class="btn sm pri" data-a="lazy" data-mod="customizes" data-fn="save" ${isBusy || !selModel ? "disabled" : ""}>${esc(s.save)}</button>
-    <button class="btn sm" data-a="lazy" data-mod="customizes" data-fn="remove" ${isBusy || !selModel || !(selModel in user) ? "disabled" : ""}>${esc(s.reset)}</button>
+  <div class="card-foot">
+    <button type="button" class="btn sm pri" data-a="lazy" data-mod="customizes" data-fn="save" ${isBusy || !selModel ? "disabled" : ""}>${esc(s.save)}</button>
+    <button type="button" class="btn sm danger-ghost" data-a="lazy" data-mod="customizes" data-fn="remove" ${isBusy || !selModel || !(selModel in user) ? "disabled" : ""}>${esc(s.reset)}</button>
   </div>
 </article>
 <article class="card">
@@ -91,7 +89,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
     <small><a class="speclnk" href="${esc(m.spec_url)}" target="_blank" rel="noopener noreferrer"><code>${esc(m.model)}</code> · ${esc(s.spec)}</a></small></div>
     ${m.has_shipped ? `<span class="pill ok">shipped</span>` : ""}
     ${m.has_user ? `<span class="pill pri">custom</span>` : ""}
-    <button class="btn sm" data-a="lazy" data-mod="customizes" data-fn="pick" data-model="${esc(m.model)}">${esc(s.edit)}</button>
+    <button type="button" class="btn sm" data-a="lazy" data-mod="customizes" data-fn="pick" data-model="${esc(m.model)}">${esc(s.edit)}</button>
   </div>`).join("") : `<p class="muted">${esc(s.no_models)}</p>`}
 </article>`;
 }

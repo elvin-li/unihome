@@ -36,10 +36,10 @@ def _png_size(p: Path) -> tuple[int, int]:
     return struct.unpack(">II", head[16:24])
 
 
-def test_panel_under_220kb():
-    # 150 KB before the 11 extra UI languages (R8 tha3); the files are served gzip-compressed
+def test_panel_under_250kb():
+    # 150 KB before the 11 extra UI languages (R8 tha3) -> 220 KB -> 250 KB after Modern Web UI polish & fast-link i18n; served gzip-compressed (~71 KB)
     total = sum((FE / f).stat().st_size for f in PANEL_FILES)
-    assert total < 220 * 1024, total
+    assert total < 250 * 1024, total
 
 
 def test_no_build_step_plain_modules():
@@ -112,3 +112,17 @@ def test_node_smoke():
 def test_js_syntax(name):
     r = subprocess.run(["node", "--check", str(FE / name)], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
+
+
+def test_central_ssh_card_redesign():
+    src = (FE / "unihome-panel.js").read_text()
+    css = re.search(r"const CSS = `(.*?)`;", src, re.S).group(1)
+    assert ".mode-card" in css and ".form-grid" in css
+    assert "@media (forced-colors:active)" in css
+    assert "in oklab" in css and "in oklch" not in css
+    card_src = re.search(r"_centralSshCard\(h\)\s*\{(.*?)\n  \}", src, re.S).group(1)
+    assert 'class="mode-card"' in card_src
+    assert 'class="form-grid"' in card_src
+    assert 'data-bind="cssh.lan_port"' in card_src
+    assert "undefined" not in card_src
+    assert "lan_port: Number(c.lan_port || 18889)" in src

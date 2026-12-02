@@ -99,34 +99,34 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
   return `
 <article class="card" style="margin-bottom:16px">
   <h2>${icon("flash", 20)}${esc(s.title)}<span class="sp"></span>
-    <span class="pill pri">${esc(s.budget)}: ${b.remaining ?? 0}/${b.budget ?? 2}</span>
-    <button class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="sync" ${isBusy ? "disabled" : ""}>${isBusy ? icon("refresh", 14, "spin") : icon("refresh", 14)}${esc(s.sync)}</button>
+    <span class="pill pri num">${esc(s.budget)}: ${b.remaining ?? 0}/${b.budget ?? 2}</span>
+    <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="sync" ${isBusy ? "disabled" : ""}>${isBusy ? icon("refresh", 14, "spin") : icon("refresh", 14)}${esc(s.sync)}</button>
   </h2>
-  <p class="muted" style="margin:0 0 12px;font-size:13px">${esc(s.hint)}</p>
-  ${data.last_error ? `<div class="banner err" style="margin-bottom:10px">${icon("alert-circle-outline", 16)}<div>${esc(data.last_error)}</div></div>` : ""}
-  <div class="grid g2" style="gap:10px;margin-bottom:12px">
-    <label>${esc(s.account)} ${data.account_masked ? `<span class="muted">(${esc(data.account_masked)})</span>` : ""}
-      <input data-bind="lazy.energy.account" value="${esc(account)}" placeholder="138..." autocomplete="off">
+  <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(s.hint)}</p>
+  ${data.last_error ? `<div class="banner err" style="margin-bottom:12px">${icon("alert-circle-outline", 16)}<div>${esc(data.last_error)}</div></div>` : ""}
+  <div class="form-grid" style="margin-bottom:14px">
+    <label class="field"><span>${esc(s.account)}${data.account_masked ? ` <span class="pill">${esc(data.account_masked)}</span>` : ""}</span>
+      <input data-bind="lazy.energy.account" value="${esc(account)}" placeholder="138..." autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false">
     </label>
-    <label>${esc(s.password)} ${data.has_password ? `<span class="pill ok">✓</span>` : ""}
-      <input type="password" data-bind="lazy.energy.password" value="${esc(password)}" autocomplete="off">
+    <label class="field"><span>${esc(s.password)}${data.has_password ? ` <span class="pill ok">✓</span>` : ""}</span>
+      <input type="password" data-bind="lazy.energy.password" value="${esc(password)}" autocomplete="new-password">
     </label>
-    <label>${esc(s.tariff)}
+    <label class="field"><span>${esc(s.tariff)}</span>
       <select data-bind="lazy.energy.tariff_override">
         <option value="" ${tariff === "" ? "selected" : ""}>${esc(s.t_auto)}</option>
         <option value="fj_resident_tou" ${tariff === "fj_resident_tou" ? "selected" : ""}>${esc(s.t_res)}</option>
         <option value="fj_ev_tou" ${tariff === "fj_ev_tou" ? "selected" : ""}>${esc(s.t_ev)}</option>
       </select>
     </label>
-    <label>${esc(s.fresh)}
-      <input type="number" min="1" max="48" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}">
+    <label class="field"><span>${esc(s.fresh)}</span>
+      <input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}">
     </label>
   </div>
-  <div class="row" style="padding:0;border:0;gap:12px;flex-wrap:wrap">
-    <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-bind="lazy.energy.enabled" ${enabled ? "checked" : ""}>${esc(s.enabled)}</label>
+  <div class="card-foot">
+    <label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-bind="lazy.energy.enabled" ${enabled ? "checked" : ""}><span>${esc(s.enabled)}</span></label>
     <span class="muted" style="font-size:12px">${esc(s.last_sync)}: ${esc(fmtTs(data.last_sync_at))}</span>
     <span class="sp"></span>
-    <button class="btn sm" data-a="lazy" data-mod="energy" data-fn="save">${esc(s.save)}</button>
+    <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="save">${esc(s.save)}</button>
   </div>
 </article>
 ${accts}`;
