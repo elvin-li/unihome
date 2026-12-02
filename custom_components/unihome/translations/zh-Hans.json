@@ -36,7 +36,8 @@
       "no_host": "发现的中枢网关没有提供地址。",
       "reauth_successful": "已重新登录，云端通道已恢复。",
       "reauth_not_loaded": "UniHome 当前没有运行，无法重新登录。请重新加载集成后再试。",
-      "cannot_connect": "连不上小米账号服务器，请稍后再试。"
+      "cannot_connect": "连不上小米账号服务器，请稍后再试。",
+      "core_missing": "缺少 UniHome 核心依赖库。请通过 HACS 或从 GitHub Releases 下载 unihome.zip 安装后重启 Home Assistant。"
     }
   },
   "options": {

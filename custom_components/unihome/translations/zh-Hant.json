@@ -36,7 +36,8 @@
       "no_host": "探索到的中樞閘道未提供位址。",
       "reauth_successful": "已重新登入，雲端通道已恢復。",
       "reauth_not_loaded": "UniHome 目前未執行，無法重新登入。請重新載入整合後再試。",
-      "cannot_connect": "無法連線至小米帳號伺服器，請稍後再試。"
+      "cannot_connect": "無法連線至小米帳號伺服器，請稍後再試。",
+      "core_missing": "缺少 UniHome 核心依賴庫。請透過 HACS 或從 GitHub Releases 下載 unihome.zip 安裝後重啟 Home Assistant。"
     }
   },
   "options": {

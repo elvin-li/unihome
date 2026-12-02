@@ -46,6 +46,7 @@ CONNACK_REASONS = {
 }
 AUTH_RC_311 = frozenset({4, 5})
 AUTH_RC_5 = frozenset({0x84, 0x85, 0x86, 0x87, 0x8C})
+RC_QUOTA_EXCEEDED = 0x97
 
 # TLS alerts a server sends when it does not accept the client certificate
 _AUTH_ALERTS = ("CERTIFICATE_EXPIRED", "BAD_CERTIFICATE", "UNKNOWN_CA", "CERTIFICATE_REVOKED",
@@ -221,6 +222,70 @@ def ack_reason(body: bytes) -> int:
     return body[2] if len(body) > 2 else 0
 
 
+def parse_connack_props(body: bytes, version: int = 4) -> dict[int, Any]:
+    """Decode MQTT 5 CONNACK properties safely; returns ``{prop_id: value}``."""
+    if version != 5 or len(body) <= 2:
+        return {}
+    try:
+        plen, off = decode_varint(body, 2)
+    except MqttError:
+        return {}
+    end = min(len(body), off + plen)
+    props = body[off:end]
+    out: dict[int, Any] = {}
+    i = 0
+    while i < len(props):
+        pid = props[i]
+        i += 1
+        if pid in (0x24, 0x25, 0x28, 0x29, 0x2A):  # 1-byte u8
+            if i + 1 > len(props):
+                break
+            out[pid] = props[i]
+            i += 1
+        elif pid in (0x13, 0x21, 0x22):  # 2-byte u16
+            if i + 2 > len(props):
+                break
+            out[pid] = struct.unpack_from(">H", props, i)[0]
+            i += 2
+        elif pid in (0x11, 0x27):  # 4-byte u32
+            if i + 4 > len(props):
+                break
+            out[pid] = struct.unpack_from(">I", props, i)[0]
+            i += 4
+        elif pid in (0x12, 0x15, 0x1A, 0x1C, 0x1F):  # UTF-8 string
+            if i + 2 > len(props):
+                break
+            slen = struct.unpack_from(">H", props, i)[0]
+            i += 2
+            if i + slen > len(props):
+                break
+            out[pid] = props[i:i + slen].decode("utf-8", "replace")
+            i += slen
+        elif pid == 0x16:  # Binary data
+            if i + 2 > len(props):
+                break
+            blen = struct.unpack_from(">H", props, i)[0]
+            i += 2
+            if i + blen > len(props):
+                break
+            out[pid] = props[i:i + blen]
+            i += blen
+        elif pid == 0x26:  # User property: key + value UTF-8 pair
+            if i + 2 > len(props):
+                break
+            klen = struct.unpack_from(">H", props, i)[0]
+            i += 2 + klen
+            if i + 2 > len(props):
+                break
+            vlen = struct.unpack_from(">H", props, i)[0]
+            i += 2 + vlen
+            if i > len(props):
+                break
+        else:
+            break
+    return out
+
+
 class Publish(NamedTuple):
     topic: str
     payload: bytes
@@ -342,6 +407,8 @@ class MqttSession:
         self.last_tx = 0.0
         self.ping_rtt_ms: float | None = None
         self._ping_sent: float | None = None
+        self.receive_maximum: int = 65535
+        self._pub_sem: asyncio.Semaphore = asyncio.Semaphore(65535)
 
     # -- state
     @property
@@ -399,6 +466,10 @@ class MqttSession:
                 raise MqttError(f"unexpected packet 0x{hdr:02x} instead of CONNACK")
             if body[1] != 0:
                 raise ConnectRefused(body[1], self.version)
+            props = parse_connack_props(body, self.version)
+            rmax = props.get(0x21)
+            self.receive_maximum = max(1, int(rmax)) if isinstance(rmax, int) and rmax > 0 else 65535
+            self._pub_sem = asyncio.Semaphore(self.receive_maximum)
         except BaseException:
             await self._teardown()
             raise
@@ -505,17 +576,27 @@ class MqttSession:
             await self.send(build_publish(topic, payload, 0, 0, retain, version=v,
                                           check_topic=check_topic))
             return
-        pid = self.next_pid()
-        data = build_publish(topic, payload, qos, pid, retain, version=v, check_topic=check_topic)
-        if qos == 1:
-            body = await self.request(PUBACK, pid, data)
-            if ack_reason(body) >= 0x80:
-                raise MqttError(f"publish refused rc=0x{ack_reason(body):02x}")
-            return
-        body = await self.request(PUBREC, pid, data)
-        if ack_reason(body) >= 0x80:
-            raise MqttError(f"publish refused rc=0x{ack_reason(body):02x}")
-        await self.request(PUBCOMP, pid, build_ack(PUBREL, pid))
+        delays = (0.05, 0.15, 0.35)
+        for attempt in range(len(delays) + 1):
+            async with self._pub_sem:
+                pid = self.next_pid()
+                data = build_publish(topic, payload, qos, pid, retain, version=v,
+                                     check_topic=check_topic)
+                if qos == 1:
+                    body = await self.request(PUBACK, pid, data)
+                    rc = ack_reason(body)
+                    if rc < 0x80:
+                        return
+                else:
+                    body = await self.request(PUBREC, pid, data)
+                    rc = ack_reason(body)
+                    if rc < 0x80:
+                        await self.request(PUBCOMP, pid, build_ack(PUBREL, pid))
+                        return
+            if rc == RC_QUOTA_EXCEEDED and attempt < len(delays):
+                await asyncio.sleep(delays[attempt])
+                continue
+            raise MqttError(f"publish refused rc=0x{rc:02x}", code=rc)
 
     async def subscribe(self, filters: list[tuple[str, int]],
                         timeout: float | None = None) -> list[int]:

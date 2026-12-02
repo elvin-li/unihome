@@ -7,10 +7,14 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 
-from .aqara import AQARA_SERVICES, hub_from_zeroconf, merge_hub
-from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH
-from .login_flow import CloudLoginSteps
-from .reauth import ReauthSteps
+from ._bootstrap import ensure_core_importable
+
+ensure_core_importable()
+
+from .aqara import AQARA_SERVICES, hub_from_zeroconf, merge_hub  # noqa: E402
+from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH  # noqa: E402
+from .login_flow import CloudLoginSteps  # noqa: E402
+from .reauth import ReauthSteps  # noqa: E402
 
 _LOG = logging.getLogger(__name__)
 

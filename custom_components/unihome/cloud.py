@@ -270,7 +270,10 @@ class CloudAccountManager:
             from homeassistant.helpers.storage import Store
 
             def store_factory(key: str) -> Any:
-                return Store(hass, STORE_VERSION, key, private=True)
+                try:
+                    return Store(hass, STORE_VERSION, key, private=True)
+                except TypeError:
+                    return Store(hass, STORE_VERSION, key)
 
         self._snap_store = store_factory(SNAPSHOT_KEY)
         self.token_store = StoreTokenStore(store_factory(TOKEN_KEY))
@@ -308,7 +311,11 @@ class CloudAccountManager:
             return False
         from .import_xh import async_import_from_ha
 
-        imported = await async_import_from_ha(self.hass)
+        try:
+            imported = await async_import_from_ha(self.hass)
+        except Exception as exc:
+            _LOG.warning("xiaomi_home credential detection failed: %s", type(exc).__name__)
+            return False
         if imported is None:
             return False
         tok = imported.token_record()

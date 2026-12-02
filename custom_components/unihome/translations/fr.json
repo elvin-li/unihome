@@ -36,7 +36,8 @@
       "no_host": "Le hub détecté n'a fourni aucune adresse.",
       "reauth_successful": "Reconnecté. Les chemins cloud sont de retour.",
       "reauth_not_loaded": "UniHome n'est pas en cours d'exécution et ne peut donc pas se reconnecter maintenant. Rechargez l'intégration et réessayez.",
-      "cannot_connect": "Impossible de joindre le serveur de compte Xiaomi. Réessayez plus tard."
+      "cannot_connect": "Impossible de joindre le serveur de compte Xiaomi. Réessayez plus tard.",
+      "core_missing": "Le module principal UniHome est manquant. Installez unihome.zip depuis GitHub Releases (ou via HACS) et redémarrez Home Assistant."
     }
   },
   "options": {

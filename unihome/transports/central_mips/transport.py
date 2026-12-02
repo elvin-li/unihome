@@ -412,6 +412,8 @@ class CentralMipsTransport(Transport):
             and (getattr(bridge, "remote_port", 0) == 8884 or channel == "lan_direct")
         )
         self._mqtt = client
+        rmax = getattr(client, "receive_maximum", 65535)
+        self._inflight = asyncio.Semaphore(min(8, max(1, int(rmax) - 2)))
         self._lost = asyncio.Event()
         self._subscribed.clear()
         self.endpoint = (host, port)
@@ -496,14 +498,20 @@ class CentralMipsTransport(Transport):
             raise TransportError("central_mips not connected")
         rid = self._req_id
         self._req_id = (self._req_id + 1) % P.U32_MAX
-        fut = asyncio.get_running_loop().create_future()
-        self._pending[rid] = fut
         t0 = time.monotonic()
         try:
-            await client.publish(P.request_topic(method, local_bus=self._local_bus),
-                                 P.encode_request(rid, self.client_id, payload),
-                                 qos=P.QOS)
-            result = await asyncio.wait_for(fut, timeout or self.request_timeout)
+            async with self._inflight:
+                fut = asyncio.get_running_loop().create_future()
+                self._pending[rid] = fut
+                try:
+                    await client.publish(
+                        P.request_topic(method, local_bus=self._local_bus),
+                        P.encode_request(rid, self.client_id, payload),
+                        qos=P.QOS,
+                    )
+                    result = await asyncio.wait_for(fut, timeout or self.request_timeout)
+                finally:
+                    self._pending.pop(rid, None)
         except TimeoutError as exc:
             if count_error:
                 self._note_error(f"{method} timeout")
@@ -512,8 +520,6 @@ class CentralMipsTransport(Transport):
             if count_error:
                 self._note_error(str(exc))
             raise TransportError(str(exc)) from exc
-        finally:
-            self._pending.pop(rid, None)
         # Only seed RTT when ping hasn't populated it yet; ongoing link RTT comes from MQTT PING.
         self._record_rtt((time.monotonic() - t0) * 1000.0, alpha=1.0, preserve_existing=True)
         return result
@@ -635,7 +641,7 @@ class CentralMipsTransport(Transport):
             # Hub protocol fact (docs/central-protocol.md): reads are serialised per device
             lock = self._did_locks.setdefault(k.did, asyncio.Lock())
             try:
-                async with lock, self._inflight:
+                async with lock:
                     res = await self._request(
                         P.M_GET, P.get_payload(k.did, k.siid, k.piid, local_bus=self._local_bus),
                     )

@@ -8,9 +8,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
-from . import stack_adapter as sa
-from .const import CONF_CENTRAL_CLIENT_ID, CONF_MODE, DOMAIN, LIVE_KEYS, MODE_LOCAL, PLATFORMS, merged_options
-from .runtime import UniHomeRuntime
+from ._bootstrap import ensure_core_importable
+
+ensure_core_importable()
+
+from . import stack_adapter as sa  # noqa: E402
+from .const import CONF_CENTRAL_CLIENT_ID, CONF_MODE, DOMAIN, LIVE_KEYS, MODE_LOCAL, PLATFORMS, merged_options  # noqa: E402
+from .runtime import UniHomeRuntime  # noqa: E402
 
 _LOG = logging.getLogger(__name__)
 

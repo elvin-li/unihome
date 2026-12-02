@@ -36,7 +36,8 @@
       "no_host": "El concentrador detectado no informó ninguna dirección.",
       "reauth_successful": "Sesión iniciada de nuevo. Las rutas en la nube vuelven a estar activas.",
       "reauth_not_loaded": "UniHome no está en ejecución, por lo que no puede iniciar sesión ahora. Recarga la integración e inténtalo de nuevo.",
-      "cannot_connect": "No se pudo conectar con el servidor de cuentas de Xiaomi. Inténtalo más tarde."
+      "cannot_connect": "No se pudo conectar con el servidor de cuentas de Xiaomi. Inténtalo más tarde.",
+      "core_missing": "Falta el paquete principal de UniHome. Instala unihome.zip desde GitHub Releases (o mediante HACS) y reinicia Home Assistant."
     }
   },
   "options": {

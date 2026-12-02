@@ -36,7 +36,8 @@
       "no_host": "Der gefundene Hub hat keine Adresse gemeldet.",
       "reauth_successful": "Erneut angemeldet. Cloud-Pfade sind wieder aktiv.",
       "reauth_not_loaded": "UniHome läuft derzeit nicht und kann sich daher nicht neu anmelden. Laden Sie die Integration neu und versuchen Sie es erneut.",
-      "cannot_connect": "Der Xiaomi-Kontoserver ist nicht erreichbar. Versuchen Sie es später erneut."
+      "cannot_connect": "Der Xiaomi-Kontoserver ist nicht erreichbar. Versuchen Sie es später erneut.",
+      "core_missing": "Das UniHome-Kernpaket fehlt. Bitte installieren Sie unihome.zip über GitHub Releases oder HACS und starten Sie Home Assistant neu."
     }
   },
   "options": {

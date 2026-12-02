@@ -12,7 +12,11 @@ from typing import Any
 
 import voluptuous as vol
 
-from .const import CLOUD_REGIONS, CONF_CENTRAL_CLIENT_ID, CONF_MODE, DOMAIN, MODE_CLOUD
+from ._bootstrap import ensure_core_importable
+
+ensure_core_importable()
+
+from .const import CLOUD_REGIONS, CONF_CENTRAL_CLIENT_ID, CONF_MODE, DOMAIN, MODE_CLOUD  # noqa: E402
 
 _LOG = logging.getLogger(__name__)
 
@@ -95,19 +99,30 @@ class CloudLoginSteps:
 
     async def async_step_cloud_qr(self, user_input: dict[str, Any] | None = None) -> Any:
         if self._login_account is None:
-            from unihome.transports.cloud.account import new_client_id
+            try:
+                ensure_core_importable()
+                from unihome.transports.cloud.account import new_client_id
 
-            self._login_client_id = new_client_id()
-            self._login_account = _flow_account(self.hass, self._login_client_id)
+                self._login_client_id = new_client_id()
+                self._login_account = _flow_account(self.hass, self._login_client_id)
+            except ImportError as exc:
+                _LOG.error("UniHome core library is missing: %s", exc)
+                return self.async_abort(reason="core_missing")
         if user_input is None and self._login_flow is None:
             imp = getattr(self._login_account, "async_import_xiaomi_home", None)
-            if callable(imp) and await imp():
-                self._login_region = str((getattr(self._login_account, "data", None) or {}).get("region") or "cn")
-                cid = str(getattr(self._login_account, "client_id", "") or "")
-                if cid:
-                    self._login_client_id = cid
-                await self._login_finish()
-                return self._cloud_entry(True)
+            if callable(imp):
+                try:
+                    imported_ok = await imp()
+                except Exception as exc:
+                    _LOG.warning("xiaomi_home auto-import skipped: %s", type(exc).__name__)
+                    imported_ok = False
+                if imported_ok:
+                    self._login_region = str((getattr(self._login_account, "data", None) or {}).get("region") or "cn")
+                    cid = str(getattr(self._login_account, "client_id", "") or "")
+                    if cid:
+                        self._login_client_id = cid
+                    await self._login_finish()
+                    return self._cloud_entry(True)
         if user_input is not None and user_input.get(FIELD_SKIP):
             await self._login_finish()
             return self._cloud_entry(False)        # sign in later from the panel

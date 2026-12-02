@@ -36,7 +36,8 @@
       "no_host": "検出されたハブからアドレスを取得できませんでした。",
       "reauth_successful": "再ログインしました。クラウド経路が復旧しました。",
       "reauth_not_loaded": "UniHome が動作していないため再ログインできません。統合を再読み込みしてからもう一度お試しください。",
-      "cannot_connect": "Xiaomi アカウントサーバーに接続できませんでした。しばらくしてからもう一度お試しください。"
+      "cannot_connect": "Xiaomi アカウントサーバーに接続できませんでした。しばらくしてからもう一度お試しください。",
+      "core_missing": "UniHome コアパッケージが見つかりません。GitHub Releases または HACS から unihome.zip をインストールして Home Assistant を再起動してください。"
     }
   },
   "options": {

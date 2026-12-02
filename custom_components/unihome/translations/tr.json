@@ -36,7 +36,8 @@
       "no_host": "Bulunan hub bir adres bildirmedi.",
       "reauth_successful": "Yeniden giriş yapıldı. Bulut yolları tekrar aktif.",
       "reauth_not_loaded": "UniHome şu anda çalışmadığı için yeniden giriş yapamıyor. Entegrasyonu yeniden yükleyip tekrar deneyin.",
-      "cannot_connect": "Xiaomi hesap sunucusuna ulaşılamadı. Daha sonra tekrar deneyin."
+      "cannot_connect": "Xiaomi hesap sunucusuna ulaşılamadı. Daha sonra tekrar deneyin.",
+      "core_missing": "UniHome çekirdek paketi eksik. Lütfen GitHub Releases veya HACS üzerinden unihome.zip kurup Home Assistant'ı yeniden başlatın."
     }
   },
   "options": {

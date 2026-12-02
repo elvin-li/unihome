@@ -36,7 +36,8 @@
       "no_host": "The discovered hub did not report an address.",
       "reauth_successful": "Signed in again. Cloud paths are back.",
       "reauth_not_loaded": "UniHome is not running, so it cannot sign in again now. Reload the integration and retry.",
-      "cannot_connect": "The Xiaomi account server could not be reached. Try again later."
+      "cannot_connect": "The Xiaomi account server could not be reached. Try again later.",
+      "core_missing": "UniHome core package is missing. Please install unihome.zip from GitHub Releases (or via HACS) and restart Home Assistant."
     }
   },
   "options": {

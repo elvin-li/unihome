@@ -36,7 +36,8 @@
       "no_host": "De gevonden hub heeft geen adres gemeld.",
       "reauth_successful": "Opnieuw ingelogd. Cloudpaden zijn weer actief.",
       "reauth_not_loaded": "UniHome draait niet en kan nu niet opnieuw inloggen. Herlaad de integratie en probeer het opnieuw.",
-      "cannot_connect": "De Xiaomi-accountserver is niet bereikbaar. Probeer het later opnieuw."
+      "cannot_connect": "De Xiaomi-accountserver is niet bereikbaar. Probeer het later opnieuw.",
+      "core_missing": "Het UniHome-kernpakket ontbreekt. Installeer unihome.zip via GitHub Releases of HACS en herstart Home Assistant."
     }
   },
   "options": {

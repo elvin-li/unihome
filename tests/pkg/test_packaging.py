@@ -62,14 +62,36 @@ def test_zip_layout_and_stamped_manifest(build, tmp_path):
     with zipfile.ZipFile(out) as z:
         names = z.namelist()
         assert "manifest.json" in names and "__init__.py" in names
+        assert "_lib/unihome/__init__.py" in names
+        assert "_lib/unihome/transports/cloud/account.py" in names
         assert not any(n.startswith(("custom_components", "/")) for n in names)
         assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
         stamped = json.loads(z.read("manifest.json"))
-    assert stamped["requirements"] == [
-        f"unihome @ https://github.com/elvin-li/unihome/archive/refs/tags/v{version}.zip"
-    ]
+    assert stamped["requirements"] == ["cryptography>=41", "aiohttp>=3.9"]
     # the repository manifest stays unchanged
     assert json.loads(MANIFEST.read_text(encoding="utf-8"))["requirements"] == []
+
+
+def test_unpacked_zip_resolves_vendored_unihome(build, tmp_path):
+    import subprocess
+
+    version = build.manifest_version()
+    out = build.build(f"v{version}", tmp_path / "unihome.zip")
+    integ = tmp_path / "ha_config" / "custom_components" / "unihome"
+    integ.mkdir(parents=True)
+    with zipfile.ZipFile(out) as z:
+        z.extractall(integ)
+    code = (
+        "import importlib.util; "
+        f"spec = importlib.util.spec_from_file_location('_bootstrap', {str(integ / '_bootstrap.py')!r}); "
+        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+        "assert mod.ensure_core_importable(); "
+        "import unihome; from unihome.transports.cloud.account import new_client_id; "
+        f"assert unihome.__file__.startswith({str(integ / '_lib')!r}); "
+        "assert new_client_id()"
+    )
+    proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_zip_is_reproducible(build, tmp_path):

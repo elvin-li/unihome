@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Build the HACS release zip: the contents of custom_components/unihome at the zip root.
+"""Build a self-contained HACS release zip with ``custom_components/unihome`` at the zip root.
 
 HACS (``zip_release`` in hacs.json) unpacks the zip into ``custom_components/unihome``.
-The integration imports the ``unihome`` package, which lives outside that folder, so the
-zip's manifest gets a ``requirements`` entry that points Home Assistant at the source
-archive of the same tag. The manifest in the repository is not changed.
+To ensure offline, China-network, and ARM-box installations work without downloading source
+archives from GitHub via pip, the pure-Python ``unihome`` core package is bundled inside
+``_lib/unihome/`` and added to ``sys.path`` by ``_bootstrap.py``.
 
-Usage: build_release_zip.py --tag v0.1.0 [--out dist/unihome.zip]
+Usage: build_release_zip.py --tag v0.1.1 [--out dist/unihome.zip]
 """
 from __future__ import annotations
 
@@ -18,10 +18,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INTEGRATION = ROOT / "custom_components" / "unihome"
-REPO = "elvin-li/unihome"
+CORE_PKG = ROOT / "unihome"
+CORE_REQUIREMENTS = ("cryptography>=41", "aiohttp>=3.9")
 _SKIP_DIRS = {"__pycache__", ".pytest_cache"}
 _SKIP_SUFFIXES = {".pyc", ".pyo"}
 _SKIP_NAMES = {".DS_Store"}
+_SKIP_CORE_NAMES = {".DS_Store", "README.md"}
 _FIXED_TIME = (2020, 1, 1, 0, 0, 0)  # same bytes for the same input
 
 
@@ -33,29 +35,40 @@ def stamped_manifest(tag: str) -> str:
     manifest = json.loads((INTEGRATION / "manifest.json").read_text(encoding="utf-8"))
     if tag != f"v{manifest['version']}":
         raise SystemExit(f"tag {tag} does not match manifest version v{manifest['version']}")
-    archive = f"https://github.com/{REPO}/archive/refs/tags/{tag}.zip"
-    manifest["requirements"] = [*manifest.get("requirements", []), f"unihome @ {archive}"]
+    reqs = list(manifest.get("requirements", []))
+    for dep in CORE_REQUIREMENTS:
+        if dep not in reqs:
+            reqs.append(dep)
+    manifest["requirements"] = reqs
     return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
 
 
-def files() -> list[Path]:
-    out = []
-    for p in sorted(INTEGRATION.rglob("*")):
-        rel = p.relative_to(INTEGRATION)
+def _collect(base: Path, prefix: str = "", *, skip_names: set[str] | None = None) -> list[tuple[Path, str]]:
+    bad_names = _SKIP_NAMES if skip_names is None else skip_names
+    out: list[tuple[Path, str]] = []
+    for p in sorted(base.rglob("*")):
+        rel = p.relative_to(base)
         if not p.is_file() or _SKIP_DIRS & set(rel.parts):
             continue
-        if p.suffix in _SKIP_SUFFIXES or p.name in _SKIP_NAMES:
+        if p.suffix in _SKIP_SUFFIXES or p.name in bad_names:
             continue
-        out.append(p)
+        arcname = f"{prefix}/{rel.as_posix()}" if prefix else rel.as_posix()
+        out.append((p, arcname))
     return out
+
+
+def files() -> list[Path]:
+    return [p for p, _ in _collect(INTEGRATION)] + [
+        p for p, _ in _collect(CORE_PKG, "_lib/unihome", skip_names=_SKIP_CORE_NAMES)
+    ]
 
 
 def build(tag: str, out: Path) -> Path:
     manifest = stamped_manifest(tag)
+    entries = _collect(INTEGRATION) + _collect(CORE_PKG, "_lib/unihome", skip_names=_SKIP_CORE_NAMES)
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in files():
-            name = p.relative_to(INTEGRATION).as_posix()
+        for p, name in entries:
             data = manifest.encode() if name == "manifest.json" else p.read_bytes()
             info = zipfile.ZipInfo(name, _FIXED_TIME)
             info.compress_type = zipfile.ZIP_DEFLATED
@@ -66,7 +79,7 @@ def build(tag: str, out: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--tag", required=True, help="release tag, for example v0.1.0")
+    ap.add_argument("--tag", required=True, help="release tag, for example v0.1.1")
     ap.add_argument("--out", type=Path, default=ROOT / "dist" / "unihome.zip")
     args = ap.parse_args(argv)
     out = build(args.tag, args.out)

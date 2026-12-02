@@ -91,6 +91,10 @@ class MqttClient:
     def ping_rtt_ms(self) -> float | None:
         return self._s.ping_rtt_ms
 
+    @property
+    def receive_maximum(self) -> int:
+        return self._s.receive_maximum
+
     async def ping(self, timeout: float = 5.0) -> float:
         return await self._s.ping(timeout)
 

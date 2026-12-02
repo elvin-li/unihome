@@ -5,6 +5,21 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.1] - 2026-12-02
+
+### Fixed
+
+* Parsed MQTT v5 `CONNACK` `Receive Maximum` (`0x21`) in `unihome.net.mqtt`, added
+  in-flight QoS 1/2 publish throttling with automatic backoff/retry on `rc=0x97`
+  (`Quota exceeded`), and enforced unified concurrency limits across all
+  `central_mips` requests (eliminating `publish refused rc=0x97`).
+* Bundled the pure-Python `unihome` core package inside `unihome.zip` under
+  `_lib/unihome/` with `_bootstrap.py`, removing external GitHub pip download
+  failures during HACS / manual installs on restricted networks or ARM boxes.
+* Guarded `ImportError` and `xiaomi_home` credential auto-import exceptions in
+  `login_flow.py` / `cloud.py` so setup fails cleanly or falls back to QR login
+  instead of raising `Unknown error occurred`.
+
 ## [0.1.0] - 2026-12-02
 
 First public version.
