@@ -346,3 +346,27 @@ async def test_link_set_excluded_skips_reachability_and_pushes_and_prunes_cache(
     t._cache[("stale_did", 2, 1)] = (True, 1.0)
     t._set_devices([[1, "5001", "xiaomi.switch.t1", "lamp", "mesh", True]])
     assert ("stale_did", 2, 1) not in t._cache
+
+
+async def test_call_action_maps_inactive_and_unknown_errors_to_not_supported(world, monkeypatch):
+    from unihome.transports.xiaomihub.link.client import LinkRemoteError
+
+    _, _, _, make, serve_unix, _ = world
+    await serve_unix()
+    t = await make()
+    with pytest.raises(NotSupported):
+        await t.call_action(ActionCall("unknown_did", 2, 1, ()))
+
+    async def _fail_inactive(*_a, **_kw):
+        raise LinkRemoteError(5, "mesh command handler inactive")
+
+    monkeypatch.setattr(t._client, "request", _fail_inactive)
+    with pytest.raises(NotSupported):
+        await t.call_action(ActionCall("5001", 2, 1, ()))
+
+    async def _fail_readonly_code(*_a, **_kw):
+        raise LinkRemoteError(-4003, "ro")
+
+    monkeypatch.setattr(t._client, "request", _fail_readonly_code)
+    with pytest.raises(NotSupported):
+        await t.call_action(ActionCall("5001", 2, 1, ()))

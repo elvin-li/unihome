@@ -903,6 +903,7 @@ class MiioLanTransport(Transport):
         last = "timeout"
         quiet_probe = False
         ambiguous = False
+        any_sent = False
         async with dev.sem:
             for attempt in range(self.retries + 1):
                 sent = False
@@ -923,13 +924,24 @@ class MiioLanTransport(Transport):
                         t0 = loop.time()
                         self._send(pkt, dev.addr)
                         sent = True
+                        any_sent = True
                         msg = await asyncio.wait_for(fut, timeout)
+                    except TransportError as exc:
+                        if sent and not retry:
+                            raise AmbiguousTransportError(
+                                f"miio {dev.info.did}: aborted after send ({exc})"
+                            ) from exc
+                        raise
                     finally:
                         self._pending.pop(key, None)
                     if count_error:
                         self._rtt(loop.time() - t0)
                 except (TimeoutError, OSError) as exc:
-                    last = f"{method}: {type(exc).__name__}"
+                    if sent:
+                        last = f"{method}: {type(exc).__name__}"
+                    else:
+                        kind_name = "HandshakeUnreachable" if isinstance(exc, TimeoutError) else type(exc).__name__
+                        last = f"hello: {kind_name}"
                     quiet_probe = self.subscribe and count_error and dev.rpc_ok == 0 and dev.last_hello is not None
                     if count_error and not quiet_probe and not self.subscribe:
                         self._record_error(last, err_type=type(exc).__name__)
@@ -978,6 +990,8 @@ class MiioLanTransport(Transport):
             self._mark(dev, False, last)
         if ambiguous:
             raise AmbiguousTransportError(f"miio {dev.info.did}: no reply ({last})")
+        if not any_sent:
+            raise TransportError(f"miio {dev.info.did}: handshake unreachable ({last})")
         raise TransportError(f"miio {dev.info.did}: no reply ({last})")
 
     # ------------------------------------------------------------ MIoT
@@ -1303,11 +1317,6 @@ class MiioLanTransport(Transport):
                             return await (self._set_roborock(dev, vals) if dev.is_roborock else self._set_legacy(dev, vals))
                         if exc.code == -32601 and not dev.legacy_map and not dev.is_roborock:
                             raise _MiioNotSupported(exc.code, str(exc)) from exc
-                    raise
-                except TransportError:
-                    if dev.legacy is None and (dev.legacy_rules or dev.is_roborock) and dev.last_hello is not None:
-                        dev.legacy = True
-                        return await (self._set_roborock(dev, vals) if dev.is_roborock else self._set_legacy(dev, vals))
                     raise
                 got = self._match(dev, [v.key for v in chunk], result, with_value=False)
                 for v in chunk:

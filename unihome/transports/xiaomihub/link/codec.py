@@ -52,12 +52,23 @@ class CodecError(ValueError):
 def enc_uvarint(n: int) -> bytes:
     if n < 0:
         raise CodecError("negative uvarint")
+    if n <= 0x7F:
+        return bytes((n,))
     out = bytearray()
     while n > 0x7F:
         out.append((n & 0x7F) | 0x80)
         n >>= 7
     out.append(n)
     return bytes(out)
+
+
+def _enc_uvarint_into(n: int, out: bytearray) -> None:
+    if n < 0:
+        raise CodecError("negative uvarint")
+    while n > 0x7F:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    out.append(n)
 
 
 def dec_uvarint(buf: bytes | memoryview, pos: int) -> tuple[int, int]:
@@ -106,32 +117,31 @@ def _enc(v: Any, out: bytearray, depth: int) -> None:
             if not -(1 << 63) <= v < (1 << 63):
                 raise CodecError("int out of 64-bit range")
             out.append(T_INT)
-            out += enc_uvarint(_zz(v))
+            _enc_uvarint_into(_zz(v), out)
     elif isinstance(v, float):
         out.append(T_FLOAT)
         out += _F64.pack(v)
     elif isinstance(v, str):
         raw = v.encode("utf-8")
         out.append(T_STR)
-        out += enc_uvarint(len(raw))
+        _enc_uvarint_into(len(raw), out)
         out += raw
     elif isinstance(v, (bytes, bytearray, memoryview)):
-        raw = bytes(v)
         out.append(T_BYTES)
-        out += enc_uvarint(len(raw))
-        out += raw
+        _enc_uvarint_into(len(v), out)
+        out += v
     elif isinstance(v, (list, tuple)):
         if len(v) > MAX_ITEMS:
             raise CodecError("list too long")
         out.append(T_LIST)
-        out += enc_uvarint(len(v))
+        _enc_uvarint_into(len(v), out)
         for x in v:
             _enc(x, out, depth + 1)
     elif isinstance(v, dict):
         if len(v) > MAX_ITEMS:
             raise CodecError("map too long")
         out.append(T_MAP)
-        out += enc_uvarint(len(v))
+        _enc_uvarint_into(len(v), out)
         for k, x in v.items():
             if not isinstance(k, str):
                 raise CodecError("map keys must be str")
@@ -141,9 +151,10 @@ def _enc(v: Any, out: bytearray, depth: int) -> None:
         raise CodecError(f"cannot encode {type(v).__name__}")
 
 
-def decode_value(buf: bytes | memoryview) -> Any:
-    v, pos = _dec(memoryview(buf), 0, 0)
-    if pos != len(buf):
+def decode_value(buf: bytes | bytearray | memoryview) -> Any:
+    mv = buf if isinstance(buf, memoryview) else memoryview(buf)
+    v, pos = _dec(mv, 0, 0)
+    if pos != len(mv):
         raise CodecError("trailing bytes after value")
     return v
 
@@ -208,19 +219,23 @@ def _dec(buf: memoryview, pos: int, depth: int) -> tuple[Any, int]:
 def encode_frame(ftype: int, seq: int = 0, body: Any = _EMPTY) -> bytes:
     if not 0 < ftype < 0x80:
         raise CodecError("bad frame type")
-    inner = bytes([ftype]) + enc_uvarint(seq) + (b"" if body is _EMPTY else encode_value(body))
+    inner = bytearray((ftype,))
+    _enc_uvarint_into(seq, inner)
+    if body is not _EMPTY:
+        _enc(body, inner, 0)
     if len(inner) > MAX_FRAME:
         raise CodecError("frame too large")
     return enc_uvarint(len(inner)) + inner
 
 
-def decode_frame_inner(inner: bytes) -> tuple[int, int, Any]:
+def decode_frame_inner(inner: bytes | memoryview) -> tuple[int, int, Any]:
     """Parse ``type | seq | body`` (the bytes after the length prefix)."""
     if not inner:
         raise CodecError("empty frame")
     ftype = inner[0]
     seq, pos = dec_uvarint(inner, 1)
-    body = None if pos == len(inner) else decode_value(memoryview(inner)[pos:])
+    mv = inner if isinstance(inner, memoryview) else memoryview(inner)
+    body = None if pos == len(mv) else decode_value(mv[pos:])
     return ftype, seq, body
 
 
@@ -232,22 +247,31 @@ class FrameDecoder:
         self._max = max_frame
 
     def feed(self, data: bytes) -> list[tuple[int, int, Any]]:
-        self._buf += data
-        out = []
-        while True:
+        buf = self._buf
+        buf += data
+        out: list[tuple[int, int, Any]] = []
+        off = 0
+        end = len(buf)
+        mv = memoryview(buf)
+        while off < end:
             try:
-                n, pos = dec_uvarint(self._buf, 0)
+                n, pos = dec_uvarint(buf, off)
             except CodecError:
-                if len(self._buf) > 10:
+                if end - off > 10:
+                    del mv
                     raise
-                return out  # need more bytes for the length prefix
+                break  # need more bytes for the length prefix
             if n > self._max or n == 0:
+                del mv
                 raise CodecError("bad frame length")
-            if len(self._buf) - pos < n:
-                return out
-            inner = bytes(self._buf[pos:pos + n])
-            del self._buf[:pos + n]
-            out.append(decode_frame_inner(inner))
+            if end - pos < n:
+                break
+            out.append(decode_frame_inner(mv[pos:pos + n]))
+            off = pos + n
+        del mv
+        if off:
+            del buf[:off]
+        return out
 
 
 async def read_frame(reader, max_frame: int = MAX_FRAME) -> tuple[int, int, Any]:

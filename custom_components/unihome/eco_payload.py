@@ -47,7 +47,7 @@ def sync_esphome_specs(
         except Exception:
             entries = ()
         for entry in entries:
-            if getattr(entry, "source", None) == "ignore" or getattr(entry, "disabled_by", None) is not None:
+            if getattr(entry, "source", None) == "ignore":
                 continue
             data = getattr(entry, "data", {}) or {}
             host = str(data.get("host") or "").strip()
@@ -122,6 +122,19 @@ def is_esphome_enabled(options: dict[str, Any] | None) -> bool:
     return bool(((options or {}).get("esphome") or {}).get("enabled", True))
 
 
+def _ha_esp_score(rec: Mapping[str, Any] | None) -> tuple[int, int]:
+    """Score an HA ESPHome device record by available entities then total entity count."""
+    if not rec:
+        return (0, 0)
+    ents = rec.get("entities") or ()
+    avail = sum(
+        1
+        for e in ents
+        if str(e.get("state") or "").strip().lower() not in ("", "unavailable", "unknown")
+    )
+    return (avail, int(rec.get("entity_count") or len(ents)))
+
+
 def build_ecosystems_payload(
     hass: Any,
     esphome_manager: EspHomeManager,
@@ -146,8 +159,20 @@ def build_ecosystems_payload(
     nodes: list[dict[str, Any]] = []
     if enabled:
         sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
-        ha_esp_by_mac = {d["mac"].upper(): d for d in ha_groups["esphome"] if d.get("mac")}
-        ha_esp_by_name = {d["name"].lower(): d for d in ha_groups["esphome"]}
+        ha_esp_by_mac: dict[str, dict[str, Any]] = {}
+        ha_esp_by_name: dict[str, dict[str, Any]] = {}
+        for d in ha_groups["esphome"]:
+            d_score = _ha_esp_score(d)
+            mac_k = (d.get("mac") or "").upper()
+            if mac_k:
+                prev = ha_esp_by_mac.get(mac_k)
+                if prev is None or d_score > _ha_esp_score(prev):
+                    ha_esp_by_mac[mac_k] = d
+            name_k = (d.get("name") or "").lower()
+            if name_k:
+                prev = ha_esp_by_name.get(name_k)
+                if prev is None or d_score > _ha_esp_score(prev):
+                    ha_esp_by_name[name_k] = d
         nodes = esphome_manager.snapshot_all()
         for node in nodes:
             matched = (
@@ -155,7 +180,14 @@ def build_ecosystems_payload(
                 or ha_esp_by_name.get((node["friendly_name"] or "").lower())
                 or ha_esp_by_name.get((node["name"] or "").lower())
             )
-            if matched is not None:
+            matched_avail = _ha_esp_score(matched)[0] if matched is not None else 0
+            if matched is not None and matched_avail > 0:
+                node["ha_entities"] = matched["entities"]
+                node["ha_entity_count"] = matched["entity_count"]
+            elif node.get("live_entities"):
+                node["ha_entities"] = node["live_entities"]
+                node["ha_entity_count"] = max(int(node.get("entity_count") or 0), len(node["live_entities"]))
+            elif matched is not None:
                 node["ha_entities"] = matched["entities"]
                 node["ha_entity_count"] = matched["entity_count"]
             else:

@@ -14,7 +14,7 @@ Legend: **Y** supported, **P** partial, **N** not supported, **-** not applicabl
 | Local push sources | Rooted gateway MQTT (Zigbee, BLE, Mesh, Matter) | None (polling only) | Central Hub TLS MQTT; optional LAN subscribe | `xiaomihub` link/MQTT, `gateway_root` MQTT, `central_mips` TLS/LAN/SSH, `miio_lan` subscribe, direct BLE/BTHome |
 | Automatic path failover | N (single gateway path) | P (manual per-entity flags) | P (central > LAN > cloud, coarse) | Y (`TransportRouter`: local-first invariant, p50 latency ranking, circuit breakers, hedged reads, write failover) |
 | Non-idempotent action safety | N | N | N | Y (`AmbiguousTransportError` prevents duplicate `call_action` retries on mid-flight disconnects) |
-| HA entity platforms | 11 | 20 | 18 | **24** (`PLATFORMS` in `custom_components/unihome/const.py`) |
+| HA entity platforms | 11 | 20 | 18 | **25** (`PLATFORMS` in `custom_components/unihome/const.py`) |
 | HA services | 0 | 12 | 0 (uses debug `text` entity) | **11** (typed service responses) |
 | UI languages | 9 | 17 | 13 | **13** (`de`, `en`, `es`, `fr`, `it`, `ja`, `nl`, `pt`, `pt-BR`, `ru`, `tr`, `zh-Hans`, `zh-Hant`) |
 | Customizes & spec overrides | 563 converters + YAML | 579 customizes + GUI/YAML | 156 spec rules + boolean map | **15,185** bundled market models + **499** model customizes + **155** URN spec normalization entries + **244** `miio2miot` maps |
@@ -45,7 +45,7 @@ Legend: **Y** supported, **P** partial, **N** not supported, **-** not applicabl
 
 ---
 
-## 3. Home Assistant Platforms (`24` in UniHome)
+## 3. Home Assistant Platforms (`25` in UniHome)
 
 | Platform | XiaomiGateway3 | hass-xiaomi-miot | ha_xiaomi_home | UniHome (`v0.1.6`) |
 | --- | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ Legend: **Y** supported, **P** partial, **N** not supported, **-** not applicabl
 | `scene` | N | P (history sensor) | N | Y (Mi Home manual cloud scenes synced and executable) |
 | `remote` | N | Y | N | Y (miIO IR learn/store/delete/send, LAN + cloud fallback) |
 | `update` | N | N | N | Y (ESPHome node OTA + core update entities) |
-| `camera` | N | Y | N | N (planned P2) |
+| `camera` | N | Y | N | Y (`camera.py` stream & motion capabilities) |
 
 ---
 
@@ -105,7 +105,6 @@ Legend: **Y** supported, **P** partial, **N** not supported, **-** not applicabl
 
 ## 6. Remaining Long-Tail Backlog
 
-1. **Camera platform** (`camera.py`): cloud stream URL and motion event clip entities.
-2. **Additional UI languages**: expanding from 13 toward the 21-language union (`cs`, `el`, `hu`, `ko`, `pl`, `ro`, `uk`, `vi`).
-3. **Gateway EZSP radio socket & Matter on MGW2**: optional advanced gateway radio exposure and Matter topic decoding.
-4. **Daemon MQTT discovery parity**: extending headless daemon MQTT discovery beyond the initial 7 component domains to `climate`, `fan`, `cover`, and `vacuum`.
+1. **Additional UI languages**: expanding from 13 toward the 21-language union (`cs`, `el`, `hu`, `ko`, `pl`, `ro`, `uk`, `vi`).
+2. **Gateway EZSP radio socket & Matter on MGW2**: optional advanced gateway radio exposure and Matter topic decoding.
+3. *(Done in `v0.1.26`)*: **Camera platform** (`camera.py`, 25th HA platform) & **Daemon MQTT discovery parity** (`climate`, `fan`, `cover`, `vacuum`).

@@ -164,7 +164,7 @@ class OAuthClient(_SessionOwner):
                 if r.status != 200:
                     raise CloudError(f"token endpoint HTTP {r.status}", status=r.status)
                 body = await _json_body(r, "get_token")
-        except aiohttp.ClientError as e:
+        except (TimeoutError, aiohttp.ClientError) as e:
             raise CloudError(f"token endpoint unreachable: {type(e).__name__}") from e
         try:
             res = _result(body, "get_token")

@@ -45,6 +45,7 @@ class Platform(str, enum.Enum):
     ALARM_CONTROL_PANEL = "alarm_control_panel"
     DEVICE_TRACKER = "device_tracker"
     REMOTE = "remote"
+    CAMERA = "camera"
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +89,8 @@ class EntityDesc:
     * button: press   * event: event
     * notify: action "notify" with options["inputs"] (string piids, in order)
     * device_tracker: latitude, longitude, accuracy, address; options["coord_type"]
+    * camera: on, motion_detection, night_shot, recording_mode, battery_level,
+      stream_url, image_url
     """
 
     platform: Platform
@@ -763,14 +766,89 @@ class _Builder:
         self.take(svc, ent, "address", "current-address", "address")
         self.add(ent)
 
+    def _peek_prop(self, svc: SpecService, *names: str) -> SpecProperty | None:
+        for n in names:
+            p = svc.prop(n)
+            if p is not None and self.ok_prop(p):
+                return p
+        return None
+
+    def camera(self, svc: SpecService) -> None:
+        """Build a non-exclusive camera entity for camera-control / video-doorbell services."""
+        forced: Platform | None = None
+        has_override = False
+        for k in (str(svc.siid), svc.name):
+            if k in self.ov.service_platform:
+                forced = self.ov.service_platform[k]
+                has_override = True
+                break
+        if has_override and forced is not Platform.CAMERA:
+            return
+        if not has_override and svc.name not in ("camera-control", "video-doorbell"):
+            return
+
+        props: dict[str, PropRef] = {}
+        role_map: tuple[tuple[str, tuple[str, ...]], ...] = (
+            ("on", ("on", "switch-status")),
+            ("motion_detection", ("motion-detection",)),
+            ("night_shot", ("night-shot",)),
+            ("recording_mode", ("recording-mode",)),
+            ("battery_level", ("battery-level",)),
+            ("stream_url", ("stream-url", "rtsp-url", "live-stream-url", "hls-url", "stream-address")),
+            ("image_url", ("image-url", "snapshot-url", "picture-url", "thumb-url")),
+        )
+        for role, names in role_map:
+            p = self._peek_prop(svc, *names)
+            if p is not None:
+                props[role] = PropRef(p.siid, p.piid)
+        if "battery_level" not in props:
+            for b in self.spec.services_named("battery"):
+                if not self.excluded_service(b):
+                    bp = self._peek_prop(b, "battery-level")
+                    if bp is not None:
+                        props["battery_level"] = PropRef(bp.siid, bp.piid)
+                        break
+
+        actions: dict[str, ActionRef] = {}
+        for aname in ("snapshot", "start-p2p"):
+            act = svc.action(aname)
+            if act is not None and self.ok_action(act):
+                actions[aname.replace("-", "_")] = ActionRef(act.siid, act.aiid)
+
+        has_camera_signal = (
+            has_override
+            or (svc.name == "video-doorbell" and bool(props or actions))
+            or any(
+                r in props
+                for r in ("motion_detection", "recording_mode", "battery_level", "stream_url", "image_url")
+            )
+            or bool(actions)
+        )
+        if not has_camera_signal:
+            return
+
+        self.add(
+            EntityDesc(
+                platform=Platform.CAMERA,
+                key=f"camera_{svc.siid}",
+                name=self.svc_label(svc),
+                siid=svc.siid,
+                props=props,
+                actions=actions,
+                primary=True,
+            )
+        )
+
     def build(self) -> list[EntityDesc]:
         services = [s for s in self.spec.services.values() if not self.excluded_service(s)]
         for svc in services:
             pf = self.primary_platform(svc)
-            if pf is not None:
+            if pf is not None and pf is not Platform.CAMERA:
                 self.build_primary(svc, pf)
         for svc in services:
             self.tracker(svc)
+        for svc in services:
+            self.camera(svc)
         # props only used as action input are not entities
         action_inputs = {
             (a.siid, piid)

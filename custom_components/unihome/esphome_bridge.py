@@ -27,6 +27,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.components.update import UpdateDeviceClass, UpdateEntity, UpdateEntityFeature
 from homeassistant.const import EntityCategory
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
@@ -494,8 +495,18 @@ class UniHomeEspUpdate(UpdateEntity):
         return cli_ver or self.installed_version
 
     def notify_state(self) -> None:
-        if self.hass is not None:
-            self.async_write_ha_state()
+        if self.hass is None:
+            return
+        snap = (
+            self.available,
+            self.installed_version,
+            self.latest_version,
+            getattr(self, "_attr_in_progress", False),
+        )
+        if snap == getattr(self, "_last_snap", None):
+            return
+        self._last_snap = snap
+        self.async_write_ha_state()
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         spec = self._bridge.manager.get_spec(self._node_id)
@@ -535,9 +546,53 @@ class EspHomeHaBridge:
         self._entities_by_key: dict[tuple[str, int], _UniHomeEspEntity] = {}
         self._entities_by_node: dict[str, list[Entity]] = {}
         self._update_entities: dict[str, UniHomeEspUpdate] = {}
+        self._cleaned_dup_nodes: set[str] = set()
         self._latest_cli_version: str = ""
         self._unsub_state = self._manager.add_state_listener(self._on_state_frame)
         self._unsub_node = self._manager.add_node_listener(self._on_node_state)
+        self._unsub_entry_changed = self._subscribe_entry_changed()
+
+    def _subscribe_entry_changed(self) -> Callable[[], None] | None:
+        hass = getattr(self._rt, "hass", None)
+        if hass is None:
+            return None
+        try:
+            from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
+            from homeassistant.helpers.dispatcher import async_dispatcher_connect
+        except ImportError:
+            return None
+        try:
+            return async_dispatcher_connect(
+                hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._on_config_entry_changed
+            )
+        except Exception:
+            return None
+
+    @callback
+    def _on_config_entry_changed(self, _change: Any, entry: Any) -> None:
+        if getattr(entry, "domain", None) != "esphome":
+            return
+        eid = str(getattr(entry, "entry_id", "") or "").strip()
+        if not eid:
+            return
+        for node_id in self._manager.node_ids():
+            spec = self._manager.get_spec(node_id)
+            if spec is not None and str(getattr(spec, "ha_entry_id", "") or "").strip() == eid:
+                self._cleaned_dup_nodes.discard(node_id)
+                if not self._owned_by_active_official_esphome(spec):
+                    self.sync_node_entities(node_id)
+                    hass = getattr(self._rt, "hass", None)
+                    create_task = getattr(hass, "async_create_task", None) if hass is not None else None
+                    start_p = getattr(self._manager, "start_persistent", None)
+                    if (
+                        not self.is_node_connected(node_id)
+                        and getattr(self._manager, "persistent", False)
+                        and callable(create_task)
+                        and callable(start_p)
+                    ):
+                        create_task(start_p())
+                else:
+                    self._cleanup_stale_duplicate_entities(node_id, spec)
 
     @property
     def manager(self) -> EspHomeManager:
@@ -625,10 +680,65 @@ class EspHomeHaBridge:
             return False
         return getattr(entry, "disabled_by", None) is None and getattr(entry, "source", None) != "ignore"
 
+    def _cleanup_stale_duplicate_entities(self, node_id: str, spec: Any) -> int:
+        """Remove stale UniHome-owned `esphome:{MAC}:*` entities when official esphome owns the node."""
+        if node_id in self._cleaned_dup_nodes:
+            return 0
+        self._cleaned_dup_nodes.add(node_id)
+        hass = getattr(self._rt, "hass", None)
+        if hass is None:
+            return 0
+        dinfo = self._manager.device_info(node_id)
+        mac = ((spec.mac if spec else "") or str(dinfo.get("mac_address") or "")).strip().upper()
+        if not mac:
+            return 0
+        unihome_entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip()
+        try:
+            from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+            ent_reg = er.async_get(hass)
+        except Exception:
+            return 0
+
+        prefix = f"ESPHOME:{mac}:"
+        raw_entities = getattr(ent_reg, "entities", None) or {}
+        iter_ents = list(raw_entities.values()) if isinstance(raw_entities, dict) else list(raw_entities)
+        removed = 0
+        for ent in iter_ents:
+            uid = str(getattr(ent, "unique_id", "") or "").upper()
+            if not uid.startswith(prefix):
+                continue
+            if getattr(ent, "platform", None) == DOMAIN or (
+                unihome_entry_id and getattr(ent, "config_entry_id", None) == unihome_entry_id
+            ):
+                try:
+                    ent_reg.async_remove(ent.entity_id)
+                    removed += 1
+                except Exception:
+                    pass
+
+        if removed > 0:
+            try:
+                dev_reg = dr.async_get(hass)
+                target_ident = (DOMAIN, f"esphome:{mac}")
+                for dev in list(getattr(dev_reg, "devices", {}).values()):
+                    if target_ident not in (getattr(dev, "identifiers", None) or ()):
+                        continue
+                    cfg_entries = set(getattr(dev, "config_entries", None) or ())
+                    if cfg_entries and (not unihome_entry_id or cfg_entries != {unihome_entry_id}):
+                        continue
+                    rem_ents = er.async_entries_for_device(ent_reg, dev.id, include_disabled_entities=True)
+                    if not rem_ents:
+                        dev_reg.async_remove_device(dev.id)
+            except Exception:
+                pass
+        return removed
+
     def sync_node_entities(self, node_id: str, *, only_domain: str | None = None) -> int:
         """Create and register any newly discovered HA entities for *node_id*."""
         spec = self._manager.get_spec(node_id)
         if self._owned_by_active_official_esphome(spec):
+            self._cleanup_stale_duplicate_entities(node_id, spec)
             return 0
         dinfo = self._manager.device_info(node_id)
         mac = (
@@ -700,11 +810,16 @@ class EspHomeHaBridge:
     def close(self) -> None:
         self._unsub_state()
         self._unsub_node()
+        unsub_ce = getattr(self, "_unsub_entry_changed", None)
+        self._unsub_entry_changed = None
+        if callable(unsub_ce):
+            unsub_ce()
         self._adders.clear()
         self._added_uids.clear()
         self._entities_by_key.clear()
         self._entities_by_node.clear()
         self._update_entities.clear()
+        self._cleaned_dup_nodes.clear()
 
 
 async def async_setup_esphome_entities(

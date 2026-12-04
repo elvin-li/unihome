@@ -33,7 +33,11 @@ __all__ = [
 _SKIP = {"devices"}
 
 
-def _seed_gateway_devices(o: dict, providers) -> list:
+def _norm_mac(mac: str | None) -> str:
+    return "".join(ch for ch in (mac or "").upper() if ch in "0123456789ABCDEF")
+
+
+def _resolve_gateway_seed(o: dict, providers) -> tuple[str | None, list]:
     from unihome.core.types import DeviceInfo
 
     by_did: dict[str, DeviceInfo] = {}
@@ -53,14 +57,18 @@ def _seed_gateway_devices(o: dict, providers) -> list:
                 online=raw.get("online"),
                 extra=dict(raw.get("extra") or {}),
             )
+    gw_did: str | None = str(o.get("gateway_did") or o.get("did") or "").strip() or None
     tok = getattr(providers, "tokens", None) if providers is not None else None
     cloud_devs = list(tok.devices() or ()) if tok is not None and callable(getattr(tok, "devices", None)) else []
     if cloud_devs:
-        host = str(o.get("host") or "")
-        cfg_did = str(o.get("did") or "")
+        host = str(o.get("host") or "").strip()
+        cfg_did = str(o.get("did") or o.get("gateway_did") or "").strip()
+        cfg_mac = _norm_mac(o.get("mac"))
         gw_dev = None
         if cfg_did:
             gw_dev = next((d for d in cloud_devs if d.did == cfg_did), None)
+        if gw_dev is None and cfg_mac:
+            gw_dev = next((d for d in cloud_devs if _norm_mac(d.mac) == cfg_mac), None)
         if gw_dev is None and host:
             ip_matches = [d for d in cloud_devs if d.ip == host]
             gw_dev = next(
@@ -68,11 +76,22 @@ def _seed_gateway_devices(o: dict, providers) -> list:
                 ip_matches[0] if ip_matches else None,
             )
         if gw_dev is not None:
+            gw_did = gw_dev.did
             by_did.setdefault(gw_dev.did, gw_dev)
+            gw_count = sum(1 for d in cloud_devs if ".gateway." in (d.model or "").lower())
             for d in cloud_devs:
                 if d.parent_did == gw_dev.did:
                     by_did.setdefault(d.did, d)
-    return list(by_did.values())
+                elif gw_count <= 1 and d.parent_did in (None, "", "0") and (
+                    d.did.startswith(("lumi.", "blt."))
+                    or (d.protocol or "").lower() in ("zigbee", "ble", "ble_mesh", "mesh")
+                ):
+                    by_did.setdefault(d.did, d)
+    return gw_did, list(by_did.values())
+
+
+def _seed_gateway_devices(o: dict, providers) -> list:
+    return _resolve_gateway_seed(o, providers)[1]
 
 
 def create_transport(kind, bus, options=None, providers=None):
@@ -95,7 +114,9 @@ def create_transport(kind, bus, options=None, providers=None):
     kw = {k: v for k, v in o.items() if k in names and k not in _SKIP and v is not None}
     if isinstance(kw.get("subscribe_topics"), list):
         kw["subscribe_topics"] = tuple(kw["subscribe_topics"])
-    seeded = _seed_gateway_devices(o, providers)
+    gw_did, seeded = _resolve_gateway_seed(o, providers)
+    if gw_did and not kw.get("gateway_did"):
+        kw["gateway_did"] = gw_did
     if seeded:
         kw["devices"] = seeded
     return GatewayRootTransport(bus, GatewayRootConfig(**kw))

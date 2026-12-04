@@ -18,8 +18,9 @@ import re
 import sys
 import time
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -53,9 +54,13 @@ class Urn:
 
     @classmethod
     def parse(cls, raw: str) -> Urn:
-        parts = (raw or "").split(":")
+        if not raw:
+            return _EMPTY_URN if cls is Urn else cls(raw="", name="")
+        if cls is Urn and type(raw) is str:
+            return _parse_urn_cached(raw)
+        parts = str(raw).split(":")
         if len(parts) < 4 or parts[0] != "urn":
-            return cls(raw=raw or "", name=raw or "")
+            return cls(raw=raw, name=raw)
         ver: int | None = None
         if len(parts) > 6 and parts[6].isdigit():
             ver = int(parts[6])
@@ -76,6 +81,28 @@ class Urn:
         Only a hint: model names may contain '-' themselves.
         """
         return self.vendor
+
+
+_EMPTY_URN = Urn(raw="", name="")
+
+
+@lru_cache(maxsize=4096)
+def _parse_urn_cached(raw: str) -> Urn:
+    parts = raw.split(":")
+    if len(parts) < 4 or parts[0] != "urn":
+        return Urn(raw=raw, name=raw)
+    ver: int | None = None
+    if len(parts) > 6 and parts[6].isdigit():
+        ver = int(parts[6])
+    return Urn(
+        raw=raw,
+        namespace=sys.intern(parts[1]),
+        kind=sys.intern(parts[2]),
+        name=sys.intern(parts[3]),
+        value=parts[4] if len(parts) > 4 else "",
+        vendor=parts[5] if len(parts) > 5 else "",
+        version=ver,
+    )
 
 
 # --------------------------------------------------------------- elements
@@ -258,10 +285,18 @@ class DeviceSpec:
 
 
 _NORM_RE = re.compile(r"[\s_\-]+")
+_ASCII_NORM_TRANS = str.maketrans("", "", " \t\r\n\v\f\x1c\x1d\x1e\x1f_-")
+
+
+@lru_cache(maxsize=2048)
+def _norm_str(text: str) -> str:
+    if text.isascii():
+        return text.translate(_ASCII_NORM_TRANS).lower()
+    return _NORM_RE.sub("", text).lower()
 
 
 def _norm(text: str) -> str:
-    return _NORM_RE.sub("", str(text)).lower()
+    return _norm_str(text) if type(text) is str else _norm_str(str(text))
 
 
 def _int(v: Any, what: str) -> int:
@@ -278,13 +313,13 @@ def _obj(v: Any, what: str) -> dict[str, Any]:
     return v
 
 
-def _seq(v: Any, what: str) -> list[Any]:
+def _seq(v: Any, what: str) -> Sequence[Any]:
     """``v`` as a JSON array (``null`` or missing is empty); anything else is a malformed spec."""
     if v is None:
-        return []
+        return ()
     if not isinstance(v, (list, tuple)):
         raise SpecError(f"bad {what}: not an array")
-    return list(v)
+    return v
 
 
 def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
@@ -304,28 +339,40 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
         if lo > hi:
             lo, hi = hi, lo
         rng = ValueRange(lo, hi, step)
-    vl = tuple(
-        ValueListItem(item.get("value"), str(item.get("description") or ""))
-        for item in _seq(d.get("value-list"), "value-list")
-        if isinstance(item, dict) and (item.get("value") is None or isinstance(item.get("value"), _SCALAR))
+    raw_vl = _seq(d.get("value-list"), "value-list")
+    vl = (
+        tuple(
+            ValueListItem(item.get("value"), str(item.get("description") or ""))
+            for item in raw_vl
+            if isinstance(item, dict) and (item.get("value") is None or isinstance(item.get("value"), _SCALAR))
+        )
+        if raw_vl
+        else ()
     )
     unit = d.get("unit")
     if unit in ("none", "") or not isinstance(unit, str):
         unit = None
     raw_icon = d.get("x-unihome-icon")
     icon = raw_icon.strip() if isinstance(raw_icon, str) and raw_icon.strip() else None
+    raw_access = _seq(d.get("access"), "access")
+    access = (
+        tuple(sys.intern(a) if type(a) is str else str(a) for a in raw_access)
+        if raw_access
+        else ()
+    )
+    raw_transform = d.get("x-unihome-transform")
     return SpecProperty(
         siid=siid,
         piid=piid,
         urn=Urn.parse(str(d.get("type") or "")),
         description=str(d.get("description") or ""),
         format=fmt,
-        access=tuple(str(a) for a in _seq(d.get("access"), "access")),
+        access=access,
         unit=unit,
         value_range=rng,
         value_list=vl,
         service_name=sname,
-        transform=dict(d["x-unihome-transform"]) if isinstance(d.get("x-unihome-transform"), dict) else None,
+        transform=dict(raw_transform) if isinstance(raw_transform, dict) else None,
         icon=icon,
     )
 
@@ -353,24 +400,27 @@ def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
         for ad in _seq(sd.get("actions"), "actions"):
             ad = _obj(ad, "action")
             aiid = _int(ad.get("iid"), "aiid")
+            raw_in = _seq(ad.get("in"), "action in")
+            raw_out = _seq(ad.get("out"), "action out")
             svc.actions[aiid] = SpecAction(
                 siid=siid,
                 aiid=aiid,
                 urn=Urn.parse(str(ad.get("type") or "")),
                 description=str(ad.get("description") or ""),
-                in_=tuple(_int(x, "action in") for x in _seq(ad.get("in"), "action in")),
-                out=tuple(_int(x, "action out") for x in _seq(ad.get("out"), "action out")),
+                in_=tuple(_int(x, "action in") for x in raw_in) if raw_in else (),
+                out=tuple(_int(x, "action out") for x in raw_out) if raw_out else (),
                 service_name=sname,
             )
         for ed in _seq(sd.get("events"), "events"):
             ed = _obj(ed, "event")
             eiid = _int(ed.get("iid"), "eiid")
+            raw_args = _seq(ed.get("arguments"), "event arguments")
             svc.events[eiid] = SpecEvent(
                 siid=siid,
                 eiid=eiid,
                 urn=Urn.parse(str(ed.get("type") or "")),
                 description=str(ed.get("description") or ""),
-                arguments=tuple(_int(x, "event argument") for x in _seq(ed.get("arguments"), "event arguments")),
+                arguments=tuple(_int(x, "event argument") for x in raw_args) if raw_args else (),
                 service_name=sname,
             )
         spec.services[siid] = svc
@@ -397,8 +447,12 @@ class SpecFetcher(Protocol):
 TRANSLATION_RETRY_S = 3600.0     # a failed translation fetch is retried after this long
 
 
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+@lru_cache(maxsize=2048)
 def _safe_name(urn: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", urn).strip("_") or "_"
+    return _SAFE_NAME_RE.sub("_", urn).strip("_") or "_"
 
 
 class SpecLoader:
@@ -477,10 +531,13 @@ class SpecLoader:
         return self._specs.get(urn)
 
     async def get(self, urn: str) -> DeviceSpec:
-        self._loop = asyncio.get_running_loop()
         spec = self._specs.get(urn)
         if spec is not None:
+            if self._loop is None:
+                self._loop = asyncio.get_running_loop()
             return spec
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
         task = self._inflight.get(urn)
         if task is None:
             gen = self._generation
@@ -504,13 +561,14 @@ class SpecLoader:
         return await asyncio.shield(task)
 
     async def urn_for_model(self, model: str) -> str:
-        from unihome.core.customizes.catalog import bundled_model_urn, load_market_index
-
-        self._loop = asyncio.get_running_loop()
-
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
         urn = self._model_urn.get(model)
         if urn:
             return urn
+
+        from unihome.core.customizes.catalog import bundled_model_urn, load_market_index
+
         if self._index_loaded_at is None and self._dir is not None:
             async with self._index_lock:
                 if self._index_loaded_at is None:
@@ -536,12 +594,25 @@ class SpecLoader:
         return urn
 
     async def get_by_model(self, model: str) -> DeviceSpec:
+        urn = self._model_urn.get(model)
+        if urn is not None:
+            spec = self._specs.get(urn)
+            if spec is not None:
+                return spec
         return await self.get(await self.urn_for_model(model))
 
     async def resolve(self, urn: str | None, model: str | None) -> DeviceSpec:
         if urn:
+            spec = self._specs.get(urn)
+            if spec is not None:
+                return spec
             return await self.get(urn)
         if model:
+            u = self._model_urn.get(model)
+            if u is not None:
+                spec = self._specs.get(u)
+                if spec is not None:
+                    return spec
             return await self.get_by_model(model)
         raise SpecError("need urn or model")
 
@@ -553,15 +624,16 @@ class SpecLoader:
         """Translated names for one instance in ``lang``, keyed ``s:<siid>``, ``p:<siid>:<piid>``,
         ``a:<siid>:<aiid>``, ``e:<siid>:<eiid>``, ``v:<siid>:<piid>:<index>``. Empty for English,
         an unknown language, or when nothing could be fetched (callers keep the spec text)."""
-        from unihome.core.spec_i18n import pick_language
-
         if not urn or not lang or lang.lower().startswith("en"):
             return {}
+        from unihome.core.spec_i18n import pick_language
+
         raw = await self.raw_translations(urn)
         return pick_language(raw, lang)
 
     async def raw_translations(self, urn: str) -> dict[str, dict[str, str]]:
-        self._loop = asyncio.get_running_loop()
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
         if urn in self._trans:
             doc = self._trans.pop(urn)
             self._trans[urn] = doc

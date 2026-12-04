@@ -109,7 +109,7 @@ def test_sync_esphome_specs_merges_ha_entries(tmp_path: Path) -> None:
     ]
     entries = [
         SimpleNamespace(source="ignore", disabled_by=None, data={"host": "x"}, title="x", entry_id="0"),
-        SimpleNamespace(source="user", disabled_by="user", data={"host": "x"}, title="x", entry_id="0b"),
+        SimpleNamespace(source="user", disabled_by="user", data={"host": "x", "device_name": "dis_keep"}, title="dis_keep", entry_id="0b"),
         SimpleNamespace(source="user", disabled_by=None, entry_id="e1", title="Plug",
                         data={"host": "10.0.0.20", "port": 6054, "noise_psk": "k", "password": "pw", "device_name": "plug"}),
         SimpleNamespace(source="user", disabled_by=None, entry_id="e2", title="Other",
@@ -120,6 +120,7 @@ def test_sync_esphome_specs_merges_ha_entries(tmp_path: Path) -> None:
     ]
     hass = _hass({"esphome": entries, "unihome": [SimpleNamespace(options={"esphome": {}})]})
     specs = {s.node_id: s for s in eco.sync_esphome_specs(hass, mgr, yaml_specs=yaml_specs)}
+    assert specs["dis_keep"].ha_entry_id == "0b" and specs["dis_keep"].host == "x"
     assert specs["plug"].host == "10.0.0.20" and specs["plug"].port == 6054 and specs["plug"].noise_psk == "k"
     assert specs["plug"].password == "pw" and specs["plug"].ha_entry_id == "e1"
     assert specs["by-host"].ha_entry_id == "e2"

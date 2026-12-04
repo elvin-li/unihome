@@ -61,6 +61,9 @@ def ws_subscribe(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     def _push(payload: dict[str, Any]) -> None:
         connection.send_message(websocket_api.event_message(msg["id"], payload))
 
+    prev = connection.subscriptions.pop(msg["id"], None)
+    if callable(prev):
+        prev()
     connection.subscriptions[msg["id"]] = rt.panel_subscribe(_push)
     connection.send_result(msg["id"])
 
@@ -282,7 +285,11 @@ async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> 
         u = get_user_customizes() or opt_user
         return shipped_summary(), market_catalog_summary(), u, load_customizes(u)
 
-    summary, market, user, cz = await _run_blocking(hass, _load)
+    try:
+        summary, market, user, cz = await _run_blocking(hass, _load)
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
     by_model: dict[str, dict[str, Any]] = {}
     for _did, info in rt.hub.devices.items():
         model = str(getattr(info, "model", "") or "")
@@ -346,7 +353,11 @@ async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict) 
             loaded=loaded,
         )
 
-    res = await _run_blocking(hass, _search)
+    try:
+        res = await _run_blocking(hass, _search)
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
     connection.send_result(msg["id"], res)
 
 
@@ -373,6 +384,10 @@ async def ws_customizes_set(hass: HomeAssistant, connection: Any, msg: dict) -> 
             return
         if v:
             clean[key] = dict(v)
-    update_entry_options(hass, rt.entry, customizes=clean)
-    rebuilt = await rt.async_apply_customizes(clean)
+    try:
+        rebuilt = await rt.async_apply_customizes(clean)
+        update_entry_options(hass, rt.entry, customizes=clean)
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
     connection.send_result(msg["id"], {"ok": True, "user": clean, "rebuilt": rebuilt})

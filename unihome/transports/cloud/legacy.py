@@ -128,7 +128,7 @@ class LegacyAuth(_SessionOwner):
                     url = base + url
                 raise TwoFactorRequired(url)
             await self._finish(step2, hdr)
-        except aiohttp.ClientError as e:
+        except (TimeoutError, aiohttp.ClientError) as e:
             raise CloudError(f"account login unreachable: {type(e).__name__}") from e
 
     async def _finish(self, step2: dict[str, Any], hdr: dict[str, str]) -> None:
@@ -167,7 +167,7 @@ class LegacyAuth(_SessionOwner):
                 if r.status != 200:
                     raise CloudError(f"QR login HTTP {r.status}", status=r.status)
                 body = _strip(await r.text())
-        except aiohttp.ClientError as e:
+        except (TimeoutError, aiohttp.ClientError) as e:
             raise CloudError(f"QR login unreachable: {type(e).__name__}") from e
         if body.get("code", 0) != 0 or not body.get("lp") or not body.get("loginUrl"):
             raise CloudError("QR login: server sent no QR", code=body.get("code"))
@@ -197,8 +197,11 @@ class LegacyAuth(_SessionOwner):
             if not body.get("location") or not body.get("ssecurity"):
                 await asyncio.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
                 continue  # poll answered "not yet"
-            async with self._lock:
-                await self._finish(body, hdr)
+            try:
+                async with self._lock:
+                    await self._finish(body, hdr)
+            except (TimeoutError, aiohttp.ClientError) as e:
+                raise CloudError(f"QR login finish failed: {type(e).__name__}") from e
             return
 
     async def close(self) -> None:

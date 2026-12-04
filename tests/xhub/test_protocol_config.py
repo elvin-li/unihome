@@ -132,3 +132,33 @@ def test_candidate_order_reported_and_last_good_first():
     assert build_candidates(c, bridge, last)[0] == last
     assert reported_candidate(c, {**bridge, "enabled": False}) is None
     assert reported_candidate(c, {**bridge, "port": True}) is None
+
+
+def test_parse_discovery_hw_version_pdid_suggested_area_and_event_args():
+    t = P.Topics()
+    nid = nid_of("9002")
+    topic = f"homeassistant/sensor/{nid}/event/config"
+    payload = json.dumps({
+        "unique_id": f"{nid}_event",
+        "device": {
+            "identifiers": [nid],
+            "via_device": P.BRIDGE_DEVICE_ID,
+            "model": "lumi.switch.b1lacn02",
+            "hw_version": "PDID 4101",
+            "suggested_area": "Living Room",
+            "name": "Wall Switch",
+        },
+    }).encode()
+    e = P.parse_discovery(t, topic, payload)
+    assert e is not None
+    assert e.pdid == 4101
+    assert e.model == "lumi.switch.b1lacn02"
+    assert e.suggested_area == "Living Room"
+
+    st = P.parse_state(json.dumps({
+        "rssi": -52,
+        "events": [{"siid": 4, "eiid": 1, "arguments": [{"piid": 1, "value": 2}]}],
+    }).encode())
+    assert st is not None and st.mesh
+    assert st.events == [(4, 1)]
+    assert st.event_args[(4, 1)] == [{"piid": 1, "value": 2}]

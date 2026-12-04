@@ -26,6 +26,9 @@ import re
 import struct
 from dataclasses import dataclass
 
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
 from unihome.core.values import accepts
 
 FE95_UUID16 = 0xFE95
@@ -36,6 +39,17 @@ _MAX_FRAME = 256
 
 # the 4 bytes Xiaomi inserts when a 12 byte token is expanded to a legacy beacon key
 _LEGACY_KEY_PAD = bytes.fromhex("8d3d3c97")
+_CCM_CACHE: dict[bytes, AESCCM] = {}
+
+
+def _get_ccm(bindkey: bytes) -> AESCCM:
+    ccm = _CCM_CACHE.get(bindkey)
+    if ccm is None:
+        if len(_CCM_CACHE) >= 256:
+            _CCM_CACHE.pop(next(iter(_CCM_CACHE)))
+        ccm = AESCCM(bindkey, tag_length=4)
+        _CCM_CACHE[bindkey] = ccm
+    return ccm
 
 
 class MiBeaconError(ValueError):
@@ -61,7 +75,13 @@ class MiBeaconFrame:
 
     @property
     def mac_le(self) -> bytes:
-        return mac_to_bytes(self.mac)[::-1]
+        m = self.mac
+        if len(m) == 17 and m[2] == ":" and " " not in m:
+            try:
+                return bytes.fromhex(m.replace(":", ""))[::-1]
+            except ValueError:
+                pass
+        return mac_to_bytes(m)[::-1]
 
     @property
     def mesh_unprovisioned(self) -> bool:
@@ -157,25 +177,16 @@ def expand_legacy_key(key: bytes) -> bytes:
     raise MiBeaconError("bindkey must be 16 bytes (or a 12 byte legacy token)")
 
 
-def _aes_ecb():
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-    def enc(key: bytes, block: bytes) -> bytes:
-        e = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
-        return e.update(block) + e.finalize()
-
-    return enc
-
-
 def _ccm_keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
     """CCM payload encryption/decryption without tag (counter blocks start at 1)."""
     if len(nonce) != 13:
         raise MiBeaconError("legacy nonce must be 13 bytes")
-    ecb = _aes_ecb()
+    cipher = Cipher(algorithms.AES(key), modes.ECB())
     out = bytearray()
     for i in range(0, len(data), 16):
-        ctr = bytes([0x01]) + nonce + struct.pack(">H", i // 16 + 1)
-        ks = ecb(key, ctr)
+        ctr = bytes((0x01,)) + nonce + struct.pack(">H", i // 16 + 1)
+        enc = cipher.encryptor()
+        ks = enc.update(ctr) + enc.finalize()
         chunk = data[i:i + 16]
         out.extend(a ^ b for a, b in zip(chunk, ks))
     return bytes(out)
@@ -199,10 +210,8 @@ def decrypt_payload(frame: MiBeaconFrame, bindkey: bytes) -> tuple[bytes, int]:
             raise MiBeaconError("encrypted payload too short")
         ct, ext, tag = p[:-7], p[-7:-4], p[-4:]
         nonce = frame.mac_le + frame.raw[2:5] + ext
-        from cryptography.hazmat.primitives.ciphers.aead import AESCCM
-
         try:
-            plain = AESCCM(bindkey, tag_length=4).decrypt(nonce, ct + tag, b"\x11")
+            plain = _get_ccm(bindkey).decrypt(nonce, ct + tag, b"\x11")
         except Exception as exc:  # InvalidTag
             raise MiBeaconError("authentication failed") from exc
     else:

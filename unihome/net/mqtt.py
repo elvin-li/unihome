@@ -20,7 +20,7 @@ import inspect
 import logging
 import ssl as _ssl
 import struct
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from typing import Any, NamedTuple
 
 from .backoff import Backoff
@@ -449,7 +449,7 @@ class MqttSession:
     async def open(self, host: str, port: int, *, ssl: _ssl.SSLContext | None = None,
                    server_hostname: str | None = None, timeout: float = 5.0,
                    username: str | None = None, password: str | None = None,
-                   expected_peer_sha256: str | None = None) -> None:
+                   expected_peer_sha256: str | Collection[str] | None = None) -> None:
         """Connect and wait for CONNACK.
 
         Link failures are raised as they come (OSError, TimeoutError, SSLError,
@@ -472,12 +472,17 @@ class MqttSession:
                 if expected_peer_sha256:
                     import hashlib
 
+                    allowed = (
+                        {expected_peer_sha256.lower()}
+                        if isinstance(expected_peer_sha256, str)
+                        else {p.lower() for p in expected_peer_sha256 if p}
+                    )
                     actual = (
                         hashlib.sha256(self.peer_cert_der).hexdigest().lower()
                         if self.peer_cert_der
                         else ""
                     )
-                    if actual != expected_peer_sha256.lower():
+                    if not actual or actual not in allowed:
                         raise _ssl.SSLCertVerificationError(1, "pinned peer certificate fingerprint mismatch")
             self.writer.write(build_connect(self.client_id, self.keepalive, username, password,
                                             clean=self.clean, version=self.version, will=self.will))

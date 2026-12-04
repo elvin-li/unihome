@@ -1223,29 +1223,41 @@ class UniHomeRuntime:
 
     def panel_subscribe(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         """Push ``{event, data}`` messages (docs/ui.md, ``unihome/subscribe``) to ``cb``."""
-        self._panel_subs.append(cb)
+        closed = False
+
+        def safe_cb(payload: dict[str, Any]) -> None:
+            if not closed:
+                cb(payload)
+
+        self._panel_subs.append(safe_cb)
         loop = getattr(self.hass, "loop", None)
 
         def log_cb(row: dict[str, Any]) -> None:
+            if closed:
+                return
             payload = {"event": "log", "data": row}
             if loop is not None:
                 try:
                     if asyncio.get_running_loop() is loop:
-                        cb(payload)
+                        safe_cb(payload)
                         return
                 except RuntimeError:
                     pass
-                loop.call_soon_threadsafe(cb, payload)
+                loop.call_soon_threadsafe(safe_cb, payload)
                 return
-            cb(payload)
+            safe_cb(payload)
 
         self.logs.listeners.append(log_cb)
         if self._sample_handle is None and not getattr(self, "_stopped", False):
             self._sample_handle = self.hass.loop.call_later(SAMPLE_S, self._sample)
 
         def _unsub() -> None:
-            if cb in self._panel_subs:
-                self._panel_subs.remove(cb)
+            nonlocal closed
+            if closed:
+                return
+            closed = True
+            if safe_cb in self._panel_subs:
+                self._panel_subs.remove(safe_cb)
             if log_cb in self.logs.listeners:
                 self.logs.listeners.remove(log_cb)
             if not self._panel_subs:

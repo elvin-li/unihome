@@ -30,6 +30,7 @@ WS_COMMANDS = {
     "unihome/central_host_save", "unihome/central_host_clear",
     "unihome/ecosystems", "unihome/ecosystem_action", "unihome/esphome_action",
     "unihome/sgcc_status", "unihome/sgcc_save", "unihome/sgcc_sync",
+    "unihome/csg_qr_start", "unihome/csg_qr_poll", "unihome/csg_sms_send", "unihome/csg_sms_login",
     "unihome/haier_probe", "unihome/haier_save",
     "unihome/customizes_get", "unihome/customizes_search", "unihome/customizes_set",
     "unihome/migration_scan", "unihome/migration_backups", "unihome/migration_backup",

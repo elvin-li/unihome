@@ -95,3 +95,16 @@ async def test_definitive_error_and_pinned_path_do_not_fall_through():
     res_pin = await r_pin.get_props([PropKey("1001", 2, 1)])
     assert res_pin[0].code == -4001
     assert t1_pin.calls == []
+
+
+@pytest.mark.asyncio
+async def test_cache_miss_fallthrough_continues_past_intermediate_error_to_cloud() -> None:
+    bus = EventBus()
+    t0 = _FakeReadTransport(bus, TransportKind.XIAOMIHUB, {(2, 1): (None, -4001)})
+    t1 = _FakeReadTransport(bus, TransportKind.MIIO_LAN, {(2, 1): (None, -4004)})
+    t2 = _FakeReadTransport(bus, TransportKind.CLOUD_HTTP, {(2, 1): (42, 0)})
+    r = TransportRouter([t0, t1, t2], bus, config=RouterConfig(hedge_reads=False))
+    res = await r.get_props([PropKey("1001", 2, 1)])
+    assert len(res) == 1
+    assert res[0].code == 0 and res[0].value == 42 and res[0].source is TransportKind.CLOUD_HTTP
+    assert t1.calls == [[(2, 1)]] and t2.calls == [[(2, 1)]]

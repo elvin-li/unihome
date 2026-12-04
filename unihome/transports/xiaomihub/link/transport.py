@@ -135,6 +135,9 @@ class LinkedXiaomiHubTransport(Transport):
             await client.close()
         self._link_ready.clear()
         await self._stop_fallback()
+        self._online.clear()
+        self._known_dids.clear()
+        self._did_by_nid.clear()
         self._active = None
         self.health.connected = False
         self.health.state = "idle"
@@ -273,10 +276,9 @@ class LinkedXiaomiHubTransport(Transport):
 
     def _retire_missing(self) -> None:
         """Devices that vanished go offline; ``xh_<hash>`` aliases of known DIDs are just dropped."""
-        for did in [d for d, on in self._online.items() if d not in self._devs]:
-            if did in self._did_by_nid:
-                del self._online[did]
-            elif self._online[did]:
+        for did in [d for d in self._online if d not in self._devs]:
+            was_on = self._online.pop(did)
+            if did not in self._did_by_nid and was_on:
                 self._publish_avail(did, False)
 
     def _link_lost(self) -> None:
@@ -650,7 +652,10 @@ class LinkedXiaomiHubTransport(Transport):
             res = await client.request(C.ACTION, [self._wire_did(real), call.siid, call.aiid, list(call.params)[:16]],
                                        self.link_cfg.request_timeout_s)
         except LinkRemoteError as exc:
-            if "read-only" in str(exc).lower():
+            msg = str(exc).lower()
+            if exc.code in (-4003, -4004) or any(
+                tok in msg for tok in ("read-only", "unknown device", "inactive")
+            ):
                 raise NotSupported(str(exc)) from exc
             raise TransportError(str(exc)) from exc
         except C.CodecError as exc:
@@ -666,7 +671,7 @@ class LinkedXiaomiHubTransport(Transport):
         code = res.get("code")
         if code in (-4003, -4004):
             raise NotSupported(f"xiaomihub: action not writable ({code})")
-        if isinstance(code, int) and code < 0:
+        if isinstance(code, int) and not isinstance(code, bool) and code < 0:
             raise TransportError(f"xiaomihub: action failed ({code})")
         return {"code": code if isinstance(code, int) else -1, "out": res.get("out") if isinstance(
             res.get("out"), list) else []}

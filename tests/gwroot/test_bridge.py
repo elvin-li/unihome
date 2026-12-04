@@ -279,3 +279,30 @@ async def test_telnet_connect_failure_closes_socket_and_ssh_timeout_waits(monkey
     with pytest.raises(TimeoutError):
         await ssh.run("echo hi", timeout=0.02)
     assert "wait" in proc_events
+
+
+async def test_gateway_root_uses_gateway_did_not_host_and_seeds_unparented_subdevices(bus, fake_mqtt):
+    from unihome.transports.gateway_root import _resolve_gateway_seed
+
+    gw = DeviceInfo(did="gw100", model="lumi.gateway.mgl03", ip="192.0.2.50", mac="AA:BB:CC:DD:EE:FF")
+    zb_child = DeviceInfo(did="lumi.158d0001", model="lumi.sensor_ht", protocol="zigbee", parent_did="gw100")
+    ble_unparented = DeviceInfo(did="blt.3.abc", model="miaomiaoce.sensor_ht.t2", protocol="ble", parent_did=None)
+    wifi_other = DeviceInfo(did="999", model="zhimi.airpurifier.v7", ip="192.0.2.99", parent_did=None)
+
+    class _Tok:
+        def devices(self):
+            return [gw, zb_child, ble_unparented, wifi_other]
+
+    class _Prov:
+        tokens = _Tok()
+
+    gw_did, seeded = _resolve_gateway_seed({"host": "192.0.2.50"}, _Prov())
+    assert gw_did == "gw100"
+    assert {d.did for d in seeded} == {"gw100", "lumi.158d0001", "blt.3.abc"}
+
+    t = _transport(bus, fake_mqtt, host="192.0.2.50", gateway_did="gw100")
+    await t.start()
+    await fake_mqtt.feed("zigbee/send", {"cmd": "report", "did": "lumi.orphan", "mi_spec": [{"siid": 2, "piid": 1, "value": 1}]})
+    assert t.bridge.devices["lumi.orphan"].parent_did == "gw100"
+    assert t.add_devices([zb_child], gateway_did="gw100") == 1
+    assert "lumi.158d0001" in t.bridge.devices

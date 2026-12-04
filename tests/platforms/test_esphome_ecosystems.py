@@ -323,12 +323,12 @@ async def test_esphome_disabled_skips_sync_versions_and_closes_manager(tmp_path:
     await mgr.async_close()
 
 
-def test_sync_esphome_specs_skips_ignored_disabled_and_hostless_entries() -> None:
+def test_sync_esphome_specs_skips_ignored_and_hostless_but_keeps_disabled_entries() -> None:
     from custom_components.unihome.ecosystems import sync_esphome_specs
 
     entries = [
         SimpleNamespace(entry_id="ign1", domain="esphome", source="ignore", disabled_by=None, title="3D打印机插线板 (3d-printer-strip)", data={}),
-        SimpleNamespace(entry_id="dis1", domain="esphome", source="user", disabled_by="user", title="Disabled Strip", data={"host": "10.0.0.99"}),
+        SimpleNamespace(entry_id="dis1", domain="esphome", source="user", disabled_by="user", title="Disabled Strip", data={"host": "10.0.0.99", "device_name": "disabled-strip"}),
         SimpleNamespace(entry_id="nohost", domain="esphome", source="zeroconf", disabled_by=None, title="No Host", data={}),
         SimpleNamespace(entry_id="real1", domain="esphome", source="user", disabled_by=None, title="Real Strip", data={"host": "10.0.0.52", "device_name": "real-strip"}),
     ]
@@ -339,5 +339,8 @@ def test_sync_esphome_specs_skips_ignored_disabled_and_hostless_entries() -> Non
     )
     mgr = EspHomeManager(client_factory=lambda s: _FakeClient([], []))
     specs = sync_esphome_specs(hass, mgr, yaml_specs=[], options={})
-    assert [s.node_id for s in specs] == ["real-strip"]
-    assert specs[0].host == "10.0.0.52"
+    assert [s.node_id for s in specs] == ["disabled-strip", "real-strip"]
+    by_id = {s.node_id: s for s in specs}
+    assert by_id["real-strip"].host == "10.0.0.52"
+    assert by_id["disabled-strip"].host == "10.0.0.99"
+    assert by_id["disabled-strip"].ha_entry_id == "dis1"

@@ -94,12 +94,13 @@ def token_bytes(token: str | bytes) -> bytes:
 class Codec:
     """Per-device crypto. Holds derived key material only in memory."""
 
-    __slots__ = ("_token", "_key", "_iv")
+    __slots__ = ("_token", "_key", "_iv", "_cipher")
 
     def __init__(self, token: str | bytes) -> None:
         self._token = token_bytes(token)
         self._key = _md5(self._token)
         self._iv = _md5(self._key + self._token)
+        self._cipher = Cipher(algorithms.AES(self._key), modes.CBC(self._iv))
 
     def __repr__(self) -> str:
         return "Codec(<redacted>)"
@@ -107,13 +108,13 @@ class Codec:
     def encrypt(self, plain: bytes) -> bytes:
         padder = padding.PKCS7(128).padder()
         data = padder.update(plain) + padder.finalize()
-        enc = Cipher(algorithms.AES(self._key), modes.CBC(self._iv)).encryptor()
+        enc = self._cipher.encryptor()
         return enc.update(data) + enc.finalize()
 
     def decrypt(self, cipher: bytes) -> bytes:
         if not cipher or len(cipher) % 16:
             raise FrameError("ciphertext not block aligned")
-        dec = Cipher(algorithms.AES(self._key), modes.CBC(self._iv)).decryptor()
+        dec = self._cipher.decryptor()
         data = dec.update(cipher) + dec.finalize()
         unpadder = padding.PKCS7(128).unpadder()
         try:
@@ -122,7 +123,10 @@ class Codec:
             raise FrameError("bad padding") from None
 
     def _checksum(self, head16: bytes, payload: bytes) -> bytes:
-        return _md5(head16 + self._token + payload)
+        h = hashlib.md5(head16)
+        h.update(self._token)
+        h.update(payload)
+        return h.digest()
 
     def pack(self, did: int, stamp: int, plain: bytes) -> bytes:
         payload = self.encrypt(plain)
@@ -136,13 +140,19 @@ class Codec:
         length = int.from_bytes(frame[2:4], "big")
         if length != len(frame):
             raise FrameError("length mismatch")
-        payload = bytes(frame[HEADER_LEN:])
-        if not payload:
+        if length == HEADER_LEN:
             raise FrameError("empty payload")
-        if self._checksum(bytes(frame[:16]), payload) != bytes(frame[16:32]):
+        mv = memoryview(frame)
+        h = hashlib.md5(mv[:16])
+        h.update(self._token)
+        h.update(mv[HEADER_LEN:])
+        if h.digest() != mv[16:32]:
+            del mv
             raise FrameError("checksum mismatch")
-        did = int.from_bytes(frame[4:12], "big")
-        stamp = int.from_bytes(frame[12:16], "big")
+        did = int.from_bytes(mv[4:12], "big")
+        stamp = int.from_bytes(mv[12:16], "big")
+        payload = bytes(mv[HEADER_LEN:])
+        del mv
         return did, stamp, self.decrypt(payload)
 
 

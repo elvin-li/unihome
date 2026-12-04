@@ -173,5 +173,6 @@ async def test_status_rows_carry_the_last_error_type(hass, harness, clock):  # n
 def test_the_panel_shows_the_error_type_next_to_the_count():
     from pathlib import Path
 
-    js = Path("custom_components/unihome/frontend/unihome-panel.js").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[2]
+    js = (root / "custom_components" / "unihome" / "frontend" / "unihome-panel.js").read_text(encoding="utf-8")
     assert "x.last_error_type" in js

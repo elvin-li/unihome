@@ -69,7 +69,10 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 
     def _expire_motion(self) -> None:
         self._clear_handle = None
+        if self._motion_active is False:
+            return
         self._motion_active = False
+        self._last_snap = self._state_snapshot()
         self.async_write_ha_state()
 
     def _handle_event(self, ev: Any) -> bool:
@@ -78,9 +81,13 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
         if getattr(ev, "did", None) != self.did:
             return False
         if getattr(ev, "siid", None) == 2 and getattr(ev, "eiid", None) == 1:
+            was_active = self._motion_active is True
             self._motion_active = True
             self._arm_motion_timer()
-            return True
+            if not was_active:
+                self._last_snap = self._state_snapshot()
+                return True
+            return False
         return False
 
     @callback

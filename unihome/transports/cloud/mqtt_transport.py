@@ -17,7 +17,7 @@ from typing import Any
 from unihome.core import bus as topics
 from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.net.engine import cancel_tasks, record_connected
+from unihome.net.engine import cancel_tasks, finish_cleanup, record_connected
 from unihome.net.jsonwire import loads
 from unihome.transports._common import normalize_excluded, parse_devices_bus_payload
 from unihome.transports.base import NotSupported, Transport, TransportError
@@ -132,6 +132,7 @@ class CloudMqttTransport(Transport):
                     _LOG.debug("cloud mqtt auth error callback failed", exc_info=True)
             raise ConnectionError("cloud token unavailable") from e
         except TransportError as e:
+            self._force_refresh = self._force_refresh or force
             self._record_error(e, count=False)
             raise ConnectionError("cloud token unavailable") from e
         self._last_token = token
@@ -195,10 +196,10 @@ class CloudMqttTransport(Transport):
         self._stopped = False
         try:
             await self._start()
-        except asyncio.CancelledError:
-            # a cancelled start stops the client it may have started (its connect, rx and ping
-            # tasks and the socket), even when nobody calls stop() afterwards (R11 events1)
-            await asyncio.shield(self.stop())
+        except BaseException:
+            # a failed or cancelled start stops the client it may have started (its connect, rx and
+            # ping tasks and the socket), even when nobody calls stop() afterwards (R11 events1)
+            await finish_cleanup(self.stop())
             raise
 
     async def _start(self) -> None:

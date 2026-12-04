@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 INTEGRATION = ROOT / "custom_components" / "unihome"
 CORE_PKG = ROOT / "unihome"
 CORE_REQUIREMENTS = ("cryptography>=41", "aiohttp>=3.9")
-_SKIP_DIRS = {"__pycache__", ".pytest_cache"}
+_SKIP_DIRS = {"__pycache__", ".pytest_cache", "_lib"}
 _SKIP_SUFFIXES = {".pyc", ".pyo"}
 _SKIP_NAMES = {".DS_Store"}
 _SKIP_CORE_NAMES = {".DS_Store", "README.md"}

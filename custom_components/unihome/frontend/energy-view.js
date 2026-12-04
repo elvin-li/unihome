@@ -2,15 +2,34 @@
 
 const L = {
   zh: {
-    title: "国家电网 · 能源面板直连",
-    hint: "集成 95598 纯 HTTP 登录（每日限额防锁号）、峰谷/阶梯电价与 HA 能源长期统计。验证码/短信浏览器兜底保留在外部脚本。",
+    title: "电网电费 · 能源面板直连",
+    hint_sgcc: "集成国家电网 95598 纯 HTTP 登录（每日限额防锁号）、峰谷/阶梯电价与 HA 能源长期统计。验证码/短信浏览器兜底保留在外部脚本。",
+    hint_csg: "集成中国南方电网（广东、广西、云南、贵州、海南五省区），支持南网在线/微信/支付宝扫码、短信验证码或 x-auth-token 登录。",
+    prov_sgcc: "国家电网 (95598)",
+    prov_csg: "南方电网 (粤桂云贵琼)",
     enabled: "启用定时同步",
     account: "95598 账号/手机号",
     password: "密码（留空保留已存）",
+    csg_phone: "南网注册手机号",
+    csg_code: "短信验证码",
+    csg_send: "发送验证码",
+    csg_sms_login: "短信登录",
+    csg_qr_chan: "扫码方式",
+    csg_qr_app: "南网在线 App",
+    csg_qr_wx: "微信",
+    csg_qr_ali: "支付宝",
+    csg_qr_gen: "生成登录二维码",
+    csg_qr_poll: "检查扫码结果",
+    csg_qr_wait: "请用对应 App 扫描下方二维码后点击「检查扫码结果」",
+    csg_qr_pending: "尚未完成扫码确认",
+    csg_tok: "x-auth-token（可选，留空保留已存）",
+    tok_saved: "已登录",
     tariff: "电价方案",
     t_auto: "自动匹配",
     t_res: "福建居民·峰谷阶梯",
     t_ev: "福建充电桩·峰谷",
+    t_gd_s: "广东居民·夏季(5-10月)",
+    t_gd_w: "广东居民·非夏季(11-4月)",
     fresh: "缓存新鲜度(小时)",
     save: "保存配置",
     sync: "立即同步",
@@ -22,8 +41,9 @@ const L = {
     last_day: "最近日用电",
     budget: "今日登录额度",
     last_sync: "上次同步",
-    no_accts: "暂无已同步户号。配置账号密码后点击「立即同步」，数据将直接写入 HA 能源面板。",
+    no_accts: "暂无已同步户号。配置账号密码或完成南网登录后点击「立即同步」，数据将直接写入 HA 能源面板。",
     stat_ids: "能源统计源",
+    ha_sensors: "HA 历史传感器",
     loading: "加载中…",
     never_sync: "尚未同步",
     st_auto: "自动同步",
@@ -33,15 +53,34 @@ const L = {
     pwd_saved: "已存",
   },
   en: {
-    title: "State Grid (95598) & Energy",
-    hint: "In-process 95598 HTTP client with daily login budget, tiered/TOU billing, and native HA Energy statistics. Browser captcha fallback stays standalone outside UniHome.",
+    title: "Utility Grid & Energy",
+    hint_sgcc: "In-process State Grid (95598) HTTP client with daily login budget, tiered/TOU billing, and native HA Energy statistics.",
+    hint_csg: "China Southern Power Grid (GD/GX/YN/GZ/HI) with QR scan, SMS verification login, or x-auth-token session sync.",
+    prov_sgcc: "State Grid (95598)",
+    prov_csg: "Southern Grid (CSG)",
     enabled: "Auto sync",
     account: "95598 Account",
     password: "Password (blank keeps saved)",
+    csg_phone: "CSG Mobile Phone",
+    csg_code: "SMS Code",
+    csg_send: "Send SMS",
+    csg_sms_login: "Login with SMS",
+    csg_qr_chan: "QR Channel",
+    csg_qr_app: "CSG App",
+    csg_qr_wx: "WeChat",
+    csg_qr_ali: "Alipay",
+    csg_qr_gen: "Generate QR Code",
+    csg_qr_poll: "Check QR Status",
+    csg_qr_wait: "Scan the QR code below, then click Check QR Status.",
+    csg_qr_pending: "QR scan not confirmed yet",
+    csg_tok: "x-auth-token (optional, blank keeps saved)",
+    tok_saved: "Logged in",
     tariff: "Tariff preset",
     t_auto: "Auto detect",
     t_res: "Resident Tier+TOU",
     t_ev: "EV Charger TOU",
+    t_gd_s: "Guangdong Summer (May-Oct)",
+    t_gd_w: "Guangdong Non-Summer (Nov-Apr)",
     fresh: "Freshness (h)",
     save: "Save",
     sync: "Sync now",
@@ -53,8 +92,9 @@ const L = {
     last_day: "Latest day",
     budget: "Daily login budget",
     last_sync: "Last sync",
-    no_accts: "No synced utility accounts yet. Save credentials and click Sync now to populate HA Energy.",
+    no_accts: "No synced utility accounts yet. Configure State Grid or log in to Southern Grid and click Sync now.",
     stat_ids: "Energy statistic IDs",
+    ha_sensors: "HA History Sensors",
     loading: "Loading…",
     never_sync: "Never",
     st_auto: "Auto-sync",
@@ -72,11 +112,16 @@ const ENG_CSS = `
 .eng-kpi small{font-size:11.5px;color:var(--uh-sec)}
 .eng-kpi b{font-size:18px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
 .eng-page .kv-rows .kv{padding:7px 0}
+.ha-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid var(--uh-div)}
+.ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-bdr);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer}
+.ha-chip:hover{border-color:var(--uh-pri);color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,transparent)}
 `;
 
 const TARIFF_ZH = {
   fj_resident_tou: "福建居民·峰谷阶梯",
   fj_ev_tou: "福建充电桩·峰谷",
+  gd_resident_summer: "广东居民·夏季(5-10月)",
+  gd_resident_winter: "广东居民·非夏季(11-4月)",
   resident_tou: "居民峰谷阶梯",
   resident: "居民阶梯电价",
   ev_tou: "充电桩峰谷电价",
@@ -121,22 +166,77 @@ export function fmtTier(v, isZh) {
   return TIER_ZH[s.toLowerCase()] || s;
 }
 
-export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
+const SGCC_SENSORS = [
+  ["balance", /(?:^|_)(?:electricity_)?balance(?:$|_)/, "balance"],
+  ["last_day_usage", /(?:^|_)last_day_usage(?:$|_)/, "last_day"],
+  ["month_usage", /(?:^|_)(?:month|monthly)_usage(?:$|_)/, "month_kwh"],
+  ["month_cost", /(?:^|_)(?:month|monthly)_cost(?:$|_)/, "month_cost"],
+  ["month_estimate", /(?:^|_)(?:month_estimate|estimated_monthly_bill)(?:$|_)/, "projected"],
+  ["tier", /(?:^|_)(?:tariff_)?tier(?:$|_)/, "tier"],
+];
+
+function acctTokens(a) {
+  const raw = [a.tag, a.cons_no, a.account_no, a.id, a.prefix].filter(Boolean).map(String);
+  const out = [];
+  for (const r of raw) {
+    for (const part of r.toLowerCase().split(/[^a-z0-9]+/)) {
+      if (part.length >= 2 && !out.includes(part)) out.push(part);
+    }
+  }
+  return out;
+}
+
+function findSgccSensors(haStates, a, singleAcct) {
+  if (!haStates || typeof haStates !== "object") return [];
+  const tokens = acctTokens(a);
+  const eids = Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort();
+  const matched = [];
+  for (const [key, rx, lblKey] of SGCC_SENSORS) {
+    const body = (eid) => eid.slice(7).toLowerCase();
+    const isSgccLike = (eid, st) => {
+      const fn = String(st?.attributes?.friendly_name || "").toLowerCase();
+      return /(?:sgcc|state_grid|southern_power_grid|csg|95598|unihome)/.test(eid.toLowerCase()) || /(?:state grid|southern power grid|95598|国网|南网)/.test(fn);
+    };
+    const hitToken = tokens.length ? eids.find((eid) => {
+      if (!rx.test(body(eid))) return false;
+      const hay = `${eid} ${haStates[eid]?.attributes?.friendly_name || ""}`.toLowerCase();
+      return tokens.some((tk) => hay.includes(tk));
+    }) : null;
+    const hitFallback = !hitToken && (singleAcct || !tokens.length)
+      ? eids.find((eid) => rx.test(body(eid)) && isSgccLike(eid, haStates[eid]))
+      : null;
+    const eid = hitToken || hitFallback;
+    if (eid) matched.push({ key, eid, lblKey, st: haStates[eid] });
+  }
+  return matched;
+}
+
+export function render({ data, busy, esc = escHtml, icon, lang, draft, states, panel }) {
   const s = loc(lang);
   const isZh = !!(lang && lang.startsWith("zh"));
   if (!data) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${esc(s.loading)}</p></div>`;
+  const haStates = states || (panel && panel._hass && panel._hass.states) || {};
   const d = draft || {};
+  const prov = d.provider !== undefined ? d.provider : (data.provider || "sgcc");
+  const isCsg = prov === "csg";
   const enabled = d.enabled !== undefined ? !!d.enabled : !!data.enabled;
   const account = d.account !== undefined ? d.account : "";
   const password = d.password !== undefined ? d.password : "";
+  const authToken = d.auth_token !== undefined ? d.auth_token : "";
+  const csgPhone = d.csg_phone !== undefined ? d.csg_phone : "";
+  const csgCode = d.csg_code !== undefined ? d.csg_code : "";
+  const csgChan = d.csg_chan !== undefined ? d.csg_chan : "app";
+  const csgQr = d.csg_qr || null;
   const tariff = d.tariff_override !== undefined ? d.tariff_override : (data.tariff_override || "");
   const fresh = d.fresh_hours !== undefined ? d.fresh_hours : (data.fresh_hours || 8);
   const b = data.daily_budget || {};
   const isBusy = busy && busy.has("sgcc_sync");
+  const isAuthBusy = busy && busy.has("csg_auth");
   const isFresh = !!(data.last_sync_at && (Date.now() / 1000 - Number(data.last_sync_at)) < (parseInt(fresh, 10) || 8) * 3600);
 
-  const accts = (data.accounts || []).length
-    ? `<div class="grid gd">${data.accounts.map((a) => {
+  const acctsList = data.accounts || [];
+  const accts = acctsList.length
+    ? `<div class="grid gd">${acctsList.map((a) => {
       const m = a.month || {};
       const balNum = a.balance != null ? Number(a.balance) : NaN;
       const balPill = Number.isFinite(balNum)
@@ -145,6 +245,14 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
       const tariffTxt = fmtTariff(m.tariff, isZh);
       const meta = [a.org_name || "95598", tariffTxt].filter(Boolean).map(esc).join(" · ");
       const statIds = [a.statistic_usage_id, a.statistic_cost_id].filter(Boolean).map((id) => `<code>${esc(id)}</code>`).join(", ");
+      const chips = findSgccSensors(haStates, a, acctsList.length === 1);
+      const chipHtml = chips.length
+        ? `<div class="ha-chips" aria-label="${esc(s.ha_sensors)}">${chips.map(({ eid, lblKey, st }) => {
+          const val = st && st.state != null && st.state !== "unknown" && st.state !== "unavailable" ? String(st.state) : "";
+          const unit = st?.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
+          return `<button type="button" class="chip ha-chip" data-a="lazy" data-mod="energy" data-fn="more_info" data-eid="${esc(eid)}" title="${esc(eid)}">${icon("flash", 12)}<span>${esc(s[lblKey] || lblKey)}</span>${val ? `<b class="num">${esc(val)}${esc(unit)}</b>` : ""}</button>`;
+        }).join("")}</div>`
+        : "";
       return `<article class="card">
         <h2>${icon("flash", 20)}<span>${esc(a.tag || "–")}</span><span class="sp"></span>${balPill}</h2>
         ${meta ? `<div class="meta-line">${meta}</div>` : ""}
@@ -157,6 +265,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
           <div class="kv"><span>${esc(s.tier)}</span><span><span class="pill pri">${esc(fmtTier(m.tier_name, isZh))}</span></span></div>
           <div class="kv"><span>${esc(s.last_day)}</span><span class="num">${esc(a.last_day_usage ?? "–")} kWh (${esc(a.last_day_date || "–")})</span></div>
         </div>
+        ${chipHtml}
         ${statIds ? `<div class="stat-foot">${esc(s.stat_ids)}: ${statIds}</div>` : ""}
       </article>`;
     }).join("")}</div>`
@@ -175,8 +284,52 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="sync" ${isBusy ? "disabled" : ""}>${icon("refresh", 14, isBusy ? "spin" : "")}${esc(s.sync)}</button>
     </span>
   </h2>
-  <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(s.hint)}</p>
+  <div class="seg" role="tablist" style="margin-bottom:12px">
+    <button type="button" class="${!isCsg ? "on" : ""}" data-a="lazy" data-mod="energy" data-fn="prov" data-prov="sgcc">${esc(s.prov_sgcc)}</button>
+    <button type="button" class="${isCsg ? "on" : ""}" data-a="lazy" data-mod="energy" data-fn="prov" data-prov="csg">${esc(s.prov_csg)}</button>
+  </div>
+  <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(isCsg ? s.hint_csg : s.hint_sgcc)}</p>
   ${data.last_error ? `<div class="banner err" style="margin-bottom:12px">${icon("alert-circle-outline", 16)}<div>${esc(data.last_error)}</div></div>` : ""}
+  ${isCsg ? `
+  <div class="form-grid" style="margin-bottom:12px">
+    <label class="field"><span>${esc(s.csg_phone)}</span>
+      <input data-bind="lazy.energy.csg_phone" value="${esc(csgPhone)}" placeholder="138..." inputmode="tel" autocomplete="tel">
+    </label>
+    <label class="field"><span>${esc(s.csg_code)}</span>
+      <div class="acts"><input style="flex:1" data-bind="lazy.energy.csg_code" value="${esc(csgCode)}" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="energy" data-fn="csg_sms_send" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_send)}</button>
+        <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_sms_login" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_sms_login)}</button>
+      </div>
+    </label>
+    <label class="field"><span>${esc(s.csg_qr_chan)}</span>
+      <div class="acts">
+        <select style="flex:1" data-bind="lazy.energy.csg_chan">
+          <option value="app" ${csgChan === "app" ? "selected" : ""}>${esc(s.csg_qr_app)}</option>
+          <option value="wechat" ${csgChan === "wechat" ? "selected" : ""}>${esc(s.csg_qr_wx)}</option>
+          <option value="alipay" ${csgChan === "alipay" ? "selected" : ""}>${esc(s.csg_qr_ali)}</option>
+        </select>
+        <button type="button" class="btn sm" data-a="lazy" data-mod="energy" data-fn="csg_qr_start" ${isAuthBusy ? "disabled" : ""}>${icon("qrcode", 14)}${esc(s.csg_qr_gen)}</button>
+      </div>
+    </label>
+    <label class="field"><span>${esc(s.csg_tok)}${data.has_token ? ` <span class="pill ok">✓ ${esc(s.tok_saved)}</span>` : ""}</span>
+      <input type="password" data-bind="lazy.energy.auth_token" value="${esc(authToken)}" autocomplete="off">
+    </label>
+  </div>
+  ${csgQr && csgQr.qr_url ? `<div class="banner" style="margin-bottom:12px;align-items:center">${icon("qrcode", 20)}<div style="flex:1"><div>${esc(s.csg_qr_wait)}</div><div class="mt8"><img src="${esc(csgQr.qr_url)}" alt="CSG QR" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:4px" referrerpolicy="no-referrer"></div></div><button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_qr_poll" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_qr_poll)}</button></div>` : ""}
+  <div class="form-grid" style="margin-bottom:14px">
+    <label class="field"><span>${esc(s.tariff)}</span>
+      <select data-bind="lazy.energy.tariff_override">
+        <option value="" ${tariff === "" ? "selected" : ""}>${esc(s.t_auto)}</option>
+        <option value="gd_resident_summer" ${tariff === "gd_resident_summer" ? "selected" : ""}>${esc(s.t_gd_s)}</option>
+        <option value="gd_resident_winter" ${tariff === "gd_resident_winter" ? "selected" : ""}>${esc(s.t_gd_w)}</option>
+        <option value="fj_resident_tou" ${tariff === "fj_resident_tou" ? "selected" : ""}>${esc(s.t_res)}</option>
+        <option value="fj_ev_tou" ${tariff === "fj_ev_tou" ? "selected" : ""}>${esc(s.t_ev)}</option>
+      </select>
+    </label>
+    <label class="field"><span>${esc(s.fresh)}</span>
+      <input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}">
+    </label>
+  </div>` : `
   <div class="form-grid" style="margin-bottom:14px">
     <label class="field"><span>${esc(s.account)}${data.account_masked ? ` <span class="pill num">${esc(data.account_masked)}</span>` : ""}</span>
       <input data-bind="lazy.energy.account" value="${esc(account)}" placeholder="138..." autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false">
@@ -189,12 +342,14 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
         <option value="" ${tariff === "" ? "selected" : ""}>${esc(s.t_auto)}</option>
         <option value="fj_resident_tou" ${tariff === "fj_resident_tou" ? "selected" : ""}>${esc(s.t_res)}</option>
         <option value="fj_ev_tou" ${tariff === "fj_ev_tou" ? "selected" : ""}>${esc(s.t_ev)}</option>
+        <option value="gd_resident_summer" ${tariff === "gd_resident_summer" ? "selected" : ""}>${esc(s.t_gd_s)}</option>
+        <option value="gd_resident_winter" ${tariff === "gd_resident_winter" ? "selected" : ""}>${esc(s.t_gd_w)}</option>
       </select>
     </label>
     <label class="field"><span>${esc(s.fresh)}</span>
       <input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}">
     </label>
-  </div>
+  </div>`}
   <div class="card-foot">
     <label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-bind="lazy.energy.enabled" ${enabled ? "checked" : ""}><span>${esc(s.enabled)}</span></label>
     <span class="muted num" style="font-size:12px">${esc(s.last_sync)}: ${esc(fmtTs(data.last_sync_at, s.never_sync))}</span>
@@ -205,22 +360,64 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
 ${accts}</div>`;
 }
 
-export async function handleAction({ fn, panel, WS }) {
+export async function handleAction({ fn, ds, panel, WS }) {
+  if (fn === "more_info") {
+    if (ds && ds.eid && panel && typeof panel.dispatchEvent === "function") {
+      panel.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: ds.eid }, bubbles: true, composed: true }));
+    }
+    return;
+  }
   const s = panel._s;
-  const d = (s.lazyDraft && s.lazyDraft.energy) || {};
+  const d = ((s.lazyDraft = s.lazyDraft || {}).energy = s.lazyDraft.energy || {});
   const cur = s.energy || {};
+  const locStr = loc(panel._effLang && panel._effLang());
+  if (fn === "prov") {
+    d.provider = ds.prov || "sgcc";
+    return panel._render();
+  }
   if (fn === "save") {
+    const prov = d.provider !== undefined ? d.provider : (cur.provider || "sgcc");
     const r = await panel._ws(WS.SGCC_SAVE, {
       enabled: d.enabled !== undefined ? !!d.enabled : !!cur.enabled,
+      provider: prov,
       account: d.account !== undefined ? d.account : "",
       password: d.password !== undefined ? d.password : "",
       keep_password: !d.password && !!cur.has_password,
+      auth_token: d.auth_token !== undefined ? d.auth_token : "",
+      keep_token: !d.auth_token && !!cur.has_token,
       tariff_override: d.tariff_override !== undefined ? d.tariff_override : (cur.tariff_override || ""),
       fresh_hours: parseInt(d.fresh_hours !== undefined ? d.fresh_hours : cur.fresh_hours, 10) || 8,
     });
     if (r && r.sgcc) s.energy = r.sgcc;
     if (s.lazyDraft) delete s.lazyDraft.energy;
     panel._toast(panel.t.saved);
+    return panel._render();
+  }
+  if (fn === "csg_qr_start" || fn === "csg_qr_poll" || fn === "csg_sms_send" || fn === "csg_sms_login") {
+    panel._busy.add("csg_auth");
+    panel._render();
+    try {
+      if (fn === "csg_qr_start") {
+        d.csg_qr = await panel._ws(WS.CSG_QR_START, { channel: d.csg_chan || "app" });
+      } else if (fn === "csg_qr_poll") {
+        const lid = d.csg_qr && d.csg_qr.login_id;
+        if (lid) {
+          const r = await panel._ws(WS.CSG_QR_POLL, { login_id: lid });
+          if (r && r.done && r.sgcc) { s.energy = r.sgcc; delete d.csg_qr; panel._toast(panel.t.saved); }
+          else panel._toast(locStr.csg_qr_pending);
+        }
+      } else if (fn === "csg_sms_send") {
+        await panel._ws(WS.CSG_SMS_SEND, { phone: d.csg_phone || "" });
+        panel._toast(locStr.csg_send);
+      } else if (fn === "csg_sms_login") {
+        const r = await panel._ws(WS.CSG_SMS_LOGIN, { phone: d.csg_phone || "", code: d.csg_code || "", password: "" });
+        if (r && r.sgcc) s.energy = r.sgcc;
+        delete d.csg_code;
+        panel._toast(panel.t.saved);
+      }
+    } finally {
+      panel._busy.delete("csg_auth");
+    }
     return panel._render();
   }
   if (fn === "sync") {

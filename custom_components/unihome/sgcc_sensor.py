@@ -58,10 +58,11 @@ class UniHomeSgccSensor(SensorEntity):
         rec = self._bridge.record(self._uid) or {}
         tag = str(rec.get("tag") or self._uid[-4:])
         org = str(rec.get("org_name") or "").strip()
+        is_csg = rec.get("provider") == "csg" or "南方电网" in org
         return DeviceInfo(
             identifiers={(DOMAIN, f"sgcc:{self._uid}")},
-            name=f"State Grid ({tag})",
-            manufacturer="State Grid (SGCC)",
+            name=f"{'Southern Power Grid' if is_csg else 'State Grid'} ({tag})",
+            manufacturer="China Southern Power Grid (CSG)" if is_csg else "State Grid (SGCC)",
             model=org or "95598",
         )
 
@@ -141,8 +142,13 @@ class UniHomeSgccSensor(SensorEntity):
 
     @callback
     def notify_state(self) -> None:
-        if getattr(self, "hass", None) is not None:
-            self.async_write_ha_state()
+        if getattr(self, "hass", None) is None:
+            return
+        snap = (self.available, self.native_value, self.extra_state_attributes)
+        if snap == getattr(self, "_last_snap", None):
+            return
+        self._last_snap = snap
+        self.async_write_ha_state()
 
 
 class SgccSensorBridge:

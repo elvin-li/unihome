@@ -302,9 +302,12 @@ class CloudAccount:
                 status = getattr(e, "status", None)
                 if status in (403, 404):
                     stop_ble = True
+                elif isinstance(e, AuthError) or status == 401:
+                    snap.warnings.append(f"bindkey {ble[0]}: {e}")
+                    stop_ble = True
                 else:
                     snap.warnings.append(f"bindkey {ble[0]}: {e}")
-                    if self.api.style == "oauth" and not isinstance(e, AuthError):
+                    if self.api.style == "oauth":
                         stop_ble = True
             if not stop_ble and len(ble) > 1:
                 for did, key in await asyncio.gather(*(self._bindkey(d, snap.warnings) for d in ble[1:])):

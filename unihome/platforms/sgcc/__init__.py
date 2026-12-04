@@ -17,6 +17,7 @@ from .client import (
     password_digest,
     session_dead,
 )
+from .csg_client import CSGApi
 from .statistics import (
     COST_UNIT,
     ENERGY_UNIT,
@@ -37,6 +38,8 @@ from .store import SgccStore
 from .tariff import (
     FUJIAN_EV_TOU,
     FUJIAN_RESIDENT_TOU,
+    GD_RESIDENT_SUMMER,
+    GD_RESIDENT_WINTER,
     PRESETS,
     Tariff,
     calibrate,
@@ -56,6 +59,8 @@ __all__ = [
     "ENERGY_UNIT",
     "FUJIAN_EV_TOU",
     "FUJIAN_RESIDENT_TOU",
+    "GD_RESIDENT_SUMMER",
+    "GD_RESIDENT_WINTER",
     "MEAN_TYPE_NONE",
     "PRESETS",
     "STAT_SOURCE",
@@ -66,6 +71,7 @@ __all__ = [
     "ApiNeedsHuman",
     "ApiRateLimited",
     "ApiSessionDead",
+    "CSGApi",
     "SGCCApi",
     "SgccStore",
     "Tariff",

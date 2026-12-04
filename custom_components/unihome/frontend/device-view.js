@@ -128,6 +128,8 @@ const L = {
     key_missing: "缺失（点击配置）",
     latency: "响应延迟",
     copy: "复制",
+    copy_summary: "复制诊断摘要",
+    ext_temp_badge: "外置室温",
     copied: "已复制",
     saved: "已生效",
     sent: "指令已下发",
@@ -264,6 +266,8 @@ const L = {
     key_missing: "Missing (configure)",
     latency: "Latency",
     copy: "Copy",
+    copy_summary: "Copy summary",
+    ext_temp_badge: "External sensor",
     copied: "Copied",
     saved: "Applied",
     sent: "Command sent",
@@ -578,13 +582,17 @@ const RGB_SWATCHES = [
 ];
 
 export const STYLES = `
-dialog.dev-dlg{padding:0;border:1px solid color-mix(in oklab,var(--uh-div) 88%,rgba(255,255,255,.16));border-radius:24px;background:var(--uh-s0);color:var(--primary-text-color);width:min(94vw,544px);max-width:544px;max-height:min(90dvh,860px);box-shadow:0 28px 72px -12px rgba(0,0,0,.38),0 4px 16px rgba(0,0,0,.14);margin:auto;overflow:hidden}
+.dlg-scrim{position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,.46);touch-action:none}
+.dlg-scrim[hidden]{display:none !important}
+dialog.dev-dlg{padding:0;border:1px solid color-mix(in oklab,var(--uh-div) 88%,rgba(255,255,255,.16));border-radius:24px;background:#f4f6f9;background:var(--primary-background-color,var(--uh-s0,#f4f6f9));color:#1a202c;color:var(--primary-text-color,var(--uh-pt,#1a202c));width:min(94vw,544px);max-width:544px;max-height:min(90dvh,860px);box-shadow:0 28px 72px -12px rgba(0,0,0,.38),0 4px 16px rgba(0,0,0,.14);margin:auto;overflow:hidden}
 dialog.dev-dlg[open]{display:flex;flex-direction:column;opacity:1;transform:none;animation:uhDlgIn .18s cubic-bezier(.22,1,.36,1)}
 dialog.dev-dlg[open]:not(:modal){position:fixed;inset:0;z-index:9999;margin:auto}
+dialog.dev-dlg.ios-sheet[open]{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:9999;width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:0;border-radius:24px 24px 0 0;border-bottom:0;box-shadow:0 -12px 40px rgba(15,23,42,.22);display:flex !important;flex-direction:column !important;opacity:1 !important;transform:none !important;animation:none !important;visibility:visible !important;-webkit-transform:translateZ(0)}
+dialog.dev-dlg.ios-sheet .dlg-grab{display:block;width:40px;height:4px;margin:10px auto 0}
 @keyframes uhDlgIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 dialog.dev-dlg:modal{overscroll-behavior:contain}
 dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px) saturate(1.16);overflow:hidden;overscroll-behavior:contain}
-.dlg-shell{--dlg-acc:var(--uh-pri);display:flex;flex-direction:column;flex:1;min-height:0;font-variant-numeric:tabular-nums}
+.dlg-shell{--dlg-acc:var(--uh-pri);display:flex;flex-direction:column;flex:1 1 auto;min-height:0;max-height:100%;width:100%;font-variant-numeric:tabular-nums}
 .dlg-grab{display:none;width:36px;height:4px;border-radius:999px;background:color-mix(in oklab,var(--uh-sec) 30%,transparent);margin:8px auto -2px;flex:none}
 .mi-topbar{display:flex;align-items:center;gap:12px;padding:15px 16px 12px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border-bottom:1px solid var(--uh-div);flex:none}
 .dlg-shell.lit .mi-topbar{background:radial-gradient(125% 185% at 0% 0%,color-mix(in oklab,var(--dlg-acc) 17%,transparent),transparent 66%),color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2))}
@@ -596,13 +604,13 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px)
 .dlg-close,.dlg-fav{width:32px;height:32px;border-radius:50%;border:0;background:color-mix(in oklab,var(--uh-sec) 11%,transparent);color:var(--uh-sec);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:background .15s,color .15s,transform .12s}
 .dlg-close:hover,.dlg-fav:hover{background:color-mix(in oklab,var(--uh-sec) 20%,transparent);color:var(--primary-text-color)}
 .dlg-fav.on{background:color-mix(in oklab,var(--dlg-acc) 18%,transparent);color:var(--dlg-acc)}
-.dev-tabs{display:flex;gap:2px;padding:0 12px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border-bottom:1px solid var(--uh-div);overflow-x:auto;flex:none;scrollbar-width:thin}
-.dev-tabs [role="tab"]{position:relative;flex:none;display:inline-flex;align-items:center;gap:5px;background:none;border:0;color:var(--uh-sec);font:inherit;font-size:13px;font-weight:500;padding:10px 11px;cursor:pointer;white-space:nowrap;transition:color .15s}
+.dev-tabs{display:flex;gap:2px;padding:0 12px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border-bottom:1px solid var(--uh-div);overflow-x:auto;-webkit-overflow-scrolling:touch;flex:none;scrollbar-width:none}.dev-tabs::-webkit-scrollbar{display:none}
+.dev-tabs [role="tab"]{position:relative;flex:none;display:inline-flex;align-items:center;gap:5px;background:none;border:0;color:var(--uh-sec);font:inherit;font-size:13px;font-weight:500;min-height:40px;padding:10px 11px;cursor:pointer;white-space:nowrap;transition:color .15s}
 .dev-tabs [role="tab"]:hover{color:var(--primary-text-color)}
 .dev-tabs [role="tab"][aria-selected="true"]{color:var(--uh-pri);font-weight:600}
 .dev-tabs [role="tab"][aria-selected="true"]::after{content:"";position:absolute;left:10px;right:10px;bottom:0;border-block-end:2.5px solid currentColor;border-radius:2px}
 .dev-tabs .tcnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:color-mix(in oklab,currentColor 12%,transparent);font-variant-numeric:tabular-nums}
-.dlg-body{flex:1;min-height:0;overflow-y:auto;padding:15px 16px 22px;display:grid;gap:12px;align-content:start;overscroll-behavior:contain}
+.dlg-body{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:15px 16px calc(22px + env(safe-area-inset-bottom,0px));display:grid;gap:12px;align-content:start;overscroll-behavior:contain}
 .mi-stage{position:relative;overflow:hidden;border-radius:20px;padding:18px;background:color-mix(in oklab,var(--uh-s1) 95%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06));box-shadow:0 2px 10px -2px rgba(0,0,0,.06);display:grid;gap:14px}
 .mi-stage.lit{background:radial-gradient(95% 95% at 50% 0%,color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 16%,transparent),transparent 72%),color-mix(in oklab,var(--uh-s1) 95%,var(--uh-s2));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 28%,var(--uh-div))}
 .mi-stage-top{display:flex;align-items:center;gap:15px}
@@ -672,12 +680,15 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px)
 .dev-srow output{min-width:46px;text-align:right;font-variant-numeric:tabular-nums;font-weight:600;font-size:12.5px}
 .dev-val{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 @media (max-width:600px){
-  dialog.dev-dlg{width:100vw;max-width:100vw;max-height:92dvh;margin:auto 0 0 0;border-radius:24px 24px 0 0}
+  dialog.dev-dlg{width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:auto 0 0 0;border-radius:24px 24px 0 0}
+  dialog.dev-dlg[open]{animation:none}
+  dialog.dev-dlg::backdrop{backdrop-filter:none;-webkit-backdrop-filter:none}
   dialog.dev-dlg[open]:not(:modal){inset:auto 0 0 0;margin:0}
   .dlg-grab{display:block}
   .mi-scenes{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bento-grid,.raw-grid{grid-template-columns:1fr}
 }
+@media (pointer:coarse){.mi-seg-btn{min-height:38px;padding:7px 14px}}
 @media (prefers-reduced-motion:reduce){dialog.dev-dlg[open],.mi-lamp-orb,.mi-curt-l,.mi-curt-r{transition:none !important;animation:none !important}}
 @media (forced-colors:active){
   dialog.dev-dlg,.mi-stage,.ios-group,.bento-tile,.dev-fold{border:1.5px solid CanvasText}
@@ -715,13 +726,18 @@ export function initDialog(dlg, panel) {
   dlg._uhInit = true;
   dlg.addEventListener("close", () => {
     if (panel._s.devDid) { panel._s.devDid = ""; panel._s.devTab = ""; }
+    if (panel._scrim) panel._scrim.hidden = true;
+    dlg.classList?.remove("ios-sheet");
     dlg.innerHTML = "";
   });
   if (typeof HTMLDialogElement === "undefined" || !("closedBy" in HTMLDialogElement.prototype)) {
     dlg.addEventListener("click", (ev) => {
       if (ev.target !== dlg) return;
       const r = dlg.getBoundingClientRect();
-      if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) dlg.close();
+      if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) {
+        if (panel._closeDlg) panel._closeDlg(true);
+        else dlg.close();
+      }
     });
   }
   dlg.addEventListener("keydown", (ev) => {
@@ -961,6 +977,10 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
     if (a.current_temperature != null) subParts.push(`${s.current_temp} ${a.current_temperature}°C`);
     if (a.current_humidity != null) subParts.push(`${isZh ? "湿度" : "RH"} ${a.current_humidity}%`);
     if (on && a.fan_mode) subParts.push(fmtFanMode(a.fan_mode, isZh));
+    const hasExtTemp = Boolean(prim.display && prim.display.temp_sensor);
+    const extTempBadge = hasExtTemp
+      ? `<span class="pill ok" style="font-size:11px;padding:2px 7px;margin-left:6px" title="${esc(prim.display.temp_sensor)}">${icon("thermometer", 12)}${esc(s.ext_temp_badge)}</span>`
+      : "";
     const modeGrid = hvacModes.length ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("air-conditioner", 15)}<span>${esc(s.hvac_mode)}</span><output>${esc(fmtHvacMode(st.state, isZh))}</output></div><div class="dev-presets mi-seg-grid" role="group" aria-label="${esc(s.hvac_mode)}">${hvacModes.map((m) => `<button type="button" class="btn sm mi-seg-btn ${st.state === m ? "pri on" : ""}" ${disHa} aria-pressed="${st.state === m}" data-a="lazy" data-mod="device" data-fn="clim_mode" data-eid="${esc(eid)}" data-mode="${esc(m)}" data-dv="clim_mode">${esc(fmtHvacMode(m, isZh))}</button>`).join("")}</div></div>` : "";
     const pillGroups = [
       ["fan_modes", "fan_mode", s.fan_mode, "clim_fan", "fan", fmtFanMode],
@@ -974,7 +994,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
     return `<section class="mi-stage ${on ? "lit" : ""}" style="--orb-c:${climOrb}">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${on ? "on" : ""}" style="--orb-c:${climOrb}">${icon("air-conditioner", 32)}</div>
-        <div class="mi-stage-kpi"><div class="big">${esc(tv)}°C</div><div class="sub">${esc(subParts.filter(Boolean).join(" · "))}</div></div>
+        <div class="mi-stage-kpi"><div class="big">${esc(tv)}°C</div><div class="sub">${esc(subParts.filter(Boolean).join(" · "))}${extTempBadge}</div></div>
         <div class="icbs"><button type="button" class="icb" ${disHa} data-a="lazy" data-mod="device" data-fn="clim_step" data-eid="${esc(eid)}" data-val="${stepDown}" aria-label="-">${icon("minus", 16)}</button><button type="button" class="icb" ${disHa} data-a="lazy" data-mod="device" data-fn="clim_step" data-eid="${esc(eid)}" data-val="${stepUp}" aria-label="+">${icon("plus", 16)}</button></div>
         <button type="button" class="mi-pwr ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="climate" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}" aria-label="${esc(on ? s.power_off : s.power_on)}">⏻</button>
       </div>
@@ -1276,7 +1296,16 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
   const specUrl = dev.spec_url && /^https:\/\/home\.miot-spec\.com\//.test(dev.spec_url) ? dev.spec_url : "";
   const bkPill = dev.bindkey === "set" ? `<span class="pill ok">${icon("key-variant", 13)}${esc(s.key_set)}</span>`
     : (dev.protocol === "ble" || dev.protocol === "mesh" || dev.bindkey ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="go_keys">${icon("shield-key-outline", 14)}${esc(s.key_missing)}</button>` : "");
-  const infoGroup = `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.info_title)}</div>
+  const diagSummary = JSON.stringify({
+    name: dev.name || "",
+    did: dev.did || "",
+    model: dev.model || "",
+    path: dev.path || "",
+    p50_ms: dev.p50_ms ?? null,
+    home: dev.home || "",
+    room: dev.room || "",
+  });
+  const infoGroup = `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.info_title)}<span style="flex:1"></span><button type="button" class="btn sm" style="min-height:24px;padding:2px 8px;font-size:11.5px;text-transform:none;letter-spacing:0" data-a="lazy" data-mod="device" data-fn="copy_txt" data-txt="${esc(diagSummary)}">${icon("text-box-outline", 13)}${esc(s.copy_summary)}</button></div>
     <div class="ios-row"><div class="kv">
       <span>${esc(s.did)}</span><span><code>${esc(dev.did)}</code> <button type="button" class="btn sm" style="min-height:24px;padding:2px 8px;font-size:11.5px" data-a="lazy" data-mod="device" data-fn="copy_txt" data-txt="${esc(dev.did)}">${esc(s.copy)}</button></span>
       ${dev.home ? `<span>${esc(s.home)}</span><span>${esc(dev.home)}</span>` : ""}
@@ -1341,14 +1370,16 @@ export async function handleAction({ fn, ds, panel }) {
       return;
     case "go_customizes":
       panel._s.devDid = "";
-      if (panel._dlg && panel._dlg.open) panel._dlg.close();
+      if (panel._closeDlg) panel._closeDlg();
+      else if (panel._dlg && panel._dlg.open) panel._dlg.close();
       if (ds.model) {
         panel._s.lazyDraft.customizes = { ...(panel._s.lazyDraft.customizes || {}), model: ds.model, scope: "home" };
       }
       return panel._go("customizes");
     case "go_keys":
       panel._s.devDid = "";
-      if (panel._dlg && panel._dlg.open) panel._dlg.close();
+      if (panel._closeDlg) panel._closeDlg();
+      else if (panel._dlg && panel._dlg.open) panel._dlg.close();
       return panel._go("keys");
     case "copy_txt":
       if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -1409,6 +1440,7 @@ export async function handleAction({ fn, ds, panel }) {
       if (dev) {
         if (newName) dev.name = newName;
         dev.room = newRoom || null;
+        if (panel._invalidateDevs) panel._invalidateDevs();
         const rooms = new Set();
         for (const x of panel._devs || []) if (x.room) rooms.add(x.room);
         panel._s.rooms = [...rooms].sort();

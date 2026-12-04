@@ -94,6 +94,24 @@ class DiscoveryEntry:
     name: str
     model: str
     writable: bool
+    suggested_area: str = ""
+
+
+def _extract_pdid(dev: dict[str, Any], model: str) -> int:
+    m = _PDID_RE.search(model)
+    if m:
+        return int(m.group(1))
+    hw = str(dev.get("hw_version") or "")
+    m = _PDID_RE.search(hw)
+    if m:
+        return int(m.group(1))
+    for k in ("pdid", "model_id"):
+        val = dev.get(k)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+        if isinstance(val, str) and val.strip().isdigit():
+            return int(val.strip())
+    return 0
 
 
 def parse_discovery(topic: Topics, mqtt_topic: str, payload: bytes) -> DiscoveryEntry | None:
@@ -112,11 +130,11 @@ def parse_discovery(topic: Topics, mqtt_topic: str, payload: bytes) -> Discovery
     if not isinstance(idents, (list, tuple)) or nid not in idents or doc.get("unique_id") != f"{nid}_{key}":
         return None
     model = str(dev.get("model") or "")
-    m = _PDID_RE.search(model)
     return DiscoveryEntry(
-        component=comp, nid=nid, key=key, pdid=int(m.group(1)) if m else 0,
+        component=comp, nid=nid, key=key, pdid=_extract_pdid(dev, model),
         name=str(dev.get("name") or "")[:128], model=model[:128],
         writable=bool(doc.get("command_topic")),
+        suggested_area=str(dev.get("suggested_area") or "").strip()[:64],
     )
 
 
@@ -124,7 +142,8 @@ def parse_discovery(topic: Topics, mqtt_topic: str, payload: bytes) -> Discovery
 class StateUpdate:
     props: list[tuple[int, int, Any]] = field(default_factory=list)
     events: list[tuple[int, int]] = field(default_factory=list)
-    mesh: bool = False          # carried sX_pY keys -> a mesh device
+    mesh: bool = False          # carried sX_pY / event keys -> a mesh device
+    event_args: dict[tuple[int, int], list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _onoff(v: Any) -> Any:
@@ -142,19 +161,41 @@ def parse_state(payload: bytes) -> StateUpdate | None:
     if doc is None:
         return None
     upd = StateUpdate()
+    raw_events = doc.get("events")
+    if isinstance(raw_events, list) and raw_events:
+        for ev in raw_events[:32]:
+            if not isinstance(ev, dict):
+                continue
+            siid, eiid = ev.get("siid"), ev.get("eiid")
+            if _is_int(siid) and _is_int(eiid):
+                upd.events.append((siid, eiid))
+                upd.mesh = True
+                args = ev.get("arguments")
+                if isinstance(args, list):
+                    clean = [a for a in args if isinstance(a, dict)][:32]
+                    if clean:
+                        upd.event_args[(siid, eiid)] = clean
     for key, val in doc.items():
-        m = _PROP_KEY_RE.match(key)
+        m = _PROP_KEY_RE.fullmatch(key)
         if m:
             upd.props.append((int(m.group(1)), int(m.group(2)), val))
             upd.mesh = True
             continue
         if key == "event" and isinstance(val, str):
-            em = _EVENT_RE.match(val)
-            if em:
-                upd.events.append((int(em.group(1)), int(em.group(2))))
+            if not upd.events:
+                em = _EVENT_RE.fullmatch(val)
+                if em:
+                    siid, eiid = int(em.group(1)), int(em.group(2))
+                    upd.events.append((siid, eiid))
+                    upd.mesh = True
+                    args = doc.get("event_args")
+                    if isinstance(args, list):
+                        clean = [a for a in args if isinstance(a, dict)][:32]
+                        if clean:
+                            upd.event_args[(siid, eiid)] = clean
             continue
-        if key == "switch":
-            continue  # handled below, only when s2_p1 is absent
+        if key in ("events", "event_args", "switch"):
+            continue  # handled above/below
         piid = SENSOR_PIIDS.get(key)
         if piid is not None:
             upd.props.append((SENSOR_SIID, piid, _onoff(val) if key in BOOL_KEYS else val))

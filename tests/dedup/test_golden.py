@@ -25,6 +25,7 @@ _MIIO_64BIT = ("miio header bytes 4..12 now encode/decode full 64-bit (>Q) DIDs 
 KNOWN: dict[tuple[str, str], str] = {
     ("cloud_codec", r"/decode/(?:[5-9]|[1-4]\d)"): _TRUNC,
     ("daemon_codec", r"/parse/(?:1[2-9]|[2-5]\d)"): _TRUNC,
+    ("jsonhelpers", r"/xhub_state/\d+/event_args"): "StateUpdate carries event_args for xiaomihub Mesh event arguments",
     ("units", r"/other/[0-7]"): "W/kW/Wh/kWh now match in any letter case (Watt, Kwh, WH ...); "
                                 "every spelling of the old table maps as before",
     ("miio", r"/frames/2"): _MIIO_64BIT,

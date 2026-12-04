@@ -15,6 +15,7 @@ from typing import Any
 from unihome.platforms.sgcc import (
     DEFAULT_BUDGET,
     ApiError,
+    CSGApi,
     SGCCApi,
     SgccStore,
     budget_status,
@@ -111,6 +112,7 @@ class SgccHub:
         self._store = SgccStore(self._dir / "history.json")
         self._budget_path = self._dir / "budget.json"
         self._session_path = self._dir / "session.json"
+        self._csg_session_path = self._dir / "csg_session.json"
         self._api_factory = api_factory
         self._stats_importer = stats_importer
         self._task: asyncio.Task[None] | None = None
@@ -154,10 +156,19 @@ class SgccHub:
     def _cfg(self) -> dict[str, Any]:
         return dict(self.runtime.option("sgcc") or {})
 
+    @staticmethod
+    def _provider(cfg: dict[str, Any]) -> str:
+        return "csg" if str(cfg.get("provider") or "").strip().lower() == "csg" else "sgcc"
+
+    def _has_credentials(self, cfg: dict[str, Any], *, require_password: bool = False) -> bool:
+        if self._provider(cfg) == "csg":
+            return bool(cfg.get("auth_token") or self._csg_session_path.is_file())
+        return bool(cfg.get("account") and (not require_password or cfg.get("password")))
+
     def start(self) -> None:
         """Start periodic background refresh if SGCC is enabled, or stop if disabled."""
         cfg = self._cfg()
-        if not cfg.get("enabled") or not cfg.get("account"):
+        if not cfg.get("enabled") or not self._has_credentials(cfg):
             if self._task is not None:
                 task, self._task = self._task, None
                 if not task.done():
@@ -196,7 +207,7 @@ class SgccHub:
         first = True
         while True:
             cfg = self._cfg()
-            if not cfg.get("enabled") or not cfg.get("account"):
+            if not cfg.get("enabled") or not self._has_credentials(cfg):
                 break
             hours = max(1, int(cfg.get("fresh_hours") or FRESH_HOURS_DEFAULT))
             delay: float = hours * 3600
@@ -205,14 +216,14 @@ class SgccHub:
                 delay = await self._first_delay(delay)
             await asyncio.sleep(delay)
             cfg = self._cfg()
-            if not cfg.get("enabled") or not cfg.get("account"):
+            if not cfg.get("enabled") or not self._has_credentials(cfg):
                 break
             try:
                 await self.async_sync(force=False)
             except Exception as err:
                 _LOG.debug("sgcc periodic sync skipped/failed: %s", err)
 
-    def _make_api(self, cfg: dict[str, Any]) -> SGCCApi:
+    def _make_api(self, cfg: dict[str, Any]) -> Any:
         budget = max(1, int(cfg.get("daily_budget") or DEFAULT_BUDGET))
 
         def _gate() -> None:
@@ -229,11 +240,48 @@ class SgccHub:
                 state_path=self._session_path,
                 login_gate=_gate,
             )
+        if self._provider(cfg) == "csg":
+            return CSGApi(
+                auth_token=str(cfg.get("auth_token") or ""),
+                state_path=self._csg_session_path,
+                login_gate=_gate,
+            )
         return SGCCApi(
             account=str(cfg.get("account") or ""),
             password=str(cfg.get("password") or ""),
             state_path=self._session_path,
             login_gate=_gate,
+        )
+
+    def _make_csg_auth_api(self) -> CSGApi:
+        cfg = self._cfg()
+        budget = max(1, int(cfg.get("daily_budget") or DEFAULT_BUDGET))
+
+        def _gate() -> None:
+            from unihome.platforms.sgcc import ApiRateLimited
+
+            allowed, used, lim = try_consume(self._budget_path, budget=budget)
+            if not allowed:
+                raise ApiRateLimited(f"daily login budget exhausted ({used}/{lim})", "BUDGET")
+
+        return CSGApi(
+            auth_token=str(cfg.get("auth_token") or ""),
+            state_path=self._csg_session_path,
+            login_gate=_gate,
+        )
+
+    async def async_csg_qr_start(self, channel: str = "app") -> dict[str, str]:
+        return await self._run_blocking(lambda: self._make_csg_auth_api().create_login_qr(channel))
+
+    async def async_csg_qr_poll(self, login_id: str) -> tuple[bool, str]:
+        return await self._run_blocking(lambda: self._make_csg_auth_api().poll_login_qr(login_id))
+
+    async def async_csg_sms_send(self, phone: str) -> bool:
+        return await self._run_blocking(lambda: self._make_csg_auth_api().send_login_sms(phone))
+
+    async def async_csg_sms_login(self, phone: str, code: str, password: str = "") -> str:
+        return await self._run_blocking(
+            lambda: self._make_csg_auth_api().login_with_sms(phone, code, password)
         )
 
     def _sync_blocking(self, cfg: dict[str, Any]) -> list[str]:
@@ -362,7 +410,9 @@ class SgccHub:
         cfg = self._cfg()
         if not force and not cfg.get("enabled"):
             return {"skipped": True, "reason": "disabled", "status": await self.async_status_payload()}
-        if not cfg.get("account") or not cfg.get("password"):
+        if not self._has_credentials(cfg, require_password=True):
+            if self._provider(cfg) == "csg":
+                raise ValueError("csg auth_token missing; please scan QR or login via SMS first")
             raise ValueError("sgcc account and password must be configured first")
 
         async with self._sync_lock:
@@ -415,8 +465,10 @@ class SgccHub:
         estimate_val = bal.get("month_estimate")
         if estimate_val is None:
             estimate_val = ms.get("projected_cost")
+        prov = "csg" if str(snap["meta"].get("province") or "").startswith("csg_") else "sgcc"
         return {
             "uid": uid,
+            "provider": prov,
             "tag": display_tag(uid),
             "statistic_usage_id": usage_stat_id,
             "statistic_cost_id": cost_stat_id,
@@ -451,6 +503,7 @@ class SgccHub:
         for uid in self._store.list_account_ids():
             rec = self._build_account_record(uid, override)
             accounts_out.append({
+                "provider": rec.get("provider", "sgcc"),
                 "tag": rec["tag"],
                 "statistic_usage_id": rec["statistic_usage_id"],
                 "statistic_cost_id": rec["statistic_cost_id"],
@@ -466,8 +519,10 @@ class SgccHub:
 
         return {
             "enabled": bool(cfg.get("enabled")),
+            "provider": self._provider(cfg),
             "account_masked": masked_account,
             "has_password": bool(cfg.get("password")),
+            "has_token": bool(cfg.get("auth_token") or self._csg_session_path.is_file()),
             "tariff_override": override,
             "daily_budget": budget_status(self._budget_path, budget=budget),
             "fresh_hours": int(cfg.get("fresh_hours") or FRESH_HOURS_DEFAULT),

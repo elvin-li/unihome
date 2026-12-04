@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import ipaddress
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -452,6 +453,8 @@ class EspHomeManager:
                 "name": str(getattr(info, "name", "") or ""),
                 "object_id": str(getattr(info, "object_id", "") or ""),
                 "kind": type(info).__name__,
+                "unit": str(getattr(info, "unit_of_measurement", "") or "").strip(),
+                "accuracy_decimals": getattr(info, "accuracy_decimals", None),
             }
 
         def _on_state(state: Any) -> None:
@@ -785,6 +788,37 @@ class EspHomeManager:
             if key is not None:
                 switches.append({"name": sw_name, "state": bool(rt.states.get(key, False))})
 
+        live_entities: list[dict[str, Any]] = []
+        for key, meta in rt.entities.items():
+            if key not in rt.states:
+                continue
+            raw_st = rt.raw_states.get(key)
+            if raw_st is not None and bool(getattr(raw_st, "missing_state", False)):
+                continue
+            val = rt.states[key]
+            if val is None or (isinstance(val, float) and math.isnan(val)):
+                continue
+            if isinstance(val, bool):
+                state_str = "on" if val else "off"
+            elif isinstance(val, float):
+                dec = meta.get("accuracy_decimals")
+                if isinstance(dec, int) and not isinstance(dec, bool) and 0 <= dec <= 6:
+                    state_str = f"{val:.{dec}f}"
+                else:
+                    state_str = f"{round(val, 2):g}"
+            else:
+                state_str = str(val)
+                if len(state_str) > 120:
+                    state_str = state_str[:117] + "..."
+            live_entities.append({
+                "name": meta["name"] or meta["object_id"] or str(key),
+                "state": state_str,
+                "unit": meta.get("unit", ""),
+                "kind": meta["kind"],
+            })
+            if len(live_entities) >= 16:
+                break
+
         dinfo = rt.device_info
         return {
             "node_id": rt.spec.node_id,
@@ -805,6 +839,7 @@ class EspHomeManager:
             "entity_count": len(rt.entities),
             "metrics": metrics,
             "switches": switches,
+            "live_entities": live_entities,
         }
 
     def snapshot_all(self) -> list[dict[str, Any]]:

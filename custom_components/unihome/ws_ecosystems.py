@@ -257,9 +257,12 @@ async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> Non
 @websocket_api.websocket_command({
     vol.Required("type"): "unihome/sgcc_save",
     vol.Optional("enabled", default=False): bool,
+    vol.Optional("provider"): vol.In(("sgcc", "csg")),
     vol.Optional("account", default=""): str,
     vol.Optional("password", default=""): str,
     vol.Optional("keep_password", default=False): bool,
+    vol.Optional("auth_token", default=""): str,
+    vol.Optional("keep_token", default=False): bool,
     vol.Optional("tariff_override", default=""): str,
     vol.Optional("daily_budget"): int,
     vol.Optional("fresh_hours", default=8): int,
@@ -267,13 +270,21 @@ async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> Non
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    """Save State Grid settings without echoing passwords."""
+    """Save State Grid / CSG settings without echoing secrets."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
     stored = dict(rt.option("sgcc") or {})
+    provider = str(msg.get("provider") or stored.get("provider") or "sgcc").strip().lower()
+    if provider not in ("sgcc", "csg"):
+        provider = "sgcc"
     acct = str(msg.get("account") or "").strip() or str(stored.get("account") or "")
     pwd = _resolve_masked_secret(msg.get("password"), stored.get("password"), keep=bool(msg.get("keep_password")))
+    tok = _resolve_masked_secret(
+        msg.get("auth_token"),
+        stored.get("auth_token"),
+        keep=bool(msg.get("keep_token", True) if not msg.get("auth_token") else False),
+    )
     raw_budget = msg["daily_budget"] if "daily_budget" in msg else stored.get("daily_budget", 2)
     if raw_budget is None and "daily_budget" not in msg:
         raw_budget = 2
@@ -288,8 +299,10 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
         return
     saved = {
         "enabled": bool(msg.get("enabled", False)),
+        "provider": provider,
         "account": acct,
         "password": pwd,
+        "auth_token": tok,
         "tariff_override": str(msg.get("tariff_override") or "").strip(),
         "daily_budget": max(1, min(5, raw_budget)),
         "fresh_hours": max(1, min(48, raw_fresh)),
@@ -306,7 +319,7 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    """Trigger an in-process State Grid sync and import HA Energy statistics."""
+    """Trigger an in-process State Grid / CSG sync and import HA Energy statistics."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
@@ -316,6 +329,104 @@ async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict) -> None:
         connection.send_error(msg["id"], "sgcc_sync_failed", str(err))
         return
     connection.send_result(msg["id"], res)
+
+
+def _save_csg_token(hass: HomeAssistant, rt: Any, token: str) -> None:
+    stored = dict(rt.option("sgcc") or {})
+    stored["provider"] = "csg"
+    stored["auth_token"] = token
+    update_entry_options(hass, rt.entry, sgcc=stored)
+    rt.sgcc.start()
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/csg_qr_start",
+    vol.Optional("channel", default="app"): vol.In(("app", "wechat", "alipay")),
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_csg_qr_start(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Start China Southern Power Grid QR login flow."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    try:
+        res = await rt.sgcc.async_csg_qr_start(str(msg.get("channel") or "app"))
+    except Exception as err:
+        connection.send_error(msg["id"], "csg_auth_failed", str(err))
+        return
+    connection.send_result(msg["id"], res)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/csg_qr_poll",
+    vol.Required("login_id"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Poll CSG QR login status and store auth_token once confirmed."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    try:
+        done, token = await rt.sgcc.async_csg_qr_poll(str(msg["login_id"]))
+    except Exception as err:
+        connection.send_error(msg["id"], "csg_auth_failed", str(err))
+        return
+    if not done:
+        connection.send_result(msg["id"], {"done": False})
+        return
+    _save_csg_token(hass, rt, token)
+    connection.send_result(msg["id"], {"done": True, "sgcc": await rt.sgcc.async_status_payload()})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/csg_sms_send",
+    vol.Required("phone"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_csg_sms_send(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Send CSG SMS verification code."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    try:
+        ok = await rt.sgcc.async_csg_sms_send(str(msg["phone"]))
+    except Exception as err:
+        connection.send_error(msg["id"], "csg_auth_failed", str(err))
+        return
+    connection.send_result(msg["id"], {"ok": bool(ok)})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/csg_sms_login",
+    vol.Required("phone"): str,
+    vol.Required("code"): str,
+    vol.Optional("password", default=""): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_csg_sms_login(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Complete CSG SMS (or password+SMS) login and store auth_token."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    try:
+        token = await rt.sgcc.async_csg_sms_login(
+            str(msg["phone"]),
+            str(msg["code"]),
+            str(msg.get("password") or ""),
+        )
+    except Exception as err:
+        connection.send_error(msg["id"], "csg_auth_failed", str(err))
+        return
+    _save_csg_token(hass, rt, token)
+    connection.send_result(msg["id"], {"ok": True, "sgcc": await rt.sgcc.async_status_payload()})
+
+
+CSG_COMMANDS = (ws_csg_qr_start, ws_csg_qr_poll, ws_csg_sms_send, ws_csg_sms_login)
 
 
 @websocket_api.websocket_command({

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import ssl
 from collections.abc import Callable
+from typing import Any
 
 from unihome.net import mqtt as _n
 from unihome.net.mqtt import (  # noqa: F401  (re-exported for the transport and tests)
@@ -109,7 +110,7 @@ class MqttClient:
     async def connect(self, host: str, port: int, *, ssl_ctx: ssl.SSLContext | None,
                       timeout: float = 5.0, username: str | None = None,
                       password: str | None = None,
-                      expected_peer_sha256: str | None = None) -> None:
+                      expected_peer_sha256: Any = None) -> None:
         try:
             await self._s.open(host, port, ssl=ssl_ctx, server_hostname=host, timeout=timeout,
                                username=username, password=password,

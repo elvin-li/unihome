@@ -5,6 +5,29 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.26] - 2026-12-04
+
+### Fixed & Added
+
+* **China Southern Power Grid (南方电网 / CSG) Support (#65) (`sgcc/csg_client.py`, `tariff.py`, `sgcc_hub.py`, `sgcc_sensor.py`, `ws_ecosystems.py`, `energy-view.js`)**:
+  - Added full pure-HTTP China Southern Power Grid (`95598.csg.cn`) support covering **广东、广西、云南、贵州、海南、深圳**, with App/WeChat/Alipay QR scan login, SMS verification login, or direct `x-auth-token` session sync.
+  - Added Guangdong seasonal tiered electricity tariffs (`gd_resident_summer` May–Oct, `gd_resident_winter` Nov–Apr), native HA Energy external statistics, and 6 native `Southern Power Grid (...)` HA sensors.
+* **Gateway 3 Empty-URN `lumi.sensor_motion.v2` Motion Mapping (#64) (`gateway_root/mqtt_bridge.py`)**:
+  - Mapped `3.1.85=1` / `0.3.85` / `8.0.2008` reports on identified `lumi.sensor_motion.v2` devices to standard MIoT occupancy properties and motion events even when `dev.urn` is empty, while keeping all other models unchanged.
+* **iPhone Home Assistant App Blank Device Sheet Fix & Mobile/Desktop UI Beautification (`unihome-panel.js`, `device-view.js`)**:
+  - Replaced iOS `WKWebView` modal top-layer `<dialog>.showModal()` with a fixed non-modal bottom sheet (`ios-sheet`) paired with a clickable `.dlg-scrim`, `flex: 1 1 auto` layout containers, explicit `85dvh` height, solid background/text fallbacks, disabled `backdrop-filter`/opacity-zero keyframe transitions on narrow screens, and forced synchronous layout paint so tapping any device in the iOS Home Assistant app renders reliably at any scroll depth.
+  - Refreshed panel aesthetics with a translucent frosted-glass header/nav bar and an effortless mobile layout (single-row swipeable locality/room chips and clean 2-column device tiles with instant top-right controls), while fixing a row CSS border reset rule.
+  - Memoized `_filteredDevices()` and `_homes()`, added the external room sensor pill and redacted diagnostic summary copy button to `device-view.js`, and wired clickable State Grid (SGCC) entity chips in `energy-view.js` to HA `hass-more-info`.
+* **ESPHome Disabled-Entry Live Takeover, Live Entity Fallback & Stale Duplicate Cleanup (`eco_payload.py`, `esphome_bridge.py`, `platforms/esphome/manager.py`)**:
+  - Kept disabled official `esphome` config entries in `sync_esphome_specs()` and subscribed to `SIGNAL_CONFIG_ENTRY_CHANGED` so disabling an official ESPHome entry triggers immediate UniHome persistent connection and entity registration without duplicate `source == "ignore"` entries.
+  - Added `live_entities` streaming values to `EspHomeManager.snapshot_node()`, prioritized available official HA entities over stale `unavailable` UniHome devices in `build_ecosystems_payload()`, fell back to `live_entities` when HA states are unavailable, and pruned stale duplicate UniHome `esphome:{MAC}:*` registry entries when active official `esphome` owns the node.
+* **Home Assistant `camera` Platform (`camera.py`, `const.py`, `core/entities.py`)**:
+  - Added `Platform.CAMERA` / `camera.py` (25th HA platform), exposing MIoT camera stream/motion metadata without breaking golden `unique_id`s.
+* **Daemon MQTT Discovery Parity (`unihome/daemon/bridge.py`)**:
+  - Extended standalone daemon HA MQTT Discovery and round-trip state/command handling to `climate`, `fan`, `cover`, and `vacuum`.
+* **Core & Router Hot-Path Speedups (`router/router.py`, `core/hub.py`, `core/spec.py`)**:
+  - Cut per-call candidate selection cost (`router.candidates_us_6`) by ~4.9× and accelerated daemon startup and 50-device readiness.
+
 ## [0.1.25] - 2026-12-04
 
 ### Fixed & Added

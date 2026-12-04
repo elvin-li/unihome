@@ -30,11 +30,14 @@ class HubHttp:
             async with self._s.get(self.base + path, timeout=self._timeout,
                                    allow_redirects=False) as resp:
                 if resp.status != 200:
+                    _LOG.debug("hubhttp GET %s -> HTTP %s", path, resp.status)
                     return None
                 raw = await resp.content.read(MAX_BODY + 1)
-        except (aiohttp.ClientError, OSError, TimeoutError):
+        except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+            _LOG.debug("hubhttp GET %s failed: %s", path, type(exc).__name__)
             return None
-        except Exception:  # noqa: BLE001 - asyncio.TimeoutError on <3.11 variants
+        except Exception as exc:  # noqa: BLE001 - asyncio.TimeoutError on <3.11 variants
+            _LOG.debug("hubhttp GET %s failed: %s", path, type(exc).__name__)
             return None
         if len(raw) > MAX_BODY:
             return None
@@ -65,5 +68,8 @@ class HubHttp:
 
     async def devicelist(self, stok: str) -> list[dict[str, Any]]:
         doc = await self._get(f"/cgi-bin/luci/;stok={stok}/api/misystem/devicelist")
+        if doc and doc.get("code") not in (None, 0):
+            _LOG.debug("hubhttp devicelist rejected (code=%s)", doc.get("code"))
+            return []
         rows = doc.get("list") if doc else None
         return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []

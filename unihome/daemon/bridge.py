@@ -6,9 +6,9 @@ Topic layout (``B`` = base_topic, ``N`` = node_id, ``D`` = sanitized did, ``O`` 
     B/N/D/availability               online|offline (retained)
     B/N/D/O/state                    main state          (retained)
     B/N/D/O/brightness|color_temp    light extras        (retained)
+    B/N/D/O/mode|temperature|...     climate/fan/cover extras (retained)
     B/N/D/O/set                      command in (never honoured when retained)
-    B/N/D/O/brightness/set           light brightness command
-    B/N/D/O/color_temp/set           light color temperature command (kelvin)
+    B/N/D/O/<extra>/set              sub-feature command in
     B/N/D/O/press                    button action
     <discovery_prefix>/<component>/N_D/O/config   discovery (retained)
 """
@@ -16,16 +16,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
+import math
 import re
 import time
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
+from unihome.core.customizes.converters import hvac_mode_from_text, vacuum_state_from_text
+from unihome.core.entities import EntityDesc
+from unihome.core.spec import DeviceSpec
 from unihome.core.types import (
+    ActionCall,
     DeviceInfo,
     PropKey,
     PropValue,
@@ -36,6 +42,7 @@ from unihome.net.jsonwire import dumps_compact
 
 from .config import Config, DeviceOverride
 from .entities import (
+    COMPONENTS,
     EntityError,
     EntitySpec,
     coerce_entity,
@@ -50,19 +57,626 @@ from .mqtt import Message, MqttClient
 
 _LOG = logging.getLogger(__name__)
 _SAFE = re.compile(r"[^A-Za-z0-9_-]+")
+_OBJ_RE = re.compile(r"[^a-z0-9_]+")
 MAX_COMMAND_BYTES = 1024
 BATCH = 16
+RICH_COMPONENTS = ("climate", "fan", "cover", "vacuum")
+_HA_HVAC_MODES = frozenset({"off", "auto", "cool", "heat", "dry", "fan_only", "heat_cool"})
+_VACUUM_STATES = frozenset({"cleaning", "docked", "paused", "idle", "returning", "error"})
+_VACUUM_COMMANDS = ("start", "pause", "stop", "return_to_base", "locate")
+_VACUUM_FEATURE_FOR_CMD = {
+    "start": "start",
+    "pause": "pause",
+    "stop": "stop",
+    "return_to_base": "return_home",
+    "locate": "locate",
+}
 
 
 def safe_id(did: str) -> str:
     return _SAFE.sub("_", did).strip("_") or "x"
 
 
+def _norm_obj_id(raw: Any) -> str:
+    obj_id = _OBJ_RE.sub("_", str(raw).lower()).strip("_")
+    if not obj_id:
+        raise EntityError("object_id is required")
+    return obj_id
+
+
+def _opt_key(k: Any) -> Any:
+    if isinstance(k, str):
+        try:
+            return int(k)
+        except ValueError:
+            return k
+    return k
+
+
+def _num_json(v: float | int) -> int | float:
+    return int(v) if isinstance(v, float) and v.is_integer() else v
+
+
+def _lookup_option(options: Mapping[Any, str], raw: Any) -> str | None:
+    if raw is None or not options:
+        return None
+    if raw in options and not isinstance(raw, bool):
+        return options[raw]
+    for k, v in options.items():
+        if type(k) is type(raw) and k == raw:
+            return v
+    key = _opt_key(raw)
+    if key in options and not (isinstance(raw, bool) and isinstance(key, int)):
+        return options[key]
+    s = str(raw)
+    return options.get(s)
+
+
+def _match_option_value(options: Mapping[Any, str], text: str) -> Any:
+    stripped = text.strip()
+    for dev_val, label in options.items():
+        if label == stripped:
+            return dev_val
+    low = stripped.lower()
+    for dev_val, label in options.items():
+        if label.lower() == low:
+            return dev_val
+    raise EntityError(f"unknown option {stripped!r}")
+
+
+def _parse_bool_payload(
+    text: str,
+    extra_on: tuple[str, ...] = (),
+    extra_off: tuple[str, ...] = (),
+) -> bool:
+    low = text.strip().lower()
+    if low in ("on", "true", "1", *extra_on):
+        return True
+    if low in ("off", "false", "0", *extra_off):
+        return False
+    raise EntityError(f"bad boolean payload {text.strip()!r}")
+
+
+def _scale(value: float, src: tuple[float, float], dst: tuple[float, float]) -> float:
+    lo, hi = src
+    if hi == lo:
+        return dst[0]
+    return dst[0] + (value - lo) * (dst[1] - dst[0]) / (hi - lo)
+
+
+def _is_truthy_value(val: Any, on_value: Any, off_value: Any) -> bool:
+    if val is None:
+        return False
+    if val == on_value and (type(val) is type(on_value) or not isinstance(val, bool)):
+        return True
+    if val == off_value and (type(val) is type(off_value) or not isinstance(val, bool)):
+        return False
+    if isinstance(val, str):
+        return val.lower() in ("on", "true", "1")
+    return bool(val)
+
+
+def _is_false_value(val: Any, off_value: Any) -> bool:
+    if val is None:
+        return False
+    if isinstance(off_value, bool):
+        if isinstance(val, bool):
+            return val is off_value
+        return val == 0 and off_value is False
+    return val == off_value
+
+
+def _encode_main_state(spec: EntitySpec, value: Any) -> str:
+    if spec.component == "sensor" and spec.options:
+        found = _lookup_option(spec.options, value)
+        if found is not None:
+            return found
+    return encode_state(spec, value)
+
+
+@dataclass(slots=True)
+class _RichEntity:
+    """Internal representation for multi-feature HA platforms (climate/fan/cover/vacuum)."""
+
+    component: str
+    object_id: str
+    name: str = ""
+    device_class: str | None = None
+    icon: str | None = None
+    entity_category: str | None = None
+    unit: str | None = None
+    disabled: bool = False
+    on_value: Any = True
+    off_value: Any = False
+    props: dict[str, tuple[int, int]] = field(default_factory=dict)
+    actions: dict[str, tuple[int, int, tuple[Any, ...]]] = field(default_factory=dict)
+    readable_props: set[tuple[int, int]] | None = None
+    # climate
+    mode_map: dict[str, Any] = field(default_factory=dict)
+    mode_rev: dict[Any, str] = field(default_factory=dict)
+    hvac_modes: list[str] = field(default_factory=list)
+    default_hvac_mode: str = "auto"
+    temp_range: tuple[float, float, float | None] | None = None
+    temp_is_int: bool = False
+    fan_options: dict[Any, str] = field(default_factory=dict)
+    swing_options: dict[Any, str] = field(default_factory=dict)
+    # fan
+    speed_range: tuple[float, float, float] | None = None
+    fan_levels: list[tuple[Any, str]] = field(default_factory=list)
+    preset_role: str | None = None
+    preset_options: dict[Any, str] = field(default_factory=dict)
+    # cover
+    motor_values: dict[str, Any] = field(default_factory=dict)
+    pos_range: tuple[float, float] = (0.0, 100.0)
+    target_pos_range: tuple[float, float] = (0.0, 100.0)
+    motor_reverse: bool = False
+    position_reverse: bool = False
+    status_options: dict[Any, str] = field(default_factory=dict)
+
+    def prop_key(self, did: str, role: str) -> PropKey | None:
+        ref = self.props.get(role)
+        return None if ref is None else PropKey(did, ref[0], ref[1])
+
+    def action_call(self, did: str, role: str) -> ActionCall | None:
+        ref = self.actions.get(role)
+        return None if ref is None else ActionCall(did, ref[0], ref[1], ref[2])
+
+    def watched_keys(self, did: str) -> list[PropKey]:
+        keys: list[PropKey] = []
+        for role, (siid, piid) in self.props.items():
+            if self.readable_props is not None:
+                if (siid, piid) not in self.readable_props:
+                    continue
+            elif self.component == "cover" and role == "motor":
+                continue
+            keys.append(PropKey(did, siid, piid))
+        return keys
+
+
+def _to_hvac_mode(label: str) -> str | None:
+    low = label.strip().lower()
+    if low in _HA_HVAC_MODES:
+        return low
+    return hvac_mode_from_text(label)
+
+
+def _options_from_raw(raw: Any) -> dict[Any, str]:
+    if isinstance(raw, Mapping):
+        return {_opt_key(k): str(v) for k, v in raw.items()}
+    if isinstance(raw, (list, tuple)):
+        out: dict[Any, str] = {}
+        for item in raw:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                out[_opt_key(item[0])] = str(item[1])
+            else:
+                out[str(item)] = str(item)
+        return out
+    return {}
+
+
+def _spec_prop_options(dev_spec: DeviceSpec | None, ref: tuple[int, int] | None) -> dict[Any, str]:
+    if dev_spec is None or ref is None:
+        return {}
+    p = dev_spec.prop(ref[0], ref[1])
+    if p is None or not p.value_list:
+        return {}
+    return {item.value: item.description for item in p.value_list}
+
+
+def _desc_to_entity_spec(desc: EntityDesc, dev_spec: DeviceSpec | None) -> EntitySpec:
+    comp = desc.platform.value
+    obj_id = _norm_obj_id(desc.key)
+    opts = desc.options
+    if comp == "button":
+        a = desc.actions.get("press")
+        if a is None:
+            raise EntityError("button EntityDesc missing press action")
+        return EntitySpec(
+            component="button", object_id=obj_id, name=desc.name,
+            siid=a.siid, aiid=a.aiid, device_class=desc.device_class,
+            entity_category="config" if desc.primary is False and not desc.device_class else None,
+        )
+    if comp == "light":
+        on = desc.props.get("on")
+        if on is None:
+            raise EntityError("light EntityDesc missing on prop")
+        br = desc.props.get("brightness")
+        ct = desc.props.get("color_temp")
+        br_rng = opts.get("brightness_range") or (0, 100)
+        ct_rng = opts.get("color_temp_kelvin") or (2700, 6500)
+        return EntitySpec(
+            component="light", object_id=obj_id, name=desc.name,
+            siid=on.siid, piid=on.piid,
+            bright_siid=br.siid if br else None, bright_piid=br.piid if br else None,
+            bright_max=int(br_rng[1]),
+            ct_siid=ct.siid if ct else None, ct_piid=ct.piid if ct else None,
+            ct_min=int(ct_rng[0]), ct_max=int(ct_rng[1]),
+        )
+    ref = desc.props.get("value") or desc.props.get("on")
+    if ref is None:
+        raise EntityError(f"{comp} EntityDesc missing value prop")
+    val_opts = _options_from_raw(opts.get("values")) or _spec_prop_options(dev_spec, (ref.siid, ref.piid))
+    return EntitySpec(
+        component=comp, object_id=obj_id, name=desc.name,
+        siid=ref.siid, piid=ref.piid,
+        device_class=desc.device_class, unit=desc.unit,
+        state_class=opts.get("state_class"),
+        min=opts.get("min"), max=opts.get("max"), step=opts.get("step"),
+        options=val_opts,
+    )
+
+
+def _pair_from(data: Mapping[str, Any], prefix: str, default_siid: int | None,
+               piid_name: str = "piid") -> tuple[int, int] | None:
+    piid = data.get(f"{prefix}_{piid_name}")
+    if piid is None:
+        return None
+    siid = data.get(f"{prefix}_siid")
+    if siid is None:
+        siid = default_siid
+    if siid is None:
+        raise EntityError(f"{prefix}_{piid_name} requires {prefix}_siid or siid")
+    return (int(siid), int(piid))
+
+
+def _dict_props_and_actions(
+    comp: str, data: Mapping[str, Any]
+) -> tuple[dict[str, tuple[int, int]], dict[str, tuple[int, int, tuple[Any, ...]]], dict[str, Any]]:
+    default_siid = int(data["siid"]) if data.get("siid") is not None else None
+    props: dict[str, tuple[int, int]] = {}
+    actions: dict[str, tuple[int, int, tuple[Any, ...]]] = {}
+    opts = dict(data.get("options") or {})
+
+    raw_props = data.get("props")
+    if isinstance(raw_props, Mapping):
+        for role, ref in raw_props.items():
+            if isinstance(ref, (list, tuple)) and len(ref) >= 2:
+                props[str(role)] = (int(ref[0]), int(ref[1]))
+            elif isinstance(ref, Mapping) and "siid" in ref and "piid" in ref:
+                props[str(role)] = (int(ref["siid"]), int(ref["piid"]))
+
+    raw_actions = data.get("actions")
+    if isinstance(raw_actions, Mapping):
+        for role, ref in raw_actions.items():
+            rname = "return_to_base" if role == "dock" else str(role)
+            if isinstance(ref, (list, tuple)) and len(ref) >= 2:
+                params = tuple(ref[2]) if len(ref) > 2 else ()
+                actions[rname] = (int(ref[0]), int(ref[1]), params)
+            elif isinstance(ref, Mapping) and "siid" in ref and "aiid" in ref:
+                actions[rname] = (int(ref["siid"]), int(ref["aiid"]), tuple(ref.get("params") or ()))
+
+    def take_prop(role: str, *prefixes: str, allow_bare: bool = False) -> None:
+        if role in props:
+            return
+        for p in prefixes:
+            if (pair := _pair_from(data, p, default_siid)) is not None:
+                props[role] = pair
+                return
+        if allow_bare and default_siid is not None and data.get("piid") is not None:
+            props[role] = (default_siid, int(data["piid"]))
+
+    def take_action(role: str, *prefixes: str, allow_bare: bool = False) -> None:
+        if role in actions:
+            return
+        for p in prefixes:
+            if (pair := _pair_from(data, p, default_siid, piid_name="aiid")) is not None:
+                actions[role] = (pair[0], pair[1], ())
+                return
+        if allow_bare and default_siid is not None and data.get("aiid") is not None:
+            actions[role] = (default_siid, int(data["aiid"]), ())
+
+    if comp == "climate":
+        take_prop("on", "on")
+        take_prop("mode", "mode")
+        take_prop("target_temperature", "target_temp", "target_temperature", "temp", allow_bare=True)
+        take_prop("current_temperature", "current_temp", "current_temperature")
+        take_prop("current_humidity", "current_humidity")
+        take_prop("fan_level", "fan", "fan_mode", "fan_level")
+        take_prop("swing", "swing")
+        for k in ("modes", "mode_options", "hvac_modes", "min_temp", "max_temp", "temp_step",
+                  "temp_range", "temp_is_int", "fan_modes", "swing_modes", "default_mode"):
+            if k in data and data[k] is not None:
+                opts[k] = data[k]
+    elif comp == "fan":
+        take_prop("on", "on", allow_bare=True)
+        take_prop("speed", "speed")
+        take_prop("fan_level", "fan_level")
+        take_prop("mode", "mode")
+        take_prop("swing", "osc", "oscillation", "swing")
+        for k in ("speed_range", "speed_min", "speed_max", "speed_step",
+                  "fan_levels", "modes", "mode_options", "preset_modes"):
+            if k in data and data[k] is not None:
+                opts[k] = data[k]
+    elif comp == "cover":
+        take_prop("motor", "motor")
+        take_prop("target_position", "target_position", "target_pos")
+        take_prop("position", "position", "pos", allow_bare=True)
+        take_prop("status", "status")
+        for k in ("motor_values", "position_range", "position_min", "position_max",
+                  "status_options", "motor_reverse", "position_reverse"):
+            if k in data and data[k] is not None:
+                opts[k] = data[k]
+    elif comp == "vacuum":
+        take_prop("status", "status", allow_bare=True)
+        take_prop("fan_level", "fan", "fan_speed", "fan_level")
+        take_prop("battery", "battery")
+        take_action("start", "start", allow_bare=True)
+        take_action("pause", "pause")
+        take_action("stop", "stop")
+        take_action("return_to_base", "dock", "return_to_base")
+        take_action("locate", "locate")
+        for k in ("status_options", "fan_speeds", "fan_speed_list", "fan_options"):
+            if k in data and data[k] is not None:
+                opts[k] = data[k]
+
+    return props, actions, opts
+
+
+def _build_rich_entity(
+    *,
+    component: str,
+    object_id: str,
+    name: str,
+    props: dict[str, tuple[int, int]],
+    actions: dict[str, tuple[int, int, tuple[Any, ...]]],
+    options: Mapping[str, Any],
+    dev_spec: DeviceSpec | None = None,
+    device_class: str | None = None,
+    icon: str | None = None,
+    entity_category: str | None = None,
+    unit: str | None = None,
+    disabled: bool = False,
+    on_value: Any = True,
+    off_value: Any = False,
+    svc_name: str = "",
+) -> _RichEntity:
+    readable: set[tuple[int, int]] | None = None
+    if dev_spec is not None:
+        readable = set()
+        for siid, piid in props.values():
+            sp = dev_spec.prop(siid, piid)
+            if sp is None or sp.readable:
+                readable.add((siid, piid))
+
+    ent = _RichEntity(
+        component=component,
+        object_id=object_id,
+        name=name,
+        device_class=device_class,
+        icon=icon,
+        entity_category=entity_category,
+        unit=unit,
+        disabled=disabled,
+        on_value=on_value,
+        off_value=off_value,
+        props=props,
+        actions=actions,
+        readable_props=readable,
+    )
+
+    if component == "climate":
+        if not ("target_temperature" in props or "mode" in props or "on" in props):
+            raise EntityError("climate needs target_temperature, mode, or on property")
+        mode_map: dict[str, Any] = {}
+        mode_rev: dict[Any, str] = {}
+        raw_modes = options.get("mode_options") if options.get("mode_options") is not None else options.get("modes")
+        spec_modes = _spec_prop_options(dev_spec, props.get("mode"))
+        if spec_modes:
+            for dev_val, label in spec_modes.items():
+                m = _to_hvac_mode(label)
+                if m and m not in mode_map:
+                    mode_map[m] = dev_val
+                    mode_rev[dev_val] = m
+        elif isinstance(raw_modes, Mapping):
+            for k, v in raw_modes.items():
+                kl = str(k).strip().lower()
+                if kl in _HA_HVAC_MODES and str(v).strip().lower() not in _HA_HVAC_MODES:
+                    dev_val = _opt_key(v)
+                    m = kl
+                else:
+                    dev_val = _opt_key(k)
+                    m = _to_hvac_mode(str(v)) or ""
+                if m and m not in mode_map:
+                    mode_map[m] = dev_val
+                    mode_rev[dev_val] = m
+        elif isinstance(raw_modes, (list, tuple)):
+            for item in raw_modes:
+                if isinstance(item, (list, tuple)) and len(item) == 2:
+                    dev_val, label = _opt_key(item[0]), str(item[1])
+                else:
+                    dev_val, label = str(item), str(item)
+                m = _to_hvac_mode(label)
+                if m and m not in mode_map:
+                    mode_map[m] = dev_val
+                    mode_rev[dev_val] = m
+
+        default_mode = str(
+            options.get("default_mode")
+            or ("heat" if svc_name in ("heater", "ptc-bath-heater") else "auto")
+        )
+        modes: list[str] = []
+        if "on" in props or "off" in mode_map:
+            modes.append("off")
+        if "mode" not in props and not mode_map:
+            modes.append(default_mode)
+        else:
+            modes.extend(m for m in mode_map if m != "off")
+        ent.mode_map = mode_map
+        ent.mode_rev = mode_rev
+        ent.hvac_modes = modes
+        ent.default_hvac_mode = default_mode
+
+        tt_ref = props.get("target_temperature")
+        tt_prop = dev_spec.prop(*tt_ref) if (dev_spec and tt_ref) else None
+        tr = options.get("temp_range")
+        if tr is not None:
+            ent.temp_range = (float(tr[0]), float(tr[1]), float(tr[2]) if len(tr) > 2 and tr[2] is not None else None)
+        elif tt_prop is not None and tt_prop.value_range is not None:
+            vr = tt_prop.value_range
+            ent.temp_range = (float(vr.min), float(vr.max), float(vr.step) if vr.step is not None else None)
+        elif options.get("min_temp") is not None and options.get("max_temp") is not None:
+            step = options.get("temp_step")
+            ent.temp_range = (float(options["min_temp"]), float(options["max_temp"]), float(step) if step is not None else None)
+        elif options.get("temp_step") is not None:
+            ent.temp_range = (16.0, 30.0, float(options["temp_step"]))
+        if "temp_is_int" in options:
+            ent.temp_is_int = bool(options["temp_is_int"])
+        elif tt_prop is not None:
+            ent.temp_is_int = tt_prop.format not in ("float", "double")
+
+        ent.fan_options = _spec_prop_options(dev_spec, props.get("fan_level")) or _options_from_raw(options.get("fan_modes"))
+        ent.swing_options = _spec_prop_options(dev_spec, props.get("swing")) or _options_from_raw(options.get("swing_modes"))
+
+    elif component == "fan":
+        if "on" not in props:
+            raise EntityError("fan needs on property")
+        sp_ref = props.get("speed")
+        sp_prop = dev_spec.prop(*sp_ref) if (dev_spec and sp_ref) else None
+        sr = options.get("speed_range")
+        if sr is not None:
+            step = float(sr[2]) if len(sr) > 2 and sr[2] is not None else (
+                float(sp_prop.value_range.step) if sp_prop and sp_prop.value_range and sp_prop.value_range.step else 1.0
+            )
+            ent.speed_range = (float(sr[0]), float(sr[1]), step)
+        elif sp_prop is not None and sp_prop.value_range is not None:
+            vr = sp_prop.value_range
+            ent.speed_range = (float(vr.min), float(vr.max), float(vr.step or 1.0))
+        elif sp_ref is not None:
+            ent.speed_range = (
+                float(options.get("speed_min", 1)),
+                float(options.get("speed_max", 100)),
+                float(options.get("speed_step", 1)),
+            )
+
+        mode_opts = _spec_prop_options(dev_spec, props.get("mode")) or _options_from_raw(
+            options.get("mode_options") or options.get("modes")
+        )
+        fl_opts = _spec_prop_options(dev_spec, props.get("fan_level")) or _options_from_raw(
+            options.get("fan_levels") or options.get("preset_modes")
+        )
+        if fl_opts:
+            non_auto = [(k, v) for k, v in fl_opts.items() if v.strip().lower() not in ("auto", "自动")]
+            ent.fan_levels = non_auto or list(fl_opts.items())
+            ent.fan_levels.sort(key=lambda kv: (0, kv[0]) if isinstance(kv[0], (int, float)) else (1, str(kv[0])))
+        if "mode" in props and mode_opts:
+            ent.preset_role = "mode"
+            ent.preset_options = mode_opts
+        elif "fan_level" in props and fl_opts:
+            ent.preset_role = "fan_level"
+            ent.preset_options = fl_opts
+        elif "preset_modes" in options and isinstance(options["preset_modes"], Mapping):
+            ent.preset_role = "mode" if "mode" in props else ("fan_level" if "fan_level" in props else None)
+            ent.preset_options = _options_from_raw(options["preset_modes"])
+
+    elif component == "cover":
+        if not any(k in props for k in ("motor", "target_position", "position")):
+            raise EntityError("cover needs motor, target_position, or position property")
+        raw_mv = options.get("motor_values")
+        if isinstance(raw_mv, Mapping):
+            ent.motor_values = {str(k).lower(): v for k, v in raw_mv.items()}
+        elif (m_opts := _spec_prop_options(dev_spec, props.get("motor"))):
+            cmds: dict[str, Any] = {}
+            for val, desc in m_opts.items():
+                d = desc.lower()
+                if any(w in d for w in ("open", "up", "rise")):
+                    cmds.setdefault("open", val)
+                elif any(w in d for w in ("close", "down", "lower")):
+                    cmds.setdefault("close", val)
+                elif any(w in d for w in ("pause", "stop")):
+                    cmds.setdefault("stop", val)
+            ent.motor_values = cmds
+        ent.motor_reverse = bool(options.get("motor_reverse"))
+        ent.position_reverse = bool(options.get("position_reverse"))
+
+        pr = options.get("position_range")
+        if pr is not None:
+            ent.pos_range = (float(pr[0]), float(pr[1]))
+            ent.target_pos_range = ent.pos_range
+        elif options.get("position_min") is not None or options.get("position_max") is not None:
+            ent.pos_range = (float(options.get("position_min", 0)), float(options.get("position_max", 100)))
+            ent.target_pos_range = ent.pos_range
+        else:
+            pos_prop = dev_spec.prop(*props["position"]) if (dev_spec and "position" in props) else None
+            tgt_prop = dev_spec.prop(*props["target_position"]) if (dev_spec and "target_position" in props) else None
+            if tgt_prop and tgt_prop.value_range:
+                ent.target_pos_range = (float(tgt_prop.value_range.min), float(tgt_prop.value_range.max))
+            if pos_prop and pos_prop.value_range:
+                ent.pos_range = (float(pos_prop.value_range.min), float(pos_prop.value_range.max))
+            else:
+                ent.pos_range = ent.target_pos_range
+        ent.status_options = _spec_prop_options(dev_spec, props.get("status")) or _options_from_raw(options.get("status_options"))
+
+    elif component == "vacuum":
+        if not actions and "status" not in props:
+            raise EntityError("vacuum needs at least one action or status property")
+        ent.status_options = _spec_prop_options(dev_spec, props.get("status")) or _options_from_raw(options.get("status_options"))
+        ent.fan_options = (
+            _spec_prop_options(dev_spec, props.get("fan_level"))
+            or _options_from_raw(options.get("fan_options") or options.get("fan_speeds") or options.get("fan_speed_list"))
+        )
+
+    return ent
+
+
+def _coerce_any_entity(raw: Any, dev_spec: DeviceSpec | None = None) -> EntitySpec | _RichEntity:
+    if isinstance(raw, EntityDesc):
+        comp = raw.platform.value
+        if comp in COMPONENTS:
+            spec = _desc_to_entity_spec(raw, dev_spec)
+            return coerce_entity(spec)
+        if comp in RICH_COMPONENTS:
+            props = {r: (ref.siid, ref.piid) for r, ref in raw.props.items()}
+            actions = {
+                ("return_to_base" if r == "dock" else r): (ref.siid, ref.aiid, ())
+                for r, ref in raw.actions.items()
+            }
+            svc_name = ""
+            if dev_spec is not None and raw.siid in dev_spec.services:
+                svc_name = dev_spec.services[raw.siid].name
+            return _build_rich_entity(
+                component=comp,
+                object_id=_norm_obj_id(raw.key),
+                name=raw.name,
+                props=props,
+                actions=actions,
+                options=raw.options,
+                dev_spec=dev_spec,
+                device_class=raw.device_class,
+                unit=raw.unit,
+                disabled=raw.disabled,
+                svc_name=svc_name,
+            )
+        raise EntityError(f"unsupported component {comp!r}")
+    if isinstance(raw, Mapping) and raw.get("component") in RICH_COMPONENTS:
+        comp = str(raw["component"])
+        if not raw.get("object_id"):
+            raise EntityError("object_id is required")
+        obj_id = _norm_obj_id(raw["object_id"])
+        props, actions, opts = _dict_props_and_actions(comp, raw)
+        return _build_rich_entity(
+            component=comp,
+            object_id=obj_id,
+            name=str(raw.get("name") or ""),
+            props=props,
+            actions=actions,
+            options=opts,
+            dev_spec=dev_spec,
+            device_class=raw.get("device_class"),
+            icon=raw.get("icon"),
+            entity_category=raw.get("entity_category"),
+            unit=raw.get("unit"),
+            disabled=bool(raw.get("disabled", False)),
+            on_value=raw.get("on_value", True),
+            off_value=raw.get("off_value", False),
+        )
+    return coerce_entity(raw)
+
+
 @dataclass(slots=True)
 class _Route:
     did: str
-    spec: EntitySpec
-    role: str   # main | brightness | color_temp | press
+    spec: EntitySpec | _RichEntity
+    role: str
 
 
 class MqttBridge:
@@ -76,10 +690,11 @@ class MqttBridge:
         self._prefix = m.discovery_prefix
         self.status_topic = f"{self._base}/status"
         self._tdid: dict[str, str] = {}                       # did -> topic id
-        self._specs: dict[str, list[EntitySpec]] = {}         # did -> entities
+        self._specs: dict[str, list[EntitySpec | _RichEntity]] = {}  # did -> entities
         self._devices: dict[str, DeviceInfo] = {}
         self._cmd_routes: dict[str, _Route] = {}
-        self._state_routes: dict[tuple[str, int, int], list[tuple[EntitySpec, str]]] = {}
+        self._state_routes: dict[tuple[str, int, int], list[tuple[EntitySpec | _RichEntity, str]]] = {}
+        self._prop_cache: dict[tuple[str, int, int], Any] = {}
         self._avail_src: dict[str, dict[TransportKind | None, bool]] = {}
         self._last: dict[str, str] = {}                       # topic -> last published payload
         self._disc: dict[str, str] = {}                       # discovery topic -> payload json
@@ -170,7 +785,22 @@ class MqttBridge:
 
         self._sync_task = asyncio.create_task(_later())
 
-    def _entities_for(self, dev: DeviceInfo, ov: DeviceOverride | None) -> list[EntitySpec]:
+    def _spec_for(self, did: str) -> DeviceSpec | None:
+        for obj in (self.hub, getattr(self.hub, "hub", None)):
+            if obj is None:
+                continue
+            fn = optional(obj, "spec_for")
+            if fn is not None:
+                try:
+                    spec = fn(did)
+                    if spec is not None:
+                        return spec
+                except Exception:
+                    pass
+        return None
+
+    async def _resolve_entities(self, dev: DeviceInfo, ov: DeviceOverride | None) -> list[EntitySpec | _RichEntity]:
+        dev_spec = self._spec_for(dev.did)
         raw: Iterable[Any] = ()
         if ov and ov.entities:
             raw = ov.entities
@@ -181,11 +811,22 @@ class MqttBridge:
                     raw = fn(dev) or ()
                 except Exception:
                     _LOG.exception("entities_for failed for %s", dev.did)
-        out: list[EntitySpec] = []
+            else:
+                for obj in (self.hub, getattr(self.hub, "hub", None)):
+                    efn = optional(obj, "entities") if obj is not None else None
+                    if efn is not None:
+                        try:
+                            raw = await efn(dev.did) or ()
+                            if dev_spec is None:
+                                dev_spec = self._spec_for(dev.did)
+                        except Exception:
+                            _LOG.exception("entities() failed for %s", dev.did)
+                        break
+        out: list[EntitySpec | _RichEntity] = []
         seen: set[str] = set()
         for r in raw:
             try:
-                spec = coerce_entity(r)
+                spec = _coerce_any_entity(r, dev_spec)
             except EntityError as exc:
                 _LOG.warning("device %s: bad entity skipped: %s", dev.did, exc)
                 continue
@@ -214,7 +855,7 @@ class MqttBridge:
                 if did not in self._tdid:
                     continue
                 self._devices[did] = dev
-                specs = self._entities_for(dev, overrides.get(did))
+                specs = await self._resolve_entities(dev, overrides.get(did))
                 new = did not in self._specs
                 self._specs[did] = specs
                 self._index(did, specs)
@@ -230,15 +871,20 @@ class MqttBridge:
         for t in [t for t, r in self._cmd_routes.items() if r.did == did]:
             del self._cmd_routes[t]
 
-    def _index(self, did: str, specs: list[EntitySpec]) -> None:
+    def _index(self, did: str, specs: list[EntitySpec | _RichEntity]) -> None:
         self._clear_routes(did)
         for s in specs:
+            base = self._t(did, s.object_id)
+            if isinstance(s, _RichEntity):
+                for role, (siid, piid) in s.props.items():
+                    self._state_routes.setdefault((did, siid, piid), []).append((s, role))
+                self._index_rich(did, base, s)
+                continue
             roles = [("main", s.state_key(did)), ("brightness", s.bright_key(did)),
                      ("color_temp", s.ct_key(did))]
             for role, key in roles:
                 if key is not None:
                     self._state_routes.setdefault((did, key.siid, key.piid), []).append((s, role))
-            base = self._t(did, s.object_id)
             if s.component == "button":
                 self._cmd_routes[f"{base}/press"] = _Route(did, s, "press")
             elif s.component in ("switch", "light", "number", "select"):
@@ -249,6 +895,35 @@ class MqttBridge:
                     if s.ct_key(did):
                         self._cmd_routes[f"{base}/color_temp/set"] = _Route(did, s, "color_temp")
 
+    def _index_rich(self, did: str, base: str, s: _RichEntity) -> None:
+        c = s.component
+        if c == "climate":
+            self._cmd_routes[f"{base}/mode/set"] = _Route(did, s, "mode")
+            if "on" in s.props:
+                self._cmd_routes[f"{base}/power/set"] = _Route(did, s, "power")
+            if "target_temperature" in s.props:
+                self._cmd_routes[f"{base}/temperature/set"] = _Route(did, s, "temperature")
+            if "fan_level" in s.props and s.fan_options:
+                self._cmd_routes[f"{base}/fan_mode/set"] = _Route(did, s, "fan_mode")
+            if "swing" in s.props:
+                self._cmd_routes[f"{base}/swing_mode/set"] = _Route(did, s, "swing_mode")
+        elif c == "fan":
+            self._cmd_routes[f"{base}/set"] = _Route(did, s, "power")
+            if "speed" in s.props or ("fan_level" in s.props and s.fan_levels):
+                self._cmd_routes[f"{base}/percentage/set"] = _Route(did, s, "percentage")
+            if "swing" in s.props:
+                self._cmd_routes[f"{base}/oscillation/set"] = _Route(did, s, "oscillation")
+            if s.preset_role and s.preset_options:
+                self._cmd_routes[f"{base}/preset_mode/set"] = _Route(did, s, "preset_mode")
+        elif c == "cover":
+            self._cmd_routes[f"{base}/set"] = _Route(did, s, "cover")
+            if "target_position" in s.props:
+                self._cmd_routes[f"{base}/position/set"] = _Route(did, s, "position")
+        elif c == "vacuum":
+            self._cmd_routes[f"{base}/set"] = _Route(did, s, "vacuum")
+            if "fan_level" in s.props and s.fan_options:
+                self._cmd_routes[f"{base}/fan_speed/set"] = _Route(did, s, "fan_speed")
+
     async def _remove_device(self, did: str) -> None:
         for spec in self._specs.get(did, []):
             topic = self._disc_topic(did, spec)
@@ -257,6 +932,8 @@ class MqttBridge:
         if did in self._tdid:
             await self.mqtt.publish(self._t(did, "availability"), b"", retain=True)
         self._clear_routes(did)
+        for k in [k for k in self._prop_cache if k[0] == did]:
+            del self._prop_cache[k]
         prefix = f"{self._base}/{self._tdid[did]}/" if did in self._tdid else None
         if prefix:
             for t in [t for t in self._last if t.startswith(prefix)]:
@@ -273,10 +950,10 @@ class MqttBridge:
         self._tdid.pop(did, None)
 
     # ---- discovery --------------------------------------------------------
-    def _disc_topic(self, did: str, spec: EntitySpec) -> str:
+    def _disc_topic(self, did: str, spec: EntitySpec | _RichEntity) -> str:
         return f"{self._prefix}/{spec.component}/{self.cfg.node_id}_{self._tdid[did]}/{spec.object_id}/config"
 
-    def discovery_payload(self, dev: DeviceInfo, spec: EntitySpec) -> dict[str, Any]:
+    def discovery_payload(self, dev: DeviceInfo, spec: EntitySpec | _RichEntity) -> dict[str, Any]:
         did = dev.did
         ov = self.cfg.devices.get(did)
         dev_name = (ov.name if ov and ov.name else dev.name) or dev.model or did
@@ -305,6 +982,11 @@ class MqttBridge:
                          ("entity_category", spec.entity_category)):
             if val:
                 pl[key] = val
+        if isinstance(spec, _RichEntity):
+            if spec.disabled:
+                pl["enabled_by_default"] = False
+            self._populate_rich_discovery(pl, spec, t)
+            return pl
         c = spec.component
         if c == "button":
             pl.update(command_topic=t("press"), payload_press="PRESS")
@@ -340,7 +1022,115 @@ class MqttBridge:
             pl["supported_color_modes"] = modes
         return pl
 
-    async def _publish_device(self, did: str, dev: DeviceInfo, specs: list[EntitySpec]) -> None:
+    def _populate_rich_discovery(
+        self, pl: dict[str, Any], spec: _RichEntity, t: Callable[..., str]
+    ) -> None:
+        c = spec.component
+        if c == "climate":
+            pl.update(
+                modes=list(spec.hvac_modes),
+                mode_state_topic=t("mode"),
+                mode_command_topic=t("mode/set"),
+            )
+            if "on" in spec.props:
+                pl.update(power_command_topic=t("power/set"), payload_on="ON", payload_off="OFF")
+            if "target_temperature" in spec.props:
+                pl.update(
+                    temperature_state_topic=t("temperature"),
+                    temperature_command_topic=t("temperature/set"),
+                )
+                if spec.temp_range is not None:
+                    lo, hi, step = spec.temp_range
+                    pl["min_temp"] = _num_json(lo)
+                    pl["max_temp"] = _num_json(hi)
+                    if step is not None:
+                        pl["temp_step"] = _num_json(step)
+                if spec.unit:
+                    pl["temperature_unit"] = "F" if spec.unit in ("°F", "F", "fahrenheit") else "C"
+            if "current_temperature" in spec.props:
+                pl["current_temperature_topic"] = t("current_temperature")
+            if "current_humidity" in spec.props:
+                pl["current_humidity_topic"] = t("current_humidity")
+            if "fan_level" in spec.props and spec.fan_options:
+                pl.update(
+                    fan_mode_state_topic=t("fan_mode"),
+                    fan_mode_command_topic=t("fan_mode/set"),
+                    fan_modes=list(spec.fan_options.values()),
+                )
+            if "swing" in spec.props:
+                pl.update(
+                    swing_mode_state_topic=t("swing_mode"),
+                    swing_mode_command_topic=t("swing_mode/set"),
+                    swing_modes=list(spec.swing_options.values()) if spec.swing_options else ["on", "off"],
+                )
+        elif c == "fan":
+            pl.update(
+                state_topic=t("state"),
+                command_topic=t("set"),
+                payload_on="ON",
+                payload_off="OFF",
+                state_on="ON",
+                state_off="OFF",
+            )
+            if "speed" in spec.props or ("fan_level" in spec.props and spec.fan_levels):
+                pl.update(
+                    percentage_state_topic=t("percentage"),
+                    percentage_command_topic=t("percentage/set"),
+                )
+            if "swing" in spec.props:
+                pl.update(
+                    oscillation_state_topic=t("oscillation"),
+                    oscillation_command_topic=t("oscillation/set"),
+                    payload_oscillation_on="ON",
+                    payload_oscillation_off="OFF",
+                )
+            if spec.preset_role and spec.preset_options:
+                pl.update(
+                    preset_mode_state_topic=t("preset_mode"),
+                    preset_mode_command_topic=t("preset_mode/set"),
+                    preset_modes=list(spec.preset_options.values()),
+                )
+        elif c == "cover":
+            pl.update(
+                state_topic=t("state"),
+                command_topic=t("set"),
+                payload_open="OPEN",
+                payload_close="CLOSE",
+                state_open="open",
+                state_opening="opening",
+                state_closed="closed",
+                state_closing="closing",
+                state_stopped="stopped",
+            )
+            if "stop" in spec.motor_values:
+                pl["payload_stop"] = "STOP"
+            if "position" in spec.props or "target_position" in spec.props:
+                pl.update(position_topic=t("position"), position_open=100, position_closed=0)
+            if "target_position" in spec.props:
+                pl["set_position_topic"] = t("position/set")
+        elif c == "vacuum":
+            features: list[str] = []
+            for cmd in _VACUUM_COMMANDS:
+                if cmd in spec.actions:
+                    features.append(_VACUUM_FEATURE_FOR_CMD[cmd])
+                    pl[f"payload_{cmd}"] = cmd
+            if "status" in spec.props:
+                features.append("status")
+            if "battery" in spec.props:
+                features.append("battery")
+            if "fan_level" in spec.props and spec.fan_options:
+                features.append("fan_speed")
+                pl.update(
+                    fan_speed_list=list(spec.fan_options.values()),
+                    set_fan_speed_topic=t("fan_speed/set"),
+                )
+            pl.update(
+                state_topic=t("state"),
+                command_topic=t("set"),
+                supported_features=features,
+            )
+
+    async def _publish_device(self, did: str, dev: DeviceInfo, specs: list[EntitySpec | _RichEntity]) -> None:
         for spec in specs:
             topic = self._disc_topic(did, spec)
             body = dumps_compact(self.discovery_payload(dev, spec), sort_keys=True)
@@ -413,14 +1203,20 @@ class MqttBridge:
         """Bus handler: only encodes and queues, O(routes) work, no task per prop."""
         if not isinstance(pv, PropValue) or pv.code != 0:
             return
-        routes = self._state_routes.get((pv.key.did, pv.key.siid, pv.key.piid))
+        k3 = (pv.key.did, pv.key.siid, pv.key.piid)
+        routes = self._state_routes.get(k3)
         if not routes:
             return
+        self._prop_cache[k3] = pv.value
         try:
             for spec, role in routes:
+                if isinstance(spec, _RichEntity):
+                    for topic, payload in self._rich_updates(pv.key.did, spec, role):
+                        self._queue_state(topic, payload)
+                    continue
                 base = self._t(pv.key.did, spec.object_id)
                 if role == "main":
-                    self._queue_state(f"{base}/state", encode_state(spec, pv.value))
+                    self._queue_state(f"{base}/state", _encode_main_state(spec, pv.value))
                 elif role == "brightness":
                     self._queue_state(f"{base}/brightness", encode_plain(pv.value))
                 else:
@@ -428,16 +1224,201 @@ class MqttBridge:
         except Exception:
             _LOG.exception("encoding state for %s failed", pv.key.did)
 
+    def _prop_val(self, did: str, spec: _RichEntity, role: str) -> Any:
+        ref = spec.props.get(role)
+        return None if ref is None else self._prop_cache.get((did, ref[0], ref[1]))
+
+    def _climate_hvac_state(self, did: str, spec: _RichEntity) -> str | None:
+        on_val = self._prop_val(did, spec, "on")
+        if "on" in spec.props and _is_false_value(on_val, spec.off_value):
+            return "off"
+        mode_val = self._prop_val(did, spec, "mode")
+        if mode_val is not None:
+            if mode_val in spec.mode_rev:
+                return spec.mode_rev[mode_val]
+            k = _opt_key(mode_val)
+            if k in spec.mode_rev:
+                return spec.mode_rev[k]
+        if "mode" not in spec.props and "on" in spec.props and _is_truthy_value(
+            on_val, spec.on_value, spec.off_value
+        ):
+            return spec.default_hvac_mode
+        return None
+
+    def _fan_pct_state(self, did: str, spec: _RichEntity) -> str | None:
+        if "on" in spec.props:
+            on_val = self._prop_val(did, spec, "on")
+            if on_val is not None and _is_false_value(on_val, spec.off_value):
+                return "0"
+        if "speed" in spec.props and spec.speed_range is not None:
+            sp = self._prop_val(did, spec, "speed")
+            if sp is None or isinstance(sp, bool):
+                return None
+            lo, hi, _step = spec.speed_range
+            fsp = float(sp)
+            if fsp <= 0 and lo <= 0:
+                return "0"
+            if lo > 0:
+                pct = max(1, min(100, round(100 * (fsp - lo + 1) / (hi - lo + 1))))
+            else:
+                pct = max(0, min(100, round(_scale(fsp, (lo, hi), (0.0, 100.0)))))
+            return str(pct)
+        if spec.fan_levels:
+            lv = self._prop_val(did, spec, "fan_level")
+            if lv is None:
+                return None
+            for idx, (dev_val, _label) in enumerate(spec.fan_levels):
+                if dev_val == lv or _opt_key(dev_val) == _opt_key(lv):
+                    return str(round(100 * (idx + 1) / len(spec.fan_levels)))
+        return None
+
+    def _cover_position(self, did: str, spec: _RichEntity) -> int | None:
+        pos_val = self._prop_val(did, spec, "position")
+        if pos_val is not None and not isinstance(pos_val, bool):
+            pct = round(_scale(float(pos_val), spec.pos_range, (0.0, 100.0)))
+        else:
+            tgt_val = self._prop_val(did, spec, "target_position")
+            if tgt_val is None or isinstance(tgt_val, bool):
+                return None
+            pct = round(_scale(float(tgt_val), spec.target_pos_range, (0.0, 100.0)))
+        pct = max(0, min(100, pct))
+        return (100 - pct) if spec.position_reverse else pct
+
+    def _cover_state(self, did: str, spec: _RichEntity, pos: int | None) -> str | None:
+        st_val = self._prop_val(did, spec, "status")
+        if st_val is not None:
+            desc = (_lookup_option(spec.status_options, st_val) or (st_val if isinstance(st_val, str) else "")).lower()
+            rev = spec.position_reverse
+            if any(w in desc for w in ("closing", "lowering", "going down")):
+                return "opening" if rev else "closing"
+            if any(w in desc for w in ("opening", "rising", "going up")):
+                return "closing" if rev else "opening"
+            if any(w in desc for w in ("closed", "lower limit", "lowest", "floor")):
+                return "open" if rev else "closed"
+            if "opened" in desc or desc == "open" or any(w in desc for w in ("upper limit", "highest", "ceiling")):
+                return "closed" if rev else "open"
+            if any(w in desc for w in ("stop", "pause", "idle")):
+                if pos is not None:
+                    return "closed" if pos <= 0 else "open"
+                return "stopped"
+        if pos is not None:
+            return "closed" if pos <= 0 else "open"
+        return None
+
+    def _vacuum_state_json(self, did: str, spec: _RichEntity) -> str | None:
+        payload: dict[str, Any] = {}
+        st_val = self._prop_val(did, spec, "status")
+        if st_val is not None:
+            desc = _lookup_option(spec.status_options, st_val)
+            if desc is None and isinstance(st_val, str):
+                desc = st_val
+            if desc:
+                low = desc.strip().lower()
+                st = low if low in _VACUUM_STATES else vacuum_state_from_text(desc)
+                if st:
+                    payload["state"] = st
+        if "fan_level" in spec.props and spec.fan_options:
+            fl_val = self._prop_val(did, spec, "fan_level")
+            if fl_val is not None:
+                label = _lookup_option(spec.fan_options, fl_val)
+                if label is not None:
+                    payload["fan_speed"] = label
+        if "battery" in spec.props:
+            bat = self._prop_val(did, spec, "battery")
+            if bat is not None:
+                payload["battery_level"] = bat
+        return dumps_compact(payload, sort_keys=True) if payload else None
+
+    def _rich_updates(self, did: str, spec: _RichEntity, role: str) -> list[tuple[str, str]]:
+        t = lambda *p: self._t(did, spec.object_id, *p)  # noqa: E731
+        c = spec.component
+        out: list[tuple[str, str]] = []
+        if c == "climate":
+            if role in ("on", "mode"):
+                st = self._climate_hvac_state(did, spec)
+                if st is not None:
+                    out.append((t("mode"), st))
+            elif role == "target_temperature":
+                v = self._prop_val(did, spec, "target_temperature")
+                if v is not None:
+                    out.append((t("temperature"), encode_plain(v)))
+            elif role == "current_temperature":
+                v = self._prop_val(did, spec, "current_temperature")
+                if v is not None:
+                    out.append((t("current_temperature"), encode_plain(v)))
+            elif role == "current_humidity":
+                v = self._prop_val(did, spec, "current_humidity")
+                if v is not None:
+                    out.append((t("current_humidity"), encode_plain(v)))
+            elif role == "fan_level":
+                v = self._prop_val(did, spec, "fan_level")
+                label = _lookup_option(spec.fan_options, v)
+                if label is not None:
+                    out.append((t("fan_mode"), label))
+            elif role == "swing":
+                v = self._prop_val(did, spec, "swing")
+                if v is not None:
+                    label = _lookup_option(spec.swing_options, v) if spec.swing_options else ("on" if bool(v) and v != 0 else "off")
+                    if label is not None:
+                        out.append((t("swing_mode"), label))
+        elif c == "fan":
+            if role == "on":
+                v = self._prop_val(did, spec, "on")
+                if v is not None:
+                    out.append((t("state"), "ON" if _is_truthy_value(v, spec.on_value, spec.off_value) else "OFF"))
+                if "speed" in spec.props or ("fan_level" in spec.props and spec.fan_levels):
+                    pct = self._fan_pct_state(did, spec)
+                    if pct is not None:
+                        out.append((t("percentage"), pct))
+            elif role == "speed":
+                pct = self._fan_pct_state(did, spec)
+                if pct is not None:
+                    out.append((t("percentage"), pct))
+            elif role == "fan_level":
+                if "speed" not in spec.props and spec.fan_levels:
+                    pct = self._fan_pct_state(did, spec)
+                    if pct is not None:
+                        out.append((t("percentage"), pct))
+                if spec.preset_role == "fan_level":
+                    v = self._prop_val(did, spec, "fan_level")
+                    label = _lookup_option(spec.preset_options, v)
+                    if label is not None:
+                        out.append((t("preset_mode"), label))
+            elif role == "mode" and spec.preset_role == "mode":
+                v = self._prop_val(did, spec, "mode")
+                label = _lookup_option(spec.preset_options, v)
+                if label is not None:
+                    out.append((t("preset_mode"), label))
+            elif role == "swing":
+                v = self._prop_val(did, spec, "swing")
+                if v is not None:
+                    out.append((t("oscillation"), "ON" if bool(v) and v != 0 else "OFF"))
+        elif c == "cover":
+            pos = self._cover_position(did, spec)
+            if pos is not None and (
+                role == "position"
+                or (role == "target_position" and ("position" not in spec.props or self._prop_val(did, spec, "position") is None))
+            ):
+                out.append((t("position"), str(pos)))
+            st = self._cover_state(did, spec, pos)
+            if st is not None:
+                out.append((t("state"), st))
+        elif c == "vacuum":
+            js = self._vacuum_state_json(did, spec)
+            if js is not None:
+                out.append((t("state"), js))
+        return out
+
     def _queue_state(self, topic: str, payload: str) -> None:
         if topic not in self._pending and self._last.get(topic) == payload:
             return
         self._pending[topic] = payload
-        if self._flusher is None or self._flusher.done():
+        if getattr(self.mqtt, "connected", True) and (self._flusher is None or self._flusher.done()):
             self._flusher = asyncio.get_running_loop().create_task(self._flush_states())
 
     async def _flush_states(self) -> None:
         while self._pending:
-            items = list(self._pending.items())[: self.FLUSH_CHUNK]
+            items = list(itertools.islice(self._pending.items(), self.FLUSH_CHUNK))
             prev: list[str | None] = []
             for topic, payload in items:
                 del self._pending[topic]
@@ -550,8 +1531,24 @@ class MqttBridge:
         self.metrics.inc("unihome_commands_total", {"result": result})
         self.metrics.observe("unihome_command_seconds", time.monotonic() - t0)
 
+    async def _write_props(self, pairs: list[tuple[PropKey, Any]]) -> bool:
+        res = await self.hub.set_props([PropValue(k, v) for k, v in pairs])
+        if not res:
+            raise RuntimeError("no result from hub")
+        for r in res:
+            if not is_write_ok(r.code):
+                raise RuntimeError(f"set failed, MIoT code {r.code}")
+        if any(r.code != 0 for r in res):
+            return False  # code == 1 (WRITE_ACCEPTED): let device push confirm
+        for k, v in pairs:
+            self._prop_cache[(k.did, k.siid, k.piid)] = v
+        return True
+
     async def _execute(self, route: _Route, text: str) -> None:
         spec, did = route.spec, route.did
+        if isinstance(spec, _RichEntity):
+            await self._execute_rich(did, spec, route.role, text)
+            return
         if route.role == "press":
             call = spec.action_call(did)
             assert call is not None
@@ -567,17 +1564,191 @@ class MqttBridge:
             key = spec.command_key(did)
             value = decode_command(spec, text)
         assert key is not None
-        res = await self.hub.set_props([PropValue(key, value)])
-        if not res:
-            raise RuntimeError("no result from hub")
-        if not is_write_ok(res[0].code):
-            raise RuntimeError(f"set failed, MIoT code {res[0].code}")
-        if res[0].code != 0:
-            # code == 1 (WRITE_ACCEPTED): queued asynchronously; let device push confirm
+        if not await self._write_props([(key, value)]):
             return
         # echo immediately; a later push from the device overwrites it
         base = self._t(did, spec.object_id)
         if route.role == "main":
-            await self._pub_state(f"{base}/state", encode_state(spec, value))
+            await self._pub_state(f"{base}/state", _encode_main_state(spec, value))
         else:
             await self._pub_state(f"{base}/{route.role}", encode_plain(value))
+
+    async def _execute_rich(self, did: str, spec: _RichEntity, role: str, text: str) -> None:
+        c = spec.component
+        if c == "climate":
+            await self._exec_climate(did, spec, role, text)
+        elif c == "fan":
+            await self._exec_fan(did, spec, role, text)
+        elif c == "cover":
+            await self._exec_cover(did, spec, role, text)
+        elif c == "vacuum":
+            await self._exec_vacuum(did, spec, role, text)
+
+    async def _echo_rich(self, did: str, spec: _RichEntity, roles: Iterable[str]) -> None:
+        seen: set[str] = set()
+        for r in roles:
+            for topic, payload in self._rich_updates(did, spec, r):
+                if topic not in seen:
+                    seen.add(topic)
+                    await self._pub_state(topic, payload)
+
+    async def _exec_climate(self, did: str, spec: _RichEntity, role: str, text: str) -> None:
+        writes: list[tuple[PropKey, Any]] = []
+        echo_roles: list[str] = []
+        if role == "mode":
+            mode = text.strip().lower()
+            if mode == "off":
+                on_key = spec.prop_key(did, "on")
+                if on_key is not None:
+                    writes.append((on_key, spec.off_value))
+                elif "off" in spec.mode_map:
+                    mkey = spec.prop_key(did, "mode")
+                    assert mkey is not None
+                    writes.append((mkey, spec.mode_map["off"]))
+                else:
+                    raise EntityError("climate does not support off")
+            elif mode in spec.mode_map:
+                on_key = spec.prop_key(did, "on")
+                if on_key is not None:
+                    writes.append((on_key, spec.on_value))
+                mkey = spec.prop_key(did, "mode")
+                if mkey is not None:
+                    writes.append((mkey, spec.mode_map[mode]))
+            elif "mode" not in spec.props and "on" in spec.props and mode == spec.default_hvac_mode:
+                on_key = spec.prop_key(did, "on")
+                assert on_key is not None
+                writes.append((on_key, spec.on_value))
+            else:
+                raise EntityError(f"unknown hvac mode {text.strip()!r}")
+            echo_roles.append("mode")
+        elif role == "power":
+            on = _parse_bool_payload(text)
+            on_key = spec.prop_key(did, "on")
+            assert on_key is not None
+            writes.append((on_key, spec.on_value if on else spec.off_value))
+            echo_roles.append("on")
+        elif role == "temperature":
+            raw_text = text.strip()
+            try:
+                num = float(raw_text)
+            except ValueError:
+                raise EntityError(f"bad temperature {raw_text!r}") from None
+            if not math.isfinite(num):
+                raise EntityError("temperature is not finite")
+            if spec.temp_range is not None:
+                lo, hi, _step = spec.temp_range
+                if num < lo or num > hi:
+                    raise EntityError(f"temperature {raw_text} outside {lo}..{hi}")
+            val: Any = int(round(num)) if spec.temp_is_int else (int(num) if num.is_integer() else num)
+            tkey = spec.prop_key(did, "target_temperature")
+            assert tkey is not None
+            writes.append((tkey, val))
+            echo_roles.append("target_temperature")
+        elif role == "fan_mode":
+            val = _match_option_value(spec.fan_options, text)
+            fkey = spec.prop_key(did, "fan_level")
+            assert fkey is not None
+            writes.append((fkey, val))
+            echo_roles.append("fan_level")
+        elif role == "swing_mode":
+            val = _match_option_value(spec.swing_options, text) if spec.swing_options else _parse_bool_payload(text)
+            skey = spec.prop_key(did, "swing")
+            assert skey is not None
+            writes.append((skey, val))
+            echo_roles.append("swing")
+        if writes and await self._write_props(writes):
+            await self._echo_rich(did, spec, echo_roles)
+
+    async def _exec_fan(self, did: str, spec: _RichEntity, role: str, text: str) -> None:
+        writes: list[tuple[PropKey, Any]] = []
+        echo_roles: list[str] = []
+        if role == "power":
+            on = _parse_bool_payload(text)
+            on_key = spec.prop_key(did, "on")
+            assert on_key is not None
+            writes.append((on_key, spec.on_value if on else spec.off_value))
+            echo_roles.append("on")
+        elif role == "percentage":
+            pct = decode_int(text, 0, 100)
+            on_key = spec.prop_key(did, "on")
+            assert on_key is not None
+            if pct == 0:
+                writes.append((on_key, spec.off_value))
+                echo_roles.append("on")
+            else:
+                writes.append((on_key, spec.on_value))
+                echo_roles.append("on")
+                if "speed" in spec.props and spec.speed_range is not None:
+                    lo, hi, step = spec.speed_range
+                    steps = max(1.0, (hi - lo) / step + 1.0)
+                    raw = min(hi, max(lo, lo + (math.ceil(pct / 100.0 * steps) - 1) * step))
+                    raw_val: Any = int(round(raw)) if float(step).is_integer() and float(lo).is_integer() else round(raw, 2)
+                    skey = spec.prop_key(did, "speed")
+                    assert skey is not None
+                    writes.append((skey, raw_val))
+                    echo_roles.append("speed")
+                elif spec.fan_levels:
+                    idx = max(0, min(len(spec.fan_levels) - 1, math.ceil(pct / 100.0 * len(spec.fan_levels)) - 1))
+                    flkey = spec.prop_key(did, "fan_level")
+                    assert flkey is not None
+                    writes.append((flkey, spec.fan_levels[idx][0]))
+                    echo_roles.append("fan_level")
+        elif role == "oscillation":
+            on = _parse_bool_payload(text, extra_on=("oscillate_on",), extra_off=("oscillate_off",))
+            skey = spec.prop_key(did, "swing")
+            assert skey is not None
+            writes.append((skey, on))
+            echo_roles.append("swing")
+        elif role == "preset_mode":
+            assert spec.preset_role is not None
+            val = _match_option_value(spec.preset_options, text)
+            pkey = spec.prop_key(did, spec.preset_role)
+            assert pkey is not None
+            writes.append((pkey, val))
+            echo_roles.append(spec.preset_role)
+        if writes and await self._write_props(writes):
+            await self._echo_rich(did, spec, echo_roles)
+
+    async def _exec_cover(self, did: str, spec: _RichEntity, role: str, text: str) -> None:
+        if role == "cover":
+            cmd = text.strip().upper()
+            if cmd not in ("OPEN", "CLOSE", "STOP"):
+                raise EntityError(f"unknown cover command {text.strip()!r}")
+            eff = {"OPEN": "close", "CLOSE": "open"}.get(cmd, "stop") if spec.motor_reverse else cmd.lower()
+            if eff in spec.motor_values and "motor" in spec.props:
+                mkey = spec.prop_key(did, "motor")
+                assert mkey is not None
+                if await self._write_props([(mkey, spec.motor_values[eff])]):
+                    if not any(k in spec.props for k in ("status", "position", "target_position")):
+                        state = {"OPEN": "open", "CLOSE": "closed", "STOP": "stopped"}[cmd]
+                        await self._pub_state(self._t(did, spec.object_id, "state"), state)
+                return
+            if cmd in ("OPEN", "CLOSE") and "target_position" in spec.props:
+                pct = 100 if cmd == "OPEN" else 0
+            else:
+                raise EntityError(f"cover does not support {cmd}")
+        else:
+            pct = decode_int(text, 0, 100)
+        eff_pct = (100 - pct) if spec.position_reverse else pct
+        raw = int(round(_scale(float(eff_pct), (0.0, 100.0), spec.target_pos_range)))
+        tkey = spec.prop_key(did, "target_position")
+        assert tkey is not None
+        if await self._write_props([(tkey, raw)]):
+            await self._echo_rich(did, spec, ("target_position",))
+
+    async def _exec_vacuum(self, did: str, spec: _RichEntity, role: str, text: str) -> None:
+        if role == "vacuum":
+            cmd = text.strip().lower()
+            if cmd not in _VACUUM_COMMANDS:
+                raise EntityError(f"unknown vacuum command {text.strip()!r}")
+            call = spec.action_call(did, cmd)
+            if call is None:
+                raise EntityError(f"vacuum does not support {cmd}")
+            await self.hub.call_action(call)
+            return
+        if role == "fan_speed":
+            val = _match_option_value(spec.fan_options, text)
+            fkey = spec.prop_key(did, "fan_level")
+            assert fkey is not None
+            if await self._write_props([(fkey, val)]):
+                await self._echo_rich(did, spec, ("fan_level",))

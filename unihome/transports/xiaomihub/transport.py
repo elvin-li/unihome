@@ -91,6 +91,7 @@ class _Node:
     pdid: int = 0
     name: str = ""
     model: str = ""
+    room: str = ""
     keys: set[str] = field(default_factory=set)
     mesh: bool = False
     online: bool | None = None
@@ -276,7 +277,7 @@ class XiaomiHubTransport(Transport):
         def on_msg(topic: str, payload: bytes, retain: bool) -> None:
             if probing:
                 buf.append((topic, payload, retain))
-                if topic == topics.availability or (
+                if (topic == topics.availability and payload.strip().lower() == b"online") or (
                         topics.parse_discovery_topic(topic) and P.parse_discovery(topics, topic, payload)):
                     evidence.set()
             else:
@@ -326,6 +327,7 @@ class XiaomiHubTransport(Transport):
         self._inflight.clear()
         if self._state == "connected":
             self._state = "searching"
+        self.health.state = self._state
 
     def _note_error(self, msg: str) -> None:
         mark_error(self, msg)
@@ -363,11 +365,16 @@ class XiaomiHubTransport(Transport):
                     learned[did] = {"name": str(row.get("name") or ""), "ip": str(row.get("onip") or ""),
                                     "model": str(row.get("model") or ""), "mac": str(row.get("mac") or "")}
         if learned:
+            meta_changed = any(self._info_by_did.get(d) != v for d, v in learned.items())
             self._info_by_did.update(learned)
             self.register_dids(learned)
+            if meta_changed:
+                self._schedule_devices()
         bridge = await h.ha_bridge()
         if bridge:
             self._hub_bridge = bridge
+        elif not learned:
+            self._hub_http_base = ""
 
     # ---- DID registry -------------------------------------------------
     def register_dids(self, dids: Iterable[str]) -> None:
@@ -432,6 +439,7 @@ class XiaomiHubTransport(Transport):
             if txt in (b"online", b"offline"):
                 self._bridge_online = txt == b"online"
                 self._state = "connected" if self._bridge_online else "hub_offline"
+                self.health.state = self._state
                 for node in self._nodes.values():
                     self._set_online(node, self._bridge_online)
             return
@@ -464,7 +472,8 @@ class XiaomiHubTransport(Transport):
         node.pdid = entry.pdid or node.pdid
         node.name = entry.name or node.name
         node.model = entry.model or node.model
-        if entry.writable or P._PROP_KEY_RE.match(entry.key):
+        node.room = entry.suggested_area or node.room
+        if entry.writable or entry.key == "event" or P._PROP_KEY_RE.fullmatch(entry.key):
             node.mesh = True
         if node.online is None:
             self._set_online(node, self._bridge_online is not False)
@@ -491,7 +500,8 @@ class XiaomiHubTransport(Transport):
             self.bus.publish(busmod.PROP, PropValue(PropKey(node.did, siid, piid), val, 0, now, self.kind))
             self._resolve_inflight(nid, siid, piid, val, now)
         for siid, eiid in upd.events:
-            self.bus.publish(busmod.EVENT, Event(node.did, siid, eiid, [], now, self.kind))
+            args = upd.event_args.get((siid, eiid), [])
+            self.bus.publish(busmod.EVENT, Event(node.did, siid, eiid, args, now, self.kind))
         self.health.last_ok = now
 
     def _resolve_inflight(self, nid: str, siid: int, piid: int, reported: Any, now: float) -> None:
@@ -544,15 +554,23 @@ class XiaomiHubTransport(Transport):
         out = []
         for n in self._nodes.values():
             info = self._info_by_did.get(n.did, {})
+            disc_model = (
+                n.model
+                if n.model and not n.model.startswith(("MIoT BLE/Mesh", "MIoT Subdevice"))
+                else ""
+            )
+            extra: dict[str, Any] = {"node_id": n.nid, "pdid": n.pdid, "keys": sorted(n.keys)}
+            if n.room:
+                extra["room"] = n.room
             out.append(DeviceInfo(
                 did=n.did,
-                model=info.get("model") or (f"xiaomi.pdid.{n.pdid}" if n.pdid else "xiaomi.unknown"),
+                model=info.get("model") or disc_model or (f"xiaomi.pdid.{n.pdid}" if n.pdid else "xiaomi.unknown"),
                 name=info.get("name") or n.name,
                 ip=info.get("ip") or None,
                 mac=info.get("mac") or None,
                 protocol="mesh" if n.mesh else "ble",
                 online=n.online,
-                extra={"node_id": n.nid, "pdid": n.pdid, "keys": sorted(n.keys)},
+                extra=extra,
             ))
         return out
 

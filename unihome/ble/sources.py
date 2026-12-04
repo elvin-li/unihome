@@ -83,14 +83,20 @@ class BleakSource:
             except Exception as exc:
                 raise SourceUnavailable("bleak is not installed") from exc
             self._factory = BleakScanner
-        self._scanner = self._factory(detection_callback=self._on_detect)
-        await self._scanner.start()
+        scanner = self._factory(detection_callback=self._on_detect)
+        self._scanner = scanner
+        try:
+            await scanner.start()
+        except BaseException:
+            self._scanner = None
+            await finish_cleanup(scanner.stop())
+            raise
         self.running = True
 
     async def stop(self) -> None:
         scanner, self._scanner = self._scanner, None
-        was_running, self.running = self.running, False
-        if scanner is not None and was_running:
+        self.running = False
+        if scanner is not None:
             await finish_cleanup(scanner.stop())     # detached: a cancelled wait would leak it
 
 

@@ -183,8 +183,21 @@ def test_esphome_bridge_skips_active_official_entry_unless_disabled() -> None:
     assert added == []
     assert bridge.sync_node_entities("plug1", only_domain="sensor") == 0
 
-    # Once official ESPHome entry is disabled by user, UniHome creates its entities cleanly.
-    official_entries["esp_e1"].disabled_by = "user"
+    # Once official ESPHome entry is disabled by user, sync_esphome_specs keeps it AND UniHome creates entities cleanly.
+    from custom_components.unihome.ecosystems import sync_esphome_specs
+    from unihome.platforms.esphome import EspHomeManager
+
+    official_entries["esp_e1"] = SimpleNamespace(
+        entry_id="esp_e1",
+        domain="esphome",
+        disabled_by="user",
+        source="user",
+        title="Smart Plug",
+        data={"host": "192.0.2.50", "device_name": "plug1"},
+    )
+    synced = sync_esphome_specs(rt.hass, EspHomeManager(), yaml_specs=[], options={})
+    assert [s.node_id for s in synced] == ["plug1"]
+    assert synced[0].ha_entry_id == "esp_e1"
     created = bridge.sync_node_entities("plug1", only_domain="sensor")
     assert created == len(added) and created >= 0
     if type(info).__name__ == "SensorInfo":

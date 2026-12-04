@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Mapping
 from typing import Any
 
@@ -355,10 +356,14 @@ async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict) 
     hosts = [dict(h) for h in (rt.option("central_hosts") or []) if isinstance(h, dict) and h.get("host") != host]
     hosts.append({"host": host, "port": port, "name": name, "manual": True})
     before_tasks = set(getattr(hass, "_tasks", ()))
-    update_entry_options(hass, rt.entry, central_hosts=hosts)
-    new_tasks = [t for t in getattr(hass, "_tasks", ()) if t not in before_tasks]
-    if new_tasks:
-        await asyncio.gather(*new_tasks, return_exceptions=True)
+    try:
+        update_entry_options(hass, rt.entry, central_hosts=hosts)
+        new_tasks = [t for t in getattr(hass, "_tasks", ()) if t not in before_tasks]
+        if new_tasks:
+            await asyncio.gather(*new_tasks, return_exceptions=True)
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
     connection.send_result(msg["id"], {"ok": True, "central_hosts": hosts, "probed_port": port})
 
 
@@ -411,10 +416,11 @@ def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict) -> No
         for _name, t in getattr(rt, "_router_transports", lambda: ())():
             cp = getattr(t, "cert_provider", None) or getattr(t, "_cert_provider", None)
             if cp is not None and callable(getattr(cp, "retrust", None)):
-                if target:
-                    for ck in cleared_keys or {target}:
-                        cp.retrust(ck)
-                else:
-                    cp.retrust(None)
+                with contextlib.suppress(Exception):
+                    if target:
+                        for ck in cleared_keys or {target}:
+                            cp.retrust(ck)
+                    else:
+                        cp.retrust(None)
     hass.config_entries.async_update_entry(rt.entry, options=next_opts)
     connection.send_result(msg["id"], {"ok": True, "central_hosts": hosts, "retrust_cleared": retrust_cleared})

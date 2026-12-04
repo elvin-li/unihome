@@ -23,6 +23,7 @@ from typing import Any, Protocol
 
 from unihome.core import bus as topics
 from unihome.core.bus import EventBus
+from unihome.core.customizes.store import _shipped as _shipped_customizes
 from unihome.core.entities import EntityDesc, Overrides, build_entities
 from unihome.core.spec import _PLACEHOLDER_SPEC_PREFIXES, INT_FORMATS, DeviceSpec, SpecError, SpecLoader
 from unihome.core.types import (
@@ -76,6 +77,9 @@ _BLE_TO_VIRTUAL_PIID: dict[tuple[int, int], int] = {
 }
 
 
+_UNSET = object()
+
+
 def _is_ble_source(source: Any) -> bool:
     return source is TransportKind.BLE or source == "ble" or getattr(source, "value", None) == "ble" or str(source) == "ble"
 
@@ -93,12 +97,19 @@ _PLACEHOLDER_NAME_RE = re.compile(
 
 
 def is_placeholder_model(val: str | None) -> bool:
-    s = (val or "").strip().lower()
-    return not s or s == "xiaomi.unknown" or s.startswith(_PLACEHOLDER_MODEL_PREFIXES)
+    if not val:
+        return True
+    s = val.strip()
+    if not s:
+        return True
+    low = s.lower()
+    return low == "xiaomi.unknown" or low.startswith(_PLACEHOLDER_MODEL_PREFIXES)
 
 
 def is_placeholder_name(val: str | None, *, did: str = "", model: str = "") -> bool:
-    s = (val or "").strip()
+    if not val:
+        return True
+    s = val.strip()
     if not s:
         return True
     if did and s == did:
@@ -153,8 +164,8 @@ class Hub:
         self._devices_view: Mapping[str, DeviceInfo] | None = None
         self._state: dict[PropKey, PropValue] = {}
         self._did_values: dict[str, dict[tuple[int, int], Any]] = {}
-        self._write_ts: dict[tuple[str, int, int], float] = {}
-        self._push_ts: dict[tuple[str, int, int], float] = {}
+        self._write_ts: dict[PropKey, float] = {}
+        self._push_ts: dict[PropKey, float] = {}
         self._spec_tasks: dict[str, asyncio.Future] = {}
         self._dev_specs: dict[str, DeviceSpec] = {}
         self._virtual_index: dict[int, tuple[DeviceSpec, dict[int, tuple[int, int, Any]]]] = {}
@@ -245,13 +256,14 @@ class Hub:
     def merge_devices(
         self, source: TransportKind | None, infos: Iterable[DeviceInfo], *, origin: Any = None
     ) -> None:
+        now = time.monotonic()
+        listeners = self._device_listeners
         for info in infos:
             if not info.did:
                 continue
-            is_new, changed = self._merge_one(source, info, origin=origin)
-            if changed:
-                merged_info = self._devices[info.did].info
-                for cb in self._device_listeners:
+            is_new, changed, merged_info = self._merge_one_rec(source, info, origin=origin, now=now)
+            if changed and listeners:
+                for cb in listeners:
                     try:
                         cb(merged_info, is_new)
                     except Exception:
@@ -260,64 +272,99 @@ class Hub:
     def _merge_one(
         self, source: TransportKind | None, new: DeviceInfo, *, origin: Any = None
     ) -> tuple[bool, bool]:
+        is_new, changed, _ = self._merge_one_rec(source, new, origin=origin, now=time.monotonic())
+        return is_new, changed
+
+    def _merge_one_rec(
+        self, source: TransportKind | None, new: DeviceInfo, *, origin: Any = None, now: float
+    ) -> tuple[bool, bool, DeviceInfo]:
         rank = _rank(source)
-        rec = self._devices.get(new.did)
+        did = new.did
+        rec = self._devices.get(did)
         if rec is None:
-            info = DeviceInfo(did=new.did, model=new.model)
-            rec = DeviceRecord(info=info)
-            self._devices[new.did] = rec
-            self._device_infos[new.did] = info
+            info = DeviceInfo(did=did, model=new.model)
+            rec = DeviceRecord(info=info, last_seen=now)
+            self._devices[did] = rec
+            self._device_infos[did] = info
             self._devices_view = None
             is_new, changed = True, True
         else:
             is_new, changed = False, False
-        info = rec.info
+            info = rec.info
+            rec.last_seen = now
         if source is not None:
             rec.sources.add(source)
-        rec.last_seen = time.monotonic()
 
-        for f in _RANKED_FIELDS:
-            v = getattr(new, f)
-            if not v:
-                continue
-            cur_rank = rec.field_rank.get(f)
-            if getattr(info, f) is None or cur_rank is None or rank <= cur_rank:
-                if getattr(info, f) != v:
-                    setattr(info, f, v)
+        fr = rec.field_rank
+        v_ip = new.ip
+        if v_ip:
+            cur_rank = fr.get("ip")
+            if info.ip is None or cur_rank is None or rank <= cur_rank:
+                if info.ip != v_ip:
+                    info.ip = v_ip
                     changed = True
-                rec.field_rank[f] = rank
-        for f in _PLAIN_FIELDS:
-            v = getattr(new, f)
-            cur = getattr(info, f)
-            if not v or cur == v:
-                continue
-            if f == "model" and cur and not is_placeholder_model(cur) and is_placeholder_model(v):
-                continue
-            if (
-                f == "name"
-                and cur
-                and not is_placeholder_name(cur, did=new.did, model=info.model)
-                and is_placeholder_name(v, did=new.did, model=new.model)
+                fr["ip"] = rank
+        v_tok = new.token
+        if v_tok:
+            cur_rank = fr.get("token")
+            if info.token is None or cur_rank is None or rank <= cur_rank:
+                if info.token != v_tok:
+                    info.token = v_tok
+                    changed = True
+                fr["token"] = rank
+        v_par = new.parent_did
+        if v_par:
+            cur_rank = fr.get("parent_did")
+            if info.parent_did is None or cur_rank is None or rank <= cur_rank:
+                if info.parent_did != v_par:
+                    info.parent_did = v_par
+                    changed = True
+                fr["parent_did"] = rank
+
+        v_model = new.model
+        if v_model and info.model != v_model:
+            if not (info.model and not is_placeholder_model(info.model) and is_placeholder_model(v_model)):
+                info.model = v_model
+                changed = True
+        v_name = new.name
+        if v_name and info.name != v_name:
+            if not (
+                info.name
+                and not is_placeholder_name(info.name, did=did, model=info.model)
+                and is_placeholder_name(v_name, did=did, model=v_model)
             ):
-                continue
-            if f == "urn" and cur and cur != v:
-                self._dev_specs.pop(new.did, None)
-            setattr(info, f, v)
+                info.name = v_name
+                changed = True
+        v_urn = new.urn
+        if v_urn and info.urn != v_urn:
+            if info.urn:
+                self._dev_specs.pop(did, None)
+            info.urn = v_urn
             changed = True
+        v_mac = new.mac
+        if v_mac and info.mac != v_mac:
+            info.mac = v_mac
+            changed = True
+        v_proto = new.protocol
+        if v_proto and info.protocol != v_proto:
+            info.protocol = v_proto
+            changed = True
+
         if new.extra:
             extra_urn = new.extra.get("urn")
             if not info.urn and isinstance(extra_urn, str) and extra_urn.strip():
                 info.urn = extra_urn.strip()
                 changed = True
+            info_extra = info.extra
             for k, v in new.extra.items():
-                if k == "room" and not v and info.extra.get("room"):
+                if k == "room" and not v and info_extra.get("room"):
                     continue
-                if info.extra.get(k) != v:
-                    info.extra[k] = v
+                if info_extra.get(k) != v:
+                    info_extra[k] = v
                     changed = True
         if new.online is not None:
             changed |= self._set_avail(rec, source, new.online, origin=origin)
-        return is_new, changed
+        return is_new, changed, info
 
     def _set_avail(
         self,
@@ -328,8 +375,13 @@ class Hub:
         origin: Any = None,
     ) -> bool:
         key: Any = (source, id(origin)) if origin is not None else source
-        rec.availability[key] = online
-        merged = any(rec.availability.values())
+        online = bool(online)
+        avail = rec.availability
+        cleared = avail.pop(None, None) is not None if source is not None else False
+        if not cleared and avail.get(key) is online:
+            return False
+        avail[key] = online
+        merged = online if len(avail) == 1 else any(avail.values())
         if rec.info.online != merged:
             rec.info.online = merged
             return True
@@ -338,12 +390,12 @@ class Hub:
     # ------------------------------------------------------------ bus input
 
     def _on_devices(self, payload: Any) -> None:
-        origin = getattr(payload, "origin", None)
+        origin = None if type(payload) is tuple else getattr(payload, "origin", None)
         source, infos = payload
         self.merge_devices(source, infos, origin=origin)
 
     def _on_avail(self, payload: Any) -> None:
-        origin = getattr(payload, "origin", None)
+        origin = None if type(payload) is tuple else getattr(payload, "origin", None)
         did, online, source = payload
         rec = self._devices.get(did)
         if rec is None:
@@ -359,23 +411,26 @@ class Hub:
         if type(pv) is not PropValue and not isinstance(pv, PropValue):
             return
         key = pv.key
-        if key in self._bridging:
+        if self._bridging and key in self._bridging:
             self._store(pv)
             return
         if key.siid == _VIRTUAL_SENSOR_SIID:
             if self._store(pv):
                 self._bridge_virtual_prop(pv, key.piid)
             return
-        if _is_ble_source(pv.source):
+        src = pv.source
+        if src is TransportKind.BLE or (
+            src is not None and type(src) is not TransportKind and _is_ble_source(src)
+        ):
             vpiid = _BLE_TO_VIRTUAL_PIID.get((key.siid, key.piid))
             if vpiid is not None:
                 spec = self._dev_specs.get(key.did)
                 if spec is None:
-                    self._store(pv)
+                    self._store(pv, _spec=None)
                     return
                 if pv.code != 0:
                     if spec.prop(key.siid, key.piid) is not None:
-                        self._store(pv)
+                        self._store(pv, _spec=spec)
                     return
                 ble_adapter_val = (
                     isinstance(pv.value, bool)
@@ -386,13 +441,13 @@ class Hub:
                     hit = self._virtual_target(spec, vpiid)
                     if hit is not None:
                         if (hit[0], hit[1]) == (key.siid, key.piid):
-                            self._store(pv)
+                            self._store(pv, _spec=spec)
                         else:
                             self._bridge_virtual_prop(pv, vpiid)
                         return
                     p = spec.prop(key.siid, key.piid)
                     if p is not None and (p.format != "bool" or isinstance(pv.value, bool)):
-                        self._store(pv)
+                        self._store(pv, _spec=spec)
                     return
         self._store(pv)
 
@@ -475,34 +530,50 @@ class Hub:
                     continue
             self._bridge_virtual_prop(pv, vpiid)
 
-    def _store(self, pv: PropValue, *, kind: str = "push") -> bool:
+    def _store(
+        self,
+        pv: PropValue,
+        *,
+        kind: str = "push",
+        _spec: Any = _UNSET,
+        read_t0: float | None = None,
+    ) -> bool:
         if pv.code != 0:
             return False
         key = pv.key
-        k3 = (key.did, key.siid, key.piid)
-        if kind == "read":
-            w_ts = self._write_ts.get(k3)
-            if w_ts is not None and (time.monotonic() - w_ts) < 2.5:
-                return False
+        is_push = kind == "push"
+        if not is_push and kind == "read":
+            if read_t0 is not None and self._push_ts:
+                p_ts = self._push_ts.get(key)
+                if p_ts is not None and p_ts >= read_t0:
+                    return False
+            if self._write_ts:
+                w_ts = self._write_ts.get(key)
+                if w_ts is not None and (time.monotonic() - w_ts) < 2.5:
+                    return False
         cur = self._state.get(key)
         if cur is not None and cur.ts > pv.ts:
             return False  # out of order: keep the newer value
         val = pv.value
-        spec = self._dev_specs.get(key.did)
+        spec = (self._dev_specs.get(key.did) if self._dev_specs else None) if _spec is _UNSET else _spec
         if spec is not None:
             svc = spec.services.get(key.siid)
             p = svc.properties.get(key.piid) if svc is not None else None
             if p is not None:
-                fmt = p.format
-                if not p.transform and (
-                    (fmt == "bool" and type(val) is bool)
-                    or (fmt == "string" and type(val) is str)
-                    or (fmt in INT_FORMATS and type(val) is int and -9007199254740992 < val < 9007199254740992)
-                    or (fmt == "float" and type(val) is float and math.isfinite(val))
-                ):
-                    decoded = val
-                else:
+                if p.transform:
                     decoded = decode_value(p, val)
+                else:
+                    fmt = p.format
+                    tv = type(val)
+                    if (
+                        (tv is bool and fmt == "bool")
+                        or (tv is int and fmt in INT_FORMATS and -9007199254740992 < val < 9007199254740992)
+                        or (tv is float and fmt == "float" and math.isfinite(val))
+                        or (tv is str and fmt == "string")
+                    ):
+                        decoded = val
+                    else:
+                        decoded = decode_value(p, val)
                 if type(decoded) is not type(val) or (decoded is not val and decoded != val):
                     # copy: the same object reaches every bus subscriber (R1 H1)
                     if type(pv) is PropValue:
@@ -511,14 +582,15 @@ class Hub:
                         pv = dataclasses.replace(pv, value=decoded)
                     val = decoded
         self._state[key] = pv
-        if kind == "push":
-            prev_p = self._push_ts.get(k3)
+        if is_push:
+            prev_p = self._push_ts.get(key)
             if prev_p is None or pv.ts > prev_p:
-                self._push_ts[k3] = pv.ts
+                self._push_ts[key] = pv.ts
         dmap = self._did_values.get(key.did)
         if dmap is None:
-            dmap = self._did_values[key.did] = {}
-        dmap[(key.siid, key.piid)] = val
+            self._did_values[key.did] = {(key.siid, key.piid): val}
+        elif cur is None or type(val) is not type(cur.value) or val != cur.value:
+            dmap[(key.siid, key.piid)] = val
         return True
 
     # ---------------------------------------------------------------- state
@@ -588,16 +660,15 @@ class Hub:
         return self._dev_specs.get(did)
 
     async def entities(self, did: str) -> list[EntityDesc]:
-        spec = await self.ensure_spec(did)
+        spec = self._dev_specs.get(did)
         if spec is None:
-            return []
-        info = self.device(did)
-        if self.overrides is None:
-            from unihome.core.customizes.store import _shipped
-
-            if _shipped.cache_info().currsize == 0:
-                await asyncio.to_thread(_shipped)
-        return build_entities(spec, info.model if info else "", self.overrides)
+            spec = await self.ensure_spec(did)
+            if spec is None:
+                return []
+        rec = self._devices.get(did)
+        if self.overrides is None and _shipped_customizes.cache_info().currsize == 0:
+            await asyncio.to_thread(_shipped_customizes)
+        return build_entities(spec, rec.info.model if rec else "", self.overrides)
 
     # -------------------------------------------------------------- control
 
@@ -629,8 +700,9 @@ class Hub:
                     p = spec.prop(k.siid, k.piid) if spec else None
                     if p is not None:
                         check_readable(p)
+            read_t0 = time.monotonic()
             for pv in await self.router.get_props(need):
-                self._store(pv, kind="read")
+                self._store(pv, kind="read", read_t0=read_t0)
                 result[pv.key] = self._state.get(pv.key, pv) if pv.code == 0 else pv
         return [result.get(k) or PropValue(key=k, value=None, code=-1) for k in keys]
 
@@ -667,17 +739,17 @@ class Hub:
         for r in res:
             if r.key not in sent:
                 continue
-            k3 = (r.key.did, r.key.siid, r.key.piid)
+            rk = r.key
             if r.code == 0:
-                self._write_ts[k3] = now
-                val = r.value if r.value is not None else sent[r.key].value
-                self._store(PropValue(key=r.key, value=val, source=r.source, ts=now), kind="write")
+                self._write_ts[rk] = now
+                val = r.value if r.value is not None else sent[rk].value
+                self._store(PropValue(key=rk, value=val, source=r.source, ts=now), kind="write")
             elif r.code == 1:
-                self._write_ts[k3] = now
-                p_ts = self._push_ts.get(k3)
+                self._write_ts[rk] = now
+                p_ts = self._push_ts.get(rk)
                 if p_ts is None or p_ts < t0:
                     self._store(
-                        PropValue(key=r.key, value=sent[r.key].value, source=r.source, ts=now),
+                        PropValue(key=rk, value=sent[rk].value, source=r.source, ts=now),
                         kind="write",
                     )
         return res

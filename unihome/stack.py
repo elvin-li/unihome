@@ -751,6 +751,18 @@ class Stack:
                     if callable(add_sub):
                         for s in subs:
                             add_sub(s)
+                elif t.kind is TransportKind.GATEWAY_ROOT:
+                    add_many = getattr(t, "add_devices", None)
+                    cfg = getattr(t, "config", None)
+                    if callable(add_many) and cfg is not None:
+                        from unihome.transports.gateway_root import _resolve_gateway_seed
+
+                        gw_did, seeded = _resolve_gateway_seed(
+                            {"host": getattr(cfg, "host", ""), "gateway_did": getattr(cfg, "gateway_did", "")},
+                            self.providers,
+                        )
+                        if seeded or gw_did:
+                            add_many(seeded, gateway_did=gw_did)
         return await self.rescan()
 
     async def _build_all(self, *, only_new: bool) -> list[Any]:

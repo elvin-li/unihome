@@ -78,6 +78,7 @@ class LinkClient:
         self._on_push = on_push
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
+        self._write_lock = asyncio.Lock()
         self._seq = 0
         self._pending: dict[int, asyncio.Future] = {}
         self._tasks: list[asyncio.Task] = []
@@ -156,6 +157,14 @@ class LinkClient:
         self._seq = self._seq % 0x0FFF_FFFF + 1
         return self._seq
 
+    async def _send(self, frame: bytes) -> None:
+        async with self._write_lock:
+            w = self._writer
+            if w is None or self.closed.is_set():
+                raise LinkError("link not open")
+            w.write(frame)
+            await w.drain()
+
     async def request(self, ftype: int, body: Any, timeout: float) -> Any:
         if not self.is_open:
             raise LinkError("link not open")
@@ -163,8 +172,13 @@ class LinkClient:
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[seq] = fut
         try:
-            self._writer.write(C.encode_frame(ftype, seq, body))
-            return await asyncio.wait_for(fut, timeout)
+            frame = C.encode_frame(ftype, seq, body)
+
+            async def _send_and_wait() -> Any:
+                await self._send(frame)
+                return await fut
+
+            return await asyncio.wait_for(_send_and_wait(), timeout)
         except TimeoutError as exc:
             raise LinkError("request timeout") from exc
         except (OSError, RuntimeError) as exc:
@@ -178,7 +192,7 @@ class LinkClient:
         return (time.perf_counter() - t0) * 1000
 
     async def close(self) -> None:
-        if self._writer is not None and not self.closed.is_set():
+        if self._writer is not None and not self.closed.is_set() and not self._write_lock.locked():
             try:
                 self._writer.write(C.encode_frame(C.BYE, 0))
             except (OSError, RuntimeError):
@@ -223,8 +237,7 @@ class LinkClient:
                         reason = err
                         return
                 elif ftype == C.PING:
-                    if self._writer is not None:
-                        self._writer.write(C.encode_frame(C.PONG, seq))
+                    await self._send(C.encode_frame(C.PONG, seq))
                 elif ftype == C.BYE:
                     return
                 elif self._on_push is not None:
@@ -236,7 +249,7 @@ class LinkClient:
             raise
         except asyncio.IncompleteReadError as exc:
             reason = LinkError("peer closed") if not exc.partial else exc
-        except (ConnectionError, OSError) as exc:
+        except (ConnectionError, OSError, LinkError) as exc:
             reason = exc
         except C.CodecError as exc:
             reason = exc
@@ -253,9 +266,13 @@ class LinkClient:
                 return
             if idle >= self._keepalive / 2:
                 try:
-                    self._writer.write(C.encode_frame(C.PING, self._next_seq()))
-                except (OSError, RuntimeError, AttributeError):
-                    return
+                    await asyncio.wait_for(
+                        self._send(C.encode_frame(C.PING, self._next_seq())),
+                        timeout=self._keepalive,
+                    )
+                except (TimeoutError, LinkError, OSError, RuntimeError):
+                    if not self.is_open:
+                        return
 
 
 def _remote(body: Any, _cls: type | None = None) -> LinkRemoteError:

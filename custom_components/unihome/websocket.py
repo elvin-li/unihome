@@ -30,6 +30,7 @@ from .ws_gateway import (
     ws_root_plan,
 )
 from .ws_ecosystems import (
+    CSG_COMMANDS, ws_csg_qr_poll, ws_csg_qr_start, ws_csg_sms_login, ws_csg_sms_send,
     ws_ecosystem_action, ws_ecosystems, ws_esphome_action, ws_haier_probe, ws_haier_save,
     ws_sgcc_save, ws_sgcc_status, ws_sgcc_sync,
 )
@@ -44,7 +45,8 @@ __all__ = [
     "_LOG", "MAX_DID", "_need_cloud_flow", "_need_rt", "_resolve_masked_secret", "_runtime",
     "_save_gateway_entry", "ws_central_host_clear", "ws_central_host_save", "ws_central_ssh_clear",
     "ws_central_ssh_probe", "ws_central_ssh_save", "ws_cloud_login_poll", "ws_cloud_login_start",
-    "ws_cloud_oauth_submit", "ws_customizes_get", "ws_customizes_search", "ws_customizes_set",
+    "ws_cloud_oauth_submit", "ws_csg_qr_poll", "ws_csg_qr_start", "ws_csg_sms_login",
+    "ws_csg_sms_send", "ws_customizes_get", "ws_customizes_search", "ws_customizes_set",
     "ws_devices", "ws_display_set", "ws_ecosystem_action", "ws_ecosystems", "ws_esphome_action",
     "ws_filters_get", "ws_filters_preview", "ws_filters_set", "ws_gateway_control",
     "ws_haier_probe", "ws_haier_save", "ws_logs", "ws_migration_apply", "ws_migration_backup",
@@ -69,6 +71,7 @@ COMMANDS = (
     ws_migration_restore, ws_migration_export, ws_migration_delete, ws_migration_import,
     *AI_COMMANDS,
     *XIAOAI_COMMANDS,
+    *CSG_COMMANDS,
 )
 
 

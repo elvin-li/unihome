@@ -20,7 +20,7 @@ def create_transport(kind, bus, options=None, providers=None):
         raise ValueError(f"xiaomihub cannot build {kind}")
     o = dict(options or {})
     host, port = o.pop("host", ""), o.pop("port", None)
-    if host and host not in ("127.0.0.1", "localhost", "::1"):
+    if host and host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
         o["host"] = host
     if isinstance(port, int) and not isinstance(port, bool):
         rest = tuple(p for p in (o.get("mqtt_ports") or (1883, 18883)) if p != port)

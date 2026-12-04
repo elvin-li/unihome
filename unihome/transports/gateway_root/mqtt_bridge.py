@@ -64,6 +64,7 @@ class GatewayRootConfig:
     username: str | None = None
     password: str | None = None
     client_id: str = "unihome-gwroot"
+    gateway_did: str | None = None
     subscribe_topics: tuple[str, ...] = DEFAULT_SUB_TOPICS
     zigbee_send_topic: str = DEFAULT_ZIGBEE_SEND
     zigbee_recv_topic: str = "zigbee/send"
@@ -98,6 +99,29 @@ class MqttBridge:
         self.reconnects = 0
         self.instance_id = f"{self.config.host}:{self.config.port}"
         self._origin: Any = self
+
+    def add_devices(self, devices: Iterable[DeviceInfo], *, gateway_did: str | None = None) -> int:
+        """Seed or refresh gateway subdevices after cloud sync without clobbering live state."""
+        if gateway_did and not self.config.gateway_did:
+            self.config.gateway_did = gateway_did
+        added = 0
+        changed = False
+        for d in devices:
+            if not d.did or d.did in self._excluded:
+                continue
+            cur = self.devices.get(d.did)
+            if cur is None:
+                if len(self.devices) >= 4096:
+                    break
+                self.devices[d.did] = d
+                added += 1
+                changed = True
+            elif not cur.model and d.model:
+                self.devices[d.did] = d
+                changed = True
+        if changed and self.connected:
+            self._emit_devices()
+        return added
 
     def _emit_avail(self, did: str, online: bool) -> None:
         self.bus.publish(AVAILABILITY, AvailEvent(did, online, TransportKind.GATEWAY_ROOT, origin=self._origin))
@@ -328,8 +352,13 @@ class MqttBridge:
         batt_lumi = _cat.lumi_key("8.0.2008")
         is_miot_motion = bool(
             dev is not None
-            and dev.urn
-            and (model or "").startswith(("lumi.sensor_motion", "lumi.motion."))
+            and (
+                (model or "") == "lumi.sensor_motion.v2"
+                or (
+                    dev.urn
+                    and (model or "").startswith(("lumi.sensor_motion", "lumi.motion."))
+                )
+            )
         )
         for pv in zigbee_conv.decode_report(decoded, res_map=self.config.res_map, model=model):
             if pv.key.did in self._excluded:
@@ -378,7 +407,9 @@ class MqttBridge:
         if dev is None:
             if len(self.devices) >= 4096:
                 return
-            self.devices[did] = DeviceInfo(did=did, model="", parent_did=self.config.host, online=False)
+            self.devices[did] = DeviceInfo(
+                did=did, model="", parent_did=self.config.gateway_did, online=False
+            )
             self._emit_avail(did, False)
         elif dev.online is not False:
             dev.online = False
@@ -410,8 +441,9 @@ class MqttBridge:
         if did not in self.devices:
             if len(self.devices) >= 4096:
                 return
-            self.devices[did] = DeviceInfo(did=did, model="", parent_did=self.config.host,
-                                           online=True)
+            self.devices[did] = DeviceInfo(
+                did=did, model="", parent_did=self.config.gateway_did, online=True
+            )
             self._emit_avail(did, True)
         elif self.devices[did].online is not True:
             self.devices[did].online = True
@@ -496,6 +528,9 @@ class GatewayRootTransport(Transport):
             fn(self._excluded)
 
     # -- discovery ---------------------------------------------------------
+    def add_devices(self, devices: Iterable[DeviceInfo], *, gateway_did: str | None = None) -> int:
+        return self.bridge.add_devices(devices, gateway_did=gateway_did)
+
     async def list_devices(self) -> list[DeviceInfo]:
         return list(self.bridge.devices.values())
 

@@ -36,6 +36,7 @@ from .certs import (
     CertsUnavailable,
     build_ssl_context_with_pin,
     cert_common_name,
+    cert_pins_for_bundle,
     peer_common_name,
     peer_common_name_der,
     uid_from_cn,
@@ -432,11 +433,12 @@ class CentralMipsTransport(Transport):
         )
         self.client_id = client_id
         ctx = None
-        expected_pin: str | None = None
+        expected_pin: Any = None
         own_uid = None
         if use_tls and bundle is not None:
             try:
-                ctx, expected_pin = await asyncio.to_thread(build_ssl_context_with_pin, bundle)
+                ctx, pin_first = await asyncio.to_thread(build_ssl_context_with_pin, bundle)
+                expected_pin = (cert_pins_for_bundle(bundle) or pin_first) if pin_first is not None else None
                 own_uid = uid_from_cn(cert_common_name(bundle.cert_pem))
             except Exception as exc:
                 if bridge is not None:
@@ -587,6 +589,8 @@ class CentralMipsTransport(Transport):
         self._subscribed.clear()
         self._deferred_devices = None
         self._last_op_rtt_ms.clear()
+        for did in [d for d, lock in self._did_locks.items() if not lock.locked()]:
+            self._did_locks.pop(did, None)
         # both are detached now: a cancelled wait must not leave the SSH child running
         await finish_cleanup(self._close_link(client, bridge))
         if publish:
@@ -688,7 +692,7 @@ class CentralMipsTransport(Transport):
             self.config.devlist_timeout
             if self.config.devlist_timeout is not None
             else (
-                min(self.request_timeout, 3.5)
+                min(self.request_timeout, 3.5 if self._devlist_timeouts == 0 else 8.0)
                 if quiet_idle_probe
                 else (max(self.request_timeout, 15.0) if self.request_timeout >= 5.0 else self.request_timeout)
             )
@@ -788,7 +792,22 @@ class CentralMipsTransport(Transport):
                     (P.prop_filter(did, local_bus=self._local_bus), P.QOS),
                     (P.event_filter(did, local_bus=self._local_bus), P.QOS),
                 ]
-            await client.subscribe(filters)
+            try:
+                await client.subscribe(filters)
+            except MqttError:
+                if len(chunk) <= 1 or client is not self._mqtt:
+                    raise
+                for did in chunk:
+                    per_did = [
+                        (P.prop_filter(did, local_bus=self._local_bus), P.QOS),
+                        (P.event_filter(did, local_bus=self._local_bus), P.QOS),
+                    ]
+                    try:
+                        await client.subscribe(per_did)
+                        self._subscribed.add(did)
+                    except MqttError as exc:
+                        _LOG.debug("central_mips: skipped rejected push subscription for %s (%s)", did, exc)
+                continue
             self._subscribed.update(chunk)
         gone = [did for did in self._subscribed if did not in want]
         for chunk in chunked(gone, max(1, _SUB_CHUNK // 2)):
@@ -842,6 +861,9 @@ class CentralMipsTransport(Transport):
                     )
             except TransportError as exc:
                 return exc
+            finally:
+                if self._devlist_known and k.did not in self._devices and not lock.locked():
+                    self._did_locks.pop(k.did, None)
             code = P.result_code(res)
             if code == 0 and rtt_box:
                 rtt_by_did.setdefault(k.did, []).append(rtt_box[0])
@@ -1029,8 +1051,9 @@ def _parse_devlist(result: Any) -> list[DeviceInfo]:
     for did, v in items:
         if not did:
             continue
+        raw_urn = v.get("urn") if v.get("urn") is not None else v.get("spec_type")
         # Hub protocol fact (docs/central-protocol.md): an entry without name/urn/model is not usable
-        if any(v.get(k) is None for k in ("name", "urn", "model")):
+        if raw_urn is None or v.get("name") is None or v.get("model") is None:
             continue
         online = v.get("online")
         extra = {k: v[k] for k in ("specV2Access", "pushAvailable", "fw_version") if k in v}
@@ -1038,7 +1061,7 @@ def _parse_devlist(result: Any) -> list[DeviceInfo]:
             did=did,
             model=str(v.get("model", "")),
             name=str(v.get("name", "")),
-            urn=str(v.get("urn", "")),
+            urn=str(raw_urn),
             parent_did=str(v["parent_did"]) if v.get("parent_did") else None,
             protocol=str(v.get("protocol", "")),
             online=bool(online) if online is not None else None,

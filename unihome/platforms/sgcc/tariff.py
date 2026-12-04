@@ -69,7 +69,28 @@ FUJIAN_EV_TOU = Tariff(
     source="福建居民充电桩峰谷电价模型",
 )
 
-PRESETS = {t.key: t for t in (FUJIAN_RESIDENT_TOU, FUJIAN_EV_TOU)}
+GD_RESIDENT_SUMMER = Tariff(
+    key="gd_resident_summer",
+    name="广东居民阶梯·夏季(5-10月)",
+    tier_limits=(260.0, 600.0),
+    tier_prices=(0.589, 0.639, 0.889),
+    adjust={},
+    source="广东居民阶梯电价(夏季)",
+)
+
+GD_RESIDENT_WINTER = Tariff(
+    key="gd_resident_winter",
+    name="广东居民阶梯·非夏季(11-4月)",
+    tier_limits=(200.0, 400.0),
+    tier_prices=(0.589, 0.639, 0.889),
+    adjust={},
+    source="广东居民阶梯电价(非夏季)",
+)
+
+PRESETS = {
+    t.key: t
+    for t in (FUJIAN_RESIDENT_TOU, FUJIAN_EV_TOU, GD_RESIDENT_SUMMER, GD_RESIDENT_WINTER)
+}
 
 
 def flat_tariff(price: float, source: str) -> Tariff:
@@ -91,6 +112,8 @@ def select_tariff(meta: dict[str, Any], months: list[dict[str, Any]], override: 
     sort_code = str(meta.get("sort_code") or "")
     if province.startswith("35"):
         return FUJIAN_EV_TOU if sort_code == "02" else FUJIAN_RESIDENT_TOU
+    if province.startswith(("csg_03", "csg_09")):
+        return GD_RESIDENT_SUMMER if 5 <= dt.date.today().month <= 10 else GD_RESIDENT_WINTER
     billed = [
         m for m in months
         if (m.get("total_usage") or 0) > 0 and (m.get("total_charge") or 0) > 0

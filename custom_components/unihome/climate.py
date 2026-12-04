@@ -51,9 +51,12 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     async_turn_on = const_role_method("on", True)
     async_turn_off = const_role_method("on", False)
 
+    _UNSET_TEMP = object()
+
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         self._temp_sensor_id: str = ""
         self._unsub_temp_sensor: Callable[[], None] | None = None
+        self._last_bound_temp: Any = self._UNSET_TEMP
         super().__init__(rt, info, desc, use_device_name)
         self.init_temperature_range(ClimateEntity, desc, with_step=True)
         f = ClimateEntityFeature(0)
@@ -139,6 +142,7 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         unsub = self._unsub_temp_sensor
         self._unsub_temp_sensor = None
         self._temp_sensor_id = ""
+        self._last_bound_temp = self._UNSET_TEMP
         if callable(unsub):
             unsub()
 
@@ -157,12 +161,17 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         try:
             self._unsub_temp_sensor = async_track_state_change_event(hass, [bound], self._on_bound_temp_change)
             self._temp_sensor_id = bound
+            self._last_bound_temp = self.native_current_temperature
         except Exception:
             self._unsub_temp_sensor = None
             self._temp_sensor_id = ""
 
     @callback
     def _on_bound_temp_change(self, event: Any) -> None:
+        cur = self.native_current_temperature
+        if cur == self._last_bound_temp:
+            return
+        self._last_bound_temp = cur
         self.async_write_ha_state()
 
     @property

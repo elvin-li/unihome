@@ -144,6 +144,7 @@ class BleAdapter:
         self.keys: KeyProvider = key_provider if key_provider is not None else CachedKeyProvider()
         self.settings = settings or BleSettings()
         self._devs: dict[str, _Dev] = {}
+        self._by_did: set[str] = set()
         self._by_hub_node: dict[str, str] = {}
         self._mesh: meshmod.MeshDecoder | None = None
         self._mesh_nodes: dict[int, MeshNode] = {}
@@ -182,6 +183,8 @@ class BleAdapter:
         while len(self._devs) >= _MAX_DEVS:
             old_mac, old_dev = next(iter(self._devs.items()))
             del self._devs[old_mac]
+            if not any(d.did == old_dev.did for d in self._devs.values()):
+                self._by_did.discard(old_dev.did)
             old_hub = hub_node_id(old_dev.hub_did or old_dev.did)
             if self._by_hub_node.get(old_hub) == old_mac:
                 self._by_hub_node.pop(old_hub, None)
@@ -191,12 +194,14 @@ class BleAdapter:
             recent=deque(maxlen=max(2, self.settings.dedup_window)),
         )
         self._devs[mac] = dev
+        self._by_did.add(dev.did)
         self._by_hub_node[hub_node_id(dev.hub_did or dev.did)] = mac
         return dev
 
     def forget_cache(self) -> None:
         """Drop resolved devices; call after the key provider refreshed."""
         self._devs.clear()
+        self._by_did.clear()
         self._by_hub_node.clear()
 
     async def list_devices(self) -> list[DeviceInfo]:
@@ -206,7 +211,7 @@ class BleAdapter:
         ]
 
     def can_reach(self, did: str) -> bool:
-        return any(d.did == did for d in self._devs.values())
+        return did in self._by_did
 
     # ---- ingestion ---------------------------------------------------------
 

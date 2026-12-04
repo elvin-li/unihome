@@ -312,8 +312,8 @@ class UniHomeEntity(Entity):
         if kind in ("avail", "device", "prop") and self._sorted_refs:
             if self._last_snap is not None and snap == self._last_snap:
                 return
-        elif kind == "avail" and not self._sorted_refs:
-            if self._last_snap is not None and snap[0] == self._last_snap[0]:
+        elif kind in ("avail", "device", "prop") and not self._sorted_refs:
+            if self._last_snap is not None and snap == self._last_snap:
                 return
         self._last_snap = snap
         self.async_write_ha_state()

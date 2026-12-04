@@ -118,8 +118,9 @@ async def test_via_device_id_legacy_ha_compat_and_out_of_order_children(hass, ha
 
 
 def test_manifest_includes_bluetooth_after_dependency():
+    root = Path(__file__).resolve().parents[2]
     manifest = json.loads(
-        (Path("custom_components/unihome/manifest.json")).read_text(encoding="utf-8")
+        (root / "custom_components" / "unihome" / "manifest.json").read_text(encoding="utf-8")
     )
     assert "bluetooth" in manifest["after_dependencies"]
 

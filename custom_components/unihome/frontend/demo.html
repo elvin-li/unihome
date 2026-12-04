@@ -63,7 +63,7 @@ const ent = (platform, name, state, attributes = {}, extra = {}) => ({
 });
 const paths = (...ps) => ps.map(([name, p50]) => ({ name, kind: TRANSPORTS.find((t) => t.name === name).kind, p50_ms: p50, available: true, history: hist[name] ? hist[name].slice(-20) : [] }));
 const D = (did, name, model, room, protocol, path, p50, entities, more = {}) => ({
-  did, name, model, room, protocol, online: more.online ?? true, path, kind: path ? TRANSPORTS.find((t) => t.name === path).kind : null,
+  did, name, model, home: "home" in more ? more.home : "我的家", room, protocol, online: more.online ?? true, path, kind: path ? TRANSPORTS.find((t) => t.name === path).kind : null,
   p50_ms: p50, p95_ms: p50 ? +(p50 * 1.9).toFixed(1) : null, circuit: more.circuit || "closed",
   fallbacks: more.fallbacks || [], paths: more.paths || (path ? paths([path, p50]) : []), entities, pinned: more.pinned || null,
   ip: more.ip || null, mac: more.mac || null, bindkey: more.bindkey, bindkey_source: more.bindkey_source,
@@ -85,7 +85,7 @@ const DEVICES = [
     { ...ent("number", "延时关灯", "15", { min: 0, max: 60, step: 1, unit_of_measurement: "min" }), entity_category: "config", siid: 3, piid: 3 },
     { ...ent("sensor", "工作时长", "128", { unit_of_measurement: "h" }), entity_category: "diagnostic", siid: 4, piid: 1 },
   ], { why: "状态走推送，p50 5.8 毫秒，0 次失败", fallbacks: ["miio_lan", "cloud_http"], paths: paths(["xiaomihub", 5.8], ["miio_lan", 21.4], ["cloud_http", 176]), ip: "10.0.0.41" }),
-  D("100002", "客厅空调", "xiaomi.aircondition.mt0", "客厅", "wifi", "central_mips", 17.9, [ent("climate", "空调", "cool", { current_temperature: 26.5, temperature: 24 }), ent("sensor", "室内湿度", "52", { unit_of_measurement: "%" }, { secondary: true })], { fallbacks: ["miio_lan", "cloud_http"], paths: paths(["central_mips", 17.9], ["miio_lan", 26.1], ["cloud_http", 190]) }),
+  D("100002", "客厅空调", "xiaomi.aircondition.mt0", "客厅", "wifi", "central_mips", 17.9, [{ ...ent("climate", "空调", "cool", { current_temperature: 24.8, temperature: 24 }), display: { temp_sensor: "sensor.demo_living_temp" } }, ent("sensor", "室内湿度", "52", { unit_of_measurement: "%" }, { secondary: true })], { fallbacks: ["miio_lan", "cloud_http"], paths: paths(["central_mips", 17.9], ["miio_lan", 26.1], ["cloud_http", 190]) }),
   D("100003", "客厅窗帘", "lumi.curtain.hagl05", "客厅", "zigbee", "gateway_root:10.0.0.20", 10.7, [ent("cover", "窗帘", "open", { current_position: 80 })], { parent_did: "100015", fallbacks: ["central_mips", "cloud_http"], paths: paths(["gateway_root:10.0.0.20", 10.7], ["central_mips", 19.0], ["cloud_http", 201]) }),
   D("100004", "温湿度计", "miaomiaoce.sensor_ht.t2", "卧室", "ble", "xiaomihub", 7.0, [ent("sensor", "温度", "23.4", { unit_of_measurement: "°C" }, { device_class: "temperature" }), ent("sensor", "湿度", "48", { unit_of_measurement: "%" }, { secondary: true, device_class: "humidity" })], { mac: "A4:C1:38:00:00:01", bindkey: "set", bindkey_source: "cloud" }),
   D("100005", "床头灯", "yeelink.light.bslamp2", "卧室", "wifi", "miio_lan", 23.2, [ent("light", "灯", "off")], { fallbacks: ["cloud_http"], ip: "10.0.0.57", paths: paths(["miio_lan", 23.2], ["cloud_http", 170]) }),
@@ -101,6 +101,8 @@ const DEVICES = [
   D("100015", "多模网关", "lumi.gateway.mcn001", "书房", "wifi", "gateway_root:10.0.0.20", 9.1, [ent("sensor", "子设备", "6")], { ip: "10.0.0.20" }),
   D("zhonghong:10.0.0.9_0:1-1", "餐厅空调", "zhonghong.vrf.indoor", "餐厅", "zhonghong", "zhonghong:10.0.0.9:43708", 0.8, [ent("climate", "餐厅空调", "cool", { current_temperature: 26, temperature: 24, fan_mode: "Auto" })], { ip: "10.0.0.9" }),
   D("zhonghong:10.0.0.9_0:1-2", "主卧空调", "zhonghong.vrf.indoor", "卧室", "zhonghong", "zhonghong:10.0.0.9:43708", 0.8, [ent("climate", "主卧空调", "off", { current_temperature: 25, temperature: 26, fan_mode: "Auto" })], { ip: "10.0.0.9" }),
+  D("100016", "父母客厅灯", "yeelink.light.ceiling22", "客厅", "wifi", "cloud_http", 162, [ent("light", "灯", "on", { brightness: 150 })], { home: "父母家" }),
+  D("100017", "父母卧室空调", "xiaomi.aircondition.mt0", "卧室", "wifi", "cloud_http", 165, [ent("climate", "空调", "heat", { current_temperature: 22, temperature: 25 })], { home: "父母家" }),
 ];
 
 // demo.html?devices=500 adds copies of the sample devices (new ids, names, rooms and entities) for load tests
@@ -114,6 +116,7 @@ for (let i = 0, extra = Math.max(0, (+qs.get("devices") || 0) - DEVICES.length),
 const states = {
   "scene.demo_home": { entity_id: "scene.demo_home", state: "scening", attributes: { friendly_name: "回家模式" } },
   "scene.demo_sleep": { entity_id: "scene.demo_sleep", state: "scening", attributes: { friendly_name: "睡眠关灯" } },
+  "sensor.demo_living_temp": { entity_id: "sensor.demo_living_temp", state: "24.8", attributes: { device_class: "temperature", unit_of_measurement: "°C", friendly_name: "客厅温度计" } },
 };
 for (const d of DEVICES) for (const e of d.entities) { states[e.entity_id] = { entity_id: e.entity_id, state: e._state, attributes: e._attr }; delete e._state; delete e._attr; }
 
@@ -171,9 +174,9 @@ const subs = new Set();
 const push = (event, data) => subs.forEach((cb) => cb({ event, data }));
 
 let filters = { homes: [], rooms: { mode: "exclude", items: [] }, connection: { mode: "exclude", items: [] }, models: { mode: "exclude", items: [] }, devices: { mode: "exclude", items: [] }, logic: "or" };
-const fltPreview = (f) => { const keep = DEVICES.filter((d) => !(f.devices.items || []).includes(d.did) && !(f.rooms.mode === "exclude" && (f.rooms.items || []).includes(d.room))); return { total: DEVICES.length, included: keep.length, excluded: DEVICES.length - keep.length, included_dids: keep.map((d) => d.did) }; };
+const fltPreview = (f) => { const keep = DEVICES.filter((d) => !(f.homes?.length && !f.homes.includes(d.home)) && !(f.devices.items || []).includes(d.did) && !(f.rooms.mode === "exclude" && (f.rooms.items || []).includes(d.room))); return { total: DEVICES.length, included: keep.length, excluded: DEVICES.length - keep.length, included_dids: keep.map((d) => d.did) }; };
 const fltChoices = () => { const cnt = (k) => { const m = {}; for (const d of DEVICES) if (d[k]) m[d[k]] = (m[d[k]] || 0) + 1; return Object.entries(m).map(([value, count]) => ({ value, count })); };
-  return { homes: [{ value: "我的家", count: DEVICES.length }], rooms: cnt("room"), connection: cnt("protocol"), models: cnt("model"), devices: DEVICES.map((d) => ({ did: d.did, name: d.name, model: d.model, room: d.room || "", home: "我的家", connection: d.protocol })) }; };
+  return { homes: cnt("home"), rooms: cnt("room"), connection: cnt("protocol"), models: cnt("model"), devices: DEVICES.map((d) => ({ did: d.did, name: d.name, model: d.model, room: d.room || "", home: d.home || "", connection: d.protocol })) }; };
 
 // AI page (fake: no model is ever called; the plan is canned)
 const AI = { enabled: true, actions_enabled: true, steward: false, model: "", allowed: [], rules: [], pending: [], audit: [], batch: 0, plans: {} };
@@ -240,7 +243,11 @@ const HANDLERS = {
   },
   "unihome/sgcc_status": () => ({ enabled: false, account_masked: "", has_password: false, tariff_override: "", daily_budget: { date: "2026-12-01", used: 0, budget: 2, remaining: 2 }, fresh_hours: 8, cooldown_active: false, last_sync_at: 0, last_error: "", browser_fallback_note: "external", accounts: [] }),
   "unihome/sgcc_save": (m) => ({ ok: true, sgcc: { enabled: !!m.enabled, account_masked: "***0000", has_password: !!m.password, tariff_override: m.tariff_override || "", daily_budget: { date: "2026-12-01", used: 0, budget: 2, remaining: 2 }, fresh_hours: m.fresh_hours || 8, cooldown_active: false, last_sync_at: 0, last_error: "", browser_fallback_note: "external", accounts: [] } }),
-  "unihome/sgcc_sync": () => ({ skipped: false, accounts: 0, imported_series: 0, status: { enabled: true, account_masked: "***0000", has_password: true, tariff_override: "", daily_budget: { date: "2026-12-01", used: 1, budget: 2, remaining: 1 }, fresh_hours: 8, cooldown_active: false, last_sync_at: 1700000000, last_error: "", browser_fallback_note: "external", accounts: [] } }),
+  "unihome/sgcc_sync": () => ({ skipped: false, accounts: 0, imported_series: 0, status: { enabled: true, provider: "sgcc", account_masked: "***0000", has_password: true, has_token: false, tariff_override: "", daily_budget: { date: "2026-12-01", used: 1, budget: 2, remaining: 1 }, fresh_hours: 8, cooldown_active: false, last_sync_at: 1700000000, last_error: "", browser_fallback_note: "external", accounts: [] } }),
+  "unihome/csg_qr_start": () => ({ login_id: "demo-csg-login", qr_url: "https://95598.csg.cn/qr/demo" }),
+  "unihome/csg_qr_poll": () => ({ done: true, sgcc: { enabled: true, provider: "csg", has_token: true, daily_budget: { date: "2026-12-01", used: 0, budget: 2, remaining: 2 }, accounts: [] } }),
+  "unihome/csg_sms_send": () => ({ ok: true }),
+  "unihome/csg_sms_login": () => ({ ok: true, sgcc: { enabled: true, provider: "csg", has_token: true, daily_budget: { date: "2026-12-01", used: 1, budget: 2, remaining: 1 }, accounts: [] } }),
   "unihome/haier_probe": (m) => ({ reachable: true, host: m.host, port: m.port || 56800, mac: m.mac || "001122334455", model: m.model || "LHPA200-1.0HU1", attrs: { target_temp: 50, current_temp: 48 }, error: "" }),
   "unihome/haier_save": (m) => ({ ok: true, haier_lan: [{ host: m.host, port: m.port || 56800, mac: m.mac || "", model: m.model || "LHPA200-1.0HU1", name: m.name || "", enabled: true, has_key: !!m.key }] }),
   "unihome/customizes_get": () => ({ shipped: { model_count: 1500, pattern_count: 200, entity_pattern_count: 100, meta: {}, models: ["yeelink.light.ceiling1"] }, market: { model_count: 15185, meta: { synced_at: "2026-12-02" } }, user: {}, loaded_models: [{ model: "yeelink.light.ceiling1", name: "Ceiling Light", count: 1, spec_url: "https://home.miot-spec.com/spec/yeelink.light.ceiling1", has_shipped: true, has_user: false, effective: {} }] }),

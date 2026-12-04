@@ -149,24 +149,37 @@ class NetworkPdu:
     transport_pdu: bytes
 
 
-def decrypt_network_pdu(pdu: bytes, net_key: bytes, iv_index: int) -> NetworkPdu | None:
+def decrypt_network_pdu(
+    pdu: bytes,
+    net_key: bytes,
+    iv_index: int,
+    *,
+    _k2: tuple[int, bytes, bytes] | None = None,
+    _priv_cipher: Cipher | None = None,
+    _ccm: dict[int, AESCCM] | None = None,
+) -> NetworkPdu | None:
     if len(pdu) < 14:
         return None
-    nid, enc, priv = k2(net_key)
+    nid, enc, priv = _k2 if _k2 is not None else k2(net_key)
     if pdu[0] & 0x7F != nid:
         return None
     ivi = pdu[0] >> 7
     eff = iv_index if (iv_index & 1) == ivi else max(0, iv_index - 1)
     iv = struct.pack(">I", eff)
-    pecb = aes_ecb(priv, b"\x00" * 5 + iv + pdu[7:14])
+    if _priv_cipher is not None:
+        encryptor = _priv_cipher.encryptor()
+        pecb = encryptor.update(b"\x00\x00\x00\x00\x00" + iv + pdu[7:14]) + encryptor.finalize()
+    else:
+        pecb = aes_ecb(priv, b"\x00\x00\x00\x00\x00" + iv + pdu[7:14])
     hdr = bytes(a ^ b for a, b in zip(pdu[1:7], pecb))
     ctl = bool(hdr[0] & 0x80)
     tag = 8 if ctl else 4
-    if len(pdu) < 7 + 2 + tag:
+    if len(pdu) < 9 + tag:
         return None
-    nonce = bytes([0, hdr[0]]) + hdr[1:6] + b"\x00\x00" + iv
+    nonce = bytes((0, hdr[0])) + hdr[1:6] + b"\x00\x00" + iv
+    aead = _ccm[tag] if _ccm is not None else AESCCM(enc, tag_length=tag)
     try:
-        plain = AESCCM(enc, tag_length=tag).decrypt(nonce, pdu[7:], b"")
+        plain = aead.decrypt(nonce, pdu[7:], b"")
     except Exception:
         return None
     return NetworkPdu(
@@ -189,14 +202,24 @@ def encrypt_access(key: bytes, *, dev: bool, iv_index: int, seq: int, src: int, 
         _access_nonce(dev, aszmic, seq, src, dst, iv_index), access, b"")
 
 
-def decrypt_access(key: bytes, *, dev: bool, iv_index: int, seq: int, src: int, dst: int,
-                   enc: bytes, aszmic: int = 0) -> bytes | None:
+def decrypt_access(
+    key: bytes,
+    *,
+    dev: bool,
+    iv_index: int,
+    seq: int,
+    src: int,
+    dst: int,
+    enc: bytes,
+    aszmic: int = 0,
+    _ccm: AESCCM | None = None,
+) -> bytes | None:
     tag = 8 if aszmic else 4
     if len(enc) < tag + 1:
         return None
+    aead = _ccm if _ccm is not None else AESCCM(key, tag_length=tag)
     try:
-        return AESCCM(key, tag_length=tag).decrypt(
-            _access_nonce(dev, aszmic, seq, src, dst, iv_index), enc, b"")
+        return aead.decrypt(_access_nonce(dev, aszmic, seq, src, dst, iv_index), enc, b"")
     except Exception:
         return None
 
@@ -333,6 +356,16 @@ class MeshDecoder:
         self.network_id = k3(net_key)
         self.aid = k4(app_key)
         self._beacon_key = beacon_key(net_key)
+        self._net_k2 = k2(net_key)
+        self._priv_cipher = Cipher(algorithms.AES(self._net_k2[2]), modes.ECB())
+        self._net_ccm = {
+            4: AESCCM(self._net_k2[1], tag_length=4),
+            8: AESCCM(self._net_k2[1], tag_length=8),
+        }
+        self._app_ccm = {
+            4: AESCCM(app_key, tag_length=4),
+            8: AESCCM(app_key, tag_length=8),
+        }
         self._replay: dict[int, tuple[int, int]] = {}
         self._segs: dict[tuple[int, int], _Seg] = {}
         self.stats = {"pdus": 0, "undecryptable": 0, "replayed": 0}
@@ -356,7 +389,10 @@ class MeshDecoder:
 
     def ingest_network_pdu(self, pdu: bytes) -> list[MeshMessage]:
         self.stats["pdus"] += 1
-        n = decrypt_network_pdu(pdu, self.net_key, self.iv_index)
+        n = decrypt_network_pdu(
+            pdu, self.net_key, self.iv_index,
+            _k2=self._net_k2, _priv_cipher=self._priv_cipher, _ccm=self._net_ccm,
+        )
         if n is None:
             self.stats["undecryptable"] += 1
             return []
@@ -411,8 +447,11 @@ class MeshDecoder:
         key = self.app_key if akf else self.device_keys.get(src)
         if key is None:
             return []
-        access = decrypt_access(key, dev=not akf, iv_index=iv, seq=seq, src=src, dst=dst,
-                                enc=enc, aszmic=aszmic)
+        tag = 8 if aszmic else 4
+        access = decrypt_access(
+            key, dev=not akf, iv_index=iv, seq=seq, src=src, dst=dst, enc=enc, aszmic=aszmic,
+            _ccm=self._app_ccm[tag] if akf else None,
+        )
         if access is None:
             self.stats["undecryptable"] += 1
             return []

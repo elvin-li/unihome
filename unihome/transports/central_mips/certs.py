@@ -266,70 +266,121 @@ def load_cert_chain_pem(ctx: ssl.SSLContext, cert_pem: bytes | str, key_pem: byt
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def is_ca_cert(pem: bytes | str) -> bool:
-    """Return True when *pem* contains a CA certificate (known Xiaomi CA or BasicConstraints ca=True)."""
+def _openssl_accepts_ca(block: bytes) -> bool:
+    """Return True when OpenSSL's X509 store recognizes *block* as a valid CA cert."""
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cadata=block.decode("ascii"))
+        return ctx.cert_store_stats().get("x509_ca", 0) > 0
+    except Exception:
+        return False
+
+
+def _is_usable_ca_block(block: bytes) -> bool:
+    """Return True if a single PEM cert block is a usable CA (known Xiaomi root or OpenSSL-valid CA)."""
     from cryptography import x509
 
+    try:
+        der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if hashlib.sha256(der).hexdigest() in _KNOWN_CA_DER_SHA256:
+        return True
+    try:
+        cert = x509.load_pem_x509_certificate(block)
+    except Exception:
+        # Recent cryptography rejects Mijia Root's trailing ASN.1 NULL parameter;
+        # fall back to OpenSSL's CA store verdict when x509 parsing raises.
+        return _openssl_accepts_ca(block)
+    try:
+        bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+    except x509.ExtensionNotFound:
+        # Extensionless / v1 certs are rejected by OpenSSL CERT_REQUIRED unless OpenSSL accepts them.
+        return cert.version is x509.Version.v1 and cert.subject == cert.issuer and _openssl_accepts_ca(block)
+    except Exception:
+        return False
+    if not bc.ca:
+        return False
+    # Reject CA=True certs whose KeyUsage omits keyCertSign (OpenSSL x509_ca == 0 -> SSLCertVerificationError).
+    return _openssl_accepts_ca(block)
+
+
+def _classify_cert_blocks(pem: bytes | str) -> tuple[list[bytes], list[bytes]]:
+    """Partition valid PEM certificate blocks into (ca_blocks, leaf_blocks)."""
+    ca_blocks: list[bytes] = []
+    leaf_blocks: list[bytes] = []
+    for block in _pem_cert_blocks(pem):
+        try:
+            ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if _is_usable_ca_block(block):
+            ca_blocks.append(block)
+        else:
+            leaf_blocks.append(block)
+    return ca_blocks, leaf_blocks
+
+
+def is_ca_cert(pem: bytes | str) -> bool:
+    """Return True when *pem* contains a usable CA certificate."""
+    ca_blocks, _ = _classify_cert_blocks(pem)
+    return bool(ca_blocks)
+
+
+def cert_der_sha256_all(pem: bytes | str) -> tuple[str, ...]:
+    """Lowercase SHA-256 hex digests for every valid PEM certificate block in *pem*."""
+    digests: list[str] = []
     for block in _pem_cert_blocks(pem):
         try:
             der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
-            if hashlib.sha256(der).hexdigest() in _KNOWN_CA_DER_SHA256:
-                return True
         except (ValueError, UnicodeDecodeError):
-            pass
-        try:
-            cert = x509.load_pem_x509_certificate(block)
-        except Exception:
-            # Recent cryptography rejects Mijia Root's trailing ASN.1 NULL parameter;
-            # fall back to OpenSSL's CA store verdict when x509 parsing raises.
-            try:
-                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                ctx.load_verify_locations(cadata=block.decode("ascii"))
-                if ctx.cert_store_stats().get("x509_ca", 0) > 0:
-                    return True
-            except Exception:
-                pass
             continue
-        try:
-            bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
-            if bc.ca:
-                return True
-        except x509.ExtensionNotFound:
-            continue
-        except Exception:
-            continue
-    return False
+        digests.append(hashlib.sha256(der).hexdigest())
+    return tuple(digests)
 
 
-def cert_der_sha256(pem: bytes) -> str:
-    """SHA-256 hex digest of the DER bytes of the first PEM certificate."""
-    blocks = _pem_cert_blocks(pem)
-    if not blocks:
-        raise ValueError("no PEM certificate found")
-    der = ssl.PEM_cert_to_DER_cert(blocks[0].decode("ascii"))
-    return hashlib.sha256(der).hexdigest()
+def cert_pins_for_bundle(bundle: CertBundle) -> frozenset[str]:
+    """Return all acceptable leaf SHA-256 pins when *bundle.ca_pem* uses leaf pinning."""
+    ca_blocks, leaf_blocks = _classify_cert_blocks(bundle.ca_pem)
+    if leaf_blocks:
+        return frozenset(cert_der_sha256_all(b"".join(leaf_blocks)))
+    if not ca_blocks:
+        return frozenset(cert_der_sha256_all(bundle.ca_pem))
+    return frozenset()
+
+
+def cert_der_sha256(pem: bytes | str) -> str:
+    """SHA-256 hex digest of the DER bytes of the first valid PEM certificate."""
+    for block in _pem_cert_blocks(pem):
+        try:
+            der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+            return hashlib.sha256(der).hexdigest()
+        except (ValueError, UnicodeDecodeError):
+            continue
+    raise ValueError("no PEM certificate found")
 
 
 def build_ssl_context_with_pin(bundle: CertBundle) -> tuple[ssl.SSLContext, str | None]:
     """Build client mTLS SSLContext plus optional pinned leaf SHA-256 fingerprint.
 
-    When ``bundle.ca_pem`` is a real CA (``BasicConstraints.ca=True``), OpenSSL
-    verifies the chain via ``CERT_REQUIRED`` and ``pin_sha256`` is ``None``.
-    When ``bundle.ca_pem`` is a TOFU-pinned leaf server certificate (no ``CA:TRUE``),
-    OpenSSL 3 rejects it as an invalid CA; we verify the peer via exact DER SHA-256
-    pinning in the transport immediately after handshake instead.
+    When ``bundle.ca_pem`` contains only usable CA certs, OpenSSL verifies the chain
+    via ``CERT_REQUIRED`` and ``pin_sha256`` is ``None``. When ``bundle.ca_pem``
+    contains leaf (or non-CA) certs — either alone or alongside partial/unrelated
+    CAs — we verify the peer via exact DER SHA-256 pinning after the TLS handshake.
     """
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = False
     pin_sha256: str | None = None
-    if is_ca_cert(bundle.ca_pem):
+    ca_blocks, leaf_blocks = _classify_cert_blocks(bundle.ca_pem)
+    if ca_blocks and not leaf_blocks:
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
-        cadata = bundle.ca_pem if isinstance(bundle.ca_pem, str) else bundle.ca_pem.decode("ascii")
+        cadata = b"".join(ca_blocks).decode("ascii")
         ctx.load_verify_locations(cadata=cadata)
     else:
-        pin_sha256 = cert_der_sha256(bundle.ca_pem)
+        target = leaf_blocks[0] if leaf_blocks else bundle.ca_pem
+        pin_sha256 = cert_der_sha256(target)
         ctx.verify_mode = ssl.CERT_NONE
     load_cert_chain_pem(ctx, bundle.cert_pem, bundle.key_pem, prefix="unihome-mips-")
     return ctx, pin_sha256

@@ -86,7 +86,7 @@ class MqttClient:
         user = self._user or None
         pw = (self._pw or None) if user else None
         try:
-            await self._s.open(self.host, self.port, ssl=self._ssl,
+            await self._s.open(self.host.strip("[]"), self.port, ssl=self._ssl,
                                server_hostname=self.host.strip("[]"),
                                timeout=self._connect_timeout, username=user, password=pw)
         except _n.ConnectRefused as exc:
