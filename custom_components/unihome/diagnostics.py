@@ -7,6 +7,7 @@ from free text and recent log lines.
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 from collections.abc import Iterable, Mapping
@@ -167,6 +168,9 @@ def redact(obj: Any) -> Any:
     return obj
 
 
+_UNSET = object()
+
+
 def _customizes(spec: Any, model: str) -> dict[str, Any] | None:
     if spec is None or not model:
         return None
@@ -179,6 +183,19 @@ def _customizes(spec: Any, model: str) -> dict[str, Any] | None:
                 "unmatched": rep.unmatched, "notes": rep.notes[:20]}
     except Exception as e:
         return {"error": type(e).__name__}
+
+
+async def _async_customizes(hass: Any, spec: Any, model: str) -> dict[str, Any] | None:
+    if spec is None or not model:
+        return None
+    from unihome.core.customizes.store import _shipped
+
+    if _shipped.cache_info().currsize == 0:
+        exec_job = getattr(hass, "async_add_executor_job", None)
+        if callable(exec_job):
+            return await exec_job(_customizes, spec, model)
+        return await asyncio.to_thread(_customizes, spec, model)
+    return _customizes(spec, model)
 
 
 def _spec_patch_summary(rt: Any) -> dict[str, Any] | None:
@@ -204,6 +221,7 @@ def _device_row(
     *,
     detail: bool = False,
     _route: Mapping[str, Any] | None = None,
+    _customizes_data: Any = _UNSET,
 ) -> dict[str, Any]:
     from .runtime import sw_version
 
@@ -241,7 +259,11 @@ def _device_row(
         # "key" is a secret name for redact(); entity keys are not secrets
         row["entity_list"] = [{("entity_key" if k == "key" else k): v for k, v in e.items()}
                               for e in rt.manager.entity_rows(did)]
-        row["customizes"] = _customizes(rt.hub.spec_for(did), info.model)
+        row["customizes"] = (
+            _customizes(rt.hub.spec_for(did), info.model)
+            if _customizes_data is _UNSET
+            else _customizes_data
+        )
         explain_fn = getattr(rt, "explain", None)
         if callable(explain_fn):
             row["explain"] = explain_fn(did)
@@ -341,7 +363,11 @@ async def async_get_device_diagnostics(
 
     for dom, did in getattr(device, "identifiers", set()):
         if dom == DOMAIN and rt.hub.device(did) is not None:
-            row = _device_row(rt, did, detail=True)
+            info = rt.hub.device(did)
+            customizes_data = await _async_customizes(
+                hass, rt.hub.spec_for(did), info.model if info is not None else ""
+            )
+            row = _device_row(rt, did, detail=True, _customizes_data=customizes_data)
             row["state"] = {f"{s}.{p}": v for (s, p), v in rt.hub.state(did).items()}
             return redact(row)
     return {}

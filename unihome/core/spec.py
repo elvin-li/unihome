@@ -107,6 +107,7 @@ class SpecProperty:
     value_list: tuple[ValueListItem, ...] = ()
     service_name: str = ""
     transform: dict[str, Any] | None = None     # read-side value fix from a spec patch (P1-3)
+    icon: str | None = None
 
     @property
     def name(self) -> str:
@@ -311,6 +312,8 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
     unit = d.get("unit")
     if unit in ("none", "") or not isinstance(unit, str):
         unit = None
+    raw_icon = d.get("x-unihome-icon")
+    icon = raw_icon.strip() if isinstance(raw_icon, str) and raw_icon.strip() else None
     return SpecProperty(
         siid=siid,
         piid=piid,
@@ -323,6 +326,7 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
         value_list=vl,
         service_name=sname,
         transform=dict(d["x-unihome-transform"]) if isinstance(d.get("x-unihome-transform"), dict) else None,
+        icon=icon,
     )
 
 
@@ -430,6 +434,7 @@ class SpecLoader:
         self._trans_failed: dict[str, float] = {}
         self._trans_inflight: dict[str, asyncio.Future[dict[str, dict[str, str]]]] = {}
         self._generation = 0
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     # -- public
 
@@ -439,6 +444,18 @@ class SpecLoader:
         self._specs[spec.type] = spec
         if model:
             self._model_urn[model] = spec.type
+        return spec
+
+    def prime(self, urn: str, doc: dict[str, Any], model: str | None = None) -> DeviceSpec:
+        """Register a synthesized spec document for ``urn`` (idempotent if already cached)."""
+        spec = self._specs.get(urn)
+        if spec is None:
+            if not doc.get("type"):
+                doc = {**doc, "type": urn}
+            spec = self._parse(doc)
+            self._specs[urn] = spec
+        if model:
+            self._model_urn.setdefault(model, urn)
         return spec
 
     def _parse(self, doc: dict[str, Any]) -> DeviceSpec:
@@ -460,6 +477,7 @@ class SpecLoader:
         return self._specs.get(urn)
 
     async def get(self, urn: str) -> DeviceSpec:
+        self._loop = asyncio.get_running_loop()
         spec = self._specs.get(urn)
         if spec is not None:
             return spec
@@ -487,6 +505,8 @@ class SpecLoader:
 
     async def urn_for_model(self, model: str) -> str:
         from unihome.core.customizes.catalog import bundled_model_urn, load_market_index
+
+        self._loop = asyncio.get_running_loop()
 
         urn = self._model_urn.get(model)
         if urn:
@@ -541,6 +561,7 @@ class SpecLoader:
         return pick_language(raw, lang)
 
     async def raw_translations(self, urn: str) -> dict[str, dict[str, str]]:
+        self._loop = asyncio.get_running_loop()
         if urn in self._trans:
             doc = self._trans.pop(urn)
             self._trans[urn] = doc
@@ -596,11 +617,7 @@ class SpecLoader:
             await asyncio.to_thread(_write_json, path, data)
         return data
 
-    def trim_caches(self) -> int:
-        """Release transient disk-backed caches (translations & full model index) to reduce RAM."""
-        from unihome.core.customizes.catalog import clear_market_index_cache
-
-        clear_market_index_cache()
+    def _reset_transient_caches(self, has_index: bool) -> int:
         if self._trans_failed:
             cutoff = time.time() - TRANSLATION_RETRY_S
             for u_old in [u_old for u_old, ts_old in self._trans_failed.items() if ts_old <= cutoff]:
@@ -609,12 +626,29 @@ class SpecLoader:
             return 0
         dropped = len(self._trans)
         self._trans.clear()
-        index_path = self._dir / "index.json"
-        if self._model_urn and index_path.is_file():
+        if self._model_urn and has_index:
             dropped += len(self._model_urn)
             self._model_urn.clear()
             self._index_loaded_at = None
         return dropped
+
+    def trim_caches(self) -> int:
+        """Release transient disk-backed caches (translations & full model index) to reduce RAM."""
+        from unihome.core.customizes.catalog import clear_market_index_cache
+
+        clear_market_index_cache()
+        has_index = bool(self._dir is not None and (self._dir / "index.json").is_file())
+        on_loop = False
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
+        if not on_loop and self._loop is not None and self._loop.is_running():
+            # Never mutate event-loop dicts from a worker thread; schedule reset on the loop.
+            self._loop.call_soon_threadsafe(self._reset_transient_caches, has_index)
+            return 0
+        return self._reset_transient_caches(has_index)
 
     async def forget(self, urn: str) -> None:
         """Drop the cached instance and translations of ``urn`` (memory and disk) so the next

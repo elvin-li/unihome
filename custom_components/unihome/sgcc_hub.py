@@ -31,6 +31,7 @@ from unihome.platforms.sgcc import (
     select_tariff,
     try_consume,
 )
+from unihome.platforms.sgcc.statistics import cost_statistic_id, usage_statistic_id
 
 _LOG = logging.getLogger(__name__)
 FRESH_HOURS_DEFAULT = 8
@@ -392,10 +393,16 @@ class SgccHub:
             ms = month_status(tariff, snap["daily"])
             bal = snap["balance"]
             latest_day = snap["daily"][-1] if snap["daily"] else {}
+            try:
+                usage_stat_id = usage_statistic_id(uid)
+                cost_stat_id = cost_statistic_id(uid)
+            except ValueError:
+                usage_stat_id = f"sgcc:electricity_usage_{uid}"
+                cost_stat_id = f"sgcc:electricity_cost_{uid}"
             accounts_out.append({
                 "tag": display_tag(uid),
-                "statistic_usage_id": f"sgcc:electricity_usage_{uid}",
-                "statistic_cost_id": f"sgcc:electricity_cost_{uid}",
+                "statistic_usage_id": usage_stat_id,
+                "statistic_cost_id": cost_stat_id,
                 "org_name": snap["meta"].get("org_name") or "",
                 "balance": bal.get("amount_due"),
                 "month_estimate": bal.get("month_estimate"),

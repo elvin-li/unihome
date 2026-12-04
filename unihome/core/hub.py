@@ -18,6 +18,7 @@ import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Protocol
 
 from unihome.core import bus as topics
@@ -62,6 +63,21 @@ _VIRTUAL_PROP_NAMES: dict[int, tuple[str, ...]] = {
     8: ("submersion-state", "water-leak"),
     9: ("smoke-status", "smoke-concentration", "status"),
 }
+
+# BleAdapter direct virtual readings (siid 2..5) -> semantic index in _VIRTUAL_PROP_NAMES.
+_BLE_TO_VIRTUAL_PIID: dict[tuple[int, int], int] = {
+    (2, 1): 1,   # temperature
+    (2, 2): 2,   # humidity
+    (2, 3): 4,   # illuminance
+    (3, 1): 3,   # battery
+    (4, 1): 5,   # contact
+    (4, 2): 6,   # motion
+    (5, 1): 7,   # no_motion
+}
+
+
+def _is_ble_source(source: Any) -> bool:
+    return source is TransportKind.BLE or source == "ble" or getattr(source, "value", None) == "ble" or str(source) == "ble"
 
 
 _PLACEHOLDER_MODEL_PREFIXES = _PLACEHOLDER_SPEC_PREFIXES
@@ -133,14 +149,20 @@ class Hub:
         self.overrides = overrides
         self.validate = validate
         self._devices: dict[str, DeviceRecord] = {}
+        self._device_infos: dict[str, DeviceInfo] = {}
+        self._devices_view: Mapping[str, DeviceInfo] | None = None
         self._state: dict[PropKey, PropValue] = {}
         self._did_values: dict[str, dict[tuple[int, int], Any]] = {}
+        self._write_ts: dict[tuple[str, int, int], float] = {}
+        self._push_ts: dict[tuple[str, int, int], float] = {}
         self._spec_tasks: dict[str, asyncio.Future] = {}
         self._dev_specs: dict[str, DeviceSpec] = {}
         self._virtual_index: dict[int, tuple[DeviceSpec, dict[int, tuple[int, int, Any]]]] = {}
+        self._bridging: set[PropKey] = set()
         self.spec_errors: dict[str, str] = {}      # did -> why its spec could not be resolved
         self.refresh_filter: Callable[[str, list[PropKey]], list[PropKey]] | None = None
         self._device_listeners: tuple[Callable[[DeviceInfo, bool], None], ...] = ()
+        self._spec_listeners: tuple[Callable[[str, DeviceSpec], None], ...] = ()
         self._unsubs: list[Callable[[], None]] = []
 
     # ------------------------------------------------------------ lifecycle
@@ -186,9 +208,28 @@ class Hub:
 
         return _unsub
 
+    def on_spec(self, cb: Callable[[str, DeviceSpec], None]) -> Callable[[], None]:
+        """``cb(did, spec)`` after a device's MIoT spec is resolved or set."""
+        self._spec_listeners = (*self._spec_listeners, cb)
+
+        def _unsub() -> None:
+            cur = self._spec_listeners
+            try:
+                idx = cur.index(cb)
+            except ValueError:
+                return
+            self._spec_listeners = cur[:idx] + cur[idx + 1:]
+
+        return _unsub
+
     @property
-    def devices(self) -> dict[str, DeviceInfo]:
-        return {did: r.info for did, r in self._devices.items()}
+    def devices(self) -> Mapping[str, DeviceInfo]:
+        view = self._devices_view
+        if view is None:
+            if len(self._device_infos) != len(self._devices):
+                self._device_infos = {did: r.info for did, r in self._devices.items()}
+            view = self._devices_view = MappingProxyType(dict(self._device_infos))
+        return view
 
     def device(self, did: str) -> DeviceInfo | None:
         r = self._devices.get(did)
@@ -225,6 +266,8 @@ class Hub:
             info = DeviceInfo(did=new.did, model=new.model)
             rec = DeviceRecord(info=info)
             self._devices[new.did] = rec
+            self._device_infos[new.did] = info
+            self._devices_view = None
             is_new, changed = True, True
         else:
             is_new, changed = False, False
@@ -313,9 +356,38 @@ class Hub:
                     _LOG.exception("device listener failed")
 
     def _on_prop(self, pv: Any) -> None:
-        if type(pv) is PropValue or isinstance(pv, PropValue):
-            if self._store(pv) and pv.key.siid == _VIRTUAL_SENSOR_SIID:
-                self._bridge_virtual_prop(pv)
+        if type(pv) is not PropValue and not isinstance(pv, PropValue):
+            return
+        key = pv.key
+        if key in self._bridging:
+            self._store(pv)
+            return
+        if key.siid == _VIRTUAL_SENSOR_SIID:
+            if self._store(pv):
+                self._bridge_virtual_prop(pv, key.piid)
+            return
+        if _is_ble_source(pv.source):
+            vpiid = _BLE_TO_VIRTUAL_PIID.get((key.siid, key.piid))
+            if vpiid is not None:
+                spec = self._dev_specs.get(key.did)
+                if spec is None:
+                    self._store(pv)
+                    return
+                if pv.code != 0:
+                    return
+                hit = self._virtual_target(spec, vpiid)
+                if hit is None:
+                    return
+                if (hit[0], hit[1]) == (key.siid, key.piid):
+                    self._store(pv)
+                else:
+                    self._bridge_virtual_prop(pv, vpiid)
+                return
+            if 2 <= key.siid <= 5:
+                spec = self._dev_specs.get(key.did)
+                if spec is not None and spec.prop(key.siid, key.piid) is not None:
+                    return
+        self._store(pv)
 
     def _virtual_target(self, spec: DeviceSpec, vpiid: int) -> tuple[int, int, Any] | None:
         sid = id(spec)
@@ -339,11 +411,11 @@ class Hub:
             idx = entry[1]
         return idx.get(vpiid)
 
-    def _bridge_virtual_prop(self, pv: PropValue) -> None:
+    def _bridge_virtual_prop(self, pv: PropValue, vpiid: int | None = None) -> None:
         spec = self._dev_specs.get(pv.key.did)
         if spec is None:
             return
-        hit = self._virtual_target(spec, pv.key.piid)
+        hit = self._virtual_target(spec, pv.key.piid if vpiid is None else vpiid)
         if hit is None:
             return
         siid, piid, prop = hit
@@ -352,29 +424,59 @@ class Hub:
             val = int(val)
         elif isinstance(val, int) and not isinstance(val, bool) and prop.is_bool:
             val = bool(val)
+        target_key = PropKey(pv.key.did, siid, piid)
         bridged = PropValue(
-            key=PropKey(pv.key.did, siid, piid),
+            key=target_key,
             value=val,
             code=0,
             ts=pv.ts,
             source=pv.source,
         )
-        self.bus.publish(topics.PROP, bridged)
+        self._bridging.add(target_key)
+        try:
+            self.bus.publish(topics.PROP, bridged)
+        finally:
+            self._bridging.discard(target_key)
 
     def _replay_virtual_props(self, did: str) -> None:
         dmap = self._did_values.get(did)
         if not dmap:
             return
-        vkeys = [PropKey(did, s, p) for (s, p) in dmap if s == _VIRTUAL_SENSOR_SIID]
-        for vk in vkeys:
+        spec = self._dev_specs.get(did)
+        vkeys: list[tuple[PropKey, int]] = []
+        for s, p in dmap:
+            if s == _VIRTUAL_SENSOR_SIID:
+                vkeys.append((PropKey(did, s, p), p))
+            elif 2 <= s <= 5:
+                vpiid = _BLE_TO_VIRTUAL_PIID.get((s, p))
+                if vpiid is not None:
+                    vkeys.append((PropKey(did, s, p), vpiid))
+        for vk, vpiid in vkeys:
             pv = self._state.get(vk)
-            if pv is not None and pv.code == 0:
-                self._bridge_virtual_prop(pv)
+            if pv is None or pv.code != 0:
+                continue
+            if vk.siid != _VIRTUAL_SENSOR_SIID:
+                if not _is_ble_source(pv.source):
+                    continue
+                hit = self._virtual_target(spec, vpiid) if spec is not None else None
+                if hit is None or (hit[0], hit[1]) != (vk.siid, vk.piid):
+                    self._state.pop(vk, None)
+                    dmap.pop((vk.siid, vk.piid), None)
+                    if hit is None:
+                        continue
+                elif (hit[0], hit[1]) == (vk.siid, vk.piid):
+                    continue
+            self._bridge_virtual_prop(pv, vpiid)
 
-    def _store(self, pv: PropValue) -> bool:
+    def _store(self, pv: PropValue, *, kind: str = "push") -> bool:
         if pv.code != 0:
             return False
         key = pv.key
+        k3 = (key.did, key.siid, key.piid)
+        if kind == "read":
+            w_ts = self._write_ts.get(k3)
+            if w_ts is not None and (time.monotonic() - w_ts) < 2.5:
+                return False
         cur = self._state.get(key)
         if cur is not None and cur.ts > pv.ts:
             return False  # out of order: keep the newer value
@@ -402,6 +504,10 @@ class Hub:
                         pv = dataclasses.replace(pv, value=decoded)
                     val = decoded
         self._state[key] = pv
+        if kind == "push":
+            prev_p = self._push_ts.get(k3)
+            if prev_p is None or pv.ts > prev_p:
+                self._push_ts[k3] = pv.ts
         dmap = self._did_values.get(key.did)
         if dmap is None:
             dmap = self._did_values[key.did] = {}
@@ -455,12 +561,21 @@ class Hub:
             info.urn = spec.type
         self._dev_specs[did] = spec
         self._replay_virtual_props(did)
+        self._emit_spec(did, spec)
         return spec
 
     def set_spec(self, did: str, spec: DeviceSpec) -> None:
         self._dev_specs[did] = spec
         self.spec_errors.pop(did, None)
         self._replay_virtual_props(did)
+        self._emit_spec(did, spec)
+
+    def _emit_spec(self, did: str, spec: DeviceSpec) -> None:
+        for cb in self._spec_listeners:
+            try:
+                cb(did, spec)
+            except Exception:
+                _LOG.exception("spec listener failed")
 
     def spec_for(self, did: str) -> DeviceSpec | None:
         return self._dev_specs.get(did)
@@ -508,7 +623,7 @@ class Hub:
                     if p is not None:
                         check_readable(p)
             for pv in await self.router.get_props(need):
-                self._store(pv)
+                self._store(pv, kind="read")
                 result[pv.key] = self._state.get(pv.key, pv) if pv.code == 0 else pv
         return [result.get(k) or PropValue(key=k, value=None, code=-1) for k in keys]
 
@@ -541,16 +656,23 @@ class Hub:
         t0 = time.monotonic()
         res = await self.router.set_props(out)
         sent = {pv.key: pv for pv in out}
+        now = time.monotonic()
         for r in res:
             if r.key not in sent:
                 continue
+            k3 = (r.key.did, r.key.siid, r.key.piid)
             if r.code == 0:
+                self._write_ts[k3] = now
                 val = r.value if r.value is not None else sent[r.key].value
-                self._store(PropValue(key=r.key, value=val, source=r.source))
+                self._store(PropValue(key=r.key, value=val, source=r.source, ts=now), kind="write")
             elif r.code == 1:
-                cur = self._state.get(r.key)
-                if cur is None or cur.ts < t0:
-                    self._store(PropValue(key=r.key, value=sent[r.key].value, source=r.source))
+                self._write_ts[k3] = now
+                p_ts = self._push_ts.get(k3)
+                if p_ts is None or p_ts < t0:
+                    self._store(
+                        PropValue(key=r.key, value=sent[r.key].value, source=r.source, ts=now),
+                        kind="write",
+                    )
         return res
 
     async def set(self, did: str, siid: int, piid: int, value: Any, *, clamp: bool = False) -> None:

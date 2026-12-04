@@ -82,6 +82,7 @@ class ZhongHongClient:
         self._send_lock = asyncio.Lock()
         self._last_cmd_ts: float | None = None
         self._acks: dict[bytes, asyncio.Future[None]] = {}
+        self._got_frame = asyncio.Event()
         self._rx = asyncio.Event()
         self.connected = False
         self.active_gateway = cfg.gateway_addr
@@ -92,7 +93,7 @@ class ZhongHongClient:
         self.probes = 0
         self.probe_failures = 0
         self.last_probe_rtt_ms: float | None = None
-        self.decoder = P.FrameReader(cfg.gateway_addr)
+        self.decoder = P.FrameReader(None)
 
     # -------------------------------------------------------------- lifecycle
 
@@ -158,19 +159,40 @@ class ZhongHongClient:
                                                 cfg.connect_timeout)
         self._reader, self._writer = reader, writer
         configure_tcp_socket(writer)
-        self.decoder = P.FrameReader(cfg.gateway_addr)
+        self.decoder = P.FrameReader(None)
         self.active_gateway = cfg.gateway_addr
+        self._got_frame.clear()
         self._last_cmd_ts = None
         self.sessions += 1
         self.probe_failures = 0
         self.last_rx = self._clock()
         self.connected = True
         self._on_state(True, "")
-        await self._write(P.query_bus(cfg.gateway_addr))
-        await self._write(P.query_all(cfg.gateway_addr))
+        await self._write(P.query_bus(self.active_gateway))
+        await self._write(P.query_all(self.active_gateway))
         reader_task = asyncio.ensure_future(self._read_loop(reader))
-        probe_task = asyncio.ensure_future(self._probe_loop())
+        probe_task: asyncio.Task[None] | None = None
+        wait_frame = asyncio.ensure_future(self._got_frame.wait())
+        first_wait = min(0.4, cfg.connect_timeout * 0.5)
         try:
+            done, _ = await asyncio.wait(
+                {reader_task, wait_frame},
+                timeout=first_wait,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if reader_task in done:
+                exc = reader_task.exception()
+                if exc is not None:
+                    raise exc
+                raise ConnectionError("zhonghong session ended")
+            if not done:
+                alt = 0 if self.active_gateway != 0 else 1
+                await self._write(P.query_bus(alt))
+                await self._write(P.query_all(alt))
+            wait_frame.cancel()
+            with contextlib.suppress(BaseException):
+                await wait_frame
+            probe_task = asyncio.ensure_future(self._probe_loop())
             done, _ = await asyncio.wait({reader_task, probe_task},
                                          return_when=asyncio.FIRST_COMPLETED)
             for t in done:
@@ -179,6 +201,10 @@ class ZhongHongClient:
                     raise exc
             raise ConnectionError("zhonghong session ended")
         finally:
+            if not wait_frame.done():
+                wait_frame.cancel()
+            with contextlib.suppress(BaseException):
+                await wait_frame
             await cancel_task(reader_task)
             await cancel_task(probe_task)
 
@@ -199,6 +225,9 @@ class ZhongHongClient:
             self._deliver(self.decoder.feed(chunk))
 
     def _deliver(self, frames: list[P.Frame]) -> None:
+        if frames:
+            self.active_gateway = frames[0].gateway
+            self._got_frame.set()
         for f in frames:
             self.frames += 1
             if f.function in P.CONTROL_FUNCTIONS:
@@ -220,7 +249,7 @@ class ZhongHongClient:
             sent = self._clock()
             self.probes += 1
             self._rx.clear()
-            await self._write(P.query_all(cfg.gateway_addr))
+            await self._write(P.query_all(self.active_gateway))
             try:
                 await asyncio.wait_for(self._rx.wait(), cfg.probe_timeout)
             except TimeoutError:
@@ -258,7 +287,7 @@ class ZhongHongClient:
         """
         if not self.connected or self._writer is None:
             raise ConnectionError("zhonghong gateway not connected")
-        frame = P.command(self.cfg.gateway_addr, function, value, outdoor, indoor)
+        frame = P.command(self.active_gateway, function, value, outdoor, indoor)
         loop = asyncio.get_running_loop()
         fut = self._acks.get(frame)
         if fut is None or fut.done():
@@ -277,7 +306,7 @@ class ZhongHongClient:
 
     async def query_unit(self, outdoor: int, indoor: int) -> None:
         """One status query for one unit (used only for a unit with no state yet)."""
-        await self._write(P.query_one(self.cfg.gateway_addr, outdoor, indoor))
+        await self._write(P.query_one(self.active_gateway, outdoor, indoor))
 
     def stats(self) -> dict[str, Any]:
         return {"sessions": self.sessions, "frames": self.frames, "probes": self.probes,

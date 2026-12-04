@@ -152,6 +152,14 @@ def device_info(gateway_key: str, outdoor: int, indoor: int, *, host: str = "",
 
 # ------------------------------------------------------------------ values
 
+def _room_temp(raw: int) -> float | None:
+    """Decode signed int8 room temperature, filtering sensor fault sentinels."""
+    val = raw - 256 if raw >= 0x80 else raw
+    if val < -40 or val > 100:
+        return None
+    return float(val)
+
+
 def status_values(st: P.UnitStatus) -> dict[tuple[int, int], Any]:
     """Property values a status record carries. Unknown mode/fan bytes become None."""
     return {
@@ -160,7 +168,7 @@ def status_values(st: P.UnitStatus) -> dict[tuple[int, int], Any]:
         TARGET: st.target if st.target else None,
         FAULT: st.error,
         FAN: st.fan if st.fan in _FAN_TEXT else None,
-        ROOM: float(st.room),
+        ROOM: _room_temp(st.room),
     }
 
 

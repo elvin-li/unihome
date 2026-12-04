@@ -169,10 +169,13 @@ def zhonghong_hub_row(
     live: Any = None
     snap: dict[str, Any] = {}
     for item in transports or ():
-        t = item[1] if isinstance(item, tuple) and len(item) == 2 else item
-        iid = str(getattr(getattr(t, "health", None), "instance_id", "") or "")
+        if isinstance(item, tuple) and len(item) == 2:
+            key_iid, t = str(item[0] or ""), item[1]
+        else:
+            key_iid, t = "", item
+        iid = str(getattr(getattr(t, "health", None), "instance_id", "") or key_iid or "")
         snap_fn = getattr(t, "snapshot", None)
-        if iid.startswith("zhonghong:") or callable(snap_fn):
+        if iid.startswith("zhonghong:") or type(t).__name__ == "ZhongHongTransport":
             if callable(snap_fn):
                 try:
                     res = snap_fn()

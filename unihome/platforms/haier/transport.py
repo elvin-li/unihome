@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 import logging
 import time
 from typing import Any
 
-from unihome.core.bus import AVAILABILITY, DEVICES, PROP, EventBus
+from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.transports.base import NotSupported, Transport, TransportError
 
-from .profiles import profile_for
+from .profiles import HaierProfile, profile_for, profile_spec_doc
 from .protocol import (
     MSG_HELLO,
     MSG_HELLO_ACK,
@@ -55,6 +55,24 @@ class _HaierDev:
     cfg: HaierLanConfig
     attrs: dict[str, Any] = field(default_factory=dict)
     online: bool | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def _prime_spec(loader: Any, prof: HaierProfile) -> None:
+    """Prime *loader* with the synthesized MIoT spec document for *prof* (no I/O)."""
+    if loader is None:
+        return
+    doc = profile_spec_doc(prof)
+    prime = getattr(loader, "prime", None)
+    if callable(prime):
+        prime(prof.urn, doc, model=prof.model)
+        return
+    cached = getattr(loader, "cached", None)
+    if callable(cached) and cached(prof.urn) is not None:
+        return
+    add = getattr(loader, "add", None)
+    if callable(add):
+        add(doc, model=prof.model)
 
 
 class HaierLanClient:
@@ -108,8 +126,13 @@ class HaierLanClient:
         spec = next((a for a in prof.attrs if a.key == attr), None)
         if spec is None or not spec.writable:
             raise NotSupported(f"haier attribute not writable: {attr}")
-        if spec.min_value is not None and isinstance(value, (int, float)):
-            value = max(spec.min_value, min(spec.max_value or value, float(value)))
+        if not isinstance(value, bool) and isinstance(value, (int, float)):
+            fval = float(value)
+            if spec.min_value is not None:
+                fval = max(spec.min_value, fval)
+            if spec.max_value is not None:
+                fval = min(spec.max_value, fval)
+            value = fval
         return await self._exchange(
             MSG_SET_REQ,
             build_command_payload({attr: value}, self.cfg.mac),
@@ -196,29 +219,47 @@ class HaierLanTransport(Transport):
 
     kind = TransportKind.MIIO_LAN
     supports_push = False
+    read_batch = 64
 
-    def __init__(self, bus: EventBus, configs: Iterable[HaierLanConfig] = ()) -> None:
+    def __init__(
+        self,
+        bus: EventBus,
+        configs: Iterable[HaierLanConfig] = (),
+        *,
+        spec_loader: Any = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         super().__init__(bus)
+        self._spec_loader = spec_loader
+        self._clock = clock
         self._devs: dict[str, _HaierDev] = {}
         for cfg in configs:
             did = f"haier:{cfg.mac or cfg.host}"
+            prof = profile_for(cfg.model)
             info = DeviceInfo(
                 did=did,
                 model=cfg.model,
-                name=cfg.name or profile_for(cfg.model).title,
+                name=cfg.name or prof.title,
+                urn=prof.urn,
                 ip=cfg.host,
                 mac=cfg.mac,
                 protocol="haier_lan",
+                extra={"manufacturer": "Haier"},
             )
             self._devs[did] = _HaierDev(info=info, cfg=cfg)
         self._started = False
 
     async def start(self) -> None:
         self._started = True
+        for dev in self._devs.values():
+            _prime_spec(self._spec_loader, profile_for(dev.cfg.model))
         self.health.state = "connected" if self._devs else "idle"
         self.health.connected = bool(self._devs)
         if self._devs:
-            self.bus.publish(DEVICES, (self.kind, [d.info for d in self._devs.values()]))
+            self.bus.publish(
+                DEVICES,
+                DevicesEvent(self.kind, [d.info for d in self._devs.values()], origin=self),
+            )
 
     async def stop(self) -> None:
         self._started = False
@@ -238,22 +279,28 @@ class HaierLanTransport(Transport):
             dev = self._devs.get(did)
             if dev is None:
                 raise NotSupported(f"haier: unknown device {did}")
-            client = HaierLanClient(dev.cfg)
-            try:
-                t0 = time.monotonic()
-                await client.connect()
-                attrs = await client.get_status()
-                self._record_rtt((time.monotonic() - t0) * 1000.0, alpha=1.0, preserve_existing=False, clock=time.time)
-                dev.attrs = attrs
-                by_did[did] = attrs
-                if dev.online is not True:
-                    dev.online = True
-                    self.bus.publish(AVAILABILITY, (did, True, self.kind))
-            except Exception as err:
-                self._record_error(err)
-                raise TransportError(str(err)) from err
-            finally:
-                await client.close()
+            async with dev.lock:
+                client = HaierLanClient(dev.cfg)
+                try:
+                    t0 = self._clock()
+                    await client.connect()
+                    attrs = await client.get_status()
+                    self._record_rtt(
+                        (self._clock() - t0) * 1000.0,
+                        alpha=1.0,
+                        preserve_existing=False,
+                        clock=self._clock,
+                    )
+                    dev.attrs = attrs
+                    by_did[did] = attrs
+                    if dev.online is not True:
+                        dev.online = True
+                        self.bus.publish(AVAILABILITY, AvailEvent(did, True, self.kind, origin=self))
+                except Exception as err:
+                    self._record_error(err)
+                    raise TransportError(str(err)) from err
+                finally:
+                    await client.close()
 
         out: list[PropValue] = []
         for k in keys_list:
@@ -261,10 +308,9 @@ class HaierLanTransport(Transport):
             prof = profile_for(dev.cfg.model)
             idx = k.piid - 1
             val = None
-            if 0 <= idx < len(prof.attrs):
+            if k.siid in (1, 2) and 0 <= idx < len(prof.attrs):
                 val = by_did[k.did].get(prof.attrs[idx].key)
             pv = PropValue(key=k, value=val, code=0, source=self.kind)
-            self.bus.publish(PROP, pv)
             out.append(pv)
         return out
 
@@ -277,8 +323,8 @@ class HaierLanTransport(Transport):
                 raise NotSupported(f"haier: unknown device {key.did}")
             prof = profile_for(dev.cfg.model)
             idx = key.piid - 1
-            if not (0 <= idx < len(prof.attrs)):
-                raise NotSupported(f"haier: invalid property index {key.piid}")
+            if key.siid not in (1, 2) or not (0 <= idx < len(prof.attrs)):
+                raise NotSupported(f"haier: invalid property index {key.siid}.{key.piid}")
             parsed.append((key, value, dev, prof.attrs[idx].key))
 
         by_did: dict[str, list[tuple[PropKey, Any, _HaierDev, str]]] = {}
@@ -288,22 +334,23 @@ class HaierLanTransport(Transport):
         results: dict[PropKey, PropValue] = {}
         for did, items in by_did.items():
             dev = self._devs[did]
-            client = HaierLanClient(dev.cfg)
-            try:
-                await client.connect()
-                for key, value, _, attr_name in items:
-                    await client.set_property(attr_name, value)
-                    dev.attrs[attr_name] = value
-                    pv = PropValue(key=key, value=value, code=0, source=self.kind)
-                    self.bus.publish(PROP, pv)
-                    results[key] = pv
-            except NotSupported:
-                raise
-            except Exception as err:
-                self._record_error(err)
-                raise TransportError(str(err)) from err
-            finally:
-                await client.close()
+            async with dev.lock:
+                client = HaierLanClient(dev.cfg)
+                try:
+                    await client.connect()
+                    for key, value, _, attr_name in items:
+                        await client.set_property(attr_name, value)
+                        dev.attrs[attr_name] = value
+                        pv = PropValue(key=key, value=value, code=0, source=self.kind)
+                        self.bus.publish(PROP, pv)
+                        results[key] = pv
+                except NotSupported:
+                    raise
+                except Exception as err:
+                    self._record_error(err)
+                    raise TransportError(str(err)) from err
+                finally:
+                    await client.close()
         return [results[key] for key, _, _, _ in parsed]
 
     async def call_action(self, call: ActionCall) -> Any:

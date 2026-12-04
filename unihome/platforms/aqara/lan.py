@@ -25,7 +25,7 @@ from typing import Any, Protocol
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
+from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.net.jsonwire import dumps_bytes, dumps_compact, loads_object
 from unihome.transports.base import NotSupported, Transport, TransportError
@@ -177,6 +177,7 @@ class AqaraLanTransport(Transport):
         self.token: str | None = None
         self._waiters: dict[tuple[str, str], list[asyncio.Future]] = {}
         self._started = False
+        self._ready = False
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -204,10 +205,12 @@ class AqaraLanTransport(Transport):
             raise
         self.health.connected = True
         self.health.state = "connected"
-        self.bus.publish(DEVICES, (self.kind, list(self.devices.values())))
+        self.bus.publish(DEVICES, DevicesEvent(self.kind, list(self.devices.values()), origin=self))
+        self._ready = True
 
     async def stop(self) -> None:
         self._started = False
+        self._ready = False
         for futs in self._waiters.values():
             for f in futs:
                 if not f.done():
@@ -355,8 +358,12 @@ class AqaraLanTransport(Transport):
             dev = DeviceInfo(did=did, model=full, parent_did=lan_did(self.hub_sid) if self.hub_sid else None,
                              protocol="zigbee", online=None, extra={"lan_sid": sid})
             self.devices[did] = dev
+            if self._ready:
+                self.bus.publish(DEVICES, DevicesEvent(self.kind, [dev], origin=self))
         elif full and not dev.model:
             dev.model = full
+            if self._ready:
+                self.bus.publish(DEVICES, DevicesEvent(self.kind, [dev], origin=self))
         return dev
 
     def _on_message(self, msg: dict[str, Any], addr: Addr) -> None:

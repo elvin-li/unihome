@@ -10,9 +10,9 @@ from unihome.core.types import TransportKind
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
-from .profiles import HAIER_PROFILES, profile_descriptors
+from .profiles import HAIER_PROFILES, profile_descriptors, profile_for, profile_spec_doc
 from .protocol import UHOME_PORT
-from .transport import HaierLanClient, HaierLanConfig, HaierLanTransport, probe_haier_lan
+from .transport import HaierLanClient, HaierLanConfig, HaierLanTransport, _prime_spec, probe_haier_lan
 
 __all__ = [
     "UHOME_PORT",
@@ -23,6 +23,7 @@ __all__ = [
     "platform",
     "probe_haier_lan",
     "profile_descriptors",
+    "profile_spec_doc",
 ]
 
 
@@ -67,6 +68,9 @@ class HaierPlatform(Platform):
             getter = getattr(providers, "haier_key", None)
             if callable(getter):
                 key = str(getter(host) or "")
+        loader = getattr(providers, "spec_loader", None) if providers is not None else None
+        if loader is None and isinstance(providers, Mapping):
+            loader = providers.get("spec_loader")
         cfg = HaierLanConfig(
             host=host,
             port=int(opts.get("port", UHOME_PORT)),
@@ -76,7 +80,8 @@ class HaierPlatform(Platform):
             name=str(opts.get("name") or ""),
             timeout=float(opts.get("timeout", 3.0)),
         )
-        return HaierLanTransport(bus, [cfg])
+        _prime_spec(loader, profile_for(cfg.model))
+        return HaierLanTransport(bus, [cfg], spec_loader=loader)
 
 
 platform = HaierPlatform()

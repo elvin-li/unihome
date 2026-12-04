@@ -166,7 +166,7 @@ class MqttClient(_n.MqttClient):
         return ctx
 
     async def _connect_once(self) -> None:
-        self._ssl = self._make_ssl()   # re-read the CA file on every connect
+        self._ssl = await asyncio.to_thread(self._make_ssl)   # re-read the CA file on every connect
         await super()._connect_once()
         _LOG.info("MQTT connected to %s:%s", self.host, self.port)
 
