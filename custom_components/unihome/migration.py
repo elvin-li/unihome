@@ -174,16 +174,24 @@ def _runtime_hints(hass: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         rt = getattr(entry, "runtime_data", None)
         if rt is not None and getattr(rt, "hub", None) is not None:
             try:
-                for info in rt.hub.devices():
+                devs = getattr(rt.hub, "devices", None)
+                items = devs() if callable(devs) else (devs.values() if isinstance(devs, Mapping) else devs or ())
+                for info in items:
                     dev_by_did[str(info.did)] = info
             except Exception:
                 pass
+        mgr = getattr(rt, "manager", None) if rt is not None else None
+        objs = getattr(mgr, "objects", None) if mgr is not None else None
+        if isinstance(objs, Mapping):
+            for uid, ent in objs.items():
+                if uid:
+                    ent_by_uid[str(uid)] = ent
         ents_map = getattr(getattr(hass, "config_entries", None), "entities", None)
         if isinstance(ents_map, Mapping):
             for ent in ents_map.get(entry.entry_id, []):
                 uid = getattr(ent, "unique_id", None)
                 if uid:
-                    ent_by_uid[str(uid)] = ent
+                    ent_by_uid.setdefault(str(uid), ent)
     return dev_by_did, ent_by_uid
 
 

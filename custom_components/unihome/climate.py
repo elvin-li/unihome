@@ -33,6 +33,9 @@ def hvac_for(description: str) -> HVACMode | None:
 
 class UniHomeClimate(UniHomeEntity, ClimateEntity):
     _enable_turn_on_off_backwards_compatibility = False
+    _mode_map: dict[HVACMode, Any] = {}
+    _attr_hvac_modes: list[HVACMode] = []
+    _swing_vlist: bool = False
 
     native_target_temperature = role_float_prop("target_temperature")
     native_current_temperature = role_float_prop("current_temperature")
@@ -51,14 +54,17 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             f |= ClimateEntityFeature.TARGET_TEMPERATURE
         if self.has("fan_level") and self.vlist("fan_level"):
             f |= ClimateEntityFeature.FAN_MODE
+        self._swing_vlist = bool(self.vlist("swing"))
         if self.has("swing"):
             f |= ClimateEntityFeature.SWING_MODE
-            self._attr_swing_modes = [SWING_ON, SWING_OFF]
+            self._attr_swing_modes = (
+                self.vlist_descriptions("swing") if self._swing_vlist else [SWING_ON, SWING_OFF]
+            )
         if self.has("on"):
             f |= ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
         self._attr_supported_features = f
         # HVAC mode -> MIoT mode value (first match wins)
-        self._mode_map: dict[HVACMode, Any] = {}
+        self._mode_map = {}
         for v, d in self.vlist("mode"):
             m = hvac_for(d)
             if m is not None and m not in self._mode_map:
@@ -78,10 +84,14 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
                     return m
         if self.has("on") and self.pv("on") is None:
             return None
+        if not self._attr_hvac_modes:
+            return None
         return next((m for m in self._attr_hvac_modes if m != HVACMode.OFF), None)
 
     @property
     def swing_mode(self) -> str | None:
+        if self._swing_vlist:
+            return self.pv_describe("swing")
         v = self.pv("swing")
         return None if v is None else (SWING_ON if v else SWING_OFF)
 
@@ -101,7 +111,10 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             await self.async_set_roles({"target_temperature": kwargs[ATTR_TEMPERATURE]})
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
-        await self.async_set_roles({"swing": swing_mode == SWING_ON})
+        if self._swing_vlist:
+            await self.async_set_roles({"swing": self.lookup("swing", swing_mode)})
+        else:
+            await self.async_set_roles({"swing": swing_mode == SWING_ON})
 
 
 alias_legacy_temperature_props(UniHomeClimate, ClimateEntity)

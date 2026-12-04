@@ -19,10 +19,9 @@ from ._platform_helpers import (
     make_platform_setup,
     role_bool_prop,
     role_describe_prop,
-    role_int_prop,
     role_vlist_prop,
 )
-from .entity import UniHomeEntity
+from .entity import UniHomeEntity, role_ref
 
 
 def to_ha_brightness(v: Any, lo: float, hi: float) -> int | None:
@@ -39,6 +38,12 @@ def from_ha_brightness(b: int, lo: float, hi: float) -> int:
 
 
 def int_to_rgb(v: Any) -> tuple[int, int, int] | None:
+    if isinstance(v, (tuple, list)) and len(v) == 3:
+        try:
+            r, g, b = (max(0, min(255, int(c))) for c in v)
+            return r, g, b
+        except (TypeError, ValueError):
+            return None
     try:
         n = int(v)
     except (TypeError, ValueError):
@@ -52,8 +57,14 @@ def rgb_to_int(rgb: tuple[int, int, int]) -> int:
 
 
 class UniHomeLight(UniHomeEntity, LightEntity):
+    _b_range: tuple[float, float] = (1.0, 100.0)
+    _last_mode: ColorMode = ColorMode.ONOFF
+    _ct_mired: bool = False
+    _ct_mired_range: tuple[int, int] = (153, 500)
+    _attr_min_color_temp_kelvin: int = 2700
+    _attr_max_color_temp_kelvin: int = 6500
+
     is_on = role_bool_prop("on")
-    color_temp_kelvin = role_int_prop("color_temp")
     effect_list = role_vlist_prop("mode")
     effect = role_describe_prop("mode")
     async_turn_off = const_role_method("on", False)
@@ -68,14 +79,44 @@ class UniHomeLight(UniHomeEntity, LightEntity):
         if self.has("color_temp"):
             modes.add(ColorMode.COLOR_TEMP)
             ct = o.get("color_temp_kelvin") or (2700, 6500)
-            self._attr_min_color_temp_kelvin = int(ct[0])
-            self._attr_max_color_temp_kelvin = int(ct[1])
+            unit = str(o.get("color_temp_unit") or "").strip().lower()
+            if not unit:
+                ref = role_ref(desc, "color_temp")
+                spec_for = getattr(getattr(rt, "hub", None), "spec_for", None)
+                spec = spec_for(self.did) if callable(spec_for) else None
+                prop = spec.prop(*ref) if (spec is not None and ref is not None) else None
+                unit = str(getattr(prop, "unit", "") or "").strip().lower()
+            lo, hi = int(ct[0]), int(ct[1])
+            if unit in ("mired", "mireds") or hi <= 1000:
+                self._ct_mired = True
+                lo = max(1, lo)
+                hi = max(lo, hi)
+                self._ct_mired_range = (lo, hi)
+                self._attr_min_color_temp_kelvin = round(1_000_000 / hi)
+                self._attr_max_color_temp_kelvin = round(1_000_000 / lo)
+            else:
+                self._ct_mired = False
+                self._attr_min_color_temp_kelvin = lo
+                self._attr_max_color_temp_kelvin = hi
         if not modes:
             modes.add(ColorMode.BRIGHTNESS if self.has("brightness") else ColorMode.ONOFF)
         self._attr_supported_color_modes = modes
         self._last_mode = ColorMode.COLOR_TEMP if ColorMode.COLOR_TEMP in modes else next(iter(modes))
         if self.has("mode") and self.vlist("mode"):
             self._attr_supported_features = LightEntityFeature.EFFECT
+
+    @property
+    def color_temp_kelvin(self) -> int | None:
+        v = self.pv("color_temp")
+        if v is None:
+            return None
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return None
+        if self._ct_mired:
+            return round(1_000_000 / n) if n > 0 else None
+        return n
 
     @property
     def brightness(self) -> int | None:
@@ -96,9 +137,15 @@ class UniHomeLight(UniHomeEntity, LightEntity):
         if ATTR_BRIGHTNESS in kwargs and self.has("brightness"):
             values["brightness"] = from_ha_brightness(kwargs[ATTR_BRIGHTNESS], *self._b_range)
         if ATTR_COLOR_TEMP_KELVIN in kwargs and self.has("color_temp"):
-            k = int(kwargs[ATTR_COLOR_TEMP_KELVIN])
-            values["color_temp"] = max(self._attr_min_color_temp_kelvin,
-                                       min(self._attr_max_color_temp_kelvin, k))
+            k = max(
+                self._attr_min_color_temp_kelvin,
+                min(self._attr_max_color_temp_kelvin, int(kwargs[ATTR_COLOR_TEMP_KELVIN])),
+            )
+            if self._ct_mired and k > 0:
+                lo_m, hi_m = self._ct_mired_range
+                values["color_temp"] = max(lo_m, min(hi_m, round(1_000_000 / k)))
+            else:
+                values["color_temp"] = k
             self._last_mode = ColorMode.COLOR_TEMP
         if ATTR_RGB_COLOR in kwargs and self.has("color"):
             values["color"] = rgb_to_int(kwargs[ATTR_RGB_COLOR])

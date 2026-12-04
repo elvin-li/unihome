@@ -110,81 +110,122 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     logging.getLogger("unihome").setLevel(str(options["log_level"]).upper())
 
     account = (data.get(INJECT_ACCOUNT) or _account)(hass, entry)
-    if not getattr(account, "client_id", True):
-        account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
-    allow_import = options[CONF_MODE] != MODE_LOCAL
-    transports_opt = options.get("transports") or {}
-    cloud_enabled = not all(
-        isinstance(transports_opt.get(k), Mapping) and transports_opt[k].get("enabled") is False
-        for k in ("cloud_http", "cloud_mqtt")
-    )
-    load_kw: dict[str, Any] = {}
-    if _accepts_kw(account.async_load, "auto_import"):
-        load_kw["auto_import"] = allow_import
-    if _accepts_kw(account.async_load, "allow_session"):
-        load_kw["allow_session"] = cloud_enabled
-    await account.async_load(**load_kw)
-    if options[CONF_MODE] == MODE_LOCAL and getattr(account, "api", None) is not None:
-        hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_MODE: MODE_CLOUD})
-        options[CONF_MODE] = MODE_CLOUD
-    # If auto-import brought the central hub's client_id (matching the imported cert CN), keep it
-    acc_cid = str(getattr(account, "client_id", "") or "")
-    if acc_cid and acc_cid != str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or ""):
-        update_entry_options(hass, entry, **{CONF_CENTRAL_CLIENT_ID: acc_cid})
-        options[CONF_CENTRAL_CLIENT_ID] = acc_cid
-    spec_loader = data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass)
-    from . import runtime as rt_mod
-
-    if rt_mod._INTEGRATION_VERSION is None:
-        exec_job = getattr(hass, "async_add_executor_job", None)
-        if callable(exec_job):
-            await exec_job(rt_mod.integration_version)
+    rt: UniHomeRuntime | None = None
     try:
-        config_dir = getattr(getattr(hass, "config", None), "config_dir", None)
-        providers = sa.make_providers(account=account, options=options, spec_loader=spec_loader,
-                                      config_dir=config_dir,
-                                      probe=data.get(INJECT_PROBE), hass=hass, entry=entry)
-        stack = await sa.build(factory, options, bus, providers, data.get(INJECT_STACK_PARTS),
-                               config_dir=config_dir)
-    except sa.StackUnavailable as e:
-        raise ConfigEntryNotReady(str(e)) from e
-    except ValueError as e:       # StackOptionsError: stored options are malformed
-        raise ConfigEntryNotReady(f"UniHome settings are invalid: {e}") from e
+        if not getattr(account, "client_id", True):
+            account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
+        allow_import = options[CONF_MODE] != MODE_LOCAL
+        transports_opt = options.get("transports") or {}
+        cloud_enabled = not all(
+            isinstance(transports_opt.get(k), Mapping) and transports_opt[k].get("enabled") is False
+            for k in ("cloud_http", "cloud_mqtt")
+        )
+        load_kw: dict[str, Any] = {}
+        if _accepts_kw(account.async_load, "auto_import"):
+            load_kw["auto_import"] = allow_import
+        if _accepts_kw(account.async_load, "allow_session"):
+            load_kw["allow_session"] = cloud_enabled
+        await account.async_load(**load_kw)
+        if options[CONF_MODE] == MODE_LOCAL and getattr(account, "api", None) is not None:
+            hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_MODE: MODE_CLOUD})
+            options[CONF_MODE] = MODE_CLOUD
+        # If auto-import brought the central hub's client_id (matching the imported cert CN), keep it
+        acc_cid = str(getattr(account, "client_id", "") or "")
+        if acc_cid and acc_cid != str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or ""):
+            update_entry_options(hass, entry, **{CONF_CENTRAL_CLIENT_ID: acc_cid})
+            options[CONF_CENTRAL_CLIENT_ID] = acc_cid
+        spec_loader = data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass)
+        from . import runtime as rt_mod
 
-    rt = UniHomeRuntime(hass, entry, stack, bus, account=account)
-    rt.start()
-    entry.runtime_data = rt
-    try:
-        await sa.maybe_await(stack.start())
-    except Exception as e:
-        await rt.async_stop()
-        raise ConfigEntryNotReady(f"UniHome stack failed to start: {type(e).__name__}") from e
+        if rt_mod._INTEGRATION_VERSION is None:
+            exec_job = getattr(hass, "async_add_executor_job", None)
+            if callable(exec_job):
+                await exec_job(rt_mod.integration_version)
+        try:
+            config_dir = getattr(getattr(hass, "config", None), "config_dir", None)
+            providers = sa.make_providers(account=account, options=options, spec_loader=spec_loader,
+                                          config_dir=config_dir,
+                                          probe=data.get(INJECT_PROBE), hass=hass, entry=entry)
+            parts = data.get(INJECT_STACK_PARTS)
+            ha_components = getattr(getattr(hass, "config", None), "components", ()) or ()
+            if "bluetooth" in ha_components:
+                import dataclasses
+                from unihome.ble import HaBluetoothSource
+                from unihome.stack import StackParts
 
-    from .migrate import async_migrate_unique_ids
+                def _ha_ble_src(adapter: Any) -> Any:
+                    return HaBluetoothSource(adapter, hass)
 
-    try:
-        await async_migrate_unique_ids(hass, entry)
-    except Exception:
-        _LOG.exception("unique id migration failed; entities keep their old ids")
-    rt.load_filters()
-    if callable(getattr(account, "start_cert_renewal", None)):
-        account.cert_listeners.append(lambda: _poke_central(stack))
-        account.start_cert_renewal()
+                if parts is None:
+                    parts = StackParts(ble_source_factory=_ha_ble_src)
+                elif getattr(parts, "ble_source_factory", None) is None and dataclasses.is_dataclass(parts):
+                    parts = dataclasses.replace(parts, ble_source_factory=_ha_ble_src)
+            stack = await sa.build(factory, options, bus, providers, parts,
+                                   config_dir=config_dir)
+        except sa.StackUnavailable as e:
+            raise ConfigEntryNotReady(str(e)) from e
+        except ValueError as e:       # StackOptionsError: stored options are malformed
+            raise ConfigEntryNotReady(f"UniHome settings are invalid: {e}") from e
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    await rt.async_add_all()
-    rt.apply_pins()
-    rt.start_polling()
-    from .ai_control import attach as attach_ai
+        rt = UniHomeRuntime(hass, entry, stack, bus, account=account)
+        rt.start()
+        entry.runtime_data = rt
+        try:
+            await sa.maybe_await(stack.start())
+        except Exception as e:
+            raise ConfigEntryNotReady(f"UniHome stack failed to start: {type(e).__name__}") from e
 
-    attach_ai(hass, rt)              # AI control: off by default, live settings
-    await _ensure_ai_agent(hass, entry, rt)
+        from .migrate import async_migrate_unique_ids
 
-    from .panel import async_register_panel
+        try:
+            await async_migrate_unique_ids(hass, entry)
+        except Exception:
+            _LOG.exception("unique id migration failed; entities keep their old ids")
+        rt.load_filters()
+        if callable(getattr(account, "start_cert_renewal", None)):
+            account.cert_listeners.append(lambda: _poke_central(stack))
+            account.start_cert_renewal()
 
-    await async_register_panel(hass)
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
-    return True
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await rt.async_add_all()
+        rt.apply_pins()
+        rt.start_polling()
+        from .ai_control import attach as attach_ai
+
+        attach_ai(hass, rt)              # AI control: off by default, live settings
+        await _ensure_ai_agent(hass, entry, rt)
+
+        from . import xiaoai_bridge
+
+        await xiaoai_bridge.async_attach(hass, rt)
+
+        from .panel import async_register_panel
+
+        await async_register_panel(hass)
+        entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+        return True
+    except BaseException:
+        if rt is not None:
+            try:
+                from . import xiaoai_bridge
+
+                await xiaoai_bridge.async_detach(hass, rt)
+            except Exception:
+                _LOG.debug("xiaoai cleanup after setup failure failed", exc_info=True)
+            try:
+                await rt.async_stop()
+            except Exception:
+                _LOG.debug("runtime cleanup after setup failure failed", exc_info=True)
+            if getattr(entry, "runtime_data", None) is rt:
+                entry.runtime_data = None
+        else:
+            close = getattr(account, "async_close", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:
+                    _LOG.debug("account cleanup after setup failure failed", exc_info=True)
+        raise
 
 
 async def _ensure_ai_agent(hass: HomeAssistant, entry: ConfigEntry, rt: Any) -> None:
@@ -224,11 +265,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None:
+        from . import xiaoai_bridge
+
+        await xiaoai_bridge.async_detach(hass, rt)
         ai = getattr(rt, "ai", None)
         if ai is not None:
             await ai.async_stop()
         await rt.async_stop()
         entry.runtime_data = None
+    if not any(
+        getattr(e, "runtime_data", None) is not None
+        for e in hass.config_entries.async_entries(DOMAIN)
+    ):
+        from unihome.core.customizes.store import set_user_customizes
+
+        set_user_customizes(None)
     from .panel import async_unregister_panel
 
     async_unregister_panel(hass)
@@ -267,6 +318,8 @@ async def async_remove_config_entry_device(
         if s.startswith("esphome:"):
             if s.split(":", 1)[1].strip().upper() in active_esphome:
                 return False
+        elif s.startswith("cloud_scenes_"):
+            return False
         elif s in active_dids:
             return False
     return True

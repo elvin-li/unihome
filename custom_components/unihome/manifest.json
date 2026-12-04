@@ -3,6 +3,7 @@
   "name": "UniHome",
   "after_dependencies": [
     "assist_pipeline",
+    "bluetooth",
     "conversation",
     "recorder"
   ],
