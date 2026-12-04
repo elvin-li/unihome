@@ -118,6 +118,22 @@ class _Dev:
         return self.dev_stamp + int(now - self.stamp_base) + 1
 
 
+@dataclass(eq=False)
+class _ChildDev:
+    info: DeviceInfo
+    parent_did: str
+    rpc_ok: int = 0
+    rpc_fails: int = 0
+    rpc_backoff_until: float = 0.0
+    rpc_unsupported: bool = False
+    rpc_unsupported_until: float = 0.0
+    batch_size: int = BATCH
+
+
+_CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.router.")
+_CHILD_UNSUPPORTED_CODES = frozenset((*METHOD_NOT_FOUND, -4001, -4004))
+
+
 def _loop_time() -> float:
     try:
         return asyncio.get_running_loop().time()
@@ -191,6 +207,9 @@ class MiioLanTransport(Transport):
         self.max_inflight = max(1, max_inflight)
         self.offline_after = max(1, offline_after)
         self._devs: dict[str, _Dev] = {}
+        self._children: dict[str, _ChildDev] = {}
+        self._configured_children: list[DeviceInfo] = []
+        self._pending_children: dict[str, list[DeviceInfo]] = {}
         self._excluded: set[str] = set()
         self._by_addr: dict[tuple[str, int], list[_Dev]] = {}
         self._by_did_int: dict[int, _Dev] = {}
@@ -216,6 +235,8 @@ class MiioLanTransport(Transport):
     def has_push(self, did: str) -> bool:
         """Push is live for this device right now (else it still needs polling)."""
         dev = self._devs.get(did)
+        if dev is None and did in self._children:
+            dev = self._devs.get(self._children[did].parent_did)
         return bool(dev is not None and dev.subscribed and dev.online is not False)
 
     # ------------------------------------------------------------ lifecycle
@@ -235,6 +256,9 @@ class MiioLanTransport(Transport):
         for info in self._configured:
             self.add_device(info)
         self._configured.clear()
+        for sub in self._configured_children:
+            self.add_subdevice(sub)
+        self._configured_children.clear()
         self.health.connected = True
         self.health.state = "connected"
         if self.subscribe:
@@ -327,6 +351,7 @@ class MiioLanTransport(Transport):
                     existing.ka_task is None or existing.ka_task.done()
                 ):
                     self._start_keepalive(existing)
+                self._attach_pending_children(info.did)
                 return True
             self.remove_device(info.did)
         elif info.did.isdigit():
@@ -345,6 +370,38 @@ class MiioLanTransport(Transport):
             self._by_did_int[int(info.did)] = dev
         if self.subscribe and info.did not in self._excluded:
             self._start_keepalive(dev)
+        self._attach_pending_children(info.did)
+        return True
+
+    def _attach_pending_children(self, parent_did: str) -> None:
+        for child in self._pending_children.pop(parent_did, ()):
+            self.add_subdevice(child)
+
+    def add_subdevice(self, info: DeviceInfo) -> bool:
+        """Register a child device reachable over its Wi-Fi gateway's miio MIoT RPC."""
+        if self._udp is None:
+            self._configured_children.append(info)
+            return True
+        if (
+            not info.parent_did
+            or info.did.startswith("blt.")
+            or (info.protocol or "").strip().lower() in ("ble", "bt", "mesh")
+            or info.did in self._devs
+        ):
+            return False
+        parent = self._devs.get(info.parent_did)
+        if parent is None:
+            pending = self._pending_children.setdefault(info.parent_did, [])
+            if all(existing.did != info.did for existing in pending):
+                pending.append(info)
+            return False
+        if (parent.info.model or "").strip().lower().startswith(_CHILD_UNSUPPORTED_GW_PREFIXES):
+            return False
+        existing_child = self._children.get(info.did)
+        if existing_child is not None and existing_child.parent_did == info.parent_did:
+            existing_child.info = info
+            return True
+        self._children[info.did] = _ChildDev(info=info, parent_did=info.parent_did)
         return True
 
     def _populate_legacy_map(self, dev: _Dev) -> None:
@@ -399,6 +456,10 @@ class MiioLanTransport(Transport):
     def remove_device(self, did: str) -> None:
         if did.isdigit():
             self._ip_missing.pop(int(did), None)
+        self._children.pop(did, None)
+        self._pending_children.pop(did, None)
+        for child_did in [c_did for c_did, c in self._children.items() if c.parent_did == did]:
+            del self._children[child_did]
         dev = self._devs.pop(did, None)
         if dev is not None:
             if did.isdigit():
@@ -501,15 +562,32 @@ class MiioLanTransport(Transport):
         for dev in self._devs.values():
             dev.info.online = dev.online
             out.append(dev.info)
+        for child in self._children.values():
+            parent = self._devs.get(child.parent_did)
+            if parent is not None:
+                child.info.online = parent.online
+                out.append(child.info)
         return out
 
     def can_reach(self, did: str) -> bool:
         if self._udp is None or did in self._excluded:
             return False
+        now = time.monotonic()
         dev = self._devs.get(did)
         if dev is None:
-            return False
-        now = time.monotonic()
+            child = self._children.get(did)
+            if child is None:
+                return False
+            if child.rpc_unsupported:
+                if child.rpc_unsupported_until and now >= child.rpc_unsupported_until:
+                    child.rpc_unsupported = False
+                    child.rpc_unsupported_until = 0.0
+                    child.rpc_fails = 0
+                else:
+                    return False
+            if child.rpc_backoff_until and now < child.rpc_backoff_until:
+                return False
+            return self.can_reach(child.parent_did)
         if dev.rpc_unsupported:
             if dev.rpc_unsupported_until and now >= dev.rpc_unsupported_until:
                 dev.rpc_unsupported = False
@@ -903,26 +981,92 @@ class MiioLanTransport(Transport):
         raise TransportError(f"miio {dev.info.did}: no reply ({last})")
 
     # ------------------------------------------------------------ MIoT
+    def _resolve_target(self, did: str) -> tuple[_Dev, _ChildDev | None]:
+        if self._udp is None or did in self._excluded:
+            raise NotSupported(f"miio: cannot reach {did}")
+        dev = self._devs.get(did)
+        if dev is not None:
+            return dev, None
+        child = self._children.get(did)
+        if child is not None:
+            parent = self._devs.get(child.parent_did)
+            if parent is not None and child.parent_did not in self._excluded:
+                return parent, child
+        raise NotSupported(f"miio: cannot reach {did}")
+
     def _devs_for(self, dids: Iterable[str]) -> dict[str, _Dev]:
         out = {}
         for did in dids:
-            dev = self._devs.get(did)
-            if dev is None or self._udp is None:
-                raise NotSupported(f"miio: cannot reach {did}")
+            dev, _ = self._resolve_target(did)
             out[did] = dev
         return out
 
+    def _park_child_unsupported(self, child: _ChildDev, parent: _Dev, reason: str) -> NotSupported:
+        child.rpc_unsupported = True
+        child.rpc_unsupported_until = time.monotonic() + 1800.0
+        _LOG.info("miio %s (via %s): child MIoT RPC unsupported (%s); parking for 30m",
+                  child.info.did, parent.info.did, reason)
+        return NotSupported(f"miio {child.info.did}: {reason}")
+
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
         keys = list(keys)
-        devs = self._devs_for({k.did for k in keys})
+        targets = {d: self._resolve_target(d) for d in {k.did for k in keys}}
         by_dev: dict[str, list[PropKey]] = {}
         for k in keys:
             by_dev.setdefault(k.did, []).append(k)
-        parts = await asyncio.gather(*(self._get_dev(devs[d], ks) for d, ks in by_dev.items()))
+        parts = await asyncio.gather(*(
+            (self._get_child(targets[d][0], targets[d][1], ks)
+             if targets[d][1] is not None else self._get_dev(targets[d][0], ks))
+            for d, ks in by_dev.items()
+        ))
         found: dict[PropKey, PropValue] = {}
         for part in parts:
             found.update(part)
         return [found[k] for k in keys]
+
+    async def _get_child(self, parent: _Dev, child: _ChildDev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
+        uniq = list(dict.fromkeys(keys))
+        if parent.legacy:
+            raise self._park_child_unsupported(child, parent, "parent is legacy")
+        step = max(1, child.batch_size)
+        chunks = [uniq[i:i + step] for i in range(0, len(uniq), step)]
+        out: dict[PropKey, PropValue] = {}
+        downsize_retried = False
+        tried_step_1 = False
+        target_did = child.info.did
+        while chunks:
+            chunk = chunks.pop(0)
+            params = [{"did": target_did, "siid": k.siid, "piid": k.piid} for k in chunk]
+            try:
+                result = await self._request(parent, "get_properties", params)
+            except MiioError as exc:
+                if exc.code in _CHILD_UNSUPPORTED_CODES:
+                    raise self._park_child_unsupported(child, parent, str(exc)) from exc
+                raise
+            except TransportError:
+                if not downsize_retried and len(chunk) > 1 and parent.last_hello is not None:
+                    downsize_retried = True
+                    new_step = 4 if len(chunk) > 4 else 1
+                    tried_step_1 = new_step == 1
+                    pending = [k for c in (chunk, *chunks) for k in c]
+                    chunks = [pending[i:i + new_step] for i in range(0, len(pending), new_step)]
+                    continue
+                child.rpc_fails += 1
+                if child.rpc_fails >= 3:
+                    child.rpc_backoff_until = time.monotonic() + capped_doubling(120.0, 1800.0, child.rpc_fails - 3)
+                raise
+            part = self._match(parent, chunk, result, with_value=True, target_did=target_did)
+            if child.rpc_ok == 0 and part and all(pv.code in (-4001, -4004, CODE_MISSING) for pv in part.values()):
+                raise self._park_child_unsupported(child, parent, "child returned only missing/unmapped codes")
+            if any(pv.code == 0 for pv in part.values()):
+                child.rpc_ok += 1
+                child.rpc_fails = 0
+                child.rpc_backoff_until = 0.0
+                child.rpc_unsupported = False
+            if tried_step_1:
+                child.batch_size = 1
+            out.update(part)
+        return out
 
     async def _get_dev(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
         """Batched ``get_properties``, 10 props per packet.
@@ -1013,7 +1157,7 @@ class MiioLanTransport(Transport):
         return self._match(dev, chunk, result, with_value=True)
 
     def _match(self, dev: _Dev, chunk: list[PropKey], result: Any,
-               *, with_value: bool) -> dict[PropKey, PropValue]:
+               *, with_value: bool, target_did: str | None = None) -> dict[PropKey, PropValue]:
         idx: dict[tuple[int, int], dict] = {}
         fallback_code: int | None = None
         if isinstance(result, dict):
@@ -1023,6 +1167,8 @@ class MiioLanTransport(Transport):
         elif isinstance(result, list):
             for item in result:
                 if not isinstance(item, dict):
+                    continue
+                if target_did is not None and "did" in item and str(item["did"]) != target_did:
                     continue
                 if "siid" in item and "piid" in item:
                     raw_s, raw_p = item["siid"], item["piid"]
@@ -1108,12 +1254,35 @@ class MiioLanTransport(Transport):
 
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
         values = list(values)
-        devs = self._devs_for({v.key.did for v in values})
+        targets = {d: self._resolve_target(d) for d in {v.key.did for v in values}}
         by_dev: dict[str, list[PropValue]] = {}
         for v in values:
             by_dev.setdefault(v.key.did, []).append(v)
 
-        async def one(dev: _Dev, vals: list[PropValue]) -> list[PropValue]:
+        async def one(target: tuple[_Dev, _ChildDev | None], vals: list[PropValue]) -> list[PropValue]:
+            dev, child = target
+            if child is not None:
+                if dev.legacy:
+                    raise self._park_child_unsupported(child, dev, "parent is legacy")
+                res: list[PropValue] = []
+                step = min(max(1, child.batch_size), _SET_BATCH)
+                for i in range(0, len(vals), step):
+                    chunk = vals[i:i + step]
+                    params = [{"did": child.info.did, "siid": v.key.siid, "piid": v.key.piid,
+                               "value": v.value} for v in chunk]
+                    try:
+                        result = await self._request(dev, "set_properties", params)
+                    except MiioError as exc:
+                        if exc.code in _CHILD_UNSUPPORTED_CODES:
+                            raise self._park_child_unsupported(child, dev, str(exc)) from exc
+                        raise
+                    got = self._match(dev, [v.key for v in chunk], result, with_value=False, target_did=child.info.did)
+                    for v in chunk:
+                        pv = got[v.key]
+                        res.append(PropValue(key=v.key, value=v.value,
+                                             code=0 if is_write_ok(pv.code) else pv.code,
+                                             source=self.kind))
+                return res
             await self._ensure_legacy_map(dev)
             if dev.legacy:
                 if dev.is_roborock:
@@ -1148,7 +1317,7 @@ class MiioLanTransport(Transport):
                                          source=self.kind))
             return res
 
-        parts = await asyncio.gather(*(one(devs[d], vs) for d, vs in by_dev.items()))
+        parts = await asyncio.gather(*(one(targets[d], vs) for d, vs in by_dev.items()))
         queue = {d: iter(p) for d, p in zip(by_dev, parts)}
         return [next(queue[v.key.did]) for v in values]
 
@@ -1174,20 +1343,22 @@ class MiioLanTransport(Transport):
         return _normalize_action_result(call.did, result)
 
     async def call_action(self, call: ActionCall) -> dict:
-        dev = self._devs_for([call.did])[call.did]
-        if dev.is_roborock and dev.legacy:
+        dev, child = self._resolve_target(call.did)
+        if child is None and dev.is_roborock and dev.legacy:
             return await self._call_roborock_action(dev, call)
         params = {"did": call.did, "siid": call.siid, "aiid": call.aiid, "in": list(call.params)}
         try:
             result = await self._request(dev, "action", params, retry=False)
         except MiioError as exc:
-            if exc.code in METHOD_NOT_FOUND and dev.is_roborock and dev.legacy is None:
+            if child is None and exc.code in METHOD_NOT_FOUND and dev.is_roborock and dev.legacy is None:
                 dev.legacy = True
                 return await self._call_roborock_action(dev, call)
+            if child is not None and exc.code in _CHILD_UNSUPPORTED_CODES:
+                raise self._park_child_unsupported(child, dev, str(exc)) from exc
             _raise_mapped_action_error(call.did, exc)
         if isinstance(result, dict):
             code = result.get("code")
-            if code in METHOD_NOT_FOUND and dev.is_roborock and dev.legacy is None:
+            if child is None and code in METHOD_NOT_FOUND and dev.is_roborock and dev.legacy is None:
                 dev.legacy = True
                 return await self._call_roborock_action(dev, call)
         return _normalize_action_result(call.did, result)

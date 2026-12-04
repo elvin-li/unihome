@@ -1802,11 +1802,14 @@ class UniHomeRuntime:
         primary = next((er for er in ent_rows if er.get("primary")), ent_rows[0] if ent_rows else None)
         dev_cat = (primary.get("platform") if primary else None) or ("gateway" if "gateway" in (info.model or "") else "other")
         dev_name, dev_room = self._reg_name_and_room(did, info, _dev_reg=_dev_reg, _area_reg=_area_reg)
+        extra = getattr(info, "extra", None) or {}
+        dev_home = str(extra.get("home") or extra.get("home_name") or "").strip() if isinstance(extra, Mapping) else ""
         row: dict[str, Any] = {
             "did": did,
             "name": dev_name,
             "model": info.model,
             "room": dev_room,
+            **({"home": dev_home} if dev_home else {}),
             "protocol": info.protocol,
             "online": self.available(did),
             "parent_did": info.parent_did,

@@ -85,6 +85,9 @@ const L = {
     disp_both: "双实体",
     disp_dead_zone: "死区阈值",
     disp_reverse: "反转方向",
+    disp_temp_sensor: "当前室温来源",
+    disp_temp_self: "跟随设备自身（默认）",
+    disp_temp_hint: "可绑定任意 HA 温度传感器作为空调当前室温；外部传感器不可用时自动回退。",
     tools_title: "规格与型号定制",
     spec_refresh: "刷新设备规格",
     customizes_btn: "型号定制规则",
@@ -114,6 +117,7 @@ const L = {
     info_title: "设备信息",
     did: "设备编号 (DID)",
     model: "设备型号",
+    home: "所属家庭",
     urn: "规格标识 (URN)",
     fw: "固件版本",
     protocol: "接入协议",
@@ -217,6 +221,9 @@ const L = {
     disp_both: "Both",
     disp_dead_zone: "Dead zone",
     disp_reverse: "Reverse direction",
+    disp_temp_sensor: "Room temperature sensor",
+    disp_temp_self: "Device built-in (default)",
+    disp_temp_hint: "Bind any HA temperature sensor for current temperature; falls back automatically if unavailable.",
     tools_title: "Spec & Model Customizes",
     spec_refresh: "Refresh MIoT Spec",
     customizes_btn: "Model Customizes",
@@ -246,6 +253,7 @@ const L = {
     info_title: "Device Info",
     did: "Device ID (DID)",
     model: "Model",
+    home: "Home",
     urn: "MIoT URN",
     fw: "Firmware",
     protocol: "Protocol",
@@ -571,8 +579,9 @@ const RGB_SWATCHES = [
 
 export const STYLES = `
 dialog.dev-dlg{padding:0;border:1px solid color-mix(in oklab,var(--uh-div) 88%,rgba(255,255,255,.16));border-radius:24px;background:var(--uh-s0);color:var(--primary-text-color);width:min(94vw,544px);max-width:544px;max-height:min(90dvh,860px);box-shadow:0 28px 72px -12px rgba(0,0,0,.38),0 4px 16px rgba(0,0,0,.14);margin:auto;overflow:hidden}
-dialog.dev-dlg[open]{display:flex;flex-direction:column;transition:opacity .2s ease,transform .22s cubic-bezier(.22,1,.36,1)}
-@starting-style{dialog.dev-dlg[open]{opacity:0;transform:translateY(10px) scale(.985)}}
+dialog.dev-dlg[open]{display:flex;flex-direction:column;opacity:1;transform:none;animation:uhDlgIn .18s cubic-bezier(.22,1,.36,1)}
+dialog.dev-dlg[open]:not(:modal){position:fixed;inset:0;z-index:9999;margin:auto}
+@keyframes uhDlgIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 dialog.dev-dlg:modal{overscroll-behavior:contain}
 dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px) saturate(1.16);overflow:hidden;overscroll-behavior:contain}
 .dlg-shell{--dlg-acc:var(--uh-pri);display:flex;flex-direction:column;flex:1;min-height:0;font-variant-numeric:tabular-nums}
@@ -664,11 +673,12 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px)
 .dev-val{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 @media (max-width:600px){
   dialog.dev-dlg{width:100vw;max-width:100vw;max-height:92dvh;margin:auto 0 0 0;border-radius:24px 24px 0 0}
+  dialog.dev-dlg[open]:not(:modal){inset:auto 0 0 0;margin:0}
   .dlg-grab{display:block}
   .mi-scenes{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bento-grid,.raw-grid{grid-template-columns:1fr}
 }
-@media (prefers-reduced-motion:reduce){dialog.dev-dlg[open],.mi-lamp-orb,.mi-curt-l,.mi-curt-r{transition:none !important}}
+@media (prefers-reduced-motion:reduce){dialog.dev-dlg[open],.mi-lamp-orb,.mi-curt-l,.mi-curt-r{transition:none !important;animation:none !important}}
 @media (forced-colors:active){
   dialog.dev-dlg,.mi-stage,.ios-group,.bento-tile,.dev-fold{border:1.5px solid CanvasText}
   .dev-tabs [role="tab"][aria-selected="true"]{color:Highlight}
@@ -1062,13 +1072,34 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
   return "";
 }
 
-function renderDispBlock(dev, s, esc, icon, isZh) {
+function renderDispBlock(dev, s, esc, icon, isZh, panel) {
   const ents = (dev.entities || []).filter((e) => e.display);
   if (!ents.length) return "";
   const attrs = (e, opt) => `data-ch="dispset" data-did="${esc(dev.did)}" data-key="${esc(e.key)}" data-opt="${opt}"`;
+  const tempUnits = new Set(["°C", "°F", "℃", "℉"]);
+  const tempChoices = (() => {
+    const states = (panel && panel._hass && panel._hass.states) || {};
+    const list = [];
+    for (const [eid, st] of Object.entries(states)) {
+      if (!eid.startsWith("sensor.") || !st) continue;
+      const a = st.attributes || {};
+      if (a.device_class !== "temperature" && !tempUnits.has(a.unit_of_measurement)) continue;
+      const fn = a.friendly_name || eid;
+      const valTxt = st.state != null && st.state !== "unknown" && st.state !== "unavailable"
+        ? ` (${st.state}${a.unit_of_measurement || ""})` : "";
+      list.push({ eid, label: `${fn}${valTxt}` });
+    }
+    return list.sort((a, b) => a.label.localeCompare(b.label, isZh ? "zh-CN" : "en"));
+  })();
   return `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.disp_title)}</div>
     ${ents.map((e) => {
       const v = e.display;
+      if (e.platform === "climate") {
+        const cur = v.temp_sensor || "";
+        const opts = cur && !tempChoices.some((x) => x.eid === cur)
+          ? [{ eid: cur, label: cur }, ...tempChoices] : tempChoices;
+        return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(s.disp_temp_sensor)}</b><small>${esc(cleanEntName(e, isZh))}</small></div><select ${attrs(e, "temp_sensor")} style="max-width:240px"><option value="">${esc(s.disp_temp_self)}</option>${opts.map((o) => `<option value="${esc(o.eid)}" ${cur === o.eid ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></div><small class="muted">${esc(s.disp_temp_hint)}</small></div>`;
+      }
       const ctl = e.platform === "binary_sensor"
         ? `<select ${attrs(e, "binary")}>${["bool", "text", "both"].map((m) => `<option value="${m}" ${v.binary === m ? "selected" : ""}>${esc(s["disp_" + m])}</option>`).join("")}</select>`
         : `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><label style="font-size:12.5px">${esc(s.disp_dead_zone)} <input type="number" min="0" max="5" value="${esc(v.dead_zone)}" ${attrs(e, "dead_zone")} style="width:60px">%</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px"><input type="checkbox" ${v.reverse ? "checked" : ""} ${attrs(e, "reverse")}>${esc(s.disp_reverse)}</label></div>`;
@@ -1185,7 +1216,7 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
       </div>
       ${d.raw_out ? `<pre>${esc(d.raw_out)}</pre>` : ""}
     </div></details>`;
-  const setBody = `${cfgGroup}${renderDispBlock(dev, s, esc, icon, isZh)}${toolsGroup}${rawFold}`;
+  const setBody = `${cfgGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}${toolsGroup}${rawFold}`;
 
   // 3. Status & Logs Tab
   const sensActive = sensEnts.filter((e) => !e.disabled);
@@ -1248,6 +1279,7 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
   const infoGroup = `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.info_title)}</div>
     <div class="ios-row"><div class="kv">
       <span>${esc(s.did)}</span><span><code>${esc(dev.did)}</code> <button type="button" class="btn sm" style="min-height:24px;padding:2px 8px;font-size:11.5px" data-a="lazy" data-mod="device" data-fn="copy_txt" data-txt="${esc(dev.did)}">${esc(s.copy)}</button></span>
+      ${dev.home ? `<span>${esc(s.home)}</span><span>${esc(dev.home)}</span>` : ""}
       <span>${esc(s.model)}</span><span>${specUrl ? `<a class="speclnk" href="${esc(specUrl)}" target="_blank" rel="noopener noreferrer"><code>${esc(dev.model)}</code> · ${esc(s.spec)} ↗</a>` : `<code>${esc(dev.model || "–")}</code>`}</span>
       ${dev.urn ? `<span>${esc(s.urn)}</span><span><code style="word-break:break-all">${esc(dev.urn)}</code></span>` : ""}
       ${dev.fw_version ? `<span>${esc(s.fw)}</span><span><code>${esc(dev.fw_version)}</code></span>` : ""}

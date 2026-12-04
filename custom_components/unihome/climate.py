@@ -1,10 +1,13 @@
 """Climate platform: air conditioners, heaters, thermostats."""
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
 from typing import Any
 
 from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
-from homeassistant.const import ATTR_TEMPERATURE
+from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
+from homeassistant.core import callback
 
 from ._platform_helpers import (
     alias_legacy_temperature_props,
@@ -16,6 +19,9 @@ from ._platform_helpers import (
     role_vlist_prop,
 )
 from .entity import UniHomeEntity, first_keyword
+
+_CELSIUS_UNITS = frozenset({str(UnitOfTemperature.CELSIUS), "°C", "℃", "C"})
+_FAHRENHEIT_UNITS = frozenset({str(UnitOfTemperature.FAHRENHEIT), "°F", "℉", "F"})
 
 _KEYWORDS: tuple[tuple[tuple[str, ...], HVACMode], ...] = (
     (("auto",), HVACMode.AUTO),
@@ -38,7 +44,6 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     _swing_vlist: bool = False
 
     native_target_temperature = role_float_prop("target_temperature")
-    native_current_temperature = role_float_prop("current_temperature")
     current_humidity = role_float_prop("current_humidity")
     fan_modes = role_vlist_prop("fan_level")
     fan_mode = role_describe_prop("fan_level")
@@ -47,6 +52,8 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     async_turn_off = const_role_method("on", False)
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        self._temp_sensor_id: str = ""
+        self._unsub_temp_sensor: Callable[[], None] | None = None
         super().__init__(rt, info, desc, use_device_name)
         self.init_temperature_range(ClimateEntity, desc, with_step=True)
         f = ClimateEntityFeature(0)
@@ -72,6 +79,91 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         modes = [HVACMode.OFF] if self.has("on") else []
         modes += list(self._mode_map) or [HVACMode.AUTO]
         self._attr_hvac_modes = modes
+
+    def _bound_temp_sensor(self) -> str:
+        rt = getattr(self, "rt", None)
+        display_fn = getattr(rt, "display", None)
+        if not callable(display_fn):
+            return ""
+        try:
+            opts = display_fn(self.unique_id, "climate")
+        except Exception:
+            return ""
+        return str((opts or {}).get("temp_sensor") or "").strip().lower()
+
+    def _native_unit(self) -> str:
+        unit = getattr(self, "_attr_native_temperature_unit", None) or getattr(self, "_attr_temperature_unit", None)
+        return str(unit or UnitOfTemperature.CELSIUS)
+
+    @property
+    def native_current_temperature(self) -> float | None:
+        bound = self._bound_temp_sensor()
+        hass = getattr(self, "hass", None)
+        states = getattr(hass, "states", None) if hass is not None else None
+        if bound and states is not None:
+            st = states.get(bound)
+            raw = getattr(st, "state", None) if st is not None else None
+            if raw not in (None, "", "unknown", "unavailable"):
+                try:
+                    val = float(raw)
+                except (TypeError, ValueError):
+                    val = math.nan
+                if math.isfinite(val):
+                    attrs = getattr(st, "attributes", None) or {}
+                    src_unit = str(attrs.get("unit_of_measurement") or "").strip()
+                    dst_unit = self._native_unit()
+                    if src_unit in _FAHRENHEIT_UNITS and dst_unit in _CELSIUS_UNITS:
+                        val = round((val - 32.0) * 5.0 / 9.0, 2)
+                    elif src_unit in _CELSIUS_UNITS and dst_unit in _FAHRENHEIT_UNITS:
+                        val = round(val * 9.0 / 5.0 + 32.0, 2)
+                    return val
+        return self.pv_float("current_temperature")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._sync_temp_sensor_listener()
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._unsub_temp_sensor_listener()
+        sup = getattr(super(), "async_will_remove_from_hass", None)
+        if callable(sup):
+            await sup()
+
+    @callback
+    def _on_push(self, kind: str, payload: Any = None) -> None:
+        if kind == "display":
+            self._sync_temp_sensor_listener()
+        super()._on_push(kind, payload)
+
+    def _unsub_temp_sensor_listener(self) -> None:
+        unsub = self._unsub_temp_sensor
+        self._unsub_temp_sensor = None
+        self._temp_sensor_id = ""
+        if callable(unsub):
+            unsub()
+
+    def _sync_temp_sensor_listener(self) -> None:
+        bound = self._bound_temp_sensor()
+        if bound == self._temp_sensor_id and (not bound or self._unsub_temp_sensor is not None):
+            return
+        self._unsub_temp_sensor_listener()
+        hass = getattr(self, "hass", None)
+        if not bound or hass is None:
+            return
+        try:
+            from homeassistant.helpers.event import async_track_state_change_event
+        except (ImportError, AttributeError):
+            return
+        try:
+            self._unsub_temp_sensor = async_track_state_change_event(hass, [bound], self._on_bound_temp_change)
+            self._temp_sensor_id = bound
+        except Exception:
+            self._unsub_temp_sensor = None
+            self._temp_sensor_id = ""
+
+    @callback
+    def _on_bound_temp_change(self, event: Any) -> None:
+        self.async_write_ha_state()
 
     @property
     def hvac_mode(self) -> HVACMode | None:

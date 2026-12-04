@@ -5,6 +5,19 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.25] - 2026-12-04
+
+### Fixed & Added
+
+* **External Room Temperature Sensor Binding for `climate` Entities (#62) (`display.py`, `climate.py`, `device-view.js`, `unihome-panel.js`)**:
+  - Added per-entity `temp_sensor` display option on `climate` entities (`Display & Sensor Tuning`), allowing IR air-conditioner companions and thermostats without native indoor sensors to bind any Home Assistant `sensor.*` temperature entity as `current_temperature` (with live state tracking, automatic °C/°F conversion, and graceful fallback when unavailable or unbound).
+* **Multi-Home Device Separation & Filtering (#63) (`runtime.py`, `unihome-panel.js`, `device-view.js`)**:
+  - Exposed Mi Home `home` on panel device rows and Device Info dialogs; added multi-home filter chips (with scoped room/category/status counts), `Home · Room` section headers when viewing all homes so identically named rooms in separate homes stay distinct, and a home selector in the Paths view.
+* **iOS Home Assistant App Device Dialog Tap & Modal Fix (`unihome-panel.js`, `device-view.js`)**:
+  - Moved `container-type: inline-size` from `:host` onto `.uh-shell` so iOS Safari/WKWebView layout containment no longer traps top-layer `<dialog.dev-dlg>` rendering, normalized `Text` node click targets, added `touch-action: manipulation`, replaced `@starting-style` `opacity: 0` with keyframe entry animation, and added `.setAttribute("open", "")` / `:not(:modal)` fallbacks.
+* **Local `miio_lan` Proxy Routing for Wi-Fi MIoT Gateway Sub-devices (`miio_lan/transport.py`, `miio_lan/push.py`, `miio_lan/__init__.py`, `stack.py`)**:
+  - Added sub-device proxy registration (`add_subdevice`) for child devices under Wi-Fi MIoT gateways/controllers (e.g. VRF/central AC controllers such as `090615.gateway.vrfgw`), forwarding `get_properties`, `set_properties`, `action`, and `properties_changed` uplinks over local LAN via the parent gateway using the child `did` while isolating unsupported-child errors without affecting `lumi.gateway.*` or `xiaomi.router.*` gateways.
+
 ## [0.1.24] - 2026-12-04
 
 ### Fixed & Added

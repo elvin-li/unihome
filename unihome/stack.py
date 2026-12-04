@@ -107,6 +107,26 @@ def _miio_lan_candidates(raw_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:
         out.append(d)
     return out
 
+
+_CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.router.")
+
+
+def _miio_lan_subdevices(raw_devs: Iterable[DeviceInfo], parent_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:
+    """Sub-devices behind non-gateway/router Wi-Fi MIoT parents (e.g. VRF AC controllers)."""
+    parent_dids = {
+        d.did for d in parent_devs
+        if not (d.model or "").strip().lower().startswith(_CHILD_UNSUPPORTED_GW_PREFIXES)
+    }
+    if not parent_dids:
+        return []
+    return [
+        d for d in raw_devs
+        if d.parent_did in parent_dids
+        and d.did not in parent_dids
+        and not d.did.startswith("blt.")
+        and (d.protocol or "").strip().lower() not in ("ble", "bt", "mesh")
+    ]
+
 CENTRAL_SERVICE = "_miot-central._tcp.local."
 DEFAULT_XIAOMIHUB_HOST = "127.0.0.1"
 DEFAULT_XIAOMIHUB_PORT = 1883
@@ -522,18 +542,22 @@ class Stack:
         p, o = self.providers, self.options
         if kind is TransportKind.MIIO_LAN:
             devs: dict[str, DeviceInfo] = {}
+            subs: list[DeviceInfo] = []
             if p.tokens is not None:
                 from unihome.core.customizes import miio2miot
 
                 if miio2miot._data.cache_info().currsize == 0:
                     await asyncio.to_thread(miio2miot._data)
-                for d in _miio_lan_candidates(p.tokens.devices() or ()):
+                raw_all = list(p.tokens.devices() or ())
+                for d in _miio_lan_candidates(raw_all):
                     devs[d.did] = d
+                subs = _miio_lan_subdevices(raw_all, devs.values())
             for raw in o["miio_devices"]:
                 d = _device_from_dict(raw)
                 devs[d.did] = d
             if devs:
-                return True, f"{len(devs)} device(s) with ip and token", {}, list(devs.values())
+                extra = {"subdevices": subs} if subs else {}
+                return True, f"{len(devs)} device(s) with ip and token", extra, list(devs.values())
             return False, "no device with ip and token known", {}, []
         if kind in (TransportKind.CLOUD_HTTP, TransportKind.CLOUD_MQTT):
             session = p.tokens.cloud() if p.tokens is not None else None
@@ -715,12 +739,18 @@ class Stack:
 
             if miio2miot._data.cache_info().currsize == 0:
                 await asyncio.to_thread(miio2miot._data)
-            fresh = _miio_lan_candidates(tokens.devices() or ())
+            raw_all = list(tokens.devices() or ())
+            fresh = _miio_lan_candidates(raw_all)
+            subs = _miio_lan_subdevices(raw_all, fresh)
             for t in self.transports:
                 add = getattr(t, "add_device", None)
                 if t.kind is TransportKind.MIIO_LAN and callable(add):
                     for d in fresh:
                         add(d)
+                    add_sub = getattr(t, "add_subdevice", None)
+                    if callable(add_sub):
+                        for s in subs:
+                            add_sub(s)
         return await self.rescan()
 
     async def _build_all(self, *, only_new: bool) -> list[Any]:

@@ -133,8 +133,9 @@ def parse_uplink(did: str, msg: dict, kind: TransportKind) -> tuple[list[PropVal
         for p in params:
             if not isinstance(p, dict) or "siid" not in p or "piid" not in p or "value" not in p:
                 continue
+            item_did = str(p.get("did") or did)
             try:
-                key = PropKey(did, int(p["siid"]), int(p["piid"]))
+                key = PropKey(item_did, int(p["siid"]), int(p["piid"]))
             except (TypeError, ValueError, OverflowError):   # JSON allows Infinity
                 continue
             props.append(PropValue(key=key, value=p["value"], source=kind))
@@ -143,8 +144,9 @@ def parse_uplink(did: str, msg: dict, kind: TransportKind) -> tuple[list[PropVal
             siid, eiid = int(params["siid"]), int(params["eiid"])
         except (KeyError, TypeError, ValueError, OverflowError):
             return props, events
+        ev_did = str(params.get("did") or did)
         args = params.get("arguments")
-        events.append(Event(did=did, siid=siid, eiid=eiid,
+        events.append(Event(did=ev_did, siid=siid, eiid=eiid,
                             args=args if isinstance(args, list) else [], source=kind))
     return props, events
 

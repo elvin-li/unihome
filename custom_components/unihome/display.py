@@ -8,9 +8,12 @@ Stored in the entry options as ``display = {unique_id: {...}}``:
 * covers: ``{"dead_zone": 0..5, "reverse": bool}``. Positions within ``dead_zone`` percent of an
   end read as fully closed / open; ``reverse`` swaps open and closed for motors mounted the other
   way round. Defaults 0 and false.
+* climate: ``{"temp_sensor": entity_id}``. Optional external temperature sensor entity id to use
+  as ``current_temperature`` (for AC companions without an indoor temp probe). Defaults ``""``.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -18,10 +21,12 @@ BINARY_MODES = ("bool", "text", "both")
 MAX_DEAD_ZONE = 5
 MAX_ENTRIES = 5000
 TEXT_SUFFIX = "_text"
+_ENTITY_ID_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 
 DEFAULTS: dict[str, dict[str, Any]] = {
     "binary_sensor": {"binary": "bool"},
     "cover": {"dead_zone": 0, "reverse": False},
+    "climate": {"temp_sensor": ""},
 }
 
 
@@ -53,6 +58,14 @@ def normalize_one(platform: str, body: Any) -> dict[str, Any]:
         if not isinstance(body["reverse"], bool):
             raise DisplayError("reverse must be true or false")
         out["reverse"] = body["reverse"]
+    if "temp_sensor" in body:
+        raw_eid = body["temp_sensor"]
+        if not isinstance(raw_eid, str):
+            raise DisplayError("temp_sensor must be an entity_id string")
+        val = raw_eid.strip().lower()
+        if val and (len(val) > 255 or not _ENTITY_ID_RE.fullmatch(val)):
+            raise DisplayError("temp_sensor must be a valid entity_id")
+        out["temp_sensor"] = val
     return {k: v for k, v in out.items() if DEFAULTS[platform][k] != v}
 
 
