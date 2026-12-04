@@ -1,0 +1,225 @@
+"""Home Assistant sensor entities for State Grid (SGCC / 95598) accounts."""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.core import callback
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity import Entity
+
+from .const import DOMAIN
+from .entity import coerce_device_class
+
+_LOG = logging.getLogger(__name__)
+
+# (metric, name, unit, device_class_name, state_class_attr, icon)
+_SGCC_METRICS: tuple[tuple[str, str, str | None, str | None, str | None, str], ...] = (
+    ("balance", "Electricity Balance", "CNY", "monetary", None, "mdi:cash"),
+    ("last_day_usage", "Last Day Usage", "kWh", "energy", "TOTAL", "mdi:flash"),
+    ("month_usage", "Monthly Usage", "kWh", "energy", "TOTAL", "mdi:lightning-bolt"),
+    ("month_cost", "Monthly Cost", "CNY", "monetary", "TOTAL", "mdi:currency-cny"),
+    ("month_estimate", "Estimated Monthly Bill", "CNY", "monetary", None, "mdi:calculator"),
+    ("tier", "Current Tariff Tier", None, None, None, "mdi:stairs"),
+)
+
+
+class UniHomeSgccSensor(SensorEntity):
+    """One State Grid (SGCC) metric exposed as a native HA sensor entity."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    def __init__(
+        self,
+        bridge: SgccSensorBridge,
+        uid: str,
+        metric: str,
+        label: str,
+        unit: str | None,
+        device_class_name: str | None,
+        state_class_attr: str | None,
+        icon: str,
+    ) -> None:
+        self._bridge = bridge
+        self._uid = uid
+        self._metric = metric
+        self._attr_unique_id = f"sgcc_{uid}_{metric}"
+        self._attr_name = label
+        self._attr_icon = icon
+        self._attr_native_unit_of_measurement = unit
+        self._attr_device_class = coerce_device_class(SensorDeviceClass, device_class_name) if device_class_name else None
+        self._attr_state_class = getattr(SensorStateClass, state_class_attr, None) if state_class_attr else None
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        rec = self._bridge.record(self._uid) or {}
+        tag = str(rec.get("tag") or self._uid[-4:])
+        org = str(rec.get("org_name") or "").strip()
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"sgcc:{self._uid}")},
+            name=f"State Grid ({tag})",
+            manufacturer="State Grid (SGCC)",
+            model=org or "95598",
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._bridge.record(self._uid) is not None
+
+    @property
+    def native_value(self) -> Any:
+        rec = self._bridge.record(self._uid)
+        if not rec:
+            return None
+        month = rec.get("month") or {}
+        if self._metric == "balance":
+            return rec.get("balance")
+        if self._metric == "last_day_usage":
+            return rec.get("last_day_usage")
+        if self._metric == "month_usage":
+            return month.get("usage")
+        if self._metric == "month_cost":
+            return month.get("cost")
+        if self._metric == "month_estimate":
+            return rec.get("month_estimate")
+        if self._metric == "tier":
+            return month.get("tier_name")
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        rec = self._bridge.record(self._uid)
+        if not rec:
+            return None
+        month = rec.get("month") or {}
+        bal = rec.get("balance_detail") or {}
+        if self._metric == "balance":
+            return {
+                k: v
+                for k, v in {
+                    "as_of": bal.get("as_of"),
+                    "prepay_balance": bal.get("prepay_balance"),
+                    "history_owe": bal.get("history_owe"),
+                    "penalty": bal.get("penalty"),
+                    "statistic_usage_id": rec.get("statistic_usage_id"),
+                    "statistic_cost_id": rec.get("statistic_cost_id"),
+                    "synced_at": rec.get("synced_at"),
+                }.items()
+                if v is not None
+            }
+        if self._metric == "last_day_usage":
+            date = rec.get("last_day_date")
+            return {"last_day_date": date} if date is not None else None
+        if self._metric == "month_usage":
+            return {
+                k: month.get(k)
+                for k in ("month", "days_covered", "projected_usage", "period_usage")
+                if month.get(k) is not None
+            }
+        if self._metric == "month_cost":
+            return {
+                k: month.get(k)
+                for k in ("month", "avg_price", "projected_cost", "period_cost")
+                if month.get(k) is not None
+            }
+        if self._metric == "month_estimate":
+            return {
+                k: month.get(k)
+                for k in ("month", "projected_cost")
+                if month.get(k) is not None
+            }
+        if self._metric == "tier":
+            return {
+                k: month.get(k)
+                for k in ("tier", "tier_limit", "to_next_tier", "tariff", "prices")
+                if month.get(k) is not None
+            }
+        return None
+
+    @callback
+    def notify_state(self) -> None:
+        if getattr(self, "hass", None) is not None:
+            self.async_write_ha_state()
+
+
+class SgccSensorBridge:
+    """Manages native HA sensor entities backed by :class:`SgccHub` snapshots."""
+
+    def __init__(
+        self,
+        hub: Any,
+        async_add_entities: Callable[[list[Entity]], None],
+        initial_records: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        self._hub = hub
+        self._add_entities = async_add_entities
+        self._records: dict[str, dict[str, Any]] = dict(initial_records or {})
+        self._entities: dict[str, list[UniHomeSgccSensor]] = {}
+        self._unsub = hub.add_listener(self._on_sync)
+        self._ensure_entities(self._records)
+
+    def record(self, uid: str) -> dict[str, Any] | None:
+        return self._records.get(uid)
+
+    def _ensure_entities(self, records: dict[str, dict[str, Any]]) -> list[Entity]:
+        to_add: list[Entity] = []
+        for uid in sorted(records):
+            if uid in self._entities:
+                continue
+            ents = [
+                UniHomeSgccSensor(self, uid, metric, label, unit, dc, sc, icon)
+                for metric, label, unit, dc, sc, icon in _SGCC_METRICS
+            ]
+            self._entities[uid] = ents
+            to_add.extend(ents)
+        if to_add:
+            self._add_entities(to_add)
+        return to_add
+
+    @callback
+    def _on_sync(self) -> None:
+        hass = getattr(self._hub, "hass", None)
+        async_task = getattr(hass, "async_create_task", None)
+        if callable(async_task):
+            async_task(self.async_refresh())
+
+    async def async_refresh(self) -> None:
+        try:
+            records = await self._hub._run_blocking(self._hub.account_records)
+        except Exception:
+            _LOG.debug("sgcc sensor refresh failed", exc_info=True)
+            return
+        self._records = dict(records or {})
+        self._ensure_entities(self._records)
+        for ents in self._entities.values():
+            for ent in ents:
+                ent.notify_state()
+
+    def close(self) -> None:
+        if callable(self._unsub):
+            self._unsub()
+            self._unsub = None
+
+
+async def async_setup_sgcc_sensors(
+    hass: Any,
+    entry: Any,
+    async_add_entities: Callable[[list[Entity]], None],
+) -> SgccSensorBridge | None:
+    """Create SGCC entities for cached accounts and track future SGCC syncs."""
+    rt = getattr(entry, "runtime_data", None) or (getattr(hass, "data", None) or {}).get(DOMAIN, {}).get(
+        getattr(entry, "entry_id", None)
+    )
+    sgcc = getattr(rt, "sgcc", None)
+    if sgcc is None:
+        return None
+    try:
+        records = await sgcc._run_blocking(sgcc.account_records)
+    except Exception:
+        records = {}
+    bridge = SgccSensorBridge(sgcc, async_add_entities, initial_records=records)
+    rt.sgcc_bridge = bridge
+    return bridge

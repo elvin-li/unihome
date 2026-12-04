@@ -115,10 +115,28 @@ class SgccHub:
         self._stats_importer = stats_importer
         self._task: asyncio.Task[None] | None = None
         self._sync_lock = asyncio.Lock()
+        self._listeners: list[Callable[[], None]] = []
         self.last_error = ""
         self.last_sync_at = 0.0
         self._meta_loaded = False
         self.cooldown_until = 0.0
+
+    def add_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
+        """Register a sync completion listener and return an unsubscribe callback."""
+        self._listeners.append(cb)
+
+        def _unsub() -> None:
+            with contextlib.suppress(ValueError):
+                self._listeners.remove(cb)
+
+        return _unsub
+
+    def _notify_listeners(self) -> None:
+        for cb in list(self._listeners):
+            try:
+                cb()
+            except Exception:
+                _LOG.debug("sgcc listener callback failed", exc_info=True)
 
     async def _run_blocking(self, fn: Callable[..., Any], *args: Any) -> Any:
         exec_job = getattr(self.hass, "async_add_executor_job", None)
@@ -152,6 +170,7 @@ class SgccHub:
             self._task = bg(self._loop(), name="unihome_sgcc_sync")
 
     async def async_close(self) -> None:
+        self._listeners.clear()
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
@@ -369,12 +388,55 @@ class SgccHub:
                 self.last_sync_at,
             )
             imported = self._publish_statistics(series_list)
+            self._notify_listeners()
             return {
                 "skipped": False,
                 "accounts": len(account_ids),
                 "imported_series": imported,
                 "status": status,
             }
+
+    def _build_account_record(self, uid: str, override: str) -> dict[str, Any]:
+        snap = self._store.account_snapshot(uid)
+        base_t = select_tariff(snap["meta"], snap["months"], override=override)
+        tariff, _rep = calibrate(base_t, snap["daily"], snap["months"])
+        ms = month_status(tariff, snap["daily"])
+        bal = dict(snap["balance"] or {})
+        latest_day = snap["daily"][-1] if snap["daily"] else {}
+        try:
+            usage_stat_id = usage_statistic_id(uid)
+            cost_stat_id = cost_statistic_id(uid)
+        except ValueError:
+            usage_stat_id = f"sgcc:electricity_usage_{uid}"
+            cost_stat_id = f"sgcc:electricity_cost_{uid}"
+        balance_val = bal.get("amount_due")
+        if balance_val is None:
+            balance_val = bal.get("prepay_balance")
+        estimate_val = bal.get("month_estimate")
+        if estimate_val is None:
+            estimate_val = ms.get("projected_cost")
+        return {
+            "uid": uid,
+            "tag": display_tag(uid),
+            "statistic_usage_id": usage_stat_id,
+            "statistic_cost_id": cost_stat_id,
+            "org_name": snap["meta"].get("org_name") or "",
+            "balance": balance_val,
+            "raw_amount_due": bal.get("amount_due"),
+            "raw_month_estimate": bal.get("month_estimate"),
+            "balance_detail": bal,
+            "month_estimate": estimate_val,
+            "last_day_usage": latest_day.get("total_usage"),
+            "last_day_date": latest_day.get("date"),
+            "month": ms,
+            "price_table": price_table(tariff),
+            "synced_at": snap["synced_at"],
+        }
+
+    def account_records(self) -> dict[str, dict[str, Any]]:
+        """Return non-redacted per-account snapshots keyed by account ID for HA sensor entities."""
+        override = str(self._cfg().get("tariff_override") or "")
+        return {uid: self._build_account_record(uid, override) for uid in self._store.list_account_ids()}
 
     def status_payload(self) -> dict[str, Any]:
         """Return redacted SGCC state and cached account summaries."""
@@ -387,30 +449,19 @@ class SgccHub:
         accounts_out: list[dict[str, Any]] = []
 
         for uid in self._store.list_account_ids():
-            snap = self._store.account_snapshot(uid)
-            base_t = select_tariff(snap["meta"], snap["months"], override=override)
-            tariff, _rep = calibrate(base_t, snap["daily"], snap["months"])
-            ms = month_status(tariff, snap["daily"])
-            bal = snap["balance"]
-            latest_day = snap["daily"][-1] if snap["daily"] else {}
-            try:
-                usage_stat_id = usage_statistic_id(uid)
-                cost_stat_id = cost_statistic_id(uid)
-            except ValueError:
-                usage_stat_id = f"sgcc:electricity_usage_{uid}"
-                cost_stat_id = f"sgcc:electricity_cost_{uid}"
+            rec = self._build_account_record(uid, override)
             accounts_out.append({
-                "tag": display_tag(uid),
-                "statistic_usage_id": usage_stat_id,
-                "statistic_cost_id": cost_stat_id,
-                "org_name": snap["meta"].get("org_name") or "",
-                "balance": bal.get("amount_due"),
-                "month_estimate": bal.get("month_estimate"),
-                "last_day_usage": latest_day.get("total_usage"),
-                "last_day_date": latest_day.get("date"),
-                "month": ms,
-                "price_table": price_table(tariff),
-                "synced_at": snap["synced_at"],
+                "tag": rec["tag"],
+                "statistic_usage_id": rec["statistic_usage_id"],
+                "statistic_cost_id": rec["statistic_cost_id"],
+                "org_name": rec["org_name"],
+                "balance": rec["raw_amount_due"],
+                "month_estimate": rec["raw_month_estimate"],
+                "last_day_usage": rec["last_day_usage"],
+                "last_day_date": rec["last_day_date"],
+                "month": rec["month"],
+                "price_table": rec["price_table"],
+                "synced_at": rec["synced_at"],
             })
 
         return {

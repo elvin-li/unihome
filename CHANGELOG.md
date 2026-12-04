@@ -5,6 +5,20 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.24] - 2026-12-04
+
+### Fixed & Added
+
+* **HA 2026.12 `DeviceInfo` Dataclass Deprecation Fixes (#61) (`runtime.py`, `scene.py`)**:
+  - Updated `UniHomeRuntime._supports_via_device_id()` to inspect `dataclasses.is_dataclass` / `dataclasses.fields` before checking `__optional_keys__` or `__required_keys__`.
+  - Replaced `dict(self.device_info(...))` unpacking in `async_register_device()` with `_device_info_kwargs()`, and switched `UniHomeScene._attr_device_info` to `DeviceInfo(...)`.
+* **Native Home Assistant Sensors for State Grid / SGCC (`sgcc_sensor.py`, `sgcc_hub.py`, `sensor.py`)**:
+  - Exposed 6 regular `sensor.*` entities per SGCC account (`balance`, `last_day_usage`, `month_usage`, `month_cost`, `month_estimate`, `tier`) under a dedicated `State Grid` HA device alongside HA Energy external statistics, refreshing automatically on manual or scheduled syncs.
+* **ESPHome Duplicate-Entity Prevention (`esphome_bridge.py`)**:
+  - Skipped creating duplicate UniHome ESPHome entities when the matched official Home Assistant `esphome` config entry is enabled (automatically taking over entity registration once the official entry is disabled or migrated, unless `esphome.duplicate_active` is explicitly enabled).
+* **Panel Link Health Error Display (`unihome-panel.js`)**:
+  - Calmed recovered links (`connected: true`): historical error counts remain visible in muted text with a full hover `title` tooltip instead of keeping loud inline red `gaierror` / `ClientConnectorDNSError` labels after reconnection.
+
 ## [0.1.23] - 2026-12-04
 
 ### Fixed

@@ -2016,24 +2016,29 @@ class UniHomeRuntime:
     @staticmethod
     def _supports_via_device_id(dr_mod: Any, dev_reg: Any = None) -> bool:
         """True when HA's DeviceRegistry/DeviceInfo supports ``via_device_id`` (>= 2026.8)."""
+        import dataclasses
+
         if dev_reg is not None:
             get_or_create = getattr(dev_reg, "async_get_or_create", None)
             if callable(get_or_create) and not _util.accepts_kw(get_or_create, "via_device_id"):
                 return False
+        dinfo = getattr(dr_mod, "DeviceInfo", None)
+        if dinfo is not None and dataclasses.is_dataclass(dinfo):
+            return any(f.name == "via_device_id" for f in dataclasses.fields(dinfo))
         keys = getattr(dr_mod, "DEVICE_INFO_KEYS", None)
         if keys is not None:
             return "via_device_id" in keys
-        dinfo = getattr(dr_mod, "DeviceInfo", None)
+        if dinfo is None:
+            return True
         opt_keys = getattr(dinfo, "__optional_keys__", None)
         req_keys = getattr(dinfo, "__required_keys__", None)
         if opt_keys is not None or req_keys is not None:
             return "via_device_id" in ((opt_keys or frozenset()) | (req_keys or frozenset()))
-        return _util.accepts_kw(dinfo, "via_device_id") if dinfo is not None else True
+        return _util.accepts_kw(dinfo, "via_device_id")
 
-    def device_info(self, info: Any, _seen: set[str] | None = None) -> dict[str, Any]:
-        """Build the HA DeviceInfo dictionary for ``info``."""
+    def _device_info_kwargs(self, info: Any, _seen: set[str] | None = None) -> dict[str, Any]:
+        """Build kwargs for HA's ``DeviceInfo`` and ``async_get_or_create``."""
         from homeassistant.helpers import device_registry as dr
-        from homeassistant.helpers.device_registry import DeviceInfo
 
         raw_mfg = (getattr(info, "extra", None) or {}).get("manufacturer")
         mfg = str(raw_mfg).strip() if raw_mfg and str(raw_mfg).strip() else manufacturer(info.model)
@@ -2057,7 +2062,13 @@ class UniHomeRuntime:
                 kw["via_device_id"] = via_id
             elif getattr(info, "parent_did", None):
                 kw["via_device"] = (DOMAIN, info.parent_did)
-        return DeviceInfo(**kw)
+        return kw
+
+    def device_info(self, info: Any, _seen: set[str] | None = None) -> Any:
+        """Build the HA DeviceInfo entry for ``info``."""
+        from homeassistant.helpers.device_registry import DeviceInfo
+
+        return DeviceInfo(**self._device_info_kwargs(info, _seen=_seen))
 
     def _inherited_entity_area_id(self, device_id: str) -> str | None:
         try:
@@ -2113,7 +2124,7 @@ class UniHomeRuntime:
                 and is_placeholder_model(info.model)
             ):
                 info.model = existing.model
-        kw = dict(self.device_info(info, _seen=_seen))
+        kw = self._device_info_kwargs(info, _seen=_seen)
         kw.pop("suggested_area", None)
         dev = dev_reg.async_get_or_create(config_entry_id=self.entry.entry_id, **kw)
         devices_map = getattr(dev_reg, "devices", None)

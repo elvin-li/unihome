@@ -597,9 +597,39 @@ class EspHomeHaBridge:
         for node_id in self._manager.node_ids():
             self.sync_node_entities(node_id, only_domain=domain)
 
+    def _owned_by_active_official_esphome(self, spec: Any) -> bool:
+        """Return True if an enabled official HA ``esphome`` entry owns this node (avoid duplicate entities)."""
+        rt = self._rt
+        opt_fn = getattr(rt, "option", None)
+        esp_opt = opt_fn("esphome") if callable(opt_fn) else None
+        if isinstance(esp_opt, dict) and esp_opt.get("duplicate_active"):
+            return False
+        ha_entry_id = str(getattr(spec, "ha_entry_id", "") or "").strip() if spec is not None else ""
+        if not ha_entry_id:
+            return False
+        ce = getattr(getattr(rt, "hass", None), "config_entries", None)
+        if ce is None:
+            return False
+        entry = None
+        get_fn = getattr(ce, "async_get_entry", None)
+        if callable(get_fn):
+            entry = get_fn(ha_entry_id)
+        if entry is None:
+            entries_fn = getattr(ce, "async_entries", None)
+            if callable(entries_fn):
+                for cand in entries_fn("esphome") or ():
+                    if getattr(cand, "entry_id", None) == ha_entry_id:
+                        entry = cand
+                        break
+        if entry is None:
+            return False
+        return getattr(entry, "disabled_by", None) is None and getattr(entry, "source", None) != "ignore"
+
     def sync_node_entities(self, node_id: str, *, only_domain: str | None = None) -> int:
         """Create and register any newly discovered HA entities for *node_id*."""
         spec = self._manager.get_spec(node_id)
+        if self._owned_by_active_official_esphome(spec):
+            return 0
         dinfo = self._manager.device_info(node_id)
         mac = (
             (spec.mac if spec else "")

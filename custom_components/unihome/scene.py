@@ -6,6 +6,7 @@ from typing import Any
 
 from homeassistant.components.scene import Scene
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN
 
@@ -27,12 +28,12 @@ class UniHomeScene(Scene):
             "scene_id": self.scene_id,
             "home_id": self.home_id,
         }
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, f"cloud_scenes_{rt.entry.entry_id}")},
-            "name": "Mi Home Scenes",
-            "manufacturer": "Xiaomi",
-            "model": "Mi Home Cloud Scenes",
-        }
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"cloud_scenes_{rt.entry.entry_id}")},
+            name="Mi Home Scenes",
+            manufacturer="Xiaomi",
+            model="Mi Home Cloud Scenes",
+        )
 
     @property
     def available(self) -> bool:

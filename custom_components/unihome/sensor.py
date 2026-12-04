@@ -8,6 +8,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .entity import UniHomeEntity, async_setup_platform_entities, coerce_device_class
+from .sgcc_sensor import async_setup_sgcc_sensors
 
 _MISSING = object()
 
@@ -219,3 +220,4 @@ def _factory(rt, info, desc, use_device_name=False):
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     await async_setup_platform_entities(hass, entry, async_add_entities, "sensor", _factory, esphome=True)
+    await async_setup_sgcc_sensors(hass, entry, async_add_entities)
