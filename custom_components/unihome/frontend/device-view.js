@@ -730,7 +730,7 @@ export function initDialog(dlg, panel) {
 
 function rgbToHex(rgb) {
   if (!Array.isArray(rgb) || rgb.length < 3) return "#ffffff";
-  return "#" + rgb.slice(0, 3).map((n) => Math.max(0, Math.min(255, Number(n) || 0)).toString(16).padStart(2, "0")).join("");
+  return "#" + rgb.slice(0, 3).map((n) => Math.round(Math.max(0, Math.min(255, Number(n) || 0))).toString(16).padStart(2, "0")).join("");
 }
 
 function hexToRgb(hex) {
@@ -905,9 +905,12 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
     // the color modes say whether the light can show colors.
     const RGB_MODES = ["rgb", "rgbw", "rgbww", "hs", "xy"];
     const hasRgb = modes.length ? modes.some((m) => RGB_MODES.includes(m)) : RGB_MODES.includes(a.color_mode);
-    const showRgb = hasRgb && RGB_MODES.includes(a.color_mode) && Array.isArray(a.rgb_color);
+    const rgbNums = Array.isArray(a.rgb_color) && a.rgb_color.length >= 3
+      ? a.rgb_color.slice(0, 3).map((n) => Math.round(Math.max(0, Math.min(255, Number(n) || 0))))
+      : null;
+    const showRgb = hasRgb && RGB_MODES.includes(a.color_mode) && !!rgbNums;
     const effects = Array.isArray(a.effect_list) ? a.effect_list : [];
-    const orbCss = showRgb ? `rgb(${a.rgb_color.slice(0, 3).join(",")})` : (curK && curK < 3400 ? "hsl(34 95% 60%)" : (curK && curK > 4900 ? "hsl(206 90% 70%)" : "var(--dlg-acc)"));
+    const orbCss = showRgb ? `rgb(${rgbNums.join(",")})` : (curK && curK < 3400 ? "hsl(34 95% 60%)" : (curK && curK > 4900 ? "hsl(206 90% 70%)" : "var(--dlg-acc)"));
     const summaryParts = [on ? s.power_on : s.power_off];
     if (on && hasBr) summaryParts.push(`${br}%`);
     if (on && hasKt && curK) summaryParts.push(`${curK}K`);
@@ -921,7 +924,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
     const brHtml = hasBr ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("brightness-6", 16)}<span>${esc(s.brightness)}</span><output>${br}%</output></div><input class="uh-slider" type="range" min="1" max="100" value="${br || 1}" style="--pct:${br || 1}%" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="light_br" data-eid="${esc(eid)}"></div>` : "";
     const ktPct = hasKt ? Math.max(0, Math.min(100, (((curK || minK) - minK) / ((maxK - minK) || 1)) * 100)) : 50;
     const ktHtml = hasKt ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("theme-light-dark", 16)}<span>${esc(s.color_temp)}</span><output>${curK || minK}K</output></div><input class="uh-slider kt" type="range" min="${minK}" max="${maxK}" step="50" value="${Math.max(minK, Math.min(maxK, curK || minK))}" style="--pct:${ktPct.toFixed(1)}%" ${disHa} data-preview="1" data-unit="K" data-ch="dev_ctl" data-mode="light_kt" data-eid="${esc(eid)}"><div class="dev-presets">${[[2700, s.warm], [4000, s.neutral], [5700, s.cool]].map(([k, l]) => { const ck = Math.max(minK, Math.min(maxK, k)); return `<button type="button" class="btn sm" ${disHa} data-a="lazy" data-mod="device" data-fn="light_kt" data-eid="${esc(eid)}" data-k="${ck}">${esc(l)} ${ck}K</button>`; }).join("")}</div></div>` : "";
-    const rgbHtml = hasRgb ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.rgb_color)}</span></div><div class="swatches">${RGB_SWATCHES.map((c) => `<button type="button" class="swatch" style="background:rgb(${c.join(",")})" ${disHa} data-a="lazy" data-mod="device" data-fn="light_rgb_preset" data-eid="${esc(eid)}" data-rgb="${c.join(",")}" aria-label="rgb(${c.join(",")})"></button>`).join("")}<input class="dev-color" type="color" value="${rgbToHex(a.rgb_color)}" ${disHa} data-ch="dev_ctl" data-mode="light_rgb"></div></div>` : "";
+    const rgbHtml = hasRgb ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.rgb_color)}</span></div><div class="swatches">${RGB_SWATCHES.map((c) => `<button type="button" class="swatch" style="background:rgb(${c.join(",")})" ${disHa} data-a="lazy" data-mod="device" data-fn="light_rgb_preset" data-eid="${esc(eid)}" data-rgb="${c.join(",")}" aria-label="rgb(${c.join(",")})"></button>`).join("")}<input class="dev-color" type="color" value="${esc(rgbToHex(a.rgb_color))}" ${disHa} data-ch="dev_ctl" data-mode="light_rgb"></div></div>` : "";
     const fxHtml = effects.length ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.effect)}</span></div><select ${disHa} data-ch="dev_ctl" data-mode="light_fx">${effects.map((fx) => `<option value="${esc(fx)}" ${fx === a.effect ? "selected" : ""}>${esc(fmtOpt(fx, isZh))}</option>`).join("")}</select></div>` : "";
 
     return `<section class="mi-stage ${on ? "lit" : ""}">
@@ -981,7 +984,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
         <button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="close_cover" data-eid="${esc(eid)}">${icon("arrow-down", 15)}${esc(s.close_cover)}</button>
       </div>
       <div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.position)}</span><output>${pos}%</output></div><input class="uh-slider" type="range" min="0" max="100" value="${pos}" style="--pct:${pos}%" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="cover_pos" data-eid="${esc(eid)}"><div class="dev-presets">${[0, 25, 50, 100].map((p) => `<button type="button" class="btn sm" ${disHa} data-a="lazy" data-mod="device" data-fn="cover_pos_preset" data-eid="${esc(eid)}" data-pos="${p}">${p}%</button>`).join("")}</div></div>
-      ${a.current_tilt_position != null ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.tilt)}</span><output>${a.current_tilt_position}%</output></div><input class="uh-slider" type="range" min="0" max="100" value="${a.current_tilt_position}" style="--pct:${a.current_tilt_position}%" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="cover_tilt" data-eid="${esc(eid)}"></div>` : ""}
+      ${a.current_tilt_position != null ? (() => { const tp = Math.max(0, Math.min(100, Number(a.current_tilt_position) || 0)); return `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.tilt)}</span><output>${esc(tp)}%</output></div><input class="uh-slider" type="range" min="0" max="100" value="${esc(tp)}" style="--pct:${esc(tp)}%" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="cover_tilt" data-eid="${esc(eid)}"></div>`; })() : ""}
     </section>`;
   }
 
@@ -1012,7 +1015,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
     return `<section class="mi-stage lit">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb on">${icon("robot-vacuum", 34)}</div>
-        <div class="mi-stage-kpi"><div class="big">${esc(fmtState(st.state, isZh))}</div><div class="sub">${a.battery_level != null ? `${icon("battery-60", 14)} ${a.battery_level}%` : ""}</div></div>
+        <div class="mi-stage-kpi"><div class="big">${esc(fmtState(st.state, isZh))}</div><div class="sub">${a.battery_level != null ? `${icon("battery-60", 14)} ${esc(a.battery_level)}%` : ""}</div></div>
       </div>
       <div class="dev-presets">${cmds.map(([svc, ic, lbl]) => `<button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="vacuum" data-svc="${svc}" data-eid="${esc(eid)}">${icon(ic, 15)}${esc(lbl)}</button>`).join("")}</div>
       ${Array.isArray(a.fan_speed_list) && a.fan_speed_list.length ? `<select ${disHa} data-ch="dev_ctl" data-mode="vac_speed" data-eid="${esc(eid)}">${a.fan_speed_list.map((v) => `<option value="${esc(v)}" ${v === a.fan_speed ? "selected" : ""}>${esc(fmtFanMode(v, isZh))}</option>`).join("")}</select>` : ""}

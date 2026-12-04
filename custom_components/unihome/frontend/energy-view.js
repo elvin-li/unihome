@@ -133,7 +133,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
   const fresh = d.fresh_hours !== undefined ? d.fresh_hours : (data.fresh_hours || 8);
   const b = data.daily_budget || {};
   const isBusy = busy && busy.has("sgcc_sync");
-  const isFresh = !!(data.last_sync_at && (Date.now() / 1000 - Number(data.last_sync_at)) < Number(fresh || 8) * 3600);
+  const isFresh = !!(data.last_sync_at && (Date.now() / 1000 - Number(data.last_sync_at)) < (parseInt(fresh, 10) || 8) * 3600);
 
   const accts = (data.accounts || []).length
     ? `<div class="grid gd">${data.accounts.map((a) => {
@@ -216,7 +216,7 @@ export async function handleAction({ fn, panel, WS }) {
       password: d.password !== undefined ? d.password : "",
       keep_password: !d.password && !!cur.has_password,
       tariff_override: d.tariff_override !== undefined ? d.tariff_override : (cur.tariff_override || ""),
-      fresh_hours: Number(d.fresh_hours !== undefined ? d.fresh_hours : (cur.fresh_hours || 8)),
+      fresh_hours: parseInt(d.fresh_hours !== undefined ? d.fresh_hours : cur.fresh_hours, 10) || 8,
     });
     if (r && r.sgcc) s.energy = r.sgcc;
     if (s.lazyDraft) delete s.lazyDraft.energy;

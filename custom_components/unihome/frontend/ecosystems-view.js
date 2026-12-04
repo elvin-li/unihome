@@ -699,7 +699,7 @@ function collectProtoConfig(pid, panel) {
     case "lan_iot":
       return {
         mqtt_host: String(d.lan_mqtt_host !== undefined ? d.lan_mqtt_host : (cfg.mqtt_host || hints.mqtt_host || "")).trim(),
-        mqtt_port: Number(d.lan_mqtt_port !== undefined ? d.lan_mqtt_port : (cfg.mqtt_port || hints.mqtt_port || 1883)),
+        mqtt_port: parseInt(d.lan_mqtt_port !== undefined ? d.lan_mqtt_port : (cfg.mqtt_port || hints.mqtt_port), 10) || 1883,
       };
     default:
       return {};
@@ -797,7 +797,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   const host = (d.h_host !== undefined ? d.h_host : (saved.host || "")).trim();
   const payload = {
     host,
-    port: Number(d.h_port !== undefined ? d.h_port : (saved.port || 56800)),
+    port: parseInt(d.h_port !== undefined ? d.h_port : saved.port, 10) || 56800,
     mac: (d.h_mac !== undefined ? d.h_mac : (saved.mac || "")).trim(),
     key: d.h_key !== undefined ? d.h_key : "",
     model: (d.h_model !== undefined ? d.h_model : (saved.model || "LHPA200-1.0HU1")).trim(),
