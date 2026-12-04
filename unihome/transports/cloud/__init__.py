@@ -64,7 +64,13 @@ def create_transport(kind, bus, options=None, providers=None):
             for d in providers.tokens.devices() or ():
                 if getattr(d, "did", None):
                     dids.append(str(d.did))
-        return CloudMqttTransport(bus, oauth, initial_dids=dids, on_auth_error=session.get("on_auth_error"))
+        return CloudMqttTransport(
+            bus,
+            oauth,
+            initial_dids=dids,
+            client_uuid=session.get("mqtt_client_uuid") or None,
+            on_auth_error=session.get("on_auth_error"),
+        )
     raise ValueError(f"cloud cannot build {kind}")
 
 

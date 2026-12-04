@@ -31,6 +31,7 @@ _LOG = logging.getLogger(__name__)
 _NON_CLOUD_DID_PREFIXES = ("xh_", "gwroot:", "aqara:", "esphome:", "haier:", "miwifi.")
 _INVALID_MQTT_DID_CHARS = frozenset("/+#")
 _SPLIT_DID_RE = re.compile(r"\.s\d+$")
+_RC_SESSION_TAKEN_OVER = 0x8E
 
 
 def _is_cloud_watchable_did(did: str) -> bool:
@@ -149,6 +150,12 @@ class CloudMqttTransport(Transport):
         # trying, not idle.
         self.health.state = "idle" if self._stopped else "connecting"
         if err is not None:
+            if getattr(err, "code", None) == _RC_SESSION_TAKEN_OVER:
+                self.client_uuid = secrets.token_hex(16)
+                self.client.client_id = f"ha.{self.client_uuid}"
+                _LOG.warning(
+                    "cloud mqtt session taken over (rc=0x8e); rotated client_id for next reconnect"
+                )
             self._record_error(err)       # type and message: the panel and the log show why
 
     def _on_bus_devices(self, payload: Any) -> None:

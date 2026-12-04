@@ -5,6 +5,14 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.23] - 2026-12-04
+
+### Fixed
+
+* **Cloud MQTT (`cloud_mqtt`) Coexistence & `rc=0x8e` Session Takeover Self-Healing (`cloud.py`, `cloud/__init__.py`, `mqtt_transport.py`)**:
+  - Derived a dedicated per-install `mqtt_client_uuid` in `CloudAccountManager.cloud()` and forwarded it to `CloudMqttTransport` so `cloud_mqtt` no longer reuses an imported `xiaomi_home` `OAuthClient.device_id` (preventing mutual `0x8e` kick-off loops when coexisting with official `xiaomi_home`, while leaving `OAuthClient.device_id` intact for token refreshes).
+  - Automatically rotated `CloudMqttTransport.client_uuid` / `client.client_id` upon MQTT v5 `DISCONNECT rc=0x8e` (`Session taken over`) so cloned setups recover cleanly on the next reconnect.
+
 ## [0.1.22] - 2026-12-04
 
 ### Fixed

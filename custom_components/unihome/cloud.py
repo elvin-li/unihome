@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import html
 import inspect
 import logging
@@ -616,9 +617,17 @@ class CloudAccountManager:
         if self.api is None:
             return None
         oauth = getattr(self.api, "auth", None) if getattr(self.api, "style", "") == "oauth" else None
+        seed = self.client_id
+        if not seed:
+            seed = getattr(self, "_mqtt_seed", "")
+            if not seed:
+                seed = secrets.token_hex(16)
+                self._mqtt_seed = seed
+        mqtt_uuid = hashlib.sha256(f"unihome-cloud-mqtt:{seed}".encode()).hexdigest()[:32]
         return {
             "api": self._live,
             "oauth": oauth,
+            "mqtt_client_uuid": mqtt_uuid,
             "on_auth_error": self.report_auth_error,
             "region": self.data.get("region", "cn"),
         }
