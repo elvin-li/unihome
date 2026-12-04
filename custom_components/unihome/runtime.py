@@ -24,6 +24,7 @@ from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, fast_cop
 from .entity import EntityManager
 from .latency_store import async_load_seeds, async_save_seeds
 from .redact import scrub
+from .settings import hidden_tabs_from_options
 from .supervisor import ISSUE_LOGIN, Supervisor
 
 HISTORY = 60                 # latency samples kept per path (panel sparkline)
@@ -1558,6 +1559,7 @@ class UniHomeRuntime:
             "warnings": list(getattr(self.stack, "warnings", None) or []),
             "uptime_s": round(time.time() - self.started),
             "excluded": len(self.excluded),
+            "hidden_tabs": hidden_tabs_from_options(dict(self.entry.options)),
         }
 
     @callback

@@ -21,6 +21,7 @@ PANEL_ELEMENT = "unihome-panel"
 PANEL_STATIC_URL = "/unihome_static"
 PANEL_ICON = "mdi:home-automation"   # docs/ui.md
 PANEL_TITLE = "UniHome"
+PANEL_HIDEABLE_TABS: tuple[str, ...] = ("energy", "ecosystems", "migrate", "ai")
 
 SERVICE_SEND_COMMAND = "send_command"
 SERVICE_CALL_ACTION = "call_action"
@@ -172,13 +173,14 @@ DEFAULT_OPTIONS: dict[str, Any] = {
         "steward_interval_s": 900,
     },
     "ai_rules": [],                             # approved/pending local rules, see ai/rules.py
+    "panel": {"hidden_tabs": []},               # optional top nav tabs hidden in UI
 }
 
 # changing only these keys does not rebuild the stack (applied live)
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id (P0-9)
 LIVE_KEYS = frozenset({
     "pins", "central_pins", "filters", "display", "esphome", "sgcc", "customizes", "ecosystems", CONF_CENTRAL_CLIENT_ID,
-    "ai", "ai_rules",
+    "ai", "ai_rules", "panel",
 })
 SECRET_SETTING_KEYS = ("ble_bindkeys", "aqara_lan_password", "central_ssh_password", "sgcc_password", "haier_key",
                        "ai_api_key")

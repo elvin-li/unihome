@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from ._util import run_blocking as _run_blocking
 from ._util import update_entry_options
 from .const import LOG_BUFFER
-from .settings import SettingsError, apply_flat, flat_options, schema
+from .settings import SettingsError, apply_flat, flat_options, hidden_tabs_from_options, schema
 from .ws_common import _fail, _need_rt, MAX_DID
 
 
@@ -97,7 +97,7 @@ def ws_settings_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
         return
     # the update listener rebuilds the stack when a stack setting changed
     hass.config_entries.async_update_entry(rt.entry, options=new)
-    connection.send_result(msg["id"], {"options": flat_options(new)})
+    connection.send_result(msg["id"], {"options": flat_options(new), "hidden_tabs": hidden_tabs_from_options(new)})
 
 
 # ------------------------------------------------------------------ path pin

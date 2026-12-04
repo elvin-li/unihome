@@ -11,6 +11,7 @@ from .migrate_model import (
     _canon_attr,
     DeviceSnapshot,
     EntitySnapshot,
+    is_parked_backup_entity_id,
     _NON_ALNUM_RE,
     normalize_mac,
     _normalize_text,
@@ -459,6 +460,8 @@ def _match_entities_for_devices(
             continue
         used_src.add(se.entity_id)
         used_tgt.add(te.entity_id)
+        if is_parked_backup_entity_id(se.entity_id):
+            continue
         same_domain = se.domain == te.domain
         record = {
             "source_entity_id": se.entity_id,
@@ -503,11 +506,15 @@ def _match_entities_for_devices(
             rec["target_device_id"] = target_dev
         return rec
 
-    unmatched = [_unmatched_item(se, "device_not_matched") for se in no_device_sources]
+    unmatched = [
+        _unmatched_item(se, "device_not_matched")
+        for se in no_device_sources
+        if not is_parked_backup_entity_id(se.entity_id)
+    ]
     unmatched.extend(
         _unmatched_item(se, "no_target_entity_match", td.id)
         for se, td, _ in device_matched_sources
-        if se.entity_id not in used_src
+        if se.entity_id not in used_src and not is_parked_backup_entity_id(se.entity_id)
     )
 
     return matches, cross_domain, unmatched

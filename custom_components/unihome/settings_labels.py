@@ -34,6 +34,10 @@ IDS = (
     "zhonghong_host.help", "zhonghong_port", "zhonghong_port.help",
     "zhonghong_gateway_addr", "zhonghong_gateway_addr.help", "opt.udp",
     "opt.tcp",
+    "section.panel", "hide_energy_tab", "hide_energy_tab.help",
+    "hide_ecosystems_tab", "hide_ecosystems_tab.help",
+    "hide_migrate_tab", "hide_migrate_tab.help",
+    "hide_ai_tab", "hide_ai_tab.help",
 )
 
 _ROWS: dict[str, tuple[str, ...]] = {}
@@ -118,6 +122,15 @@ _ROWS["de"] = (
     "Gateway-Adresse (0 bei B17; bei UDP automatisch erkannt)",
     "UDP direkt (43708, empfohlen)",
     "TCP dauerhaft (9999)",
+    "Panel-Navigation",
+    "Tab „Energie“ ausblenden",
+    "Energie-Tab ausblenden, wenn nicht benötigt (ohne Konfiguration kein Hintergrundaufwand)",
+    "Tab „Ökosysteme“ ausblenden",
+    "Multi-Ökosystem-Tab für eine reine Mi-Home-Ansicht ausblenden",
+    "Tab „Migration“ ausblenden",
+    "Migrationsassistent-Tab nach dem Wechsel ausblenden",
+    "Tab „KI“ ausblenden",
+    "KI-Steuerungs-Tab ausblenden, wenn nicht genutzt",
 )
 
 _ROWS["es"] = (
@@ -200,6 +213,15 @@ _ROWS["es"] = (
     "Direccion de la pasarela (0 en B17; autodetectada en UDP)",
     "UDP directo (43708, recomendado)",
     "TCP persistente (9999)",
+    "Navegación del panel",
+    "Ocultar pestaña Energía",
+    "Ocultar la pestaña Energía cuando no se use (cero consumo en segundo plano si no está configurada)",
+    "Ocultar pestaña Ecosistemas",
+    "Ocultar la pestaña multi-ecosistema para una vista solo de Mi Home",
+    "Ocultar pestaña Migrar",
+    "Ocultar la pestaña del asistente de migración al terminar",
+    "Ocultar pestaña IA",
+    "Ocultar la pestaña de control IA cuando no se use",
 )
 
 _ROWS["fr"] = (
@@ -282,6 +304,15 @@ _ROWS["fr"] = (
     "Adresse de la passerelle (0 sur B17 ; detectee auto en UDP)",
     "UDP direct (43708, recommande)",
     "TCP persistant (9999)",
+    "Navigation du panneau",
+    "Masquer l'onglet Énergie",
+    "Masquer l'onglet Énergie s'il n'est pas utilisé (zéro charge en arrière-plan sans configuration)",
+    "Masquer l'onglet Écosystèmes",
+    "Masquer l'onglet multi-écosystèmes pour une vue purement Mi Home",
+    "Masquer l'onglet Migration",
+    "Masquer l'onglet d'assistant de migration une fois terminé",
+    "Masquer l'onglet IA",
+    "Masquer l'onglet de contrôle IA s'il n'est pas utilisé",
 )
 
 _ROWS["it"] = (
@@ -364,6 +395,15 @@ _ROWS["it"] = (
     "Indirizzo del gateway (0 su B17; rilevato auto in UDP)",
     "UDP diretto (43708, consigliato)",
     "TCP persistente (9999)",
+    "Navigazione pannello",
+    "Nascondi scheda Energia",
+    "Nascondi la scheda Energia quando non serve (zero carico in background se non configurata)",
+    "Nascondi scheda Ecosistemi",
+    "Nascondi la scheda multi-ecosistema per una vista solo Mi Home",
+    "Nascondi scheda Migrazione",
+    "Nascondi l'assistente di migrazione a passaggio completato",
+    "Nascondi scheda IA",
+    "Nascondi la scheda di controllo IA quando non usata",
 )
 
 _ROWS["ja"] = (
@@ -446,6 +486,15 @@ _ROWS["ja"] = (
     "ゲートウェイアドレス (B17 は 0; UDP は自動検出)",
     "UDP 直結 (43708, 推奨)",
     "TCP 常時接続 (9999)",
+    "パネルナビゲーション",
+    "「エネルギー」タブを非表示",
+    "電力パネルを使わない場合は非表示にできます（未設定時はバックグラウンド負荷ゼロ）",
+    "「エコシステム」タブを非表示",
+    "Mi Home デバイスのみ管理する場合にマルチエコシステムタブを非表示",
+    "「移行」タブを非表示",
+    "移行完了後に移行アシスタントタブを非表示",
+    "「AI」タブを非表示",
+    "AI 制御を使わない場合に非表示",
 )
 
 _ROWS["nl"] = (
@@ -528,6 +577,15 @@ _ROWS["nl"] = (
     "Gateway-adres (0 op B17; autom. gedetecteerd op UDP)",
     "UDP direct (43708, aanbevolen)",
     "TCP blijvend (9999)",
+    "Paneelnavigatie",
+    "Tabblad Energie verbergen",
+    "Verberg het tabblad Energie als het niet wordt gebruikt (geen achtergrondbelasting zonder configuratie)",
+    "Tabblad Ecosystemen verbergen",
+    "Verberg het multi-ecosysteemtabblad voor een pure Mi Home-weergave",
+    "Tabblad Migratie verbergen",
+    "Verberg het tabblad Migratie-assistent na afronding",
+    "Tabblad AI verbergen",
+    "Verberg het AI-bedieningstabblad als het niet wordt gebruikt",
 )
 
 _ROWS["pt"] = (
@@ -610,6 +668,15 @@ _ROWS["pt"] = (
     "Endereco da gateway (0 em B17; detetado auto em UDP)",
     "UDP direto (43708, recomendado)",
     "TCP persistente (9999)",
+    "Navegação do painel",
+    "Ocultar separador Energia",
+    "Ocultar o separador Energia quando não usado (zero carga em segundo plano sem configuração)",
+    "Ocultar separador Ecossistemas",
+    "Ocultar o separador multi-ecossistema para uma vista apenas Mi Home",
+    "Ocultar separador Migração",
+    "Ocultar o assistente de migração após concluir",
+    "Ocultar separador IA",
+    "Ocultar o separador de controlo IA quando não usado",
 )
 
 _ROWS["pt-BR"] = (
@@ -692,6 +759,15 @@ _ROWS["pt-BR"] = (
     "Endereco do gateway (0 em B17; detectado auto em UDP)",
     "UDP direto (43708, recomendado)",
     "TCP persistente (9999)",
+    "Navegação do painel",
+    "Ocultar aba Energia",
+    "Ocultar a aba Energia quando não usada (zero uso em segundo plano se não configurada)",
+    "Ocultar aba Ecossistemas",
+    "Ocultar a aba multiecossistema para uma visualização apenas Mi Home",
+    "Ocultar aba Migrar",
+    "Ocultar a aba do assistente de migração após concluir",
+    "Ocultar aba IA",
+    "Ocultar a aba de controle IA quando não usada",
 )
 
 _ROWS["ru"] = (
@@ -774,6 +850,15 @@ _ROWS["ru"] = (
     "Адрес шлюза (0 на B17; автоопределение по UDP)",
     "UDP напрямую (43708, рекомендуется)",
     "TCP постоянное (9999)",
+    "Навигация панели",
+    "Скрыть вкладку Энергия",
+    "Скрыть вкладку Энергия, если она не используется (нулевая нагрузка без настройки)",
+    "Скрыть вкладку Экосистемы",
+    "Скрыть вкладку мульти-экосистем для чистого режима Mi Home",
+    "Скрыть вкладку Миграция",
+    "Скрыть вкладку мастера переноса после завершения",
+    "Скрыть вкладку ИИ",
+    "Скрыть вкладку управления ИИ, если не используется",
 )
 
 _ROWS["tr"] = (
@@ -856,6 +941,15 @@ _ROWS["tr"] = (
     "Ag gecidi adresi (B17'de 0; UDP'de otomatik)",
     "UDP dogrudan (43708, onerilen)",
     "TCP kalici (9999)",
+    "Panel gezinmesi",
+    "Enerji sekmesini gizle",
+    "Kullanılmıyorsa Enerji sekmesini gizle (yapılandırılmadığında arka plan yükü sıfır)",
+    "Ekosistemler sekmesini gizle",
+    "Saf Mi Home görünümü için çoklu ekosistem sekmesini gizle",
+    "Taşıma sekmesini gizle",
+    "Tamamlandıktan sonra taşıma yardımcısı sekmesini gizle",
+    "Yapay zekâ sekmesini gizle",
+    "Kullanılmıyorsa yapay zekâ kontrol sekmesini gizle",
 )
 
 _ROWS["zh-Hant"] = (
@@ -938,6 +1032,15 @@ _ROWS["zh-Hant"] = (
     "網關位址 (B17 預設 0; UDP 自動識別)",
     "UDP 直連 (43708, 建議)",
     "TCP 長連線 (9999)",
+    "介面導覽",
+    "隱藏「能源」標籤頁",
+    "不需要國網/南網電費面板時可隱藏;未啟用時背景零開銷",
+    "隱藏「生態」標籤頁",
+    "僅管理米家裝置時可隱藏 ESPHome/HomeKit/Matter 等多生態頁籤",
+    "隱藏「遷移」標籤頁",
+    "完成切換後可隱藏切換助理頁籤",
+    "隱藏「AI」標籤頁",
+    "不使用 AI 控制時可隱藏",
 )
 
 LANGS = tuple(_ROWS)

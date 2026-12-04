@@ -9,7 +9,14 @@ from typing import Any
 
 from ._common import dedup_lookup
 from .migrate_backup import BACKUP_SCHEMA_VERSION, MigrationStalePlanError
-from .migrate_model import ConfigEntrySnapshot, DeviceSnapshot, EntitySnapshot, TARGET_DOMAIN
+from .migrate_model import (
+    ConfigEntrySnapshot,
+    DeviceSnapshot,
+    EntitySnapshot,
+    TARGET_DOMAIN,
+    is_parked_backup_entity_id,
+    strip_migrated_backup_suffix,
+)
 from .migrate_match import match_devices, _match_entities_for_devices
 from .migrate_refs import evaluate_references_for_options, scan_references_report
 
@@ -142,6 +149,7 @@ def assemble_migration_plan(
             "matched_devices": len(device_pairs),
             "source_entities": len(source_entities),
             "matched_entities": len(matches),
+            "already_migrated": sum(1 for se in source_entities if is_parked_backup_entity_id(se.entity_id)),
             "cross_domain": len(cross_domain),
             "unmatched_entities": len(unmatched_ents),
             "references_total": len(references),
@@ -190,8 +198,9 @@ def _collect_affected_snapshots(
 
 
 def next_parked_entity_id(entity_id: str, existing_ids: Mapping[str, Any] | set[str]) -> str:
-    """Choose a collision-free ``<entity_id>_migrated_backup`` name."""
-    candidate = f"{entity_id}_migrated_backup"
+    """Choose a collision-free ``<entity_id>_migrated_backup`` name without stacking suffixes."""
+    base = strip_migrated_backup_suffix(entity_id) or str(entity_id)
+    candidate = f"{base}_migrated_backup"
     if candidate not in existing_ids:
         return candidate
     idx = 2
@@ -243,6 +252,11 @@ def classify_match_action(
 
     src_eid, src_disabled = src_found
     tgt_eid, tgt_disabled = tgt_found
+
+    if is_parked_backup_entity_id(src_eid) or (
+        rename_entity_ids and is_parked_backup_entity_id(want_src_eid)
+    ):
+        return "already_migrated", None
 
     if tgt_eid == want_src_eid and tgt_disabled is None and (src_eid != want_src_eid or src_disabled is not None):
         return "already_migrated", None

@@ -42,6 +42,7 @@ from unihome.cli.migrate_cmd import (  # noqa: E402
     delete_backup_file,
     export_backup_file,
     import_backup_file,
+    is_parked_backup_entity_id,
     list_backup_files,
     load_backup_file,
     locate_match,
@@ -533,6 +534,8 @@ async def async_apply_migration(
     for _m, src_entry, tgt_entry in classified:
         orig_src_eid = src_entry.entity_id
         orig_tgt_eid = tgt_entry.entity_id
+        if is_parked_backup_entity_id(orig_src_eid):
+            continue
 
         meta_kwargs: dict[str, Any] = {}
         src_opts: dict[str, Any] = {}

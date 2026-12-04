@@ -30,8 +30,8 @@ from .migrate_match import (
 )
 from .migrate_model import (
     _ATTR_CANON, _canon_attr, ConfigEntrySnapshot, DeviceSnapshot, EntitySnapshot,
-    _MAC_STRIP_RE, _NON_ALNUM_RE, normalize_mac, _normalize_text, SnapshotBuckets,
-    SUPPORTED_SOURCES, TARGET_DOMAIN,
+    is_parked_backup_entity_id, _MAC_STRIP_RE, _NON_ALNUM_RE, normalize_mac, _normalize_text,
+    SnapshotBuckets, strip_migrated_backup_suffix, SUPPORTED_SOURCES, TARGET_DOMAIN,
 )
 from .migrate_offline import (
     _find_offline_entity_row, _get_offline_occupant, _load_offline_snapshots, _name_map,
@@ -67,7 +67,7 @@ __all__ = [
     "EntitySnapshot", "evaluate_references_for_options", "export_backup_file",
     "extract_device_keys", "_extract_dids_from_token", "_find_offline_entity_row", "_fmt_backups",
     "_fmt_scan", "_GENERIC_PREFIX_ATTR_RE", "_get_offline_occupant", "_HEX32_RE",
-    "import_backup_file", "_infer_scan_kind", "list_backup_files", "load_backup_file",
+    "import_backup_file", "_infer_scan_kind", "is_parked_backup_entity_id", "list_backup_files", "load_backup_file",
     "_load_offline_snapshots", "locate_match", "_MAC_STRIP_RE", "match_devices",
     "_match_entities_for_devices", "_MAX_SCAN_FILE_BYTES", "MigrationError",
     "MigrationIntegrityError", "MigrationStalePlanError", "_MIOT_ATTR_RE", "_MIOT_SIID_PIID_RE",
@@ -77,7 +77,7 @@ __all__ = [
     "parse_unihome_unique_id", "_plan_from_snapshots", "_read_storage_doc",
     "_read_storage_optional", "_read_text_checked", "_record_regex_counts", "register_parser",
     "restore_order", "run_migrate", "save_backup_file", "scan_references",
-    "scan_references_report", "_score_entity_pair", "SUPPORTED_SOURCES", "TARGET_DOMAIN",
+    "scan_references_report", "_score_entity_pair", "strip_migrated_backup_suffix", "SUPPORTED_SOURCES", "TARGET_DOMAIN",
     "_UH_KEY_PROP_RE", "_UH_KEY_SVC_RE", "validate_backup_id", "validate_match_record",
     "validate_plan_sources", "verify_backup_payload", "_write_offline_registries", "_XH_ACT_RE",
     "_XH_EVT_RE", "_XH_PROP_RE", "_XH_SVC_RE", "_YAML_INCLUDE_RE",

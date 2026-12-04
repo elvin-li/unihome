@@ -46,6 +46,7 @@ const L = {
     restore: "一键回滚",
     export_btn: "导出",
     delete_btn: "删除",
+    delete_confirm: "确认删除此迁移备份？删除后将无法通过该备份一键回滚。",
     import_title: "导入备份 JSON",
     import_ph: "粘贴导出的备份 JSON 内容（恢复前自动校验 SHA-256）…",
     import_btn: "校验并导入",
@@ -93,6 +94,7 @@ const L = {
     restore: "Rollback",
     export_btn: "Export",
     delete_btn: "Delete",
+    delete_confirm: "Delete this migration backup? You will not be able to roll back using this snapshot.",
     import_title: "Import Backup JSON",
     import_ph: "Paste exported backup JSON (SHA-256 is verified before storing)…",
     import_btn: "Verify & Import",
@@ -293,9 +295,11 @@ function renderPreview(plan, st, refState, s, icon, esc, isZh) {
     ...((lastApply && lastApply.conflicts) || []),
     ...((lastRestore && lastRestore.conflicts) || []),
   ];
+  const scanAlready = Number(plan?.counts?.already_migrated || 0);
   const alreadyMigrated = (dryRun && (dryRun.already_migrated || (dryRun.already_migrated_count || 0) > 0))
-    || (lastApply && (lastApply.already_migrated || (lastApply.already_migrated_count || 0) > 0));
-  const alreadyCount = (dryRun && dryRun.already_migrated_count) || (lastApply && lastApply.already_migrated_count) || 0;
+    || (lastApply && (lastApply.already_migrated || (lastApply.already_migrated_count || 0) > 0))
+    || (scanAlready > 0 && matches.length === 0);
+  const alreadyCount = (dryRun && dryRun.already_migrated_count) || (lastApply && lastApply.already_migrated_count) || scanAlready || 0;
   const hasContent = matches.length || cross.length || refs.length || handovers.length || unscanned.length || conflicts.length || alreadyMigrated;
 
   return `<article class="card" style="margin-bottom:16px">
@@ -372,6 +376,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
   const refPreserved = refState.items.length ? refState.preserved.length : (counts.references_preserved ?? 0);
   const refWarn = refState.items.length ? refState.needsManual.length : (counts.references_warn ?? 0);
 
+  const pendingMatches = Number(counts.matched_entities || 0);
   return `<style>${MIG_CSS}</style><div class="mig-page">
 <article class="card" style="margin-bottom:16px">
   <h2>${icon("swap-horizontal", 20)}<span>${esc(s.title)}</span><span class="sp"></span>
@@ -399,7 +404,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
   </div>
   <div class="card-foot">
     <button type="button" class="btn sm" data-a="lazy" data-mod="migration" data-fn="dry_run" ${isBusy || !plan ? "disabled" : ""}>${esc(s.dry_run)}</button>
-    <button type="button" class="btn sm pri" data-a="lazy" data-mod="migration" data-fn="apply" ${isBusy || !plan ? "disabled" : ""}>${icon("home-import-outline", 15)}${esc(s.apply)}</button>
+    <button type="button" class="btn sm pri" data-a="lazy" data-mod="migration" data-fn="apply" ${isBusy || !plan || (pendingMatches === 0 && !optDisEntry) ? "disabled" : ""}>${icon("home-import-outline", 15)}${esc(s.apply)}</button>
   </div>
 </article>
 ${renderSources(plan, d, s, esc, isZh)}
@@ -547,6 +552,8 @@ export async function handleAction({ fn, ds, panel, WS }) {
   if (fn === "delete") {
     const id = ds.id;
     if (!id) return;
+    const s = loc(panel._effLang ? panel._effLang() : panel.lang);
+    if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(s.delete_confirm)) return;
     await panel._ws(wsCmd(WS, "MIGRATION_DELETE", "unihome/migration_delete"), { backup_id: id });
     cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
     return panel._render();

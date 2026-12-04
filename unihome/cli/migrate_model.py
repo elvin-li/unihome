@@ -23,6 +23,7 @@ TARGET_DOMAIN = "unihome"
 
 _MAC_STRIP_RE = re.compile(r"[^0-9a-fA-F]")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_MIGRATED_BACKUP_SUFFIX_RE = re.compile(r"(?:_migrated_backup(?:_\d+)?)+$")
 
 # Canonical semantic attribute groups for heuristic attribute matching
 _ATTR_CANON: dict[str, str] = {
@@ -249,6 +250,16 @@ def _canon_attr(attr: str | None) -> str:
         return ""
     norm = _NON_ALNUM_RE.sub("_", attr.strip().lower()).strip("_")
     return _ATTR_CANON.get(norm, norm)
+
+
+def strip_migrated_backup_suffix(entity_id: str) -> str:
+    """Strip trailing ``_migrated_backup`` (or ``_migrated_backup_N``) suffixes."""
+    return _MIGRATED_BACKUP_SUFFIX_RE.sub("", str(entity_id or ""))
+
+
+def is_parked_backup_entity_id(entity_id: str) -> bool:
+    """Return True if ``entity_id`` is already a parked ``*_migrated_backup`` entity."""
+    return bool(_MIGRATED_BACKUP_SUFFIX_RE.search(str(entity_id or "")))
 
 
 @dataclass(slots=True)

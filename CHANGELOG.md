@@ -5,6 +5,17 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.27] - 2026-12-05
+
+### Fixed & Added
+
+* **Optional Top Navigation Tab Hiding (`const.py`, `settings.py`, `settings_labels.py`, `ws_panel.py`, `runtime.py`, `unihome-panel.js`)**:
+  - Added live **Panel navigation** toggles (`hide_energy_tab`, `hide_ecosystems_tab`, `hide_migrate_tab`, `hide_ai_tab`) under **Advanced → Settings** (in all 13 UI languages) so users who prefer a pure Mi Home or minimalist interface can hide unused top tabs (`能源` / `生态` / `迁移` / `AI`) without restarting UniHome, synced across desktop and mobile.
+  - Guarded core `devices` and `advanced` navigation tabs so they always remain accessible and automatically redirected back to `devices` if the active view is hidden.
+* **Migration Assistant Repeated-Click & Post-Restart Idempotency (`migrate_model.py`, `migrate_plan.py`, `migrate_match.py`, `migrate_offline.py`, `migration.py`, `ws_migration.py`, `migration-view.js`)**:
+  - Fixed a bug where clicking **Apply Migration** multiple times (including across scans/HA restarts) could re-match already parked `*_migrated_backup` source entities and repeatedly stack `_migrated_backup` suffixes onto entity IDs.
+  - Added `strip_migrated_backup_suffix` / `is_parked_backup_entity_id`, skipped already-parked backup entities during scan matching and apply handovers (while preserving existing `_migrated_backup` targets without adding further suffixes), normalized `next_parked_entity_id`, added a per-instance `asyncio.Lock` rejecting concurrent duplicate applies (`busy`), disabled the **Apply** button when no pending handovers remain, and added delete confirmation before removing rollback backups.
+
 ## [0.1.26] - 2026-12-04
 
 ### Fixed & Added

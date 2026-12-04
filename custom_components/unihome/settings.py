@@ -15,7 +15,7 @@ import ipaddress
 import re
 from typing import Any
 
-from .const import CLOUD_REGIONS, LOG_LEVELS, TRANSPORT_KINDS, merged_options
+from .const import CLOUD_REGIONS, LOG_LEVELS, PANEL_HIDEABLE_TABS, TRANSPORT_KINDS, merged_options
 from .redact import MASK
 from .settings_labels import TEXTS as _OTHER_LANGS
 _HOSTNAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\.?$")
@@ -53,6 +53,7 @@ _SECTIONS = {
     "routing": _all(_l("路由", "Routing"), "section.routing"),
     "entities": _all(_l("实体", "Entities"), "section.entities"),
     "general": _all(_l("常规", "General"), "section.general"),
+    "panel": _all(_l("界面导航", "Panel navigation"), "section.panel"),
     "ai": _all(_l("AI 控制", "AI control"), "section.ai"),
     "zhonghong": _all(_l("中弘/中宏中央空调网关", "ZhongHong AC gateway"), "section.zhonghong"),
 }
@@ -159,6 +160,18 @@ SCHEMA: list[dict[str, Any]] = [
            _l("厂商私有属性默认禁用,可在 HA 中手动启用",
               "Vendor-specific properties start disabled; enable them in HA if needed")),
     _field("log_level", "select", "info", "general", _l("日志级别", "Log level"), options=list(LOG_LEVELS)),
+    _field("hide_energy_tab", "bool", False, "panel", _l("隐藏「能源」标签页", "Hide Energy tab"),
+           _l("不需要国网/南网电费面板时可隐藏;未启用时后台零开销",
+              "Hide the Energy tab when unused (zero background overhead when unconfigured)")),
+    _field("hide_ecosystems_tab", "bool", False, "panel", _l("隐藏「生态」标签页", "Hide Ecosystems tab"),
+           _l("仅管理米家设备时可隐藏 ESPHome/HomeKit/Matter 等多生态页签",
+              "Hide multi-ecosystem tab for a pure Mi Home view")),
+    _field("hide_migrate_tab", "bool", False, "panel", _l("隐藏「迁移」标签页", "Hide Migrate tab"),
+           _l("完成切换后可隐藏切换助理页签",
+              "Hide Migration assistant tab once finished")),
+    _field("hide_ai_tab", "bool", False, "panel", _l("隐藏「AI」标签页", "Hide AI tab"),
+           _l("不使用 AI 控制时可隐藏",
+              "Hide AI control tab when unused")),
     _field("ai_enabled", "bool", False, "ai", _l("开启 AI 控制", "Turn on AI control"),
            _l("AI 请求会把允许 AI 控制的设备名称和状态发送到所配置的 AI 服务。",
               "AI requests send the names and states of the devices you allowed for AI to the "
@@ -208,8 +221,24 @@ MAX_AQARA_HOSTS = 16
 ZH_FIELDS = {"zhonghong_enabled": "enabled", "zhonghong_host": "host",
              "zhonghong_transport": "transport", "zhonghong_port": "port",
              "zhonghong_gateway_addr": "gateway_addr"}
+PANEL_TAB_FIELDS: dict[str, str] = {
+    "hide_energy_tab": "energy",
+    "hide_ecosystems_tab": "ecosystems",
+    "hide_migrate_tab": "migrate",
+    "hide_ai_tab": "ai",
+}
 MAX_AQARA_PASSWORD = 64
 ACCEPTED_KEYS = SCHEMA_KEYS | set(SECRET_KEYS)
+
+
+def hidden_tabs_from_options(stored: dict[str, Any] | None) -> list[str]:
+    """Return ordered hideable top-nav tabs stored under ``options['panel']['hidden_tabs']``."""
+    raw = merged_options(stored).get("panel")
+    tabs = raw.get("hidden_tabs") if isinstance(raw, dict) else ()
+    if not isinstance(tabs, (list, tuple, set)):
+        return []
+    wanted = {str(t) for t in tabs}
+    return [t for t in PANEL_HIDEABLE_TABS if t in wanted]
 
 
 def schema() -> list[dict[str, Any]]:
@@ -267,6 +296,9 @@ def flat_options(stored: dict[str, Any] | None) -> dict[str, Any]:
             out[key] = _int(zh.get(name, dflt), lo, hi, key)
         except SettingsError:
             out[key] = dflt
+    hidden_tabs = set(hidden_tabs_from_options(o))
+    for key, tab in PANEL_TAB_FIELDS.items():
+        out[key] = tab in hidden_tabs
     return out
 
 
@@ -479,6 +511,14 @@ def apply_flat(new: Any, stored: dict[str, Any] | None) -> dict[str, Any]:
             if k == "ai_api_key" and v == MASK:
                 continue                    # the mask keeps the stored key
             ai[AI_FIELDS[k]] = _ai_value(k, v)
+        elif k in PANEL_TAB_FIELDS:
+            tab = PANEL_TAB_FIELDS[k]
+            hidden = set(hidden_tabs_from_options(out))
+            if _bool(v, k):
+                hidden.add(tab)
+            else:
+                hidden.discard(tab)
+            out["panel"] = {"hidden_tabs": [t for t in PANEL_HIDEABLE_TABS if t in hidden]}
     # keep only known transport kinds
     out["transports"] = {kind: {"enabled": (out["transports"].get(kind) or {}).get("enabled")}
                          for kind in TRANSPORT_KINDS}

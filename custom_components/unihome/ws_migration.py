@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -11,6 +13,21 @@ from homeassistant.core import HomeAssistant
 
 from ._util import run_blocking as _run_blocking
 from .ws_common import _fail, _need_rt
+
+_APPLY_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
+_FALLBACK_APPLY_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _apply_lock(hass: Any) -> asyncio.Lock:
+    try:
+        lock = _APPLY_LOCKS.get(hass)
+        if lock is None:
+            lock = asyncio.Lock()
+            _APPLY_LOCKS[hass] = lock
+        return lock
+    except TypeError:
+        key = id(hass)
+        return _FALLBACK_APPLY_LOCKS.setdefault(key, asyncio.Lock())
 
 
 async def _answer(
@@ -116,21 +133,36 @@ async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict) ->
     from .migration import MigrationError, MigrationStalePlanError, async_apply_migration, async_scan_migration
 
     async def _work() -> Any:
-        plan = msg.get("plan")
-        if not isinstance(plan, dict) or not plan:
-            plan = await async_scan_migration(hass, sources=msg.get("sources"))
-        return await async_apply_migration(
-            hass,
-            plan,
-            backup=bool(msg.get("backup", True)),
-            disable_source_entries=bool(msg.get("disable_source_entries", False)),
-            disable_source_entities=bool(msg.get("disable_source_entities", True)),
-            rename_entity_ids=bool(msg.get("rename_entity_ids", True)),
-            copy_metadata=bool(msg.get("copy_metadata", True)),
-            dry_run=bool(msg.get("dry_run", False)),
-            tag=msg.get("tag"),
-            sources=msg.get("sources"),
-        )
+        dry_run = bool(msg.get("dry_run", False))
+        lock = _apply_lock(hass)
+        if not dry_run and lock.locked():
+            raise MigrationError("Migration already in progress")
+
+        async def _execute() -> Any:
+            plan = msg.get("plan")
+            if not isinstance(plan, dict) or not plan:
+                plan = await async_scan_migration(hass, sources=msg.get("sources"))
+            return await async_apply_migration(
+                hass,
+                plan,
+                backup=bool(msg.get("backup", True)),
+                disable_source_entries=bool(msg.get("disable_source_entries", False)),
+                disable_source_entities=bool(msg.get("disable_source_entities", True)),
+                rename_entity_ids=bool(msg.get("rename_entity_ids", True)),
+                copy_metadata=bool(msg.get("copy_metadata", True)),
+                dry_run=dry_run,
+                tag=msg.get("tag"),
+                sources=msg.get("sources"),
+            )
+
+        if dry_run:
+            return await _execute()
+        async with lock:
+            return await _execute()
+
+    if not bool(msg.get("dry_run", False)) and _apply_lock(hass).locked():
+        connection.send_error(msg["id"], "busy", "Migration already in progress")
+        return
 
     await _answer(
         connection, msg, _work,

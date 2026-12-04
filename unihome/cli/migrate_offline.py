@@ -17,6 +17,7 @@ from .migrate_model import (
     SnapshotBuckets,
     SUPPORTED_SOURCES,
     TARGET_DOMAIN,
+    is_parked_backup_entity_id,
 )
 from .migrate_plan import (
     _collect_affected_snapshots,
@@ -318,6 +319,8 @@ def offline_apply_migration(
     for _m, src_row, tgt_row in classified:
         orig_src_eid = str(src_row["entity_id"])
         orig_tgt_eid = str(tgt_row["entity_id"])
+        if is_parked_backup_entity_id(orig_src_eid):
+            continue
 
         if copy_metadata:
             for k in ("name", "icon", "area_id"):
