@@ -35,7 +35,7 @@ async def test_parallel_chunks_overlap(bus, fake):
             await asyncio.sleep(0)
         res = await task
         assert [pv.value for pv in res] == [p * 10 for p in range(1, 41)]
-        assert len(_gets(fake)) == 1 + 3
+        assert len(_gets(fake)) == 1 + 4
     finally:
         await t.stop()
 
@@ -59,7 +59,7 @@ async def test_first_packet_to_unknown_device_goes_alone(bus, fake):
         res = await t.get_props(KEYS40)
         assert [pv.value for pv in res][-1] == 400
         gets = _gets(fake)
-        assert len(gets[0]["params"]) == 16 and len(gets) == 3
+        assert len(gets[0]["params"]) == 10 and len(gets) == 4
     finally:
         await t.stop()
 
@@ -75,6 +75,6 @@ async def test_parallel_timeout_falls_back_to_sequential(bus, fake):
         assert dev.parallel_ok is False
         n = len(_gets(fake))
         await t.get_props(KEYS40)
-        assert len(_gets(fake)) == n + 3
+        assert len(_gets(fake)) == n + 4
     finally:
         await t.stop()

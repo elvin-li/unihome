@@ -130,14 +130,14 @@ async def bench_gateway_root(sz: Sizes) -> dict[str, Any]:
     broker = await FakeBroker().start()
 
     def answer(topic: str, payload: bytes) -> None:
-        if topic != "zigbee/send":
+        if topic != "zigbee/recv":
             return
         req = json.loads(payload)
         did = req["did"]
         if req["cmd"] in ("read", "write"):
             items = [{"siid": it["siid"], "piid": it["piid"], "value": it.get("value", 1), "code": 0}
                      for it in req["mi_spec"]]
-            broker.inject("zigbee/recv", {"cmd": "read_rsp" if req["cmd"] == "read" else "write_rsp",
+            broker.inject("zigbee/send", {"cmd": "read_rsp" if req["cmd"] == "read" else "write_rsp",
                                           "did": did, "mi_spec": items})
 
     broker.hooks.append(answer)
@@ -172,7 +172,7 @@ async def bench_gateway_root(sz: Sizes) -> dict[str, Any]:
 
         async def trig(_):
             j["v"] += 1
-            broker.inject("zigbee/recv", {"cmd": "report", "did": "lumi.a",
+            broker.inject("zigbee/send", {"cmd": "report", "did": "lumi.a",
                                           "mi_spec": [{"siid": 9, "piid": 9, "value": j["v"]}]})
 
         res["push_to_bus"] = await _push(bus, trig, sz, PropKey("lumi.a", 9, 9))

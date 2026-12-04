@@ -114,7 +114,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         if not getattr(account, "client_id", True):
             account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
-        allow_import = options[CONF_MODE] != MODE_LOCAL
+        allow_import = options[CONF_MODE] != MODE_LOCAL and options.get("auto_import_xh", True) is not False
         transports_opt = options.get("transports") or {}
         cloud_enabled = not all(
             isinstance(transports_opt.get(k), Mapping) and transports_opt[k].get("enabled") is False

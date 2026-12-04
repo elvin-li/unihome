@@ -76,7 +76,7 @@ async_register_commands
 
 
 def test_websocket_keeps_old_names_and_registers_every_command():
-    from custom_components.unihome import websocket, websocket_ai
+    from custom_components.unihome import websocket, websocket_ai, ws_xiaoai
 
     for name in WEBSOCKET_NAMES:
         assert hasattr(websocket, name), name
@@ -85,7 +85,9 @@ def test_websocket_keeps_old_names_and_registers_every_command():
     own = websocket.COMMANDS[: len(handlers)]
     assert len(set(own)) == len(handlers)
     assert set(own) == {getattr(websocket, n) for n in handlers}
-    assert tuple(websocket.COMMANDS[len(handlers):]) == tuple(websocket_ai.AI_COMMANDS)
+    assert tuple(websocket.COMMANDS[len(handlers):]) == (
+        tuple(websocket_ai.AI_COMMANDS) + tuple(ws_xiaoai.XIAOAI_COMMANDS)
+    )
     assert websocket._LOG.name == "custom_components.unihome.websocket"
 
 

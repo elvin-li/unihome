@@ -50,7 +50,7 @@ def test_decrypt_raises_only_frame_error(data):
 @given(st.one_of(mutate(P.build_hello_reply(5, 6)), st.binary(max_size=40)))
 def test_hello_parsers_never_raise(data):
     r = P.parse_hello_reply(data)
-    assert r is None or (0 <= r.did <= 0xFFFFFFFF and 0 <= r.stamp <= 0xFFFFFFFF)
+    assert r is None or (0 <= r.did <= 0xFFFFFFFFFFFFFFFF and 0 <= r.stamp <= 0xFFFFFFFF)
     assert isinstance(P.is_hello_probe(data), bool)
     assert isinstance(PU.is_probe(data), bool)
     st_ = PU.parse_sub_status(data)

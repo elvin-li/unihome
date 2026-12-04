@@ -613,7 +613,7 @@ async def test_import_xh_multi_entry_and_login_reauth_flow_fixes(hass, tmp_path:
     assert cancelled == ["f-cn-1"]
     res_skip = await flow.async_step_cloud_qr({"region": "sg", "skip_login": True})
     assert res_skip["options"]["cloud_region"] == "sg"
-    assert fake_acc.marked_out is True and len(closed) == 1
+    assert res_skip["options"]["auto_import_xh"] is False and len(closed) == 1
 
     # async_remove cancels pending reauth login
     class _FakeReauthAcc:

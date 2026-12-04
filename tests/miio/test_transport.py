@@ -42,15 +42,15 @@ async def make(bus, *infos, **kw):
 async def test_batched_get_is_one_round_trip(bus, fake):
     t = await make(bus, info(fake))
     try:
-        keys = [PropKey(DID, 2, p) for p in range(1, 17)]
+        keys = [PropKey(DID, 2, p) for p in range(1, 11)]
         vals = await t.get_props(keys)
-        assert [v.value for v in vals] == [p * 10 for p in range(1, 17)]
+        assert [v.value for v in vals] == [p * 10 for p in range(1, 11)]
         assert all(v.code == 0 and v.source is TransportKind.MIIO_LAN for v in vals)
         assert fake.hellos == 1 and len(fake.requests) == 1
         # handshake is cached: the next batched get is exactly one packet
         await t.get_props(keys)
         assert fake.hellos == 1 and len(fake.requests) == 2
-        assert len(fake.requests[1]["params"]) == 16
+        assert len(fake.requests[1]["params"]) == 10
         assert t.health.rtt_ms_ewma is not None and t.health.last_ok is not None
     finally:
         await t.stop()
@@ -62,7 +62,7 @@ async def test_more_than_16_is_split(bus, fake):
         keys = [PropKey(DID, 2, p) for p in range(1, 41)]
         vals = await t.get_props(keys)
         assert [v.value for v in vals] == [p * 10 for p in range(1, 41)]
-        assert [len(r["params"]) for r in fake.requests] == [16, 16, 8]
+        assert [len(r["params"]) for r in fake.requests] == [10, 10, 10, 10]
     finally:
         await t.stop()
 
@@ -375,7 +375,7 @@ async def test_rpc_timeout_backoff_and_batch_stepdown(bus, fake):
         # First reply establishes last_hello; then mute encrypted RPC while hello still replies.
         await t.get_props([PropKey(DID, 2, 2)])
         dev = t._devs[DID]
-        assert dev.batch_size == 16
+        assert dev.batch_size == 10
 
         fake.mute_rpc = True if hasattr(fake, "mute_rpc") else False
         fake.silent = True

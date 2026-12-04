@@ -5,6 +5,26 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.21] - 2026-12-04
+
+### Fixed
+
+* **Xiaomi Central Hub CA Bundle & TLS Verification (`certs.py`, `account_providers.py`, `import_xh.py`)**:
+  - Recognized `Mijia Root` and `MIOT CENTRAL GATEWAY` SHA-256 digests and added an OpenSSL `cert_store_stats()` fallback in `is_ca_cert()` so `Mijia Root`'s trailing ASN.1 `NULL` bytes no longer misclassify it as a leaf TOFU pin, retaining the full 2-cert CA bundle and matching `8883`/`18883` pins cleanly.
+* **Cloud Sync, OAuth2 Flow Resilience & MQTTv5 (`api.py`, `oauth.py`, `legacy.py`, `account.py`, `cloud.py`, `mqtt_client.py`, `mqtt_transport.py`, `import_xh.py`, `login_flow.py`, `reauth.py`, `config_flow.py`)**:
+  - Folded virtual `<did>.s<siid>` split devices into `split_names`, filtered `miwifi.*`, merged `share_home_list` + `get_dev_room_page` pagination + `home.dids`, added additive QR <-> OAuth same-user merge (`bindkeys`, `scenes`, `ip`/`mac`), guarded OAuth webhook/state mismatches without destroying pending flows, and enabled Cloud MQTT v5 with `on_auth_error` reauth triggers.
+* **Local Transports & Transports Discovery (`stack.py`, `stack_adapter.py`, `central_mips/`, `gateway_root/`, `miio_lan/`, `ble/`, `xiaomihub/`)**:
+  - Admitted token-only numeric-DID Wi-Fi devices (`ip=None`) for UDP 54321 discovery, upgraded `miio_lan` header/reply parsing to full 64-bit `>Q` DIDs, lowered default RPC batch to `10` with guarded fallback, and staggered `AdaptivePoller` / `ReadScheduler` bursts.
+  - Fixed inverted `gateway_root` Zigbee topics (`zigbee/send` inbound / `zigbee/recv` outbound), multi-device Lumi heartbeats, `8.0.2102` offline status, Lumi mired/RGB encoding, and `.v1`/`.aq1` catalog aliases.
+  - Wired `HaBluetoothSource` + `esphome` BLE advertisement callback, published `LinkedXiaomiHubTransport` initial snapshot props, deduplicated central hubs per host (`8883` vs `18883`), persisted connected fallback port, and surfaced uncertified discovered hubs as `waiting_certs`.
+* **Router, Core & Ecosystems (`router.py`, `hub.py`, `spec.py`, `values.py`, `haier/`, `zhonghong/`, `aqara/`, `esphome/`, `sgcc_hub.py`, `ai_control.py`, `rules.py`, `ecosystems.py`, `diagnostics.py`, `daemon/mqtt.py`)**:
+  - Keyed router push freshness per `(transport, did)` via `has_push(did)` (preventing 600s polling freezes), prevented permanent local-vs-local latency locks, scoped per-device stall cleanup, and reduced `metrics()` to single-pass `O(T*D)`.
+  - Synthesized MIoT specs for Haier LAN devices, added ZhongHong TCP `0/1` gateway fallback + signed int8 negative room temps, fixed `sgcc_hub.py` statistic IDs, fixed ESPHome orphan duplicate devices, preserved pending AI rules on startup, and eliminated event-loop blocking I/O (`_shipped`/`miio2miot` retention, `xg3_catalog` preload, executor/TLS fixes).
+* **Home Assistant Platforms, Base Classes & Lifecycle (`__init__.py`, `runtime.py`, `entity.py`, platforms, `migration.py`, `xiaoai_bridge.py`, `device_notices.py`)**:
+  - Added `< 2026.8` `via_device` fallback + late parent-child linking, `clamp=True` step/int snapping for sliders (`light`, `water_heater`, `fan`), non-silent errors on read-only `lock`, full `miot_customizes` (`reverse_state`, `value_ratio`, `icon`, `button_actions` params, cover transforms), `migration.py` `_runtime_hints`, `UniHomeLinkStat` state-churn elimination, and `xiaoai_bridge` + WS command wiring.
+* **Frontend Panel, WebSocket API & Compaction (`unihome-panel.js`, `i18n.js`, `mdi-icons.js`, `device-view.js`, `ecosystems-view.js`, `energy-view.js`, `websocket.py`, `ws_*.py`)**:
+  - Fixed Hubs `"off"` tri-state toggles, preserved Device Dialog focus & CJK IME `isComposing` input, added `8883`/`18883` dual-port auto-probing in `ws_central_host_save`, corrected `xiaomihub` `"idle"` state, dynamically scoped import filters by Home, added OAuth cert guidance banner, and compacted the panel bundle to `< 156 KB` raw.
+
 ## [0.1.20] - 2026-12-04
 
 ### Fixed

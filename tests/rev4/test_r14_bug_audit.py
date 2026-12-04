@@ -476,7 +476,7 @@ def test_gateway_root_ble_empty_edata_nan_float_and_zigbee_event_args():
         },
     }
     props, events = ble.decode_ble_event(frame)
-    assert [(p.key.siid, p.key.piid, p.value) for p in props] == [(2, 1, 25.0)]
+    assert [(p.key.siid, p.key.piid, p.value) for p in props] == [(2, 1, 25.0), (90, 1, 25.0)]
     assert len(events) == 1 and (events[0].siid, events[0].eiid) == (8, 2)
 
     # IEEE-754 NaN / Inf in BLEFloatConv are dropped rather than emitted as NaN/Inf

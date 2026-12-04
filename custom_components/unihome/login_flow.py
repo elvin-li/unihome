@@ -70,6 +70,8 @@ class CloudLoginSteps:
             options["central_hosts"] = central
         if not getattr(self, "_enable_esphome", True):
             options["esphome"] = {"enabled": False}
+        if not logged_in:
+            options["auto_import_xh"] = False
         return self.async_create_entry(title="UniHome", data={CONF_MODE: MODE_CLOUD}, options=options)
 
     async def _login_new_qr(self) -> bool:
@@ -138,12 +140,6 @@ class CloudLoginSteps:
             region = "cn"
         if user_input is not None and user_input.get(FIELD_SKIP):
             self._login_region = region
-            mark = getattr(self._login_account, "async_mark_logged_out", None)
-            if callable(mark):
-                try:
-                    await mark()
-                except Exception:
-                    pass
             await self._login_finish()
             return self._cloud_entry(False)        # sign in later from the panel
         if user_input is None or self._login_flow is None or region != self._login_region:

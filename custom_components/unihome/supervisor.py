@@ -257,11 +257,13 @@ class ReadScheduler:
         if loop is None:
             self.request(dids, delay=delay, boot=boot)
             return
+        pending = self._pending_boot if boot else self._pending
         now = self.clock()
         idx = 0
         for did in dids:
             if not self._eligible(did, boot=boot, now=now, count_skip=True):
                 continue
+            pending.add(did)
             when = max(0.0, float(delay)) + idx * 0.05
             idx += 1
             handle_box: list[asyncio.TimerHandle | None] = [None]
@@ -274,6 +276,7 @@ class ReadScheduler:
                 h = box[0]
                 if h is not None:
                     self._stagger_handles.discard(h)
+                (self._pending_boot if is_boot else self._pending).discard(d)
                 if self._stopped:
                     return
                 if not self._eligible(d, boot=is_boot, count_skip=True):
@@ -316,6 +319,9 @@ class ReadScheduler:
         boot = self._pending_boot - self._pending
         dids = sorted(self._pending | self._pending_boot)
         self._pending, self._pending_boot = set(), set()
+        for h in list(self._stagger_handles):
+            h.cancel()
+        self._stagger_handles.clear()
         now = self.clock()
         todo = []
         for did in dids:

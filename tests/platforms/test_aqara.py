@@ -186,16 +186,16 @@ async def test_rooted_via_builder_uses_gateway_root(bus, aqara):
     t = built.transport
     assert isinstance(t, GatewayRootTransport) and built.priority == 20
     await t.start()
-    assert "zigbee/recv" in mqtt.subscribed
+    assert "zigbee/send" in mqtt.subscribed
     devs = {d.did: d for d in await t.list_devices()}
     assert devs["hub.e1"].name == "Aqara Hub E1"
     seen = []
     bus.subscribe(PROP, seen.append)
-    mqtt.feed("zigbee/recv", {"cmd": "report", "did": "lumi.158d00ff",
+    mqtt.feed("zigbee/send", {"cmd": "report", "did": "lumi.158d00ff",
                               "mi_spec": [{"siid": 2, "piid": 1, "value": 21.5}]})
     assert seen[0].value == 21.5
     await t.call_action(ActionCall("lumi.158d00ff", 5, 1))
-    assert mqtt.published[-1][0] == "zigbee/send"
+    assert mqtt.published[-1][0] == "zigbee/recv"
 
 
 def test_lumi_zigbee_converter_roundtrip(aqara):

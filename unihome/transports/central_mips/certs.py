@@ -234,10 +234,11 @@ def peer_common_name_der(der: bytes | None) -> str:
         return ""
 
 
-def _pem_cert_blocks(data: bytes) -> list[bytes]:
+def _pem_cert_blocks(data: bytes | str) -> list[bytes]:
     """Every ``BEGIN/END CERTIFICATE`` block of a PEM bundle, each ending in a newline."""
+    text = data if isinstance(data, str) else data.decode("ascii", "ignore")
     out, cur = [], []
-    for line in data.decode("ascii", "ignore").splitlines():
+    for line in text.splitlines():
         if "BEGIN CERTIFICATE" in line:
             cur = [line]
         elif cur:
@@ -248,7 +249,7 @@ def _pem_cert_blocks(data: bytes) -> list[bytes]:
     return out
 
 
-def load_cert_chain_pem(ctx: ssl.SSLContext, cert_pem: bytes, key_pem: bytes, *, prefix: str) -> None:
+def load_cert_chain_pem(ctx: ssl.SSLContext, cert_pem: bytes | str, key_pem: bytes | str, *, prefix: str) -> None:
     """``ctx.load_cert_chain`` from PEM bytes: written to a private temp dir (0700, files 0600)
     that is removed again whatever happens (ssl only loads a chain from files)."""
     tmp = tempfile.mkdtemp(prefix=prefix)
@@ -256,9 +257,10 @@ def load_cert_chain_pem(ctx: ssl.SSLContext, cert_pem: bytes, key_pem: bytes, *,
         os.chmod(tmp, 0o700)
         cpath, kpath = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem")
         for path, data in ((cpath, cert_pem), (kpath, key_pem)):
+            raw = data.encode("ascii") if isinstance(data, str) else data
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
+                fh.write(raw)
         ctx.load_cert_chain(cpath, kpath)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -318,7 +320,8 @@ def build_ssl_context_with_pin(bundle: CertBundle) -> tuple[ssl.SSLContext, str 
     if is_ca_cert(bundle.ca_pem):
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
-        ctx.load_verify_locations(cadata=bundle.ca_pem.decode("ascii"))
+        cadata = bundle.ca_pem if isinstance(bundle.ca_pem, str) else bundle.ca_pem.decode("ascii")
+        ctx.load_verify_locations(cadata=cadata)
     else:
         pin_sha256 = cert_der_sha256(bundle.ca_pem)
         ctx.verify_mode = ssl.CERT_NONE

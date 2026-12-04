@@ -165,4 +165,4 @@ def test_ble_event_wrong_types(doc):
 def test_ble_event_bad_entry_does_not_drop_good_ones():
     doc = '{"method":"_async.ble_event","params":{"dev":{"did":"x"},"evt":[5,{"eid":4100,"edata":"e400"}]}}'
     props, _ = GB.decode_ble_event(doc)
-    assert [(p.key.siid, p.key.piid, p.value) for p in props] == [(2, 1, 22.8)]
+    assert [(p.key.siid, p.key.piid, p.value) for p in props] == [(2, 1, 22.8), (90, 1, 22.8)]

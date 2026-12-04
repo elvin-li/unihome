@@ -374,18 +374,25 @@ class Hub:
                     self._store(pv)
                     return
                 if pv.code != 0:
+                    if spec.prop(key.siid, key.piid) is not None:
+                        self._store(pv)
                     return
-                hit = self._virtual_target(spec, vpiid)
-                if hit is None:
-                    return
-                if (hit[0], hit[1]) == (key.siid, key.piid):
-                    self._store(pv)
-                else:
-                    self._bridge_virtual_prop(pv, vpiid)
-                return
-            if 2 <= key.siid <= 5:
-                spec = self._dev_specs.get(key.did)
-                if spec is not None and spec.prop(key.siid, key.piid) is not None:
+                ble_adapter_val = (
+                    isinstance(pv.value, bool)
+                    if vpiid in (5, 6)
+                    else (isinstance(pv.value, (int, float)) and not isinstance(pv.value, bool))
+                )
+                if ble_adapter_val:
+                    hit = self._virtual_target(spec, vpiid)
+                    if hit is not None:
+                        if (hit[0], hit[1]) == (key.siid, key.piid):
+                            self._store(pv)
+                        else:
+                            self._bridge_virtual_prop(pv, vpiid)
+                        return
+                    p = spec.prop(key.siid, key.piid)
+                    if p is not None and (p.format != "bool" or isinstance(pv.value, bool)):
+                        self._store(pv)
                     return
         self._store(pv)
 

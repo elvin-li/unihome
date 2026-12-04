@@ -51,8 +51,10 @@ async def test_entity_deduplicates_unchanged_prop_and_avail_pushes(hass, loaded)
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     assert power.writes == w0 + 2
-    # Forced full refresh (payload=None, e.g. display option change) always writes
+    # Unchanged "prop" with payload=None is deduplicated; "display" forces a full refresh
     entry.runtime_data._notify("1002", "prop", None)
+    assert power.writes == w0 + 2
+    entry.runtime_data._notify("1002", "display", None)
     assert power.writes == w0 + 3
 
 

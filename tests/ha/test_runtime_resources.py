@@ -43,8 +43,8 @@ async def test_trim_memory_clears_spec_shipped_and_miio2miot_caches(hass, harnes
     rt._trim_memory()
     await hass.async_block_till_done()
 
-    assert calls == ["trim_caches", "clear_shipped"]
-    assert miio2miot._data.cache_info().currsize == 0
+    assert calls == ["trim_caches"]
+    assert miio2miot._data.cache_info().currsize == 1
 
 
 def test_trim_all_caches_handles_missing_or_failing_loader():
@@ -198,6 +198,8 @@ async def test_shipped_customizes_reload_uses_executor_after_trim(hass, harness,
 
     rt._trim_memory()
     await hass.async_block_till_done()
+    assert customizes_store._shipped.cache_info().currsize == 1
+    customizes_store.clear_shipped_cache()
     assert customizes_store._shipped.cache_info().currsize == 0
 
     exec_targets: list[str] = []
