@@ -165,6 +165,16 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
         fw = cloud_fw_version(getattr(d, "extra", None))
         if fw:
             row["fw_version"] = fw
+        extra_map = getattr(d, "extra", None)
+        raw_splits = extra_map.get("split_names") if isinstance(extra_map, Mapping) else None
+        if isinstance(raw_splits, Mapping) and raw_splits:
+            clean_splits = {
+                str(int(k)): v.strip()
+                for k, v in raw_splits.items()
+                if isinstance(k, (int, str)) and str(k).isdigit() and isinstance(v, str) and v.strip()
+            }
+            if clean_splits:
+                row["split_names"] = clean_splits
         devices.append(row)
     cert = getattr(snap, "central_cert", None)
     central = None
@@ -577,20 +587,30 @@ class CloudAccountManager:
 
     def devices(self) -> Iterable[Any]:
         from unihome.core.types import DeviceInfo
+        from unihome.transports.cloud.api import fold_split_devices
 
         out = []
         for row in self.data.get("devices") or ():
             if not row.get("did"):
                 continue
-            extra = {k: row[k] for k in ("room", "home") if row.get(k)}
+            extra: dict[str, Any] = {k: row[k] for k in ("room", "home") if row.get(k)}
             if row.get("fw_version"):
                 extra["cloud_fw_version"] = str(row["fw_version"])
+            raw_splits = row.get("split_names")
+            if isinstance(raw_splits, Mapping) and raw_splits:
+                splits = {
+                    int(k): v.strip()
+                    for k, v in raw_splits.items()
+                    if isinstance(k, (int, str)) and str(k).isdigit() and isinstance(v, str) and v.strip()
+                }
+                if splits:
+                    extra["split_names"] = splits
             out.append(DeviceInfo(
                 did=str(row["did"]), model=str(row.get("model") or ""), name=str(row.get("name") or ""),
                 urn=str(row.get("urn") or ""), token=row.get("token") or None, ip=row.get("ip") or None,
                 mac=row.get("mac") or None, parent_did=row.get("parent_did") or None,
                 protocol=str(row.get("protocol") or ""), extra=extra))
-        return out
+        return fold_split_devices(out)
 
     def cloud(self) -> Mapping[str, Any] | None:
         if self.api is None:
@@ -677,15 +697,19 @@ class CloudAccountManager:
 
     def key_entries(self) -> list[Any]:
         from unihome.ble import BleKeyInfo
+        from unihome.transports.cloud.api import is_ghost_cloud_did
 
         entries: dict[str, Any] = {}
         keys = self.data.get("bindkeys") or {}
         for row in self.data.get("devices") or ():
-            mac, key = row.get("mac"), keys.get(row.get("did"))
+            did = str(row.get("did") or "")
+            if not did or is_ghost_cloud_did(did):
+                continue
+            mac, key = row.get("mac"), keys.get(did)
             if not mac:
                 continue
             try:
-                entries[mac.upper()] = BleKeyInfo.from_hex(mac, key or "", did=row["did"],
+                entries[mac.upper()] = BleKeyInfo.from_hex(mac, key or "", did=did,
                                                            model=row.get("model") or "",
                                                            name=row.get("name") or "")
             except ValueError:
@@ -737,7 +761,13 @@ class CloudAccountManager:
 
     def tokens(self) -> dict[str, str]:
         """did -> miio token from the account sync (for the masked get_token service)."""
-        return {str(r["did"]): r["token"] for r in self.data.get("devices") or () if r.get("did") and r.get("token")}
+        from unihome.transports.cloud.api import is_ghost_cloud_did
+
+        return {
+            str(r["did"]): r["token"]
+            for r in self.data.get("devices") or ()
+            if r.get("did") and not is_ghost_cloud_did(str(r["did"])) and r.get("token")
+        }
 
     def bindkeys(self) -> dict[str, str]:
         """did -> BLE bindkey from the account sync (for the masked get_bindkey service)."""

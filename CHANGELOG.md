@@ -5,6 +5,19 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.22] - 2026-12-04
+
+### Fixed
+
+* **Legacy Cloud Snapshot Folding & Per-Key Multi-Gang Switch Naming (`cloud.py`, `entity.py`, `api.py`)**:
+  - Persisted folded Mi Home multi-gang key labels (`split_names`) in `snapshot_to_dict()` / `CloudAccountManager.devices()` and applied `fold_split_devices()` directly when restoring older `.storage/unihome.cloud_account` snapshots so `<did>.sN` and `miwifi.*` ghost rows disappear immediately on upgrade without requiring a manual cloud re-sync.
+  - Guarded `CloudAccountManager.key_entries()` and `tokens()` against `<did>.sN` / `miwifi.*` rows (`is_ghost_cloud_did()`) so virtual split rows sharing the parent's MAC never overwrite the parent's BLE bindkey.
+  - Mapped folded `split_names` onto multi-gang primary `switch` / `light` entities (matching Mi Home's per-button names automatically while preserving entity `unique_id`s).
+* **Automatic Startup Pruning of Legacy Ghost Registry Entries (`migrate.py`, `__init__.py`)**:
+  - Added `async_prune_ghost_registry_entries()` during integration setup to automatically remove historical `<did>.sN` and `miwifi.*` devices and orphaned entities from Home Assistant's device and entity registries on upgrade.
+* **OpenSSL CA Fallback Hardening (`certs.py`)**:
+  - Broadened `is_ca_cert()` to invoke OpenSSL CA-store verification whenever `cryptography.x509.load_pem_x509_certificate()` raises any parsing error on quirky Xiaomi root CA blocks (while still skipping parsed certificates that explicitly lack `BasicConstraints`).
+
 ## [0.1.21] - 2026-12-04
 
 ### Fixed

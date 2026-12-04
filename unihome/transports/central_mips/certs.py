@@ -266,7 +266,7 @@ def load_cert_chain_pem(ctx: ssl.SSLContext, cert_pem: bytes | str, key_pem: byt
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def is_ca_cert(pem: bytes) -> bool:
+def is_ca_cert(pem: bytes | str) -> bool:
     """Return True when *pem* contains a CA certificate (known Xiaomi CA or BasicConstraints ca=True)."""
     from cryptography import x509
 
@@ -279,17 +279,23 @@ def is_ca_cert(pem: bytes) -> bool:
             pass
         try:
             cert = x509.load_pem_x509_certificate(block)
-            bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
-            if bc.ca:
-                return True
-        except ValueError:
+        except Exception:
+            # Recent cryptography rejects Mijia Root's trailing ASN.1 NULL parameter;
+            # fall back to OpenSSL's CA store verdict when x509 parsing raises.
             try:
                 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                 ctx.load_verify_locations(cadata=block.decode("ascii"))
                 if ctx.cert_store_stats().get("x509_ca", 0) > 0:
                     return True
             except Exception:
-                continue
+                pass
+            continue
+        try:
+            bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+            if bc.ca:
+                return True
+        except x509.ExtensionNotFound:
+            continue
         except Exception:
             continue
     return False

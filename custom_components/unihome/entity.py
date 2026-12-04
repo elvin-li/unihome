@@ -1,6 +1,7 @@
 """Base entity and the per-entry entity manager (push model, no coordinator)."""
 from __future__ import annotations
 
+import copy
 import logging
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -135,6 +136,39 @@ def link_descs(info: Any) -> list[Any]:
         stats.append("rssi")
     return [EntityDesc(platform=Platform.SENSOR, key=f"link_{k}", name=names[k], siid=0,
                        options={"diagnostic": "link", "stat": k}) for k in stats]
+
+
+def _normalize_split_names(info: Any) -> dict[int, str]:
+    raw = (getattr(info, "extra", None) or {}).get("split_names") if info is not None else None
+    if not isinstance(raw, Mapping) or not raw:
+        return {}
+    return {
+        int(k): v.strip()
+        for k, v in raw.items()
+        if isinstance(k, (int, str)) and str(k).isdigit() and isinstance(v, str) and v.strip()
+    }
+
+
+def _apply_split_names(info: Any, descs: list[Any]) -> list[Any]:
+    """Rename multi-gang primary switch/light entities using Mi Home per-key ``split_names``."""
+    splits = _normalize_split_names(info)
+    if not splits:
+        return descs
+    dev_name = (getattr(info, "name", None) or "").strip()
+    out: list[Any] = []
+    for d in descs:
+        if (
+            bool(getattr(d, "primary", False))
+            and kind_str(d.platform) in ("switch", "light")
+            and getattr(d, "siid", 0) in splits
+        ):
+            custom = splits[d.siid]
+            if custom and custom != dev_name:
+                d = copy.copy(d)
+                d.name = custom
+                d.options = {**(getattr(d, "options", None) or {}), "split_name": True}
+        out.append(d)
+    return out
 
 
 class UniHomeEntity(Entity):
@@ -664,6 +698,7 @@ class EntityManager:
 
     async def _descriptions(self, did: str) -> list[Any]:
         descs = await self.rt.localize(did, await self._raw_descriptions(did))
+        descs = _apply_split_names(self.rt.hub.device(did), descs)
         return self.rt.apply_display(did, descs)
 
     async def _raw_descriptions(self, did: str) -> list[Any]:
@@ -752,8 +787,9 @@ class EntityManager:
             prefix = f"{did}_"
             shown = tuple(sorted((str(k), repr(v)) for k, v in raw.items() if str(k).startswith(prefix)))
         rssi = isinstance((getattr(info, "extra", None) or {}).get("rssi"), (int, float))
+        splits_sig = tuple(sorted(_normalize_split_names(info).items()))
         return (spec, getattr(rt.hub, "overrides", None), info.model, rssi, bool(rt.option("hide_non_standard", True)),
-                bool(rt.option("link_stats")), shown)
+                bool(rt.option("link_stats")), shown, splits_sig)
 
     @staticmethod
     def _same_inputs(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
@@ -792,8 +828,10 @@ class EntityManager:
                 if uid in self.known:
                     continue
                 is_aux = (getattr(desc, "options", None) or {}).get("entity_category") in ("config", "diagnostic")
-                use_dev = bool(getattr(desc, "primary", False)) and not is_aux and not primary_done
-                primary_done = primary_done or use_dev
+                is_prim = bool(getattr(desc, "primary", False)) and not is_aux
+                has_split = bool((getattr(desc, "options", None) or {}).get("split_name"))
+                use_dev = is_prim and not has_split and not primary_done
+                primary_done = primary_done or is_prim
                 self.known.add(uid)
                 self.descs.setdefault(did, []).append(desc)
                 added += 1

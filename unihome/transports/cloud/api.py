@@ -129,6 +129,11 @@ def parse_device(d: dict[str, Any]) -> DeviceInfo | None:
     )
 
 
+def is_ghost_cloud_did(did: str) -> bool:
+    """Return True for virtual Mi Home cloud rows (``<did>.sN`` key aliases and ``miwifi.*``)."""
+    return did.startswith("miwifi.") or bool(_SPLIT_DID_RE.match(did))
+
+
 def fold_split_devices(devs: list[DeviceInfo]) -> list[DeviceInfo]:
     """Fold virtual multi-gang split devices (``<did>.s<siid>``) into ``parent.extra['split_names']``
     and skip ``miwifi.*`` ghost SPEC devices."""

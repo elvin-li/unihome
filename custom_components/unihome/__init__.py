@@ -175,12 +175,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception as e:
             raise ConfigEntryNotReady(f"UniHome stack failed to start: {type(e).__name__}") from e
 
-        from .migrate import async_migrate_unique_ids
+        from .migrate import async_migrate_unique_ids, async_prune_ghost_registry_entries
 
         try:
             await async_migrate_unique_ids(hass, entry)
         except Exception:
             _LOG.exception("unique id migration failed; entities keep their old ids")
+        try:
+            await async_prune_ghost_registry_entries(hass, entry)
+        except Exception:
+            _LOG.debug("ghost registry cleanup skipped", exc_info=True)
         rt.load_filters()
         if callable(getattr(account, "start_cert_renewal", None)):
             account.cert_listeners.append(lambda: _poke_central(stack))
