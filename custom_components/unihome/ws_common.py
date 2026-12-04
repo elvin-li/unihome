@@ -58,8 +58,9 @@ def _activate_cloud_after_login(hass: HomeAssistant, rt: Any) -> None:
 
     cur_opts = dict(getattr(entry, "options", None) or {})
     new_opts = dict(cur_opts)
-    if rt.pending_region:
-        new_opts["cloud_region"] = rt.pending_region
+    region = (getattr(rt.account, "data", None) or {}).get("region") or rt.pending_region
+    if region:
+        new_opts["cloud_region"] = region
     transports = cur_opts.get("transports")
     if isinstance(transports, Mapping):
         new_transports = dict(transports)

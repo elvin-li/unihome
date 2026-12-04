@@ -41,6 +41,7 @@ WS_COMMANDS = {
     "unihome/ai_audit", "unihome/ai_undo", "unihome/ai_stop", "unihome/ai_rules", "unihome/ai_rule_compile",
     "unihome/ai_rule_approve", "unihome/ai_rule_disable", "unihome/ai_rule_delete",
     "unihome/ai_voice_get", "unihome/ai_voice_set", "unihome/ai_voice_test", "unihome/ai_pipeline_create",  # R12 voice2
+    "unihome/xiaoai_status", "unihome/xiaoai_speakers", "unihome/xiaoai_settings_set", "unihome/xiaoai_speaker_set",
 }
 
 

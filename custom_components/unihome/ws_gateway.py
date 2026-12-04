@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import Any
 
@@ -10,7 +11,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
 from ._util import update_entry_options
-from .const import ROOT_CONFIRM_WORD
+from .const import DOMAIN, ROOT_CONFIRM_WORD
 from .ws_common import _fail, _need_rt, _resolve_masked_secret, _save_gateway_entry
 
 
@@ -298,6 +299,27 @@ def ws_central_ssh_clear(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     connection.send_result(msg["id"], {"ok": True, "central_ssh": rt.central_ssh_payload({"central_ssh": blank})})
 
 
+async def _tcp_port_open(host: str, port: int, timeout: float = 0.8, hass: HomeAssistant | None = None) -> bool:
+    """Return True when a TCP handshake succeeds within ``timeout`` seconds."""
+    if hass is not None:
+        probe_fn = (hass.data.get(DOMAIN) or {}).get("probe")
+        if callable(probe_fn):
+            try:
+                return bool(await probe_fn(host, port, timeout))
+            except Exception:
+                return False
+    try:
+        _reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+    except (OSError, TimeoutError):
+        return False
+    try:
+        writer.close()
+        await writer.wait_closed()
+    except OSError:
+        pass
+    return True
+
+
 @websocket_api.websocket_command({
     vol.Required("type"): "unihome/central_host_save",
     vol.Required("host"): str,
@@ -305,9 +327,9 @@ def ws_central_ssh_clear(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     vol.Optional("name"): str,
 })
 @websocket_api.require_admin
-@callback
-def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    """Save a manual non-SSH Xiaomi central hub host/port (for mTLS when mDNS cannot cross subnets)."""
+@websocket_api.async_response
+async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Save a manual non-SSH Xiaomi central hub host/port (auto-probing 8883/18883)."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
@@ -325,11 +347,19 @@ def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict) -> Non
         if not host or not _HOSTNAME.match(host):
             connection.send_error(msg["id"], "invalid_settings", "invalid central hub host")
             return
+    if not await _tcp_port_open(host, port, 0.8, hass) and port in (8883, 18883):
+        alt = 8883 if port == 18883 else 18883
+        if await _tcp_port_open(host, alt, 0.8, hass):
+            port = alt
     name = str(msg.get("name") or host).strip()[:80]
     hosts = [dict(h) for h in (rt.option("central_hosts") or []) if isinstance(h, dict) and h.get("host") != host]
     hosts.append({"host": host, "port": port, "name": name, "manual": True})
+    before_tasks = set(getattr(hass, "_tasks", ()))
     update_entry_options(hass, rt.entry, central_hosts=hosts)
-    connection.send_result(msg["id"], {"ok": True, "central_hosts": hosts})
+    new_tasks = [t for t in getattr(hass, "_tasks", ()) if t not in before_tasks]
+    if new_tasks:
+        await asyncio.gather(*new_tasks, return_exceptions=True)
+    connection.send_result(msg["id"], {"ok": True, "central_hosts": hosts, "probed_port": port})
 
 
 @websocket_api.websocket_command({

@@ -261,7 +261,7 @@ async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     vol.Optional("password", default=""): str,
     vol.Optional("keep_password", default=False): bool,
     vol.Optional("tariff_override", default=""): str,
-    vol.Optional("daily_budget", default=2): int,
+    vol.Optional("daily_budget"): int,
     vol.Optional("fresh_hours", default=8): int,
 })
 @websocket_api.require_admin
@@ -274,7 +274,9 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     stored = dict(rt.option("sgcc") or {})
     acct = str(msg.get("account") or "").strip() or str(stored.get("account") or "")
     pwd = _resolve_masked_secret(msg.get("password"), stored.get("password"), keep=bool(msg.get("keep_password")))
-    raw_budget = msg.get("daily_budget", 2)
+    raw_budget = msg["daily_budget"] if "daily_budget" in msg else stored.get("daily_budget", 2)
+    if raw_budget is None and "daily_budget" not in msg:
+        raw_budget = 2
     raw_fresh = msg.get("fresh_hours", 8)
     if (
         isinstance(raw_budget, bool)

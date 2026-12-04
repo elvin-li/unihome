@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 
 from .const import DOMAIN
 from .websocket_ai import AI_COMMANDS
+from .ws_xiaoai import XIAOAI_COMMANDS
 from .ws_common import (
     _activate_cloud_after_login, _fail, _LOG, _need_cloud_flow, _need_rt, _resolve_masked_secret,
     _runtime, _save_gateway_entry, MAX_DID,
@@ -67,6 +68,7 @@ COMMANDS = (
     ws_migration_scan, ws_migration_backups, ws_migration_backup, ws_migration_apply,
     ws_migration_restore, ws_migration_export, ws_migration_delete, ws_migration_import,
     *AI_COMMANDS,
+    *XIAOAI_COMMANDS,
 )
 
 
