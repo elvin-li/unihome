@@ -21,7 +21,7 @@ async def test_g3_stale_cache_is_requeried(bus):
     await t.start()
     now = [1000.0]
     t.bridge.clock = lambda: now[0]
-    await client.feed("zigbee/recv", {"cmd": "report", "did": "lumi.w",
+    await client.feed("zigbee/send", {"cmd": "report", "did": "lumi.w",
                                       "mi_spec": [{"siid": 2, "piid": 1, "value": 1}]})
     n = len(client.published)
     res = await t.get_props([PropKey("lumi.w", 2, 1)])
@@ -38,7 +38,7 @@ async def test_g3_ttl_zero_disables_cache(bus):
     client = FakeMqttClient()
     t = _t(bus, client, cache_ttl=0)
     await t.start()
-    await client.feed("zigbee/recv", {"cmd": "report", "did": "lumi.w",
+    await client.feed("zigbee/send", {"cmd": "report", "did": "lumi.w",
                                       "mi_spec": [{"siid": 2, "piid": 1, "value": 1}]})
     n = len(client.published)
     await t.get_props([PropKey("lumi.w", 2, 1)])

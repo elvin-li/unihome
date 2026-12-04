@@ -155,7 +155,12 @@ def action_or_role_method(action_role: str, prop_role: str, value: Any) -> Async
     async def _method(self: Any, **_kwargs: Any) -> None:
         if self.has_action(action_role):
             await self.async_run_action(action_role)
-        else:
+        elif self.has(prop_role):
             await self.async_set_roles({prop_role: value})
+        else:
+            from homeassistant.exceptions import HomeAssistantError
+
+            target = getattr(self, "entity_id", None) or getattr(self, "did", "")
+            raise HomeAssistantError(f"UniHome: {target} does not support {action_role}")
 
     return _method

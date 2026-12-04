@@ -39,13 +39,47 @@ _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _NON_LAN_PROTOS = frozenset({"ble", "bt", "mesh", "zigbee", "subdevice"})
 
 
+def _is_valid_miio_token(token: str | None) -> bool:
+    if not token:
+        return False
+    tok = str(token).strip().lower()
+    if len(tok) != 32 or tok in ("0" * 32, "f" * 32):
+        return False
+    try:
+        bytes.fromhex(tok)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_token_only_miio_candidate(d: DeviceInfo) -> bool:
+    if not str(d.did).isdigit() or d.parent_did:
+        return False
+    if (d.protocol or "").strip().lower() in _NON_LAN_PROTOS:
+        return False
+    if not _is_valid_miio_token(d.token):
+        return False
+    pid = d.extra.get("pid") if isinstance(d.extra, Mapping) else None
+    if pid is not None and not isinstance(pid, bool):
+        pid_s = str(pid).strip()
+        if pid_s:
+            try:
+                if int(pid_s) not in (0, 8, 12, 23):
+                    return False
+            except ValueError:
+                pass
+    return True
+
+
 def _is_miio_lan_candidate(d: DeviceInfo) -> bool:
-    if not d.ip or not d.token:
+    if not d.token:
         return False
     if d.did.startswith("blt.") or d.parent_did:
         return False
     if (d.protocol or "").strip().lower() in _NON_LAN_PROTOS:
         return False
+    if d.ip is None:
+        return _is_token_only_miio_candidate(d)
     try:
         addr = ipaddress.ip_address(str(d.ip).strip())
     except ValueError:
@@ -58,17 +92,17 @@ def _miio_lan_candidates(raw_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:
     from unihome.transports.miio_lan.roborock import is_roborock_miio
 
     cands = [d for d in raw_devs if _is_miio_lan_candidate(d)]
-    ip_counts = Counter(d.ip for d in cands)
+    ip_counts = Counter(d.ip for d in cands if d.ip is not None)
     gw_ips = {
         d.ip for d in cands
-        if ".router." in (d.model or "").lower() or ".gateway." in (d.model or "").lower()
+        if d.ip is not None and (".router." in (d.model or "").lower() or ".gateway." in (d.model or "").lower())
     }
     out: list[DeviceInfo] = []
     for d in cands:
         model = (d.model or "").lower()
         if ".router." in model or (is_unsupported_legacy(d.model) and not is_roborock_miio(d.model)):
             continue
-        if (ip_counts[d.ip] > 2 or d.ip in gw_ips) and ".gateway." not in model:
+        if d.ip is not None and (ip_counts[d.ip] > 2 or d.ip in gw_ips) and ".gateway." not in model:
             continue
         out.append(d)
     return out
@@ -208,10 +242,16 @@ class TransportStatus:
     reason: str = ""          # why it is off / what was found; never contains secrets
     error: str = ""           # construction failure, if any
     priority: int = 0
+    extra_hubs: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind.value, "enabled": self.enabled, "source": self.source,
-                "reason": self.reason, "error": self.error, "priority": self.priority}
+        row: dict[str, Any] = {
+            "kind": self.kind.value, "enabled": self.enabled, "source": self.source,
+            "reason": self.reason, "error": self.error, "priority": self.priority,
+        }
+        if self.extra_hubs:
+            row["extra_hubs"] = [dict(h) for h in self.extra_hubs]
+        return row
 
 
 @dataclass(slots=True)
@@ -345,6 +385,81 @@ def _device_from_dict(d: Mapping[str, Any]) -> DeviceInfo:
 
 # ---- stack -------------------------------------------------------------------
 
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _should_drop_18883(host: str, h18883_name: str, other_ports: set[int]) -> bool:
+    """Drop a 18883 hub entry when another port on the same host is preferred."""
+    if 8883 in other_ports:
+        return True
+    non_18883 = [p for p in other_ports if p != 18883]
+    if not non_18883:
+        return False
+    if not _is_loopback_host(host):
+        return True
+    return h18883_name in (host, f"{host}:18883", "")
+
+
+def _dedup_central_hubs(hubs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate central hubs, preferring mDNS ports (e.g. 8883) over manual 18883 per host."""
+    items: list[dict[str, Any]] = []
+    seen_hp: set[tuple[str, int | None]] = set()
+    ports_by_host: dict[str, set[int]] = {}
+    for raw in hubs:
+        if not isinstance(raw, Mapping):
+            continue
+        host = str(raw.get("host") or "").strip()
+        if not host:
+            continue
+        h = dict(raw)
+        h["host"] = host
+        raw_port = h.get("port")
+        port = int(raw_port) if raw_port is not None else None
+        key = (host, port)
+        if key in seen_hp:
+            continue
+        seen_hp.add(key)
+        items.append(h)
+        if port is not None:
+            ports_by_host.setdefault(host, set()).add(port)
+    return [
+        h for h in items
+        if not (
+            h.get("port") == 18883
+            and _should_drop_18883(h["host"], str(h.get("name") or ""), ports_by_host.get(h["host"], set()))
+        )
+    ]
+
+
+def _dedup_service_records(records: Iterable[ServiceRecord]) -> list[ServiceRecord]:
+    items: list[ServiceRecord] = []
+    seen_hp: set[tuple[str, int]] = set()
+    ports_by_host: dict[str, set[int]] = {}
+    for r in records:
+        host = str(r.host or "").strip()
+        if not host:
+            continue
+        key = (host, int(r.port))
+        if key in seen_hp:
+            continue
+        seen_hp.add(key)
+        items.append(r)
+        ports_by_host.setdefault(host, set()).add(int(r.port))
+    return [
+        r for r in items
+        if not (
+            int(r.port) == 18883
+            and _should_drop_18883(str(r.host).strip(), str(r.name or ""), ports_by_host.get(str(r.host).strip(), set()))
+        )
+    ]
+
+
 async def _maybe_await(x: Any) -> Any:
     return await x if inspect.isawaitable(x) else x
 
@@ -445,6 +560,9 @@ class Stack:
                     return True, f"link port open on {host}:{lport}", found_on, []
             return False, f"nothing listening on {host}:{port}", {}, []
         if kind is TransportKind.CENTRAL_MIPS:
+            st = self.status.get(kind)
+            if st is not None:
+                st.extra_hubs = []
             topts = o["transports"].get(kind, {}).get("options", {})
             ssh = topts.get("ssh")
             if isinstance(ssh, Mapping) and ssh.get("enabled") and ssh.get("host"):
@@ -452,7 +570,9 @@ class Stack:
                 if p.zeroconf is not None:
                     try:
                         found = await p.zeroconf.browse(CENTRAL_SERVICE, float(o["browse_timeout"]))
-                        found_hubs = [{"name": r.name, "host": r.host, "port": r.port} for r in found]
+                        found_hubs = _dedup_central_hubs(
+                            {"name": r.name, "host": r.host, "port": r.port} for r in found
+                        )
                     except Exception:
                         found_hubs = []
                 if not found_hubs:
@@ -465,17 +585,21 @@ class Stack:
                     found = list(await p.zeroconf.browse(CENTRAL_SERVICE, float(o["browse_timeout"])))
                 except Exception as exc:
                     zc_err = exc
-            if not found and p.tokens is not None and p.cert is not None and p.cert.central_cert() is not None:
+            if not found and p.tokens is not None:
                 found = await self._probe_cloud_central_hubs(p.tokens.devices() or ())
+            found = _dedup_service_records(found)
             if not found:
                 if p.zeroconf is None and p.tokens is None:
                     return False, "no zeroconf browser provided", {}, []
                 if zc_err is not None:
                     return False, f"zeroconf browse failed: {type(zc_err).__name__}", {}, []
                 return False, "no central hub announced on the network", {}, []
-            if p.cert is None or p.cert.central_cert() is None:
-                return False, "central hub found, client certificate missing (cloud login needed)", {}, []
             hubs = [{"name": r.name, "host": r.host, "port": r.port} for r in found]
+            if p.cert is None or p.cert.central_cert() is None:
+                if st is None:
+                    st = self.status.setdefault(kind, TransportStatus(kind))
+                st.extra_hubs = hubs
+                return False, "central hub found, client certificate missing (cloud login needed)", {}, []
             return True, f"{len(hubs)} central hub(s) found", {"hubs": hubs}, []
         if kind is TransportKind.GATEWAY_ROOT:
             gws = [g for g in o["gateways"] if isinstance(g, Mapping) and g.get("host")]
@@ -505,11 +629,15 @@ class Stack:
             shared = {k: v for k, v in base.items() if k != "gateways"}
             # each instance sees its own gateway flat and as ``gateways: [gw]`` (older factories)
             instances = [{**shared, **dict(gw), "gateways": [dict(gw)]} for gw in base["gateways"]]
-        elif kind is TransportKind.CENTRAL_MIPS and len(base.get("hubs") or ()) > 1 and not base.get("host") and not base.get("ssh"):
-            # Build one central-hub transport per hub so multi-hub devices fail over per request.
-            shared = {k: v for k, v in base.items() if k != "hubs"}
-            instances = [{**shared, "hubs": [dict(h)], "host": h.get("host"), "port": h.get("port")}
-                         for h in base["hubs"]]
+        elif kind is TransportKind.CENTRAL_MIPS and base.get("hubs") and not base.get("host") and not base.get("ssh"):
+            deduped = _dedup_central_hubs(base["hubs"])
+            if len(deduped) > 1:
+                # Build one central-hub transport per hub so multi-hub devices fail over per request.
+                shared = {k: v for k, v in base.items() if k != "hubs"}
+                instances = [{**shared, "hubs": [dict(h)], "host": h.get("host"), "port": h.get("port")}
+                             for h in deduped]
+            else:
+                instances = [{**base, "hubs": deduped}] if deduped else [base]
         else:
             instances = [base]
         factory = self.parts.factories.get(kind, default_factory)
@@ -616,7 +744,7 @@ class Stack:
                 await _maybe_await(self.router.start())
             if self.ble_source is not None:
                 try:
-                    await self.ble_source.start()
+                    await _maybe_await(self.ble_source.start())
                 except Exception as exc:
                     self.warnings.append(f"local BLE radio not started: {type(exc).__name__}")
                     _LOG.info("local BLE radio not started: %s", type(exc).__name__)

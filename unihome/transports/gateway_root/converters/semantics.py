@@ -276,6 +276,19 @@ def encode(conv: Conv, value: Any) -> Any:
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
             return int(round(value / 255.0 * float(p.get("max", 100.0))))
         return value
+    if conv.conv == "ColorTempKelvin":
+        iv = _num(value)
+        if iv is not None and not isinstance(value, bool) and math.isfinite(float(iv)) and int(iv) > 0:
+            return round(1_000_000 / int(iv))
+        return value
+    if conv.conv == "RGBColor":
+        if isinstance(value, (tuple, list)) and len(value) == 3:
+            try:
+                r, g, b = (int(x) & 0xFF for x in value)
+                return (r << 16) | (g << 8) | b
+            except (TypeError, ValueError):
+                return value
+        return value
     return value
 
 

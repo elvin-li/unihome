@@ -184,8 +184,10 @@ def _resolve_state_bool(rt: Any, did: str, desc: Any, plat: str, raw: Any) -> bo
     if raw is None:
         return None
     if plat == "binary_sensor":
+        opts = getattr(desc, "options", None) or {}
         dc = str(getattr(desc, "device_class", "") or "").lower()
-        invert = bool((getattr(desc, "options", None) or {}).get("invert", dc == "door"))
+        base_inv = bool(opts.get("invert", dc == "door"))
+        invert = (not base_inv) if opts.get("reverse_state") else base_inv
         disp_fn = getattr(rt, "display", None)
         if callable(disp_fn):
             invert = bool(disp_fn(f"{did}_{desc.key}", "binary_sensor").get("invert", invert))

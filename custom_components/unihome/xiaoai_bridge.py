@@ -15,11 +15,14 @@ is opted in); :func:`get_manager` creates the manager on first use from the pane
 """
 from __future__ import annotations
 
+import inspect
 import logging
 from collections.abc import Mapping
 from typing import Any
 
 import aiohttp
+
+from ._util import accepts_kw
 
 from unihome.voice.mina import (
     ACCOUNT_BASE,
@@ -113,8 +116,28 @@ class XiaoAiManager:
             except TypeError:
                 store = Store(hass, STORE_VERSION, STORE_KEY)
         self._store = store
-        self._own_session = session is None
-        self._session = session or aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+        if session is not None:
+            self._own_session = False
+            self._session = session
+        else:
+            created = None
+            try:
+                from homeassistant.helpers import aiohttp_client
+
+                create_session = getattr(aiohttp_client, "async_create_clientsession", None)
+                if callable(create_session) and hass is not None:
+                    if accepts_kw(create_session, "cookie_jar"):
+                        created = create_session(hass, cookie_jar=aiohttp.DummyCookieJar())
+                    else:
+                        created = create_session(hass)
+            except Exception:
+                created = None
+            if created is not None:
+                self._own_session = True
+                self._session = created
+            else:
+                self._own_session = True
+                self._session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
         ep = dict(endpoints or {})
         tokens = PassTokenExchange(self._session, account_session_source(rt),
                                    account_base=ep.get("account_base", ACCOUNT_BASE))
@@ -146,8 +169,12 @@ class XiaoAiManager:
             return
         self._closed = True
         await self.bridge.async_stop()
-        if self._own_session and not self._session.closed:
-            await self._session.close()
+        if self._own_session and self._session is not None and not getattr(self._session, "closed", False):
+            close = getattr(self._session, "close", None)
+            if callable(close):
+                res = close()
+                if inspect.isawaitable(res):
+                    await res
 
     async def _save(self, s: BridgeSettings) -> None:
         await self._store.async_save(s.to_store())
@@ -246,7 +273,8 @@ def get_manager(hass: Any, rt: Any) -> XiaoAiManager:
         if managers.get(key) is mgr:
             managers.pop(key, None)
         mgr.bridge.configure(BridgeSettings())          # loop ends at once
-        hass.async_create_task(mgr.async_stop())
+        if not mgr._closed:
+            hass.async_create_task(mgr.async_stop())
 
     entry = getattr(rt, "entry", None)
     if entry is not None and callable(getattr(entry, "async_on_unload", None)):
@@ -261,5 +289,20 @@ async def async_attach(hass: Any, rt: Any) -> XiaoAiManager:
     return mgr
 
 
+async def async_detach(hass: Any, rt: Any) -> None:
+    """Stop and unregister any :class:`XiaoAiManager` attached to ``rt``."""
+    data = (getattr(hass, "data", None) or {}).get(DOMAIN)
+    managers = data.get(_MANAGERS) if isinstance(data, dict) else None
+    if not isinstance(managers, dict):
+        return
+    key = _entry_id(rt)
+    mgr = managers.get(key)
+    if mgr is None or mgr.rt is not rt:
+        return
+    managers.pop(key, None)
+    mgr.bridge.configure(BridgeSettings())
+    await mgr.async_stop()
+
+
 __all__ = ["STORE_KEY", "XiaoAiManager", "XiaoAiSettingsError", "account_session_source",
-           "async_attach", "get_manager"]
+           "async_attach", "async_detach", "get_manager"]

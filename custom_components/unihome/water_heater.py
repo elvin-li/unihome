@@ -26,7 +26,7 @@ class UniHomeWaterHeater(UniHomeEntity, WaterHeaterEntity):
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
-        self.init_temperature_range(WaterHeaterEntity, desc)
+        self.init_temperature_range(WaterHeaterEntity, desc, with_step=True)
         f = F(0)
         if self.has("target_temperature"):
             f |= F.TARGET_TEMPERATURE

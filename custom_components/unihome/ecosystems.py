@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import ssl
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -70,6 +71,15 @@ async def _tcp_probe(host: str, port: int, timeout: float = _PROBE_TIMEOUT_S) ->
         await safe_close_writer(writer, timeout=0.5)
 
 
+async def _default_ssl_context() -> ssl.SSLContext:
+    try:
+        from homeassistant.util import ssl as ssl_util
+
+        return ssl_util.get_default_context()
+    except ImportError:
+        return await asyncio.to_thread(ssl.create_default_context)
+
+
 async def _http_get_probe(url: str, path_suffix: str = "", timeout: float = _PROBE_TIMEOUT_S) -> dict[str, Any]:
     parsed = urlsplit(url.strip())
     scheme = parsed.scheme.lower()
@@ -81,11 +91,13 @@ async def _http_get_probe(url: str, path_suffix: str = "", timeout: float = _PRO
         path = f"{path}?{parsed.query}"
     host_hdr = f"{host}:{port}" if parsed.port else host
 
+    use_tls = scheme == "https"
     t0 = time.monotonic()
     writer: asyncio.StreamWriter | None = None
     try:
+        ssl_ctx = await _default_ssl_context() if use_tls else None
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(host, port, ssl=(True if scheme == "https" else None)),
+            asyncio.open_connection(host, port, ssl=ssl_ctx),
             timeout=timeout,
         )
         req = f"GET {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nUser-Agent: UniHome/1.0\r\n\r\n"

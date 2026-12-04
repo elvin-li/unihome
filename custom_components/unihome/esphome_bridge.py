@@ -609,7 +609,14 @@ class EspHomeHaBridge:
 
         to_add: dict[str, list[Entity]] = {}
 
-        if only_domain in (None, "update") and "update" in self._adders and node_id not in self._update_entities:
+        snap: dict[str, Any] = {}
+        try:
+            snap = self._manager.snapshot_node(node_id)
+        except (KeyError, AttributeError):
+            snap = {}
+        has_mac = bool(snap.get("mac")) if "mac" in snap else True
+
+        if has_mac and only_domain in (None, "update") and "update" in self._adders and node_id not in self._update_entities:
             upd = UniHomeEspUpdate(self, node_id, mac)
             if upd.unique_id not in self._added_uids:
                 self._added_uids.add(upd.unique_id)

@@ -11,6 +11,7 @@ showing it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -27,8 +28,8 @@ from .client import ZhongHongClient, ZhongHongConfig, ZhongHongUdpClient
 
 #: result code of a write the gateway never echoed
 CODE_NO_ECHO = -2
-#: result code of a read for a unit that has not reported yet
-CODE_NO_DATA = -1
+#: result code of a read for a unit that has not reported yet (MIoT cache miss)
+CODE_NO_DATA = -4001
 
 
 @dataclass(slots=True)
@@ -124,6 +125,7 @@ class ZhongHongTransport(Transport):
                 raise NotSupported(f"zhonghong: unknown unit {k.did}")
         if not self.client.connected:
             raise TransportError("zhonghong gateway not connected")
+        queried: set[str] = set()
         out = []
         for k in keys:
             unit = self._units[self._by_did[k.did]]
@@ -133,6 +135,11 @@ class ZhongHongTransport(Transport):
                 continue
             v = unit.shown(prop)
             if v is None and prop not in unit.values:
+                if not unit.values and k.did not in queried:
+                    queried.add(k.did)
+                    out_addr, ind_addr = self._by_did[k.did]
+                    with contextlib.suppress(OSError, ConnectionError, TimeoutError):
+                        await self.client.query_unit(out_addr, ind_addr)
                 out.append(PropValue(k, None, code=CODE_NO_DATA, source=self.kind))
             else:
                 out.append(PropValue(k, v, source=self.kind))

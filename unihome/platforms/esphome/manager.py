@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import ipaddress
@@ -179,6 +180,7 @@ class _NodeRuntime:
     reconnect_logic: Any = None
     unsubs: list[Callable[[], Any]] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    connected_event: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class _SimpleReconnectLoop:
@@ -436,6 +438,7 @@ class EspHomeManager:
         rt.connected = True
         rt.last_error = ""
         rt.last_active = time.monotonic()
+        rt.connected_event.set()
         rt.entities.clear()
         rt.raw_infos.clear()
         for info in infos:
@@ -531,11 +534,13 @@ class EspHomeManager:
 
             async def _on_disconnect(_expected: bool, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
                 _rt.connected = False
+                _rt.connected_event.clear()
                 self._emit_node(_nid, False)
 
             async def _on_connect_error(err: Exception, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
                 _rt.last_error = str(err)
                 _rt.connected = False
+                _rt.connected_event.clear()
                 self._emit_node(_nid, False)
 
             if ReconnectLogic is not None and hasattr(client, "zeroconf_manager"):
@@ -587,8 +592,14 @@ class EspHomeManager:
                 if rl is not None:
                     await rl.stop()
             if self._persistent:
-                await self.start_persistent()
-                await asyncio.sleep(0.1)
+                rt.connected_event.clear()
+                started = await self.start_persistent()
+                if rt.reconnect_logic is not None and node_id in started:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            rt.connected_event.wait(),
+                            timeout=min(CONNECT_TIMEOUT_S, 2.0),
+                        )
                 return self.snapshot_node(node_id)
 
         async with rt.lock:
@@ -636,6 +647,7 @@ class EspHomeManager:
             client = rt.client
             rt.client = None
             rt.connected = False
+            rt.connected_event.clear()
             if client is not None:
                 try:
                     await client.disconnect()

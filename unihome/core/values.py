@@ -61,14 +61,25 @@ def _to_number(prop: SpecProperty, v: Any) -> float:
 
 def _from_list(prop: SpecProperty, v: Any) -> Any:
     values = [i.value for i in prop.value_list]
-    if isinstance(v, str) and not _numeric_str(v):
-        try:
-            return prop.list_value(v)
-        except KeyError:
-            raise SpecValueError(
-                f"{_where(prop)}: {v!r} not in value-list "
-                f"{[i.description for i in prop.value_list]}"
-            ) from None
+    if isinstance(v, str):
+        try_desc = not _numeric_str(v)
+        if not try_desc and prop.format in INT_FORMATS:
+            try:
+                f = float(v.strip())
+                try_desc = not math.isfinite(f) or f != int(f) or int(f) not in values
+            except ValueError:
+                try_desc = True
+        elif not try_desc:
+            try_desc = v not in values
+        if try_desc:
+            try:
+                return prop.list_value(v)
+            except KeyError:
+                if not _numeric_str(v):
+                    raise SpecValueError(
+                        f"{_where(prop)}: {v!r} not in value-list "
+                        f"{[i.description for i in prop.value_list]}"
+                    ) from None
     if prop.format in INT_FORMATS:
         f = _to_number(prop, v)
         if f != int(f):

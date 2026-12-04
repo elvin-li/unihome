@@ -88,12 +88,13 @@ class AiManager:
         self.service = AiService(client=self.client, catalog=self.catalog, executor=self.executor)
         self.engine = RuleEngine(self.executor, self.catalog, read=self._read,
                                  now_local=_now_local, spawn=self._spawn)
-        self.book = RuleBook(self.engine, self.catalog)
+        self.book = RuleBook(self.engine, self.catalog, device_pending=self._device_pending)
         self.steward = Steward(self.service, lang=self._lang())
         self.voice = AiVoice(hass, self)
         self.pipeline = AiPipeline(hass, self)
         self.executor.listeners.append(self._on_audit)
         self._unsub: Any = None
+        self._spec_unsub: Any = None
         self._tick_handle: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task] = set()
         self._stopped = False
@@ -103,6 +104,9 @@ class AiManager:
 
     def start(self) -> None:
         self._unsub = self.rt.bus.subscribe(topics.PROP, self._on_prop)
+        on_spec = getattr(self.hub, "on_spec", None)
+        if callable(on_spec):
+            self._spec_unsub = on_spec(self._on_spec_ready)
         self.apply_options()
 
     async def async_stop(self) -> None:
@@ -110,6 +114,9 @@ class AiManager:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+        if self._spec_unsub is not None:
+            self._spec_unsub()
+            self._spec_unsub = None
         if self._tick_handle is not None:
             self._tick_handle.cancel()
             self._tick_handle = None
@@ -176,8 +183,19 @@ class AiManager:
             self._spawn(self._steward_run())
         self._tick_handle = self.hass.loop.call_later(TICK_S, self._tick)
 
+    def _device_pending(self, did: str) -> bool:
+        return did in self.allowed and self.hub.spec_for(did) is None
+
+    def _on_spec_ready(self, did: str, _spec: Any) -> None:
+        if not self.enabled or did not in self.allowed:
+            return
+        self._cat = None
+        self.book.reindex()
+        self._schedule_tick()
+
     async def _steward_run(self) -> None:
         try:
+            await self.ensure_ready()
             res = await self.steward.run_once()
             await self.voice.speak_alert(alert_text(res))
         except Exception as e:
@@ -329,6 +347,7 @@ class AiManager:
         update_entry_options(self.hass, self.rt.entry, ai=ai)
         self.cfg["allowed"] = cur
         self._cat = None
+        self.book.reindex()
         return cur
 
     def stop_all(self) -> None:

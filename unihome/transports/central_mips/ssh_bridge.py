@@ -610,7 +610,9 @@ class CentralSshBridge:
 
     async def stop(self) -> None:
         self.endpoint = None
-        if self._askpass:
-            _remove_askpass(self._askpass)
-            self._askpass = None
-        await self._kill_proc()
+        ap, self._askpass = self._askpass, None
+        try:
+            if ap:
+                await asyncio.to_thread(_remove_askpass, ap)
+        finally:
+            await self._kill_proc()

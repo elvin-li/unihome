@@ -176,6 +176,7 @@ class ReadScheduler:
         self._pending_boot: set[str] = set()
         self.boot_read: dict[str, float] = {}      # last successful initial read
         self._handle: asyncio.TimerHandle | None = None
+        self._stagger_handles: set[asyncio.TimerHandle] = set()
         self._stopped = False
         self._next_silence = clock() + SILENCE_CHECK_S
         self.reads = 0
@@ -217,6 +218,26 @@ class ReadScheduler:
 
     # -- scheduling
 
+    def _eligible(self, did: str, *, boot: bool = False, now: float | None = None,
+                  count_skip: bool = True) -> bool:
+        clk = self.clock() if now is None else now
+        if boot:
+            seen = self.boot_read.get(did)
+            if seen is not None and clk - seen < READ_MIN_GAP_S:
+                return False
+        info = self.rt.hub.device(did)
+        if info is None or did in self.rt.excluded or (
+            info.online is False and not did.startswith(("blt.", "proxy."))
+        ):
+            return False
+        if self.rt.hub.spec_for(did) is None:
+            return False
+        if not self.due(did):
+            if count_skip:
+                self.skipped += 1
+            return False
+        return True
+
     def request(self, dids: Iterable[str], delay: float = RECONNECT_READ_DELAY_S, *,
                 boot: bool = False) -> None:
         """Queue one read per device. ``boot``: a path's first connect, which a recent
@@ -226,6 +247,43 @@ class ReadScheduler:
         (self._pending_boot if boot else self._pending).update(dids)
         if (self._pending or self._pending_boot) and self._handle is None:
             self._handle = self.rt.hass.loop.call_later(delay, self._fire)
+
+    def request_many(self, dids: Iterable[str], delay: float = RECONNECT_READ_DELAY_S, *,
+                     boot: bool = False) -> None:
+        """Schedule staggered per-device reads at ``delay + idx * 0.05`` seconds."""
+        if self._stopped:
+            return
+        loop = getattr(getattr(self.rt, "hass", None), "loop", None)
+        if loop is None:
+            self.request(dids, delay=delay, boot=boot)
+            return
+        now = self.clock()
+        idx = 0
+        for did in dids:
+            if not self._eligible(did, boot=boot, now=now, count_skip=True):
+                continue
+            when = max(0.0, float(delay)) + idx * 0.05
+            idx += 1
+            handle_box: list[asyncio.TimerHandle | None] = [None]
+
+            def _fire_one(
+                d: str = did,
+                is_boot: bool = boot,
+                box: list[asyncio.TimerHandle | None] = handle_box,
+            ) -> None:
+                h = box[0]
+                if h is not None:
+                    self._stagger_handles.discard(h)
+                if self._stopped:
+                    return
+                if not self._eligible(d, boot=is_boot, count_skip=True):
+                    return
+                self.last_read[d] = self.clock()
+                self.rt._spawn(self._read(d))
+
+            h = loop.call_later(when, _fire_one)
+            handle_box[0] = h
+            self._stagger_handles.add(h)
 
     def _fire(self) -> None:
         self._handle = None
@@ -258,20 +316,12 @@ class ReadScheduler:
         boot = self._pending_boot - self._pending
         dids = sorted(self._pending | self._pending_boot)
         self._pending, self._pending_boot = set(), set()
+        now = self.clock()
         todo = []
         for did in dids:
-            seen = self.boot_read.get(did)
-            if did in boot and seen is not None and self.clock() - seen < READ_MIN_GAP_S:
+            if not self._eligible(did, boot=(did in boot), now=now, count_skip=True):
                 continue
-            info = self.rt.hub.device(did)
-            if info is None or did in self.rt.excluded or info.online is False:
-                continue
-            if self.rt.hub.spec_for(did) is None:
-                continue
-            if not self.due(did):
-                self.skipped += 1
-                continue
-            self.last_read[did] = self.clock()
+            self.last_read[did] = now
             todo.append(did)
         return todo
 
@@ -309,6 +359,9 @@ class ReadScheduler:
         if self._handle is not None:
             self._handle.cancel()
             self._handle = None
+        for h in list(self._stagger_handles):
+            h.cancel()
+        self._stagger_handles.clear()
 
 
 # ---------------------------------------------------------------------- events
@@ -584,7 +637,12 @@ class Supervisor:
             self._quiet = 0
             return self._event_delay()
         reads = self.reads
-        quiet = self.watch.all_up() and not reads._pending and not reads._pending_boot
+        quiet = (
+            self.watch.all_up()
+            and not reads._pending
+            and not reads._pending_boot
+            and not getattr(reads, "_stagger_handles", None)
+        )
         self._quiet = self._quiet + 1 if quiet else 0
         if self._quiet < CALM_AFTER:
             return TICK_S
@@ -660,7 +718,7 @@ class Supervisor:
                 continue
         if not boot:
             _LOG.info("%s is back: re-reading %d device(s)", kind_str(t.kind), len(dids))
-        self.reads.request(dids, boot=boot)
+        self.reads.request_many(dids, boot=boot)
 
     def report_cert_renewal(self, ok: bool, reason: str = "") -> None:
         self.cert_error = "" if ok else (reason or "renewal failed")[:200]

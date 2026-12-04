@@ -28,7 +28,7 @@ except ImportError:
         ARMED_VACATION = "armed_vacation"
         ARMED_CUSTOM_BYPASS = "armed_custom_bypass"
 
-from .entity import UniHomeEntity, async_setup_platform_entities
+from .entity import UniHomeEntity, _map_get, async_setup_platform_entities
 
 F = AlarmControlPanelEntityFeature
 _FEATURE = {"armed_home": F.ARM_HOME, "armed_away": F.ARM_AWAY, "armed_night": F.ARM_NIGHT}
@@ -36,10 +36,11 @@ _FEATURE = {"armed_home": F.ARM_HOME, "armed_away": F.ARM_AWAY, "armed_night": F
 
 class UniHomeAlarm(UniHomeEntity, AlarmControlPanelEntity):
     _attr_code_arm_required = False
+    _states: dict[Any, str] = {}
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
-        self._states: dict[Any, str] = dict(self.desc_opts.get("arm_states") or {})
+        self._states = dict(self.desc_opts.get("arm_states") or {})
         f = F(0)
         for st in self._states.values():
             f |= _FEATURE.get(st, F(0))
@@ -52,7 +53,7 @@ class UniHomeAlarm(UniHomeEntity, AlarmControlPanelEntity):
         if self.has("trigger") and bool(self.pv("trigger")):
             return AlarmControlPanelState.TRIGGERED
         v = self.pv("mode")
-        st = self._states.get(v)
+        st = _map_get(self._states, v) if v is not None else None
         return AlarmControlPanelState(st) if st else None
 
     if not _HAS_ALARM_CONTROL_PANEL_STATE or not hasattr(AlarmControlPanelEntity, "alarm_state"):

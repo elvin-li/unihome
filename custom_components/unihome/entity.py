@@ -68,6 +68,59 @@ def coerce_device_class(enum_cls: Any, raw: Any) -> Any:
         return None
 
 
+def _map_get(mapping: Mapping[Any, Any], key: Any, default: Any = None) -> Any:
+    """Lookup *key* in *mapping* with int/str key fallback for JSON-deserialized dicts."""
+    if key in mapping:
+        return mapping[key]
+    if not isinstance(key, bool) and isinstance(key, (int, float)):
+        s = str(key)
+        if s in mapping:
+            return mapping[s]
+    elif isinstance(key, str):
+        try:
+            ik = int(key)
+            if ik in mapping:
+                return mapping[ik]
+        except ValueError:
+            pass
+    return default
+
+
+def _value_matches(a: Any, b: Any) -> bool:
+    """Compare option values, allowing int/str equality from JSON-deserialized dicts."""
+    if a == b:
+        return True
+    if a is None or b is None or isinstance(a, bool) or isinstance(b, bool):
+        return False
+    if isinstance(a, (int, str)) and isinstance(b, (int, str)):
+        return str(a) == str(b)
+    return False
+
+
+def _disambiguate_labels(pairs: list[tuple[Any, str]]) -> list[tuple[Any, str]]:
+    """Ensure option labels are non-empty and unique by appending ``(value)`` on collisions."""
+    if not pairs:
+        return pairs
+    cleaned = [(v, (lbl.strip() if isinstance(lbl, str) else str(lbl).strip()) or str(v)) for v, lbl in pairs]
+    counts: dict[str, int] = {}
+    for _, lbl in cleaned:
+        k = lbl.lower()
+        counts[k] = counts.get(k, 0) + 1
+    if all(c == 1 for c in counts.values()):
+        return cleaned
+    used: set[str] = set()
+    out: list[tuple[Any, str]] = []
+    for v, lbl in cleaned:
+        if counts[lbl.lower()] > 1:
+            cand = f"{lbl} ({v})"
+            while cand.lower() in used:
+                cand = f"{cand}*"
+            lbl = cand
+        used.add(lbl.lower())
+        out.append((v, lbl))
+    return out
+
+
 LINK_STATS = ("last_seen", "path", "latency", "failed")
 
 
@@ -89,6 +142,9 @@ class UniHomeEntity(Entity):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
+    _refs: frozenset[tuple[int, int]] = frozenset()
+    _sorted_refs: tuple[tuple[int, int], ...] = ()
+    _last_snap: tuple[bool, tuple[tuple[type, Any], ...]] | None = None
 
     def __init__(self, rt: UniHomeRuntime, info: Any, desc: Any, use_device_name: bool = False) -> None:
         self.rt = rt
@@ -99,7 +155,11 @@ class UniHomeEntity(Entity):
         shared = getattr(getattr(rt, "manager", None), "device_info_for", None)
         self._attr_device_info = shared(info) if callable(shared) else rt.device_info(info)
         self._attr_entity_registry_enabled_default = not getattr(desc, "disabled", False)
-        cat = (getattr(desc, "options", None) or {}).get("entity_category")
+        opts = getattr(desc, "options", None) or {}
+        icon = opts.get("icon")
+        if isinstance(icon, str) and icon.strip():
+            self._attr_icon = icon.strip()
+        cat = opts.get("entity_category")
         if cat == "config" and kind_str(getattr(desc, "platform", "")) in ("sensor", "binary_sensor", "event"):
             cat = "diagnostic"
         if cat in ("config", "diagnostic"):
@@ -112,7 +172,7 @@ class UniHomeEntity(Entity):
         refs = {role_ref(desc, r) for r in (desc.props or {})}
         refs.discard(None)
         self._refs, self._sorted_refs = _shared_refs(tuple(sorted(refs)))
-        self._last_snap: tuple[bool, tuple[tuple[type, Any], ...]] | None = None
+        self._last_snap = None
 
     # Optimistic write feedback (R12 hub2): (siid, piid) -> (value shown, owner token) while
     # a write is in flight. The state shows the new value at once; the write's own result
@@ -181,8 +241,13 @@ class UniHomeEntity(Entity):
         self._last_snap = self._state_snapshot()
         self.async_on_remove(self.rt.subscribe(self.did, self._on_push))
 
+    def async_write_ha_state(self) -> None:
+        if getattr(self, "hass", None) is None:
+            return
+        super().async_write_ha_state()
+
     @callback
-    def _on_push(self, kind: str, payload: Any) -> None:
+    def _on_push(self, kind: str, payload: Any = None) -> None:
         if kind == "prop" and payload is not None:
             if payload not in self._refs:
                 return
@@ -202,15 +267,15 @@ class UniHomeEntity(Entity):
             self._last_snap = (avail, ())
             self.async_write_ha_state()
             return
-        elif kind in ("avail", "device") and self._sorted_refs and not self._optimistic:
+        elif kind in ("avail", "device", "prop") and self._sorted_refs and not self._optimistic:
             if self._unchanged_or_update():
                 return
             self.async_write_ha_state()
             return
         snap = self._state_snapshot()
-        # Forced full refresh (payload is None on "prop", e.g. display option change or initial read)
-        # and ref-less diagnostic entities always write; targeted prop/avail/device pushes skip no-op writes.
-        if (kind in ("avail", "device") or (kind == "prop" and payload is not None)) and self._sorted_refs:
+        # Forced full refresh (kind == "display") and ref-less diagnostic entities always write;
+        # prop/avail/device pushes skip no-op writes.
+        if kind in ("avail", "device", "prop") and self._sorted_refs:
             if self._last_snap is not None and snap == self._last_snap:
                 return
         elif kind == "avail" and not self._sorted_refs:
@@ -309,13 +374,18 @@ class UniHomeEntity(Entity):
     def labels(self, role: str = "value") -> list[tuple[Any, str]]:
         tr = self.desc_opts.get("value_labels") if role == "value" else None
         lst = self.vlist(role)
-        if not tr:
-            return lst
-        return [(v, str(tr.get(v, d))) for v, d in lst]
+        if not lst:
+            return []
+        raw = [(v, str(_map_get(tr, v, d))) for v, d in lst] if isinstance(tr, Mapping) else [(v, str(d)) for v, d in lst]
+        return _disambiguate_labels(raw)
 
     def label_of(self, role: str, value: Any) -> str | None:
-        for v, d in self.labels(role):
+        pairs = self.labels(role)
+        for v, d in pairs:
             if v == value:
+                return d
+        for v, d in pairs:
+            if _value_matches(v, value):
                 return d
         return None
 
@@ -327,8 +397,12 @@ class UniHomeEntity(Entity):
         return self.lookup(role, label)
 
     def describe(self, role: str, value: Any) -> str | None:
-        for v, d in self.vlist(role):
+        pairs = self.vlist(role)
+        for v, d in pairs:
             if v == value:
+                return d
+        for v, d in pairs:
+            if _value_matches(v, value):
                 return d
         return None
 
@@ -339,12 +413,25 @@ class UniHomeEntity(Entity):
                 return v
         raise ValueError(f"{description!r} is not a valid option")
 
+    def _coerce_for_role_write(self, ref: tuple[int, int], value: Any) -> Any:
+        spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
+        spec = spec_for(self.did) if callable(spec_for) else None
+        p = spec.prop(*ref) if spec is not None else None
+        if p is None:
+            return value
+        try:
+            from unihome.core.values import coerce_value
+
+            return coerce_value(p, value, clamp=True)
+        except Exception:
+            return value
+
     async def async_set_roles(self, values: Mapping[str, Any]) -> None:
         out: dict[tuple[int, int], Any] = {}
         for role, v in values.items():
             ref = role_ref(self.desc, role)
             if ref is not None:
-                out[ref] = v
+                out[ref] = self._coerce_for_role_write(ref, v)
         if not out:
             return
         token = self._show_optimistic(out)
@@ -363,9 +450,9 @@ class UniHomeEntity(Entity):
         if p is None or not getattr(p, "readable", True):
             return value
         try:
-            from unihome.core.values import coerce_value, decode_value
+            from unihome.core.values import decode_value
 
-            return decode_value(p, coerce_value(p, value))
+            return decode_value(p, self._coerce_for_role_write(ref, value))
         except Exception:
             return value
 
@@ -546,11 +633,15 @@ class EntityManager:
                     lst = [(k, str(v)) for k, v in opts["values"].items()]
                 if lst:
                     vlabels = opts.get("value_labels")
-                    choices = []
-                    for v, lbl in lst[:50]:
-                        if isinstance(v, (str, int, float, bool)):
-                            text = str(vlabels.get(v, lbl)) if isinstance(vlabels, Mapping) else str(lbl)
-                            choices.append({"v": v, "l": text})
+                    pairs = [
+                        (
+                            v,
+                            str(_map_get(vlabels, v, lbl)) if isinstance(vlabels, Mapping) else str(lbl),
+                        )
+                        for v, lbl in lst[:50]
+                        if isinstance(v, (str, int, float, bool))
+                    ]
+                    choices = [{"v": v, "l": text} for v, text in _disambiguate_labels(pairs)]
                     if choices:
                         row["choices"] = choices
                 if platform == "number" and spec is not None:

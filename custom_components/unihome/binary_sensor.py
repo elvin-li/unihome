@@ -21,9 +21,9 @@ def _motion_timeout_for(info: Any, dc: str | None) -> float | None:
     if not model.startswith(("lumi.sensor_motion", "lumi.motion.")):
         return None
     try:
-        from unihome.core.customizes.store import for_model
+        from unihome.core.customizes.store import load_customizes
 
-        cfg = for_model(model) or {}
+        cfg = load_customizes().model_options(model) or {}
         raw = cfg.get("occupancy_timeout", cfg.get("motion_timeout"))
         if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
             return float(max(raw, DEFAULT_LUMI_MOTION_TIMEOUT_S) if raw == 60 else raw)
@@ -36,16 +36,20 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
     _restored: bool | None = None
     _motion_timeout: float | None = None
     _clear_handle: asyncio.TimerHandle | None = None
+    _invert: bool = False
+    _motion_active: bool | None = None
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         dc = desc.device_class
         self._attr_device_class = coerce_device_class(BinarySensorDeviceClass, dc)
         # MIoT contact-state is true while the contact is closed; HA "door" is on = open.
-        self._invert = bool(self.desc_opts.get("invert", dc == "door"))
+        base_inv = bool(self.desc_opts.get("invert", dc == "door"))
+        self._invert = (not base_inv) if self.desc_opts.get("reverse_state") else base_inv
         self._restored: bool | None = None
         self._motion_timeout: float | None = _motion_timeout_for(info, dc)
         self._clear_handle: asyncio.TimerHandle | None = None
+        self._motion_active: bool | None = None
 
     def _cancel_motion_timer(self) -> None:
         if self._clear_handle is not None:
@@ -65,17 +69,19 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 
     def _expire_motion(self) -> None:
         self._clear_handle = None
-        ref = role_ref(self.desc, "value")
-        if ref is None:
-            return
-        from unihome.core.bus import PROP
-        from unihome.core.types import PropKey, PropValue
+        self._motion_active = False
+        self.async_write_ha_state()
 
-        bus = getattr(self.rt, "bus", None)
-        if bus is not None and callable(getattr(bus, "publish", None)):
-            bus.publish(PROP, PropValue(PropKey(self.did, ref[0], ref[1]), False))
-        else:
-            self.async_write_ha_state()
+    def _handle_event(self, ev: Any) -> bool:
+        if not self._motion_timeout:
+            return False
+        if getattr(ev, "did", None) != self.did:
+            return False
+        if getattr(ev, "siid", None) == 2 and getattr(ev, "eiid", None) == 1:
+            self._motion_active = True
+            self._arm_motion_timer()
+            return True
+        return False
 
     @callback
     def _on_push(self, kind: str, payload: Any = None) -> None:
@@ -83,24 +89,23 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
             ref = role_ref(self.desc, "value")
             if payload == ref:
                 v = self.pv()
-                if bool(v) and not self._invert:
-                    self._arm_motion_timer()
-                elif v is False:
-                    self._cancel_motion_timer()
+                if v is not None:
+                    active = (not bool(v)) if self._invert else bool(v)
+                    prev = self._motion_active
+                    self._motion_active = active
+                    if active:
+                        self._arm_motion_timer()
+                    else:
+                        self._cancel_motion_timer()
+                    if prev is not active:
+                        self._last_snap = self._state_snapshot()
+                        self.async_write_ha_state()
+                        return
         super()._on_push(kind, payload)
 
     def _on_bus_event(self, ev: Any) -> None:
-        if getattr(ev, "did", None) != self.did:
-            return
-        if getattr(ev, "siid", None) == 2 and getattr(ev, "eiid", None) == 1:
-            ref = role_ref(self.desc, "value")
-            from unihome.core.bus import PROP
-            from unihome.core.types import PropKey, PropValue
-
-            bus = getattr(self.rt, "bus", None)
-            if ref is not None and bus is not None and callable(getattr(bus, "publish", None)):
-                bus.publish(PROP, PropValue(PropKey(self.did, ref[0], ref[1]), True, source=getattr(ev, "source", None)))
-            self._arm_motion_timer()
+        if self._handle_event(ev):
+            self.async_write_ha_state()
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -109,17 +114,22 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
             if not (self._motion_timeout and val == STATE_ON):
                 self._restored = val == STATE_ON
         if self._motion_timeout:
-            from unihome.core.bus import EVENT
+            if not callable(getattr(self.rt, "_on_event", None)):
+                from unihome.core.bus import EVENT
 
-            bus = getattr(self.rt, "bus", None)
-            if bus is not None and callable(getattr(bus, "subscribe", None)):
-                self.async_on_remove(bus.subscribe(EVENT, self._on_bus_event))
+                bus = getattr(self.rt, "bus", None)
+                if bus is not None and callable(getattr(bus, "subscribe", None)):
+                    self.async_on_remove(bus.subscribe(EVENT, self._on_bus_event))
             self.async_on_remove(self._cancel_motion_timer)
-            if self.pv() is True and not self._invert:
+            v = self.pv()
+            if v is not None and ((not bool(v)) if self._invert else bool(v)):
+                self._motion_active = True
                 self._arm_motion_timer()
 
     @property
     def is_on(self) -> bool | None:
+        if self._motion_active is not None:
+            return self._motion_active
         v = self.pv()
         if v is None:
             return getattr(self, "_restored", None)

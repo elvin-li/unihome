@@ -14,7 +14,9 @@ polls once.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import random
 from collections.abc import Callable, Iterable
 
 from unihome.core.bus import PROP
@@ -45,6 +47,7 @@ class AdaptivePoller:
         self._wake: dict[str, asyncio.Event] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._forced: set[str] = set()
+        self._sem = asyncio.Semaphore(8)
         self.skipped = 0            # polls skipped because the device pushes
 
     def pushed(self, did: str) -> bool:
@@ -89,23 +92,40 @@ class AdaptivePoller:
 
     async def poll_once(self, did: str) -> bool:
         """One poll. Returns True if any value changed. Publishes changes."""
+        self._forced.discard(did)
         keys = self._keys.get(did) or []
         if not keys:
             return False
         changed = False
-        for pv in await self.transport.get_props(keys):
+        async with self._sem:
+            pvs = await self.transport.get_props(keys)
+        for pv in pvs:
             if pv.code != 0:
                 continue
             if pv.key not in self._last or self._last[pv.key] != pv.value:
                 self._last[pv.key] = pv.value
                 changed = True
                 self.transport.bus.publish(PROP, pv)
-        cur = self._interval.get(did, self.min_interval)
-        self._interval[did] = self.min_interval if changed else min(cur * self.factor,
-                                                                      self.max_interval)
+        if did not in self._forced:
+            cur = self._interval.get(did, self.min_interval)
+            self._interval[did] = self.min_interval if changed else min(cur * self.factor,
+                                                                          self.max_interval)
+        else:
+            self._interval[did] = self.min_interval
         return changed
 
     async def _run(self, did: str) -> None:
+        wake = self._wake.get(did)
+        if wake is None:
+            return
+        if self.min_interval >= 0.5:
+            stagger = random.uniform(0.0, min(self.min_interval, 5.0))
+            if stagger > 0:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(wake.wait(), stagger)
+                wake.clear()
+                if did not in self._keys:
+                    return
         while did in self._keys:
             try:
                 if did in self._forced or not self.pushed(did):
@@ -116,13 +136,19 @@ class AdaptivePoller:
                     self._interval[did] = self.max_interval
             except TransportError as exc:
                 _LOG.debug("poll %s failed: %s", did, exc)
-                self._interval[did] = min(self._interval.get(did, self.min_interval)
-                                          * self.factor, self.max_interval)
+                if did not in self._forced:
+                    self._interval[did] = min(self._interval.get(did, self.min_interval)
+                                              * self.factor, self.max_interval)
+                else:
+                    self._interval[did] = self.min_interval
             wake = self._wake.get(did)
             if wake is None:
                 return
+            delay = self._interval.get(did, self.min_interval)
+            if self.min_interval >= 0.5:
+                delay = delay * (0.9 + 0.2 * random.random())
             try:
-                await asyncio.wait_for(wake.wait(), self._interval.get(did, self.min_interval))
+                await asyncio.wait_for(wake.wait(), delay)
             except TimeoutError:
                 pass
             wake.clear()

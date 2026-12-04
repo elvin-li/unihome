@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import collections
 import copy
+import inspect
 import logging
+import random
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -13,6 +15,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
+from . import _util
 from . import badge as bdg
 from . import display as disp
 from . import filters as flt
@@ -73,7 +76,7 @@ def _trim_all_caches(loader: Any) -> None:
     try:
         from unihome.core.customizes import miio2miot
 
-        miio2miot._data.cache_clear()
+        miio2miot.clear_cache()
     except Exception:
         pass
 
@@ -128,6 +131,7 @@ class UniHomeRuntime:
         self._health_handle: asyncio.TimerHandle | None = None   # Path Health push (R11 events1)
         self._trim_handle: asyncio.TimerHandle | None = None
         self._stopped = False
+        self._initial_sync_done = False
         self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
         self.supervisor = Supervisor(self, DOMAIN)
         self.reauth_started = False
@@ -139,6 +143,11 @@ class UniHomeRuntime:
             idle_ttl_s=float(esp_opt.get("idle_ttl_s") or 120.0),
             persistent=bool(esp_opt.get("persistent", True)),
         )
+        ble = getattr(stack, "ble", None)
+        ingest = getattr(ble, "ingest_advertisement", None)
+        set_ble_cb = getattr(self.esphome, "set_ble_adv_callback", None)
+        if callable(ingest) and callable(set_ble_cb):
+            set_ble_cb(ingest)
         from .esphome_bridge import EspHomeHaBridge
 
         self.esphome_bridge = EspHomeHaBridge(self)
@@ -163,6 +172,7 @@ class UniHomeRuntime:
     _opt_raw: dict[str, Any] | None = None
     _opt_merged: dict[str, Any] | None = None
     _stopped: bool = False
+    _initial_sync_done: bool = True
     _poll_backoff: dict[str, tuple[int, float]] | None = None
     _prop_notify_scheduled: bool = False
     _reg_idx_src: Any = None
@@ -320,7 +330,22 @@ class UniHomeRuntime:
     async def async_cloud_resumed(self) -> int:
         """A fresh session is in place: add cloud paths that were missing, refresh the cloud ones."""
         try:
-            await sa.maybe_await(self.stack.rescan())
+            apply_acc = getattr(self.stack, "apply_account", None)
+            if callable(apply_acc):
+                cloud_fn = getattr(self.account, "cloud", None) if self.account is not None else None
+                session = cloud_fn() if callable(cloud_fn) else None
+                try:
+                    n_params = len(inspect.signature(apply_acc).parameters)
+                except (TypeError, ValueError):
+                    n_params = 2
+                if n_params >= 2 or _util.accepts_kw(apply_acc, "session"):
+                    await sa.maybe_await(apply_acc(None, session))
+                elif n_params >= 1:
+                    await sa.maybe_await(apply_acc(None))
+                else:
+                    await sa.maybe_await(apply_acc())
+            else:
+                await sa.maybe_await(self.stack.rescan())
         except Exception as e:
             _LOG.warning("rescan after cloud login failed: %s", type(e).__name__)
         self.supervisor.look_soon()          # subscribe to the health of paths the rescan added
@@ -391,7 +416,7 @@ class UniHomeRuntime:
 
     async def _poll_loop(self, interval: int) -> None:
         while not getattr(self, "_stopped", False):
-            await asyncio.sleep(interval)
+            await asyncio.sleep(interval * random.uniform(0.9, 1.1))
             if getattr(self, "_stopped", False):
                 break
             await self.async_poll_once()
@@ -552,6 +577,9 @@ class UniHomeRuntime:
         except Exception:
             _LOG.debug("esphome bridge did not close cleanly")
         try:
+            set_ble_cb = getattr(self.esphome, "set_ble_adv_callback", None)
+            if callable(set_ble_cb):
+                set_ble_cb(None)
             await self.esphome.async_close()
         except Exception:
             _LOG.debug("esphome manager did not stop cleanly")
@@ -559,8 +587,12 @@ class UniHomeRuntime:
             await self.sgcc.async_close()
         except Exception:
             _LOG.debug("sgcc hub did not stop cleanly")
-        for t in tuple(self._tasks):
+        me = asyncio.current_task()
+        tasks = [t for t in tuple(self._tasks) if t is not me and not t.done()]
+        for t in tasks:
             t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._seed_load_task = None
         heavy_read_at = getattr(self, "_heavy_read_at", None)
@@ -603,24 +635,29 @@ class UniHomeRuntime:
         router = getattr(getattr(self, "stack", None), "router", None)
         if router is not None and getattr(self, "hass", None) is not None:
             self._spawn(async_save_seeds(self.hass, router))
-        loader = getattr(self.hub, "specs", None)
-        exec_job = getattr(self.hass, "async_add_executor_job", None)
-        if callable(exec_job):
-            fut = exec_job(lambda: _trim_all_caches(loader))
-            if hasattr(fut, "add_done_callback"):
-                fut.add_done_callback(lambda f: None if f.cancelled() else f.exception())
-        else:
+        loader = getattr(getattr(self, "hub", None), "specs", None)
+        trim = getattr(loader, "trim_caches", None)
+        if callable(trim):
             try:
-                _trim_all_caches(loader)
+                trim()
             except Exception:
                 pass
 
     async def async_add_all(self) -> int:
         await self._async_ensure_seeds()
         await self._async_sync_transport_exclusions()
-        n = 0
-        for did in list(self.hub.devices):
-            n += await self.async_add_device(did, force_retry=True)
+        sem = asyncio.Semaphore(16)
+
+        async def _add_one(did: str) -> int:
+            async with sem:
+                return await self.async_add_device(did, force_retry=True)
+
+        dids = list(self.hub.devices)
+        self._initial_sync_done = True
+        try:
+            n = sum(await asyncio.gather(*(_add_one(did) for did in dids)))
+        finally:
+            self._initial_sync_done = True
         self._schedule_memory_trim()
         return n
 
@@ -699,7 +736,7 @@ class UniHomeRuntime:
         for did in sorted(rebuild):
             await self._rebuild_entities(did)
         for did in sorted(repaint - rebuild):
-            self._notify(did, "prop", None)
+            self._notify(did, "display", None)
         return len(rebuild | repaint)
 
     # ------------------------------------------------------------ refresh spec (P1-12)
@@ -1144,7 +1181,8 @@ class UniHomeRuntime:
         self.supervisor.wake()
         if info.did in self.pending_pins:
             self.hass.loop.call_soon(self._retry_pin, info.did)
-        self._spawn(self.async_add_device(info.did))
+        if getattr(self, "_initial_sync_done", True):
+            self._spawn(self.async_add_device(info.did))
         self._notify(info.did, "device", None)
 
     def subscribe(self, did: str, cb: DeviceCb) -> Callable[[], None]:
@@ -1365,8 +1403,13 @@ class UniHomeRuntime:
         for kind, d in decisions.items():
             if kind in seen:
                 continue
+            state = (
+                "disabled"
+                if d.get("enabled") is False and d.get("source") == "config"
+                else (d.get("state") or "idle")
+            )
             rows.append({"name": kind, "label": kind, "kind": kind,
-                         "state": "disabled" if d.get("enabled") is False else (d.get("state") or "idle"),
+                         "state": state,
                          "connected": False, "rtt_ms": None, "errors": 0,
                          "last_error": str(d.get("error") or "")[:200], "last_error_type": "", "devices": 0, "push": False,
                          "enabled": d.get("enabled"), "source": d.get("source"), "reason": d.get("reason", ""),
@@ -1410,8 +1453,9 @@ class UniHomeRuntime:
             if r.get("built"):
                 built.setdefault(r["kind"], []).append(r)
         xr = (built.get("xiaomihub") or [None])[0]
+        xh_disabled = ((opts.get("transports") or {}).get("xiaomihub") or {}).get("enabled") is False
         xh = {"found": xr is not None, "name": "xiaomihub", "host": opts["xiaomihub"].get("host") or "",
-              "state": xr["state"] if xr else "searching",
+              "state": xr["state"] if xr else ("disabled" if xh_disabled else "idle"),
               "rtt_ms": xr["rtt_ms"] if xr else None, "devices": xr["devices"] if xr else None,
               "channel": xr.get("channel") if xr else None}
         hosts = [str(h.get("host") or "") for h in opts.get("central_hosts") or []]
@@ -1423,12 +1467,44 @@ class UniHomeRuntime:
                     "rtt_ms": r["rtt_ms"], "devices": r["devices"],
                     "cert_expires": int(cert_exp) if cert_exp else None}
                    for i, r in enumerate(built.get("central_mips") or [])]
+        if not central:
+            pending_central: dict[str, dict[str, Any]] = {}
+            snap_fn = getattr(getattr(self, "stack", None), "snapshot", None)
+            snap = snap_fn() if callable(snap_fn) else None
+            extra_hubs = snap.get("extra_hubs") if isinstance(snap, Mapping) else None
+            for item in (*(extra_hubs or ()), *(opts.get("central_hosts") or ())):
+                if isinstance(item, Mapping):
+                    h_host = str(item.get("host") or "").strip()
+                    h_name = str(item.get("name") or "").strip()
+                else:
+                    h_host = str(getattr(item, "host", "") or "").strip()
+                    h_name = str(getattr(item, "name", "") or "").strip()
+                if not h_host:
+                    continue
+                cur = pending_central.get(h_host)
+                if cur is None:
+                    pending_central[h_host] = {
+                        "name": h_name or h_host,
+                        "host": h_host,
+                        "state": "waiting_certs",
+                        "channel": "mtls",
+                        "rtt_ms": None,
+                        "devices": None,
+                        "cert_expires": int(cert_exp) if cert_exp else None,
+                    }
+                elif h_name and cur["name"] == h_host:
+                    cur["name"] = h_name
+            central = list(pending_central.values())
         gw_rows = built.get("gateway_root") or []
+        gw_by_host = {str(r["host"]): r for r in gw_rows if r.get("host")}
         gateways = []
-        for i, g in enumerate(opts.get("gateways") or []):
-            r = gw_rows[i] if i < len(gw_rows) else {}
-            model = next((d.model for d in self.hub.devices.values() if d.ip == g.get("host") and d.model), "")
-            gateways.append({"host": g.get("host"), "name": g.get("model_class") or g.get("host"),
+        for g in opts.get("gateways") or []:
+            if not isinstance(g, Mapping):
+                continue
+            g_host = g.get("host")
+            r = gw_by_host.get(str(g_host), {}) if g_host else {}
+            model = next((d.model for d in self.hub.devices.values() if d.ip == g_host and d.model), "")
+            gateways.append({"host": g_host, "name": g.get("model_class") or g_host,
                              "model": model, "rooted": True, "state": r.get("state") or "idle",
                              "devices": r.get("devices")})
         from . import aqara as aqara_mod
@@ -1883,10 +1959,10 @@ class UniHomeRuntime:
         info = self.hub.device(did)
         if info is None:
             return False
-        # Passive BLE beacons (blt.*) do not keep persistent cloud/hub sessions;
-        # keep them available alongside RestoreEntity so flood/smoke/contact automations
-        # do not break on transient unavailable states.
-        return info.online is not False or did.startswith("blt.")
+        # Passive BLE beacons (blt.*) and proxy devices (proxy.*) do not keep persistent cloud/hub
+        # sessions; keep them available alongside RestoreEntity so automations do not break on
+        # transient unavailable states.
+        return info.online is not False or did.startswith(("blt.", "proxy."))
 
     def value_list(self, did: str, siid: int, piid: int) -> list[tuple[Any, str]]:
         spec = self.hub.spec_for(did)
@@ -1904,6 +1980,11 @@ class UniHomeRuntime:
             raise HomeAssistantError(f"UniHome: set failed on {did}: {e}") from e
         bad = [r for r in res if not is_write_ok(getattr(r, "code", 0))]
         self._notify(did, "prop", None)
+        if not bad and res:
+            reads = getattr(getattr(self, "supervisor", None), "reads", None)
+            note = getattr(reads, "note_push", None)
+            if callable(note):
+                note(did)
         if bad or not res:
             code = bad[0].code if bad else -1
             raise HomeAssistantError(f"UniHome: device {did} rejected the write (code {code})")
@@ -1932,8 +2013,26 @@ class UniHomeRuntime:
                     parent_entry = self.async_register_device(parent, _seen=seen)
         return getattr(parent_entry, "id", None)
 
+    @staticmethod
+    def _supports_via_device_id(dr_mod: Any, dev_reg: Any = None) -> bool:
+        """True when HA's DeviceRegistry/DeviceInfo supports ``via_device_id`` (>= 2026.8)."""
+        if dev_reg is not None:
+            get_or_create = getattr(dev_reg, "async_get_or_create", None)
+            if callable(get_or_create) and not _util.accepts_kw(get_or_create, "via_device_id"):
+                return False
+        keys = getattr(dr_mod, "DEVICE_INFO_KEYS", None)
+        if keys is not None:
+            return "via_device_id" in keys
+        dinfo = getattr(dr_mod, "DeviceInfo", None)
+        opt_keys = getattr(dinfo, "__optional_keys__", None)
+        req_keys = getattr(dinfo, "__required_keys__", None)
+        if opt_keys is not None or req_keys is not None:
+            return "via_device_id" in ((opt_keys or frozenset()) | (req_keys or frozenset()))
+        return _util.accepts_kw(dinfo, "via_device_id") if dinfo is not None else True
+
     def device_info(self, info: Any, _seen: set[str] | None = None) -> dict[str, Any]:
         """Build the HA DeviceInfo dictionary for ``info``."""
+        from homeassistant.helpers import device_registry as dr
         from homeassistant.helpers.device_registry import DeviceInfo
 
         raw_mfg = (getattr(info, "extra", None) or {}).get("manufacturer")
@@ -1953,7 +2052,11 @@ class UniHomeRuntime:
             kw["suggested_area"] = room
         via_id = self._parent_device_id(info, _seen=_seen)
         if via_id:
-            kw["via_device_id"] = via_id
+            dev_reg = dr.async_get(self.hass) if getattr(self, "hass", None) is not None else None
+            if self._supports_via_device_id(dr, dev_reg):
+                kw["via_device_id"] = via_id
+            elif getattr(info, "parent_did", None):
+                kw["via_device"] = (DOMAIN, info.parent_did)
         return DeviceInfo(**kw)
 
     def _inherited_entity_area_id(self, device_id: str) -> str | None:
@@ -2032,6 +2135,26 @@ class UniHomeRuntime:
                 ent_area_id = self._inherited_entity_area_id(dev.id)
                 if ent_area_id:
                     dev = dev_reg.async_update_device(dev.id, area_id=ent_area_id) or dev
+        if dev is not None and getattr(dev, "id", None):
+            children_fn = getattr(self.hub, "children", None)
+            if callable(children_fn):
+                upd_fn = getattr(dev_reg, "async_update_device", None)
+                mgr = getattr(self, "manager", None)
+                dinfo_cache = getattr(mgr, "_dinfo", None) if mgr is not None else None
+                dev_info_cache = getattr(mgr, "_dev_info", None) if mgr is not None else None
+                for child in children_fn(info.did) or ():
+                    if child.did == info.did or child.did in self.excluded:
+                        continue
+                    child_dev = self._lookup_ha_device(dev_reg, child.did)
+                    if child_dev is not None and not getattr(child_dev, "via_device_id", None) and callable(upd_fn):
+                        if _util.accepts_kw(upd_fn, "via_device_id"):
+                            upd_fn(child_dev.id, via_device_id=dev.id)
+                        elif _util.accepts_kw(upd_fn, "via_device"):
+                            upd_fn(child_dev.id, via_device=(DOMAIN, info.did))
+                    if isinstance(dinfo_cache, dict):
+                        dinfo_cache.pop(child.did, None)
+                    if isinstance(dev_info_cache, dict):
+                        dev_info_cache.pop(child.did, None)
         return dev
 
     async def async_sync_area(self, info: Any) -> None:

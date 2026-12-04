@@ -18,8 +18,8 @@ class EchoDuringPublish(FakeMqttClient):
     async def publish(self, topic, payload, *, qos=0):
         await super().publish(topic, payload, qos=qos)
         msg = json.loads(payload)
-        if topic == "zigbee/send" and msg.get("cmd") == "write":
-            await self.feed("zigbee/recv", {"cmd": "write_rsp", "did": msg["did"],
+        if topic == "zigbee/recv" and msg.get("cmd") == "write":
+            await self.feed("zigbee/send", {"cmd": "write_rsp", "did": msg["did"],
                                             "mi_spec": msg["mi_spec"]})
 
 

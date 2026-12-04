@@ -71,13 +71,13 @@ async def test_force_pair_plan_confirm_and_auto_accept():
         assert res["ran"] is True
         assert len(mqtt.published) == 1
         topic, raw = mqtt.published[0]
-        assert topic == "zigbee/send"
+        assert topic == "zigbee/recv"
         msg = json.loads(raw)
         assert msg["did"] == "lumi.0"
         assert msg["params"] == [{"res_name": ctl.RES_PAIR, "value": 45}]
 
         # Incoming discovered_mac (8.0.2110) triggers local pair_command (8.0.2111)
-        mqtt.inject("zigbee/recv", {
+        mqtt.inject("zigbee/send", {
             "cmd": "report",
             "did": "lumi.0",
             "params": [{"res_name": ctl.RES_PAIR_DISCOVERED, "value": "0x00158d0001abcdef"}],
@@ -97,7 +97,7 @@ async def test_force_pair_plan_confirm_and_auto_accept():
         # pair_stop disarms force pair
         await t.control("pair_stop", dry_run=False, confirm="pair_stop")
         mqtt.published.clear()
-        mqtt.inject("zigbee/recv", {
+        mqtt.inject("zigbee/send", {
             "cmd": "report",
             "did": "lumi.0",
             "params": [{"res_name": ctl.RES_PAIR_DISCOVERED, "value": "0x00158d0001ffffff"}],

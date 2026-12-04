@@ -33,7 +33,7 @@ import re
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .catalog import AiProp, Catalog, clean_text
@@ -382,6 +382,10 @@ class RuleEngine:
                        for rid in self.rules}
         self._index()
 
+    def reindex(self) -> None:
+        """Rebuild state-trigger watch table from current rules and catalog."""
+        self._index()
+
     def _index(self) -> None:
         self._watch.clear()
         cat = self._catalog()
@@ -568,23 +572,74 @@ STORED_KEYS = ("id", "text", "status", "error", "summary", "name", "triggers", "
                "actions", "cooldown_s", "max_per_hour")
 
 
+def _referenced_devices(raw: Mapping[str, Any]) -> set[str]:
+    dids: set[str] = set()
+    for key in ("triggers", "conditions", "actions"):
+        items = raw.get(key)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, Mapping):
+                    dev = item.get("device")
+                    if isinstance(dev, str) and dev:
+                        dids.add(dev)
+    return dids
+
+
 class RuleBook:
     """The user's rules: add (pending), approve, disable, delete; feeds the engine."""
 
-    def __init__(self, engine: RuleEngine, catalog: Callable[[], Catalog]) -> None:
+    def __init__(
+        self,
+        engine: RuleEngine,
+        catalog: Callable[[], Catalog],
+        *,
+        device_pending: Callable[[str], bool] | None = None,
+    ) -> None:
         self.engine = engine
         self._catalog = catalog
+        self._device_pending = device_pending
         self.rules: list[dict[str, Any]] = []
+        self._deferred: set[str] = set()
 
     def load(self, stored: Any) -> None:
         cat = self._catalog()
         out: list[dict[str, Any]] = []
+        self._deferred.clear()
         for raw in (stored if isinstance(stored, list) else [])[:MAX_RULES]:
             try:
-                out.append(load_rule(raw, cat))
+                clean = load_rule(raw, cat)
             except RuleError:
                 continue
+            if clean["error"] and isinstance(raw, Mapping) and raw.get("status") == "enabled":
+                missing = [d for d in _referenced_devices(raw) if cat.resolve(d) is None]
+                if missing and (
+                    not cat.devices
+                    or (self._device_pending is not None and all(self._device_pending(d) for d in missing))
+                ):
+                    clean["status"] = "enabled"
+                    clean["error"] = ""
+                    self._deferred.add(clean["id"])
+            out.append(clean)
         self.rules = out
+        self.engine.set_rules(self.rules)
+
+    def reindex(self) -> None:
+        """Re-check deferred rules once device specs arrive and rebuild the engine index."""
+        if self._deferred:
+            cat = self._catalog()
+            if cat.devices:
+                for i, r in enumerate(self.rules):
+                    if r["id"] not in self._deferred:
+                        continue
+                    missing = [d for d in _referenced_devices(r) if cat.resolve(d) is None]
+                    if (
+                        missing
+                        and self._device_pending is not None
+                        and all(self._device_pending(d) for d in missing)
+                    ):
+                        continue
+                    self._deferred.discard(r["id"])
+                    self.rules[i] = load_rule(r, cat)
         self.engine.set_rules(self.rules)
 
     def to_store(self) -> list[dict[str, Any]]:

@@ -45,6 +45,22 @@ def _kind(k: Any) -> str:
     return str(getattr(k, "value", k))
 
 
+_ECOSYSTEM_PREFIXES = ("zhonghong:", "haier:", "aqara:")
+
+
+def _is_ecosystem_transport(t: Any) -> bool:
+    """True for ecosystem/plugin transports (ZhongHong/Haier/Aqara LAN) sharing ``miio_lan`` kind."""
+    if t is None:
+        return False
+    mod = str(getattr(type(t), "__module__", "") or "")
+    if mod.startswith("unihome.platforms."):
+        return True
+    iid = str(getattr(getattr(t, "health", None), "instance_id", "") or "")
+    if iid.startswith(_ECOSYSTEM_PREFIXES):
+        return True
+    return type(t).__name__ in ("ZhongHongTransport", "HaierLanTransport", "AqaraLanTransport")
+
+
 class DeviceNotices:
     def __init__(self, rt: Any, *, store: Any = None, debounce_s: float = DEBOUNCE_S,
                  max_wait_s: float = MAX_WAIT_S, seed_s: float = SEED_S,
@@ -134,8 +150,34 @@ class DeviceNotices:
             if isinstance(did, str) and did:
                 listed.add(did)
                 self._listed(k, did, info)
+        origin = getattr(payload, "origin", None)
+        origin_eco = _is_ecosystem_transport(origin)
         if listed and not self._multi(k):
+            eco_transports = []
+            if k == "miio_lan" and not origin_eco:
+                try:
+                    eco_transports = [
+                        t for _, t in self.rt._router_transports()
+                        if _kind(t.kind) == k and _is_ecosystem_transport(t)
+                    ]
+                except Exception:
+                    eco_transports = []
             for did in [d for d, rec in self.known.items() if k in rec["sources"] and d not in listed]:
+                if origin_eco:
+                    can_reach = getattr(origin, "can_reach", None)
+                    if callable(can_reach):
+                        try:
+                            if not can_reach(did):
+                                continue
+                        except Exception:
+                            continue
+                    else:
+                        continue
+                elif eco_transports and any(
+                    callable(getattr(t, "can_reach", None)) and t.can_reach(did)
+                    for t in eco_transports
+                ):
+                    continue
                 rec = self.known[did]
                 rec["sources"].remove(k)
                 self._dirty = True
@@ -193,9 +235,17 @@ class DeviceNotices:
     def _multi(self, kind: str) -> bool:
         """True when several router paths share ``kind`` (their lists cannot be told apart)."""
         try:
-            kinds = [_kind(t.kind) for _, t in self.rt._router_transports()]
+            transports = self.rt._router_transports()
         except Exception:
             return False
+        if kind == "miio_lan":
+            kinds = [
+                _kind(t.kind)
+                for _, t in transports
+                if _kind(t.kind) == kind and not _is_ecosystem_transport(t)
+            ]
+        else:
+            kinds = [_kind(t.kind) for _, t in transports]
         return kinds.count(kind) > 1
 
     def _schedule(self) -> None:

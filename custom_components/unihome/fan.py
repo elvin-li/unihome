@@ -15,21 +15,37 @@ from ._platform_helpers import (
 from .entity import UniHomeEntity
 
 
-def pct_from_speed(v: Any, lo: int, hi: int) -> int | None:
+def pct_from_speed(v: Any, lo: int, hi: int, step: int = 1) -> int | None:
     # floor here and ceil in speed_from_pct, so a percentage read back maps to the same speed
     if v is None:
         return None
-    n = hi - lo + 1
-    return max(0, min(100, (int(v) - lo + 1) * 100 // n))
+    step = max(1, int(step))
+    if step == 1:
+        n = hi - lo + 1
+        return max(0, min(100, (int(v) - lo + 1) * 100 // n))
+    iv = int(v)
+    if iv < lo:
+        return 0
+    steps = max(1, (hi - lo) // step + 1)
+    idx = max(0, min(steps - 1, round((iv - lo) / step)))
+    return max(0, min(100, (idx + 1) * 100 // steps))
 
 
-def speed_from_pct(pct: int, lo: int, hi: int) -> int:
-    n = hi - lo + 1
-    return max(lo, min(hi, lo - 1 + math.ceil(pct * n / 100)))
+def speed_from_pct(pct: int, lo: int, hi: int, step: int = 1) -> int:
+    step = max(1, int(step))
+    if step == 1:
+        n = hi - lo + 1
+        return max(lo, min(hi, lo - 1 + math.ceil(pct * n / 100)))
+    steps = max(1, (hi - lo) // step + 1)
+    idx = max(0, min(steps - 1, math.ceil(pct * steps / 100) - 1))
+    return max(lo, min(hi, lo + idx * step))
 
 
 class UniHomeFan(UniHomeEntity, FanEntity):
     _enable_turn_on_off_backwards_compatibility = False
+    _speed: tuple[int, int] | None = None
+    _speed_step: int = 1
+    _preset_role: str | None = None
 
     is_on = role_bool_prop("on")
     oscillating = role_bool_prop("swing")
@@ -39,7 +55,16 @@ class UniHomeFan(UniHomeEntity, FanEntity):
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         sr = self.desc_opts.get("speed_range")
-        self._speed = (int(sr[0]), int(sr[1])) if sr and self.has("speed") else None
+        if sr and self.has("speed"):
+            pr = self.prange("speed")
+            raw_step = sr[2] if len(sr) > 2 and sr[2] else (pr[2] if pr and pr[2] else 1)
+            step = max(1, int(round(float(raw_step))))
+            lo, hi = int(sr[0]), int(sr[1])
+            self._speed = (lo, hi)
+            self._speed_step = step
+        else:
+            self._speed = None
+            self._speed_step = 1
         # presets: fan level list, else working mode list
         self._preset_role = "fan_level" if self.vlist("fan_level") else ("mode" if self.vlist("mode") else None)
         # TURN_ON / TURN_OFF exist from HA 2024.8; the floor is 2024.7, where turn_on/off need no flag.
@@ -48,7 +73,8 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             f |= getattr(FanEntityFeature, flag, FanEntityFeature(0))
         if self._speed:
             f |= FanEntityFeature.SET_SPEED
-            self._attr_speed_count = self._speed[1] - self._speed[0] + 1
+            steps = max(1, (self._speed[1] - self._speed[0]) // self._speed_step + 1)
+            self._attr_speed_count = min(100, steps)
         if self._preset_role:
             f |= FanEntityFeature.PRESET_MODE
         if self.has("swing"):
@@ -61,7 +87,7 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             return None
         if self.pv("on") is False:
             return 0
-        return pct_from_speed(self.pv("speed"), *self._speed)
+        return pct_from_speed(self.pv("speed"), *self._speed, self._speed_step)
 
     @property
     def preset_modes(self) -> list[str] | None:
@@ -78,7 +104,7 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             if percentage == 0:
                 await self.async_turn_off()
                 return
-            values["speed"] = speed_from_pct(percentage, *self._speed)
+            values["speed"] = speed_from_pct(percentage, *self._speed, self._speed_step)
         if preset_mode is not None and self._preset_role:
             values[self._preset_role] = self.lookup(self._preset_role, preset_mode)
         await self.async_set_roles(values)

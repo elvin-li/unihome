@@ -71,13 +71,23 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
 
     transports: dict[str, Any] = {}
     for kind, body in (options.get("transports") or {}).items():
-        enabled = body.get("enabled") if isinstance(body, Mapping) else None
-        transports[kind] = {"enabled": enabled if isinstance(enabled, bool) else None}
+        if not isinstance(body, Mapping):
+            transports[kind] = {"enabled": None}
+            continue
+        enabled = body.get("enabled")
+        row: dict[str, Any] = {"enabled": enabled if isinstance(enabled, bool) else None}
+        if isinstance(body.get("priority"), int) and not isinstance(body.get("priority"), bool):
+            row["priority"] = body["priority"]
+        if isinstance(body.get("options"), Mapping):
+            row["options"] = dict(body["options"])
+        transports[kind] = row
     # P1-4: miio LAN push subscription, subscriber id = the persistent install id
     lan = transports.setdefault("miio_lan", {"enabled": None})
-    lan["options"] = {"subscribe": bool(options.get("lan_subscribe", True))}
+    lan_opts = dict(lan.get("options") or {})
+    lan_opts["subscribe"] = bool(options.get("lan_subscribe", True))
     if options.get("central_client_id"):
-        lan["options"]["client_id"] = str(options["central_client_id"])
+        lan_opts["client_id"] = str(options["central_client_id"])
+    lan["options"] = lan_opts
     cssh = options.get("central_ssh")
     if isinstance(cssh, Mapping) and cssh.get("enabled") and cssh.get("host"):
         cm = transports.setdefault("central_mips", {"enabled": None})
@@ -86,8 +96,9 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
         if kh:
             ssh_opts["known_hosts"] = kh
         cm.setdefault("options", {})["ssh"] = ssh_opts
-        if options.get("central_client_id"):
-            cm["options"].setdefault("client_id", str(options["central_client_id"]))
+    if options.get("central_client_id"):
+        cm = transports.setdefault("central_mips", {"enabled": None})
+        cm.setdefault("options", {}).setdefault("client_id", str(options["central_client_id"]))
     xh = options.get("xiaomihub") or {}
     gateways = [dict(g) for g in options.get("gateways") or () if isinstance(g, Mapping) and g.get("host")]
     raw_pins = options.get("central_pins")
@@ -96,13 +107,30 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
         if isinstance(raw_pins, Mapping)
         else {}
     )
+    raw_ble = options.get("ble")
+    ble_opts: dict[str, Any] = dict(raw_ble) if isinstance(raw_ble, Mapping) else {}
+    ble_opts.setdefault("enabled", True)
+    if "ble_local_radio" in options:
+        ble_opts["local_radio"] = bool(options.get("ble_local_radio"))
+    else:
+        ble_opts.setdefault("local_radio", False)
+    for k in (
+        "publish_rssi",
+        "accept_unknown_plain",
+        "accept_bthome_plain",
+        "dedup_window",
+        "xiaomihub_topic_prefix",
+        "catalog",
+    ):
+        if f"ble_{k}" in options:
+            ble_opts[k] = options[f"ble_{k}"]
     return {
         "transports": transports,
         "xiaomihub": {"host": str(xh.get("host") or DEFAULT_XIAOMIHUB_HOST),
                       "port": int(xh.get("mqtt_port") or DEFAULT_XIAOMIHUB_PORT)},
         "gateways": gateways,
         "central": {"pins": central_pins},
-        "ble": {"enabled": True, "local_radio": bool(options.get("ble_local_radio"))},
+        "ble": ble_opts,
         "router": router_overrides(dict(options)),
         "platforms": platform_options(options),
     }
@@ -123,14 +151,22 @@ class DiscoveredCentralHubs:
 
         if service_type != CENTRAL_SERVICE:
             return []
-        seen: dict[tuple[str, int], Any] = {}
+        mdns_recs = await self._from_ha_zeroconf(service_type, timeout)
+        mdns_hosts = {str(rec.host).strip() for rec in mdns_recs if getattr(rec, "host", None)}
+        out: list[Any] = list(mdns_recs)
+        seen_hp = {(str(rec.host).strip(), int(rec.port)) for rec in mdns_recs if getattr(rec, "host", None)}
         for h in self._hosts:
-            host = str(h["host"])
+            host = str(h["host"]).strip()
+            if not host:
+                continue
             port = int(h.get("port") or 18883)
-            seen[(host, port)] = ServiceRecord(name=str(h.get("name") or host), host=host, port=port)
-        for rec in await self._from_ha_zeroconf(service_type, timeout):
-            seen.setdefault((rec.host, rec.port), rec)
-        return list(seen.values())
+            if port == 18883 and host in mdns_hosts:
+                continue
+            if (host, port) in seen_hp:
+                continue
+            seen_hp.add((host, port))
+            out.append(ServiceRecord(name=str(h.get("name") or host), host=host, port=port))
+        return out
 
     async def _from_ha_zeroconf(self, service_type: str, timeout: float) -> list[Any]:
         if self._hass is None:
@@ -203,7 +239,13 @@ def _preload_sync_resources() -> None:
     for mod in (
         "unihome.router",
         "unihome.core.hub",
+        "unihome.ble",
+        "unihome.platforms",
+        "unihome.platforms.aqara",
+        "unihome.platforms.haier",
+        "unihome.platforms.zhonghong",
         "unihome.transports.xiaomihub",
+        "unihome.transports.gateway_root",
         "unihome.transports.central_mips",
         "unihome.transports.miio_lan",
         "unihome.transports.cloud",
@@ -212,6 +254,8 @@ def _preload_sync_resources() -> None:
             importlib.import_module(mod)
         except Exception:
             pass
+    with contextlib.suppress(ImportError):
+        importlib.import_module("aioesphomeapi")
     try:
         from unihome.core.customizes.store import load_customizes
         load_customizes()
@@ -220,6 +264,11 @@ def _preload_sync_resources() -> None:
     try:
         from unihome.core.customizes.miio2miot import for_model
         for_model("_preload_")
+    except Exception:
+        pass
+    try:
+        from unihome.transports.gateway_root.converters.catalog import load as load_xg3_catalog
+        load_xg3_catalog()
     except Exception:
         pass
     try:
@@ -266,7 +315,7 @@ async def async_reload_spec_patches(loader: Any) -> int | None:
 
 def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any,
                    overrides: Any = None, probe: Any = None, config_dir: str | None = None,
-                   hass: Any = None, entry: Any = None) -> Any:
+                   hass: Any = None, entry: Any = None, aqara_cloud_api: Any = None) -> Any:
     from unihome.account_providers import ha_xiaomi_home_ca_paths
 
     from .aqara import lan_password
@@ -276,6 +325,16 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
         bindkeys = account.key_provider() if account is not None else None
     except ImportError:
         bindkeys = None
+
+    aqara_cloud = aqara_cloud_api
+    if aqara_cloud is None and account is not None:
+        cand = getattr(account, "aqara_cloud_api", None)
+        if callable(cand):
+            aqara_cloud = cand
+        else:
+            cand2 = getattr(account, "aqara_cloud", None)
+            if callable(cand2):
+                aqara_cloud = cand2
 
     def _persist(key: str, value: Any) -> None:
         if key != "central_pins" or hass is None or entry is None:
@@ -304,6 +363,7 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
         persist=_persist if (hass is not None and entry is not None) else None,
         root_ca_paths=tuple(ha_xiaomi_home_ca_paths(config_dir)) if config_dir else (),
         aqara_lan_passwords=lan_password(options),
+        aqara_cloud_api=aqara_cloud,
     )
 
 

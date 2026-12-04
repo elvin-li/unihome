@@ -169,6 +169,7 @@ class TransportRouter:
         self._inflight: dict[str, dict[int, tuple[float, float, str, bool]]] = {}
         # path -> did -> (time an attempt was cut, device was healthy on the path before it)
         self._stall: dict[str, dict[str, tuple[float, bool]]] = {}
+        self._stall_memo: dict[str, tuple[bool, set[str]]] | None = None
         self._confirmed: dict[PropKey, tuple[Any, float, TransportKind | None]] = {}
         self._tracked_dids: OrderedDict[str, None] = OrderedDict()
         self._seq = 0
@@ -695,17 +696,16 @@ class TransportRouter:
             out.extend(blocked)
         return [(t, sts[id(t)]) for t in out]
 
-    def _stalled(self, t: Transport, did: str) -> bool:
-        """True while ``t`` is stalled for ``did``: an attempt for ``did`` itself is pending
-        past its adaptive timeout or was cut there, or that holds for at least
-        ``stall_min_devices`` devices that were healthy on ``t`` when their attempt started
-        (a hung hub), until ``t`` completes an attempt or the cut is older than its cap.
-
-        One device going quiet on a path that reaches many devices directly (miio LAN)
-        therefore never pushes that path back for the others."""
+    def _stall_state(self, t: Transport) -> tuple[bool, set[str]]:
         name = self.name_of(t)
+        memo = self._stall_memo
+        if memo is not None:
+            hit = memo.get(name)
+            if hit is not None:
+                return hit
         now = self._clock()
         healthy: set[str] = set()
+        stalled_dids: set[str] = set()
         marks = self._stall.get(name)
         if marks:
             hold = self.config.timeout_for(t.kind) or _NO_CAP_HOLD
@@ -713,8 +713,7 @@ class TransportRouter:
                 if now - ts > hold:
                     del marks[d]
                     continue
-                if d == did:
-                    return True
+                stalled_dids.add(d)
                 if ok:
                     healthy.add(d)
             if not marks:
@@ -723,11 +722,24 @@ class TransportRouter:
         if fl:
             for t0, th, d, ok in fl.values():
                 if now - t0 > th:
-                    if d == did:
-                        return True
+                    stalled_dids.add(d)
                     if ok:
                         healthy.add(d)
-        return len(healthy) >= max(1, self.config.stall_min_devices)
+        res = (len(healthy) >= max(1, self.config.stall_min_devices), stalled_dids)
+        if memo is not None:
+            memo[name] = res
+        return res
+
+    def _stalled(self, t: Transport, did: str) -> bool:
+        """True while ``t`` is stalled for ``did``: an attempt for ``did`` itself is pending
+        past its adaptive timeout or was cut there, or that holds for at least
+        ``stall_min_devices`` devices that were healthy on ``t`` when their attempt started
+        (a hung hub), until ``t`` completes an attempt or the cut is older than its cap.
+
+        One device going quiet on a path that reaches many devices directly (miio LAN)
+        therefore never pushes that path back for the others."""
+        hub_stalled, stalled_dids = self._stall_state(t)
+        return hub_stalled or did in stalled_dids
 
     def _append_by_latency(self, out: list[Transport], group: list[Transport], did: str, op: str,
                            sts: dict[int, BreakerState], snames: dict[int, str] | None,
@@ -799,13 +811,22 @@ class TransportRouter:
         seen = self._push.get((t.kind, did))
         if seen is None or self._clock() - seen[0] > c.push_fresh_s:
             return False
-        return self._is_push(t)
+        return self._is_push_for(t, did)
 
     def _is_push(self, t: Transport) -> bool:
         try:
             return bool(t.supports_push)
         except Exception:
             return False
+
+    def _is_push_for(self, t: Transport, did: str) -> bool:
+        has_push = getattr(t, "has_push", None)
+        if callable(has_push):
+            try:
+                return bool(has_push(did))
+            except Exception:
+                return False
+        return self._is_push(t)
 
     def _is_push_source(self, kind: TransportKind) -> bool:
         """True for a bus source that pushes: a push-capable transport of that kind, or a
@@ -818,6 +839,23 @@ class TransportRouter:
                     return True
         return not found
 
+    def _is_push_source_for(self, kind: TransportKind, did: str) -> bool:
+        """Per-device push capability check for bus publications from ``kind``."""
+        found_kind = False
+        found_reach = False
+        for t in self._transports:
+            if t.kind is kind:
+                found_kind = True
+                if self._reaches(t, did):
+                    found_reach = True
+                    if self._is_push_for(t, did):
+                        return True
+        if found_reach:
+            return False
+        if found_kind:
+            return self._is_push_source(kind)
+        return True
+
     def push_sources(self, did: str) -> list[TransportKind]:
         """Kinds that pushed state or events for ``did`` within ``push_fresh_s``, newest first.
         A poller can skip a device that has one. Sync, I/O-free."""
@@ -828,7 +866,7 @@ class TransportRouter:
         fresh: list[tuple[float, TransportKind]] = []
         for k in _ALL_KINDS:
             hit = self._push.get((k, did))
-            if hit is not None and now - hit[0] <= fresh_s:
+            if hit is not None and now - hit[0] <= fresh_s and self._is_push_source_for(k, did):
                 fresh.append((hit[0], k))
         if len(fresh) <= 1:
             return [fresh[0][1]] if fresh else []
@@ -869,7 +907,21 @@ class TransportRouter:
                     )
                     p50 = self._latency(primary, did, "p50", "read")
                     if no_recent_err and p50 is not None and p50 <= c.explore_skip_push_p50_ms:
-                        return cands
+                        prim_prio = self._priority(primary)
+                        higher_stale = any(
+                            not is_cloud(t.kind)
+                            and self._priority(t) < prim_prio
+                            and self._breaker(t, did).state is not BreakerState.OPEN
+                            and not self._demoted(t, did, "read")
+                            and (
+                                (ps_t := self._op_stats.get((self.stats_name(t), did, "read"))) is None
+                                or ps_t.last_ok is None
+                                or now - ps_t.last_ok > c.explore_stale_s
+                            )
+                            for t in cands[1:]
+                        )
+                        if not higher_stale:
+                            return cands
         for i, t in enumerate(cands[1:], 1):
             br_t = self._breaker(t, did)
             st_t = br_t.state
@@ -1024,7 +1076,15 @@ class TransportRouter:
         if recovered:
             self._clear_demotion(t, did)
         if self._stall:
-            self._stall.pop(name, None)
+            marks = self._stall.get(name)
+            if marks:
+                marks.pop(did, None)
+                if not marks:
+                    del self._stall[name]
+                else:
+                    for d_rem, (ts_rem, ok_rem) in marks.items():
+                        if ok_rem:
+                            marks[d_rem] = (ts_rem, False)
         if self._guards:
             g = self._guards.get(did, {}).get(name)
             if g is not None:
@@ -1807,7 +1867,7 @@ class TransportRouter:
     def _seen_push(self, kind: Any, did: Any) -> float | None:
         if (type(kind) is not TransportKind and not isinstance(kind, TransportKind)) or type(did) is not str:
             return None
-        if not self._is_push_source(kind):
+        if not self._is_push_source_for(kind, did):
             return None                      # e.g. a miio poller publishing what it read
         now = self._clock()
         k = (kind, did)
@@ -2014,7 +2074,12 @@ class TransportRouter:
                 seen.setdefault(d, None)
             dids = seen
         custom_explain = "explain" in self.__dict__ or type(self).explain is not TransportRouter.explain
-        return {did: self._snapshot_one(did, custom_explain) for did in dids}
+        prev_memo = self._stall_memo
+        self._stall_memo = {}
+        try:
+            return {did: self._snapshot_one(did, custom_explain) for did in dids}
+        finally:
+            self._stall_memo = prev_memo
 
     # ------------------------------------------------------------ explain
     def explain(self, did: str) -> dict[str, Any]:
@@ -2066,7 +2131,7 @@ class TransportRouter:
                     "fail_rate": None if fr is None else round(fr, 3),
                     "timeout_s": None if to is None else round(to, 3), "timeout_from": to_src,
                     "hedge_s": None if hedge is None else round(hedge, 4),
-                    "push": self._push_fresh(t, did) if op == "read" else self._is_push(t),
+                    "push": self._push_fresh(t, did) if op == "read" else self._is_push_for(t, did),
                 })
             ops[op] = {"order": [r["name"] for r in rows], "paths": rows}
         sources = self._event_sources(did, now)
@@ -2170,16 +2235,22 @@ class TransportRouter:
         """
         c = self.config
         if did is None:
+            open_by_name: dict[str, int] = defaultdict(int)
+            for (bn, _), b in self._breakers.items():
+                if b.state is not BreakerState.CLOSED:
+                    open_by_name[bn] += 1
+            chans_by_name: dict[str, dict[str, Any]] = defaultdict(dict)
+            for k, v in self._name_stats.items():
+                if "@" in k:
+                    base_n, _, ch = k.partition("@")
+                    chans_by_name[base_n][ch] = v.snapshot()
             out: dict[str, Any] = {}
             for t in self._transports:
                 n = self.name_of(t)
                 s = self._name_stats.get(self.stats_name(t)) or PathStats(window=1)
                 snap = s.snapshot()
-                snap["open_circuits"] = sum(
-                    1 for (bn, _), b in self._breakers.items()
-                    if bn == n and b.state is not BreakerState.CLOSED)
-                chans = {k.partition("@")[2]: v.snapshot() for k, v in self._name_stats.items()
-                         if k.startswith(n + "@")}
+                snap["open_circuits"] = open_by_name.get(n, 0)
+                chans = chans_by_name.get(n, {})
                 if chans or self.channel_of(t) is not None:
                     snap["channel"] = self.channel_of(t)
                     snap["channels"] = chans

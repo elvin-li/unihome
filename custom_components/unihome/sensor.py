@@ -4,28 +4,43 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.core import callback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .entity import UniHomeEntity, async_setup_platform_entities, coerce_device_class
 
+_MISSING = object()
+
 
 class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     _restored: Any = None
+    _enum: bool = False
+    _ratio: float | None = None
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         dc = desc.device_class
         self._attr_device_class = coerce_device_class(SensorDeviceClass, dc)
         self._enum = dc == "enum"
+        raw_ratio = self.desc_opts.get("value_ratio")
+        self._ratio = (
+            float(raw_ratio)
+            if isinstance(raw_ratio, (int, float)) and not isinstance(raw_ratio, bool) and raw_ratio != 0
+            else None
+        )
         if self._enum:
             self._attr_native_unit_of_measurement = None
+            self._attr_state_class = None
         else:
             self._attr_native_unit_of_measurement = desc.unit
             prec = self.desc_opts.get("precision")
             if isinstance(prec, int) and not isinstance(prec, bool) and 0 <= prec <= 6:
                 self._attr_suggested_display_precision = prec    # Backlog P1-6: from the spec step
-            sc = self.desc_opts.get("state_class")
-            self._attr_state_class = coerce_device_class(SensorStateClass, sc)
+            if dc in ("date", "timestamp"):
+                self._attr_state_class = None
+            else:
+                sc = self.desc_opts.get("state_class")
+                self._attr_state_class = coerce_device_class(SensorStateClass, sc)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -70,6 +85,10 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
                 if opts and s not in opts:
                     return None
                 v = s
+        elif self._ratio is not None:
+            from unihome.core.customizes.converters import apply_value_ratio
+
+            v = apply_value_ratio(v, self._ratio)
         if isinstance(v, str) and len(v) > 255:
             return v[:252] + "..."
         return v
@@ -85,12 +104,17 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
 class UniHomeBinaryText(UniHomeEntity, SensorEntity):
     """A binary sensor shown as a word ("Open" / "Closed"), panel option ``binary: text``."""
 
+    _invert: bool = False
+    _on: str = "On"
+    _off: str = "Off"
+
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         from .display import words
 
         dc = desc.device_class
-        self._invert = bool(self.desc_opts.get("invert", dc == "door"))
+        base_inv = bool(self.desc_opts.get("invert", dc == "door"))
+        self._invert = (not base_inv) if self.desc_opts.get("reverse_state") else base_inv
         self._on, self._off = words(dc, getattr(rt, "language", "en"))
         self._attr_device_class = SensorDeviceClass("enum")
         self._attr_options = [self._on, self._off]
@@ -134,6 +158,8 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
 
     _UNITS = {"latency": "ms", "rssi": "dBm"}
     _CLASSES = {"last_seen": SensorDeviceClass.TIMESTAMP, "rssi": SensorDeviceClass.SIGNAL_STRENGTH}
+    stat: str = ""
+    _last_val: Any = _MISSING
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)
@@ -146,11 +172,20 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
         if self.stat in ("latency", "failed", "rssi"):
             self._attr_state_class = SensorStateClass.MEASUREMENT
 
-    def _on_push(self, kind, payload) -> None:
-        self.async_write_ha_state()          # any traffic of the device moves these numbers
+    @callback
+    def _on_push(self, kind: str, payload: Any = None) -> None:
+        if getattr(self, "hass", None) is None:
+            return
+        cur = (self.available, self.native_value)
+        if cur == self._last_val:
+            return
+        self._last_val = cur
+        self.async_write_ha_state()
 
     @property
     def native_value(self) -> Any:
+        if not self.stat:
+            return None
         rt, did = self.rt, self.did
         if self.stat == "last_seen":
             ts = rt.last_seen.get(did)

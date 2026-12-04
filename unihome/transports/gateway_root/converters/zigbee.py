@@ -42,23 +42,8 @@ _LOG = logging.getLogger(__name__)
 ResMap = Mapping[str, tuple[int, int]]  # res_name -> (siid, piid)
 
 
-def decode_report(payload: bytes | str | dict, *, res_map: ResMap | None = None,
-                  model: str | None = None) -> list[PropValue]:
-    """Decode a ``zigbee/recv`` report into PropValues.
-
-    Returns an empty list for non-report payloads or unmapped legacy resources. An explicit
-    ``res_map`` wins over the catalog of ``model``.
-    """
-    data = _as_dict(payload)
-    if not data:
-        return []
-    cmd = data.get("cmd")
-    if cmd not in ("report", "heartbeat", "read_rsp", "write_rsp"):
-        return []
-    did = data.get("did")
-    if not isinstance(did, str) or not did:
-        return []
-
+def _decode_single_report(did: str, data: dict, *, res_map: ResMap | None = None,
+                          model: str | None = None) -> list[PropValue]:
     out: list[PropValue] = []
     for item in _dicts(data, "mi_spec"):
         if "eiid" in item:
@@ -72,17 +57,18 @@ def decode_report(payload: bytes | str | dict, *, res_map: ResMap | None = None,
                              source=TransportKind.GATEWAY_ROOT))
 
     if res_map:
-        for item in _dicts(data, "params"):
-            res_name = item.get("res_name")
-            mapped = res_map.get(res_name) if isinstance(res_name, str) else None
-            if mapped is None:
-                _LOG.debug("zigbee: unmapped res_name %r on %s", res_name, did)
-                continue
-            siid, piid = mapped
-            out.append(
-                PropValue(key=PropKey(did=did, siid=siid, piid=piid),
-                          value=item.get("value"), source=TransportKind.GATEWAY_ROOT)
-            )
+        for k in ("params", "res_list"):
+            for item in _dicts(data, k):
+                res_name = item.get("res_name")
+                mapped = res_map.get(res_name) if isinstance(res_name, str) else None
+                if mapped is None:
+                    _LOG.debug("zigbee: unmapped res_name %r on %s", res_name, did)
+                    continue
+                siid, piid = mapped
+                out.append(
+                    PropValue(key=PropKey(did=did, siid=siid, piid=piid),
+                              value=item.get("value"), source=TransportKind.GATEWAY_ROOT)
+                )
     elif model:
         prof = _catalog.profile(model)
         if prof is not None:
@@ -90,9 +76,35 @@ def decode_report(payload: bytes | str | dict, *, res_map: ResMap | None = None,
     return out
 
 
+def decode_report(payload: bytes | str | dict, *, res_map: ResMap | None = None,
+                  model: str | None = None) -> list[PropValue]:
+    """Decode a ``zigbee/send`` report into PropValues.
+
+    Returns an empty list for non-report payloads or unmapped legacy resources. An explicit
+    ``res_map`` wins over the catalog of ``model``.
+    """
+    data = _as_dict(payload)
+    if not data:
+        return []
+    cmd = data.get("cmd")
+    if cmd not in ("report", "heartbeat", "read_rsp", "write_rsp"):
+        return []
+    did = data.get("did")
+    if isinstance(did, str) and did:
+        return _decode_single_report(did, data, res_map=res_map, model=model)
+    if cmd == "heartbeat":
+        out: list[PropValue] = []
+        for entry in _dicts(data, "params"):
+            sub_did = entry.get("did")
+            if isinstance(sub_did, str) and sub_did:
+                out.extend(_decode_single_report(sub_did, entry, res_map=res_map, model=model))
+        return out
+    return []
+
+
 def _lumi_items(data: dict) -> list[dict]:
     items: list[dict] = []
-    for k in ("params", "results"):
+    for k in ("params", "results", "res_list"):
         for item in _dicts(data, k):
             if isinstance(item.get("res_name"), str) and not item.get("error_code"):
                 items.append(item)
@@ -110,6 +122,7 @@ def _lumi_props(did: str, prof: _catalog.Profile, items: list[dict]) -> list[Pro
         key = _catalog.lumi_key(res_name)
         if key is None:
             continue
+        matched = False
         for conv in _lumi_convs(prof, res_name):
             if _sem.is_action(conv):
                 continue
@@ -118,8 +131,8 @@ def _lumi_props(did: str, prof: _catalog.Profile, items: list[dict]) -> list[Pro
                 continue
             out.append(PropValue(key=PropKey(did=did, siid=key[0], piid=key[1]),
                                  value=attrs[conv.attr], source=TransportKind.GATEWAY_ROOT))
-            break
-        else:
+            matched = True
+        if not matched:
             _LOG.debug("zigbee: no catalog converter for %r on %s", res_name, did)
     return out
 

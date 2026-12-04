@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 
@@ -30,6 +31,14 @@ class HaierProfile:
     title: str
     category: str
     attrs: tuple[HaierAttrSpec, ...]
+
+    @property
+    def slug(self) -> str:
+        return re.sub(r"[^a-z0-9]+", "-", self.model.lower()).strip("-") or "generic"
+
+    @property
+    def urn(self) -> str:
+        return f"urn:miot-spec-v2:device:water-heater:0000A02A:haier-{self.slug}:1"
 
 
 LHPA200_PROFILE = HaierProfile(
@@ -95,3 +104,75 @@ def profile_descriptors(model: str) -> list[dict[str, Any]]:
         }
         for a in prof.attrs
     ]
+
+
+_MIOT_PROP_MAP: dict[str, tuple[str, str]] = {
+    "power": ("on", "00000006"),
+    "mode": ("mode", "00000008"),
+    "target_temp": ("target-temperature", "00000021"),
+    "current_temp": ("temperature", "00000020"),
+    "power_w": ("electric-power", "00000090"),
+    "energy_kwh": ("power-consumption", "00000091"),
+}
+
+_UNIT_TO_MIOT: dict[str, str] = {
+    "°C": "celsius",
+    "°F": "fahrenheit",
+    "%": "percentage",
+    "W": "watt",
+    "kW": "kw",
+    "Wh": "wh",
+    "kWh": "kwh",
+}
+
+
+def profile_spec_doc(model_or_profile: str | HaierProfile) -> dict[str, Any]:
+    """Synthesize a valid MIoT v2 instance spec document for *model_or_profile*."""
+    prof = model_or_profile if isinstance(model_or_profile, HaierProfile) else profile_for(model_or_profile)
+    slug = prof.slug
+    props: list[dict[str, Any]] = []
+    for idx, attr in enumerate(prof.attrs):
+        prop_name, prop_code = _MIOT_PROP_MAP.get(
+            attr.key, (attr.key.replace("_", "-"), f"{0x00001000 + idx:08X}")
+        )
+        if attr.platform in ("switch", "binary_sensor"):
+            fmt = "bool"
+        elif attr.platform == "select":
+            fmt = "string"
+        elif attr.platform in ("sensor", "number"):
+            fmt = "float"
+        else:
+            fmt = "string"
+        pdoc: dict[str, Any] = {
+            "iid": idx + 1,
+            "type": f"urn:miot-spec-v2:property:{prop_name}:{prop_code}:haier-{slug}:1",
+            "description": attr.name,
+            "format": fmt,
+            "access": ["read", "write", "notify"] if attr.writable else ["read", "notify"],
+        }
+        if attr.unit:
+            pdoc["unit"] = _UNIT_TO_MIOT.get(attr.unit, attr.unit)
+        if attr.min_value is not None and attr.max_value is not None:
+            step = attr.step if attr.step is not None else 1.0
+            pdoc["value-range"] = [float(attr.min_value), float(attr.max_value), float(step)]
+        if attr.options:
+            pdoc["value-list"] = [{"value": opt, "description": opt} for opt in attr.options]
+        props.append(pdoc)
+    return {
+        "type": prof.urn,
+        "description": prof.title,
+        "services": [
+            {
+                "iid": 1,
+                "type": f"urn:miot-spec-v2:service:device-information:00007801:haier-{slug}:1",
+                "description": "Device Information",
+                "properties": [],
+            },
+            {
+                "iid": 2,
+                "type": f"urn:miot-spec-v2:service:water-heater:0000783E:haier-{slug}:1",
+                "description": prof.title,
+                "properties": props,
+            },
+        ],
+    }
