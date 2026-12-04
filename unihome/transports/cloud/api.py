@@ -18,6 +18,7 @@ from unihome.transports.base import DEVICE_OFFLINE_CODES, DeviceOffline, Transpo
 CODE_NO_RESULT = -1
 # MIoT spec profile suffix for BLE Mesh devices (e.g. :0000C801, :0000C802).
 _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
+_SPLIT_DID_RE = re.compile(r"^(.+)\.s(\d+)$")
 _PID_PROTOCOLS = {"6": "ble", "16": "mesh", "17": "mesh", "3": "zigbee", "0": "wifi"}
 
 
@@ -128,6 +129,40 @@ def parse_device(d: dict[str, Any]) -> DeviceInfo | None:
     )
 
 
+def fold_split_devices(devs: list[DeviceInfo]) -> list[DeviceInfo]:
+    """Fold virtual multi-gang split devices (``<did>.s<siid>``) into ``parent.extra['split_names']``
+    and skip ``miwifi.*`` ghost SPEC devices."""
+    splits: dict[str, dict[int, str]] = {}
+    keep: list[DeviceInfo] = []
+    for d in devs:
+        if d.did.startswith("miwifi."):
+            continue
+        m = _SPLIT_DID_RE.match(d.did)
+        if m:
+            parent_did, siid = m.group(1), int(m.group(2))
+            splits.setdefault(parent_did, {})[siid] = d.name
+            continue
+        keep.append(d)
+    if not splits:
+        return keep
+    out: list[DeviceInfo] = []
+    for d in keep:
+        names = splits.get(d.did)
+        if not names:
+            out.append(d)
+            continue
+        extra = dict(d.extra)
+        merged_names = dict(extra.get("split_names") or {})
+        merged_names.update(names)
+        extra["split_names"] = merged_names
+        out.append(DeviceInfo(
+            did=d.did, model=d.model, name=d.name, urn=d.urn, token=d.token,
+            ip=d.ip, mac=d.mac, parent_did=d.parent_did, protocol=d.protocol,
+            online=d.online, extra=extra,
+        ))
+    return out
+
+
 class CloudApi(abc.ABC):
     """Paths are relative to the API base (which ends in ``/app``)."""
 
@@ -224,6 +259,7 @@ class CloudApi(abc.ABC):
 
     # ---- account-level reads used by sync_account ----
     path_homes = "/v2/homeroom/gethome"
+    path_dev_room_page = "/v2/homeroom/get_dev_room_page"
     path_beaconkey = "/v2/device/blt_get_beaconkey"
     path_scenes_list = "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList"
     path_scene_run = "/appgateway/miot/appsceneservice/AppSceneService/RunScene"
@@ -236,7 +272,65 @@ class CloudApi(abc.ABC):
         payload = {"fg": True, "fetch_share": True, "fetch_share_dev": True,
                    "limit": 300, "app_ver": 7}
         res = _result(await self._call(self.path_homes, payload), "gethome") or {}
-        return _rows(res.get("homelist") if isinstance(res, dict) else None)
+        if not isinstance(res, dict):
+            return []
+        homes: list[dict[str, Any]] = []
+        for raw_h in _rows(res.get("homelist")) + _rows(res.get("share_home_list")):
+            h = dict(raw_h)
+            if isinstance(h.get("roomlist"), list):
+                h["roomlist"] = [dict(r) for r in _rows(h["roomlist"])]
+            homes.append(h)
+        by_home = {str(h.get("id")): h for h in homes if h.get("id") is not None}
+        seen_max: set[str] = set()
+        cur_res: dict[str, Any] = res
+        for _ in range(50):
+            max_id = cur_res.get("max_id")
+            if not cur_res.get("has_more") or not isinstance(max_id, str) or not max_id or max_id in seen_max:
+                break
+            seen_max.add(max_id)
+            page = _result(
+                await self._call(self.path_dev_room_page, {"start_id": max_id, "limit": 150}),
+                "get_dev_room_page",
+            )
+            if not isinstance(page, dict):
+                break
+            for p_home in _rows(page.get("info")):
+                hid = p_home.get("id")
+                if hid is None:
+                    continue
+                target = by_home.get(str(hid))
+                if target is None:
+                    continue
+                p_dids = _str_list(p_home.get("dids"))
+                if p_dids:
+                    target["dids"] = [*_str_list(target.get("dids")), *p_dids]
+                room_list = target.get("roomlist")
+                if not isinstance(room_list, list):
+                    room_list = []
+                    target["roomlist"] = room_list
+                by_room = {
+                    str(r.get("id")): r
+                    for r in room_list
+                    if isinstance(r, dict) and r.get("id") is not None
+                }
+                for p_room in _rows(p_home.get("roomlist")):
+                    rid = p_room.get("id")
+                    if rid is None:
+                        continue
+                    r_target = by_room.get(str(rid))
+                    if r_target is None:
+                        r_target = {
+                            "id": rid,
+                            "name": str(p_room.get("name") or ""),
+                            "dids": [],
+                        }
+                        room_list.append(r_target)
+                        by_room[str(rid)] = r_target
+                    r_dids = _str_list(p_room.get("dids"))
+                    if r_dids:
+                        r_target["dids"] = [*_str_list(r_target.get("dids")), *r_dids]
+            cur_res = page
+        return homes
 
     async def list_scenes(self, home_id: str | None = None) -> list[dict[str, Any]]:
         """Manual Mi Home scenes for one home (or the whole account when ``home_id`` is omitted)."""

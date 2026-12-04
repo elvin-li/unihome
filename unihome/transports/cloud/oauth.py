@@ -15,7 +15,7 @@ import aiohttp
 
 from unihome.core.types import DeviceInfo
 from unihome.transports.cloud.api import (
-    AuthError, CloudApi, CloudError, _result, device_rows, parse_device,
+    AuthError, CloudApi, CloudError, _result, device_rows, fold_split_devices, parse_device,
 )
 from unihome.transports.cloud.regions import CloudEndpoints
 from unihome.transports.cloud.tokens import TokenStore
@@ -235,9 +235,14 @@ class OAuthApi(CloudApi):
     async def close(self) -> None:
         await self.auth.close()
 
+    def account_uid(self) -> str:
+        tok = getattr(self.auth, "_token", None) or {}
+        return str(tok.get("user_id") or "")
+
     async def _post(self, path: str, payload: dict[str, Any], token: str):
         headers = {
             "Content-Type": "application/json",
+            "User-Agent": f"ha_xiaomi_home/0.5.0 client/{self.auth.device_id}",
             "X-Client-BizId": "haapi",
             "X-Client-AppId": self.auth.client_id,
             "Authorization": f"Bearer{token}",
@@ -278,11 +283,17 @@ class OAuthApi(CloudApi):
         cert = res.get("cert") if isinstance(res, dict) else None
         return str(cert) if cert else None
 
-    async def device_list(self) -> list[DeviceInfo]:
+    async def _device_list_pages(self, extra_payload: dict[str, Any] | None = None) -> list[DeviceInfo]:
         out: list[DeviceInfo] = []
         start: str | None = None
         for _ in range(1000):  # hard stop against a looping cursor
-            payload: dict[str, Any] = {"limit": self.page_size, "get_split_device": True}
+            payload: dict[str, Any] = {
+                "limit": self.page_size,
+                "get_split_device": True,
+                "get_third_device": True,
+            }
+            if extra_payload:
+                payload.update(extra_payload)
             if start:
                 payload["start_did"] = start
             res = _result(await self._call(self.path_devices, payload), "device_list")
@@ -297,3 +308,16 @@ class OAuthApi(CloudApi):
                 break
             start = nxt
         return out
+
+    async def device_list(self) -> list[DeviceInfo]:
+        return fold_split_devices(await self._device_list_pages())
+
+    async def devices_by_dids(self, dids: list[str]) -> list[DeviceInfo]:
+        wanted = [str(d) for d in dict.fromkeys(dids) if d]
+        if not wanted:
+            return []
+        out: list[DeviceInfo] = []
+        for i in range(0, len(wanted), 150):
+            chunk = wanted[i : i + 150]
+            out.extend(await self._device_list_pages({"dids": chunk}))
+        return fold_split_devices(out)

@@ -33,6 +33,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from unihome.account_providers import mijia_root_from
+from unihome.transports.central_mips.certs import cert_common_name
 from unihome.transports.cloud.regions import REGIONS
 
 _LOG = logging.getLogger(__name__)
@@ -136,6 +137,30 @@ def _read_sha256_json(path: Path) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
+def _entry_map_from_storage(config_dir: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read non-secret ``xiaomi_home`` entry metadata keyed by ``(uid, region)``."""
+    raw = _read_regular_capped(config_dir / ".storage" / "core.config_entries", 4 * 1024 * 1024)
+    if raw is None:
+        return {}
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return {}
+    entries = (doc.get("data") or {}).get("entries") if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        return {}
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("domain") == "xiaomi_home":
+            data = entry.get("data")
+            if isinstance(data, dict):
+                uid = str(data.get("uid") or "").strip()
+                region = str(data.get("cloud_server") or "").strip().lower()
+                if uid and region:
+                    out.setdefault((uid, region), dict(data))
+    return out
+
+
 def _entry_data_from_storage(config_dir: Path) -> dict[str, Any]:
     """Read non-secret ``xiaomi_home`` entry metadata from ``.storage/core.config_entries``."""
     raw = _read_regular_capped(config_dir / ".storage" / "core.config_entries", 4 * 1024 * 1024)
@@ -161,6 +186,8 @@ def _extract_cn(cert_pem: bytes) -> str:
         cert = x509.load_pem_x509_certificate(cert_pem)
         attrs = cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
         return str(attrs[0].value) if attrs else ""
+    except ValueError:
+        return cert_common_name(cert_pem)
     except Exception:
         return ""
 
@@ -180,6 +207,7 @@ def discover_xiaomi_home_storage(
     config_dir: str | Path,
     *,
     entry_data: Mapping[str, Any] | None = None,
+    entry_map: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
 ) -> ImportedXiaomiHome | None:
     """Detect and parse valid OAuth credentials and central cert under ``<config_dir>/.storage/xiaomi_home``."""
     base = Path(config_dir)
@@ -188,24 +216,41 @@ def discover_xiaomi_home_storage(
     if not cfg_dir.is_dir():
         return None
 
-    meta: dict[str, Any] = dict(entry_data) if isinstance(entry_data, Mapping) else {}
-    if not meta:
-        meta = _entry_data_from_storage(base)
+    meta_map: dict[tuple[str, str], dict[str, Any]] = {}
+    if isinstance(entry_map, Mapping):
+        meta_map = {k: dict(v) for k, v in entry_map.items()}
+    elif isinstance(entry_data, Mapping):
+        hint_uid = str(entry_data.get("uid") or "").strip()
+        hint_region = str(entry_data.get("cloud_server") or "").strip().lower()
+        if hint_uid and hint_region:
+            meta_map[(hint_uid, hint_region)] = dict(entry_data)
+    else:
+        meta_map = _entry_map_from_storage(base)
 
     candidates: list[tuple[str, str, Path]] = []
-    hint_uid = str(meta.get("uid") or "").strip()
-    hint_region = str(meta.get("cloud_server") or "").strip().lower()
-    # The uid becomes part of file names: apply the same check as the glob path below.
-    if _UID_RE.fullmatch(hint_uid) and hint_region in REGIONS:
-        p = cfg_dir / f"{hint_uid}_{hint_region}.dict"
-        if p.is_file():
-            candidates.append((hint_uid, hint_region, p))
+    seen_paths: set[Path] = set()
+    if isinstance(entry_data, Mapping):
+        hint_uid = str(entry_data.get("uid") or "").strip()
+        hint_region = str(entry_data.get("cloud_server") or "").strip().lower()
+        if _UID_RE.fullmatch(hint_uid) and hint_region in REGIONS:
+            p = cfg_dir / f"{hint_uid}_{hint_region}.dict"
+            if p.is_file():
+                candidates.append((hint_uid, hint_region, p))
+                seen_paths.add(p)
+    elif meta_map:
+        for (h_uid, h_reg) in meta_map:
+            if _UID_RE.fullmatch(h_uid) and h_reg in REGIONS:
+                p = cfg_dir / f"{h_uid}_{h_reg}.dict"
+                if p.is_file() and p not in seen_paths:
+                    candidates.append((h_uid, h_reg, p))
+                    seen_paths.add(p)
 
-    if not candidates:
-        for p in sorted(cfg_dir.glob("*.dict")):
-            m = _DICT_NAME_RE.match(p.name)
-            if m and m.group(2) in REGIONS:
-                candidates.append((m.group(1), m.group(2), p))
+    for p in sorted(cfg_dir.glob("*.dict")):
+        if p in seen_paths:
+            continue
+        m = _DICT_NAME_RE.match(p.name)
+        if m and m.group(2) in REGIONS:
+            candidates.append((m.group(1), m.group(2), p))
 
     for uid, region, path in candidates:
         doc = _read_sha256_json(path)
@@ -222,6 +267,7 @@ def discover_xiaomi_home_storage(
             expires_at = float(ai.get("expires_ts") or 0)
         except (TypeError, ValueError):
             expires_at = 0.0
+        meta = meta_map.get((uid, region), {})
         device_id = str(ai.get("device_id") or "").strip()
         redirect_uri = str(meta.get("oauth_redirect_url") or DEFAULT_HA_OAUTH_REDIRECT).strip()
         virtual_did = str(meta.get("virtual_did") or "").strip()
@@ -281,11 +327,20 @@ async def async_import_from_ha(hass: Any) -> ImportedXiaomiHome | None:
     config_dir = getattr(cfg, "config_dir", None)
     if not config_dir:
         return None
-    entry_data: dict[str, Any] | None = None
+    entry_map: dict[tuple[str, str], dict[str, Any]] = {}
     entries_mgr = getattr(hass, "config_entries", None)
     if entries_mgr is not None and callable(getattr(entries_mgr, "async_entries", None)):
-        for entry in entries_mgr.async_entries("xiaomi_home"):
-            if isinstance(getattr(entry, "data", None), Mapping):
-                entry_data = dict(entry.data)
-                break
-    return await asyncio.to_thread(discover_xiaomi_home_storage, config_dir, entry_data=entry_data)
+        entries = list(entries_mgr.async_entries("xiaomi_home"))
+        entries.sort(key=lambda e: 0 if getattr(e, "disabled_by", None) is None else 1)
+        for entry in entries:
+            data = getattr(entry, "data", None)
+            if isinstance(data, Mapping):
+                uid = str(data.get("uid") or "").strip()
+                region = str(data.get("cloud_server") or "").strip().lower()
+                if uid and region:
+                    entry_map.setdefault((uid, region), dict(data))
+    return await asyncio.to_thread(
+        discover_xiaomi_home_storage,
+        config_dir,
+        entry_map=entry_map or None,
+    )

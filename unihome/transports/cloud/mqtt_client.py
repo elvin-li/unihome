@@ -43,19 +43,19 @@ _varint = _n.encode_remaining_length
 
 
 def encode_connect(client_id: str, username: str | None, password: str | None,
-                   keepalive: int, clean: bool) -> bytes:
-    return _n.build_connect(client_id, keepalive, username, password, clean=clean)
+                   keepalive: int, clean: bool, *, version: int = 4) -> bytes:
+    return _n.build_connect(client_id, keepalive, username, password, clean=clean, version=version)
 
 
 def encode_publish(topic: str, payload: bytes, qos: int, retain: bool, pid: int | None,
-                   dup: bool = False) -> bytes:
+                   dup: bool = False, *, version: int = 4) -> bytes:
     # a QoS 1/2 publish without an id is a caller error (struct.error), as it always was
-    return _n.build_publish(topic, payload, qos, pid if qos else 0, retain, dup=dup)
+    return _n.build_publish(topic, payload, qos, pid if qos else 0, retain, dup=dup, version=version)
 
 
-def decode_publish(flags: int, body: bytes) -> tuple[str, bytes, int, bool, bool, int | None]:
+def decode_publish(flags: int, body: bytes, version: int = 4) -> tuple[str, bytes, int, bool, bool, int | None]:
     """Return (topic, payload, qos, retain, dup, packet_id)."""
-    m = _n.parse_publish(PUBLISH << 4 | flags, body)
+    m = _n.parse_publish(PUBLISH << 4 | flags, body, version=version)
     return m.topic, m.payload, m.qos, m.retain, m.dup, m.packet_id
 
 
@@ -84,6 +84,7 @@ class MqttClient(_n.MqttClient):
         ack_timeout: float = 10.0,
         subscribe_chunk: int = 32,
         stable_after: float = 15.0,
+        version: int = 4,
         rng: Callable[[], float] = random.random,
     ) -> None:
         ka = float(keepalive)
@@ -95,7 +96,7 @@ class MqttClient(_n.MqttClient):
             reconnect=reconnect, backoff=Backoff(backoff_min, backoff_max, jitter="equal", rng=rng),
             connect_timeout=connect_timeout, ack_timeout=ack_timeout, max_packet=MAX_PACKET,
             ping_tick=max(0.05, ka / 4), ping_idle=ka * 0.75, dead_after=ka * 1.5, name="mqtt",
-            subscribe_chunk=subscribe_chunk, stable_after=stable_after)
+            version=version, subscribe_chunk=subscribe_chunk, stable_after=stable_after)
         self._tasks: set[asyncio.Task] = set()
 
     # the tests (and older callers) set the backoff knobs through these names

@@ -148,6 +148,9 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
     """AccountSnapshot -> JSON-able dict for the private store."""
     rooms: dict[str, tuple[str, str]] = {}
     for home in getattr(snap, "homes", None) or ():
+        if home.name:
+            for did in getattr(home, "dids", None) or ():
+                rooms[did] = ("", home.name)
         for room in getattr(home, "rooms", None) or ():
             for did in room.dids:
                 rooms[did] = (room.name, home.name)
@@ -349,6 +352,7 @@ class CloudAccountManager:
         self._manual_bindkeys = manual_bindkeys or (lambda: {})
         self.data: dict[str, Any] = {}
         self.api: Any = None
+        self._keys: Any = None
         self._allow_session: bool = True
         self._logins: dict[str, tuple[Any, str]] = {}    # flow id -> (manager, region)
         self._oauth_webhooks: dict[str, str] = {}        # flow id -> webhook id
@@ -365,13 +369,20 @@ class CloudAccountManager:
 
     async def async_load(self, *, auto_import: bool = True, allow_session: bool = True) -> None:
         self._allow_session = bool(allow_session)
-        self.data = dict(await self._snap_store.async_load() or {})
+        raw = dict(await self._snap_store.async_load() or {})
+        logged_out = bool(raw.get("logged_out"))
+        if logged_out and not raw.get("devices") and not raw.get("user_id") and not raw.get("auth_style"):
+            self.data = {}
+        else:
+            self.data = raw
         if not allow_session:
             old, self.api = self.api, None
             if old is not None:
                 await _close_obj(old)
             if self.data and self.hass is not None:
                 await self._dedupe_active_xiaomi_home_identity()
+            self._refresh_keys()
+            self._cert_renewed()
             return
         tok = await self.token_store.load()
         if self.data and self.api is None and self._restore is not None and tok:
@@ -379,10 +390,12 @@ class CloudAccountManager:
                 self.api = _call_restore(self._restore, self.data.get("region", "cn"), self.token_store, tok)
             except Exception as exc:
                 _LOG.warning("cloud session could not be restored: %s", type(exc).__name__)
-        if auto_import and not self.data and self.api is None and self.hass is not None:
+        if auto_import and not logged_out and not self.data and self.api is None and self.hass is not None:
             await self.async_import_xiaomi_home()
         if self.data and self.hass is not None:
             await self._dedupe_active_xiaomi_home_identity()
+        self._refresh_keys()
+        self._cert_renewed()
 
     async def _dedupe_active_xiaomi_home_identity(self) -> None:
         """Rotate client_id & cert if they collide with an active ``xiaomi_home`` integration."""
@@ -451,7 +464,7 @@ class CloudAccountManager:
         else:
             if imported.central_client_id:
                 self.client_id = imported.central_client_id
-            central_rec = imported.central_record()
+            central_rec = imported.central_record() if imported.central_client_id else None
 
         self.api = api
         self.data = {
@@ -487,6 +500,8 @@ class CloudAccountManager:
                     cur_c["ca_pem"] = imported_ca
                 self.data = merged
         await self._snap_store.async_save(self.data)
+        self._refresh_keys()
+        self._cert_renewed()
         self._auth_restored()
         _LOG.info("imported Xiaomi cloud credentials from existing HA xiaomi_home (%d device(s))",
                   len(self.data.get("devices") or ()))
@@ -515,6 +530,10 @@ class CloudAccountManager:
             except Exception:
                 _LOG.exception("auth ok listener failed")
 
+    async def async_mark_logged_out(self) -> None:
+        """Persist explicit opt-out / logout so startup skips xiaomi_home auto-import."""
+        await self._snap_store.async_save({"logged_out": True})
+
     async def async_logout(self) -> None:
         if self._renewer is not None:
             await self._renewer.stop()
@@ -525,8 +544,10 @@ class CloudAccountManager:
         self._done.clear()
         self._syncing.clear()
         await _close_obj(old)
-        await self._snap_store.async_save({})
+        await self.async_mark_logged_out()
         await self.token_store.clear()
+        self._refresh_keys()
+        self._cert_renewed()
 
     @property
     def logged_in(self) -> bool:
@@ -575,7 +596,12 @@ class CloudAccountManager:
         if self.api is None:
             return None
         oauth = getattr(self.api, "auth", None) if getattr(self.api, "style", "") == "oauth" else None
-        return {"api": self._live, "oauth": oauth, "region": self.data.get("region", "cn")}
+        return {
+            "api": self._live,
+            "oauth": oauth,
+            "on_auth_error": self.report_auth_error,
+            "region": self.data.get("region", "cn"),
+        }
 
     def central_cert(self) -> Any | None:
         c = self.data.get("central") or {}
@@ -599,8 +625,8 @@ class CloudAccountManager:
         c = self.data.get("central") or {}
         if not c.get("cert_pem"):
             return None
-        if self.client_id and c.get("client_id") and c["client_id"] != self.client_id:
-            return "-"   # issued for another install id: unreadable on purpose -> renew now
+        if self.client_id and (not c.get("client_id") or c["client_id"] != self.client_id):
+            return "-"   # issued for another or unknown install id: unreadable on purpose -> renew now
         return c["cert_pem"]
 
     async def _issue_central(self, reason: str) -> bool:
@@ -673,10 +699,16 @@ class CloudAccountManager:
                 _LOG.debug("skipping malformed manual bindkey")
         return list(entries.values())
 
-    def key_provider(self) -> Any:
-        from unihome.ble import CachedKeyProvider
+    def _refresh_keys(self) -> None:
+        if self._keys is not None:
+            self._keys.replace(self.key_entries())
 
-        return CachedKeyProvider(self.key_entries())
+    def key_provider(self) -> Any:
+        if self._keys is None:
+            from unihome.ble import CachedKeyProvider
+
+            self._keys = CachedKeyProvider(self.key_entries())
+        return self._keys
 
     # ---------------------------------------------------------------------- login
 
@@ -768,6 +800,12 @@ class CloudAccountManager:
             q = getattr(request, "query", None) or {}
             code = str(q.get("code") or "").strip()
             st_param = str(q.get("state") or "").strip()
+            if not code or not st_param:
+                return web.Response(
+                    text=_oauth_callback_html(False, "missing code or state"),
+                    content_type="text/html",
+                    charset="utf-8",
+                )
             res = await self.async_oauth_submit(flow_id, code, state=st_param)
             ok = res.get("state") == "done"
             if ok and callable(self.on_oauth_webhook_done):
@@ -795,9 +833,74 @@ class CloudAccountManager:
         except Exception:
             _LOG.debug("could not register OAuth callback webhook", exc_info=True)
 
+    @staticmethod
+    def _merge_same_user(merged: dict[str, Any], old_data: Mapping[str, Any]) -> None:
+        raw_central = old_data.get("central")
+        old_central = dict(raw_central) if isinstance(raw_central, Mapping) else {}
+        if old_central:
+            if (
+                isinstance(merged.get("central"), dict)
+                and not merged["central"].get("ca_pem")
+                and old_central.get("ca_pem")
+            ):
+                merged["central"]["ca_pem"] = old_central["ca_pem"]
+            elif not merged.get("central") and old_central.get("cert_pem") and old_central.get("key_pem"):
+                merged["central"] = old_central
+        old_bindkeys = old_data.get("bindkeys")
+        if isinstance(old_bindkeys, Mapping) and old_bindkeys:
+            merged["bindkeys"] = {**dict(old_bindkeys), **dict(merged.get("bindkeys") or {})}
+        if not merged.get("scenes") and isinstance(old_data.get("scenes"), list) and old_data["scenes"]:
+            merged["scenes"] = list(old_data["scenes"])
+        old_devs = {
+            str(r["did"]): r
+            for r in (old_data.get("devices") or ())
+            if isinstance(r, Mapping) and r.get("did")
+        }
+        if old_devs:
+            for row in merged.get("devices") or ():
+                if not isinstance(row, dict):
+                    continue
+                prev = old_devs.get(str(row.get("did") or ""))
+                if not prev:
+                    continue
+                for field in ("ip", "mac", "token"):
+                    if not row.get(field) and prev.get(field):
+                        row[field] = prev[field]
+
+    async def _gc_logins(self) -> None:
+        for fid, (mgr, _region) in list(self._logins.items()):
+            gc = getattr(mgr, "_gc", None)
+            if callable(gc):
+                try:
+                    await gc()
+                except Exception:
+                    continue
+            flows = getattr(mgr, "_flows", None)
+            if not isinstance(flows, Mapping):
+                continue
+            flow_obj = flows.get(fid)
+            if flow_obj is None or getattr(flow_obj, "state", None) == "expired":
+                self._unregister_oauth_webhook(fid)
+                self._logins.pop(fid, None)
+                await _close_obj(mgr)
+
+    async def async_login_cancel(self, flow_id: str) -> None:
+        self._unregister_oauth_webhook(flow_id)
+        entry = self._logins.pop(flow_id, None)
+        if entry is not None:
+            mgr, _ = entry
+            cancel = getattr(mgr, "cancel", None)
+            if callable(cancel):
+                try:
+                    await cancel(flow_id)
+                except Exception:
+                    pass
+            await _close_obj(mgr)
+
     async def async_login_start(self, region: str, method: str = "qr") -> dict[str, Any]:
         if method not in self.methods(region):
             raise LoginError(f"{method} login is not available")
+        await self._gc_logins()
         mgr = self._login_factory(region, self.token_store)
         try:
             start = await mgr.start(method)
@@ -868,22 +971,21 @@ class CloudAccountManager:
             new_uid = str(merged.get("user_id") or "")
             same_user = not old_uid or not new_uid or old_uid == new_uid
             if same_user:
+                self._merge_same_user(merged, self.data)
                 if (
-                    isinstance(merged.get("central"), dict)
-                    and not merged["central"].get("ca_pem")
-                    and old_central.get("ca_pem")
+                    old_central.get("client_id")
+                    and not self.client_id
+                    and merged.get("central") == old_central
                 ):
-                    merged["central"]["ca_pem"] = old_central["ca_pem"]
-                elif not merged.get("central") and old_central.get("cert_pem") and old_central.get("key_pem"):
-                    merged["central"] = old_central
-                    if old_central.get("client_id") and not self.client_id:
-                        self.client_id = str(old_central["client_id"])
+                    self.client_id = str(old_central["client_id"])
             self._allow_session = True
             self.data = merged
             old, self.api = self.api, api
             await self._snap_store.async_save(self.data)
             if old is not None and old is not api:
                 await _close_obj(old)
+            self._refresh_keys()
+            self._cert_renewed()
             self._auth_restored()
             res = {"flow_id": flow_id, "method": method, "state": "done", "error": ""}
             while len(self._done) >= MAX_DONE_LOGINS:
@@ -907,6 +1009,7 @@ class CloudAccountManager:
             return self._done[flow_id]
         if flow_id in self._syncing:
             return {"flow_id": flow_id, "method": self._syncing[flow_id][0], "state": "pending", "error": ""}
+        await self._gc_logins()
         entry = self._logins.get(flow_id)
         if entry is None:
             return {"flow_id": flow_id, "method": "", "state": "expired", "error": "unknown or expired login"}
@@ -959,6 +1062,7 @@ class CloudAccountManager:
             return self._done[flow_id]
         if flow_id in self._syncing:
             return await asyncio.shield(self._syncing[flow_id][1])
+        await self._gc_logins()
         entry = self._logins.get(flow_id)
         if entry is None:
             return {"flow_id": flow_id, "method": "oauth", "state": "expired", "error": "unknown or expired login"}
@@ -974,6 +1078,14 @@ class CloudAccountManager:
         if not st_val:
             flow_obj = getattr(mgr, "_flows", {}).get(flow_id)
             st_val = str(getattr(flow_obj, "oauth_state", "") or "")
+        expected = str(getattr(getattr(mgr, "_flows", {}).get(flow_id), "oauth_state", "") or "")
+        if expected and not secrets.compare_digest(st_val or "", expected):
+            return {
+                "flow_id": flow_id,
+                "method": "oauth",
+                "state": "error",
+                "error": "OAuth state mismatch",
+            }
         try:
             st = await mgr.submit_oauth_code(flow_id, code, st_val)
         except Exception as exc:
@@ -998,8 +1110,6 @@ class CloudAccountManager:
         if self.api is None:
             raise LoginError("not logged in to the Xiaomi cloud")
         region = self.data.get("region", "cn")
-        raw_central = self.data.get("central")
-        old_central = dict(raw_central) if isinstance(raw_central, Mapping) else {}
         old_uid = str(self.data.get("user_id") or "")
         try:
             snap = await self._run_sync(self.api, region)
@@ -1010,13 +1120,12 @@ class CloudAccountManager:
         merged = snapshot_to_dict(snap)
         new_uid = str(merged.get("user_id") or "")
         same_user = not old_uid or not new_uid or old_uid == new_uid
-        if old_central and same_user:
-            if not merged.get("central"):
-                merged["central"] = old_central
-            elif not merged["central"].get("ca_pem") and old_central.get("ca_pem"):
-                merged["central"]["ca_pem"] = old_central["ca_pem"]
+        if same_user:
+            self._merge_same_user(merged, self.data)
         self.data = merged
         await self._snap_store.async_save(self.data)
+        self._refresh_keys()
+        self._cert_renewed()
         self._auth_restored()
         return self.summary()
 
@@ -1038,6 +1147,8 @@ class CloudAccountManager:
             await _close_obj(mgr)
         self._logins.clear()
         self._syncing.clear()
+        self.cert_listeners.clear()
+        self.on_oauth_webhook_done = None
         await _close_obj(self.api)
 
 

@@ -702,7 +702,9 @@ class MqttSession:
                         pw, self._ping_wait = self._ping_wait, None
                         pw.set_result(self.ping_rtt_ms or 0.0)
                 elif kind == DISCONNECT:
-                    raise MqttError(f"broker disconnect rc=0x{body[0] if body else 0:02x}")
+                    rc = body[0] if body else 0
+                    auth = self.version == 5 and rc in AUTH_RC_5
+                    raise MqttError(f"broker disconnect rc=0x{rc:02x}", auth=auth, code=rc)
                 else:
                     _LOG.debug("ignoring mqtt packet 0x%02x", hdr)
         except asyncio.CancelledError:
@@ -921,7 +923,7 @@ class MqttClient:
         if qos == 0:
             if not self.connected:
                 raise MqttError("not connected")
-            await self.send(build_publish(topic, data, 0, 0, retain))
+            await self.send(build_publish(topic, data, 0, 0, retain, version=self.version))
             return
         if qos != 1:
             raise ValueError("qos must be 0 or 1")
@@ -932,7 +934,7 @@ class MqttClient:
         try:
             if self.connected:
                 try:
-                    await self.send(build_publish(topic, data, 1, pid, retain))
+                    await self.send(build_publish(topic, data, 1, pid, retain, version=self.version))
                 except (OSError, MqttError):
                     pass  # resent on reconnect
             await asyncio.wait_for(asyncio.shield(fut), self.ack_timeout if timeout is None else timeout)
@@ -980,7 +982,7 @@ class MqttClient:
         if self._subs:
             await self.subscribe_many(dict(self._subs))
         for pid, (topic, data, retain) in sorted(self._inflight.items()):
-            await self.send(build_publish(topic, data, 1, pid, retain, dup=True))
+            await self.send(build_publish(topic, data, 1, pid, retain, dup=True, version=self.version))
 
     async def _run(self) -> None:
         while not self._stopping:
@@ -1061,6 +1063,8 @@ class MqttClient:
             await s.close(send_disconnect=False)
             if self.session is s:
                 self.session = None
+        if isinstance(err, MqttError) and err.auth and self.on_auth_failed:
+            await call_maybe_async(self.on_auth_failed)
         if self.on_disconnect and not self._stopping:
             await call_maybe_async(self.on_disconnect, err)
         return err

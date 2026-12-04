@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from unihome.net.mqtt import skip_props
 from unihome.transports.cloud import rc4
 from unihome.transports.cloud.mqtt_client import (
     CONNACK, CONNECT, DISCONNECT, PINGREQ, PINGRESP, PUBACK, PUBLISH, SUBACK, SUBSCRIBE,
@@ -164,13 +165,17 @@ class FakeCloud:
         payload = await req.json()
         if path == "/v2/home/device_list_page":
             start = payload.get("start_did")
-            i = 0 if not start else next(n for n, d in enumerate(self.devices) if d["did"] == start)
-            page = self.devices[i:i + self.page_size]
-            more = i + self.page_size < len(self.devices)
+            devs = self.devices
+            if payload.get("dids"):
+                wanted = set(payload["dids"])
+                devs = [d for d in devs if d["did"] in wanted]
+            i = 0 if not start else next(n for n, d in enumerate(devs) if d["did"] == start)
+            page = devs[i:i + self.page_size]
+            more = i + self.page_size < len(devs)
             return web.json_response({"code": 0, "result": {
                 "list": [{k: v for k, v in d.items() if k != "token"} | {"token": d.get("token", "")}
                          for d in page],
-                "has_more": more, "next_start_did": self.devices[i + self.page_size]["did"] if more else ""}})
+                "has_more": more, "next_start_did": devs[i + self.page_size]["did"] if more else ""}})
         if path == "/v2/ha/oauth/get_central_crt":
             return web.json_response({"code": 0, "result": {"cert": self._sign(payload["csr"])}})
         return web.json_response(self._miot(path.removeprefix("/v2"), payload))
@@ -283,47 +288,55 @@ class FakeBroker:
             for f, _q in c["subs"].items():
                 if topic_matches(f, topic):
                     c["pid"] += 1
-                    c["w"].write(encode_publish(topic, payload, qos, False, c["pid"] if qos else None))
+                    c["w"].write(encode_publish(
+                        topic, payload, qos, False, c["pid"] if qos else None, version=c.get("level", 4),
+                    ))
                     await c["w"].drain()
                     break
 
     async def _handle(self, r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
-        c = {"w": w, "subs": {}, "pid": 0, "acks": []}
+        c = {"w": w, "subs": {}, "pid": 0, "acks": [], "level": 4}
         try:
             ptype, _, body = await read_packet(r)
             assert ptype == CONNECT
             info = self._parse_connect(body)
+            level = info["level"]
+            assert level in (4, 5)
+            c["level"] = level
             self.connects.append(info)
             if self.username is not None and (info.get("username") != self.username
                                               or info.get("password") != self.password):
-                w.write(packet(CONNACK, 0, b"\x00\x04"))
+                w.write(packet(CONNACK, 0, b"\x00\x86\x00" if level == 5 else b"\x00\x04"))
                 await w.drain()
                 w.close()
                 return
-            w.write(packet(CONNACK, 0, b"\x00\x00"))
+            w.write(packet(CONNACK, 0, b"\x00\x00\x00" if level == 5 else b"\x00\x00"))
             self.clients.append(c)
             while True:
                 ptype, flags, body = await read_packet(r)
                 if ptype == SUBSCRIBE:
                     pid = body[:2]
-                    pos, codes = 2, []
+                    pos = skip_props(body, 2) if level == 5 else 2
+                    codes = []
                     while pos < len(body):
                         (tl,) = struct.unpack_from("!H", body, pos)
                         t = body[pos + 2:pos + 2 + tl].decode()
-                        q = body[pos + 2 + tl]
+                        q = body[pos + 2 + tl] & 0x03
                         pos += 3 + tl
                         c["subs"][t] = q
                         codes.append(q)
-                    w.write(packet(SUBACK, 0, pid + bytes(codes)))
+                    w.write(packet(SUBACK, 0, pid + (b"\x00" if level == 5 else b"") + bytes(codes)))
                 elif ptype == UNSUBSCRIBE:
-                    pos = 2
+                    pos = skip_props(body, 2) if level == 5 else 2
+                    n_topics = 0
                     while pos < len(body):
                         (tl,) = struct.unpack_from("!H", body, pos)
                         c["subs"].pop(body[pos + 2:pos + 2 + tl].decode(), None)
                         pos += 2 + tl
-                    w.write(packet(UNSUBACK, 0, body[:2]))
+                        n_topics += 1
+                    w.write(packet(UNSUBACK, 0, body[:2] + (b"\x00" + b"\x00" * n_topics if level == 5 else b"")))
                 elif ptype == PUBLISH:
-                    topic, payload, qos, retain, dup, pid = decode_publish(flags, body)
+                    topic, payload, qos, retain, dup, pid = decode_publish(flags, body, version=level)
                     self.received.append((topic, payload, qos, dup))
                     if qos == 1:
                         if self.drop_puback_once:
@@ -333,7 +346,7 @@ class FakeBroker:
                         w.write(packet(PUBACK, 0, struct.pack("!H", pid)))
                     await self.publish(topic, payload, 0)
                 elif ptype == PUBACK:
-                    c["acks"].append(struct.unpack("!H", body)[0])
+                    c["acks"].append(struct.unpack("!H", body[:2])[0])
                 elif ptype == PINGREQ:
                     self.pings += 1
                     if not self.ignore_ping:
@@ -355,6 +368,8 @@ class FakeBroker:
         level, flags = body[pos], body[pos + 1]
         (ka,) = struct.unpack_from("!H", body, pos + 2)
         pos += 4
+        if level == 5:
+            pos = skip_props(body, pos)
 
         def s() -> str:
             nonlocal pos

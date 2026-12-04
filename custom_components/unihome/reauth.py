@@ -21,6 +21,7 @@ class ReauthSteps:
     """Mixin for :class:`.config_flow.UniHomeConfigFlow`."""
 
     _reauth_login: str | None = None
+    _reauth_method: str = "qr"
     _reauth_qr: dict[str, str] | None = None
 
     def _reauth_entry(self) -> Any:
@@ -42,19 +43,40 @@ class ReauthSteps:
         return await self.async_step_reauth_confirm()
 
     async def _reauth_new_qr(self, entry: Any, account: Any) -> dict[str, str] | None:
-        region = (account.data or {}).get("region") or merged_options(dict(entry.options))["cloud_region"]
+        data = account.data or {}
+        region = data.get("region") or merged_options(dict(entry.options))["cloud_region"]
+        method = "qr"
+        if data.get("auth_style") == "oauth":
+            methods_fn = getattr(account, "methods", None)
+            avail = methods_fn(region) if callable(methods_fn) else ("qr", "oauth")
+            if "oauth" in (avail or ()):
+                method = "oauth"
+        if self._reauth_login:
+            cancel = getattr(account, "async_login_cancel", None)
+            old_fid, self._reauth_login = self._reauth_login, None
+            if callable(cancel):
+                try:
+                    await cancel(old_fid)
+                except Exception:
+                    pass
         try:
-            res = await account.async_login_start(region, "qr")
+            res = await account.async_login_start(region, method)
         except Exception as e:
-            _LOG.warning("reauth QR could not start: %s", type(e).__name__)
+            _LOG.warning("reauth %s could not start: %s", method, type(e).__name__)
             return None
+        self._reauth_method = method
         self._reauth_login = res["flow_id"]
         self._reauth_qr = {"qr": res.get("qr_image_url") or "", "url": res.get("url") or ""}
         return self._reauth_qr
 
     def _reauth_form(self, errors: dict[str, str] | None = None) -> Any:
         qr = self._reauth_qr or {"qr": "", "url": ""}
-        return self.async_show_form(step_id="reauth_confirm", data_schema=vol.Schema({}),
+        schema = (
+            vol.Schema({vol.Optional("code_or_url", default=""): str})
+            if self._reauth_method == "oauth"
+            else vol.Schema({})
+        )
+        return self.async_show_form(step_id="reauth_confirm", data_schema=schema,
                                     errors=errors or {}, description_placeholders=dict(qr))
 
     async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> Any:
@@ -66,7 +88,11 @@ class ReauthSteps:
                 return self.async_abort(reason="cannot_connect")
             return self._reauth_form()
         try:
-            res = await account.async_login_poll(self._reauth_login)
+            code_or_url = str(user_input.get("code_or_url") or "").strip() if self._reauth_method == "oauth" else ""
+            if code_or_url and callable(getattr(account, "async_oauth_submit", None)):
+                res = await account.async_oauth_submit(self._reauth_login, code_or_url)
+            else:
+                res = await account.async_login_poll(self._reauth_login)
         except Exception as e:
             _LOG.warning("reauth poll failed: %s", type(e).__name__)
             res = {"state": "error"}

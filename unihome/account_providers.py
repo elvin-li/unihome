@@ -39,8 +39,12 @@ except ImportError:
         pass
 
 # one PEM splitter and one in-memory chain loader for the hub certs (shared with central_mips)
-from unihome.transports.central_mips.certs import _pem_cert_blocks as _pem_blocks  # noqa: E402
-from unihome.transports.central_mips.certs import load_cert_chain_pem  # noqa: E402
+from unihome.transports.central_mips.certs import (  # noqa: E402
+    MIJIA_ROOT_DER_SHA256,
+    MIOT_CENTRAL_GW_DER_SHA256,
+    _pem_cert_blocks as _pem_blocks,
+    load_cert_chain_pem,
+)
 
 
 class CertPinMismatchError(_CertsUnavailable):
@@ -104,7 +108,14 @@ class AccountProviders:
             return []
         tokens = dict(getattr(snap, "miio_tokens", None) or {})
         room_of = getattr(snap, "room_of", None)
-        homes = {h.id: h.name for h in getattr(snap, "homes", None) or ()}
+        home_list = list(getattr(snap, "homes", None) or ())
+        homes = {h.id: h.name for h in home_list}
+        home_of_did = {
+            did: h.name
+            for h in home_list
+            if getattr(h, "name", None)
+            for did in (getattr(h, "dids", None) or ())
+        }
         out = []
         for d in getattr(snap, "devices", None) or ():
             extra = dict(d.extra or {})
@@ -113,6 +124,8 @@ class AccountProviders:
                 extra.setdefault("room", room.name)
                 if homes.get(room.home_id):
                     extra.setdefault("home", homes[room.home_id])
+            elif home_of_did.get(d.did):
+                extra.setdefault("home", home_of_did[d.did])
             token = d.token or tokens.get(d.did)
             out.append(DeviceInfo(did=d.did, model=d.model, name=d.name, urn=d.urn, token=token,
                                   ip=d.ip, mac=d.mac, parent_did=d.parent_did,
@@ -199,7 +212,7 @@ async def fetch_peer_ca(host: str, port: int, bundle: Any, timeout: float = 5.0)
             top = chain[-1]
             top_der = top if isinstance(top, bytes) else top.public_bytes(getattr(ssl, "ENCODING_DER", 2))
             top_pem = ssl.DER_cert_to_PEM_cert(top_der).encode("ascii")
-            if len(chain) == 1 or mijia_root_from(top_pem):
+            if len(chain) == 1 or mijia_ca_bundle_from(top_pem):
                 der = top_der
             else:
                 leaf = chain[0]
@@ -217,25 +230,37 @@ async def fetch_peer_ca(host: str, port: int, bundle: Any, timeout: float = 5.0)
     return ssl.DER_cert_to_PEM_cert(der).encode("ascii")
 
 
-# The hub broker's client and server certs chain to one fixed Xiaomi root ("Mijia Root",
-# C=CN, EC P-256, valid 2016-2066). We do not ship it; we recognise it by the SHA-256 of
-# its DER bytes and accept it from any local source that holds it.
-MIJIA_ROOT_DER_SHA256 = "0efa59bd969170149136a494c735d2fabad3bddf28345c0d3435e9b337be8bbe"
-
-
-def mijia_root_from(data: bytes | str | None) -> bytes:
-    """The Mijia Root PEM if ``data`` (one PEM or a bundle) contains it, else b""."""
+def _extract_known_ca_blocks(data: bytes | str | None, *, require_root: bool) -> bytes:
     if not data:
         return b""
     raw = data.encode("ascii", "ignore") if isinstance(data, str) else data
+    kept: list[bytes] = []
+    has_root = False
+    allowed = (MIJIA_ROOT_DER_SHA256, MIOT_CENTRAL_GW_DER_SHA256)
     for block in _pem_blocks(raw):
         try:
             der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
         except ValueError:
             continue
-        if hashlib.sha256(der).hexdigest() == MIJIA_ROOT_DER_SHA256:
-            return block
-    return b""
+        digest = hashlib.sha256(der).hexdigest()
+        if digest in allowed:
+            kept.append(block)
+            if digest == MIJIA_ROOT_DER_SHA256:
+                has_root = True
+    if require_root and not has_root:
+        return b""
+    return b"".join(kept)
+
+
+def mijia_ca_bundle_from(data: bytes | str | None) -> bytes:
+    """Return all Mijia Root / MIOT CENTRAL GATEWAY PEM blocks present in ``data``, else b""."""
+    return _extract_known_ca_blocks(data, require_root=False)
+
+
+def mijia_root_from(data: bytes | str | None) -> bytes:
+    """Return Mijia Root (plus MIOT CENTRAL GATEWAY if bundled alongside it) when ``data``
+    contains Mijia Root, else b""."""
+    return _extract_known_ca_blocks(data, require_root=True)
 
 
 def _read_small(path: str, limit: int = 64 * 1024) -> bytes:
@@ -316,13 +341,13 @@ class PinningCertProvider:
                           client_id=getattr(bundle, "client_id", ""))
 
     async def _known_root(self) -> bytes:
-        """The pinned Mijia Root from a local file (e.g. the official integration's copy)."""
+        """The pinned Mijia CA bundle from a local file (e.g. the official integration's copy)."""
         for path in self._root_paths:
             try:
                 data = await asyncio.to_thread(_read_small, path)
             except OSError:
                 continue
-            pem = mijia_root_from(data)
+            pem = mijia_ca_bundle_from(data)
             if pem:
                 _LOG.info("central hub CA: Mijia Root found in a local file")
                 return pem
@@ -337,19 +362,30 @@ class PinningCertProvider:
         raw_port = hub.get("port")
         port = int(raw_port) if raw_port else None
         hp = f"{host}:{port}" if host and port else ""
+        alt_port = (18883 if port == 8883 else 8883) if port in (8883, 18883) else None
+        alt_hp = f"{host}:{alt_port}" if host and alt_port else ""
         if hp and hp != key:
             pin = self.pins.get(hp)
             if isinstance(pin, Mapping) and pin.get("ca_pem") and pin.get("hub_key") in (None, "", key):
                 return hp, pin
+        if alt_hp:
+            pin = self.pins.get(alt_hp)
+            acceptable_keys = (None, "", key, alt_hp) if key == hp else (None, "", key)
+            if isinstance(pin, Mapping) and pin.get("ca_pem") and pin.get("hub_key") in acceptable_keys:
+                p_port = pin.get("port")
+                if p_port is None or int(p_port) in (8883, 18883):
+                    return alt_hp, pin
         if host and host not in (key, hp):
             pin = self.pins.get(host)
             if isinstance(pin, Mapping) and pin.get("ca_pem"):
                 p_key = pin.get("hub_key")
                 p_port = pin.get("port")
-                if p_key not in (None, "", key):
+                acceptable_keys = (None, "", key, alt_hp) if alt_hp and key == hp else (None, "", key)
+                if p_key not in acceptable_keys:
                     return None, None
                 if p_port is not None and port is not None and int(p_port) != port:
-                    return None, None
+                    if not (port in (8883, 18883) and int(p_port) in (8883, 18883)):
+                        return None, None
                 return host, pin
         return None, None
 
@@ -374,7 +410,7 @@ class PinningCertProvider:
             if inspect.isawaitable(res):
                 await res
 
-    async def _fetch_hub_pem(self, hub: Mapping[str, Any], bundle: Any) -> bytes:
+    async def _fetch_hub_pem(self, hub: Mapping[str, Any], bundle: Any) -> tuple[bytes, int]:
         host = str(hub["host"])
         raw_port = hub.get("port")
         first_port = int(raw_port or 18883)
@@ -387,13 +423,17 @@ class PinningCertProvider:
                 cand_ports.append(alt)
         for port in cand_ports:
             try:
-                pem = await self._fetch(host, port, bundle, self._timeout)
+                res = await self._fetch(host, port, bundle, self._timeout)
+                if isinstance(res, tuple):
+                    pem, actual_port = res
+                else:
+                    pem, actual_port = res, port
                 if pem:
-                    return pem
+                    return pem, int(actual_port or port)
             except (TimeoutError, OSError, ssl.SSLError) as exc:
                 _LOG.info("central hub %s:%s: certificate not fetched (%s)", host, port, type(exc).__name__)
                 continue
-        return b""
+        return b"", 0
 
     async def _pinned_ca(self, bundle: Any) -> bytes:
         async with self._lock:
@@ -402,13 +442,14 @@ class PinningCertProvider:
                 if pin and pin.get("ca_pem"):
                     return _b(pin["ca_pem"])
             for hub in self._hubs:
-                pem = await self._fetch_hub_pem(hub, bundle)
+                pem, actual_port = await self._fetch_hub_pem(hub, bundle)
                 if not pem:
                     continue
-                root = mijia_root_from(pem)
+                root = mijia_ca_bundle_from(pem)
                 if root:   # the hub sent the known root: no trust-on-first-use needed
                     return root
-                rec = self._record_pin(hub, pem)
+                hub_with_port = {**hub, "port": actual_port} if actual_port else dict(hub)
+                rec = self._record_pin(hub_with_port, pem)
                 _LOG.warning("central hub %s: pinned certificate sha256=%s (trust on first use)",
                              rec["hub_key"], rec["sha256"])
                 await self._persist_pins()
@@ -445,10 +486,12 @@ class PinningCertProvider:
                         bundle = await self._bundle()
                     except _CertsUnavailable:
                         bundle = None
-                pem = await self._fetch_hub_pem(hub_dict, bundle)
+                pem, actual_port = await self._fetch_hub_pem(hub_dict, bundle)
                 if not pem:
                     raise _CertsUnavailable(f"central hub {_hub_key(hub_dict)}: certificate not fetched")
-            root = mijia_root_from(pem)
+                if actual_port:
+                    hub_dict["port"] = actual_port
+            root = mijia_ca_bundle_from(pem)
             if root:
                 return root
             actual_fp = fingerprint(pem)

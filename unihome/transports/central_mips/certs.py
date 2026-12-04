@@ -18,6 +18,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+# Well-known Xiaomi central-hub CA DER SHA-256 fingerprints ("Mijia Root" and
+# "MIOT CENTRAL GATEWAY"). Mijia Root carries an ECDSA AlgorithmIdentifier with
+# trailing ASN.1 NULL parameters that cryptography's strict parser rejects.
+MIJIA_ROOT_DER_SHA256 = "0efa59bd969170149136a494c735d2fabad3bddf28345c0d3435e9b337be8bbe"
+MIOT_CENTRAL_GW_DER_SHA256 = "6f8610da31b4ab668c30517bcc12bac49d714481721fbd690e4c415a38353ae3"
+_KNOWN_CA_DER_SHA256 = frozenset({MIJIA_ROOT_DER_SHA256, MIOT_CENTRAL_GW_DER_SHA256})
+
 
 @dataclass(frozen=True)
 class CertBundle:
@@ -109,13 +116,90 @@ class FileCertProvider:
         return CertBundle(ca, cert, key)
 
 
-def cert_common_name(cert_pem: bytes) -> str:
-    from cryptography import x509
-    from cryptography.x509.oid import NameOID
+def _der_read_tlv(buf: bytes, off: int) -> tuple[int, int, int]:
+    if off >= len(buf):
+        raise ValueError("truncated TLV")
+    tag = buf[off]
+    off += 1
+    if off >= len(buf):
+        raise ValueError("truncated TLV length")
+    lbyte = buf[off]
+    off += 1
+    if lbyte < 0x80:
+        length = lbyte
+    elif lbyte == 0x80:
+        raise ValueError("indefinite TLV length")
+    else:
+        n = lbyte & 0x7F
+        if off + n > len(buf):
+            raise ValueError("truncated TLV length bytes")
+        length = int.from_bytes(buf[off : off + n], "big")
+        off += n
+    end = off + length
+    if end > len(buf):
+        raise ValueError("TLV overruns buffer")
+    return tag, off, end
 
-    cert = x509.load_pem_x509_certificate(cert_pem)
-    attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-    return str(attrs[0].value) if attrs else ""
+
+def _der_common_name(der: bytes) -> str:
+    """Extract Subject CommonName (OID 2.5.4.3) from DER when cryptography rejects ASN.1 quirks."""
+    try:
+        tag, c_start, _c_end = _der_read_tlv(der, 0)
+        if tag != 0x30:
+            return ""
+        tag, tbs_start, tbs_end = _der_read_tlv(der, c_start)
+        if tag != 0x30:
+            return ""
+        pos = tbs_start
+        if pos < tbs_end and der[pos] == 0xA0:
+            _, _, pos = _der_read_tlv(der, pos)
+        for _ in range(4):  # serialNumber, signature, issuer, validity
+            _, _, pos = _der_read_tlv(der, pos)
+        tag, subj_start, subj_end = _der_read_tlv(der, pos)
+        if tag != 0x30:
+            return ""
+        p = subj_start
+        while p < subj_end:
+            r_tag, r_start, r_end = _der_read_tlv(der, p)
+            p = r_end
+            if r_tag != 0x31:
+                continue
+            rp = r_start
+            while rp < r_end:
+                a_tag, a_start, a_end = _der_read_tlv(der, rp)
+                rp = a_end
+                if a_tag != 0x30:
+                    continue
+                oid_tag, oid_s, oid_e = _der_read_tlv(der, a_start)
+                if oid_tag != 0x06 or der[oid_s:oid_e] != b"\x55\x04\x03":
+                    continue
+                val_tag, val_s, val_e = _der_read_tlv(der, oid_e)
+                raw = der[val_s:val_e]
+                if val_tag == 0x1E:
+                    return raw.decode("utf-16-be", "replace")
+                return raw.decode("utf-8", "replace")
+        return ""
+    except Exception:
+        return ""
+
+
+def cert_common_name(cert_pem: bytes) -> str:
+    try:
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+
+        cert = x509.load_pem_x509_certificate(cert_pem)
+        attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        return str(attrs[0].value) if attrs else ""
+    except ValueError:
+        blocks = _pem_cert_blocks(cert_pem)
+        if not blocks:
+            return ""
+        try:
+            der = ssl.PEM_cert_to_DER_cert(blocks[0].decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            return ""
+        return _der_common_name(der)
 
 
 def uid_from_cn(cn: str) -> str:
@@ -144,6 +228,8 @@ def peer_common_name_der(der: bytes | None) -> str:
         cert = x509.load_der_x509_certificate(der)
         attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         return str(attrs[0].value) if attrs else ""
+    except ValueError:
+        return _der_common_name(der)
     except Exception:
         return ""
 
@@ -179,15 +265,29 @@ def load_cert_chain_pem(ctx: ssl.SSLContext, cert_pem: bytes, key_pem: bytes, *,
 
 
 def is_ca_cert(pem: bytes) -> bool:
-    """Return True when *pem* contains a certificate marked ``BasicConstraints(ca=True)``."""
+    """Return True when *pem* contains a CA certificate (known Xiaomi CA or BasicConstraints ca=True)."""
     from cryptography import x509
 
     for block in _pem_cert_blocks(pem):
+        try:
+            der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+            if hashlib.sha256(der).hexdigest() in _KNOWN_CA_DER_SHA256:
+                return True
+        except (ValueError, UnicodeDecodeError):
+            pass
         try:
             cert = x509.load_pem_x509_certificate(block)
             bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
             if bc.ca:
                 return True
+        except ValueError:
+            try:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.load_verify_locations(cadata=block.decode("ascii"))
+                if ctx.cert_store_stats().get("x509_ca", 0) > 0:
+                    return True
+            except Exception:
+                continue
         except Exception:
             continue
     return False

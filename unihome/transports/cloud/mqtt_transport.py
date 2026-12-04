@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 import ssl as _ssl
 from collections.abc import Callable, Iterable
@@ -20,14 +21,16 @@ from unihome.net.engine import cancel_tasks, record_connected
 from unihome.net.jsonwire import loads
 from unihome.transports._common import normalize_excluded, parse_devices_bus_payload
 from unihome.transports.base import NotSupported, Transport, TransportError
+from unihome.transports.cloud.api import AuthError
 from unihome.transports.cloud.mqtt_client import MqttClient
 from unihome.transports.cloud.oauth import OAuthClient
 from unihome.transports.cloud.regions import CloudEndpoints
 
 _LOG = logging.getLogger(__name__)
 
-_NON_CLOUD_DID_PREFIXES = ("xh_", "gwroot:", "aqara:", "esphome:", "haier:")
+_NON_CLOUD_DID_PREFIXES = ("xh_", "gwroot:", "aqara:", "esphome:", "haier:", "miwifi.")
 _INVALID_MQTT_DID_CHARS = frozenset("/+#")
+_SPLIT_DID_RE = re.compile(r"\.s\d+$")
 
 
 def _is_cloud_watchable_did(did: str) -> bool:
@@ -35,6 +38,8 @@ def _is_cloud_watchable_did(did: str) -> bool:
     if not isinstance(did, str) or not did:
         return False
     if any(ch.isspace() for ch in did) or any(ch in _INVALID_MQTT_DID_CHARS for ch in did):
+        return False
+    if _SPLIT_DID_RE.search(did):
         return False
     return not did.lower().startswith(_NON_CLOUD_DID_PREFIXES)
 
@@ -61,6 +66,7 @@ class CloudMqttTransport(Transport):
         client_uuid: str | None = None,
         ssl_context: _ssl.SSLContext | None = None,
         keepalive: int = 60,
+        on_auth_error: Callable[[BaseException], Any] | None = None,
         client_factory: Callable[..., MqttClient] = MqttClient,
         **client_kw: Any,
     ) -> None:
@@ -68,10 +74,12 @@ class CloudMqttTransport(Transport):
         self.oauth = oauth
         self.endpoints = endpoints or oauth.endpoints
         self.device_source = device_source
+        self._on_auth_error = on_auth_error
         self._initial_dids: tuple[str, ...] = tuple(
             dict.fromkeys(did for d in initial_dids if d and _is_cloud_watchable_did(did := str(d)))
         )
-        self.client_uuid = client_uuid or secrets.token_hex(16)
+        raw_dev_id = str(getattr(oauth, "device_id", "") or "").removeprefix("ha.")
+        self.client_uuid = client_uuid or raw_dev_id or secrets.token_hex(16)
         self._force_refresh = False
         self._stopped = True
         self._last_token: str | None = None
@@ -83,6 +91,7 @@ class CloudMqttTransport(Transport):
         self._watch_tasks: set[asyncio.Task[Any]] = set()
         self._need_default_ssl = ssl_context is None and self.endpoints.mqtt_tls
         chunk = client_kw.pop("subscribe_chunk", 16)
+        version = client_kw.pop("version", 5)
         self.client = client_factory(
             self.endpoints.mqtt_host,
             self.endpoints.mqtt_port,
@@ -95,6 +104,7 @@ class CloudMqttTransport(Transport):
             on_disconnect=self._on_disconnect,
             on_auth_failed=self._on_auth_failed,
             subscribe_chunk=chunk,
+            version=version,
             **client_kw,
         )
 
@@ -112,6 +122,14 @@ class CloudMqttTransport(Transport):
                 token = await self.oauth.access_token(force_refresh=True, failed_token=self._last_token)
             else:
                 token = await self.oauth.access_token(force_refresh=force)
+        except AuthError as e:
+            self._record_error(e, count=False)
+            if callable(self._on_auth_error):
+                try:
+                    self._on_auth_error(e)
+                except Exception:
+                    _LOG.debug("cloud mqtt auth error callback failed", exc_info=True)
+            raise ConnectionError("cloud token unavailable") from e
         except TransportError as e:
             self._record_error(e, count=False)
             raise ConnectionError("cloud token unavailable") from e
@@ -296,14 +314,14 @@ class CloudMqttTransport(Transport):
             _LOG.debug("cloud mqtt: bad message on %s", topic)
 
     def _prop(self, did: str, siid: int, piid: int, params: Any) -> None:
-        if isinstance(params, list):
-            params = params[0] if params else {}
-        if not isinstance(params, dict) or "value" not in params:
-            return
-        self.bus.publish(topics.PROP, PropValue(
-            PropKey(str(params.get("did", did)), int(params.get("siid", siid)),
-                    int(params.get("piid", piid))),
-            params["value"], source=self.kind))
+        items = params if isinstance(params, list) else [params]
+        for item in items:
+            if not isinstance(item, dict) or "value" not in item:
+                continue
+            self.bus.publish(topics.PROP, PropValue(
+                PropKey(str(item.get("did", did)), int(item.get("siid", siid)),
+                        int(item.get("piid", piid))),
+                item["value"], source=self.kind))
 
     def _event(self, did: str, siid: int, eiid: int, params: Any) -> None:
         if not isinstance(params, dict):

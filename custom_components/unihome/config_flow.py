@@ -80,6 +80,20 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
         self._aqara: list[dict[str, Any]] = []
         self._enable_esphome: bool = True
 
+    async def async_remove(self) -> None:
+        """Clean up active login or reauth flows if the config flow is closed early."""
+        await self._login_finish()
+        reauth_fid = getattr(self, "_reauth_login", None)
+        if reauth_fid:
+            self._reauth_login = None
+            _entry, r_acc = self._reauth_account()
+            cancel = getattr(r_acc, "async_login_cancel", None) if r_acc is not None else None
+            if callable(cancel):
+                try:
+                    await cancel(reauth_fid)
+                except Exception:
+                    pass
+
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> Any:
         if self._async_current_entries():
             return self.async_abort(reason="single_instance_allowed")

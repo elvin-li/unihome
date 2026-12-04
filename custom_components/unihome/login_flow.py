@@ -74,6 +74,14 @@ class CloudLoginSteps:
 
     async def _login_new_qr(self) -> bool:
         acc = self._login_account
+        if self._login_flow:
+            old_fid, self._login_flow = self._login_flow, None
+            cancel = getattr(acc, "async_login_cancel", None)
+            if callable(cancel):
+                try:
+                    await cancel(old_fid)
+                except Exception:
+                    pass
         try:
             res = await acc.async_login_start(self._login_region, "qr")
         except Exception as e:
@@ -90,7 +98,9 @@ class CloudLoginSteps:
                                     errors=errors or {}, description_placeholders=dict(qr))
 
     async def _login_finish(self) -> None:
-        close = getattr(self._login_account, "async_close", None)
+        acc, self._login_account = self._login_account, None
+        self._login_flow = None
+        close = getattr(acc, "async_close", None)
         if callable(close):
             try:
                 await close()
@@ -123,12 +133,19 @@ class CloudLoginSteps:
                         self._login_client_id = cid
                     await self._login_finish()
                     return self._cloud_entry(True)
-        if user_input is not None and user_input.get(FIELD_SKIP):
-            await self._login_finish()
-            return self._cloud_entry(False)        # sign in later from the panel
         region = (user_input or {}).get(FIELD_REGION) or self._login_region
         if region not in CLOUD_REGIONS:
             region = "cn"
+        if user_input is not None and user_input.get(FIELD_SKIP):
+            self._login_region = region
+            mark = getattr(self._login_account, "async_mark_logged_out", None)
+            if callable(mark):
+                try:
+                    await mark()
+                except Exception:
+                    pass
+            await self._login_finish()
+            return self._cloud_entry(False)        # sign in later from the panel
         if user_input is None or self._login_flow is None or region != self._login_region:
             self._login_region = region
             if not await self._login_new_qr():

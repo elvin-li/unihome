@@ -16,7 +16,7 @@ from cryptography.x509.oid import NameOID
 
 from unihome.core.types import DeviceInfo
 from unihome.transports.base import TransportError
-from unihome.transports.cloud.api import CloudApi, _rows, _str_list
+from unihome.transports.cloud.api import AuthError, CloudApi, _SPLIT_DID_RE, _rows, _str_list, fold_split_devices
 
 
 @dataclass(slots=True)
@@ -226,14 +226,53 @@ class CloudAccount:
         snap = AccountSnapshot(region=self.region, auth_style=self.api.style,
                                user_id=self.user_id or self.api.account_uid())
         snap.devices = await self.api.device_list()
-        snap.miio_tokens = {d.did: d.token for d in snap.devices if d.token}
 
         try:
             snap.homes = _parse_homes(await self.api.get_homes())
         except TransportError as e:
             snap.warnings.append(f"rooms: {e}")
+
+        devices_by_dids = getattr(self.api, "devices_by_dids", None)
+        if snap.homes and callable(devices_by_dids):
+            known_dids = {d.did for d in snap.devices}
+            by_did = {d.did: d for d in snap.devices}
+            missing_dids: list[str] = []
+            seen_missing: set[str] = set()
+            for h in snap.homes:
+                for did in [*h.dids, *(d for r in h.rooms for d in r.dids)]:
+                    if not did or did in known_dids or did in seen_missing or did.startswith("miwifi."):
+                        continue
+                    m = _SPLIT_DID_RE.match(did)
+                    if m:
+                        parent = by_did.get(m.group(1))
+                        if parent is not None and int(m.group(2)) in (parent.extra.get("split_names") or {}):
+                            continue
+                    seen_missing.add(did)
+                    missing_dids.append(did)
+            if missing_dids:
+                try:
+                    extra_devs = await devices_by_dids(missing_dids)
+                except TransportError as e:
+                    snap.warnings.append(f"shared_devices: {e}")
+                else:
+                    merged_devs = list(snap.devices)
+                    for d in extra_devs:
+                        if d.did not in known_dids:
+                            known_dids.add(d.did)
+                            merged_devs.append(d)
+                    snap.devices = fold_split_devices(merged_devs)
+
+        snap.miio_tokens = {d.did: d.token for d in snap.devices if d.token}
+        if not snap.user_id:
+            snap.user_id = self.api.account_uid()
         if not snap.user_id:
             snap.user_id = next((h.uid for h in snap.homes if h.uid), "")
+        if not snap.user_id:
+            snap.user_id = next(
+                (str(d.extra["uid"]) for d in snap.devices
+                 if d.extra.get("uid") and not d.extra.get("owner")),
+                "",
+            )
 
         list_scenes = getattr(self.api, "list_scenes", None)
         if callable(list_scenes):
@@ -243,7 +282,7 @@ class CloudAccount:
                 try:
                     raw_scenes = await list_scenes(hid)
                 except TransportError as e:
-                    if getattr(e, "status", None) != 404:
+                    if getattr(e, "status", None) not in (403, 404):
                         snap.warnings.append(f"scenes: {e}")
                     break
                 for sc in _parse_scenes(raw_scenes, default_home_id=hid or ""):
@@ -252,19 +291,22 @@ class CloudAccount:
 
         ble = [d.did for d in snap.devices if _is_ble(d)]
         if ble:
-            # Probe the first BLE device alone so an HTTP 404 (e.g. ha.api.io.mi.com without
-            # blt_get_beaconkey) stops immediately instead of firing N parallel 404 requests.
-            first_404 = False
+            # Probe the first BLE device alone so an HTTP 403/404 (or non-auth OAuth CloudError)
+            # stops immediately instead of firing N parallel requests.
+            stop_ble = False
             try:
                 first_key = await self.api.ble_bindkey(ble[0])
                 if first_key:
                     snap.ble_bindkeys[ble[0]] = first_key
             except TransportError as e:
-                if getattr(e, "status", None) == 404:
-                    first_404 = True
+                status = getattr(e, "status", None)
+                if status in (403, 404):
+                    stop_ble = True
                 else:
                     snap.warnings.append(f"bindkey {ble[0]}: {e}")
-            if not first_404 and len(ble) > 1:
+                    if self.api.style == "oauth" and not isinstance(e, AuthError):
+                        stop_ble = True
+            if not stop_ble and len(ble) > 1:
                 for did, key in await asyncio.gather(*(self._bindkey(d, snap.warnings) for d in ble[1:])):
                     if key:
                         snap.ble_bindkeys[did] = key
