@@ -25,6 +25,7 @@ RES_REMOVE = "8.0.2082"
 RES_PARENT = "8.0.2036"
 PAIR_SECONDS = 60
 GATEWAY_DID = "lumi.0"
+ZIGBEE_TOPIC = "zigbee/recv"
 ROOT_CONFIRM = "I-UNDERSTAND"
 
 ACTIONS = ("pair", "pair_stop", "force_pair", "parent_scan", "remove", "reboot")
@@ -56,7 +57,7 @@ class ControlPlan:
 
 
 def plan(action: str, gateway: str, *, did: str | None = None, seconds: int = PAIR_SECONDS,
-         zigbee_send_topic: str = "zigbee/send", children: tuple[str, ...] | list[str] = ()) -> ControlPlan:
+         zigbee_send_topic: str = ZIGBEE_TOPIC, children: tuple[str, ...] | list[str] = ()) -> ControlPlan:
     """What ``action`` would do on ``gateway``. Pure: nothing is sent."""
     if action not in ACTIONS:
         raise ControlError(f"unknown gateway action {action!r}; one of {', '.join(ACTIONS)}")

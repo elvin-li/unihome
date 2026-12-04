@@ -20,11 +20,16 @@ _TRUNC = ("truncated PUBLISH body: the old parser raised struct.error or returne
           "topic/payload; the shared parser raises MqttError and every receive loop drops the packet")
 # (group, regex over the diff path) -> reason. Paths are "/key/index/..." into a group's result;
 # the index ranges below are exactly the malformed-body cases built by golden_cases._short_bodies().
+_MIIO_64BIT = ("miio header bytes 4..12 now encode/decode full 64-bit (>Q) DIDs instead of "
+                "truncating to 32 bits")
 KNOWN: dict[tuple[str, str], str] = {
     ("cloud_codec", r"/decode/(?:[5-9]|[1-4]\d)"): _TRUNC,
     ("daemon_codec", r"/parse/(?:1[2-9]|[2-5]\d)"): _TRUNC,
     ("units", r"/other/[0-7]"): "W/kW/Wh/kWh now match in any letter case (Watt, Kwh, WH ...); "
                                 "every spelling of the old table maps as before",
+    ("miio", r"/frames/2"): _MIIO_64BIT,
+    ("miio", r"/parse_hello/3/did"): _MIIO_64BIT,
+    ("miio", r"/probe_reply/2"): _MIIO_64BIT,
 }
 
 

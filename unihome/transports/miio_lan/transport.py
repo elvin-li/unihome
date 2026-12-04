@@ -50,7 +50,8 @@ from .roborock import (
 
 _LOG = logging.getLogger(__name__)
 
-BATCH = 16                       # MIoT props per packet
+BATCH = 10                       # MIoT props per packet
+_SET_BATCH = 6                   # MIoT set_properties props per packet
 HELLO_MAX_AGE = 60.0             # re-handshake after this many idle seconds
 METHOD_NOT_FOUND = (-32601, -9999, -10000)
 CODE_UNMAPPED = -4004            # prop has no legacy name
@@ -65,6 +66,14 @@ class MiioError(TransportError):
 
     def __init__(self, code: int, message: str) -> None:
         super().__init__(f"miio error {code}: {message}")
+        self.code = code
+
+
+class _MiioNotSupported(NotSupported, MiioError):
+    """Unsupported miio RPC (-32601 without legacy map): satisfies both NotSupported and MiioError."""
+
+    def __init__(self, code: int, message: str) -> None:
+        TransportError.__init__(self, message if message.startswith("miio error ") else f"miio error {code}: {message}")
         self.code = code
 
 
@@ -102,6 +111,7 @@ class _Dev:
     batch_size: int = BATCH
     is_roborock: bool = False
     ka_task: Any = None
+    map_task: Any = None
     seen_ev: asyncio.Event = field(default_factory=asyncio.Event)
 
     def stamp(self, now: float) -> int:
@@ -212,6 +222,13 @@ class MiioLanTransport(Transport):
     async def start(self) -> None:
         if self._udp is not None:
             return
+        from unihome.core.customizes import miio2miot
+
+        if miio2miot._data.cache_info().currsize == 0 and any(
+            not i.extra.get("miio_legacy_map") and not is_roborock_miio(i.model) and i.model
+            for i in self._configured
+        ):
+            await asyncio.to_thread(miio2miot._data)
         loop = asyncio.get_running_loop()
         self._udp, _ = await loop.create_datagram_endpoint(
             lambda: _Proto(self), local_addr=(self.bind_host, 0))
@@ -235,6 +252,9 @@ class MiioLanTransport(Transport):
             if dev.ka_task is not None:
                 tasks.append(dev.ka_task)
                 dev.ka_task = None
+            if dev.map_task is not None:
+                tasks.append(dev.map_task)
+                dev.map_task = None
             dev.subscribed = False
         await cancel_tasks(tasks, exclude_current=False)
         self._tasks.clear()
@@ -285,22 +305,40 @@ class MiioLanTransport(Transport):
         except ValueError:
             _LOG.warning("miio %s: invalid token (redacted)", info.did)
             return False
-        self.remove_device(info.did)
         addr = (ip, int(info.extra.get("miio_port", PORT)))
+        existing = self._devs.get(info.did)
+        if existing is not None:
+            if info.did.isdigit():
+                self._ip_missing.pop(int(info.did), None)
+            if existing.codec._token == codec._token:
+                if existing.last_seen == 0.0 and addr != existing.addr:
+                    self._rehome_dev(existing, addr)
+                keep_ip = existing.addr[0] if existing.last_seen > 0.0 else ip
+                existing.info = replace(info, ip=keep_ip)
+                if info.extra.get("miio_legacy"):
+                    existing.legacy = True
+                existing.is_roborock = is_roborock_miio(info.model)
+                explicit_map = _legacy_map(info)
+                if explicit_map:
+                    existing.legacy_map = explicit_map
+                elif not existing.legacy_map and not existing.is_roborock and info.model:
+                    self._populate_legacy_map(existing)
+                if self.subscribe and info.did not in self._excluded and (
+                    existing.ka_task is None or existing.ka_task.done()
+                ):
+                    self._start_keepalive(existing)
+                return True
+            self.remove_device(info.did)
+        elif info.did.isdigit():
+            self._ip_missing.pop(int(info.did), None)
         dev = _Dev(info=info, codec=codec, addr=addr,
                    sem=asyncio.Semaphore(self.max_inflight),
                    ids=itertools.count(random.randint(1, 1000)),
                    legacy=True if info.extra.get("miio_legacy") else None,
                    legacy_map=_legacy_map(info),
                    is_roborock=is_roborock_miio(info.model))
-        if not dev.legacy_map and not dev.is_roborock:
-            # PARITY P1-8: shipped miio -> MIoT map for this model (hass-xiaomi-miot data)
-            from unihome.core.customizes.miio2miot import for_model
-
-            mm = for_model(info.model)
-            if mm is not None:
-                dev.legacy_rules = dict(mm.rules)
-                dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+        if not dev.legacy_map and not dev.is_roborock and info.model:
+            self._populate_legacy_map(dev)
         self._devs[info.did] = dev
         self._by_addr.setdefault(addr, []).append(dev)
         if info.did.isdigit():
@@ -308,6 +346,43 @@ class MiioLanTransport(Transport):
         if self.subscribe and info.did not in self._excluded:
             self._start_keepalive(dev)
         return True
+
+    def _populate_legacy_map(self, dev: _Dev) -> None:
+        """Resolve shipped miio2miot mapping; offloads JSON load off-loop if uncached."""
+        from unihome.core.customizes import miio2miot
+
+        if miio2miot._data.cache_info().currsize > 0:
+            mm = miio2miot.for_model(dev.info.model)
+            if mm is not None:
+                dev.legacy_rules = dict(mm.rules)
+                dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            mm = miio2miot.for_model(dev.info.model)
+            if mm is not None:
+                dev.legacy_rules = dict(mm.rules)
+                dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+            return
+        if dev.map_task is None or dev.map_task.done():
+            dev.map_task = loop.create_task(self._apply_miio2miot(dev))
+
+    async def _apply_miio2miot(self, dev: _Dev) -> None:
+        from unihome.core.customizes import miio2miot
+
+        try:
+            mm = await asyncio.to_thread(miio2miot.for_model, dev.info.model)
+            if mm is not None and not dev.legacy_map and not dev.is_roborock:
+                dev.legacy_rules = dict(mm.rules)
+                dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+        finally:
+            dev.map_task = None
+
+    async def _ensure_legacy_map(self, dev: _Dev) -> None:
+        task = dev.map_task
+        if task is not None and not task.done():
+            await asyncio.shield(task)
 
     def set_excluded(self, excluded: Iterable[str]) -> None:
         """Stop LAN push probing for excluded DIDs and resume for newly included ones."""
@@ -345,6 +420,9 @@ class MiioLanTransport(Transport):
             if dev.ka_task is not None:
                 dev.ka_task.cancel()
                 dev.ka_task = None
+            if dev.map_task is not None:
+                dev.map_task.cancel()
+                dev.map_task = None
 
     def _rehome_dev(self, dev: _Dev, new_addr: tuple[str, int]) -> None:
         """Update device IP/port in-place when its DID answers HELLO from a new DHCP IP."""
@@ -507,7 +585,7 @@ class MiioLanTransport(Transport):
             return
         if len(data) < HEADER_LEN:
             return
-        hdr_did = struct.unpack_from(">I", data, 8)[0]
+        hdr_did = struct.unpack_from(">Q", data, 4)[0]
         dev = self._match_dev(addr, hdr_did)
         if dev is None:
             return
@@ -722,7 +800,7 @@ class MiioLanTransport(Transport):
             if dev.online is not False:
                 dev.online = False
                 self.bus.publish(AVAILABILITY, (dev.info.did, False, self.kind))
-                if self.subscribe and self._udp is not None and (time.monotonic() - self._last_rediscover) >= 60.0:
+                if self._udp is not None and (time.monotonic() - self._last_rediscover) >= 60.0:
                     try:
                         loop = asyncio.get_running_loop()
                         t = loop.create_task(self.rediscover_stale(min_interval=60.0))
@@ -847,7 +925,7 @@ class MiioLanTransport(Transport):
         return [found[k] for k in keys]
 
     async def _get_dev(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
-        """Batched ``get_properties``, 16 props per packet.
+        """Batched ``get_properties``, 10 props per packet.
 
         Packets of one call are sent together (perf H5), as many in flight as the
         device's ``max_inflight`` allows; with the default of 1 they go one after
@@ -856,6 +934,7 @@ class MiioLanTransport(Transport):
         call fails without an answer (a device that drops packets under load), the
         device is switched to one packet at a time and the call is repeated once.
         """
+        await self._ensure_legacy_map(dev)
         uniq = list(dict.fromkeys(keys))
         if dev.legacy:
             if dev.is_roborock:
@@ -864,55 +943,48 @@ class MiioLanTransport(Transport):
         step = max(1, dev.batch_size)
         chunks = [uniq[i:i + step] for i in range(0, len(uniq), step)]
         out: dict[PropKey, PropValue] = {}
-        if dev.legacy is None and len(chunks) > 1:
-            first = await self._get_chunk(dev, chunks.pop(0))
-            if first is None:
-                if dev.is_roborock:
-                    return await self._get_roborock(dev, uniq)
-                return await self._get_legacy(dev, uniq)
-            out.update(first)
+        downsize_retried = False
+        tried_step_1 = False
         parallel = len(chunks) > 1 and self.max_inflight > 1 and dev.parallel_ok
-        if not parallel:
-            downsize_retried = False
-            tried_step_1 = False
-            while chunks:
-                chunk = chunks.pop(0)
+        while chunks:
+            if parallel and dev.legacy is not None and len(chunks) > 1 and not downsize_retried:
                 try:
-                    part = await self._get_chunk(dev, chunk)
-                except TransportError:
-                    if not downsize_retried and len(chunk) > 1 and dev.last_hello is not None:
-                        downsize_retried = True
-                        if len(chunk) > 4:
-                            new_step = 4
-                            dev.batch_size = min(dev.batch_size, 4)
-                        else:
-                            new_step = 1
-                            tried_step_1 = True
-                        pending_keys = [k for c in (chunk, *chunks) for k in c]
-                        chunks = [pending_keys[i:i + new_step] for i in range(0, len(pending_keys), new_step)]
-                        continue
+                    parts = await asyncio.gather(*(self._get_chunk(dev, c) for c in chunks))
+                except (MiioError, NotSupported):
                     raise
-                if part is None:
-                    if dev.is_roborock:
-                        return await self._get_roborock(dev, uniq)
-                    return await self._get_legacy(dev, uniq)
-                if tried_step_1:
-                    dev.batch_size = 1
-                out.update(part)
-            return out
-        try:
-            parts = await asyncio.gather(*(self._get_chunk(dev, c) for c in chunks))
-        except MiioError:
-            raise
-        except TransportError:
-            _LOG.info("miio %s: parallel get failed, using one packet at a time", dev.info.did)
-            dev.parallel_ok = False
-            return await self._get_dev(dev, keys)
-        for part in parts:
+                except TransportError:
+                    _LOG.info("miio %s: parallel get failed, using one packet at a time", dev.info.did)
+                    dev.parallel_ok = False
+                    parallel = False
+                    continue
+                for part in parts:
+                    if part is None:
+                        return await (self._get_roborock(dev, uniq) if dev.is_roborock else self._get_legacy(dev, uniq))
+                    out.update(part)
+                return out
+            chunk = chunks.pop(0)
+            try:
+                part = await self._get_chunk(dev, chunk)
+            except (MiioError, NotSupported):
+                raise
+            except TransportError:
+                if not downsize_retried and len(chunk) > 1 and dev.last_hello is not None:
+                    downsize_retried = True
+                    parallel = False
+                    if len(chunk) > 4:
+                        new_step = 4
+                        dev.batch_size = min(dev.batch_size, 4)
+                    else:
+                        new_step = 1
+                        tried_step_1 = True
+                    pending_keys = [k for c in (chunk, *chunks) for k in c]
+                    chunks = [pending_keys[i:i + new_step] for i in range(0, len(pending_keys), new_step)]
+                    continue
+                raise
             if part is None:
-                if dev.is_roborock:
-                    return await self._get_roborock(dev, uniq)
-                return await self._get_legacy(dev, uniq)
+                return await (self._get_roborock(dev, uniq) if dev.is_roborock else self._get_legacy(dev, uniq))
+            if tried_step_1:
+                dev.batch_size = 1
             out.update(part)
         return out
 
@@ -923,9 +995,12 @@ class MiioLanTransport(Transport):
         try:
             result = await self._request(dev, "get_properties", params, count_error=not legacy_probe)
         except MiioError as exc:
-            if exc.code in METHOD_NOT_FOUND and legacy_probe:
-                dev.legacy = True
-                return None
+            if exc.code in METHOD_NOT_FOUND:
+                if legacy_probe:
+                    dev.legacy = True
+                    return None
+                if exc.code == -32601 and not dev.legacy_map and not dev.is_roborock:
+                    raise _MiioNotSupported(exc.code, str(exc)) from exc
             raise
         except TransportError:
             if legacy_probe and dev.last_hello is not None:
@@ -1039,21 +1114,26 @@ class MiioLanTransport(Transport):
             by_dev.setdefault(v.key.did, []).append(v)
 
         async def one(dev: _Dev, vals: list[PropValue]) -> list[PropValue]:
+            await self._ensure_legacy_map(dev)
             if dev.legacy:
                 if dev.is_roborock:
                     return await self._set_roborock(dev, vals)
                 return await self._set_legacy(dev, vals)
             res: list[PropValue] = []
-            for i in range(0, len(vals), BATCH):
-                chunk = vals[i:i + BATCH]
+            step = min(max(1, dev.batch_size), _SET_BATCH)
+            for i in range(0, len(vals), step):
+                chunk = vals[i:i + step]
                 params = [{"did": dev.info.did, "siid": v.key.siid, "piid": v.key.piid,
                            "value": v.value} for v in chunk]
                 try:
                     result = await self._request(dev, "set_properties", params)
                 except MiioError as exc:
-                    if exc.code in METHOD_NOT_FOUND and dev.legacy is None and (dev.legacy_rules or dev.is_roborock):
-                        dev.legacy = True          # first contact was a write: learn it here
-                        return await (self._set_roborock(dev, vals) if dev.is_roborock else self._set_legacy(dev, vals))
+                    if exc.code in METHOD_NOT_FOUND:
+                        if dev.legacy is None and (dev.legacy_rules or dev.is_roborock):
+                            dev.legacy = True          # first contact was a write: learn it here
+                            return await (self._set_roborock(dev, vals) if dev.is_roborock else self._set_legacy(dev, vals))
+                        if exc.code == -32601 and not dev.legacy_map and not dev.is_roborock:
+                            raise _MiioNotSupported(exc.code, str(exc)) from exc
                     raise
                 except TransportError:
                     if dev.legacy is None and (dev.legacy_rules or dev.is_roborock) and dev.last_hello is not None:

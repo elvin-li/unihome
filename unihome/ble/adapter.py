@@ -23,6 +23,7 @@ device that BLE keeps current is not polled over another path.
 from __future__ import annotations
 
 import logging
+import time
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
@@ -51,6 +52,7 @@ from .sources import hub_node_id, parse_xiaomihub_datagram, parse_xiaomihub_stat
 
 _LOG = logging.getLogger(__name__)
 _MAX_DEVS = 4096
+_REBOOT_SILENCE_S = 600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +129,10 @@ class _Dev:
     key: bytes | None = field(repr=False)
     hub_did: str
     recent: deque[int]
+    max_cnt: int | None = None
+    last_seen: float = 0.0
+    reboot_cnt: int | None = None
+    reboot_hits: int = 0
 
 
 class BleAdapter:
@@ -230,11 +236,38 @@ class BleAdapter:
         except MiBeaconError:
             self.stats["decrypt_failed"] += 1
             return 0
+        if frame.encrypted and frame.version >= 4:
+            now = time.monotonic()
+            if dev.max_cnt is not None and cnt <= dev.max_cnt:
+                reset_ok = False
+                if cnt < dev.max_cnt:
+                    if dev.last_seen > 0.0 and (now - dev.last_seen) >= _REBOOT_SILENCE_S:
+                        reset_ok = True
+                    elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
+                        dev.reboot_hits += 1
+                        dev.reboot_cnt = cnt
+                        if dev.reboot_hits >= 2:
+                            reset_ok = True
+                    else:
+                        dev.reboot_cnt = cnt
+                        dev.reboot_hits = 1
+                if not reset_ok:
+                    self.stats["duplicate"] += 1
+                    return 0
+                dev.recent.clear()
+            dev.reboot_cnt = None
+            dev.reboot_hits = 0
+            dev.max_cnt = cnt
+            dev.last_seen = now
+            dev.recent.append(cnt)
+            return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if cnt in dev.recent:
             self.stats["duplicate"] += 1
             return 0
-        dev.recent.append(cnt)
-        return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
+        n = self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
+        if n > 0:
+            dev.recent.append(cnt)
+        return n
 
     def _decode(self, dev: _Dev, eid: int, data: bytes, pdid: int | None) -> list[Any]:
         """Per-model catalog first (by model, then product id), the generic decoder otherwise."""

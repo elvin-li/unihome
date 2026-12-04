@@ -51,8 +51,8 @@ _LOG = logging.getLogger(__name__)
 ResMap = Mapping[str, tuple[int, int]]
 
 # gateway topics the bridge works with (XG3-style). All overridable via config.
-DEFAULT_SUB_TOPICS = ("zigbee/recv", "miio/report")
-DEFAULT_ZIGBEE_SEND = "zigbee/send"
+DEFAULT_SUB_TOPICS = ("zigbee/send", "miio/report")
+DEFAULT_ZIGBEE_SEND = "zigbee/recv"
 DEFAULT_MIIO_SEND = "miio/command"
 CODE_TIMEOUT = -704001  # no confirmation from the gateway in time (local code)
 
@@ -66,6 +66,7 @@ class GatewayRootConfig:
     client_id: str = "unihome-gwroot"
     subscribe_topics: tuple[str, ...] = DEFAULT_SUB_TOPICS
     zigbee_send_topic: str = DEFAULT_ZIGBEE_SEND
+    zigbee_recv_topic: str = "zigbee/send"
     miio_send_topic: str = DEFAULT_MIIO_SEND
     devices: list[DeviceInfo] = field(default_factory=list)
     res_map: ResMap | None = None
@@ -237,7 +238,11 @@ class MqttBridge:
     # -- inbound -----------------------------------------------------------
     def _on_message(self, topic: str, payload: bytes) -> None:
         try:
-            if topic.endswith("zigbee/recv") or topic.startswith("zigbee"):
+            if (
+                topic in (self.config.zigbee_recv_topic, "zigbee/send", "zigbee/recv")
+                or topic.endswith(("zigbee/send", "zigbee/recv"))
+                or topic.startswith("zigbee")
+            ):
                 self._handle_zigbee(payload)
             elif topic.endswith("miio/report") or "miio" in topic:
                 self._handle_miio(payload)
@@ -279,14 +284,45 @@ class MqttBridge:
     def _handle_zigbee(self, payload: bytes) -> None:
         from unihome.net.jsonwire import loads_object
 
-        from .converters import catalog as _cat
-
         self._maybe_force_pair(payload)
         raw = loads_object(payload)
+        if (
+            isinstance(raw, dict)
+            and raw.get("cmd") == "heartbeat"
+            and not (isinstance(raw.get("did"), str) and raw.get("did"))
+        ):
+            params = raw.get("params")
+            if isinstance(params, list):
+                for entry in params:
+                    if not isinstance(entry, dict):
+                        continue
+                    sub_did = entry.get("did")
+                    if isinstance(sub_did, str) and sub_did:
+                        sub = {"cmd": "heartbeat", **entry}
+                        self._handle_zigbee_item(sub, sub)
+            return
+        decoded = raw if isinstance(raw, dict) else payload
+        self._handle_zigbee_item(raw if isinstance(raw, dict) else None, decoded)
+
+    def _handle_zigbee_item(self, raw: dict | None, decoded: dict | bytes) -> None:
+        from .converters import catalog as _cat
+
         raw_did = raw.get("did") if isinstance(raw, dict) else None
+        if isinstance(raw, dict) and isinstance(raw_did, str) and raw_did:
+            for k in ("params", "results", "res_list"):
+                items = raw.get(k)
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if isinstance(item, dict) and item.get("res_name") == "8.0.2102":
+                        val = str(item.get("value") or "").strip().lower()
+                        if val == "offline":
+                            self._mark_offline(raw_did)
+                            return
+                        if val == "online" and raw_did not in self._excluded:
+                            self._touch(raw_did)
         dev = self.devices.get(raw_did) if isinstance(raw_did, str) else None
         model = (dev.model or None) if dev is not None else None
-        decoded = raw if isinstance(raw, dict) else payload
         motion_lumi = _cat.lumi_key("3.1.85")
         illum_lumi = _cat.lumi_key("0.3.85")
         batt_lumi = _cat.lumi_key("8.0.2008")
@@ -316,7 +352,10 @@ class MqttBridge:
             self.bus.publish(EVENT, ev)
 
     def _handle_miio(self, payload: bytes) -> None:
-        props, events = ble_conv.decode_ble_event(payload)
+        ble_did, _ = ble_conv._frame(payload)
+        ble_dev = self.devices.get(ble_did) if ble_did else None
+        ble_model = (ble_dev.model or None) if ble_dev is not None else None
+        props, events = ble_conv.decode_ble_event(payload, model=ble_model)
         for pv in props:
             if pv.key.did in self._excluded:
                 continue
@@ -331,6 +370,19 @@ class MqttBridge:
             if pv.key.did in self._excluded:
                 continue
             self._emit_prop(pv)
+
+    def _mark_offline(self, did: str) -> None:
+        if did in self._excluded:
+            return
+        dev = self.devices.get(did)
+        if dev is None:
+            if len(self.devices) >= 4096:
+                return
+            self.devices[did] = DeviceInfo(did=did, model="", parent_did=self.config.host, online=False)
+            self._emit_avail(did, False)
+        elif dev.online is not False:
+            dev.online = False
+            self._emit_avail(did, False)
 
     def _emit_prop(self, pv: PropValue) -> None:
         if pv.key.did in self._excluded:
@@ -486,8 +538,13 @@ class GatewayRootTransport(Transport):
         want = {(v.key.did, v.key.siid, v.key.piid): v for v in values}
         # G2: listen before publishing so an echo during publish() is not lost
         t0 = time.monotonic()
+        def _encode_zigbee_set(did: str, items: list[Any]) -> bytes:
+            dev = self.bridge.devices.get(did)
+            model = (dev.model or None) if dev is not None else None
+            return zigbee_conv.encode_set(did, items, model=model)
+
         echoes = await self._publish_and_collect(set(want), self.config.set_timeout, by_did,
-                                                 mgl03_conv.encode_miio_set, zigbee_conv.encode_set)
+                                                 mgl03_conv.encode_miio_set, _encode_zigbee_set)
         if echoes:
             self._record_rtt((time.monotonic() - t0) * 1000.0, clock=None)
         out: list[PropValue] = []
@@ -505,9 +562,21 @@ class GatewayRootTransport(Transport):
         self._require_connected()
         if self._is_ble(call.did):
             raise NotSupported(f"{call.did} is a BLE device; actions not supported via gateway")
-        payload = zigbee_conv.encode_action(call)
+        if self._is_gateway_miio(call.did):
+            from unihome.net.jsonwire import dumps_bytes
+
+            self._miio_req_id = (self._miio_req_id + 1) % 2_000_000_000 or 1
+            topic = self.config.miio_send_topic
+            payload = dumps_bytes({
+                "id": int(self._miio_req_id),
+                "method": "action",
+                "params": {"did": call.did, "siid": call.siid, "aiid": call.aiid, "in": list(call.params)},
+            })
+        else:
+            topic = self.config.zigbee_send_topic
+            payload = zigbee_conv.encode_action(call)
         try:
-            await self.bridge.publish(self.config.zigbee_send_topic, payload)
+            await self.bridge.publish(topic, payload)
         except TimeoutError as exc:
             raise AmbiguousTransportError(f"gateway_root action timed out: {exc}") from exc
         except (NotSupported, AmbiguousTransportError):
@@ -537,7 +606,13 @@ class GatewayRootTransport(Transport):
 
     def _is_gateway_miio(self, did: str) -> bool:
         dev = self.bridge.devices.get(did)
-        return bool(dev and mgl03_conv.is_mgl03(dev.model))
+        if dev is None:
+            return False
+        if mgl03_conv.is_mgl03(dev.model):
+            return True
+        if (dev.protocol or "").strip().lower() == "mesh":
+            return True
+        return did.isdigit() and not did.startswith("lumi.")
 
     async def _request_and_collect(
         self, keys: list[PropKey], timeout: float

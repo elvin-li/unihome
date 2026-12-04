@@ -491,6 +491,8 @@ class CentralMipsTransport(Transport):
                 self.state = "idle"
                 self._note_error(str(exc))
             raise TransportError(str(exc)) from exc
+        if bridge is None and (self._host is not None or connected_port != port):
+            self._port = connected_port
         port = connected_port
         if use_tls and bundle is not None:
             self._cert_pem = bundle.cert_pem
@@ -681,12 +683,16 @@ class CentralMipsTransport(Transport):
         return rid
 
     async def list_devices(self) -> list[DeviceInfo]:
+        quiet_idle_probe = self._initial_setup and not self._ever_connected and not self._ssh_enabled()
         timeout = (
             self.config.devlist_timeout
             if self.config.devlist_timeout is not None
-            else (max(self.request_timeout, 15.0) if self.request_timeout >= 5.0 else self.request_timeout)
+            else (
+                min(self.request_timeout, 3.5)
+                if quiet_idle_probe
+                else (max(self.request_timeout, 15.0) if self.request_timeout >= 5.0 else self.request_timeout)
+            )
         )
-        quiet_idle_probe = self._initial_setup and not self._ever_connected and not self._ssh_enabled()
         try:
             result = await self._request(
                 P.M_DEVLIST, P.devlist_payload(), timeout=timeout, count_error=not quiet_idle_probe,

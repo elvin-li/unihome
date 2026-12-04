@@ -33,7 +33,7 @@ async def _read_remaining_length(reader: asyncio.StreamReader) -> int:
 
 async def test_client_connect_subscribe_receive_publish():
     received_by_broker: list[tuple[str, bytes]] = []
-    push_topic, push_payload = "zigbee/recv", b'{"cmd":"report"}'
+    push_topic, push_payload = "zigbee/send", b'{"cmd":"report"}'
 
     async def broker(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # CONNECT
@@ -85,9 +85,9 @@ async def test_client_connect_subscribe_receive_publish():
         await client.connect()
         await client.subscribe([push_topic])
         await asyncio.sleep(0.05)  # let the pushed PUBLISH arrive
-        await client.publish("zigbee/send", b'{"cmd":"read"}')
+        await client.publish("zigbee/recv", b'{"cmd":"read"}')
         await asyncio.sleep(0.05)
         await client.disconnect()
 
     assert got == [(push_topic, push_payload)]
-    assert received_by_broker == [("zigbee/send", b'{"cmd":"read"}')]
+    assert received_by_broker == [("zigbee/recv", b'{"cmd":"read"}')]

@@ -266,6 +266,9 @@ class LinkedXiaomiHubTransport(Transport):
         for did, info in self._devs.items():
             if not self._is_excluded(did):
                 self._publish_avail(did, self._link_online(info))
+        for (did, siid, piid), (val, ts) in list(self._cache.items()):
+            if not self._is_excluded(did):
+                self.bus.publish(busmod.PROP, PropValue(PropKey(did, siid, piid), val, 0, ts, self.kind))
         self._retire_missing()
 
     def _retire_missing(self) -> None:

@@ -29,7 +29,7 @@ async def test_start_subscribes_and_seeds_devices(bus, fake_mqtt):
     bus.subscribe("devices", lambda p: seen.append(p))
     await t.start()
     assert fake_mqtt.connected
-    assert "zigbee/recv" in fake_mqtt.subscribed and "miio/report" in fake_mqtt.subscribed
+    assert "zigbee/send" in fake_mqtt.subscribed and "miio/report" in fake_mqtt.subscribed
     assert t.can_reach("lumi.a")
     assert seen and seen[0][0] is TransportKind.GATEWAY_ROOT
 
@@ -40,7 +40,7 @@ async def test_inbound_zigbee_report_updates_bus_and_cache(bus, fake_mqtt):
     bus.subscribe(PROP, props.append)
     bus.subscribe(AVAILABILITY, avail.append)
     await t.start()
-    await fake_mqtt.feed("zigbee/recv", {"cmd": "report", "did": "lumi.new",
+    await fake_mqtt.feed("zigbee/send", {"cmd": "report", "did": "lumi.new",
                                          "mi_spec": [{"siid": 2, "piid": 1, "value": 21}]})
     assert len(props) == 1 and props[0].value == 21
     assert t.can_reach("lumi.new")  # auto-registered from the report
@@ -76,10 +76,10 @@ async def test_get_props_requests_and_collects(bus, fake_mqtt):
     async def responder():
         # wait until the read command is published, then reply with a report
         for _ in range(50):
-            if any(tp == "zigbee/send" for tp, _ in fake_mqtt.published):
+            if any(tp == "zigbee/recv" for tp, _ in fake_mqtt.published):
                 break
             await asyncio.sleep(0.005)
-        await fake_mqtt.feed("zigbee/recv", {"cmd": "read_rsp", "did": "lumi.q",
+        await fake_mqtt.feed("zigbee/send", {"cmd": "read_rsp", "did": "lumi.q",
                                              "mi_spec": [{"siid": 2, "piid": 1, "value": 99}]})
 
     resp = asyncio.ensure_future(responder())
@@ -87,7 +87,7 @@ async def test_get_props_requests_and_collects(bus, fake_mqtt):
     await resp
     assert res[0].value == 99
     sent = json.loads(fake_mqtt.published[0][1])
-    assert sent["cmd"] == "read" and fake_mqtt.published[0][0] == "zigbee/send"
+    assert sent["cmd"] == "read" and fake_mqtt.published[0][0] == "zigbee/recv"
 
 
 async def test_get_props_timeout_returns_error_code(bus, fake_mqtt):
@@ -114,10 +114,10 @@ async def test_set_props_uses_echo_when_present(bus, fake_mqtt):
 
     async def echo():
         for _ in range(50):
-            if any(tp == "zigbee/send" for tp, _ in fake_mqtt.published):
+            if any(tp == "zigbee/recv" for tp, _ in fake_mqtt.published):
                 break
             await asyncio.sleep(0.005)
-        await fake_mqtt.feed("zigbee/recv", {"cmd": "write_rsp", "did": "lumi.w",
+        await fake_mqtt.feed("zigbee/send", {"cmd": "write_rsp", "did": "lumi.w",
                                              "mi_spec": [{"siid": 2, "piid": 1, "value": False}]})
 
     e = asyncio.ensure_future(echo())
@@ -180,13 +180,13 @@ async def test_set_excluded_skips_can_reach_and_push_decoding(bus, fake_mqtt):
     assert not t.can_reach("lumi.111")
     assert t.can_reach("lumi.222")
 
-    await fake_mqtt.feed("zigbee/recv", b'{"cmd":"report","did":"lumi.111","mi_spec":[{"siid":2,"piid":1,"value":true}]}')
-    await fake_mqtt.feed("zigbee/recv", b'{"cmd":"report","did":"lumi.111","mi_spec":[{"siid":3,"eiid":1}]}')
+    await fake_mqtt.feed("zigbee/send", b'{"cmd":"report","did":"lumi.111","mi_spec":[{"siid":2,"piid":1,"value":true}]}')
+    await fake_mqtt.feed("zigbee/send", b'{"cmd":"report","did":"lumi.111","mi_spec":[{"siid":3,"eiid":1}]}')
     await fake_mqtt.feed(
         "miio/report",
         b'{"method":"_async.ble_event","params":{"dev":{"did":"blt.3.skip"},"evt":[{"eid":4100,"edata":"e400"}]}}',
     )
-    await fake_mqtt.feed("zigbee/recv", b'{"cmd":"report","did":"lumi.222","mi_spec":[{"siid":2,"piid":1,"value":42}]}')
+    await fake_mqtt.feed("zigbee/send", b'{"cmd":"report","did":"lumi.222","mi_spec":[{"siid":2,"piid":1,"value":42}]}')
 
     assert [p.key.did for p in props] == ["lumi.222"]
     assert events == []
@@ -194,7 +194,7 @@ async def test_set_excluded_skips_can_reach_and_push_decoding(bus, fake_mqtt):
 
     t.set_excluded([])
     assert t.can_reach("lumi.111")
-    await fake_mqtt.feed("zigbee/recv", b'{"cmd":"report","did":"lumi.111","mi_spec":[{"siid":2,"piid":1,"value":false}]}')
+    await fake_mqtt.feed("zigbee/send", b'{"cmd":"report","did":"lumi.111","mi_spec":[{"siid":2,"piid":1,"value":false}]}')
     assert [p.key.did for p in props] == ["lumi.222", "lumi.111"]
     await t.stop()
 

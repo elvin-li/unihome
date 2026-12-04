@@ -174,7 +174,7 @@ async def test_gateway_root_timeout_fails_over_and_error_not_cached(bus):
     try:
         # Error response on write_rsp must NOT poison bridge cache.
         await client.feed(
-            "zigbee/recv",
+            "zigbee/send",
             {"cmd": "write_rsp", "did": "lumi.1", "mi_spec": [{"siid": 2, "piid": 1, "code": -4003}]},
         )
         assert ("lumi.1", 2, 1) not in gw.bridge.cache

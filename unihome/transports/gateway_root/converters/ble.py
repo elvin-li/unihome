@@ -47,6 +47,15 @@ _PROP: dict[int, tuple[int, int, Callable[[bytes], Any]]] = {
     0x1019: (7, 1, lambda b: _u(b)),          # contact: 0 open, 1 closed
 }
 
+SENSOR_SIID = 90
+_SENSOR_PIID: dict[int, int] = {
+    0x1004: 1,   # temperature
+    0x1006: 2,   # humidity
+    0x100A: 3,   # battery
+    0x1007: 4,   # illuminance
+    0x1019: 5,   # contact / opening (0/2 -> open True, 1 -> closed False)
+}
+
 _EVENT: dict[int, tuple[int, int, Callable[[bytes], list[dict[str, Any]]]]] = {
     0x1001: (8, 1, lambda b: [{"id": "button", "value": _u(b)}]),  # button press
     0x0003: (8, 2, lambda b: [{"id": "motion", "value": _u(b) or 1}]),  # motion
@@ -92,6 +101,12 @@ def decode_ble_event(payload: bytes | str | dict, *, model: str | int | None = N
                 PropValue(key=PropKey(did=did, siid=siid, piid=piid), value=value,
                           source=TransportKind.GATEWAY_ROOT)
             )
+            if eid in _SENSOR_PIID:
+                v_val = (value in (0, 2)) if eid == 0x1019 else value
+                props.append(
+                    PropValue(key=PropKey(did=did, siid=SENSOR_SIID, piid=_SENSOR_PIID[eid]),
+                              value=v_val, source=TransportKind.GATEWAY_ROOT)
+                )
         elif eid in _EVENT:
             if eid == 0x1001 and not raw:
                 continue

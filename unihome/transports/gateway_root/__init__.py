@@ -30,7 +30,7 @@ __all__ = [
 ]
 
 
-_SKIP = {"devices", "res_map", "subscribe_topics"}
+_SKIP = {"devices"}
 
 
 def _seed_gateway_devices(o: dict, providers) -> list:
@@ -92,7 +92,9 @@ def create_transport(kind, bus, options=None, providers=None):
     if not o.get("host"):
         raise LookupError("no rooted gateway host")
     names = {f.name for f in dataclasses.fields(GatewayRootConfig)}
-    kw = {k: v for k, v in o.items() if k in names and k not in _SKIP}
+    kw = {k: v for k, v in o.items() if k in names and k not in _SKIP and v is not None}
+    if isinstance(kw.get("subscribe_topics"), list):
+        kw["subscribe_topics"] = tuple(kw["subscribe_topics"])
     seeded = _seed_gateway_devices(o, providers)
     if seeded:
         kw["devices"] = seeded

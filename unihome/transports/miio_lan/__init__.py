@@ -23,9 +23,10 @@ _KWARGS = {"bind_host", "timeout", "max_timeout", "retries", "retry_delay", "max
 
 def create_transport(kind, bus, options=None, providers=None):
     """MIIO_LAN. Devices: ``options["devices"]`` (DeviceInfo or ``{did, ip, token, ...}`` dicts),
-    else every device with ip and token from ``providers.tokens.devices()``. Other keys:
-    MiioLanTransport keyword arguments."""
+    else every device with ip and token (or eligible token-only Wi-Fi device) from
+    ``providers.tokens.devices()``. Other keys: MiioLanTransport keyword arguments."""
     from unihome.core.types import DeviceInfo, TransportKind
+    from unihome.stack import _is_token_only_miio_candidate
 
     if TransportKind(kind) is not TransportKind.MIIO_LAN:
         raise ValueError(f"miio_lan cannot build {kind}")
@@ -36,11 +37,25 @@ def create_transport(kind, bus, options=None, providers=None):
     devices = []
     for d in raw or ():
         if isinstance(d, dict):
-            if not (d.get("did") and d.get("ip") and d.get("token")):
+            if not (d.get("did") and d.get("token")) or ("ip" not in d and d.get("ip") is not None):
                 continue
-            d = DeviceInfo(did=str(d["did"]), model=str(d.get("model", "")), name=str(d.get("name", "")),
-                           ip=str(d["ip"]), token=str(d["token"]), protocol="wifi")
-        if d.ip and d.token:
+            raw_ip = d.get("ip")
+            if raw_ip == "":
+                continue
+            d = DeviceInfo(
+                did=str(d["did"]),
+                model=str(d.get("model", "")),
+                name=str(d.get("name", "")),
+                ip=str(raw_ip) if raw_ip is not None else None,
+                token=str(d["token"]),
+                protocol=str(d.get("protocol") or "wifi"),
+                parent_did=d.get("parent_did"),
+                extra={
+                    k: v for k, v in d.items()
+                    if k not in ("did", "ip", "token", "model", "name", "protocol", "parent_did")
+                },
+            )
+        if (d.ip and d.token) or (d.ip is None and _is_token_only_miio_candidate(d)):
             devices.append(d)
     kw = {k: v for k, v in o.items() if k in _KWARGS}
     return MiioLanTransport(bus, devices, **kw)

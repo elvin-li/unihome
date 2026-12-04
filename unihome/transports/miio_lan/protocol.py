@@ -50,8 +50,8 @@ class HelloReply:
 
 def header16(did: int, stamp: int, length: int = HEADER_LEN) -> bytes:
     """First 16 header bytes of a data frame or a hello/probe reply (checksum not included)."""
-    return (MAGIC + length.to_bytes(2, "big") + b"\x00" * 4
-            + (did & 0xFFFFFFFF).to_bytes(4, "big") + (stamp & 0xFFFFFFFF).to_bytes(4, "big"))
+    return (MAGIC + length.to_bytes(2, "big")
+            + (did & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big") + (stamp & 0xFFFFFFFF).to_bytes(4, "big"))
 
 
 def parse_hello_reply(data: bytes) -> HelloReply | None:
@@ -62,7 +62,7 @@ def parse_hello_reply(data: bytes) -> HelloReply | None:
     length = int.from_bytes(data[2:4], "big")
     if length < HEADER_LEN or length > len(data):
         return None
-    did = int.from_bytes(data[8:12], "big")
+    did = int.from_bytes(data[4:12], "big")
     stamp = int.from_bytes(data[12:16], "big")
     checksum = bytes(data[16:32])
     return HelloReply(did=did, stamp=stamp, token_present=checksum not in (_FF16, _ZERO16))
@@ -141,7 +141,7 @@ class Codec:
             raise FrameError("empty payload")
         if self._checksum(bytes(frame[:16]), payload) != bytes(frame[16:32]):
             raise FrameError("checksum mismatch")
-        did = int.from_bytes(frame[8:12], "big")
+        did = int.from_bytes(frame[4:12], "big")
         stamp = int.from_bytes(frame[12:16], "big")
         return did, stamp, self.decrypt(payload)
 

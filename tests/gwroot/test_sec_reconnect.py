@@ -63,7 +63,7 @@ async def test_g1_lost_connection_marks_offline_then_recovers(bus):
     assert client.connects == 4  # initial + 2 failures + success
     assert t.health.connected and t.can_reach("lumi.a")
     assert avail[-1] == ("lumi.a", True, GR)
-    assert client.subscribed.count("zigbee/recv") == 2  # resubscribed
+    assert client.subscribed.count("zigbee/send") == 2  # resubscribed
     await t.stop()
 
 

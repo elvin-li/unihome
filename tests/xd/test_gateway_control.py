@@ -66,7 +66,7 @@ def test_plans_name_exactly_what_is_sent():
     p = plan("pair", GW)
     assert [s.payload for s in p.steps] == [
         {"cmd": "write", "did": "lumi.0", "params": [{"res_name": "8.0.2109", "value": 60}]}]
-    assert p.steps[0].target == "zigbee/send" and not p.needs_root_word
+    assert p.steps[0].target == "zigbee/recv" and not p.needs_root_word
     assert plan("pair_stop", GW).steps[0].payload["params"][0]["value"] == 0
     assert plan("pair", GW, seconds=999).steps[0].payload["params"][0]["value"] == 254
     r = plan("remove", GW, did=CHILD)
@@ -88,7 +88,7 @@ async def test_nothing_is_sent_without_dry_run_off_and_confirm():
     res = await t.control("pair", dry_run=False, confirm="remove")  # wrong confirm
     assert res["ran"] is False and b.sent == []
     res = await t.control("pair", dry_run=False, confirm="pair")
-    assert res["ran"] is True and b.sent == [("zigbee/send", res["plan"]["steps"][0]["payload"])]
+    assert res["ran"] is True and b.sent == [("zigbee/recv", res["plan"]["steps"][0]["payload"])]
 
 
 async def test_reboot_needs_root_word_and_a_shell():

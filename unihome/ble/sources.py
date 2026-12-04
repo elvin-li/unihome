@@ -122,22 +122,19 @@ class HaBluetoothSource:
                 mac = str(getattr(service_info, "address", "") or "")
                 rssi = getattr(service_info, "rssi", -75)
                 name = str(getattr(service_info, "name", "") or "")
+                sdata: dict[int, bytes] = {}
+                for k, v in svc.items():
+                    if k == 0xFE95 or "fe95" in str(k).lower():
+                        sdata[0xFE95] = bytes(v)
+                    else:
+                        u16 = BTHOME_UUID128_TO_16.get(str(k).lower())
+                        if u16 is not None:
+                            sdata[u16] = bytes(v)
                 adv = Advertisement(
                     mac=mac.upper() if is_mac(mac) else "",
-                    rssi=rssi if isinstance(rssi, int) else -75,
+                    rssi=rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else -75,
                     name=name,
-                    service_data={
-                        **(
-                            {0xFE95: bytes(svc[FE95_UUID128])}
-                            if FE95_UUID128 in svc
-                            else {}
-                        ),
-                        **{
-                            u16: bytes(v)
-                            for k, v in svc.items()
-                            if (u16 := BTHOME_UUID128_TO_16.get(str(k).lower())) is not None
-                        },
-                    },
+                    service_data=sdata,
                 )
                 self.adapter.ingest_advertisement(adv)
             except Exception:  # a bluetooth callback must never raise into HA
@@ -169,9 +166,9 @@ class HaBluetoothSource:
         return True
 
     def stop(self) -> None:
-        if self._unsub is not None:
-            self._unsub()
-            self._unsub = None
+        unsub, self._unsub = self._unsub, None
+        if unsub is not None:
+            unsub()
 
 
 def hub_node_id(did: str) -> str:

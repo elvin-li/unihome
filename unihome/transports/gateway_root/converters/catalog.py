@@ -190,10 +190,19 @@ class Catalog:
                 hit = self._by_model.get(int(model))
             if hit is None:
                 hit = self._by_alias.get(model)
-            if hit is None and model.startswith("lumi."):
+            if hit is None and model.startswith(("lumi.", "aqara.")):
                 base = re.sub(r"\.v\d+$", "", model)
                 if base != model:
                     hit = self._by_model.get(base) or self._by_alias.get(base)
+                if hit is None and model.endswith(".v1"):
+                    alt = model[:-3] + ".aq1"
+                    hit = self._by_model.get(alt) or self._by_alias.get(alt)
+                elif hit is None and model.endswith(".aq1"):
+                    for suffix in (".v1", ""):
+                        alt = model[:-4] + suffix
+                        hit = self._by_model.get(alt) or self._by_alias.get(alt)
+                        if hit is not None:
+                            break
         return hit
 
     def profile(self, model: str | int | None) -> Profile | None:
