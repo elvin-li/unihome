@@ -1903,11 +1903,26 @@ class UniHomeRuntime:
         seen: set[str] = set()
         excluded = self.excluded
         dids = [d for d in self.hub.devices if d not in excluded] if excluded else self.hub.devices
-        for name, t in self._router_transports():
+        router_trs = self._router_transports()
+        prefix_counts: dict[str, int] = {}
+        for _, tr in router_trs:
+            iid = str(getattr(getattr(tr, "health", None), "instance_id", "") or "")
+            pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
+            if pfx in ("haier", "zhonghong", "aqara"):
+                prefix_counts[pfx] = prefix_counts.get(pfx, 0) + 1
+        prefix_idx: dict[str, int] = {}
+        for name, t in router_trs:
             kind = sa.kind_str(t.kind)
             seen.add(kind)
             h = getattr(t, "health", None)
             d = decisions.get(kind, {})
+            iid = str(getattr(h, "instance_id", "") or "")
+            pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
+            if pfx in ("haier", "zhonghong", "aqara"):
+                prefix_idx[pfx] = prefix_idx.get(pfx, 0) + 1
+                label = f"{pfx}#{prefix_idx[pfx]}" if prefix_counts.get(pfx, 0) > 1 else pfx
+            else:
+                label = name
             try:
                 can_reach = t.can_reach
                 n = sum(1 for did in dids if can_reach(did))
@@ -1920,7 +1935,7 @@ class UniHomeRuntime:
             if connected and raw_state in ("", "idle"):
                 raw_state = "connected"
             rows.append({
-                "name": name, "label": name, "kind": kind,
+                "name": name, "label": label, "kind": kind,
                 "state": raw_state or ("connected" if connected else "idle"),
                 "connected": connected,
                 "rtt_ms": getattr(h, "rtt_ms_ewma", None),

@@ -590,7 +590,9 @@ async def _uss_session(
         cached_attrs: dict[str, Any] | None = None
         live_attrs: dict[str, Any] | None = None
         refused = False
+        auto_queried = outbound_epp is not None
         deadline = time.monotonic() + max(0.2, float(timeout))
+        passive_wait_until = min(deadline, time.monotonic() + 0.5)
 
         while True:
             while buf:
@@ -616,16 +618,33 @@ async def _uss_session(
                     elif cached_attrs is None:
                         cached_attrs = decoded
 
-            if live_attrs is not None:
+            if live_attrs is not None or (not auto_queried and cached_attrs is not None):
                 break
-            rem = deadline - time.monotonic()
+            now = time.monotonic()
+            rem = deadline - now
             if rem <= 0:
                 break
-            # After an outbound query/op, allow time for live MCU reply even if cached 0x06 arrived.
-            wait_s = min(rem, 0.3) if (cached_attrs is not None and outbound_epp is None) else rem
+            if not auto_queried and now >= passive_wait_until:
+                cae = build_cae_op_request(
+                    build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL),
+                    resolved_did,
+                    counter=op_counter,
+                )
+                ct = biz_encrypt(biz_sn, cae, local_key)
+                writer.write(
+                    encode_uss(
+                        INFO_BIZ, 0, ct, type_byte=speak, flag=FLAG_BIZ_ENCRYPTED, session=session
+                    )
+                )
+                await asyncio.wait_for(writer.drain(), timeout=rem)
+                auto_queried = True
+                continue
+            wait_s = rem if auto_queried else max(0.02, passive_wait_until - now)
             try:
                 chunk = await asyncio.wait_for(reader.read(4096), timeout=wait_s)
             except TimeoutError:
+                if not auto_queried:
+                    continue
                 break
             if not chunk:
                 break
@@ -655,7 +674,7 @@ async def uss_read_status(
     port: int = USS_PORT,
     timeout: float = 4.0,
     expected_version: int | None = None,
-    active_query: bool = True,
+    active_query: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Read live appliance attributes over Haier uSS v2 TCP 56800."""
     epp = build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL) if active_query else None

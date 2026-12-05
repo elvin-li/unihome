@@ -368,7 +368,10 @@ class HaierLanTransport(Transport):
         self._spec_loader = spec_loader
         self._clock = clock
         self._devs: dict[str, _HaierDev] = {}
+        first_cfg: HaierLanConfig | None = None
         for cfg in configs:
+            if first_cfg is None:
+                first_cfg = cfg
             did = f"haier:{cfg.mac or cfg.host}"
             prof = profile_for(cfg.model)
             info = DeviceInfo(
@@ -382,6 +385,8 @@ class HaierLanTransport(Transport):
                 extra={"manufacturer": "Haier"},
             )
             self._devs[did] = _HaierDev(info=info, cfg=cfg)
+        if first_cfg is not None:
+            self.health.instance_id = f"haier:{first_cfg.host}:{first_cfg.port}"
         self._started = False
 
     async def start(self) -> None:
@@ -438,7 +443,7 @@ class HaierLanTransport(Transport):
                         dev.cfg.mac = client._resolved_mac
                     self._record_rtt(
                         (self._clock() - t0) * 1000.0,
-                        alpha=1.0,
+                        alpha=0.3,
                         preserve_existing=False,
                         clock=self._clock,
                     )

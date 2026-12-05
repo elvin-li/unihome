@@ -1,16 +1,15 @@
 # UniHome
 
-本地优先、低延迟的小米 / MIoT 智能家居集成。一个集成、一个侧边栏页面、一次扫码完成设置。
+**本地优先、亚 5 毫秒响应**的小米 / MIoT 与多生态全屋智能 Home Assistant 集成。一个集成、一个原生侧边栏面板、一次扫码完成配置。
 
-Local-first, low-latency Xiaomi / MIoT control for Home Assistant. One integration, one sidebar panel, one QR scan to set up.
+Local-first, sub-5ms Home Assistant integration for Xiaomi / MIoT and multi-ecosystem smart homes. One integration, one sidebar panel, one QR scan to set up.
 
-## 特点 / Highlights
+## 核心亮点 / Highlights
 
-* **本地优先 / Local first**: 命令走最快且健康的路径,失败时自动切换。 Each command takes the fastest healthy path and falls back by itself.
-* **一次扫码 / One QR scan**: 用米家 App 扫码登录,设备和房间自动导入。 Scan with the Mi Home app; devices and rooms are imported.
-* **一个面板 / One panel**: 房间 -> 设备卡片，点击打开米家风格四合一详情与功能设置弹窗，每张卡片实时显示所走本地/云端链路及单次线速延迟。 Rooms, compact device cards, and a 4-tab Mi Home–style device detail & settings modal showing local/cloud path badges and per-RPC latency.
-* **无感切换 / Zero-hassle migration**: 兼容六大米家/Aqara 集成原样接管 `entity_id`，并支持 SHA-256 校验一键回滚。 Take over existing integrations while preserving `entity_id`s with SHA-256 verified rollback.
-* **不会自动改设备 / Never touches devices on its own**: 刷机类操作先展示计划,输入确认词后才执行。 Root plans are shown first and run only after you type the confirm word.
+* **本地多路选优 + 中枢直连**：聚合 `xiaomihub`、已 Root 网关、米家中枢（支持 `<5 ms` 内存直连 / SSH 隧道）、`miio LAN` 与云端兜底，自动按实时 `p50` 延迟选优切换。
+* **多生态零开销 & 大家电直连**：内置海尔 uSS v2（`TCP 56800`）、中弘 VRF 中央空调、ESPHome 无冲突实体接管，以及 Thread / Zigbee / Aqara / Matter / HomeKit / BLE / 国网与南网电费统计。
+* **米家同款四合一弹窗**：支持设备控制、功能设置（直调未启用实体高级参数）、状态日志、通用改名与分区。
+* **AI 控家与无感切换回滚**：内置自然语言控家与规则编译、小爱语音播报，以及兼容 6 大旧集成的 SHA-256 校验一键迁移/回滚助理。
 
-安装后在「设置 -> 设备与服务 -> 添加集成」里搜索 UniHome。
-After install, add it under Settings -> Devices & services -> Add integration -> UniHome.
+安装后在「设置 -> 设备与服务 -> 添加集成」搜索 **UniHome** 即可开始。
+After installation, go to **Settings -> Devices & services -> Add integration** and search for **UniHome**.

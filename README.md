@@ -1,209 +1,285 @@
 # UniHome
 
+[![Version](https://img.shields.io/github/v/release/elvin-li/unihome?style=flat-square&label=Release)](https://github.com/elvin-li/unihome/releases)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.7%2B-41BDF5?style=flat-square&logo=home-assistant)](https://www.home-assistant.io/)
+[![License](https://img.shields.io/badge/License-Personal%20Non--Commercial-orange?style=flat-square)](LICENSE)
+
 [中文](#中文) | [English](#english)
 
-![UniHome 设备页 / devices page](docs/ui/devices.png)
+> 下列界面截图均采自实际运行中的 Home Assistant 面板（`v0.1.41`），所有账号、IP、MAC、电表户号、供电单位与自定义接口地址均已做打码处理。
+>
+> All screenshots below are captured from a live Home Assistant `v0.1.41` panel with accounts, IPs, MACs, meter IDs, utility offices, and custom endpoints redacted.
+
+![UniHome 设备控制面板 / Devices View](docs/ui/devices.png)
 
 ---
 
 ## 中文
 
-本地优先、低延迟的小米 / MIoT 智能家居集成,适用于 Home Assistant。一个集成、一个侧边栏页面、一次扫码完成设置。
+**本地优先、亚 5 毫秒响应**的全屋智能与多生态 Home Assistant 集成。一个集成、一个原生侧边栏面板、一次扫码完成设置，在统一控制小米 / MIoT 全家桶的同时，零开销聚合海尔大家电直连、中弘中央空调、ESPHome 无感接管、Thread / Zigbee / Aqara / Matter / HomeKit / BLE、国网 / 南网用电统计以及内置 AI 控家与无感迁移能力。
 
-### 安装(HACS)
+### 目录
 
-1. HACS -> 右上角菜单 -> 自定义存储库,填 `https://github.com/elvin-li/unihome`,类型选 **集成 (Integration)**。
-2. 在 HACS 里搜索 UniHome,下载,重启 Home Assistant。
-3. 设置 -> 设备与服务 -> 添加集成 -> UniHome。
+* [核心能力一览](#核心能力一览)
+* [安装与一次扫码](#安装与一次扫码)
+* [本地优先多链路与硬件中枢直连](#本地优先多链路与硬件中枢直连)
+* [米家风格四合一弹窗与功能设置](#米家风格四合一弹窗与功能设置)
+* [多生态零开销中心与大家电本地直连](#多生态零开销中心与大家电本地直连)
+* [电网电费与能源面板直连](#电网电费与能源面板直连)
+* [内置 AI 控家、规则编译与小爱语音](#内置-ai-控家规则编译与小爱语音)
+* [无感切换助理与 SHA-256 一键回滚](#无感切换助理与-sha-256-一键回滚)
+* [实测性能与体积指标](#实测性能与体积指标)
+* [安全、文档与许可](#安全文档与许可)
 
-需要 Home Assistant 2024.7.0 或更新版本。手动安装:把发布页的 `unihome.zip` 解压到 `config/custom_components/unihome/`。
+### 核心能力一览
 
-### 一次扫码
+| 模块 | 核心特性 |
+| --- | --- |
+| **MIoT 多链路路由** | `xiaomihub`、已 Root 网关、米家中枢本地 TLS/SSH 直连、`miio LAN` 与云端兜底动态按 `p50` 延迟选优，自动熔断与故障转移 |
+| **硬件中枢快速直连** | 支持路由 SSH 内存转发或 SSH 隧道绕过外部 mTLS，实测本地中枢往返 **`~1–2 ms`**，不写入路由器闪存 |
+| **米家同款弹窗** | 单行紧凑设备卡片 + 四合一弹窗（**设备控制 / 功能设置 / 状态与日志 / 通用与网络**），不启用 HA 实体也能直调本地高级功能设置 |
+| **大家电与暖通本地直连** | 原生支持**海尔 uSS v2（`TCP 56800` + `UDP 7083`）**、**中弘中央空调 VRF** 与**绿米 Aqara 局域网**，毫秒级本地推送/直采 |
+| **ESPHome 无感接管** | 零开销 ESPHome 节点与 OTA 管理；禁用官方 ESPHome 后可原样无 `_2` 冲突无缝接管实体 ID |
+| **国网 / 南网用电统计** | 支持国家电网 95598 与南方电网多户号管理、阶梯与尖峰平谷分时电价、自动写入 HA 能源统计源 |
+| **AI 控家与小爱语音** | 支持 OpenAI / Ollama / 兼容接口自然语言控家、规则编译为本地 HA 自动化，支持小爱音箱上下文播报 |
+| **无感切换与一键回滚** | 自动匹配 6 大常见小米/网关集成，全量审计 `!include` 拆分 YAML 与看板引用，SHA-256 快照保护一键回滚 |
 
-1. 在配置流里选择模式(云端 + 本地,或仅本地),完成添加。
-2. 打开侧边栏的 UniHome,进入「云账号」页,选好服务器区域(默认 `cn`),页面会显示二维码。
-3. 用米家 App 扫码。设备列表、房间(同步为 HA 区域)、miio token、蓝牙密钥、中枢证书都会自动取得,不需要手动输入任何 token。
+### 安装与一次扫码
 
-![扫码登录 / QR login](docs/ui/cloud-qr.png)
+#### HACS 安装（推荐）
 
-扫码无法使用时,同一页有「在新窗口打开登录页」的备用入口。
+1. 打开 Home Assistant 中的 **HACS** -> 右上角菜单 -> **自定义存储库**，添加 `https://github.com/elvin-li/unihome`，类别选择 **集成 (Integration)**。
+2. 在 HACS 中搜索 **UniHome** 并下载，重启 Home Assistant。
+3. 进入 **设置 -> 设备与服务 -> 添加集成 -> UniHome**（需要 Home Assistant 2024.7.0 或更高版本）。
 
-### 哪些在本地运行
+> 手动安装：从 [GitHub Releases](https://github.com/elvin-li/unihome/releases) 下载 `unihome.zip`，解压至 `config/custom_components/unihome/` 后重启即可。
 
-登录只在设置时需要联网。设备控制按下面的顺序选最快且健康的路径,失败时自动切换到下一条:
+#### 一次扫码自动配置
 
-| 顺序 | 路径 | 是否本地 |
+1. 添加集成时选择运行模式（**云端 + 本地** 或 **仅本地**）。
+2. 打开侧边栏 **UniHome -> 高级 -> 云账号**，确认服务器区域（默认 `cn`），用 **米家 App** 扫描二维码。
+3. 设备列表、家庭与房间（自动同步 HA 区域）、`miio token`、蓝牙密钥与中枢证书全部自动获取；扫码不可用时可直接使用同页 OAuth 授权入口。
+
+![扫码登录](docs/ui/cloud-qr.png)
+
+### 本地优先多链路与硬件中枢直连
+
+云端账号仅在首次同步设备与密钥时使用，日常控制按健康状态与实时 `p50` 延迟在全路径中择优并自动退避切换，同时根据导入筛选实时取消无关设备底层 MQTT 订阅。
+
+| 优先级 | 链路标识 | 接入方式 | 运行位置 |
+| --- | --- | --- | --- |
+| 1 | `本地中枢服务`（`xiaomihub`） | 局域网本地备用中枢 / Link-TCP / BLE Mesh 2.0 | 本地（~1–2 ms） |
+| 2 | `多模网关本地`（`gateway_root`） | 已 Root 网关 / 路由器内部 MQTT 与 Zigbee/BLE 转换 | 本地（<10 ms） |
+| 3 | `米家中枢网关`（`central_mips`） | 中枢本地直连（内存转发 `/ SSH 隧道 / mTLS`） | 本地（~1–5 ms） |
+| 4 | `局域网直连` / `海尔本地直连` / `中弘空调网关` | `miio` UDP 批量直连、海尔 uSS v2（56800）、中弘 VRF 协议 | 本地局域网 |
+| 5 | `米家云端推送` / `米家云端轮询` | `cloud_mqtt` 自动待命推送与 `cloud_http` 兜底请求 | 云端兜底 |
+
+![链路健康总览](docs/ui/overview.png)
+
+在「**高级 -> 网关与中枢**」页面中，具备路由器 SSH 权限的用户可一键开启 **硬件中枢快速直连**（纯内存转发 `<5 ms` 或免配置 SSH 隧道，不改写路由器闪存），绕过外部 mTLS 握手开销，同时支持无 SSH 手动填写中枢 IP。
+
+![网关与中枢配置](docs/ui/hubs.png)
+
+### 米家风格四合一弹窗与功能设置
+
+设备列表页支持**全部 / 本地 / 云端 / 离线**筛选、房间与设备类型标签页，支持深色模式与中英文无缝切换。点击任意设备卡片可打开四合一详情弹窗：
+
+* **设备控制**：覆盖灯具场景/亮度/色温调节、空调/除湿机/热水器温控与模式、童锁与上下电默认状态、小爱语音交互与快捷控制。
+* **功能设置**：即使对应配置实体尚未在 HA 中启用，仍可通过本地 MIoT RPC 直接读写提示音、指示灯、屏幕亮度、自定义动作与规格定制规则。
+* **状态与日志 / 通用与网络**：实时查看传感器、故障告警、DID、型号链接与绑定路径，并支持行内改名与房间同步至 HA 注册表。
+
+| 设备控制页 | 功能设置页 |
+| :---: | :---: |
+| ![设备控制弹窗](docs/ui/device-dialog.png) | ![功能设置页](docs/ui/device-settings.png) |
+
+### 多生态零开销中心与大家电本地直连
+
+「**多生态**」页采用零常驻开销架构——所有外部生态（Thread/OTBR、Zigbee ZHA/Z2M/deCONZ、Aqara 原生协议、Matter、HomeKit 本地控制、BLE/BTHome、安防摄像头流预览、ESPHome、大家电）均直接复用 HA 内存状态表，仅在手动点击「探测」时发起单次校验：
+
+* **海尔 / 卡萨帝大家电本地直连（uSS v2）**：完整实现 `TCP 56800` uSS v2 双向加密协议（`0xEA60` 会话握手 + `MD5(localKey)` AES-128-CBC 加解密 + `EPP 0xFFFF` 位域编解码）、`UDP 7083 UDISCOVERY_UWT` 免密钥发现与 `gw.haier.net` 中国区 `devLocalkey` 拉取；被动推送优先，热态读取延迟低至 **`~100 ms`** 级（如 `LHPA200-1.0HU1` 空气能热水器全属性本地读写）。
+* **中弘中央空调 VRF（`TCP/UDP`）**：局域网本地实时推送与多联机内机控制，往返 **`~1 ms`**，与海尔直连等平台并在「链路健康」页独立展示协议名称与延迟曲线。
+* **ESPHome 零开销管理与无缝接管**：扫描 YAML / OTA 升级与状态同步；停用官方 ESPHome 集成时可避让卸载窗口期，无 `_2` 冲突原样继承实体 ID（如 `number.*` / `sensor.*`）。
+
+![多生态零开销中心](docs/ui/ecosystems.png)
+
+### 电网电费与能源面板直连
+
+内置国家电网（95598）与南方电网（CSG，支持扫码与短信登录）账单同步器，适配多户号并列卡片与折叠式**电价与实体详情**（2 列尖/峰/平/谷分时电价、当前阶梯、余额与月末预估），并自动写入 Home Assistant 官方「能源」面板统计源。
+
+![电网电费与能源统计](docs/ui/energy.png)
+
+### 内置 AI 控家、规则编译与小爱语音
+
+支持对接本地（如 Ollama / 本地 OpenAI 兼容服务端）或云端大模型：
+
+* **自然语言即时控家**：预览执行计划、只读上下文裁剪，风险操作必须显式二次确认，支持随时一键急停。
+* **规则编译为本地自动化**：将自然语言条件句编译为纯本地 Home Assistant 自动化规则，日常执行不消耗大模型 token。
+* **小爱语音播报桥**：支持基于事件或 AI 回复定向播报到指定小爱音箱，兼容静音指令模式。
+
+![AI 控家与语音播报](docs/ui/ai.png)
+
+### 无感切换助理与 SHA-256 一键回滚
+
+针对已接入 `xiaomi_home`、`xiaomi_miot`、`xiaomi_miio`、`xiaomi_ble`、`aqara_gateway` 或 `xiaomi_gateway3` 的现有环境，可在「**高级 -> 切换助理**」或离线 CLI `unihome migrate` 中安全迁移：
+
+* 自动匹配原有 `entity_id` 并完整迁移区域、标签、别名、自定义名称、图标与显示选项；严格保护第三方集成实体不被误覆盖。
+* 扫描 `!include` 拆分 YAML（`automations` / `scripts` / `scenes`）与 Lovelace 看板中的实体引用影响，支持先预演再执行。
+* 每次迁移自动生成带 **SHA-256 校验**的注册表/配置快照，支持导出/导入备份并在任意时刻一键无损回滚。
+
+![无感切换助理](docs/ui/migrate.png)
+
+### 深色模式与移动端适配
+
+面板严格沿用 Home Assistant CSS 主题变量与容器查询，桌面深色模式及手机端（如 Companion App `390px` 窄屏）均具备自适应卡片布局、安全区边距与平滑响应体验。
+
+| 桌面深色 / 英文界面 | 移动端窄屏自适应 |
+| :---: | :---: |
+| ![深色英文界面](docs/ui/devices-dark-en.png) | ![移动端深色界面](docs/ui/mobile-dark.png) |
+
+### 实测性能与体积指标
+
+基于仓库内基准门禁 `python -m bench.gate`（`44` 项全过）及发布包实测数据：
+
+* **冷启动导入与内存占用**：核心模块冷导入 `~34.3 ms`；`500` 台设备 / `2,500` 实体静默常驻内存（RSS）约 **`55.5 MB`**。
+* **端到端扇出与页面渲染**：500 实体事件端到端 `p99` 延迟 **`~1.5 ms`**；前端首次渲染 `~11.7 ms`，HA 状态变更局部刷新 **`~0.4 ms`**。
+* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~52.8 KB`**；内置 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`）仅 `43.3 KB`（压缩率 `-90.3%`），内置 15,000+ MIoT 机型词典；完整发布包 `unihome.zip` 约 **`1.53 MB`**。
+* **全量测试覆盖**：`3,920+` 项自动化单元与集成测试、`ruff` 静态检查与实时 HA 零阻塞告警校验。
+
+### 安全、文档与许可
+
+#### 安全原则
+
+* **Root 操作显式确认**：绝不会后台自动 Root 网关，所有操作必须先生成演练计划并手动输入确认词才会执行。
+* **零网络侵扰**：UniHome 不会在局域网广播 mDNS 伪装小米中枢，不抢占原生主中枢地位。
+* **全链路凭据脱敏**：所有日志、诊断包与前端快照自动遮蔽 `token`、密码、`localKey` 与蓝牙 `bindkey`。
+
+#### 更多文档
+
+* [系统架构](docs/ARCHITECTURE.md) · [面板设计](docs/ui.md) · [性能优化记录](docs/perf.md)
+* [与 XiaoMi/ha_xiaomi_home 对比](docs/VS_XIAOMI_HOME.md) · [功能对齐清单](docs/PARITY.md)
+* [完整更新日志](CHANGELOG.md) · [问题反馈 Issues](https://github.com/elvin-li/unihome/issues)
+
+#### 来源与许可
+
+| 来源 / 参考项目 | UniHome 使用/借鉴部分 | 许可方式 |
 | --- | --- | --- |
-| 1 | xiaomihub 直连(局域网 MQTT) | 本地 |
-| 2 | 已 root 的网关 / 路由器中枢 | 本地 |
-| 3 | 米家中枢网关本地 TLS 链路 | 本地 |
-| 4 | miio 局域网(UDP,批量读取) | 本地 |
-| 5 | 云端推送,然后云端请求 | 云端,作为最后的退路 |
+| [AlexxIT/XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3) | Root 网关接入、Zigbee/BLE/Mesh 解码库 | MIT（部分源码位于 `third_party/xg3/`） |
+| [al-one/hass-xiaomi-miot](https://github.com/al-one/hass-xiaomi-miot) | MIoT Spec 映射与自定义规则 | Apache-2.0（部分源码位于 `third_party/miot/`） |
+| [XiaoMi/ha_xiaomi_home](https://github.com/XiaoMi/ha_xiaomi_home) | 云端 OAuth、云端 MQTT 与中枢本地链路协议规范 | 净室实现，未复制源码 |
+| [enapt/haismart-local](https://github.com/enapt/haismart-local) / [heyuhang0/haier-local](https://github.com/heyuhang0/haier-local) | 海尔 uSS v2 / UDISCOVERY / `devLocalkey` 协议规范参考 | MIT 协议参考，净室重写于 `unihome/platforms/haier/` |
+| [elvin-li/xiaomihub](https://github.com/elvin-li/xiaomihub) | 本地备用中枢与 BLE / Mesh 2.0 网关联动 | 自有 |
 
-每张设备卡片采用单行紧凑布局，直接展示亮度滑条、快捷图标按钮、当前链路和 p50 延迟；点击卡片即可打开**全面对标米家 App 的四合一原生弹窗**。
-
-![设备详情与功能设置 / Device detail & settings](docs/ui/device-dialog.png)
-
-### 设备详情弹窗与功能设置（v0.1.10–v0.1.13）
-
-* **四合一控制与状态中心**：设备控制（灯具动态光球/四大场景/色温光谱/彩光色盘、空调/风扇拨盘、窗帘开合动画、多键立式开关、小爱语音/静默指令工坊）、功能设置、状态与日志（Bento 实时看板 + 折叠未启用扩展项）、通用与网络（行内改名与分配房间，实时同步 HA 注册表）。
-* **米家同款「功能设置」**：统一收纳上电状态、指示灯、童锁、延时、灵敏度、转无线开关等高级配置；即使对应实体未在 HA 启用，仍可通过本地 MIoT 直连读写，或一键在 HA 中启用。
-* **中文化与丝滑体验**：链路名、状态、选项枚举全面中文化并保留原始 HA 服务键值，列表与弹窗均支持无跳变平滑更新与滚动位置保活。
-
-![功能设置标签页 / Function settings](docs/ui/device-settings.png)
-
-![总览 / overview](docs/ui/overview.png)
-
-### 无感切换助理与一键回滚
-
-已通过 `xiaomi_home`、`xiaomi_miot`、`xiaomi_miio`、`xiaomi_ble`、`aqara_gateway` 或 `xiaomi_gateway3` 部署了大量实体的用户，可使用内置 **切换助理（Migrate 标签页）** 或离线 CLI `unihome migrate` 一键无感接管：
-
-* **全量扫描匹配**：按 DID / BLE ID / MAC / MIoT 规格自动匹配设备与实体，区分同域精确移交、跨域提醒及 `!include*` 拆分 YAML（`automations` / `scripts` / `scenes`）与 Lovelace 看板引用影响，支持 Dry-Run 预演与幂等防重。
-* **零破坏保留**：原样接管原有 `entity_id`，并完整迁移区域、标签、别名、自定义名称、图标及选项，且严格保护第三方集成实体不被覆盖。
-* **SHA-256 校验快照与一键无损回滚**：切换前自动保存注册表与配置条目快照；支持导出/导入/验证并一键回滚恢复原状。
-* **双模式运行**：侧边栏面板一键操作、HA 服务（`unihome.migrate_takeover` / `unihome.migrate_restore`），或停用 HA 时直接离线运行 `unihome migrate scan|backup|apply|restore`。
-
-![切换助理 / Migration assistant](docs/ui/migrate.png)
-
-### 多路并行选优、硬件快速直连与多生态聚合
-
-* **硬件中枢快速直连（<5ms）与精准线速延迟**：具备路由器 SSH 权限时，面板支持切换「局域网直连（内存转发，不写闪存）」与「SSH 隧道」绕过外部 mTLS（见「网关与中枢」页）；`Hub.refresh()` 自动跳过未启用扩展寄存器，精准测量单次 RPC 线速延迟（蓝牙 Mesh 开关/传感器中位数 `~5–8ms`），收紧休眠 BLE 设备超时（`1.2s`）并隔离 `-10006` 超时统计。
-* **自动云端待命与全链路过滤静默**：本地登录态就绪时自动待命 `cloud_mqtt`/`cloud_http` 兜底，防止慢推送链路反向抢占高速本地中枢；针对只读/不可达等 MIoT 错误码自动故障切换、并发写去重、多中枢独立熔断与证书指纹固定；被导入筛选排除的设备同步取消底层 MQTT 订阅并在全面板静默。
-* **多生态零开销中心 & 完整 HA 集成**：统一聚合 Thread/OTBR、Zigbee（ZHA / Z2M / deCONZ）、Aqara、Matter、HomeKit、BLE、ESPHome、摄像头一键流预览、大家电与国家电网 95598 用电统计；内置 15,185 款 MIoT 机型词典、安全脱敏诊断（`diagnostics`）与设备事件触发器（`device_trigger`）。
-
-![硬件中枢快速直连 / Hub fast-link](docs/ui/hubs.png)
-
-![多生态中心 / Ecosystems hub](docs/ui/ecosystems.png)
-
-### 安全
-
-* 对设备 root 不会自动进行。面板先展示完整计划,输入确认词后才执行。
-* UniHome 不会在局域网里自称中枢,不会发起 mDNS 宣告。
-* 日志里的 token 和密钥会被遮盖,蓝牙密钥在面板里不显示。
-
-### 更多文档
-
-* [架构](docs/ARCHITECTURE.md)、[面板](docs/ui.md)、[性能](docs/perf.md)
-* [与 XiaoMi/ha_xiaomi_home 的对比](docs/VS_XIAOMI_HOME.md)、[功能对照](docs/PARITY.md)
-* [更新日志](CHANGELOG.md)
-* 问题反馈: <https://github.com/elvin-li/unihome/issues>
-
-### 来源与许可
-
-UniHome 融合三个项目的思路和我们自己的本地中枢工作:
-
-| 来源 | UniHome 使用的部分 | 许可处理 |
-| --- | --- | --- |
-| [AlexxIT/XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3) | root 网关接入,Zigbee/BLE/Mesh 解码 | MIT,部分代码在 `third_party/xg3/` |
-| [al-one/hass-xiaomi-miot](https://github.com/al-one/hass-xiaomi-miot) | MIoT spec 到实体的映射,miio 局域网,云端 | Apache-2.0,部分代码在 `third_party/miot/` |
-| [XiaoMi/ha_xiaomi_home](https://github.com/XiaoMi/ha_xiaomi_home) | 云端 OAuth、云端 MQTT、中枢本地链路的协议事实 | 净室实现,没有复制代码 |
-| [elvin-li/xiaomihub](https://github.com/elvin-li/xiaomihub) | 本地备用中枢,BLE / Mesh 2.0 网关 | 自有 |
-
-代码许可: 保留所有权利，仅限个人非商业使用，未经授权禁止复制、修改、再分发或商用（详见 [LICENSE](LICENSE)）；`third_party/` 下的第三方组件沿用其原开源协议。
-
-### 上游同步
-
-`scripts/upstream_sync.py` 对比每个上游与上次同步的提交(`third_party/UPSTREAMS.json`)。每日的 GitHub Action 在被关注的文件变化时开 issue。
+**许可协议**：本项目保留所有权利，仅限个人非商业使用，未经授权禁止复制、修改、再分发或商业使用（详见 [LICENSE](LICENSE)）；`third_party/` 目录下的第三方组件沿用其原开源许可。
 
 ---
 
 ## English
 
-Local-first, low-latency Xiaomi / MIoT control for Home Assistant. One integration, one sidebar panel, one QR scan to set up.
+Local-first, sub-5ms Home Assistant integration for **Xiaomi / MIoT** and multi-ecosystem devices. One integration, one native sidebar panel, one QR scan to set up—combining fast Xiaomi local hub/LAN routing with direct local control for **Haier uSS v2** appliances, **ZhongHong VRF** HVAC, zero-overhead **ESPHome** takeover, **SGCC / CSG grid energy**, **built-in AI control**, and **SHA-256 verified migration**.
 
-### Install (HACS)
+### Key Features
 
-1. HACS -> top-right menu -> Custom repositories. Add `https://github.com/elvin-li/unihome` with type **Integration**.
-2. Search for UniHome in HACS, download it, restart Home Assistant.
-3. Settings -> Devices & services -> Add integration -> UniHome.
+| Area | Highlights |
+| --- | --- |
+| **Multi-Path MIoT Router** | Dynamically picks the lowest `p50` healthy route across `xiaomihub`, rooted gateways, Xiaomi central hubs, `miio LAN`, and cloud standby with per-path circuit breakers |
+| **Sub-5ms Central Fast-Link** | Router SSH RAM relay (`<5 ms`) or zero-config SSH tunnel to bypass external mTLS without writing to router flash |
+| **4-Tab Mi Home Device Modal** | Compact single-row cards opening a 4-tab dialog (**Control / Function Settings / Status & Logs / General & Network**) with local RPC control even for disabled HA entities |
+| **Local Appliances & HVAC** | Clean-room **Haier uSS v2 (`TCP 56800` + `UDP 7083`)**, **ZhongHong VRF**, and **Aqara LAN** transports with labeled health metrics |
+| **ESPHome Seamless Takeover** | Zero-overhead ESPHome node/OTA management plus race-free entity ID handover (no `_2` suffixes when disabling official ESPHome) |
+| **Grid Energy Dashboard** | Multi-account **SGCC 95598** & **CSG** billing/TOU tariff sync feeding Home Assistant's native Energy statistics |
+| **Built-in AI & XiaoAI Bridge** | Natural-language control with explicit risk confirmation, deterministic local HA rule compilation, and contextual TTS via XiaoAI speakers |
+| **Zero-Hassle Migration** | Matches devices/entities from 6 legacy Xiaomi/Aqara integrations, audits split YAML & dashboards, and creates SHA-256 snapshots for lossless rollback |
 
-Requires Home Assistant 2024.7.0 or newer. Manual install: unzip `unihome.zip` from the release page into `config/custom_components/unihome/`.
+### Installation & One-QR Setup
 
-### One QR scan
+#### Via HACS (Recommended)
 
-1. Pick the mode in the config flow (cloud plus local, or local only) and finish adding the integration.
-2. Open UniHome in the sidebar and go to the Cloud account page. Choose the server region (default `cn`); the page shows a QR code.
-3. Scan it with the Mi Home app. The device list, rooms (synced as HA areas), miio tokens, BLE keys and central hub certificates are fetched for you. You never type a token.
+1. In Home Assistant **HACS** -> top-right menu -> **Custom repositories**, add `https://github.com/elvin-li/unihome` as **Integration**.
+2. Search **UniHome**, download it, and restart Home Assistant (Home Assistant 2024.7.0 or newer required).
+3. Go to **Settings -> Devices & services -> Add integration -> UniHome**.
 
-![QR login](docs/ui/cloud-qr.png)
+> Manual install: extract `unihome.zip` from [GitHub Releases](https://github.com/elvin-li/unihome/releases) into `config/custom_components/unihome/` and restart HA.
 
-If scanning does not work, the same page has an "open the login page in a new window" fallback.
+#### One QR Code Scan
 
-### What runs locally
+1. Choose **Cloud + Local** or **Local only** during config flow.
+2. Open **UniHome -> Advanced -> Cloud account** in the sidebar, pick your region (default `cn`), and scan the QR code with the **Mi Home** app (OAuth URL fallback is also provided).
+3. Devices, rooms (synced as HA areas), `miio` tokens, BLE bindkeys, and central hub certificates are imported automatically without manual token extraction.
 
-Only the login needs the internet, and only during setup. Device control picks the fastest healthy path and moves to the next one when a path fails:
+![QR Login](docs/ui/cloud-qr.png)
 
-| Order | Path | Local? |
+### Local-First Routing & Central Hub Fast-Link
+
+The cloud account is only required during onboarding and optional standby failover. Runtime control selects the fastest healthy local path automatically and unsubscribes excluded devices from upstream transports immediately.
+
+| Priority | Path Label | Transport | Scope |
+| --- | --- | --- | --- |
+| 1 | `xiaomihub` | Local standby hub / Link-TCP / BLE Mesh 2.0 | Local (~1–2 ms) |
+| 2 | `gateway_root` | Rooted Xiaomi gateway / router internal MQTT & Zigbee/BLE | Local (<10 ms) |
+| 3 | `central_mips` | Xiaomi central hub local link (RAM relay / SSH tunnel / mTLS) | Local (~1–5 ms) |
+| 4 | `miio_lan` / `haier` / `zhonghong` | Batched `miio` UDP, Haier uSS v2 (56800), ZhongHong VRF LAN | Local LAN |
+| 5 | `cloud_mqtt` / `cloud_http` | Authenticated cloud push standby & HTTP fallback | Cloud fallback |
+
+![Path Health Overview](docs/ui/overview.png)
+
+Under **Advanced -> Hubs & Gateways**, users with router SSH access can switch between pure-RAM **LAN Direct (`<5 ms`)** and **SSH Tunneling** without touching router flash.
+
+![Hubs & Central Fast-Link](docs/ui/hubs.png)
+
+### 4-Tab Device Modal & Function Settings
+
+| Device Control | Function Settings |
+| :---: | :---: |
+| ![Device Control Modal](docs/ui/device-dialog.png) | ![Function Settings Tab](docs/ui/device-settings.png) |
+
+### Multi-Ecosystem Hub & Local Appliances
+
+The **Ecosystems** hub reuses Home Assistant's in-memory registries with zero background polling overhead (on-demand 2.5s probes only when triggered):
+
+* **Haier Local Direct (`uSS v2`)**: Implements `TCP 56800` uSS v2 sessions, `MD5(localKey)` AES-128-CBC biz framing, `EPP 0xFFFF` bitfield decoding/commands, `UDP 7083 UDISCOVERY_UWT`, and China `gw.haier.net` `devLocalkey` retrieval with passive-first fast status reads.
+* **ZhongHong VRF HVAC**: Sub-millisecond LAN push and climate entity mapping displayed cleanly in the path health card.
+* **ESPHome, Thread/OTBR, Zigbee (ZHA/Z2M/deCONZ), Aqara, Matter, HomeKit, BLE & Cameras**: Unified management with race-free entity ID adoption from official ESPHome configs.
+
+![Multi-Ecosystem Hub](docs/ui/ecosystems.png)
+
+### Grid Energy, AI Control & Seamless Migration
+
+| SGCC / CSG Energy Dashboard | Built-in AI Control & Voice |
+| :---: | :---: |
+| ![Grid Energy View](docs/ui/energy.png) | ![AI Control View](docs/ui/ai.png) |
+
+Already using `xiaomi_home`, `xiaomi_miot`, `xiaomi_miio`, `xiaomi_ble`, `aqara_gateway`, or `xiaomi_gateway3`? Open **Advanced -> Migrate** (or run offline `unihome migrate`) to scan entities, audit split `!include` YAML and Lovelace dashboard references, preserve existing `entity_id`s and metadata, and create **SHA-256 verified** snapshots for one-click rollback:
+
+![Migration Assistant](docs/ui/migrate.png)
+
+Dark mode and mobile layouts follow Home Assistant theme variables and container queries out of the box:
+
+| Desktop Dark (English) | Mobile Dark (`390px`) |
+| :---: | :---: |
+| ![Desktop Dark English](docs/ui/devices-dark-en.png) | ![Mobile Dark](docs/ui/mobile-dark.png) |
+
+### Verified Performance & Footprint
+
+Measured via `python -m bench.gate` (`44/44` gates passing):
+
+* **Startup & Memory**: `startup.imports_ms ~34.3 ms`; `500` devices / `2,500` entities idle RSS **`~55.5 MB`**.
+* **Latency & Rendering**: `500`-entity fanout `p99 ~1.5 ms`; panel first render `~11.7 ms`; incremental HA state update **`~0.4 ms`**.
+* **Compact Bundle**: Core UI bundle gzip-9 **`~52.8 KB`**; compressed Zigbee/BLE/Mesh catalog `43.3 KB` (`-90.3%`); full `unihome.zip` release package **`~1.53 MB`** with 15,000+ bundled MIoT models and `3,920+` automated tests.
+
+### Safety, Docs & License
+
+* **Explicit Confirmation for Rooting**: Device rooting never runs automatically; plans are previewed first and require typing a confirm word.
+* **No Network Impersonation**: UniHome never advertises itself via mDNS as a Xiaomi hub.
+* **Credential Redaction**: Logs, diagnostics, and UI outputs strip tokens, keys, passwords, and BLE bindkeys.
+
+Documentation: [Architecture](docs/ARCHITECTURE.md) · [Panel Spec](docs/ui.md) · [Performance](docs/perf.md) · [vs `ha_xiaomi_home`](docs/VS_XIAOMI_HOME.md) · [Feature Parity](docs/PARITY.md) · [Changelog](CHANGELOG.md)
+
+| Upstream / Reference | Usage in UniHome | License |
 | --- | --- | --- |
-| 1 | xiaomihub direct link (LAN MQTT) | local |
-| 2 | rooted gateway or router hub | local |
-| 3 | central hub local TLS link | local |
-| 4 | miio LAN (UDP, batched reads) | local |
-| 5 | cloud push, then cloud request | cloud, last resort |
+| [AlexxIT/XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3) | Rooted gateway & Zigbee/BLE/Mesh converters | MIT (`third_party/xg3/`) |
+| [al-one/hass-xiaomi-miot](https://github.com/al-one/hass-xiaomi-miot) | MIoT spec & customize mapping | Apache-2.0 (`third_party/miot/`) |
+| [XiaoMi/ha_xiaomi_home](https://github.com/XiaoMi/ha_xiaomi_home) | Cloud OAuth/MQTT & central hub protocol specs | Clean-room; no code copied |
+| [enapt/haismart-local](https://github.com/enapt/haismart-local) / [heyuhang0/haier-local](https://github.com/heyuhang0/haier-local) | Haier uSS v2 / UDISCOVERY / `devLocalkey` protocol specs | MIT protocol reference; clean-room in `unihome/platforms/haier/` |
+| [elvin-li/xiaomihub](https://github.com/elvin-li/xiaomihub) | Local standby hub & BLE/Mesh 2.0 | Author's own |
 
-Each device card uses a compact single-row layout with inline brightness sliders, quick icon buttons, the active path and p50 latency. Clicking any card opens a **4-tab Mi Home–style Device Detail & Settings modal**.
-
-![Device detail & settings](docs/ui/device-dialog.png)
-
-### Device Detail Modal & Function Settings (v0.1.10–v0.1.13)
-
-* **4-Tab Control & Telemetry Dialog**: **Control** (glowing light orb, 4 scenes, Kelvin/RGB swatches, climate/fan dials, dual-panel curtain animation, multi-gang wall paddles, XiaoAI speaker TTS & command studio), **Function Settings**, **Status & Logs** (Bento sensor grid + folded disabled extensions), and **General & Network** (inline HA name & room sync, route pinning).
-* **Mi Home Function Settings**: Power-on state, LED indicator, child lock, delay-off, radar sensitivity, and flex/wireless mode stay controllable via direct local MIoT RPC even when disabled in HA—or enable any entity in one click.
-* **Zero Scroll-Jump & Full Localization**: Equality-guarded DOM updates preserve scroll offsets while displaying clean localized transport labels, entity states, and options without mutating HA service option values.
-
-![Overview](docs/ui/overview.png)
-
-### Seamless Migration & Rollback Assistant
-
-Already invested in `xiaomi_home`, `xiaomi_miot`, `xiaomi_miio`, `xiaomi_ble`, `aqara_gateway`, or `xiaomi_gateway3`? Use the built-in **Migrate tab** or offline CLI `unihome migrate` for seamless zero-hassle cutover:
-
-* **Full Registry & Split-YAML Scan**: Automatically matches devices and entities by DID / BLE ID / MAC / MIoT spec, flags cross-domain changes, audits `!include*` split YAML (`automations` / `scripts` / `scenes`) and Lovelace dashboard references with Dry-Run previews, and stays idempotent on repeat runs.
-* **Entity & Conflict Protection**: Hands over original `entity_id`s alongside areas, labels, aliases, custom names, icons, and entity options while safeguarding third-party entities from unintended overwrites.
-* **SHA-256 Verified Backups & One-Click Rollback**: Snapshots registries and config entries before every apply, with export/import verification and lossless restore.
-* **Panel, HA Services & Offline CLI**: Run from the sidebar panel, HA services (`unihome.migrate_takeover` / `unihome.migrate_restore`), or standalone `unihome migrate scan|backup|apply|restore`.
-
-![Migration assistant](docs/ui/migrate.png)
-
-### Multi-Path Routing Optimization & Multi-Ecosystem Hub
-
-* **Hardware Central Hub Fast-Link (<5ms) & Accurate Wire RTT**: Toggle between RAM-only LAN Direct and SSH Tunneling to bypass external mTLS overhead without writing to router flash; `Hub.refresh()` skips disabled vendor registers, measures per-RPC wire RTT (~5–8 ms median across BLE Mesh switches/sensors), tightens sleepy-BLE timeouts (`1.2s`), and isolates `-10006` hub timeouts from latency averages.
-* **Automatic Cloud Standby & Complete Filter Isolation**: Automatically enables `cloud_mqtt`/`cloud_http` standby failover when authenticated, prevents slower push paths from overtaking faster local hubs, runs per-hub breakers with cert pinning, and unsubscribes excluded devices from transport MQTT subscriptions.
-* **Zero-Overhead Multi-Ecosystem Hub & HA Parity**: Aggregates Thread/OTBR, Zigbee (ZHA / Z2M / deCONZ), Aqara, Matter, HomeKit, BLE, ESPHome, camera streaming, appliances, and SGCC 95598 energy stats alongside 15,185 bundled MIoT models, redacted HA diagnostics, and device automation triggers.
-
-![Hub fast-link](docs/ui/hubs.png)
-
-![Ecosystems hub](docs/ui/ecosystems.png)
-
-Dark theme and phones are supported:
-
-![Dark theme, English](docs/ui/devices-dark-en.png)
-
-### Safety
-
-* Rooting a device never runs automatically. The panel shows the full plan first and runs it only after you type the confirm word.
-* UniHome never announces itself as a hub on your network and sends no mDNS advertisements.
-* Tokens and keys are masked in logs, and BLE keys are never shown in the panel.
-
-### More documentation
-
-* [Architecture](docs/ARCHITECTURE.md), [panel](docs/ui.md), [performance](docs/perf.md)
-* [Comparison with XiaoMi/ha_xiaomi_home](docs/VS_XIAOMI_HOME.md), [feature parity](docs/PARITY.md)
-* [Changelog](CHANGELOG.md)
-* Issues: <https://github.com/elvin-li/unihome/issues>
-
-### Sources and licenses
-
-UniHome merges the ideas of three projects with our own local hub work:
-
-| Source | What UniHome uses | License handling |
-| --- | --- | --- |
-| [AlexxIT/XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3) | rooted gateway access, Zigbee/BLE/Mesh decoding | MIT, vendored parts in `third_party/xg3/` |
-| [al-one/hass-xiaomi-miot](https://github.com/al-one/hass-xiaomi-miot) | MIoT spec to entity mapping, miio LAN, cloud | Apache-2.0, vendored parts in `third_party/miot/` |
-| [XiaoMi/ha_xiaomi_home](https://github.com/XiaoMi/ha_xiaomi_home) | protocol facts for OAuth cloud, cloud MQTT, central hub local link | clean-room: no code copied |
-| [elvin-li/xiaomihub](https://github.com/elvin-li/xiaomihub) | local standby hub, BLE / Mesh 2.0 gateway | ours |
-
-Code license: All Rights Reserved — Personal Non-Commercial Use Only. Unauthorized copying, modification, redistribution, or commercial use is prohibited (see [LICENSE](LICENSE)). Third-party files under `third_party/` remain under their respective licenses.
-
-### Upstream sync
-
-`scripts/upstream_sync.py` compares each upstream against the commit we last synced (`third_party/UPSTREAMS.json`). A daily GitHub Action opens an issue when watched files change.
+Code license: All Rights Reserved — Personal Non-Commercial Use Only (see [LICENSE](LICENSE)). Third-party files under `third_party/` keep their respective open-source licenses.

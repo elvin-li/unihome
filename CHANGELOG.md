@@ -5,6 +5,16 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.41] - 2026-12-06
+
+### Fixed & Updated
+
+* **Haier uSS Passive-First Fast Reads & Platform Path Health Labels (`uss.py`, `transport.py`, `runtime.py`, `unihome-panel.js`)**:
+  - Updated `uss_read_status()` to accept the appliance's immediate post-handshake `0x06` `6D01` status push right away (falling back to active `4D01` query only after `0.5s` if silent) and smoothed `HaierLanTransport` RTT EWMA (`alpha=0.3`), dropping warm LAN latency from `~1.8s` to `~200ms`.
+  - Added `instance_id` labeling (`haier`, `zhonghong`, `aqara`) in `UniHomeRuntime.transport_rows()` and localized `_pathLabel()` so the overview card renders `海尔本地直连`, `中弘空调网关`, and `绿米局域网` clearly alongside Xiaomi transports.
+* **Documentation & Real Redacted Screenshots (`README.md`, `info.md`, `docs/ui/*.png`)**:
+  - Rewrote bilingual Chinese/English GitHub documentation with up-to-date feature coverage and real Home Assistant panel screenshots with sensitive account/network identifiers redacted.
+
 ## [0.1.40] - 2026-12-06
 
 ### Added & Changed
