@@ -513,25 +513,49 @@ class UniHomeRuntime:
         now = time.monotonic()
         now_wall = time.time()
         eligible: list[str] = []
+        meter_dids: list[str] = []
         for did in list(self.hub.devices):
             srcs = {sa.kind_str(s) for s in self.hub.sources(did)}
             if not srcs or srcs & push or did in self.excluded:
-                continue
-            if any(t.has_push(did) for k in srcs & per_device.keys() for t in per_device[k]):
-                continue      # LAN push live for this device; polling resumes if it lapses
-            if callable(fresh) and self._pushed_recently(fresh, did):
-                continue      # e.g. BLE or a second hub pushed it within push_fresh_s
-            if poll_only_if_no_local and self._has_local_reach(local_transports, did):
-                continue
-            if poll_interval > 0:
-                last_ts = float(last_seen_map.get(did, 0.0) or 0.0)
-                if last_ts > 0.0 and (now_wall - last_ts) < poll_fresh_s * 0.85:
-                    continue
+                continue      # transport-wide push covers every prop of the device
             backoff = poll_backoff.get(did)
-            if backoff is not None and now < backoff[1]:
+            backed_off = backoff is not None and now < backoff[1]
+            fresh_skip = (
+                any(t.has_push(did) for k in srcs & per_device.keys() for t in per_device[k])
+                or (callable(fresh) and self._pushed_recently(fresh, did))
+            )
+            if not fresh_skip:
+                if poll_only_if_no_local and self._has_local_reach(local_transports, did):
+                    continue
+                if poll_interval > 0:
+                    last_ts = float(last_seen_map.get(did, 0.0) or 0.0)
+                    if last_ts > 0.0 and (now_wall - last_ts) < poll_fresh_s * 0.85:
+                        fresh_skip = True
+            if fresh_skip:
+                if poll_interval > 0 and not backed_off:
+                    meter_dids.append(did)
+                continue
+            if backed_off:
                 continue
             eligible.append(did)
-        if not eligible:
+
+        meter_at = getattr(self, "_meter_poll_at", None)
+        if meter_at is None:
+            meter_at = self._meter_poll_at = {}
+        meter_jobs: list[tuple[str, list[Any]]] = []
+        if meter_dids:
+            for did in meter_dids:
+                if (now - float(meter_at.get(did, 0.0) or 0.0)) < poll_fresh_s * 0.85:
+                    continue
+                keys = [
+                    k
+                    for k in self._meter_keys(did)
+                    if self._meter_stale(k, now, poll_fresh_s * 0.85)
+                ]
+                if keys:
+                    meter_jobs.append((did, keys))
+
+        if not eligible and not meter_jobs:
             return 0
 
         sem = asyncio.Semaphore(4)
@@ -542,6 +566,18 @@ class UniHomeRuntime:
             base = max(15.0, float(poll_interval or 60))
             delay = min(1800.0, base * (2 ** min(fails - 1, 5)))
             poll_backoff[did] = (fails, time.monotonic() + delay)
+
+        def _notify_read(did: str, pvs: Iterable[Any]) -> None:
+            pairs = {
+                (pv.key.siid, pv.key.piid)
+                for pv in pvs
+                if getattr(pv, "code", -1) == 0 and getattr(pv, "key", None) is not None
+            }
+            for pair in pairs:
+                try:
+                    self._notify(did, "prop", pair)
+                except Exception:
+                    _LOG.debug("poll notify for %s failed", did)
 
         async def _poll_one(did: str) -> int:
             async with sem:
@@ -558,10 +594,51 @@ class UniHomeRuntime:
                     _back_off(did)
                     return 0
                 poll_backoff.pop(did, None)
+                _notify_read(did, res or ())
                 return 1
 
-        results = await asyncio.gather(*(_poll_one(did) for did in eligible))
+        async def _meter_one(did: str, keys: list[Any]) -> int:
+            async with sem:
+                meter_at[did] = time.monotonic()
+                try:
+                    res = await self.hub.get_props(keys)
+                except Exception as e:
+                    _LOG.debug("meter read of %s failed: %s", did, type(e).__name__)
+                    _back_off(did)
+                    return 0
+                if res and not any(getattr(pv, "code", -1) == 0 for pv in res):
+                    _back_off(did)
+                    return 0
+                poll_backoff.pop(did, None)
+                _notify_read(did, res or ())
+                return 0
+
+        results = await asyncio.gather(
+            *(_poll_one(did) for did in eligible),
+            *(_meter_one(did, keys) for did, keys in meter_jobs),
+        )
         return sum(results)
+
+    def _meter_stale(self, key: Any, now: float, max_age: float) -> bool:
+        """True when ``key`` has no cached value newer than ``max_age`` seconds."""
+        cached = getattr(getattr(self, "hub", None), "cached", None)
+        cur = cached(key) if callable(cached) else None
+        ts = getattr(cur, "ts", None)
+        return not isinstance(ts, (int, float)) or (now - float(ts)) >= max_age
+
+    def _meter_keys(self, did: str) -> list[Any]:
+        """Readable cumulative-energy props (MIoT ``power-consumption``) of ``did``."""
+        spec_for = getattr(getattr(self, "hub", None), "spec_for", None)
+        spec = spec_for(did) if callable(spec_for) else None
+        if spec is None:
+            return []
+        from unihome.core.types import PropKey
+
+        return [
+            PropKey(did, p.siid, p.piid)
+            for p in spec.iter_props()
+            if p.readable and getattr(p.urn, "name", "") == "power-consumption"
+        ]
 
     @staticmethod
     def _has_local_reach(local_transports: list[Any], did: str) -> bool:
@@ -621,6 +698,9 @@ class UniHomeRuntime:
             except asyncio.CancelledError:
                 pass
         self._poll_backoff.clear()
+        meter_at = getattr(self, "_meter_poll_at", None)
+        if meter_at is not None:
+            meter_at.clear()
         self._dirty.clear()
         self._panel_subs.clear()
         self._listeners.clear()
@@ -685,9 +765,6 @@ class UniHomeRuntime:
         if getattr(self, "_trim_handle", None) is not None:
             self._trim_handle.cancel()
             self._trim_handle = None
-        if getattr(self, "_cloud_stat_handle", None) is not None:
-            self._cloud_stat_handle.cancel()
-            self._cloud_stat_handle = None
         loop = getattr(self.hass, "loop", None)
         if loop is not None:
             self._trim_handle = loop.call_later(delay_s, self._trim_memory)

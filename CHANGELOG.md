@@ -5,6 +5,16 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.29] - 2026-12-05
+
+### Fixed
+
+* **Mi Cloud energy statistics stayed `unknown` (#68)**: `_schedule_memory_trim()` no longer cancels the pending `/v2/user/statistics` poll timer, so `power_cost_today` / `power_cost_month` on `chuangmi.plug.212a01` and `lumi.acpartner.mcn02` populate after startup and keep refreshing every 15 minutes.
+* **`chuangmi.plug.212a01` energy rounded to 0 and not refreshed (#69)**:
+  - Cumulative energy (`5.1`) now keeps 6 decimals (`raw × 6 / 1,000,000`), so small readings such as `0.0006 kWh` are no longer rounded to `0`.
+  - Background polling now re-reads cumulative-energy (`power-consumption`) properties whose cached value has not been refreshed by a push or read within the poll interval, even when the device's other properties are still pushing; it reuses the existing poll interval, concurrency limit and failure backoff.
+  - Values read by background polling now notify the matching HA entities, so they update without waiting for a push.
+
 ## [0.1.28] - 2026-12-05
 
 ### Fixed & Added
