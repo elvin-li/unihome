@@ -23,7 +23,7 @@
   "issue_tracker": "https://github.com/elvin-li/unihome/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.1.38",
+  "version": "0.1.39",
   "zeroconf": [
     "_miot-central._tcp.local.",
     "_aqara._tcp.local.",

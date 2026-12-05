@@ -5,6 +5,14 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.39] - 2026-12-06
+
+### Fixed & Improved
+
+* **Grid Energy Panel Card Layout & Progressive Disclosure (`custom_components/unihome/frontend/energy-view.js`)**:
+  - Fixed CSS grid column overlap and horizontal card overflow on time-of-use price rows (`峰/平/谷/尖`) by locking `.kv-rows .kv` to `grid-template-columns: auto minmax(0,1fr)` with `overflow: hidden` on cards and rendering TOU prices in a balanced 2-column `.eng-tou-grid` pill layout.
+  - Collapsed static per-account metadata (utility org, tariff plan, tier/TOU rate table, linked HA sensor chips, and long HA Energy statistic IDs) and the synced 95598/CSG account & tariff configuration form behind native `<details class="eng-fold">` sections while keeping real-time usage/cost KPIs, balance, latest day, monthly projection, and `Sync now` immediately visible (auto-expanding config when empty, editing, or on error).
+
 ## [0.1.38] - 2026-12-06
 
 ### Fixed

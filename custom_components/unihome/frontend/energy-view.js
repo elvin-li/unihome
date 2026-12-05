@@ -64,6 +64,9 @@ const L = {
     st_cached: "缓存有效",
     st_cooldown: "冷却保护中",
     pwd_saved: "已存",
+    acct_more: "电价与实体详情",
+    cfg_more: "账号与电价设置",
+    org_tariff: "供电与方案",
   },
   en: {
     title: "Utility Grid & Energy",
@@ -128,23 +131,40 @@ const L = {
     st_cached: "Cached",
     st_cooldown: "Cooldown",
     pwd_saved: "Saved",
+    acct_more: "Tariff & Entities",
+    cfg_more: "Account & Tariff Settings",
+    org_tariff: "Utility & Tariff",
   },
 };
 
 const ENG_CSS = `
 .eng-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
 .eng-page .card,.eng-page .form-grid,.eng-page .field{min-inline-size:0;max-inline-size:100%}
+.eng-page .card{overflow:hidden}
 .eng-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:2px 0 10px}
 .eng-kpi{padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 90%,transparent);display:grid;gap:3px;min-inline-size:0}
 .eng-kpi small{font-size:11.5px;color:var(--uh-sec)}
 .eng-kpi b{font-size:18px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
-.eng-page .kv-rows .kv{padding:7px 0;gap:8px;min-inline-size:0}
-.eng-page .kv-rows .kv>span:first-child{white-space:nowrap;flex-shrink:0}
-.eng-page .kv-rows .kv>span:last-child{min-inline-size:0;text-align:right;overflow-wrap:anywhere}
+.eng-page .kv-rows .kv{grid-template-columns:auto minmax(0,1fr);align-items:baseline;padding:6px 0;gap:6px 10px;min-inline-size:0}
+.eng-page .kv-rows .kv>span:first-child{white-space:nowrap;color:var(--uh-sec);font-size:12.5px}
+.eng-page .kv-rows .kv>span:last-child{min-inline-size:0;text-align:right;overflow-wrap:break-word;word-break:break-word}
 .eng-page .meta-line{gap:4px 10px}
-.ha-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid var(--uh-div)}
+.eng-tou-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 8px;margin-top:2px}
+.eng-tou-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;border-radius:8px;background:color-mix(in oklab,var(--uh-s2) 45%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 85%,transparent);font-size:12px;min-inline-size:0}
+.eng-tou-item>span{color:var(--uh-sec);white-space:nowrap}
+.eng-tou-item>b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.eng-fold{margin-top:8px;border-top:1px solid var(--uh-div);padding-top:6px;min-inline-size:0}
+.eng-fold>summary{list-style:none;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:500;color:var(--uh-sec);padding:4px 2px;border-radius:6px;user-select:none}
+.eng-fold>summary::-webkit-details-marker{display:none}
+.eng-fold>summary:hover{color:var(--uh-pri)}
+.eng-fold>summary::before{content:"▾";display:inline-block;font-size:11px;line-height:1;transform:rotate(-90deg)}
+.eng-fold[open]>summary::before{transform:rotate(0deg)}
+.eng-fold-body{padding-top:6px;display:grid;gap:6px;min-inline-size:0}
+.eng-page .stat-foot{margin-top:2px;padding-top:6px;font-size:11px;color:var(--uh-sec);overflow-wrap:anywhere;word-break:break-all;line-height:1.45}
+.ha-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;padding-top:8px;border-top:1px solid var(--uh-div)}
 .ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-bdr);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
 .ha-chip:hover{border-color:var(--uh-pri);color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,transparent)}
+@media (prefers-reduced-motion:no-preference){.eng-fold>summary::before{transition:transform .18s ease}.eng-fold::details-content{interpolate-size:allow-keywords;overflow:clip;transition:block-size .22s ease,content-visibility .22s ease allow-discrete}.eng-fold:not([open])::details-content{block-size:0}}
 @media (max-width:640px){.eng-page .gd,.eng-page .form-grid{grid-template-columns:minmax(0,1fr)}.eng-page .card>h2{flex-wrap:wrap;row-gap:6px}.eng-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eng-page .btn,.eng-page .pill{white-space:nowrap}.eng-page .card-foot{flex-wrap:wrap;gap:8px}}
 `;
 
@@ -297,28 +317,38 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
           return `<button type="button" class="chip ha-chip" data-a="lazy" data-mod="energy" data-fn="more_info" data-eid="${esc(eid)}" title="${esc(eid)}">${icon("flash", 12)}<span>${esc(s[lblKey] || lblKey)}</span>${val ? `<b class="num">${esc(val)}${esc(unit)}</b>` : ""}</button>`;
         }).join("")}</div>`
         : "";
+      const tierTxt = fmtTier(m.tier_name, isZh);
+      const priceEntries = m.prices && typeof m.prices === "object" ? Object.entries(m.prices) : [];
+      const priceHtml = priceEntries.length
+        ? `<div class="kv-rows" style="margin:0"><div class="kv"><span>${esc(s.tou_prices)}</span><span>${esc(tierTxt)}</span></div></div><div class="eng-tou-grid">${priceEntries.map(([k, v]) => `<span class="eng-tou-item"><span>${esc(k)}</span><b class="num">¥${esc(v)}</b></span>`).join("")}</div>`
+        : `<div class="kv-rows" style="margin:0"><div class="kv"><span>${esc(s.tier)}</span><span>${esc(tierTxt)}</span></div></div>`;
       return `<article class="card">
         <h2>${icon("flash", 20)}<span>${esc(a.tag || "–")}</span><span class="sp"></span>${balPill}</h2>
-        ${meta ? `<div class="meta-line">${meta}</div>` : ""}
         <div class="eng-kpis">
           <div class="eng-kpi"><small>${esc(s.month_kwh)}</small><b class="num">${esc(m.usage ?? "–")} <small class="muted" style="font-weight:500">kWh</small></b></div>
           <div class="eng-kpi"><small>${esc(s.month_cost)}</small><b class="num">¥${esc(m.cost ?? "–")}</b></div>
         </div>
         <div class="kv-rows">
-          <div class="kv"><span>${esc(s.projected)}</span><span class="num">${esc(m.projected_usage ?? "–")} kWh · ¥${esc(m.projected_cost ?? "–")}</span></div>
-          <div class="kv"><span>${esc(s.tier)}</span><span><span class="pill pri">${esc(fmtTier(m.tier_name, isZh))}</span></span></div>
-          ${m.year_usage != null ? `<div class="kv"><span>${esc(s.year_kwh)}</span><span class="num">${esc(m.year_usage)} kWh</span></div>` : ""}
-          ${m.prices && Object.keys(m.prices).length ? `<div class="kv"><span>${esc(s.tou_prices)}</span><span class="num">${Object.entries(m.prices).map(([k, v]) => `${esc(k)} ¥${esc(v)}`).join(" · ")}</span></div>` : ""}
           <div class="kv"><span>${esc(s.last_day)}</span><span class="num">${esc(a.last_day_usage ?? "–")} kWh (${esc(a.last_day_date || "–")})</span></div>
+          <div class="kv"><span>${esc(s.projected)}</span><span class="num">${esc(m.projected_usage ?? "–")} kWh · ¥${esc(m.projected_cost ?? "–")}</span></div>
+          ${m.year_usage != null ? `<div class="kv"><span>${esc(s.year_kwh)}</span><span class="num">${esc(m.year_usage)} kWh</span></div>` : ""}
         </div>
-        ${chipHtml}
-        ${statIds ? `<div class="stat-foot">${esc(s.stat_ids)}: ${statIds}</div>` : ""}
+        <details class="eng-fold">
+          <summary><span>${esc(s.acct_more)}</span><span class="sp"></span><span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(tierTxt)}</span></summary>
+          <div class="eng-fold-body">
+            ${meta ? `<div class="meta-line" style="margin:0">${meta}</div>` : ""}
+            ${priceHtml}
+            ${chipHtml}
+            ${statIds ? `<div class="stat-foot">${esc(s.stat_ids)}: ${statIds}</div>` : ""}
+          </div>
+        </details>
       </article>`;
     }).join("")}</div>`
     : `<article class="card"><div class="empty" style="padding:28px 16px">${icon("flash", 36)}<p>${esc(s.no_accts)}</p></div></article>`;
 
   const rem = Number(b.remaining ?? 0);
   const bud = Number(b.budget ?? 2);
+  const cfgOpen = !acctsList.length || !!data.last_error || !!(csgQr && csgQr.qr_url) || Object.keys(d).length > 0;
   return `<style>${ENG_CSS}</style><div class="eng-page">
 <article class="card" style="margin-bottom:16px">
   <h2>${icon("flash", 20)}<span>${esc(s.title)}</span><span class="sp"></span>
@@ -330,14 +360,18 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="sync" ${isBusy ? "disabled" : ""}>${icon("refresh", 14, isBusy ? "spin" : "")}${esc(s.sync)}</button>
     </span>
   </h2>
-  <div class="seg" role="tablist" style="margin-bottom:12px">
+  <div class="muted num" style="font-size:12px;margin-top:2px">${esc(s.last_sync)}: ${esc(fmtTs(data.last_sync_at, s.never_sync))}</div>
+  ${data.last_error ? `<div class="banner err" style="margin-top:10px">${icon("alert-circle-outline", 16)}<div>${esc(data.last_error)}</div></div>` : ""}
+  <details class="eng-fold" ${cfgOpen ? "open" : ""}>
+    <summary><span>${esc(s.cfg_more)}</span><span class="sp"></span><span class="muted num" style="font-size:11.5px">${esc(isCsg ? s.prov_csg : s.prov_sgcc)}${data.account_masked && !isCsg ? ` · ${esc(data.account_masked)}` : ""}</span></summary>
+    <div class="eng-fold-body">
+  <div class="seg" role="tablist" style="margin-bottom:8px">
     <button type="button" class="${!isCsg ? "on" : ""}" data-a="lazy" data-mod="energy" data-fn="prov" data-prov="sgcc">${esc(s.prov_sgcc)}</button>
     <button type="button" class="${isCsg ? "on" : ""}" data-a="lazy" data-mod="energy" data-fn="prov" data-prov="csg">${esc(s.prov_csg)}</button>
   </div>
-  <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(isCsg ? s.hint_csg : s.hint_sgcc)}</p>
-  ${data.last_error ? `<div class="banner err" style="margin-bottom:12px">${icon("alert-circle-outline", 16)}<div>${esc(data.last_error)}</div></div>` : ""}
+  <p class="muted" style="margin:0 0 10px;font-size:13px">${esc(isCsg ? s.hint_csg : s.hint_sgcc)}</p>
   ${isCsg ? `
-  <div class="form-grid" style="margin-bottom:12px">
+  <div class="form-grid" style="margin-bottom:10px">
     <label class="field"><span>${esc(s.csg_phone)}</span>
       <input data-bind="lazy.energy.csg_phone" value="${esc(csgPhone)}" placeholder="138..." inputmode="tel" autocomplete="tel">
     </label>
@@ -361,8 +395,8 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
       <input type="password" data-bind="lazy.energy.auth_token" value="${esc(authToken)}" autocomplete="off">
     </label>
   </div>
-  ${csgQr && csgQr.qr_url ? `<div class="banner" style="margin-bottom:12px;align-items:center">${icon("qrcode", 20)}<div style="flex:1"><div>${esc(s.csg_qr_wait)}</div><div class="mt8"><img src="${esc(csgQr.qr_url)}" alt="CSG QR" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:4px" referrerpolicy="no-referrer"></div></div><button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_qr_poll" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_qr_poll)}</button></div>` : ""}
-  <div class="form-grid" style="margin-bottom:14px">
+  ${csgQr && csgQr.qr_url ? `<div class="banner" style="margin-bottom:10px;align-items:center">${icon("qrcode", 20)}<div style="flex:1"><div>${esc(s.csg_qr_wait)}</div><div class="mt8"><img src="${esc(csgQr.qr_url)}" alt="CSG QR" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:4px" referrerpolicy="no-referrer"></div></div><button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_qr_poll" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_qr_poll)}</button></div>` : ""}
+  <div class="form-grid" style="margin-bottom:10px">
     <label class="field"><span>${esc(s.tariff)}</span>
       <select data-bind="lazy.energy.tariff_override">
         <option value="" ${tariff === "" ? "selected" : ""}>${esc(s.t_auto)}</option>
@@ -376,7 +410,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
       <input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}">
     </label>
   </div>` : `
-  <div class="form-grid" style="margin-bottom:14px">
+  <div class="form-grid" style="margin-bottom:10px">
     <label class="field"><span>${esc(s.account)}${data.account_masked ? ` <span class="pill num">${esc(data.account_masked)}</span>` : ""}</span>
       <input data-bind="lazy.energy.account" value="${esc(account)}" placeholder="138..." autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false">
     </label>
@@ -409,10 +443,11 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
   </div>`}
   <div class="card-foot">
     <label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-bind="lazy.energy.enabled" ${enabled ? "checked" : ""}><span>${esc(s.enabled)}</span></label>
-    <span class="muted num" style="font-size:12px">${esc(s.last_sync)}: ${esc(fmtTs(data.last_sync_at, s.never_sync))}</span>
     <span class="sp"></span>
     <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="save">${icon("check", 15)}${esc(s.save)}</button>
   </div>
+    </div>
+  </details>
 </article>
 ${accts}</div>`;
 }
