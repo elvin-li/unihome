@@ -1,4 +1,4 @@
-"""Keep the central hub client certificate fresh (P0-9).
+"""Keep the central hub client certificate fresh.
 
 The hub accepts an app client whose cert was signed by the Mijia CA through the
 cloud (`get_central_cert`). That cert expires. :class:`CertRenewer` asks the
@@ -14,6 +14,7 @@ Nothing here logs a key or a certificate.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import time
@@ -24,7 +25,7 @@ from unihome.net.backoff import Backoff
 
 _LOG = logging.getLogger(__name__)
 
-# Backlog P0-9: renew margin 3 days; next check at (seconds left - margin)
+# Renew 3 days before expiry; schedule the next check at (seconds left - margin).
 RENEW_MARGIN = 3 * 24 * 3600
 MIN_CHECK = 60.0              # never re-check sooner than this
 RETRY_MIN, RETRY_MAX = 60.0, 3600.0
@@ -146,10 +147,8 @@ class CertRenewer:
         t, self._task = self._task, None
         if t is not None and not t.done():
             t.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await t
-            except (asyncio.CancelledError, Exception):
-                pass
 
     async def _wait(self, delay: float) -> None:
         sleeper = asyncio.ensure_future(self._sleep(delay))
@@ -164,16 +163,12 @@ class CertRenewer:
             pending = []
             for f in (sleeper, kicker):
                 if not f.done():
-                    try:
+                    with contextlib.suppress(RuntimeError):
                         f.cancel()
-                    except RuntimeError:
-                        pass
                     pending.append(f)
             if pending and not gen_exit:
-                try:
+                with contextlib.suppress(RuntimeError):
                     await asyncio.gather(*pending, return_exceptions=True)
-                except RuntimeError:
-                    pass
         self._kick.clear()
 
     async def _run(self) -> None:

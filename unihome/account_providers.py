@@ -190,8 +190,8 @@ def fingerprint(pem: bytes) -> str:
 
 
 def _client_ctx_for_fetch(bundle: Any) -> ssl.SSLContext:
-    # Only used to READ the hub's certificate for pinning; nothing but the handshake is sent
-    # and the connection is closed at once. The real connection verifies against the pin.
+    # Reads the hub certificate for pinning; only the TLS handshake runs
+    # before closing. The real connection verifies against the pin.
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE

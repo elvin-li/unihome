@@ -5,24 +5,18 @@ Coordinates reported by Mi devices default to GCJ-02 unless the entity descripti
 """
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
 
 from unihome.core.geo import to_wgs84
+from unihome.core.values import safe_float
 
-from .entity import UniHomeEntity, async_setup_platform_entities
+from ._platform_helpers import make_platform_setup
+from .entity import UniHomeEntity
 
 
-def _num(v: Any) -> float | None:
-    if v is None or isinstance(v, bool):
-        return None
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    return f if math.isfinite(f) else None
+_num = safe_float
 
 
 class UniHomeTracker(UniHomeEntity, TrackerEntity):
@@ -63,5 +57,4 @@ class UniHomeTracker(UniHomeEntity, TrackerEntity):
         return {"address": str(addr)} if addr not in (None, "") else None
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "device_tracker", UniHomeTracker)
+async_setup_entry = make_platform_setup("device_tracker", UniHomeTracker)

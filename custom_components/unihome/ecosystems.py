@@ -21,6 +21,7 @@ from unihome.platforms.esphome import (
     scan_yaml_dir,
 )
 
+from . import _util
 from .aqara import hub_rows, known_hubs
 from .eco_collect import (
     _collect_ha_ecosystem_data, _dev_mac, _dev_record, _deviceless_cam_record,
@@ -38,7 +39,7 @@ from .eco_payload import (
 )
 from .redact import MASK
 
-# Pure parts live in eco_config / eco_collect / eco_payload; this module keeps every old name.
+# Re-export helpers from eco_config, eco_collect, and eco_payload.
 __all__ = [
     "apply_aqara_update", "_aqara_udp_whois", "async_build_ecosystems_payload",
     "async_probe_protocol", "async_sync_esphome_specs", "build_ecosystems_payload",
@@ -292,10 +293,7 @@ async def async_probe_protocol(
 async def _scan_yaml_offload(hass: Any, yaml_dir: str) -> list[EspHomeNodeSpec]:
     if not yaml_dir:
         return []
-    exec_job = getattr(hass, "async_add_executor_job", None)
-    if callable(exec_job):
-        return await exec_job(scan_yaml_dir, yaml_dir)
-    return await asyncio.to_thread(scan_yaml_dir, yaml_dir)
+    return await _util.run_blocking(hass, scan_yaml_dir, yaml_dir)
 
 
 async def async_sync_esphome_specs(

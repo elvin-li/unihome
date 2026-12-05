@@ -124,12 +124,6 @@ class Codec:
             raise FrameError("bad padding")
         return data[:-pad_len]
 
-    def _checksum(self, head16: bytes, payload: bytes) -> bytes:
-        h = _md5_new(head16)
-        h.update(self._token)
-        h.update(payload)
-        return h.digest()
-
     def pack(self, did: int, stamp: int, plain: bytes) -> bytes:
         payload = self.encrypt(plain)
         head16 = _HDR16_STRUCT.pack(

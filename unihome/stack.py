@@ -24,7 +24,6 @@ import dataclasses
 import importlib
 import inspect
 import logging
-import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -34,7 +33,6 @@ from unihome.core.bus import EventBus
 from unihome.core.types import DEFAULT_PRIORITY, DeviceInfo, TransportKind
 
 _LOG = logging.getLogger(__name__)
-_MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _NON_LAN_PROTOS = frozenset({"ble", "bt", "mesh", "zigbee", "subdevice"})
 
 
@@ -838,10 +836,8 @@ class Stack:
                 return
             self.started = False
             if self._spec_unsub is not None:
-                try:
+                with contextlib.suppress(Exception):
                     self._spec_unsub()
-                except Exception:
-                    pass
                 self._spec_unsub = None
             for name, obj in (("ble_source", self.ble_source), ("router", self.router), ("hub", self.hub)):
                 if obj is None:

@@ -1,9 +1,8 @@
 """Gateway control for rooted Xiaomi/Aqara gateways: Zigbee pairing, remove a child, reboot.
 
-PARITY P1-2 (docs/PARITY.md): XG3 offers these from a select entity. Every action here is a
-plan first: :func:`plan` says exactly what would be sent and where, and :func:`execute` sends
-it only with ``dry_run=False`` and ``confirm`` equal to the action name. Nothing is sent on
-import, start-up or by default.
+These actions are planned before execution: :func:`plan` describes what would be sent and
+where, and :func:`execute` runs it only when ``dry_run=False`` and ``confirm`` matches the
+action name. Nothing is sent on import, start-up, or by default.
 
 Wire facts (lumi gateway resources, as used by XG3, MIT): pairing is a write of
 ``8.0.2109`` on ``lumi.0`` (60 = open for 60 s, 0 = close); removing a Zigbee child writes its
@@ -12,6 +11,7 @@ command ``reboot`` and needs the root shell, so it also needs the root confirm w
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -133,10 +133,8 @@ async def execute(p: ControlPlan, *, dry_run: bool = True, confirm: str | None =
                     raise
                 ok = step.payload == "reboot"      # the link dies with the reboot: expected
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     await shell.close()
-                except Exception:
-                    pass
             out["results"].append({"step": step.summary, "ok": ok})
     out["ran"] = True
     return out

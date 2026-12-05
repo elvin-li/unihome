@@ -1,4 +1,4 @@
-"""Entity unique_id stability (P0-4).
+"""Entity unique_id stability.
 
 Unique ids are ``f"{did}_{EntityDesc.key}"`` and are frozen by ``tests/xa/test_golden_ids.py``.
 When a key has to change on purpose, add a row to :data:`UNIQUE_ID_RENAMES`; on the next start

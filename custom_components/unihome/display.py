@@ -1,4 +1,4 @@
-"""Per-entity display options (backlog P1-11), edited in the panel and applied live.
+"""Per-entity display options, edited in the panel and applied live.
 
 Stored in the entry options as ``display = {unique_id: {...}}``:
 

@@ -1,6 +1,7 @@
 """XG3 device catalog + Zigbee converters (PARITY P0-5)."""
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import json
 from pathlib import Path
@@ -23,7 +24,8 @@ def _gen():
 
 def test_shipped_json_matches_vendored_source():
     gen = _gen()
-    assert gen.OUT.read_text(encoding="utf-8") == gen.render(gen.extract())
+    with gzip.open(gen.OUT, "rt", encoding="utf-8") as f:
+        assert f.read() == gen.render(gen.extract())
 
 
 def test_vendored_files_have_license_and_notice():
@@ -32,7 +34,8 @@ def test_vendored_files_have_license_and_notice():
     notice = (xg3 / "NOTICE.md").read_text()
     for f in (xg3 / "upstream").rglob("*.py"):
         assert f"upstream/{f.relative_to(xg3 / 'upstream').as_posix()}" in notice
-    meta = json.loads(catalog.DATA.read_text())["meta"]
+    with gzip.open(catalog.DATA, "rt", encoding="utf-8") as f:
+        meta = json.load(f)["meta"]
     assert meta["license"].startswith("MIT") and meta["commit"]
 
 

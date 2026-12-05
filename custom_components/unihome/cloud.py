@@ -14,6 +14,7 @@ Nothing here logs a token, a key or a certificate. The user never types a secret
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import logging
@@ -87,8 +88,8 @@ def is_auth_error(exc: BaseException | None) -> bool:
 class LiveCloudApi:
     """The API object handed to cloud transports: always the account's *current* session.
 
-    After a reauth (backlog P0-1) the account holds a new session and every transport sees
-    it through this object, so cloud paths resume without rebuilding the stack.
+    After a reauth the account holds a new session and every transport sees it through
+    this object, so cloud paths resume without rebuilding the stack.
 
     Coroutine methods report an auth failure to the account before re-raising it."""
 
@@ -211,7 +212,6 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
 
 def cloud_fw_version(extra: Any) -> str:
     """Firmware version from a cloud device-list row (``extra.fw_version``)."""
-    # Backlog P0-7: the account device list carries it as extra.fw_version
     if not isinstance(extra, Mapping):
         return ""
     inner = extra.get("extra")
@@ -390,7 +390,7 @@ class CloudAccountManager:
         self._sync = sync
         self._restore = restore
         self._fetch_qr = fetch_qr
-        self._manual_bindkeys = manual_bindkeys or (lambda: {})
+        self._manual_bindkeys = manual_bindkeys or dict
         self.data: dict[str, Any] = {}
         self.api: Any = None
         self._keys: Any = None
@@ -549,7 +549,7 @@ class CloudAccountManager:
         return True
 
     def report_auth_error(self, exc: BaseException) -> None:
-        """A cloud call was rejected for the session (not for the request)."""
+        """Record a rejected cloud session and notify the auth-error listener."""
         if self.auth_failed:
             return
         self.auth_failed = True
@@ -702,7 +702,7 @@ class CloudAccountManager:
                           key_pem=c["key_pem"].encode(),
                           client_id=str(c.get("client_id") or self.client_id or ""))
 
-    # -------------------------------------------------------- central cert renewal (P0-9)
+    # -------------------------------------------------------- central cert renewal
 
     def central_cert_expires(self) -> float | None:
         from unihome.transports.central_mips.renew import cert_not_after
@@ -982,6 +982,12 @@ class CloudAccountManager:
                 self._logins.pop(fid, None)
                 await _close_obj(mgr)
 
+    async def _drop_login(self, flow_id: str) -> None:
+        self._unregister_oauth_webhook(flow_id)
+        entry = self._logins.pop(flow_id, None)
+        if entry is not None:
+            await _close_obj(entry[0])
+
     async def async_login_cancel(self, flow_id: str) -> None:
         self._unregister_oauth_webhook(flow_id)
         entry = self._logins.pop(flow_id, None)
@@ -989,10 +995,8 @@ class CloudAccountManager:
             mgr, _ = entry
             cancel = getattr(mgr, "cancel", None)
             if callable(cancel):
-                try:
+                with contextlib.suppress(Exception):
                     await cancel(flow_id)
-                except Exception:
-                    pass
             await _close_obj(mgr)
 
     async def async_login_start(self, region: str, method: str = "qr") -> dict[str, Any]:
@@ -1006,14 +1010,9 @@ class CloudAccountManager:
             await _close_obj(mgr)
             raise LoginError(f"{method} login could not start: {type(exc).__name__}") from exc
         if start.flow_id in self._logins:
-            self._unregister_oauth_webhook(start.flow_id)
-            old_mgr, _ = self._logins.pop(start.flow_id)
-            await _close_obj(old_mgr)
+            await self._drop_login(start.flow_id)
         while len(self._logins) >= MAX_ACTIVE_LOGINS:
-            oldest = next(iter(self._logins))
-            self._unregister_oauth_webhook(oldest)
-            old_mgr, _ = self._logins.pop(oldest)
-            await _close_obj(old_mgr)
+            await self._drop_login(next(iter(self._logins)))
         self._logins[start.flow_id] = (mgr, region)
         if method == "oauth":
             self._register_oauth_webhook(start.flow_id, getattr(start, "url", "") or "")
@@ -1036,7 +1035,6 @@ class CloudAccountManager:
         region: str,
         *,
         mint_client_id: bool = False,
-        preserve_ca: bool = False,
     ) -> dict[str, Any]:
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._syncing[flow_id] = (method, fut)
@@ -1203,7 +1201,7 @@ class CloudAccountManager:
             return {"flow_id": flow_id, "method": "oauth", "state": st.state, "error": str(st.error or st.state)[:200]}
         if flow_id not in self._logins:
             return {"flow_id": flow_id, "method": "oauth", "state": "expired", "error": "unknown or expired login"}
-        return await self._finalize_login(flow_id, "oauth", mgr, region, mint_client_id=True, preserve_ca=True)
+        return await self._finalize_login(flow_id, "oauth", mgr, region, mint_client_id=True)
 
     async def async_renew(self) -> dict[str, Any]:
         """Fetch devices, rooms, tokens and keys again with the saved session."""

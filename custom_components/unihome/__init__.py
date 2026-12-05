@@ -300,9 +300,7 @@ async def async_remove_config_entry_device(
     if rt is None:
         state = getattr(entry, "state", None)
         state_val = getattr(state, "value", state)
-        if str(state_val or "").lower() in ("setup_in_progress", "setup_retry"):
-            return False
-        return True
+        return str(state_val or "").lower() not in ("setup_in_progress", "setup_retry")
     active_esphome: set[str] = set()
     for nid in rt.esphome.node_ids():
         active_esphome.add(str(nid).strip().upper())
@@ -324,8 +322,6 @@ async def async_remove_config_entry_device(
         if s.startswith("esphome:"):
             if s.split(":", 1)[1].strip().upper() in active_esphome:
                 return False
-        elif s.startswith("cloud_scenes_"):
-            return False
-        elif s in active_dids:
+        elif s.startswith("cloud_scenes_") or s in active_dids:
             return False
     return True

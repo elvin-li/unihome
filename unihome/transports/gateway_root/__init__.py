@@ -148,17 +148,17 @@ def _resolve_gateway_seed(o: dict, providers) -> tuple[str | None, list]:
                 d_home = str(d_extra.get("home_id") or "").strip() if hasattr(d_extra, "get") else ""
                 if gw_home and d_home and d_home != gw_home:
                     continue
-                if d.parent_did == gw_dev.did or _is_mesh_or_ble_device(d):
-                    by_did.setdefault(d.did, d)
-                elif gw_count <= 1 and d.parent_did in (None, "", "0") and (
-                    d.did.startswith("lumi.") or (d.protocol or "").lower() == "zigbee"
+                if (
+                    d.parent_did == gw_dev.did
+                    or _is_mesh_or_ble_device(d)
+                    or (
+                        gw_count <= 1
+                        and d.parent_did in (None, "", "0")
+                        and (d.did.startswith("lumi.") or (d.protocol or "").lower() == "zigbee")
+                    )
                 ):
                     by_did.setdefault(d.did, d)
     return gw_did, list(by_did.values())
-
-
-def _seed_gateway_devices(o: dict, providers) -> list:
-    return _resolve_gateway_seed(o, providers)[1]
 
 
 def create_transport(kind, bus, options=None, providers=None):

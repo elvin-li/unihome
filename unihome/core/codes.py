@@ -1,7 +1,6 @@
-"""Code tables more than one layer reads (router, transports, decoders). Data only, no imports.
+"""Code tables shared across layers (router, transports, decoders). Data only, no imports.
 
-Each table was copied in two modules before R11; those modules now re-export these objects
-under their old names.
+Re-exported by the transport and router modules.
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Settings labels of the panel in the eleven UI languages besides zh and en (R11 ui5; R12 adds ZhongHong).
+"""Settings labels of the panel in the eleven UI languages besides zh and en.
 
 zh and en stay next to the fields in ``settings.py``. Every other language is one row of
 :data:`TEXTS` here, in the order of :data:`IDS`. ``settings.py`` merges them into ``SCHEMA``.

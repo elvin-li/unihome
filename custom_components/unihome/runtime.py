@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import copy
 import dataclasses
 import inspect
@@ -39,6 +40,7 @@ _CONFIGURATION_URL = f"homeassistant://{PANEL_URL_PATH}"
 
 _LOG = logging.getLogger(__name__)
 _MISSING = object()
+_BASE_ENTITY_ON_PUSH = UniHomeEntity._on_push
 
 DeviceCb = Callable[[str, Any], None]
 
@@ -101,20 +103,16 @@ class LogBuffer(logging.Handler):
         row = {"ts": record.created, "level": record.levelname.lower(), "logger": record.name, "msg": msg[:500]}
         self.records.append(row)
         for cb in tuple(self.listeners):
-            try:
+            with contextlib.suppress(Exception):
                 cb(row)
-            except Exception:
-                pass
 
 
 def _trim_all_caches(loader: Any) -> None:
     """Release spec, customize, market catalog, and miio2miot caches."""
     trim = getattr(loader, "trim_caches", None)
     if callable(trim):
-        try:
+        with contextlib.suppress(Exception):
             trim()
-        except Exception:
-            pass
     try:
         from unihome.core.customizes.store import clear_shipped_cache
 
@@ -160,7 +158,6 @@ class UniHomeRuntime:
         self._scene_entities: dict[str, Any] = {}
         self.logs = LogBuffer()
         self.excluded: set[str] = set()          # dids dropped by the import filters
-        self.filters: dict[str, Any] = flt.default_filters()
         self.started = time.time()
         self._listeners: dict[str, tuple[DeviceCb, ...]] = {}
         self._ent_listeners: dict[str, list[Any]] = {}
@@ -177,7 +174,7 @@ class UniHomeRuntime:
         self.pending_pins: dict[str, str] = {}   # stored pins whose path cannot reach yet
         self.latency_history: dict[str, collections.deque[float]] = {}
         self._sample_handle: asyncio.TimerHandle | None = None
-        self._health_handle: asyncio.TimerHandle | None = None   # Path Health push (R11 events1)
+        self._health_handle: asyncio.TimerHandle | None = None   # Path Health push
         self._trim_handle: asyncio.TimerHandle | None = None
         self._cloud_stat_handle: asyncio.TimerHandle | None = None
         self._cloud_stats: dict[str, dict[str, Any]] = {}
@@ -215,13 +212,13 @@ class UniHomeRuntime:
         set_user_customizes(self.option("customizes") or {})
         from .device_notices import DeviceNotices
 
-        self.notices = DeviceNotices(self)        # device added / removed notices (R8 wire3)
+        self.notices = DeviceNotices(self)        # device added / removed notices
 
     @property
     def options(self) -> dict[str, Any]:
         return merged_options(dict(self.entry.options))
 
-    # perf3: ``merged_options`` copies defaults; ``option()`` caches one merged view and
+    # ``merged_options`` copies defaults; ``option()`` caches one merged view and
     # avoids full-dict equality when the underlying options mapping object hasn't changed,
     # checking only the requested key for in-place edits and returning fast copies.
     _opt_src: Any = None
@@ -230,6 +227,7 @@ class UniHomeRuntime:
     _stopped: bool = False
     _initial_sync_done: bool = True
     _poll_backoff: dict[str, tuple[int, float]] | None = None
+    _pending_props: dict[str, Any] | None = None
     _prop_notify_scheduled: bool = False
     _reg_idx_src: Any = None
     _reg_idx_fp: tuple[int, Any] = (-1, None)
@@ -444,10 +442,8 @@ class UniHomeRuntime:
             if not fetched or getattr(self, "_stopped", False):
                 return
             self._product_names.update(fetched)
-            try:
+            with contextlib.suppress(Exception):
                 await store.async_save(self._product_names)
-            except Exception:
-                pass
             named_models = {m for m, nm in fetched.items() if nm}
             if named_models:
                 for d in list(self.hub.devices.values()):
@@ -495,7 +491,6 @@ class UniHomeRuntime:
     @callback
     def _on_auth_error(self, exc: BaseException) -> None:
         """The cloud rejected the saved session: repair issue + HA reauth (QR). Local paths keep going."""
-        # Backlog P0-1: a rejected session starts a reauth; the user scans a QR code
         self.supervisor.issues.raise_issue(ISSUE_LOGIN)
         if self.reauth_started:
             return
@@ -797,10 +792,8 @@ class UniHomeRuntime:
             self.account.on_auth_error = None
             self.account.on_auth_ok = None
         for u in self._unsubs:
-            try:
+            with contextlib.suppress(Exception):
                 u()
-            except Exception:
-                pass
         self._unsubs.clear()
         for name in ("unihome", "custom_components.unihome"):
             logging.getLogger(name).removeHandler(self.logs)
@@ -823,10 +816,8 @@ class UniHomeRuntime:
         poll_task, self._poll_task = self._poll_task, None
         if poll_task is not None and not poll_task.done():
             poll_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await poll_task
-            except asyncio.CancelledError:
-                pass
         self._poll_backoff.clear()
         meter_at = getattr(self, "_meter_poll_at", None)
         if meter_at is not None:
@@ -910,10 +901,8 @@ class UniHomeRuntime:
         loader = getattr(getattr(self, "hub", None), "specs", None)
         trim = getattr(loader, "trim_caches", None)
         if callable(trim):
-            try:
+            with contextlib.suppress(Exception):
                 trim()
-            except Exception:
-                pass
 
     async def async_add_all(self) -> int:
         await self._async_ensure_seeds()
@@ -933,7 +922,7 @@ class UniHomeRuntime:
         self._schedule_memory_trim()
         return n
 
-    # ------------------------------------------------------------ names (P0-10)
+    # ---- Localization
 
     @property
     def language(self) -> str:
@@ -1135,9 +1124,8 @@ class UniHomeRuntime:
             self._notify(did, "cloud_stat", None)
         return updated
 
-    # ------------------------------------------------------------ display options (P1-11)
-    # Backlog P1-11: binary sensor as text/bool, cover dead zone and reverse, set per entity
-    # and applied without a reload.
+    # ---- Display options
+    # Binary sensor text/bool mode, cover dead zone and reverse, set per entity and applied live.
 
     def display(self, unique_id: str, platform: str) -> dict[str, Any]:
         raw = (self.entry.options or {}).get("display")
@@ -1206,16 +1194,15 @@ class UniHomeRuntime:
             self._notify(did, "display", None)
         return len(rebuild | repaint)
 
-    # ------------------------------------------------------------ refresh spec (P1-12)
+    # ---- Refresh spec
 
     async def async_refresh_spec(self, dids: list[str] | None = None) -> dict[str, Any]:
         """Re-fetch the spec (and its translations) for some or all devices, then rebuild their
         entities. Keys are spec iids, so unique ids stay the same; entities whose element left
         the spec are removed from the entity registry."""
-        # Backlog P1-12: refresh spec from the panel or a service, one or all devices
         loader = getattr(self.hub, "specs", None)
         try:
-            await sa.async_reload_spec_patches(loader)       # P1-3: edited patch files count on refresh
+            await sa.async_reload_spec_patches(loader)       # reload edited patch files on refresh
         except Exception as e:
             _LOG.warning("spec patches could not be reloaded: %s", type(e).__name__)
         targets = [d for d in (dids or list(self.hub.devices)) if self.hub.device(d) is not None
@@ -1429,7 +1416,7 @@ class UniHomeRuntime:
         if info is None:
             return 0
         if self._judge(did):
-            if did in self.manager.descs:     # was included, a new room/home moved it out
+            if did in self.manager.descs:     # drop entities when filters exclude an active device
                 await self.async_drop_device(did)
             return 0
         self.async_register_device(info)
@@ -1559,7 +1546,7 @@ class UniHomeRuntime:
         self.supervisor.reads.note_push(did)
         self.last_seen[did] = time.time()
         # call_soon: the core Hub may be subscribed after us; let it store first
-        pprops = getattr(self, "_pending_props", None)
+        pprops = self._pending_props
         if pprops is None:
             pprops = self._pending_props = {}
         pair = (key.siid, key.piid)
@@ -1663,7 +1650,7 @@ class UniHomeRuntime:
     def _on_device(self, info: Any, is_new: bool) -> None:
         if getattr(self, "_stopped", False):
             return
-        # Backlog P0-5: an excluded device is not added and gets no entity updates
+        # Excluded devices are neither added nor pushed entity updates.
         self.supervisor.wake()
         if info.did in self.pending_pins:
             self.hass.loop.call_soon(self._retry_pin, info.did)
@@ -1702,14 +1689,21 @@ class UniHomeRuntime:
     def _notify(self, did: str, kind: str, payload: Any) -> None:
         if self._stopped or did in self.excluded:
             return
-        ent_listeners = getattr(self, "_ent_listeners", None)
+        ent_listeners = self._ent_listeners
         if ent_listeners:
             ecbs = ent_listeners.get(did)
             if ecbs:
-                if kind == "prop" and payload is not None:
-                    base_push = UniHomeEntity._on_push
+                is_prop = kind == "prop" and payload is not None
+                if len(ecbs) == 1:
+                    ent = ecbs[0]
+                    if not (is_prop and type(ent)._on_push is _BASE_ENTITY_ON_PUSH and payload not in ent._refs):
+                        try:
+                            ent._on_push(kind, payload)
+                        except Exception:
+                            _LOG.exception("entity update failed for %s", did)
+                elif is_prop:
                     for ent in tuple(ecbs):
-                        if type(ent)._on_push is base_push and payload not in ent._refs:
+                        if type(ent)._on_push is _BASE_ENTITY_ON_PUSH and payload not in ent._refs:
                             continue
                         try:
                             ent._on_push(kind, payload)
@@ -1973,9 +1967,9 @@ class UniHomeRuntime:
                 can_reach_ble = getattr(ble, "can_reach", None)
                 ble_devs = 0
                 for did in dids:
-                    if callable(can_reach_ble) and can_reach_ble(did):
-                        ble_devs += 1
-                    elif any(sa.kind_str(s) == "ble" for s in self.hub.sources(did)):
+                    if (callable(can_reach_ble) and can_reach_ble(did)) or any(
+                        sa.kind_str(s) == "ble" for s in self.hub.sources(did)
+                    ):
                         ble_devs += 1
                 if getattr(ble_src, "active", False) or esp_ble or ble_frames > 0 or ble_devs > 0:
                     rows.append({
@@ -2569,7 +2563,7 @@ class UniHomeRuntime:
         """Push the stored path pins (options ``pins``) into the router.
 
         A pin whose path cannot reach its device yet (cold boot, path still connecting) stays
-        pending and is applied when the device shows up or comes online (R6 t-e2e)."""
+        pending and is applied when the device shows up or comes online."""
         want = {str(k): str(v) for k, v in (self.option("pins") or {}).items() if v}
         for did in set(self.pins) - set(want):
             self._router_pin(did, None)
@@ -2587,19 +2581,12 @@ class UniHomeRuntime:
             self.pins[did] = name
             del self.pending_pins[did]
 
-    def path_kind(self, name: str) -> Any:
-        for n, t in self._router_transports():
-            if n == name:
-                return t.kind
-        return None
-
     def _router_pin(self, did: str, name: str | None, *, quiet: bool = False) -> bool:
         pin = getattr(self.stack.router, "pin", None)
         if not callable(pin):
             return False
         try:
-            # by path name: "gateway_root#2" is the second rooted gateway, not the first one
-            # of its kind (R6 t-e2e: pinning by kind always picked the first instance)
+            # Pin by path name so multi-instance paths (e.g. "gateway_root#2") stay distinct.
             pin(did, name or None)
             return True
         except ValueError:
@@ -2778,7 +2765,7 @@ class UniHomeRuntime:
         existing = self._lookup_ha_device(dev_reg, info.did)
         if existing is not None:
             # Never let a fast-connecting local transport's placeholder ("BLE 2038", "miot.ble.2038")
-            # clobber a previously synced real name/model in HA's persistent device registry;
+            # clobber an existing real name/model in HA's persistent device registry;
             # hydrate the in-memory Hub info instead until cloud/hub sends an updated real value.
             if (
                 existing.name
@@ -2845,19 +2832,11 @@ class UniHomeRuntime:
         self.async_register_device(info)
 
 
-_PRIORITY = {k: i for i, k in enumerate(
-    ("xiaomihub", "gateway_root", "central_mips", "miio_lan", "cloud_mqtt", "cloud_http"))}
-
-
 def _host_of(t: Any) -> str:
     """The host a path talks to, when it has exactly one (central hub, gateway)."""
     cfg = getattr(t, "config", None)
     host = getattr(cfg, "host", None) or (getattr(t, "endpoint", None) or (None,))[0]
     return str(host) if isinstance(host, str) else ""
-
-
-def sources_by_priority(sources: list[str]) -> list[str]:
-    return sorted(sources, key=lambda s: _PRIORITY.get(s, 99))
 
 
 def _safe(fn: Any) -> Any:

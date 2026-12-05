@@ -18,6 +18,7 @@ Secrets are never logged and are excluded from ``repr``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -113,10 +114,8 @@ def _read_regular_capped(path: Path, max_bytes: int) -> bytes | None:
     except OSError:
         return None
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
     if not raw or len(raw) > max_bytes:
         return None
     return raw

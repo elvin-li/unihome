@@ -47,7 +47,7 @@ _ROBOROCK_ACTIONS: dict[tuple[int, int], str] = {
 def is_roborock_miio(model: str | None) -> bool:
     """Return True if *model* uses Roborock's native miIO vacuum RPC dialect."""
     m = (model or "").strip().lower()
-    return m.startswith("roborock.vacuum.") or m.startswith("rockrobo.vacuum.")
+    return m.startswith(("roborock.vacuum.", "rockrobo.vacuum."))
 
 
 def decode_roborock_status(

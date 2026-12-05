@@ -1,4 +1,4 @@
-"""System health page entries (PARITY P1-12, backlog P2-5): cloud, paths up, devices online."""
+"""System health page entries: cloud, paths up, devices online."""
 from __future__ import annotations
 
 from typing import Any

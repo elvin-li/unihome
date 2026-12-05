@@ -159,10 +159,6 @@ async def _device_descs(rt: Any, did: str) -> list[Any]:
     return descs
 
 
-async def _event_descs(rt: Any, did: str) -> list[Any]:
-    return [d for d in await _device_descs(rt, did) if _platform_str(d) == "event"]
-
-
 def _state_trigger_specs(desc: Any) -> tuple[str, tuple[str, str], tuple[int, int]] | None:
     """Return ``(platform, (true_type, false_type), (siid, piid))`` for binary/lock triggers."""
     plat = _platform_str(desc)

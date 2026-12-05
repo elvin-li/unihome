@@ -88,7 +88,7 @@ class HttpApi:
     def __init__(self, cfg: HttpConfig, hub: HubLike, metrics: Metrics,
                  health: Callable[[], dict[str, Any]] | None = None) -> None:
         self.cfg, self.hub, self.metrics = cfg, hub, metrics
-        self._health = health or (lambda: {})
+        self._health = health or dict
         self._runner: Any = None
         self.port: int = cfg.port
         self._app: Any = None

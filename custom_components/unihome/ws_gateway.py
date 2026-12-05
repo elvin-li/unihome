@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant, callback
 
 from ._util import update_entry_options
 from .const import DOMAIN, ROOT_CONFIRM_WORD
-from .ws_common import _fail, _need_rt, _resolve_masked_secret, _save_gateway_entry
+from .ws_common import _fail, _is_valid_port, _need_rt, _resolve_masked_secret, _save_gateway_entry
 
 
 @websocket_api.websocket_command({
@@ -164,11 +164,8 @@ async def ws_gateway_control(hass: HomeAssistant, connection: Any, msg: dict) ->
 
 def _strict_port(raw: Any, default: int, *, allow_zero: bool = False) -> int:
     val = default if raw is None else raw
-    if isinstance(val, bool) or not isinstance(val, int):
+    if not _is_valid_port(val, allow_zero=allow_zero):
         raise ValueError("invalid port")
-    lo = 0 if allow_zero else 1
-    if not lo <= val <= 65535:
-        raise ValueError("port out of range")
     return val
 
 
@@ -339,7 +336,7 @@ async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict) 
 
     host = str(msg.get("host") or "").strip()
     port = msg.get("port", 18883)
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+    if not _is_valid_port(port):
         connection.send_error(msg["id"], "invalid_settings", "port must be 1..65535")
         return
     try:
@@ -396,9 +393,8 @@ def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict) -> No
                 v_key = str(v.get("hub_key") or "").strip() if isinstance(v, Mapping) else ""
                 if (
                     ks == target
-                    or ks.startswith(f"{target}:")
+                    or ks.startswith((f"{target}:", f"[{target}]:"))
                     or ks == f"[{target}]"
-                    or ks.startswith(f"[{target}]:")
                     or v_host == target
                     or v_key == target
                 ):

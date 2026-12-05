@@ -53,8 +53,7 @@ class XiaoAiSettingsError(BridgeSettingsError):
 
 
 def _cookie_pass_token(api: Any) -> tuple[str, str] | None:
-    """(userId, passToken) left in the legacy login's own HTTP session after a QR/password
-    login, if any. Read only; nothing is copied anywhere else."""
+    """(userId, passToken) stored in the cookie-based login's HTTP session, if any. Read-only."""
     auth = getattr(api, "auth", None)
     sess = getattr(auth, "_session", None)
     jar = getattr(sess, "cookie_jar", None)

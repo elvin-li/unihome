@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -108,21 +109,18 @@ async def _run_exec(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    async def _kill_proc() -> None:
+        with contextlib.suppress(Exception):
+            proc.kill()
+            await proc.wait()
+
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
     except TimeoutError as err:
-        try:
-            proc.kill()
-            await proc.wait()
-        except Exception:
-            pass
+        await _kill_proc()
         raise TimeoutError(f"Command timed out after {timeout_s}s: {' '.join(args)}") from err
     except BaseException:
-        try:
-            proc.kill()
-            await proc.wait()
-        except Exception:
-            pass
+        await _kill_proc()
         raise
     stdout = (stdout_b or b"").decode("utf-8", errors="replace").strip()
     stderr = (stderr_b or b"").decode("utf-8", errors="replace").strip()
@@ -213,10 +211,8 @@ def _needs_break_system_packages(py_exe: str) -> bool:
     roots: list[Path] = []
     p = Path(py_exe)
     roots.append(p.parent.parent)
-    try:
+    with contextlib.suppress(OSError):
         roots.append(p.resolve().parent.parent)
-    except OSError:
-        pass
     for root in roots:
         lib_dir = root / "lib"
         if not lib_dir.is_dir():

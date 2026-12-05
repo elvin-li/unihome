@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import stat
@@ -61,10 +62,8 @@ def _read_text_checked(
     except OSError:
         return None, "unreadable"
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
 
 
 _SCAN_KIND_PREFIXES: tuple[tuple[str, str, str], ...] = (

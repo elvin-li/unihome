@@ -37,7 +37,7 @@ def _l(zh: str, en: str) -> dict[str, str]:
 
 
 def _all(base: dict[str, str], ident: str) -> dict[str, str]:
-    """zh and en from the field, then the other eleven languages from ``settings_labels`` (R11 ui5)."""
+    """Merge zh and en labels from the field with the other eleven languages from ``settings_labels``."""
     out = dict(base)
     for lang, texts in _OTHER_LANGS.items():
         if ident in texts:                 # new sections degrade to zh/en until translated

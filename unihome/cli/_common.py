@@ -1,6 +1,7 @@
 """Shared CLI formatting, JSON output, collection, and safe JSON file I/O helpers."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -65,20 +66,16 @@ def atomic_write_json(path: Path, data: Any, *, indent: int = 2, mode: int = 0o6
     raw = json.dumps(data, indent=indent, ensure_ascii=False).encode("utf-8")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:
-        try:
+        with contextlib.suppress(OSError):
             os.fchmod(fd, mode)
-        except OSError:
-            pass
         with os.fdopen(fd, "wb") as fh:
             fh.write(raw)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
 
 

@@ -89,7 +89,6 @@ _NO_CAP_HOLD = 10.0  # guard / stall hold (s) for a path without a timeout cap
 _UNSUPPORTED_CODES = UNSUPPORTED_CODES
 _ACTION_UNSUPPORTED_CODES = ACTION_UNSUPPORTED_CODES
 _AMBIGUOUS_ACTION_CODES = ACTION_AMBIGUOUS_CODES
-_PATH_FAIL_CODES = frozenset({-10006, -704042011, -704083036, -704001})
 
 #: Operations the router learns separately. ``event`` is observed on the bus, never routed.
 OPS = ("read", "write", "action", "event")
@@ -902,13 +901,12 @@ class TransportRouter:
             ops = self._op_stats.get((sname, did, op))
             op_ps_map[tid] = ops
             is_dem = False
-            if ops is not None and ops.last_fail is not None:
-                if now - ops.last_fail <= fail_mem:
-                    exp_fail = ops.last_fail + fail_mem
-                    if exp_fail < valid_until:
-                        valid_until = exp_fail
-                    fr = ops.fail_rate(now, fail_mem, demote_min)
-                    is_dem = fr is not None and fr >= demote_rate
+            if ops is not None and ops.last_fail is not None and now - ops.last_fail <= fail_mem:
+                exp_fail = ops.last_fail + fail_mem
+                if exp_fail < valid_until:
+                    valid_until = exp_fail
+                fr = ops.fail_rate(now, fail_mem, demote_min)
+                is_dem = fr is not None and fr >= demote_rate
             demoted_map[tid] = is_dem
 
             push_exp: bool | None = None
@@ -1704,8 +1702,8 @@ class TransportRouter:
         ):
             hedge = False                    # nothing to hedge into / no tail: cheap path
         if not hedge:
-            # perf H3: without hedging only one attempt runs at a time, so await it inline
-            # instead of paying for a task and asyncio.wait per attempt (and avoid closure allocs)
+            # Without hedging only one attempt runs at a time, so await it inline
+            # instead of paying for a task and asyncio.wait per attempt (and avoid closure allocs).
             use_snames = cands is cands_t
             qi = 0
             skipped = 0
@@ -2125,7 +2123,7 @@ class TransportRouter:
                 sent_at = self._clock()
                 try:
                     routed_by_key, landed_batches = await self._route_write(b.did, to_send, cuts=cuts)
-                except BaseException as e:  # incl. CancelledError (R1 R1)
+                except BaseException as e:  # incl. CancelledError
                     for v in to_send:
                         self._confirmed.pop(v.key, None)
                     for _, f in (*items, *b.extra_waiters):

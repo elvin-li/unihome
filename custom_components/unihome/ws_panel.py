@@ -138,7 +138,7 @@ def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], {"did": did, "path": path or None})
 
 
-# ------------------------------------------------------------------ import filters (P0-5)
+# ------------------------------------------------------------------ import filters
 
 def _filters_body(rt: Any, f: dict[str, Any]) -> dict[str, Any]:
     from . import filters as flt
@@ -215,7 +215,7 @@ def ws_filters_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    """P1-12: re-fetch the spec of one device (``did``) or of all devices and rebuild entities."""
+    """Re-fetch the spec of one device (``did``) or of all devices and rebuild entities."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return
@@ -240,7 +240,7 @@ async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict) -> No
 @websocket_api.require_admin
 @callback
 def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    """P1-11: display options of one entity (binary as text/bool, cover dead zone / reverse).
+    """Display options of one entity (binary as text/bool, cover dead zone / reverse).
     ``display`` is a live key: applied without a reload."""
     from . import display as disp
     from .stack_adapter import kind_str
@@ -275,6 +275,26 @@ def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
                                        "display": disp.effective(kind_str(desc.platform), body)})
 
 
+def _device_model_counts(rt: Any) -> dict[str, dict[str, Any]]:
+    """Aggregate loaded hub device counts and localized names keyed by model."""
+    pname_fn = getattr(rt, "product_name", None)
+    by_model: dict[str, dict[str, Any]] = {}
+    for _did, info in rt.hub.devices.items():
+        model = str(getattr(info, "model", "") or "")
+        if not model:
+            continue
+        rec = by_model.get(model)
+        if rec is None:
+            pname = pname_fn(model) if callable(pname_fn) else ""
+            rec = by_model[model] = {
+                "count": 0,
+                "name": pname or str(getattr(info, "name", "") or model),
+                "urn": getattr(info, "urn", None),
+            }
+        rec["count"] += 1
+    return by_model
+
+
 @websocket_api.websocket_command({vol.Required("type"): "unihome/customizes_get"})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -300,30 +320,23 @@ async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> 
         return
     shipped_models = set(summary["models"])
     user_prefixes = {k.partition(":")[0] for k in user}
-    pname_fn = getattr(rt, "product_name", None)
-    by_model: dict[str, dict[str, Any]] = {}
-    for _did, info in rt.hub.devices.items():
-        model = str(getattr(info, "model", "") or "")
-        if not model:
-            continue
-        rec = by_model.get(model)
-        if rec is None:
-            pname = pname_fn(model) if callable(pname_fn) else ""
-            rec = by_model[model] = {
-                "model": model,
-                "name": pname or str(getattr(info, "name", "") or model),
-                "count": 0,
-                "spec_url": spec_page_url(model, getattr(info, "urn", None)) or f"https://home.miot-spec.com/spec/{model}",
-                "has_shipped": model in shipped_models or cz.has_model(model),
-                "has_user": model in user or model in user_prefixes,
-                "effective": cz.model_options(model),
-            }
-        rec["count"] += 1
+    loaded_models = [
+        {
+            "model": model,
+            "name": meta["name"],
+            "count": meta["count"],
+            "spec_url": spec_page_url(model, meta["urn"]) or f"https://home.miot-spec.com/spec/{model}",
+            "has_shipped": model in shipped_models or cz.has_model(model),
+            "has_user": model in user or model in user_prefixes,
+            "effective": cz.model_options(model),
+        }
+        for model, meta in sorted(_device_model_counts(rt).items())
+    ]
     connection.send_result(msg["id"], {
         "shipped": summary,
         "market": market,
         "user": user,
-        "loaded_models": sorted(by_model.values(), key=lambda x: x["model"]),
+        "loaded_models": loaded_models,
     })
 
 
@@ -347,17 +360,10 @@ async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict) 
     limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 60
     limit = max(1, min(limit, 200))
     opt_user = dict(rt.option("customizes") or {})
-    pname_fn = getattr(rt, "product_name", None)
-    loaded: dict[str, dict[str, Any]] = {}
-    for _did, info in rt.hub.devices.items():
-        model = str(getattr(info, "model", "") or "")
-        if not model:
-            continue
-        rec = loaded.get(model)
-        if rec is None:
-            pname = pname_fn(model) if callable(pname_fn) else ""
-            rec = loaded[model] = {"count": 0, "name": pname or str(getattr(info, "name", "") or model)}
-        rec["count"] += 1
+    loaded = {
+        model: {"count": meta["count"], "name": meta["name"]}
+        for model, meta in _device_model_counts(rt).items()
+    }
 
     def _search() -> dict[str, Any]:
         u = get_user_customizes() or opt_user

@@ -180,9 +180,9 @@ def cert_needs_renewal(cert_pem: str | bytes | None, now: float | None = None) -
 
 async def issue_central_cert(api: Any, uid: str, client_id: str, *,
                              central_cn: Callable[[str, str], str] | None = None) -> CentralCert | None:
-    """Fresh key + CSR for ``client_id``, signed by the cloud. Used by the account sync
-    and by renewal (P0-9). Raises TransportError on a cloud failure; None when the
-    cloud returned no cert."""
+    """Fresh key + CSR for ``client_id``, signed by the cloud. Used by account sync
+    and renewal. Raises TransportError on a cloud failure; None when the cloud
+    returned no cert."""
     cn = (central_cn or default_central_cn)(uid, client_id)
     key_pem, csr_pem = make_csr(cn)
     cert = await api.central_cert(csr_pem)

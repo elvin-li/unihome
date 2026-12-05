@@ -1,4 +1,4 @@
-"""Legacy miio devices behind a MIoT spec (PARITY P1-8, data from hass-xiaomi-miot, Apache-2.0).
+"""Legacy miio devices behind a MIoT spec (data from hass-xiaomi-miot, Apache-2.0).
 
 Older Wi-Fi devices answer ``get_prop`` with named properties instead of MIoT
 ``get_properties``. The shipped data (``data/miio2miot.json``, see third_party/miot/NOTICE.md)
@@ -55,9 +55,8 @@ class MiioRule:
         if self.fmt == "onoff":
             if isinstance(v, str) and v.lower() in ("on", "off"):
                 return v.lower() == "on"
-        elif self.fmt == "bool":
-            if isinstance(v, (int, str)) and str(v).lower() in ("0", "1", "true", "false"):
-                return str(v).lower() in ("1", "true")
+        elif self.fmt == "bool" and isinstance(v, (int, str)) and str(v).lower() in ("0", "1", "true", "false"):
+            return str(v).lower() in ("1", "true")
         if self.ratio and _finite_num(self.ratio) and _finite_num(v):
             try:
                 scaled = v * self.ratio

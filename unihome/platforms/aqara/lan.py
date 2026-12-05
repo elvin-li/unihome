@@ -15,6 +15,7 @@ The LAN password is a secret: it is only held in memory, never logged or put in
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import socket
@@ -233,10 +234,8 @@ class AqaraLanTransport(Transport):
         self._require()
         for did in dict.fromkeys(k.did for k in keys):
             if did in self.devices:
-                try:
+                with contextlib.suppress(TransportError):
                     await self._read(lan_sid(did))
-                except TransportError:
-                    pass
         out = []
         for k in keys:
             pv = self.cache.get((k.did, k.siid, k.piid))

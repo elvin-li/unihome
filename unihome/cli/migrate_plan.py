@@ -226,11 +226,15 @@ def validate_match_record(match: Mapping[str, Any], sources: Sequence[str] | Non
         raise MigrationStalePlanError(
             f"Migration plan match for {match.get('source_entity_id')!r} is missing identity fields; please re-scan."
         )
-    if sources is not None and match.get("sources") is not None and match.get("sources") != []:
-        if set(sources) != set(match["sources"]):
-            raise MigrationStalePlanError(
-                "Migration plan match sources do not match requested sources; please re-scan."
-            )
+    if (
+        sources is not None
+        and match.get("sources") is not None
+        and match.get("sources") != []
+        and set(sources) != set(match["sources"])
+    ):
+        raise MigrationStalePlanError(
+            "Migration plan match sources do not match requested sources; please re-scan."
+        )
 
 
 def classify_match_action(

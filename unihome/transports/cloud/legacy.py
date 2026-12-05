@@ -85,9 +85,13 @@ class LegacyAuth(_SessionOwner):
     async def session_token(self, *, relogin: bool = False, failed_token: str | None = None) -> dict[str, Any]:
         async with self._lock:
             await self._load()
-            if relogin and failed_token is not None and self._token is not None:
-                if self._token.get("service_token") != failed_token:
-                    return self._token
+            if (
+                relogin
+                and failed_token is not None
+                and self._token is not None
+                and self._token.get("service_token") != failed_token
+            ):
+                return self._token
             if relogin or not self._token:
                 await self._login()
             assert self._token is not None
@@ -272,25 +276,18 @@ class LegacyApi(CloudApi):
             raise CloudError(f"{path}: undecodable reply") from e
 
     async def _call(self, path: str, payload: dict[str, Any]) -> Any:
-        import aiohttp
+        def _refresh(tok: dict[str, Any]) -> Any:
+            if isinstance(self.auth, LegacyAuth):
+                return self.auth.session_token(relogin=True, failed_token=tok.get("service_token"))
+            return self.auth.session_token(relogin=True)
 
-        try:
-            tok = await self.auth.session_token()
-            status, body = await self._post(path, payload, tok)
-            if status != 200:
-                next_tok = (
-                    await self.auth.session_token(relogin=True, failed_token=tok.get("service_token"))
-                    if isinstance(self.auth, LegacyAuth)
-                    else await self.auth.session_token(relogin=True)
-                )
-                status, body = await self._post(path, payload, next_tok)
-                if status != 200:
-                    raise AuthError(f"{path}: session rejected after re-login", status=status)
-        except aiohttp.ClientError as e:
-            raise CloudError(f"{path}: {type(e).__name__}") from e
-        except TimeoutError as e:
-            raise CloudError(f"{path}: timeout") from e
-        return body
+        return await self._call_with_refresh(
+            path,
+            lambda tok: self._post(path, payload, tok),
+            self.auth.session_token,
+            _refresh,
+            rejected_msg="session rejected after re-login",
+        )
 
     async def device_list(self) -> list[DeviceInfo]:
         payload = {"getVirtualModel": True, "getHuamiDevices": 1, "get_split_device": True,

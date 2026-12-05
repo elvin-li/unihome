@@ -1,6 +1,7 @@
 """Config flow: choose cloud or local; cloud shows the QR code next. Everything else lives in the panel."""
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Any
 
@@ -108,10 +109,8 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
             _entry, r_acc = self._reauth_account()
             cancel = getattr(r_acc, "async_login_cancel", None) if r_acc is not None else None
             if callable(cancel):
-                try:
+                with contextlib.suppress(Exception):
                     await cancel(reauth_fid)
-                except Exception:
-                    pass
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> Any:
         if self._async_current_entries():
@@ -125,7 +124,7 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
             await self.async_set_unique_id(DOMAIN)
             self._abort_if_unique_id_configured()
             if mode == MODE_CLOUD:
-                return await self.async_step_cloud_qr()     # P1-5: scan right here
+                return await self.async_step_cloud_qr()     # inline QR step
             options: dict[str, Any] = {}
             if mode == MODE_LOCAL:
                 options["transports"] = {

@@ -31,7 +31,8 @@ except ImportError:
 
 from unihome.core.values import safe_bool
 
-from .entity import UniHomeEntity, _map_get, async_setup_platform_entities
+from ._platform_helpers import make_platform_setup
+from .entity import UniHomeEntity, _map_get
 
 F = AlarmControlPanelEntityFeature
 _FEATURE = {"armed_home": F.ARM_HOME, "armed_away": F.ARM_AWAY, "armed_night": F.ARM_NIGHT}
@@ -95,5 +96,4 @@ class UniHomeAlarm(UniHomeEntity, AlarmControlPanelEntity):
         await self._arm("armed_night")
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "alarm_control_panel", UniHomeAlarm)
+async_setup_entry = make_platform_setup("alarm_control_panel", UniHomeAlarm)

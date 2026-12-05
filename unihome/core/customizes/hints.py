@@ -5,6 +5,7 @@ Transports and the router read these; nothing here touches the network.
 """
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -85,10 +86,8 @@ def device_hints(spec: DeviceSpec | None, model: str, customizes: Customizes | N
     h.miot_type = opts.get("miot_type") or None
     h.poll_interval = _to_float(opts.get("interval_seconds"))
     if opts.get("chunk_properties") is not None:
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             h.batch_size = max(1, int(opts["chunk_properties"]))
-        except (TypeError, ValueError):
-            pass
     pu = opts.get("parallel_updates")
     h.parallel_updates = int(pu) if isinstance(pu, int) and not isinstance(pu, bool) else None
     h.unreadable = bool(opts.get("unreadable_properties"))

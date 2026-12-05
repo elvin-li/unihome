@@ -249,20 +249,14 @@ class BleAdapter:
                     cnt < dev.max_cnt or cnt in (0, 1)
                 ):
                     reset_ok = True
-                elif cnt < dev.max_cnt:
-                    if dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
-                        dev.reboot_hits += 1
-                        dev.reboot_cnt = cnt
-                        if dev.reboot_hits >= 2:
-                            reset_ok = True
-                    else:
-                        dev.reboot_cnt = cnt
-                        dev.reboot_hits = 1
                 elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
                     dev.reboot_hits += 1
                     dev.reboot_cnt = cnt
                     if dev.reboot_hits >= 2:
                         reset_ok = True
+                elif cnt < dev.max_cnt:
+                    dev.reboot_cnt = cnt
+                    dev.reboot_hits = 1
                 if not reset_ok:
                     self.stats["duplicate"] += 1
                     return 0
@@ -353,8 +347,7 @@ class BleAdapter:
             self.stats["bad_frame"] += 1
             return 0
         if not frame.encrypted and self._expects_encryption(frame.mac, info):
-            # A device with a bindkey only sends encrypted BTHome; a plaintext frame for it (from
-            # the advertiser's MAC or the MAC inside the payload) is a spoof (R9 S3).
+            # Devices with a bindkey only send encrypted BTHome; reject matching plaintext frames as spoofs.
             self.stats["plain_rejected"] += 1
             return 0
         dev = self._resolve(

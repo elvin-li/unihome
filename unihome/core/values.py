@@ -35,10 +35,12 @@ def _to_bool(prop: SpecProperty, v: Any) -> bool:
         return v
     if isinstance(v, (int, float)) and v in (0, 1):
         return bool(v)
-    if isinstance(v, str) and v.strip().lower() in _TRUE:
-        return True
-    if isinstance(v, str) and v.strip().lower() in _FALSE:
-        return False
+    if isinstance(v, str):
+        low = v.strip().lower()
+        if low in _TRUE:
+            return True
+        if low in _FALSE:
+            return False
     raise SpecValueError(f"{_where(prop)}: not a bool: {v!r}")
 
 

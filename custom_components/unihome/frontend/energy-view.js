@@ -1,4 +1,5 @@
-// Lazy-loaded State Grid (95598) & Energy integration view.
+// Lazy-loaded State Grid (95598), CSG, and Energy integration view.
+import { esc as _esc } from "./i18n.js";
 
 const L = {
   zh: {
@@ -205,10 +206,6 @@ function loc(lang) {
   return lang && lang.startsWith("zh") ? L.zh : L.en;
 }
 
-function escHtml(v) {
-  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
 function fmtTs(ts, neverLabel = "–") {
   if (!ts) return neverLabel;
   const d = new Date(ts * 1000);
@@ -248,17 +245,28 @@ function acctTokens(a) {
   return out;
 }
 
+const CSG_TARIFFS = [
+  ["", "t_auto"], ["gd_resident_summer", "t_gd_s"], ["gd_resident_winter", "t_gd_w"],
+  ["fj_resident_tou", "t_res"], ["fj_ev_tou", "t_ev"],
+];
+const SGCC_TARIFFS = [
+  ["", "t_auto"], ["zj_resident_tou", "t_zj"], ["js_resident_tou", "t_js"], ["sh_resident_tou", "t_sh"],
+  ["bj_resident_tou", "t_bj"], ["sd_resident_tou", "t_sd"], ["ah_resident_tou", "t_ah"], ["hb_resident_tou", "t_hb"],
+  ["hn_resident_tou", "t_hn"], ["sc_resident_tou", "t_sc"], ["he_resident_tou", "t_he"], ["ha_resident_tou", "t_ha"],
+  ["fj_resident_tou", "t_res"], ["fj_ev_tou", "t_ev"], ["gd_resident_summer", "t_gd_s"], ["gd_resident_winter", "t_gd_w"],
+];
+
 function findSgccSensors(haStates, a, singleAcct) {
   if (!haStates || typeof haStates !== "object") return [];
   const tokens = acctTokens(a);
   const eids = Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort();
+  const body = (eid) => eid.slice(7).toLowerCase();
+  const isSgccLike = (eid, st) => {
+    const fn = String(st?.attributes?.friendly_name || "").toLowerCase();
+    return /(?:sgcc|state_grid|southern_power_grid|csg|95598|unihome)/.test(eid.toLowerCase()) || /(?:state grid|southern power grid|95598|国网|南网)/.test(fn);
+  };
   const matched = [];
   for (const [key, rx, lblKey] of SGCC_SENSORS) {
-    const body = (eid) => eid.slice(7).toLowerCase();
-    const isSgccLike = (eid, st) => {
-      const fn = String(st?.attributes?.friendly_name || "").toLowerCase();
-      return /(?:sgcc|state_grid|southern_power_grid|csg|95598|unihome)/.test(eid.toLowerCase()) || /(?:state grid|southern power grid|95598|国网|南网)/.test(fn);
-    };
     const hitToken = tokens.length ? eids.find((eid) => {
       if (!rx.test(body(eid))) return false;
       const hay = `${eid} ${haStates[eid]?.attributes?.friendly_name || ""}`.toLowerCase();
@@ -273,7 +281,7 @@ function findSgccSensors(haStates, a, singleAcct) {
   return matched;
 }
 
-export function render({ data, busy, esc = escHtml, icon, lang, draft, states, panel }) {
+export function render({ data, busy, esc = _esc, icon, lang, draft, states, panel }) {
   const s = loc(lang);
   const isZh = !!(lang && lang.startsWith("zh"));
   if (!data) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${esc(s.loading)}</p></div>`;
@@ -346,6 +354,9 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
     }).join("")}</div>`
     : `<article class="card"><div class="empty" style="padding:28px 16px">${icon("flash", 36)}<p>${esc(s.no_accts)}</p></div></article>`;
 
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(l)}</option>`;
+  const tariffSel = (items) => `<label class="field"><span>${esc(s.tariff)}</span><select data-bind="lazy.energy.tariff_override">${items.map(([v, k]) => opt(v, s[k], tariff)).join("")}</select></label>`;
+  const freshFld = `<label class="field"><span>${esc(s.fresh)}</span><input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}"></label>`;
   const rem = Number(b.remaining ?? 0);
   const bud = Number(b.budget ?? 2);
   const cfgOpen = !acctsList.length || !!data.last_error || !!(csgQr && csgQr.qr_url) || Object.keys(d).length > 0;
@@ -384,9 +395,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
     <label class="field"><span>${esc(s.csg_qr_chan)}</span>
       <div class="acts">
         <select style="flex:1" data-bind="lazy.energy.csg_chan">
-          <option value="app" ${csgChan === "app" ? "selected" : ""}>${esc(s.csg_qr_app)}</option>
-          <option value="wechat" ${csgChan === "wechat" ? "selected" : ""}>${esc(s.csg_qr_wx)}</option>
-          <option value="alipay" ${csgChan === "alipay" ? "selected" : ""}>${esc(s.csg_qr_ali)}</option>
+          ${[["app", s.csg_qr_app], ["wechat", s.csg_qr_wx], ["alipay", s.csg_qr_ali]].map(([v, l]) => opt(v, l, csgChan)).join("")}
         </select>
         <button type="button" class="btn sm" data-a="lazy" data-mod="energy" data-fn="csg_qr_start" ${isAuthBusy ? "disabled" : ""}>${icon("qrcode", 14)}${esc(s.csg_qr_gen)}</button>
       </div>
@@ -396,20 +405,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
     </label>
   </div>
   ${csgQr && csgQr.qr_url ? `<div class="banner" style="margin-bottom:10px;align-items:center">${icon("qrcode", 20)}<div style="flex:1"><div>${esc(s.csg_qr_wait)}</div><div class="mt8"><img src="${esc(csgQr.qr_url)}" alt="CSG QR" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:4px" referrerpolicy="no-referrer"></div></div><button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_qr_poll" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_qr_poll)}</button></div>` : ""}
-  <div class="form-grid" style="margin-bottom:10px">
-    <label class="field"><span>${esc(s.tariff)}</span>
-      <select data-bind="lazy.energy.tariff_override">
-        <option value="" ${tariff === "" ? "selected" : ""}>${esc(s.t_auto)}</option>
-        <option value="gd_resident_summer" ${tariff === "gd_resident_summer" ? "selected" : ""}>${esc(s.t_gd_s)}</option>
-        <option value="gd_resident_winter" ${tariff === "gd_resident_winter" ? "selected" : ""}>${esc(s.t_gd_w)}</option>
-        <option value="fj_resident_tou" ${tariff === "fj_resident_tou" ? "selected" : ""}>${esc(s.t_res)}</option>
-        <option value="fj_ev_tou" ${tariff === "fj_ev_tou" ? "selected" : ""}>${esc(s.t_ev)}</option>
-      </select>
-    </label>
-    <label class="field"><span>${esc(s.fresh)}</span>
-      <input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}">
-    </label>
-  </div>` : `
+  <div class="form-grid" style="margin-bottom:10px">${tariffSel(CSG_TARIFFS)}${freshFld}</div>` : `
   <div class="form-grid" style="margin-bottom:10px">
     <label class="field"><span>${esc(s.account)}${data.account_masked ? ` <span class="pill num">${esc(data.account_masked)}</span>` : ""}</span>
       <input data-bind="lazy.energy.account" value="${esc(account)}" placeholder="138..." autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false">
@@ -417,29 +413,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
     <label class="field"><span>${esc(s.password)}${data.has_password ? ` <span class="pill ok">✓ ${esc(s.pwd_saved)}</span>` : ""}</span>
       <input type="password" data-bind="lazy.energy.password" value="${esc(password)}" autocomplete="new-password">
     </label>
-    <label class="field"><span>${esc(s.tariff)}</span>
-      <select data-bind="lazy.energy.tariff_override">
-        <option value="" ${tariff === "" ? "selected" : ""}>${esc(s.t_auto)}</option>
-        <option value="zj_resident_tou" ${tariff === "zj_resident_tou" ? "selected" : ""}>${esc(s.t_zj)}</option>
-        <option value="js_resident_tou" ${tariff === "js_resident_tou" ? "selected" : ""}>${esc(s.t_js)}</option>
-        <option value="sh_resident_tou" ${tariff === "sh_resident_tou" ? "selected" : ""}>${esc(s.t_sh)}</option>
-        <option value="bj_resident_tou" ${tariff === "bj_resident_tou" ? "selected" : ""}>${esc(s.t_bj)}</option>
-        <option value="sd_resident_tou" ${tariff === "sd_resident_tou" ? "selected" : ""}>${esc(s.t_sd)}</option>
-        <option value="ah_resident_tou" ${tariff === "ah_resident_tou" ? "selected" : ""}>${esc(s.t_ah)}</option>
-        <option value="hb_resident_tou" ${tariff === "hb_resident_tou" ? "selected" : ""}>${esc(s.t_hb)}</option>
-        <option value="hn_resident_tou" ${tariff === "hn_resident_tou" ? "selected" : ""}>${esc(s.t_hn)}</option>
-        <option value="sc_resident_tou" ${tariff === "sc_resident_tou" ? "selected" : ""}>${esc(s.t_sc)}</option>
-        <option value="he_resident_tou" ${tariff === "he_resident_tou" ? "selected" : ""}>${esc(s.t_he)}</option>
-        <option value="ha_resident_tou" ${tariff === "ha_resident_tou" ? "selected" : ""}>${esc(s.t_ha)}</option>
-        <option value="fj_resident_tou" ${tariff === "fj_resident_tou" ? "selected" : ""}>${esc(s.t_res)}</option>
-        <option value="fj_ev_tou" ${tariff === "fj_ev_tou" ? "selected" : ""}>${esc(s.t_ev)}</option>
-        <option value="gd_resident_summer" ${tariff === "gd_resident_summer" ? "selected" : ""}>${esc(s.t_gd_s)}</option>
-        <option value="gd_resident_winter" ${tariff === "gd_resident_winter" ? "selected" : ""}>${esc(s.t_gd_w)}</option>
-      </select>
-    </label>
-    <label class="field"><span>${esc(s.fresh)}</span>
-      <input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}">
-    </label>
+    ${tariffSel(SGCC_TARIFFS)}${freshFld}
   </div>`}
   <div class="card-foot">
     <label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-bind="lazy.energy.enabled" ${enabled ? "checked" : ""}><span>${esc(s.enabled)}</span></label>

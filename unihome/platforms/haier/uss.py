@@ -1,0 +1,906 @@
+"""Haier uSS v2 (TCP 56800) & UDISCOVERY_UWT (UDP 7083) local LAN protocol and China localKey client."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+from dataclasses import dataclass
+import functools
+import hashlib
+import json
+import logging
+import random
+import secrets
+import ssl
+import struct
+import time
+import zlib
+from typing import Any
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from unihome.transports.base import NotSupported
+
+from .protocol import HaierProtocolError
+
+_LOG = logging.getLogger(__name__)
+
+USS_PORT = 56800
+UDISCOVERY_PORT = 7083
+
+INFO_HELLO = 0
+INFO_HELLO_RESP = 1
+INFO_HELLO_DONE = 2
+INFO_HELLO_DONE_RESP = 3
+INFO_BIZ = 0x64
+
+USS_CODE_BASE = 0xEA60
+TYPE_BYTE_V2 = 0x01
+FLAG_BIZ_ENCRYPTED = 1
+
+EPP_HEAD = b"\xff\xff"
+EPP_FRAME_TYPE_CTRL = 0x01
+EPP_FRAME_TYPE_REFUSED = 0x03
+EPP_CMD_GET_ALL = b"\x4d\x01"
+EPP_RPT_STATUS = b"\x6d\x01"
+EPP_RPT_ALARM = b"\x0f\x5a"
+
+CAE_OP_REQUEST = 0x2714
+CAE_OP_REPORT = 0x2715
+
+_ZERO_IV = b"\x00" * 16
+_HDR_FMT = ">IHBBIHH"
+_HDR_LEN = struct.calcsize(_HDR_FMT)
+_MAX_USS_BUF = 65536
+_UDISC_MAGIC = b"Haier"
+_UDISC_CMD_SEARCH = 0x6915
+_UDISC_CMD_INFO = 0x684D
+_EPP_ESCAPE = b"\xff\x55"
+
+MODE_EPP_TO_NAME: dict[int, str] = {
+    0: "eco",
+    1: "smart",
+    2: "fast_heat",
+    3: "vacation",
+}
+MODE_NAME_TO_EPP: dict[str, int] = {v: k for k, v in MODE_EPP_TO_NAME.items()}
+
+CHINA_GW_HOST = "39.107.46.61"
+CHINA_GW_PORT = 56262
+CHINA_GW_SNI = "gw.haier.net"
+CHINA_PACKAGE = "com.haier.uhome.uplus"
+_GATEWAY_SALT = b"haier_sdk"
+
+# Trust anchor for Haier's China uSDK MQTT gateway (gw.haier.net).
+_CHINA_GW_CA_PEM = """-----BEGIN CERTIFICATE-----
+MIIC+zCCAmSgAwIBAgIJALAzf2S68LuUMA0GCSqGSIb3DQEBBAUAMF0xEzARBgNVBAoTCmhhaWVy
+IHViaWMxEDAOBgNVBAcTB0JlaUppbmcxEDAOBgNVBAgTB0JlaUppbmcxCzAJBgNVBAYTAkNOMRUw
+EwYDVQQDEwxndy5oYWllci5uZXQwHhcNMTQxMDMwMDUyMjQ5WhcNNDQxMDIyMDUyMjQ5WjBdMRMw
+EQYDVQQKEwpoYWllciB1YmljMRAwDgYDVQQHEwdCZWlKaW5nMRAwDgYDVQQIEwdCZWlKaW5nMQsw
+CQYDVQQGEwJDTjEVMBMGA1UEAxMMZ3cuaGFpZXIubmV0MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCB
+iQKBgQDYumqy7zPpMwaCeZz3jORg7aRG3O0SjgVV0XII8v0uUAKUMWTgg4TkCp2CtLU3HcnN1R36
+F7fOVtgscmIcqDYrfS8Q1Y5o2WL/j+GJkYvDWx+wZ0OfVCUDjs1sn9+iMD2up00R0XtQNrncj+fJ
+OYlkCCFTaBi2aarYQHRM0jjWkwIDAQABo4HCMIG/MAwGA1UdEwQFMAMBAf8wHQYDVR0OBBYEFMai
+7HidORmppPsFMPjtKAFHzb+4MIGPBgNVHSMEgYcwgYSAFMai7HidORmppPsFMPjtKAFHzb+4oWGk
+XzBdMRMwEQYDVQQKEwpoYWllciB1YmljMRAwDgYDVQQHEwdCZWlKaW5nMRAwDgYDVQQIEwdCZWlK
+aW5nMQswCQYDVQQGEwJDTjEVMBMGA1UEAxMMZ3cuaGFpZXIubmV0ggkAsDN/ZLrwu5QwDQYJKoZI
+hvcNAQEEBQADgYEAIT0N0QE+YWg6KcEBm3f8T3+EvnzUM+zdojTLUf3lXGhs5RG5RPh8DF/nlYQk
+VbUbiP++/dVpewi1ubCdFGlpPA13krct3LhlTDAcypvjwIaWqiN6ugui3M36ue+VSmHCkxdm6bVP
+B0EuvUqKTc8+eqe/1SDk2RoOQR67Y4PeH60=
+-----END CERTIFICATE-----"""
+
+
+class LocalKeyRotatedError(HaierProtocolError):
+    """Appliance reported a different localKey version than the held key."""
+
+    def __init__(self, device_version: int, held_version: int) -> None:
+        super().__init__(
+            f"haier localKey rotated on device (device v{device_version} != held v{held_version})"
+        )
+        self.device_version = device_version
+        self.held_version = held_version
+
+
+@dataclass(frozen=True, slots=True)
+class UDiscoveryInfo:
+    """Decoded UDISCOVERY_UWT UDP :7083 reply."""
+
+    device_id: str
+    host: str
+    uplus_id: str = ""
+    port: int = USS_PORT
+    sdk_version: str = ""
+    firmware: tuple[str, ...] = ()
+    protocol_tag: str = ""
+    cloud_state: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class UssMessage:
+    """Decoded Haier uSS transport message."""
+
+    info_type: int
+    info_code: int
+    type_byte: int
+    flag: int
+    sn: int
+    session: int
+    payload: bytes
+
+
+def _ascii_field(buf: bytes, start: int, end: int) -> str:
+    if len(buf) < end:
+        return ""
+    return buf[start:end].split(b"\x00", 1)[0].decode("ascii", "replace").strip()
+
+
+def build_udiscovery_query() -> bytes:
+    """Build the 77-byte UDISCOVERY_UWT UDP :7083 search datagram."""
+    payload = bytearray(56)
+    payload[0x10:0x15] = b"2.0.0"
+    payload[0x18:0x26] = b"UDISCOVERY_SDK"
+    return (
+        _UDISC_MAGIC
+        + struct.pack(">I", _UDISC_CMD_SEARCH)
+        + b"\x00" * 8
+        + struct.pack(">I", len(payload))
+        + bytes(payload)
+    )
+
+
+def parse_udiscovery_reply(data: bytes) -> UDiscoveryInfo | None:
+    """Parse a UDISCOVERY_UWT UDP :7083 reply, or return ``None`` if invalid."""
+    if len(data) < 0x49 or data[:5] != _UDISC_MAGIC:
+        return None
+    (cmd,) = struct.unpack_from(">I", data, 5)
+    if cmd != _UDISC_CMD_INFO:
+        return None
+
+    tlvs: dict[int, bytes] = {}
+    (count,) = struct.unpack_from(">I", data, 0x45)
+    pos = 0x49
+    for _ in range(min(count, 32)):
+        if pos + 2 > len(data):
+            break
+        kind, length = data[pos], data[pos + 1]
+        if kind == 0:
+            break
+        val = data[pos + 2 : pos + 2 + length]
+        if len(val) < length:
+            break
+        tlvs.setdefault(kind, val)
+        pos += 2 + length
+
+    dev_id = _ascii_field(data, 0x15, 0x25)
+    if not dev_id and 0x01 in tlvs:
+        dev_id = tlvs[0x01].split(b"\x00", 1)[0].decode("ascii", "replace").strip()
+
+    cloud_state: int | None = None
+    if 0x03 in tlvs and len(tlvs[0x03]) == 4:
+        (cloud_state,) = struct.unpack(">I", tlvs[0x03])
+
+    uplus_id = data[0x25:0x45].hex()
+    host = _ascii_field(data, 0xE5, 0xF5)
+    port = struct.unpack_from(">H", data, 0xF5)[0] if len(data) >= 0xF7 else USS_PORT
+    sdk_ver = _ascii_field(data, 0xFD, 0x102)
+    fw = tuple(
+        s for s in (_ascii_field(data, 0x105, 0x10D), _ascii_field(data, 0x10D, 0x115)) if s
+    )
+    proto_tag = _ascii_field(data, 0x115, 0x135)
+    return UDiscoveryInfo(
+        device_id=dev_id,
+        host=host,
+        uplus_id=uplus_id,
+        port=port or USS_PORT,
+        sdk_version=sdk_ver,
+        firmware=fw,
+        protocol_tag=proto_tag,
+        cloud_state=cloud_state,
+    )
+
+
+async def async_udiscovery_query(host: str, *, timeout: float = 2.0) -> UDiscoveryInfo | None:
+    """Send a read-only UDISCOVERY_UWT unicast query on UDP 7083."""
+
+    class _Proto(asyncio.DatagramProtocol):
+        def __init__(self, fut: asyncio.Future[UDiscoveryInfo | None]) -> None:
+            self._fut = fut
+
+        def datagram_received(self, data: bytes, _addr: Any) -> None:
+            if not self._fut.done():
+                info = parse_udiscovery_reply(data)
+                if info is not None:
+                    self._fut.set_result(info)
+
+        def error_received(self, _exc: Exception) -> None:
+            if not self._fut.done():
+                self._fut.set_result(None)
+
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[UDiscoveryInfo | None] = loop.create_future()
+    transport, _ = await loop.create_datagram_endpoint(
+        lambda: _Proto(fut), remote_addr=(host, UDISCOVERY_PORT)
+    )
+    try:
+        transport.sendto(build_udiscovery_query())
+        return await asyncio.wait_for(fut, timeout=timeout)
+    except TimeoutError:
+        return None
+    finally:
+        transport.close()
+
+
+def _normalize_device_id(device_id: str) -> bytes:
+    clean = device_id.replace(":", "").replace("-", "").strip().upper()
+    if not clean:
+        raise HaierProtocolError("haier uSS requires device_id/mac")
+    raw = clean.encode("ascii")
+    if len(raw) > 32:
+        raise HaierProtocolError("device_id exceeds 32 bytes")
+    return raw.ljust(32, b"\x00")
+
+
+def encode_uss(
+    info_type: int,
+    sn: int,
+    payload: bytes = b"",
+    *,
+    type_byte: int = TYPE_BYTE_V2,
+    flag: int = 0,
+    session: int = 0,
+) -> bytes:
+    """Encode a uSS message header and payload."""
+    hdr = struct.pack(
+        _HDR_FMT,
+        USS_CODE_BASE + info_type,
+        len(payload) + 0x0A,
+        type_byte & 0xFF,
+        flag & 0xFF,
+        sn & 0xFFFFFFFF,
+        0,
+        session & 0xFFFF,
+    )
+    return hdr + payload
+
+
+def decode_uss(buf: bytes) -> tuple[UssMessage, int]:
+    """Decode one uSS message from *buf*, returning ``(message, bytes_consumed)``."""
+    if len(buf) < _HDR_LEN:
+        raise HaierProtocolError("incomplete uSS frame")
+    info_code, length, type_byte, flag, sn, _code2, session = struct.unpack_from(_HDR_FMT, buf, 0)
+    if length < 0x0A or info_code < USS_CODE_BASE:
+        raise HaierProtocolError(f"invalid uSS header: code=0x{info_code:x} len={length}")
+    total = 6 + length
+    if len(buf) < total:
+        raise HaierProtocolError("incomplete uSS frame body")
+    msg = UssMessage(
+        info_type=info_code - USS_CODE_BASE,
+        info_code=info_code,
+        type_byte=type_byte,
+        flag=flag,
+        sn=sn,
+        session=session,
+        payload=buf[_HDR_LEN:total],
+    )
+    return msg, total
+
+
+def hello_frame(device_id: str, *, sn: int = 1) -> bytes:
+    """Build uSS v2 HELLO frame for *device_id*."""
+    return encode_uss(INFO_HELLO, sn, _normalize_device_id(device_id), type_byte=TYPE_BYTE_V2)
+
+
+def parse_hello_resp(
+    msg: UssMessage, *, expected_version: int | None = None
+) -> tuple[int, int]:
+    """Validate HELLO_RESP and return ``(session, localkey_version)``."""
+    if msg.info_type != INFO_HELLO_RESP:
+        raise HaierProtocolError(f"unexpected uSS handshake reply 0x{msg.info_code:x}")
+    if len(msg.payload) < 8:
+        raise HaierProtocolError("truncated uSS HELLO_RESP payload")
+    status, version = struct.unpack_from(">II", msg.payload, 0)
+    if status != 1:
+        raise HaierProtocolError(
+            f"haier uSS rejected handshake (status={status}); check device_id/mac"
+        )
+    if expected_version is not None and version and version != expected_version:
+        raise LocalKeyRotatedError(version, expected_version)
+    return msg.session, version
+
+
+@functools.lru_cache(maxsize=16)
+def uss_aes_key(local_key: str) -> bytes:
+    """Derive 16-byte uSS AES-128 key as MD5 of the 32-char ASCII hex *local_key*."""
+    clean = local_key.strip()
+    if not clean:
+        raise HaierProtocolError("haier uSS requires localKey")
+    return hashlib.md5(clean.encode("ascii")).digest()
+
+
+def _aes_cbc(key: bytes, data: bytes, *, decrypt: bool) -> bytes:
+    cipher = Cipher(algorithms.AES(key), modes.CBC(_ZERO_IV))
+    op = cipher.decryptor() if decrypt else cipher.encryptor()
+    return op.update(data) + op.finalize()
+
+
+def destuff_epp(blob: bytes) -> bytes:
+    """Unescape ``FF 55 -> FF`` inside any EPP frame carried by *blob*."""
+    at = blob.find(EPP_HEAD)
+    if at < 0:
+        return blob
+    body = blob[at + 2 :]
+    if _EPP_ESCAPE not in body:
+        return blob
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        b = body[i]
+        out.append(b)
+        i += 1
+        if b == 0xFF and i < len(body) and body[i] == 0x55:
+            i += 1
+    return blob[: at + 2] + bytes(out)
+
+
+def stuff_epp(frame: bytes) -> bytes:
+    """Escape ``FF -> FF 55`` after the leading ``FF FF`` delimiter of *frame*."""
+    if not frame.startswith(EPP_HEAD):
+        return frame
+    out = bytearray(EPP_HEAD)
+    for b in frame[2:]:
+        out.append(b)
+        if b == 0xFF:
+            out.append(0x55)
+    return bytes(out)
+
+
+def biz_decrypt(ciphertext: bytes, local_key: str) -> tuple[int, bytes]:
+    """Decrypt a uSS biz-data payload, verify integrity MD5, and return ``(biz_sn, body)``."""
+    n = (len(ciphertext) // 16) * 16
+    if n < 48:
+        raise HaierProtocolError("uSS biz ciphertext too short")
+    pt = _aes_cbc(uss_aes_key(local_key), ciphertext[:n], decrypt=True)
+    rawlen, sn = struct.unpack_from(">HI", pt, 0)
+    datalen = rawlen - 0x28
+    if not 0x28 < rawlen <= min(len(ciphertext) - 2, 0xE028) or 0x2A + datalen > len(pt):
+        raise HaierProtocolError(
+            f"uSS biz decrypt bad rawlen={rawlen} (payload={len(ciphertext)}B); check localKey"
+        )
+    if hashlib.md5(pt[0x26 : 0x26 + datalen + 4]).digest() != pt[6:22]:
+        raise HaierProtocolError("uSS biz MD5 integrity check failed; wrong or stale localKey")
+    return sn, destuff_epp(pt[0x2A : 0x2A + datalen])
+
+
+def biz_encrypt(sn: int, data: bytes, local_key: str, *, pre4: bytes | None = None) -> bytes:
+    """Encrypt an outbound biz-data payload with AES-128-CBC (IV=0) and 5-digit nonce trailer."""
+    if pre4 is None:
+        nonce5 = f"{random.randint(10000, 99999)}".encode("ascii")
+    elif len(pre4) >= 5:
+        nonce5 = pre4[:5]
+    else:
+        nonce5 = pre4 + f"{random.randint(0, 9)}".encode("ascii")
+    pre4b = nonce5[:4]
+    rawlen = 0x28 + len(data)
+    pt = (
+        struct.pack(">HI", rawlen, sn & 0xFFFFFFFF)
+        + hashlib.md5(pre4b + data).digest()
+        + b"\x00" * 16
+        + pre4b
+        + data
+    )
+    if len(pt) % 16:
+        pt += b"\x00" * (16 - len(pt) % 16)
+    return _aes_cbc(uss_aes_key(local_key), pt, decrypt=False) + nonce5
+
+
+def build_epp_frame(frame_type: int, cmd: bytes, data: bytes = b"") -> bytes:
+    """Build an EPP ``FF FF | len | 00*6 | type | cmd(2) | data | checksum`` frame."""
+    if len(cmd) != 2:
+        raise HaierProtocolError("EPP cmd must be exactly 2 bytes")
+    payload = b"\x00" * 6 + bytes([frame_type & 0xFF]) + cmd + data
+    body = bytes([len(payload) + 1]) + payload
+    checksum = (sum(body) + 0x55 * body.count(0xFF)) & 0xFF
+    return EPP_HEAD + body + bytes([checksum])
+
+
+def build_cae_op_request(epp_frame: bytes, device_id: str, counter: int = 1) -> bytes:
+    """Wrap an EPP frame inside a CAE 0x2714 outbound request envelope."""
+    wire = stuff_epp(epp_frame)
+    return (
+        struct.pack(">I", CAE_OP_REQUEST)
+        + b"\x00" * 36
+        + _normalize_device_id(device_id)
+        + struct.pack(">II", counter, len(wire))
+        + wire
+    )
+
+
+def read_epp_field(data: bytes, start_word: int, start_bit: int, length: int) -> int | None:
+    """Extract an unsigned bitfield from a 16-bit big-endian word array (1-based *start_word*)."""
+    if start_word < 1 or length <= 0:
+        return None
+    high = start_word - start_bit // 16
+    low = start_word - (start_bit + length - 1) // 16
+    end = 2 * high
+    if low < 1 or end > len(data):
+        return None
+    raw = int.from_bytes(data[2 * (low - 1) : end], "big")
+    return (raw >> (start_bit % 16)) & ((1 << length) - 1)
+
+
+def _epp_frame_parts(blob: bytes) -> tuple[int, bytes, bytes] | None:
+    at = blob.find(EPP_HEAD)
+    if at < 0 or len(blob) < at + 13:
+        return None
+    declared = blob[at + 2]
+    end = at + 2 + declared  # byte immediately before checksum is end - 1
+    if declared < 10 or end >= len(blob):
+        data = blob[at + 12 : -1] if len(blob) > at + 13 else b""
+    else:
+        data = blob[at + 12 : end]
+    return blob[at + 9], bytes(blob[at + 10 : at + 12]), data
+
+
+def decode_lhpa200_status(blob: bytes) -> dict[str, Any] | None:
+    """Decode a decrypted CAE/EPP ``6D01`` blob for ``LHPA200-1.0HU1``."""
+    parts = _epp_frame_parts(blob)
+    if parts is None:
+        return None
+    frame_type, cmd, data = parts
+    if frame_type == EPP_FRAME_TYPE_REFUSED or cmd == EPP_RPT_ALARM:
+        return None
+    if cmd != EPP_RPT_STATUS and len(data) < 46:
+        return None
+    if len(data) < 48:
+        return None
+
+    cur_temp = read_epp_field(data, 1, 8, 8)
+    tgt_temp = read_epp_field(data, 1, 0, 8)
+    odd_hot = read_epp_field(data, 3, 0, 16)
+    run_power = read_epp_field(data, 6, 8, 8)
+    env_temp = read_epp_field(data, 19, 8, 8)
+    energy_saved = read_epp_field(data, 21, 0, 32)
+    defrost = read_epp_field(data, 23, 12, 1)
+    work_status = read_epp_field(data, 23, 7, 1)
+    dual_heater = read_epp_field(data, 23, 6, 1)
+    running_mode = read_epp_field(data, 23, 1, 5)
+    power = read_epp_field(data, 23, 0, 1)
+
+    heating = bool(work_status)
+    return {
+        "power": bool(power),
+        "mode": MODE_EPP_TO_NAME.get(running_mode or 0, str((running_mode or 0) + 1)),
+        "target_temp": float((tgt_temp or 0) + 30),
+        "current_temp": float(cur_temp or 0),
+        "ambient_temp": float((env_temp or 50) - 50),
+        "heating": heating,
+        "work_status": "加热" if heating else "保温",
+        "defrost": bool(defrost),
+        "power_w": float((run_power or 0) * 100),
+        "energy_kwh": float(energy_saved or 0),
+        "dual_heater": bool(dual_heater),
+        "odd_hot_water": float(odd_hot or 0),
+    }
+
+
+def encode_lhpa200_command(attr: str, value: Any) -> bytes:
+    """Build an outbound EPP ``5Dxx`` control frame for writable ``LHPA200-1.0HU1`` attributes."""
+    if attr == "power":
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x00", struct.pack(">H", 1 if bool(value) else 0))
+    if attr == "target_temp":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise HaierProtocolError(f"invalid target_temp value: {value!r}")
+        temp = max(35, min(75, int(round(float(value)))))
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", struct.pack(">H", temp - 30))
+    if attr == "mode":
+        if isinstance(value, str) and value in MODE_NAME_TO_EPP:
+            code = MODE_NAME_TO_EPP[value]
+        elif isinstance(value, str) and value.isdigit():
+            code = max(0, min(14, int(value) - 1))
+        elif not isinstance(value, bool) and isinstance(value, (int, float)):
+            code = max(0, min(14, int(value) - 1))
+        else:
+            raise HaierProtocolError(f"unsupported haier mode: {value!r}")
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x04", struct.pack(">H", code))
+    if attr == "dual_heater":
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", struct.pack(">H", 1 if bool(value) else 0))
+    raise NotSupported(f"haier uSS attribute not writable: {attr}")
+
+
+async def _read_uss_until(
+    reader: asyncio.StreamReader,
+    buf: bytearray,
+    timeout: float,
+    *,
+    expect_type: int,
+) -> UssMessage:
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    while True:
+        while buf:
+            try:
+                msg, consumed = decode_uss(bytes(buf))
+            except HaierProtocolError as err:
+                if "incomplete" in str(err):
+                    break
+                raise
+            del buf[:consumed]
+            if msg.info_type == expect_type:
+                return msg
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError(f"timed out waiting for uSS info_type={expect_type}")
+        chunk = await asyncio.wait_for(reader.read(4096), timeout=rem)
+        if not chunk:
+            raise HaierProtocolError(f"peer closed before uSS info_type={expect_type}")
+        buf.extend(chunk)
+        if len(buf) > _MAX_USS_BUF:
+            raise HaierProtocolError("uSS receive buffer exceeded limit")
+
+
+async def _uss_session(
+    host: str,
+    device_id: str,
+    local_key: str,
+    *,
+    port: int = USS_PORT,
+    timeout: float = 4.0,
+    expected_version: int | None = None,
+    outbound_epp: bytes | None = None,
+    op_counter: int = 1,
+    raise_on_refusal: bool = False,
+) -> tuple[dict[str, Any], int]:
+    resolved_did = device_id.replace(":", "").replace("-", "").strip().upper()
+    if not resolved_did:
+        uinfo = await async_udiscovery_query(host, timeout=min(float(timeout), 2.0))
+        if uinfo is not None and uinfo.device_id:
+            resolved_did = uinfo.device_id.replace(":", "").strip().upper()
+    if not resolved_did:
+        raise HaierProtocolError("haier uSS requires mac/device_id (UDISCOVERY returned none)")
+    if not local_key or not local_key.strip():
+        raise HaierProtocolError("haier uSS requires localKey")
+
+    reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+    buf = bytearray()
+    try:
+        writer.write(hello_frame(resolved_did, sn=1))
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+
+        resp = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_RESP)
+        session, kv = parse_hello_resp(resp, expected_version=expected_version)
+        speak = resp.type_byte or TYPE_BYTE_V2
+
+        writer.write(encode_uss(INFO_HELLO_DONE, 2, b"", type_byte=speak, session=session))
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+
+        done = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_DONE_RESP)
+        _, done_body = biz_decrypt(done.payload, local_key)
+        if len(done_body) < 4:
+            raise HaierProtocolError("uSS HELLO_DONE_RESP missing session sequence base")
+        (biz_sn,) = struct.unpack_from(">I", done_body, 0)
+
+        if outbound_epp is not None:
+            cae = build_cae_op_request(outbound_epp, resolved_did, counter=op_counter)
+            ct = biz_encrypt(biz_sn, cae, local_key)
+            writer.write(
+                encode_uss(INFO_BIZ, 0, ct, type_byte=speak, flag=FLAG_BIZ_ENCRYPTED, session=session)
+            )
+            await asyncio.wait_for(writer.drain(), timeout=timeout)
+
+        cached_attrs: dict[str, Any] | None = None
+        live_attrs: dict[str, Any] | None = None
+        refused = False
+        deadline = time.monotonic() + max(0.2, float(timeout))
+
+        while True:
+            while buf:
+                try:
+                    msg, consumed = decode_uss(bytes(buf))
+                except HaierProtocolError as err:
+                    if "incomplete" in str(err):
+                        break
+                    raise
+                del buf[:consumed]
+                if len(msg.payload) < 48:
+                    continue
+                _, body = biz_decrypt(msg.payload, local_key)
+                parts = _epp_frame_parts(body)
+                if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
+                    refused = True
+                    continue
+                decoded = decode_lhpa200_status(body)
+                if decoded is not None:
+                    ft = parts[0] if parts is not None else 0
+                    if ft == 0x02 or (ft != 0x06 and cached_attrs is not None):
+                        live_attrs = decoded
+                    elif cached_attrs is None:
+                        cached_attrs = decoded
+
+            if live_attrs is not None:
+                break
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            # After an outbound query/op, allow time for live MCU reply even if cached 0x06 arrived.
+            wait_s = min(rem, 0.3) if (cached_attrs is not None and outbound_epp is None) else rem
+            try:
+                chunk = await asyncio.wait_for(reader.read(4096), timeout=wait_s)
+            except TimeoutError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > _MAX_USS_BUF:
+                break
+
+        best = live_attrs if live_attrs is not None else cached_attrs
+        if raise_on_refusal and refused and live_attrs is None:
+            raise HaierProtocolError("haier appliance refused outbound command")
+        if best is None:
+            if outbound_epp is not None:
+                return {}, kv
+            raise HaierProtocolError("no decodable uSS 6D01 status frame received")
+        return best, kv
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+
+
+async def uss_read_status(
+    host: str,
+    device_id: str,
+    local_key: str,
+    *,
+    port: int = USS_PORT,
+    timeout: float = 4.0,
+    expected_version: int | None = None,
+    active_query: bool = True,
+) -> tuple[dict[str, Any], int]:
+    """Read live appliance attributes over Haier uSS v2 TCP 56800."""
+    epp = build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL) if active_query else None
+    return await _uss_session(
+        host,
+        device_id,
+        local_key,
+        port=port,
+        timeout=timeout,
+        expected_version=expected_version,
+        outbound_epp=epp,
+    )
+
+
+async def uss_set_property(
+    host: str,
+    device_id: str,
+    local_key: str,
+    attr: str,
+    value: Any,
+    *,
+    port: int = USS_PORT,
+    timeout: float = 4.0,
+    expected_version: int | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Send an EPP control command over Haier uSS v2 and return updated state and key version."""
+    epp = encode_lhpa200_command(attr, value)
+    attrs, kv = await _uss_session(
+        host,
+        device_id,
+        local_key,
+        port=port,
+        timeout=timeout,
+        expected_version=expected_version,
+        outbound_epp=epp,
+        raise_on_refusal=True,
+    )
+    if not attrs:
+        attrs = {attr: value}
+    return attrs, kv
+
+
+def _mqtt_field(text: str) -> bytes:
+    raw = text.encode("utf-8")
+    return struct.pack(">H", len(raw)) + raw
+
+
+def _mqtt_encode_len(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        digit = n % 128
+        n //= 128
+        if n > 0:
+            digit |= 0x80
+        out.append(digit)
+        if n == 0:
+            return bytes(out)
+
+
+def derive_gateway_auth(username_body: str | None = None) -> tuple[str, str]:
+    """Derive ``(username, password)`` for Haier's uSDK MQTT gateway CONNECT packet."""
+    body = username_body if username_body is not None else "".join(str(secrets.randbelow(10)) for _ in range(8))
+    block = len(_GATEWAY_SALT).to_bytes(2, "big") + _GATEWAY_SALT
+    block += b"\x00" * (-len(block) % 16)
+    key = hashlib.md5(body.encode("ascii")).digest()
+    enc = Cipher(algorithms.AES(key), modes.CBC(_ZERO_IV)).encryptor()
+    return "01" + body, (enc.update(block) + enc.finalize()).hex()
+
+
+def localkey_request_payload(device_id: str, access_token: str, *, sn: str | int) -> str:
+    """Build the ``devLocalkey`` JSON publish payload for the uSDK MQTT gateway."""
+    clean_did = device_id.replace(":", "").replace("-", "").strip().upper()
+    inner = json.dumps({"sn": str(sn), "dev": clean_did, "flag": 0}, separators=(",", ":"))
+    data = base64.b64encode(inner.encode("utf-8")).decode("ascii")
+    return json.dumps({"type": "devLocalkey", "data": data, "tokens": [access_token]}, separators=(",", ":"))
+
+
+def parse_localkey_response(payload: bytes | str) -> tuple[str | None, int | None, int | None]:
+    """Parse a ``devLocalkey`` reply into ``(local_key, version, err_no)``."""
+    try:
+        outer = json.loads(payload)
+        if not isinstance(outer, dict) or outer.get("type") != "devLocalkey" or "data" not in outer:
+            return None, None, None
+        raw_data = base64.b64decode(outer["data"])
+        try:
+            inner = json.loads(raw_data)
+        except (ValueError, UnicodeDecodeError):
+            inner = json.loads(zlib.decompress(raw_data, 16 + zlib.MAX_WBITS))
+        if not isinstance(inner, dict):
+            return None, None, None
+    except Exception:
+        return None, None, None
+
+    key = inner.get("key") or inner.get("localkey")
+    vers_raw = inner.get("vers") or inner.get("localkey_vers")
+    err_raw = inner.get("errNo")
+    vers = int(vers_raw) if vers_raw is not None else None
+    err_no = int(err_raw) if err_raw is not None else None
+    return (str(key) if key else None), vers, err_no
+
+
+def _china_gateway_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context(cadata=_CHINA_GW_CA_PEM)
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+    with contextlib.suppress(ssl.SSLError):
+        ctx.set_ciphers("DEFAULT@SECLEVEL=0")
+    return ctx
+
+
+async def fetch_china_local_key(
+    access_token: str,
+    device_id: str,
+    *,
+    host: str = CHINA_GW_HOST,
+    port: int = CHINA_GW_PORT,
+    sni: str = CHINA_GW_SNI,
+    package: str = CHINA_PACKAGE,
+    timeout: float = 8.0,
+) -> tuple[str, int | None]:
+    """Fetch a Mainland China device's ``(local_key, version)`` via Haier's uSDK MQTT gateway."""
+    if not access_token:
+        raise HaierProtocolError("access_token is required to fetch localKey")
+    cid = hashlib.md5(f"{secrets.token_hex(16)}_{package}".encode("ascii")).hexdigest()
+    username, password = derive_gateway_auth()
+    ssl_ctx = await asyncio.to_thread(_china_gateway_ssl_context)
+
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(host, port, ssl=ssl_ctx, server_hostname=sni),
+        timeout=timeout,
+    )
+    buf = bytearray()
+    try:
+        vh = b"\x00\x04MQTT\x04\xc2\x00\x3c"
+        conn_body = vh + _mqtt_field(cid) + _mqtt_field(username) + _mqtt_field(password)
+        writer.write(b"\x10" + _mqtt_encode_len(len(conn_body)) + conn_body)
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+
+        ack = await asyncio.wait_for(reader.readexactly(4), timeout=timeout)
+        if ack[0] != 0x20 or ack[3] != 0:
+            raise HaierProtocolError(f"gateway CONNACK rejected (rc={ack[3]})")
+
+        sub_topic = f"Client/{cid}/Business/Down"
+        pub_topic = f"Client/{cid}/Business/Up"
+        sub_body = struct.pack(">H", 1) + _mqtt_field(sub_topic) + b"\x00"
+        writer.write(b"\x82" + _mqtt_encode_len(len(sub_body)) + sub_body)
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+
+        sn = str(int(time.time() * 1000) % 1_000_000_000)
+        req = localkey_request_payload(device_id, access_token, sn=sn).encode("utf-8")
+        pub_body = _mqtt_field(pub_topic) + req
+        writer.write(b"\x30" + _mqtt_encode_len(len(pub_body)) + pub_body)
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        while True:
+            while len(buf) >= 2:
+                hdr_byte = buf[0]
+                pkt_type = hdr_byte >> 4
+                mult, rem_len, idx = 1, 0, 1
+                complete = False
+                while idx < len(buf):
+                    b = buf[idx]
+                    rem_len += (b & 0x7F) * mult
+                    mult *= 128
+                    idx += 1
+                    if not (b & 0x80):
+                        complete = True
+                        break
+                if not complete or idx + rem_len > len(buf):
+                    break
+                pkt = bytes(buf[idx : idx + rem_len])
+                del buf[: idx + rem_len]
+                if pkt_type == 3 and len(pkt) >= 2:
+                    tlen = struct.unpack_from(">H", pkt, 0)[0]
+                    qos = (hdr_byte >> 1) & 3
+                    payload = pkt[2 + tlen + (2 if qos > 0 else 0) :]
+                    key, vers, err_no = parse_localkey_response(payload)
+                    if key:
+                        return key, vers
+                    if err_no not in (None, 0):
+                        raise HaierProtocolError(f"gateway devLocalkey refused (errNo={err_no})")
+
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("timed out waiting for gateway devLocalkey reply")
+            chunk = await asyncio.wait_for(reader.read(4096), timeout=rem)
+            if not chunk:
+                raise HaierProtocolError("gateway closed connection before devLocalkey reply")
+            buf.extend(chunk)
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+
+
+__all__ = [
+    "CAE_OP_REPORT",
+    "CAE_OP_REQUEST",
+    "CHINA_GW_HOST",
+    "CHINA_GW_PORT",
+    "CHINA_GW_SNI",
+    "EPP_CMD_GET_ALL",
+    "EPP_FRAME_TYPE_CTRL",
+    "EPP_FRAME_TYPE_REFUSED",
+    "EPP_HEAD",
+    "EPP_RPT_ALARM",
+    "EPP_RPT_STATUS",
+    "FLAG_BIZ_ENCRYPTED",
+    "INFO_BIZ",
+    "INFO_HELLO",
+    "INFO_HELLO_DONE",
+    "INFO_HELLO_DONE_RESP",
+    "INFO_HELLO_RESP",
+    "LocalKeyRotatedError",
+    "MODE_EPP_TO_NAME",
+    "MODE_NAME_TO_EPP",
+    "TYPE_BYTE_V2",
+    "UDISCOVERY_PORT",
+    "UDiscoveryInfo",
+    "USS_CODE_BASE",
+    "USS_PORT",
+    "UssMessage",
+    "async_udiscovery_query",
+    "biz_decrypt",
+    "biz_encrypt",
+    "build_cae_op_request",
+    "build_epp_frame",
+    "build_udiscovery_query",
+    "decode_lhpa200_status",
+    "decode_uss",
+    "derive_gateway_auth",
+    "destuff_epp",
+    "encode_lhpa200_command",
+    "encode_uss",
+    "fetch_china_local_key",
+    "hello_frame",
+    "localkey_request_payload",
+    "parse_hello_resp",
+    "parse_localkey_response",
+    "parse_udiscovery_reply",
+    "read_epp_field",
+    "stuff_epp",
+    "uss_aes_key",
+    "uss_read_status",
+    "uss_set_property",
+]

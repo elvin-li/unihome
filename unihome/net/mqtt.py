@@ -16,6 +16,7 @@ Original code; wire format follows the OASIS MQTT 3.1.1 and 5.0 standards.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import ssl as _ssl
@@ -517,10 +518,8 @@ class MqttSession:
 
     async def _close(self, send_disconnect: bool) -> None:
         if not self._closed and send_disconnect:
-            try:
+            with contextlib.suppress(TimeoutError, MqttError):
                 await asyncio.wait_for(self.send(bytes((DISCONNECT, 0))), 1.0)
-            except (TimeoutError, MqttError):
-                pass
         self._closed = True
         await self._teardown()
 
@@ -546,10 +545,8 @@ class MqttSession:
                 t.cancel()
         w = self.writer
         if w is not None:
-            try:
+            with contextlib.suppress(Exception):  # pragma: no cover - transport already gone
                 w.close()
-            except Exception:  # pragma: no cover - transport already gone
-                pass
         if self.on_close is not None:
             try:
                 self.on_close(exc)
@@ -943,10 +940,8 @@ class MqttClient:
         self._acks[pid] = fut
         try:
             if self.connected:
-                try:
+                with contextlib.suppress(OSError, MqttError):  # resent on reconnect
                     await self.send(build_publish(topic, data, 1, pid, retain, version=self.version))
-                except (OSError, MqttError):
-                    pass  # resent on reconnect
             await asyncio.wait_for(asyncio.shield(fut), self.ack_timeout if timeout is None else timeout)
         finally:
             self._acks.pop(pid, None)

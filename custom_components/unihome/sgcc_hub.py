@@ -34,6 +34,8 @@ from unihome.platforms.sgcc import (
 )
 from unihome.platforms.sgcc.statistics import cost_statistic_id, usage_statistic_id
 
+from . import _util
+
 _LOG = logging.getLogger(__name__)
 FRESH_HOURS_DEFAULT = 8
 FIRST_SYNC_DAYS = 90
@@ -141,10 +143,7 @@ class SgccHub:
                 _LOG.debug("sgcc listener callback failed", exc_info=True)
 
     async def _run_blocking(self, fn: Callable[..., Any], *args: Any) -> Any:
-        exec_job = getattr(self.hass, "async_add_executor_job", None)
-        if callable(exec_job):
-            return await exec_job(fn, *args)
-        return await asyncio.to_thread(fn, *args)
+        return await _util.run_blocking(self.hass, fn, *args)
 
     def _load_last_sync_at_sync(self) -> float:
         if not self._meta_loaded:
@@ -185,17 +184,16 @@ class SgccHub:
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await task
-            except asyncio.CancelledError:
-                pass
 
     async def _first_delay(self, fresh_s: float) -> float:
-        """Seconds until the stored last sync goes stale (R9 C2).
+        """Seconds until the stored last sync goes stale.
 
-        Sleeping a full ``fresh_hours`` after every start meant an HA that restarts more often
-        than that never synced on its own. Never synced keeps the old full interval (the panel's
-        Sync button runs the first one)."""
+        Uses the remaining window since the last successful sync (clamped by
+        ``FIRST_WAKE_MIN_S``) so restarts do not defer syncing indefinitely; a
+        first-time setup with no prior sync waits the full interval.
+        """
         if not self._meta_loaded:
             await self._run_blocking(self._load_last_sync_at_sync)
         if not self.last_sync_at:
@@ -223,7 +221,7 @@ class SgccHub:
             except Exception as err:
                 _LOG.debug("sgcc periodic sync skipped/failed: %s", err)
 
-    def _make_api(self, cfg: dict[str, Any]) -> Any:
+    def _login_gate(self, cfg: dict[str, Any]) -> Callable[[], None]:
         budget = max(1, int(cfg.get("daily_budget") or DEFAULT_BUDGET))
 
         def _gate() -> None:
@@ -233,41 +231,36 @@ class SgccHub:
             if not allowed:
                 raise ApiRateLimited(f"daily login budget exhausted ({used}/{lim})", "BUDGET")
 
+        return _gate
+
+    def _make_api(self, cfg: dict[str, Any]) -> Any:
+        gate = self._login_gate(cfg)
         if self._api_factory is not None:
             return self._api_factory(
                 account=str(cfg.get("account") or ""),
                 password=str(cfg.get("password") or ""),
                 state_path=self._session_path,
-                login_gate=_gate,
+                login_gate=gate,
             )
         if self._provider(cfg) == "csg":
             return CSGApi(
                 auth_token=str(cfg.get("auth_token") or ""),
                 state_path=self._csg_session_path,
-                login_gate=_gate,
+                login_gate=gate,
             )
         return SGCCApi(
             account=str(cfg.get("account") or ""),
             password=str(cfg.get("password") or ""),
             state_path=self._session_path,
-            login_gate=_gate,
+            login_gate=gate,
         )
 
     def _make_csg_auth_api(self) -> CSGApi:
         cfg = self._cfg()
-        budget = max(1, int(cfg.get("daily_budget") or DEFAULT_BUDGET))
-
-        def _gate() -> None:
-            from unihome.platforms.sgcc import ApiRateLimited
-
-            allowed, used, lim = try_consume(self._budget_path, budget=budget)
-            if not allowed:
-                raise ApiRateLimited(f"daily login budget exhausted ({used}/{lim})", "BUDGET")
-
         return CSGApi(
             auth_token=str(cfg.get("auth_token") or ""),
             state_path=self._csg_session_path,
-            login_gate=_gate,
+            login_gate=self._login_gate(cfg),
         )
 
     async def async_csg_qr_start(self, channel: str = "app") -> dict[str, str]:

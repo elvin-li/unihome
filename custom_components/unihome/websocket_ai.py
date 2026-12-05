@@ -1,4 +1,4 @@
-"""WebSocket commands for UniHome AI control (the panel's AI page; UI in a later lane).
+"""WebSocket commands for UniHome AI control (the panel's AI page).
 
 All admin only. Inputs are checked here as well as in the schemas. Nothing returned carries
 the API key, a prompt or a model reply beyond the validated plan's short ``reply``.
@@ -72,7 +72,7 @@ def _fail(connection: Any, msg: dict, e: Exception) -> None:
     if isinstance(code, str) and code.startswith("ai_"):
         connection.send_error(msg["id"], code, str(e)[:200])
         return
-    # the panel gets the error; nothing goes to the HA log (user, 2026-12-03)
+    # Surface errors to the panel without emitting noisy HA log entries.
     _LOG.debug("%s failed: %s", msg.get("type"), type(e).__name__)
     connection.send_error(msg["id"], "failed", f"failed: {type(e).__name__}")
 

@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CUSTOMIZES_DATA = ROOT / "unihome/core/customizes/data"
-XG3_DATA = ROOT / "unihome/transports/gateway_root/converters/data/xg3_devices.json"
+XG3_DATA = ROOT / "unihome/transports/gateway_root/converters/data/xg3_devices.json.gz"
 DEFAULT_OUT = CUSTOMIZES_DATA / "product_names.json.gz"
 BAIKE_URL = "https://home.mi.com/cgi-op/api/v1/baike/v2/product?model={model}"
 
@@ -84,7 +84,8 @@ def _collect_models(known_paths: list[Path]) -> tuple[set[str], dict[str, str]]:
                 models.add(m)
 
     if XG3_DATA.is_file():
-        xg3 = json.loads(XG3_DATA.read_text(encoding="utf-8"))
+        with gzip.open(XG3_DATA, "rt", encoding="utf-8") as f:
+            xg3 = json.load(f)
         for grp in xg3.get("devices") or ():
             for item in grp.get("models") or ():
                 if not isinstance(item, dict):

@@ -92,16 +92,18 @@ async def _call(args: argparse.Namespace, method: str, path: str, *,
     url = args.url.rstrip("/") + path + (("?" + urlencode(params)) if params else "")
     timeout = aiohttp.ClientTimeout(total=args.timeout)
     try:
-        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as sess:
-            async with sess.request(method, url, json=body) as resp:
-                try:
-                    data = await resp.json(content_type=None)
-                except ValueError:
-                    data = {"error": f"HTTP {resp.status}"}
-                if resp.status >= 400:
-                    msg = data.get("error") if isinstance(data, dict) else None
-                    raise CliError(f"daemon answered {resp.status}: {msg or 'error'}")
-                return data
+        async with (
+            aiohttp.ClientSession(timeout=timeout, headers=headers) as sess,
+            sess.request(method, url, json=body) as resp,
+        ):
+            try:
+                data = await resp.json(content_type=None)
+            except ValueError:
+                data = {"error": f"HTTP {resp.status}"}
+            if resp.status >= 400:
+                msg = data.get("error") if isinstance(data, dict) else None
+                raise CliError(f"daemon answered {resp.status}: {msg or 'error'}")
+            return data
     except (TimeoutError, aiohttp.ClientError, OSError) as exc:
         raise CliError(f"cannot reach daemon at {args.url}: {type(exc).__name__}", EXIT_USAGE) from None
 
@@ -208,10 +210,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not is_loopback(cfg.http.host) and not cfg.http.token:
         logging.getLogger("unihome").warning(
             "HTTP API listens on %s without a token; set http.token or UNIHOME_HTTP_TOKEN", cfg.http.host)
-    if args.demo:
-        daemon = Daemon(cfg, stack_factory=demo_stack_factory)
-    else:
-        daemon = Daemon(cfg)
+    daemon = Daemon(cfg, stack_factory=demo_stack_factory) if args.demo else Daemon(cfg)
     try:
         asyncio.run(daemon.run_forever())
     except KeyboardInterrupt:

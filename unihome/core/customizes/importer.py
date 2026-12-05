@@ -25,6 +25,7 @@ listed twice upstream is merged here (later keys win) instead of replaced.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -197,10 +198,8 @@ def convert_source(source: str, sha: str = "") -> dict[str, Any]:
         elif tgt.id == "GLOBAL_CONVERTERS":
             global_node = node.value
         elif tgt.id.isupper():
-            try:
+            with contextlib.suppress(_Unsupported):
                 consts[tgt.id] = ev.ev(node.value)
-            except _Unsupported:
-                pass
     if table is None:
         raise ValueError("DEVICE_CUSTOMIZES not found")
 
@@ -260,15 +259,8 @@ def convert_source(source: str, sha: str = "") -> dict[str, Any]:
 
 
 def dump(doc: dict[str, Any]) -> str:
-    """Stable, diff friendly JSON: one model per line."""
-    def line(obj: Any) -> str:
-        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-
-    parts = ['{\n"meta":' + line(doc["meta"]) + ",\n"]
-    parts.append('"models":{\n' + ",\n".join(f"{line(k)}:{line(v)}" for k, v in doc["models"].items()) + "\n},\n")
-    parts.append('"entities":{\n' + ",\n".join(f"{line(k)}:{line(v)}" for k, v in doc["entities"].items()) + "\n},\n")
-    parts.append('"global_converters":[\n' + ",\n".join(line(g) for g in doc["global_converters"]) + "\n]\n}\n")
-    return "".join(parts)
+    """Compact, deterministic JSON with sorted keys."""
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def main(argv: list[str] | None = None) -> int:

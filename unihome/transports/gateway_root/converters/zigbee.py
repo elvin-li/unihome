@@ -290,13 +290,17 @@ def lumi_miot_prop_map(model: str | None) -> dict[tuple[int, int], tuple[str, st
     return out
 
 
+def _encode_u8_power_on(val: Any) -> int:
+    if isinstance(val, str):
+        return 1 if val.strip().lower() in ("1", "previous", "default", "on") else 0
+    return 1 if int(val) else 0
+
+
 def _encode_miot_lumi_val(mode: str, val: Any) -> Any:
     if mode in ("bool", "u8_bool"):
         return int(bool(val))
     if mode == "u8_power_on":
-        if isinstance(val, str):
-            return 1 if val.strip().lower() in ("1", "previous", "default", "on") else 0
-        return 1 if int(val) else 0
+        return _encode_u8_power_on(val)
     if mode == "u8_1_100":
         return max(1, min(100, int(round(float(val)))))
     if mode == "u8_0_100":
@@ -316,9 +320,7 @@ def decode_miot_lumi_val(mode: str, val: Any) -> Any:
     if mode == "u8_bool":
         return int(bool(val))
     if mode == "u8_power_on":
-        if isinstance(val, str):
-            return 1 if val.strip().lower() in ("1", "previous", "default", "on") else 0
-        return 1 if int(val) else 0
+        return _encode_u8_power_on(val)
     if mode == "u8_1_100":
         return max(1, min(100, int(round(float(val) * 100.0 / 255.0))))
     if mode in ("u8_0_100", "u8_0_100_ro"):
@@ -359,9 +361,12 @@ def encode_set(did: str, values: Iterable[PropValue], *, model: str | None = Non
                 params.append({"res_name": mapped[0], "value": _encode_miot_lumi_val(mapped[1], v.value)})
                 continue
             val_out = v.value
-            if prof is not None and isinstance(val_out, bool):
-                if any(c.conv == "BoolConv" for c in prof.by_mi(f"{v.key.siid}.p.{v.key.piid}")):
-                    val_out = int(val_out)
+            if (
+                prof is not None
+                and isinstance(val_out, bool)
+                and any(c.conv == "BoolConv" for c in prof.by_mi(f"{v.key.siid}.p.{v.key.piid}"))
+            ):
+                val_out = int(val_out)
             mi_spec.append({"siid": v.key.siid, "piid": v.key.piid, "value": val_out})
             continue
         value = v.value

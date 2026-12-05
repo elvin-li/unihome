@@ -1,4 +1,4 @@
-"""miio LAN push: subscribe to a device's property/event uplink (P1-4).
+"""miio LAN push: subscribe to a device's property/event uplink.
 
 Protocol facts (cross-checked against the LAN code ha_xiaomi_home relies on;
 the implementation here is our own):
@@ -34,7 +34,7 @@ from unihome.core.types import Event, PropKey, PropValue, TransportKind
 
 from .protocol import HEADER_LEN, MAGIC, SHORT_PREFIX, header16
 
-# Backlog P1-4: constants of the LAN subscription protocol
+# Constants of the LAN subscription protocol
 PROBE_LEN = HEADER_LEN
 MDID, MSUB, PUB = b"MDID", b"MSUB", b"PUB"
 WILDCARD = 0xFE

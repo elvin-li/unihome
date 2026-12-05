@@ -1,5 +1,7 @@
-// Root-access wizard page (detect, plan, confirm). Loaded when the page is first opened.
-export function render({ data: w, busy: isBusy, esc, icon, t }) {
+// Lazy-loaded root gateway wizard view (detect, plan, confirm).
+import { esc as _esc } from "./i18n.js";
+
+export function render({ data: w, busy: isBusy, esc = _esc, icon, t }) {
 const busy = isBusy;
 const stepCls = (n) => (w.step === n ? "on" : w.step > n ? "done" : "");
 const spin = busy ? icon("refresh", 16, "spin") : "";

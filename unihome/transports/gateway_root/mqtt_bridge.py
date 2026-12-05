@@ -15,6 +15,7 @@ reachable. Use :mod:`.root` / :mod:`.panel` for the (gated) rooting flow.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -164,10 +165,8 @@ class MqttBridge:
         self._write_ack_cbs.append(cb)
 
         def _unsub() -> None:
-            try:
+            with contextlib.suppress(ValueError):
                 self._write_ack_cbs.remove(cb)
-            except ValueError:
-                pass
 
         return _unsub
 
@@ -229,10 +228,8 @@ class MqttBridge:
                 topics.append("central/report")
             await self.client.subscribe(topics)
         except BaseException:
-            try:
+            with contextlib.suppress(Exception):
                 await self.client.disconnect()
-            except Exception:
-                pass
             raise
         self._set_connected(True)
 
@@ -291,10 +288,8 @@ class MqttBridge:
             await asyncio.sleep(wait)
             if self._stopping:
                 return
-            try:
+            with contextlib.suppress(Exception):  # best-effort cleanup
                 await self.client.disconnect()
-            except Exception:  # pragma: no cover - best effort cleanup
-                pass
             try:
                 await self._open()
             except Exception as exc:
@@ -573,10 +568,8 @@ class MqttBridge:
                     dev.extra["rssi"] = rssi
         return True
 
-    def _handle_miio(self, payload: bytes, *, topic: str = "miio/report") -> None:
-        from unihome.net.jsonwire import loads_object
-
-        gw_did = self.config.gateway_did or next(
+    def _gateway_did(self) -> str | None:
+        return self.config.gateway_did or next(
             (
                 d.did
                 for d in self.devices.values()
@@ -584,6 +577,11 @@ class MqttBridge:
             ),
             None,
         )
+
+    def _handle_miio(self, payload: bytes, *, topic: str = "miio/report") -> None:
+        from unihome.net.jsonwire import loads_object
+
+        gw_did = self._gateway_did()
         if topic.endswith("command_ack"):
             data = loads_object(payload)
             req_id = data.get("id") if isinstance(data, dict) else None
@@ -601,10 +599,8 @@ class MqttBridge:
                 if code == 0:
                     self._touch(did)
                 for cb in tuple(self._write_ack_cbs):
-                    try:
+                    with contextlib.suppress(Exception):
                         cb(did, siid, piid, code)
-                    except Exception:
-                        pass
             return
 
         raw_obj = loads_object(payload)
@@ -612,16 +608,17 @@ class MqttBridge:
             return
 
         src_obj: Any = raw_obj if isinstance(raw_obj, dict) else payload
-        ble_did, _ = ble_conv._frame(src_obj)
-        ble_dev = self.devices.get(ble_did) if ble_did else None
-        ble_model = (ble_dev.model or None) if ble_dev is not None else None
-        props, events = ble_conv.decode_ble_event(src_obj, model=ble_model)
-        for pv in props:
-            if pv.key.did in self._excluded:
-                continue
-            self._emit_prop(pv)
-        for ev in events:
-            self._emit_event(ev, channel="miio")
+        ble_did, ble_entries = ble_conv._frame(src_obj)
+        if ble_did:
+            ble_dev = self.devices.get(ble_did)
+            ble_model = (ble_dev.model or None) if ble_dev is not None else None
+            props, events = ble_conv.decode_ble_event(src_obj, model=ble_model, _parsed=(ble_did, ble_entries))
+            for pv in props:
+                if pv.key.did in self._excluded:
+                    continue
+                self._emit_prop(pv)
+            for ev in events:
+                self._emit_event(ev, channel="miio")
 
         is_rpc_result = (
             isinstance(raw_obj, dict)
@@ -729,14 +726,7 @@ class GatewayRootTransport(Transport):
             record_error(self.health, "broker connection lost", count=False, disconnect=False)
             self.health.connected = False
             self.health.state = "connecting"
-        gw_did = self.config.gateway_did or next(
-            (
-                d.did
-                for d in self.bridge.devices.values()
-                if mgl03_conv.is_gateway_model(d.model) or _catalog_kind(d.model) == "gateway"
-            ),
-            None,
-        )
+        gw_did = self.bridge._gateway_did()
         if gw_did:
             self.bridge._emit_avail(gw_did, connected)
 
@@ -750,7 +740,7 @@ class GatewayRootTransport(Transport):
         self.health.connected = False
         self.health.state = "idle"
 
-    # -- gateway control (PARITY P1-2) --------------------------------------
+    # -- gateway control ---------------------------------------------------
     async def control(self, action: str, *, did: str | None = None, seconds: int = 60,
                       dry_run: bool = True, confirm: str | None = None, root_word: str | None = None,
                       shell: Any = None) -> dict[str, Any]:

@@ -9,7 +9,7 @@ import abc
 import math
 import re
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
@@ -320,6 +320,32 @@ class CloudApi(abc.ABC):
 
     @abc.abstractmethod
     async def _call(self, path: str, payload: dict[str, Any]) -> Any: ...
+
+    async def _call_with_refresh(
+        self,
+        path: str,
+        post: Callable[[Any], Awaitable[tuple[int, Any]]],
+        get_token: Callable[[], Awaitable[Any]],
+        refresh_token: Callable[[Any], Awaitable[Any]],
+        *,
+        rejected_msg: str,
+    ) -> Any:
+        """Execute one authenticated HTTP call, refreshing once on auth rejection."""
+        import aiohttp
+
+        try:
+            tok = await get_token()
+            status, body = await post(tok)
+            if status != 200:
+                next_tok = await refresh_token(tok)
+                status, body = await post(next_tok)
+                if status != 200:
+                    raise AuthError(f"{path}: {rejected_msg}", status=status)
+        except aiohttp.ClientError as e:
+            raise CloudError(f"{path}: {type(e).__name__}") from e
+        except TimeoutError as e:
+            raise CloudError(f"{path}: timeout") from e
+        return body
 
     async def open(self) -> None:  # pragma: no cover - default no-op
         return None

@@ -7,6 +7,7 @@ devices, rooms, tokens and bindkeys are available on first start without opening
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Any
 
@@ -80,10 +81,8 @@ class CloudLoginSteps:
             old_fid, self._login_flow = self._login_flow, None
             cancel = getattr(acc, "async_login_cancel", None)
             if callable(cancel):
-                try:
+                with contextlib.suppress(Exception):
                     await cancel(old_fid)
-                except Exception:
-                    pass
         try:
             res = await acc.async_login_start(self._login_region, "qr")
         except Exception as e:
@@ -104,10 +103,8 @@ class CloudLoginSteps:
         self._login_flow = None
         close = getattr(acc, "async_close", None)
         if callable(close):
-            try:
+            with contextlib.suppress(Exception):
                 await close()
-            except Exception:
-                pass
 
     async def async_step_cloud_qr(self, user_input: dict[str, Any] | None = None) -> Any:
         if self._login_account is None:

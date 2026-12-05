@@ -1,20 +1,19 @@
 """Keeps HA's view of the devices honest while paths come and go.
 
-Every router path tells the supervisor when its health changes (``Transport.on_health_change``,
-R11 events1): a drop is recorded the moment it happens and a look at all paths follows on the
-next loop turn. With every path able to notify, the only timer left is the one-minute silence
-check and, while an active central hub is down, its grace deadline: an idle home needs no
-periodic health look. A path that cannot notify (a duck-typed stand-in) is polled the old way:
-``TICK_S``, ``CALM_TICK_S`` once every path has been up for a few looks and no read is queued;
-any device, availability or device-list event brings the fast interval back at once.
-From what it sees:
+Every router path notifies the supervisor when its health changes (``Transport.on_health_change``):
+a drop is recorded the moment it happens and a look at all paths follows on the next loop turn.
+With every path able to notify, the only timer left is the one-minute silence check and, while
+an active central hub is down, its grace deadline: an idle home needs no periodic health look.
+A path that cannot notify (a duck-typed stand-in) is polled via ``TICK_S`` and ``CALM_TICK_S``
+once every path stays up and no read is queued; any device, availability, or device-list event
+restores the fast interval at once. From what it sees:
 
 * :class:`PathWatch` notices a path that came back and remembers when it was last seen down;
 * :class:`ReadScheduler` re-reads devices after a reconnect and devices that went quiet for
-  far longer than usual, never more than once a minute per device (P0-2);
+  far longer than usual, never more than once a minute per device;
 * :class:`EventGate` drops events a path replays after it reconnects, and the same event
-  arriving twice over two paths (P0-3);
-* :class:`IssueTracker` raises and clears HA repair issues, with a grace period for flaps (P0-6).
+  arriving twice over two paths;
+* :class:`IssueTracker` raises and clears HA repair issues, with a grace period for flaps.
 
 Nothing here sends anything by itself except :meth:`ReadScheduler.flush`, which goes through
 ``hub.refresh`` like any other read.
@@ -23,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import logging
 import statistics
 import threading
@@ -35,7 +35,7 @@ from .stack_adapter import kind_str
 _LOG = logging.getLogger(__name__)
 
 TICK_S = 1.0                    # path health look for paths that cannot notify (and after wake())
-CALM_TICK_S = 5.0               # ... while every path has been up and nothing is queued (R10 perf5)
+CALM_TICK_S = 5.0               # ... while every path stays up and nothing is queued
 CALM_AFTER = 5                  # consecutive quiet looks before the slow interval starts
 RECONNECT_READ_DELAY_S = 0.5    # gather devices of a path that came back, then read (< 2 s)
 READ_MIN_GAP_S = 60.0           # at most one extra read per device per minute
@@ -73,14 +73,14 @@ class PathWatch:
         self._kind_of: dict[int, str] = {}
         self._ever_up: set[int] = set()
         self.reconnects: dict[str, int] = collections.Counter()
-        # kind -> last tick at which *every* instance of that kind was down
+        # kind -> last tick at which every instance of that kind is down
         self.kind_down_seen: dict[str, float] = {}
 
     def observe(self, transports: Iterable[tuple[str, Any]]) -> list[tuple[Any, bool]]:
         """Record one look at every path.
 
-        Returns ``(transport, first)`` for each path that is up now and was down at the last
-        look; ``first`` is true when the path had never been up before (its boot connect)."""
+        Returns ``(transport, first)`` for each path that is up now after being down at the last
+        look; ``first`` is true on the path's initial boot connect."""
         now = self.clock()
         back: list[tuple[Any, bool]] = []
         kinds_up: dict[str, bool] = {}
@@ -111,10 +111,9 @@ class PathWatch:
     def note(self, t: Any) -> None:
         """A path reported a change of ``health.connected`` (push, between looks).
 
-        A drop is recorded at once, so an outage shorter than the look interval still counts:
-        the next :meth:`observe` reports the path as back. When the last instance of a kind
-        comes back, the replay bound moves to that moment (everything stamped before it was
-        sent while the kind was down)."""
+        A drop is recorded at once, so short outages between looks still count and the next
+        :meth:`observe` reports the path as back. When the last instance of a kind comes back,
+        the replay bound advances to that moment."""
         key = id(t)
         now = self.clock()
         kind = kind_str(getattr(t, "kind", "?"))
@@ -126,8 +125,7 @@ class PathWatch:
                 if self._kind_all_down(kind):
                     self.kind_down_seen[kind] = now
             return
-        # the outage clock (``down_for``) starts at the look that follows on the next loop
-        # turn, as it did when every look came from the timer
+        # The outage clock (``down_for``) starts on the look scheduled for the next loop turn.
         self._up[key] = False
         self._down_seen[key] = now
         if self._kind_all_down(kind):
@@ -391,14 +389,12 @@ def _args_sig(ev: Any) -> str:
 
 
 class EventGate:
-    """Decides whether a bus event is new.
+    """Decides whether a bus event is new, dropping reconnect replays and cross-path duplicates.
 
-    A hub resends old events after a reconnect (backlog P0-3); this gate drops the replays.
-
-    Dropped: an event whose (did, siid, eiid, timestamp) was already let through, where the
-    timestamp is the source's own one when it sends one, else the transport's stamp; an event
-    stamped before its path was last seen down (a replay after reconnect); and the same event
-    (same args) from a second path within ``CROSS_PATH_WINDOW_S``."""
+    Drops an event whose ``(did, siid, eiid, timestamp)`` has already been admitted (using the
+    source timestamp when present, otherwise the transport timestamp), an event stamped before
+    its path kind's replay bound, or a duplicate args signature from another path within
+    ``CROSS_PATH_WINDOW_S``."""
 
     def __init__(self, watch: PathWatch, clock: Callable[[], float] = time.monotonic) -> None:
         self.watch = watch
@@ -533,10 +529,8 @@ class Supervisor:
             self._look_handle = None
         for _t, unsub in self._subs.values():
             if unsub is not None:
-                try:
+                with contextlib.suppress(Exception):
                     unsub()
-                except Exception:
-                    pass
         self._subs.clear()
         self._polled = True
         self.reads.cancel()
@@ -550,10 +544,8 @@ class Supervisor:
             t, unsub = self._subs.pop(key)
             self.watch.forget(t)
             if unsub is not None:
-                try:
+                with contextlib.suppress(Exception):
                     unsub()
-                except Exception:
-                    pass
         polled = False
         for key, t in current.items():
             if key not in self._subs:
@@ -574,10 +566,8 @@ class Supervisor:
         if self._stopped:
             return
         if threading.get_ident() != self._loop_thread:   # written from another thread: hop over
-            try:
+            with contextlib.suppress(RuntimeError):
                 self.rt.hass.loop.call_soon_threadsafe(self._on_health, t, field)
-            except RuntimeError:
-                pass
             return
         if field in ("connected", "health"):
             self.watch.note(t)
@@ -669,12 +659,16 @@ class Supervisor:
     def _central(paths: list[tuple[str, Any]]) -> list[Any]:
         return [t for _, t in paths if kind_str(getattr(t, "kind", "")) == "central_mips"]
 
-    def _active_central(self, paths: list[tuple[str, Any]]) -> list[Any]:
+    @staticmethod
+    def _active_central_from(central: Iterable[Any]) -> list[Any]:
         return [
-            t for t in self._central(paths)
+            t for t in central
             if not getattr(t, "idle_hub", False)
             and str(getattr(getattr(t, "health", None), "state", "") or "") not in ("disabled", "waiting_certs")
         ]
+
+    def _active_central(self, paths: list[tuple[str, Any]]) -> list[Any]:
+        return self._active_central_from(self._central(paths))
 
     def _tick(self) -> None:
         rt = self.rt
@@ -684,11 +678,7 @@ class Supervisor:
         for t, first in self.watch.observe(paths):
             self.on_path_back(t, boot=first)
         central = self._central(paths)
-        active_central = [
-            t for t in central
-            if not getattr(t, "idle_hub", False)
-            and str(getattr(getattr(t, "health", None), "state", "") or "") not in ("disabled", "waiting_certs")
-        ] if central else []
+        active_central = self._active_central_from(central) if central else []
         if active_central:
             down = [t for t in active_central if self.watch.down_for(t) >= CENTRAL_DOWN_GRACE_S]
             if down and len(down) == len(active_central):

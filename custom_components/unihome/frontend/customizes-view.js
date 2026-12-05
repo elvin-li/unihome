@@ -1,4 +1,5 @@
-// Lazy-loaded Device Catalog & Customizes editor (hass-xiaomi-miot compatible).
+// Lazy-loaded device catalog and customizes editor (hass-xiaomi-miot compatible).
+import { esc as _esc } from "./i18n.js";
 
 const L = {
   zh: {
@@ -114,10 +115,6 @@ export function fmtCategory(cat, isZh) {
   return CAT_ZH[s.toLowerCase()] || s;
 }
 
-function escHtml(v) {
-  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
 const asCsv = (v) => (Array.isArray(v) ? v.join(", ") : v ? String(v) : "");
 
 function renderRow(m, s, esc, selModel, isZh) {
@@ -137,7 +134,7 @@ function renderRow(m, s, esc, selModel, isZh) {
   </div>`;
 }
 
-export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
+export function render({ data, busy, esc = _esc, icon, lang, draft }) {
   const s = loc(lang);
   const isZh = !!(lang && lang.startsWith("zh"));
   if (!data) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${esc(s.loading)}</p></div>`;
@@ -173,6 +170,14 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
     listHtml = loaded.length ? loaded.map((m) => renderRow(m, s, esc, selModel, isZh)).join("") : `<div class="empty" style="padding:28px 16px"><p>${esc(s.no_models)}</p></div>`;
   }
 
+  const noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
+  const fields = [
+    ["model", s.model_key, selModel, "yeelink.light.ceiling1", ""],
+    ["exclude", s.exclude, excludeVal, s.exclude_ph, ""],
+    ["sensors", s.sensors, sensorVal, "", ""],
+    ["switches", s.switches, switchVal, "", ""],
+    ["extra", s.extra_json, extraVal, '{"chunk_properties": 1}', " span2"],
+  ];
   return `<style>${CUS_CSS}</style><div class="cus-page">
 <article class="card" style="margin-bottom:16px">
   <h2>${icon("tune", 20)}<span>${esc(s.title)}</span><span class="sp"></span>
@@ -182,11 +187,7 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
   </h2>
   <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(s.hint)}</p>
   <div class="form-grid" style="margin-bottom:14px">
-    <label class="field"><span>${esc(s.model_key)}</span><input data-bind="lazy.customizes.model" value="${esc(selModel)}" placeholder="yeelink.light.ceiling1" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
-    <label class="field"><span>${esc(s.exclude)}</span><input data-bind="lazy.customizes.exclude" value="${esc(excludeVal)}" placeholder="${esc(s.exclude_ph)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
-    <label class="field"><span>${esc(s.sensors)}</span><input data-bind="lazy.customizes.sensors" value="${esc(sensorVal)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
-    <label class="field"><span>${esc(s.switches)}</span><input data-bind="lazy.customizes.switches" value="${esc(switchVal)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
-    <label class="field span2"><span>${esc(s.extra_json)}</span><input data-bind="lazy.customizes.extra" value="${esc(extraVal)}" placeholder='{"chunk_properties": 1}' autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+    ${fields.map(([key, label, val, ph, cls]) => `<label class="field${cls}"><span>${esc(label)}</span><input data-bind="lazy.customizes.${key}" value="${esc(val)}"${ph ? ` placeholder="${esc(ph)}"` : ""} ${noAuto}></label>`).join("")}
   </div>
   <div class="card-foot">
     <button type="button" class="btn sm pri" data-a="lazy" data-mod="customizes" data-fn="save" ${isBusy || !selModel ? "disabled" : ""}>${isBusy ? icon("refresh", 14, "spin") : icon("check", 15)}${esc(s.save)}</button>

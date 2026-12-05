@@ -368,7 +368,7 @@ def effective_mi(conv: Conv) -> Any:
 # ------------------------------------------------------------------ entity sets
 
 SENSOR_CLASSES: dict[str, tuple[str | None, str | None, str | None]] = {
-    # attr: (device_class, unit, state_class)
+    # Map attribute name -> (device_class, unit, state_class)
     "temperature": ("temperature", "°C", "measurement"),
     "chip_temperature": ("temperature", "°C", "measurement"),
     "humidity": ("humidity", "%", "measurement"),

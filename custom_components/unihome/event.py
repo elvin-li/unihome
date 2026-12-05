@@ -19,7 +19,8 @@ from typing import Any
 
 from homeassistant.components.event import EventEntity
 
-from .entity import UniHomeEntity, async_setup_platform_entities
+from ._platform_helpers import make_platform_setup
+from .entity import UniHomeEntity
 
 
 def event_refs(desc: Any) -> set[tuple[int, int]]:
@@ -77,10 +78,7 @@ _NAME_PROP_HINTS = ("name", "scene", "source")
 
 
 def source_name(ev: Any, spec: Any = None) -> str | None:
-    """Who fired the event, in words: the scene / button / automation a hub names in it.
-
-    Central hub virtual events (backlog P1-7) all share one generic name, so the name comes
-    from an argument: by key, or a string argument whose spec property is a name."""
+    """Resolve the event source name from event arguments or matching spec properties."""
     best: tuple[int, str] | None = None
     for a in getattr(ev, "args", None) or ():
         if not isinstance(a, dict):
@@ -133,7 +131,6 @@ class UniHomeEvent(UniHomeEntity, EventEntity):
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         self._attr_event_types = event_types(desc)
-        self._etype = self._attr_event_types[0]
 
     def _handle_event(self, ev: Any) -> bool:
         etype = resolve_event_type(self.desc, ev)
@@ -143,5 +140,4 @@ class UniHomeEvent(UniHomeEntity, EventEntity):
         return True
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "event", UniHomeEvent)
+async_setup_entry = make_platform_setup("event", UniHomeEvent)

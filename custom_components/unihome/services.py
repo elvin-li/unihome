@@ -485,7 +485,7 @@ def _shell_factory(hass: HomeAssistant) -> Any:
 
 
 async def _gateway_control(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
-    """PARITY P1-2: pair / stop / remove / reboot on a rooted gateway. Dry run by default: the
+    """Pair / stop / remove / reboot on a rooted gateway. Dry run by default: the
     response is the plan. A real run needs ``dry_run: false`` and ``confirm`` = the action."""
     await _require_admin(hass, call)
     rt = get_runtime(hass)

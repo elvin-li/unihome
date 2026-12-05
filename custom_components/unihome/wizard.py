@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 from collections.abc import Awaitable, Callable
@@ -78,10 +79,8 @@ async def _probe_tcp(host: str, port: int, timeout: float = 1.0) -> bool:
     except (OSError, TimeoutError):
         return False
     w.close()
-    try:
+    with contextlib.suppress(Exception):
         await asyncio.wait_for(w.wait_closed(), 0.5)
-    except Exception:
-        pass
     return True
 
 

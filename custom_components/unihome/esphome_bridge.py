@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import re
@@ -205,9 +206,7 @@ class _UniHomeEspEntity(Entity):
         if not self._bridge.is_node_connected(self._node_id):
             return False
         st = self._raw_state()
-        if st is not None and bool(getattr(st, "missing_state", False)):
-            return False
-        return True
+        return not (st is not None and bool(getattr(st, "missing_state", False)))
 
     def notify_state(self) -> None:
         if self.hass is not None:
@@ -815,9 +814,25 @@ def _official_esphome_tail_variants(unique_id: str, esp_kind: str) -> set[str]:
     return out
 
 
-def _official_esphome_unique_tail(unique_id: str, esp_kind: str) -> str:
-    variants = _official_esphome_tail_variants(unique_id, esp_kind)
-    return next(iter(sorted(variants)), "")
+def _official_entry_matches(
+    entry: Any,
+    spec_host: str,
+    hex_mac: str,
+    spec_names: set[str],
+) -> bool:
+    """Return True when an official HA ``esphome`` entry matches by host, MAC, or name variants."""
+    edata = getattr(entry, "data", None) or {}
+    ehost = _norm_host(edata.get("host") if isinstance(edata, Mapping) else "")
+    euid_hex = _clean_hex_mac(str(getattr(entry, "unique_id", "") or ""))
+    ename_variants = _entry_name_variants(
+        edata.get("device_name") if isinstance(edata, Mapping) else "",
+        getattr(entry, "title", ""),
+    )
+    return (
+        bool(spec_host and ehost and ehost == spec_host)
+        or bool(hex_mac and euid_hex and euid_hex == hex_mac)
+        or bool(spec_names and ename_variants and (spec_names & ename_variants))
+    )
 
 
 def _next_esphome_backup_id(ent_reg: Any, eid: str) -> str:
@@ -861,20 +876,7 @@ def _collect_official_esphome_entries(
             esp_entries = ()
         for entry in esp_entries:
             eid = str(getattr(entry, "entry_id", "") or "").strip()
-            if not eid:
-                continue
-            edata = getattr(entry, "data", None) or {}
-            ehost = _norm_host(edata.get("host") if isinstance(edata, Mapping) else "")
-            euid_hex = _clean_hex_mac(str(getattr(entry, "unique_id", "") or ""))
-            ename_variants = _entry_name_variants(
-                edata.get("device_name") if isinstance(edata, Mapping) else "",
-                getattr(entry, "title", ""),
-            )
-            if (
-                (spec_host and ehost and ehost == spec_host)
-                or (hex_mac and euid_hex and euid_hex == hex_mac)
-                or bool(spec_names and ename_variants and (spec_names & ename_variants))
-            ):
+            if eid and _official_entry_matches(entry, spec_host, hex_mac, spec_names):
                 matched_entry_ids.add(eid)
     dev_ids: set[str] = set()
     if hex_mac or matched_entry_ids:
@@ -956,13 +958,6 @@ class EspHomeHaBridge:
         eid = str(getattr(entry, "entry_id", "") or "").strip()
         if not eid:
             return
-        edata = getattr(entry, "data", None) or {}
-        ehost = _norm_host(edata.get("host") if isinstance(edata, Mapping) else "")
-        euid_hex = _clean_hex_mac(str(getattr(entry, "unique_id", "") or ""))
-        ename_variants = _entry_name_variants(
-            edata.get("device_name") if isinstance(edata, Mapping) else "",
-            getattr(entry, "title", ""),
-        )
         is_disabled_or_removed = (
             getattr(entry, "disabled_by", None) is not None
             or getattr(entry, "source", None) == "ignore"
@@ -983,9 +978,7 @@ class EspHomeHaBridge:
             )
             matched = (
                 str(getattr(spec, "ha_entry_id", "") or "").strip() == eid
-                or (ehost and spec_host and spec_host == ehost)
-                or (euid_hex and spec_hex and euid_hex == spec_hex)
-                or bool(ename_variants and spec_names and (ename_variants & spec_names))
+                or _official_entry_matches(entry, spec_host, spec_hex, spec_names)
             )
             if matched:
                 any_matched = True
@@ -1092,18 +1085,7 @@ class EspHomeHaBridge:
         except Exception:
             return None
         for entry in esp_entries:
-            edata = getattr(entry, "data", None) or {}
-            ehost = _norm_host(edata.get("host") if isinstance(edata, Mapping) else "")
-            euid_hex = _clean_hex_mac(str(getattr(entry, "unique_id", "") or ""))
-            ename_variants = _entry_name_variants(
-                edata.get("device_name") if isinstance(edata, Mapping) else "",
-                getattr(entry, "title", ""),
-            )
-            if (
-                (spec_host and ehost and spec_host == ehost)
-                or (spec_hex and euid_hex and euid_hex == spec_hex)
-                or bool(spec_names and ename_variants and (spec_names & ename_variants))
-            ):
+            if _official_entry_matches(entry, spec_host, spec_hex, spec_names):
                 return entry
         return None
 
@@ -1320,10 +1302,8 @@ class EspHomeHaBridge:
                     continue
                 orig_eid = m.group(1)
                 if _util.get_entity_entry(ent_reg, orig_eid) is None:
-                    try:
+                    with contextlib.suppress(Exception):
                         upd_fn(ent.entity_id, new_entity_id=orig_eid)
-                    except Exception:
-                        pass
 
         if removed > 0:
             try:
@@ -1341,6 +1321,46 @@ class EspHomeHaBridge:
             except Exception:
                 pass
         return removed
+
+    @staticmethod
+    def _reclaim_base_entity_id(
+        hass: Any,
+        ent_reg: Any,
+        upd_fn: Callable[..., Any],
+        cur_eid: str,
+        base_eid: str,
+        active_official_cids: set[Any],
+        fallback_entry: Any = None,
+    ) -> bool:
+        holder = _util.get_entity_entry(ent_reg, base_eid)
+        if holder is None:
+            if not _is_eid_available(hass, base_eid):
+                return False
+        elif _can_park_official_esphome_entity(hass, holder, active_official_cids):
+            parked_id = _next_esphome_backup_id(ent_reg, base_eid)
+            try:
+                upd_fn(base_eid, new_entity_id=parked_id)
+            except Exception as err:
+                _LOG.warning("Failed to park official ESPHome entity %s -> %s: %s", base_eid, parked_id, err)
+                return False
+        else:
+            return False
+
+        try:
+            upd_fn(cur_eid, new_entity_id=base_eid)
+        except Exception as err:
+            _LOG.warning("Failed to reclaim UniHome entity %s -> %s: %s", cur_eid, base_eid, err)
+            return False
+
+        meta_src = holder
+        if meta_src is None:
+            bak = _util.get_entity_entry(ent_reg, f"{base_eid}_esphome_backup")
+            if bak is not None and _is_inactive_official_esphome_entity(bak, active_official_cids):
+                meta_src = bak
+        if meta_src is not None:
+            cur_entry = _util.get_entity_entry(ent_reg, base_eid) or fallback_entry
+            _copy_missing_metadata(upd_fn, base_eid, meta_src, cur_entry, include_sets=True)
+        return True
 
     def reclaim_suffixed_entities(self, domain: str | None = None) -> int:
         """Reclaim numeric collision suffixes (e.g. ``*_2``) for UniHome ESPHome entities."""
@@ -1379,35 +1399,10 @@ class EspHomeHaBridge:
                 eid, base_eid, m_num.group(2), uid_name, getattr(ent_entry, "original_name", None)
             ):
                 continue
-
-            holder = _util.get_entity_entry(ent_reg, base_eid)
-            if holder is None:
-                if not _is_eid_available(hass, base_eid):
-                    continue
-            elif _can_park_official_esphome_entity(hass, holder, active_official_cids):
-                parked_id = _next_esphome_backup_id(ent_reg, base_eid)
-                try:
-                    upd_fn(base_eid, new_entity_id=parked_id)
-                except Exception as err:
-                    _LOG.warning("Failed to park official ESPHome entity %s -> %s: %s", base_eid, parked_id, err)
-                    continue
-            else:
+            if not self._reclaim_base_entity_id(
+                hass, ent_reg, upd_fn, eid, base_eid, active_official_cids, ent_entry
+            ):
                 continue
-
-            try:
-                upd_fn(eid, new_entity_id=base_eid)
-            except Exception as err:
-                _LOG.warning("Failed to reclaim UniHome entity %s -> %s: %s", eid, base_eid, err)
-                continue
-
-            meta_src = holder
-            if meta_src is None:
-                bak = _util.get_entity_entry(ent_reg, f"{base_eid}_esphome_backup")
-                if bak is not None and _is_inactive_official_esphome_entity(bak, active_official_cids):
-                    meta_src = bak
-            if meta_src is not None:
-                cur_entry = _util.get_entity_entry(ent_reg, base_eid) or ent_entry
-                _copy_missing_metadata(upd_fn, base_eid, meta_src, cur_entry, include_sets=True)
 
             for node_ents in self._entities_by_node.values():
                 for mem_ent in node_ents:
@@ -1648,36 +1643,12 @@ class EspHomeHaBridge:
                     str(existing_eid), base_eid, m_num.group(2), info_name, info_obj
                 ):
                     continue
-                holder = _util.get_entity_entry(ent_reg, base_eid)
-                if holder is None:
-                    if not _is_eid_available(hass, base_eid):
-                        continue
-                elif _can_park_official_esphome_entity(hass, holder, active_official_cids):
-                    parked_id = _next_esphome_backup_id(ent_reg, base_eid)
-                    try:
-                        upd_fn(base_eid, new_entity_id=parked_id)
-                    except Exception as err:
-                        _LOG.warning("Failed to park official ESPHome entity %s -> %s: %s", base_eid, parked_id, err)
-                        continue
-                else:
-                    continue
-
                 cur_eid = str(existing_eid)
                 existing_entry = _util.get_entity_entry(ent_reg, cur_eid)
-                try:
-                    upd_fn(cur_eid, new_entity_id=base_eid)
-                    existing_entry = _util.get_entity_entry(ent_reg, base_eid) or existing_entry
-                except Exception as err:
-                    _LOG.warning("Failed to reclaim UniHome entity %s -> %s: %s", cur_eid, base_eid, err)
+                if not self._reclaim_base_entity_id(
+                    hass, ent_reg, upd_fn, cur_eid, base_eid, active_official_cids, existing_entry
+                ):
                     continue
-
-                meta_src = holder
-                if meta_src is None:
-                    bak = _util.get_entity_entry(ent_reg, f"{base_eid}_esphome_backup")
-                    if bak is not None and _is_inactive_official_esphome_entity(bak, active_official_cids):
-                        meta_src = bak
-                if meta_src is not None:
-                    _copy_missing_metadata(upd_fn, base_eid, meta_src, existing_entry, include_sets=True)
                 if ent is not None and getattr(ent, "hass", None) is None:
                     ent.entity_id = base_eid
                 adopted += 1

@@ -58,10 +58,7 @@ def _normalize_ha_sensor_unit(dc: str | None, unit: str | None) -> tuple[str | N
     """Normalize micro sign and assign canonical HA units when missing on a typed sensor."""
     if isinstance(unit, str):
         u = unit.strip().replace("\u00b5", "\u03bc")
-        if not u or u.lower() == "none":
-            unit = None
-        else:
-            unit = _HA_UNIT_REWRITES.get(u.lower(), u)
+        unit = None if not u or u.lower() == "none" else _HA_UNIT_REWRITES.get(u.lower(), u)
     if dc == "volatile_organic_compounds" and unit in ("ppb", "ppm"):
         dc = "volatile_organic_compounds_parts"
     if dc and unit is None and dc in _HA_SENSOR_DEFAULT_UNITS:
@@ -114,7 +111,7 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
             self._prec = prec if valid_prec else None
             self._dc_name = dc
             if valid_prec:
-                self._attr_suggested_display_precision = prec    # Backlog P1-6: from the spec step
+                self._attr_suggested_display_precision = prec    # derived from the spec step
             if dc in ("date", "timestamp"):
                 self._attr_state_class = None
             else:
@@ -147,18 +144,10 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
         self._restored = None
         if self._enum:
             lbl = self.label_of("value", v)
+            if lbl is None and isinstance(v, bool):
+                lbl = self.label_of("value", int(v))
             if lbl is not None:
                 v = lbl
-            elif isinstance(v, bool):
-                lbl = self.label_of("value", int(v))
-                if lbl is not None:
-                    v = lbl
-                else:
-                    s = str(v)
-                    opts = self.options
-                    if opts and s not in opts:
-                        return None
-                    v = s
             else:
                 s = str(v)
                 opts = self.options
@@ -237,7 +226,7 @@ class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
 
 
 class UniHomeLinkStat(UniHomeEntity, SensorEntity):
-    """PARITY P1-7 link statistics: how this device is reached, from the router and the bus."""
+    """Diagnostic link statistics showing how this device is reached by the router and bus."""
 
     _UNITS = {"latency": "ms", "rssi": "dBm"}
     _CLASSES = {"last_seen": SensorDeviceClass.TIMESTAMP, "rssi": SensorDeviceClass.SIGNAL_STRENGTH}

@@ -8,6 +8,7 @@ port. The socket lives only for the browse window.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 import struct
 
@@ -53,10 +54,8 @@ class OneShotBrowser:
             gap = timeout / (self.repeats + 1)
             for _ in range(self.repeats):
                 for t in self.targets:
-                    try:
+                    with contextlib.suppress(OSError):
                         transport.sendto(query, t)
-                    except OSError:
-                        pass
                 await asyncio.sleep(gap)
             await asyncio.sleep(max(0.0, timeout - gap * self.repeats))
             return list(proto.packets)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import logging
@@ -193,10 +194,8 @@ class LinkClient:
 
     async def close(self) -> None:
         if self._writer is not None and not self.closed.is_set() and not self._write_lock.locked():
-            try:
+            with contextlib.suppress(OSError, RuntimeError):
                 self._writer.write(C.encode_frame(C.BYE, 0))
-            except (OSError, RuntimeError):
-                pass
         await finish_cleanup(self._abort(None))
 
     async def _abort(self, reason: BaseException | None) -> None:

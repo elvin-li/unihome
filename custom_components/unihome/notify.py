@@ -4,7 +4,8 @@ from __future__ import annotations
 from homeassistant.components import notify as ha_notify
 from homeassistant.components.notify import NotifyEntity
 
-from .entity import UniHomeEntity, async_setup_platform_entities
+from ._platform_helpers import make_platform_setup
+from .entity import UniHomeEntity
 
 MAX_MESSAGE = 1000
 NotifyEntityFeature = getattr(ha_notify, "NotifyEntityFeature", None)
@@ -26,5 +27,4 @@ class UniHomeNotify(UniHomeEntity, NotifyEntity):
         await self.async_run_action("notify", params)
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "notify", UniHomeNotify)
+async_setup_entry = make_platform_setup("notify", UniHomeNotify)

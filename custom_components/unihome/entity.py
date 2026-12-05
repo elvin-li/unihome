@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from homeassistant.core import callback
 from homeassistant.helpers.entity import Entity
 
+from . import _util
 from .const import DOMAIN, PLATFORMS
 from .stack_adapter import kind_str
 
@@ -79,7 +80,7 @@ def _raw_desc_helpers() -> tuple[Any, ...]:
 
 
 def spec_missing_desc() -> Any:
-    """Diagnostic sensor for a device whose spec could not be fetched (backlog P1-10).
+    """Diagnostic sensor for a device whose spec could not be fetched.
 
     The device keeps its HA device entry and availability; this entity says why it has no
     other entities and carries the model and urn a user needs for a report.
@@ -204,9 +205,6 @@ def _normalize_split_names(info: Any) -> dict[int, str]:
 
 def _apply_split_names(info: Any, descs: list[Any]) -> list[Any]:
     """Rename multi-gang primary switch/light entities using Mi Home per-key ``split_names``."""
-    raw_splits = (getattr(info, "extra", None) or {}).get("split_names") if info is not None else None
-    if not isinstance(raw_splits, Mapping) or not raw_splits:
-        return descs
     splits = _normalize_split_names(info)
     if not splits:
         return descs
@@ -273,7 +271,7 @@ class UniHomeEntity(Entity):
                 if refs:
                     self._refs, self._sorted_refs = _shared_refs(tuple(sorted(refs)))
 
-    # Optimistic write feedback (R12 hub2): (siid, piid) -> (value shown, owner token) while
+    # Optimistic write feedback: (siid, piid) -> (value shown, owner token) while
     # a write is in flight. The state shows the new value at once; the write's own result
     # (and the hub's push echo) then lands in the cache and the overlay entry goes away.
     _optimistic: dict[tuple[int, int], tuple[Any, object]] | None = None
@@ -408,12 +406,8 @@ class UniHomeEntity(Entity):
         snap = self._state_snapshot()
         # Forced full refresh (kind == "display") and ref-less diagnostic entities always write;
         # prop/avail/device pushes skip no-op writes.
-        if kind in ("avail", "device", "prop") and self._sorted_refs:
-            if self._last_snap is not None and snap == self._last_snap:
-                return
-        elif kind in ("avail", "device", "prop") and not self._sorted_refs:
-            if self._last_snap is not None and snap == self._last_snap:
-                return
+        if kind in ("avail", "device", "prop") and self._last_snap is not None and snap == self._last_snap:
+            return
         self._last_snap = snap
         self.async_write_ha_state()
 
@@ -503,7 +497,7 @@ class UniHomeEntity(Entity):
             return None
         return float(r.min), float(r.max), (float(r.step) if r.step else None)
 
-    # Backlog P0-10: value labels in the user's language (display only; rules use spec text)
+    # Value labels in the user's language (display only; rules use spec text)
     def labels(self, role: str = "value") -> list[tuple[Any, str]]:
         tr = self.desc_opts.get("value_labels") if role == "value" else None
         lst = self.vlist(role)
@@ -932,26 +926,18 @@ class EntityManager:
                         if ref is not None and (ref.siid, ref.piid) in claimed_props:
                             continue
                     descs.append(extra)
-                if "gateway_mqtt" not in seen_keys:
-                    descs.append(EntityDesc(
-                        platform=Platform.BINARY_SENSOR,
-                        key="gateway_mqtt",
-                        name="Gateway MQTT",
-                        siid=0,
-                        device_class="connectivity",
-                        options={"diagnostic": "gateway_mqtt", "entity_category": "diagnostic"},
-                    ))
-            else:
-                gw_check = getattr(self.rt, "has_gateway_root", None)
-                if callable(gw_check) and gw_check(did) and not any(d.key == "gateway_mqtt" for d in descs):
-                    descs.append(EntityDesc(
-                        platform=Platform.BINARY_SENSOR,
-                        key="gateway_mqtt",
-                        name="Gateway MQTT",
-                        siid=0,
-                        device_class="connectivity",
-                        options={"diagnostic": "gateway_mqtt", "entity_category": "diagnostic"},
-                    ))
+            gw_check = getattr(self.rt, "has_gateway_root", None)
+            if (is_mgl03(model) or (callable(gw_check) and gw_check(did))) and not any(
+                d.key == "gateway_mqtt" for d in descs
+            ):
+                descs.append(EntityDesc(
+                    platform=Platform.BINARY_SENSOR,
+                    key="gateway_mqtt",
+                    name="Gateway MQTT",
+                    siid=0,
+                    device_class="connectivity",
+                    options={"diagnostic": "gateway_mqtt", "entity_category": "diagnostic"},
+                ))
             if model == "chuangmi.plug.212a01" or model.startswith("lumi.acpartner."):
                 try:
                     from unihome.core.customizes.store import load_customizes
@@ -1062,7 +1048,7 @@ class EntityManager:
                 valid_uids = {f"{did}_{d.key}": d for d in descs}
                 prefix = f"{did}_"
                 router_entries = [
-                    reg_e for reg_e in list(ent_reg.entities.values())
+                    reg_e for reg_e in _util.iter_entity_entries(ent_reg)
                     if getattr(reg_e, "platform", "") == DOMAIN
                     and str(getattr(reg_e, "unique_id", "") or "").startswith(prefix)
                 ]

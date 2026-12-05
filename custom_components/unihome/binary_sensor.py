@@ -9,7 +9,8 @@ from homeassistant.const import STATE_ON
 from homeassistant.core import callback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .entity import UniHomeEntity, async_setup_platform_entities, coerce_device_class, role_ref
+from ._platform_helpers import make_platform_setup
+from .entity import UniHomeEntity, coerce_device_class, role_ref
 
 DEFAULT_LUMI_MOTION_TIMEOUT_S = 90.0
 
@@ -46,10 +47,7 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
         # MIoT contact-state is true while the contact is closed; HA "door" is on = open.
         base_inv = bool(self.desc_opts.get("invert", dc == "door"))
         self._invert = (not base_inv) if self.desc_opts.get("reverse_state") else base_inv
-        self._restored: bool | None = None
         self._motion_timeout: float | None = _motion_timeout_for(info, dc)
-        self._clear_handle: asyncio.TimerHandle | None = None
-        self._motion_active: bool | None = None
 
     def _cancel_motion_timer(self) -> None:
         if self._clear_handle is not None:
@@ -117,9 +115,8 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         val = await self.async_restore_last_value()
-        if val is not None:
-            if not (self._motion_timeout and val == STATE_ON):
-                self._restored = val == STATE_ON
+        if val is not None and not (self._motion_timeout and val == STATE_ON):
+            self._restored = val == STATE_ON
         if self._motion_timeout:
             if not callable(getattr(self.rt, "_on_event", None)):
                 from unihome.core.bus import EVENT
@@ -192,5 +189,4 @@ def _binary_factory(rt, info, desc, use_device_name=False):
     return UniHomeBinarySensor(rt, info, desc, use_device_name)
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "binary_sensor", _binary_factory, esphome=True)
+async_setup_entry = make_platform_setup("binary_sensor", _binary_factory, esphome=True)

@@ -125,7 +125,7 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
         def activity(self) -> Any:
             w = self._word()
             return VacuumActivity(w) if w else None
-    else:  # pragma: no cover - old HA
+    else:  # pragma: no cover - HA < 2025.1
         @property
         def state(self) -> str | None:
             return self._word()

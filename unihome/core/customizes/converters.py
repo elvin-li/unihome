@@ -769,10 +769,13 @@ def water_purifier_summary(spec: DeviceSpec, values: Values) -> PurifierSummary:
                     out.tds_in = float(v)
                 elif n == "tds_out":
                     out.tds_out = float(v)
-            if svc.name in ("filter", "filter-life") or "filter" in n:
-                if n.startswith("filter_life") or n.endswith("life_level") or n == "filter_left_time":
-                    if isinstance(v, (int, float)) and not isinstance(v, bool):
-                        out.filters[f"{svc.name}-{svc.siid}.{n}"] = float(v)
+            if (
+                (svc.name in ("filter", "filter-life") or "filter" in n)
+                and (n.startswith("filter_life") or n.endswith("life_level") or n == "filter_left_time")
+                and isinstance(v, (int, float))
+                and not isinstance(v, bool)
+            ):
+                out.filters[f"{svc.name}-{svc.siid}.{n}"] = float(v)
     return out
 
 

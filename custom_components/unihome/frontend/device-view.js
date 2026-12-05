@@ -1,4 +1,5 @@
-// Lazy-loaded Mi Home App–benchmarked Device Plugin & Advanced Settings <dialog> view.
+// Lazy-loaded device control and settings dialog view.
+import { esc as _esc } from "./i18n.js";
 
 const L = {
   zh: {
@@ -550,7 +551,7 @@ export function isFaultEnt(e) {
   const txt = `${e.key || ""} ${e.name || ""} ${e.device_class || ""}`.toLowerCase();
   return /\bfault\b|故障|error_code|fault_code/.test(txt);
 }
-export function renderFaultPill(rawVal, isZh, esc = escHtml) {
+export function renderFaultPill(rawVal, isZh, esc = _esc) {
   const raw = String(rawVal ?? "").trim();
   if (!raw || raw === "unknown" || raw === "unavailable") return "";
   const num = Number(raw);
@@ -710,10 +711,9 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px)
   .dev-tabs [role="tab"][aria-selected="true"]::after{border-block-end:3px solid Highlight}
 }
 `;
-const DEV_CSS = STYLES;
+const ACTIVE_ST = new Set(["on", "open", "opening", "cleaning", "heat", "cool", "auto", "dry", "fan_only", "unlocked", "playing"]);
 
 function loc(lang) { return lang && lang.startsWith("zh") ? L.zh : L.en; }
-function escHtml(v) { return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 const fmtMs = (v) => (v == null || isNaN(v) ? "–" : v < 10 ? Number(v).toFixed(1) : Math.round(v));
 
 export function ensureDeviceStyle(root) {
@@ -721,7 +721,7 @@ export function ensureDeviceStyle(root) {
   if (root.querySelector("style[data-uh-dev]")) return;
   const st = document.createElement("style");
   st.setAttribute("data-uh-dev", "1");
-  st.textContent = DEV_CSS;
+  st.textContent = STYLES;
   root.appendChild(st);
 }
 
@@ -787,7 +787,7 @@ function parseJsonOrPrim(raw) {
   if (s === "null") return null;
   if (s !== "" && !isNaN(Number(s))) return Number(s);
   if ((s.startsWith("[") && s.endsWith("]")) || (s.startsWith("{") && s.endsWith("}")) || (s.startsWith('"') && s.endsWith('"'))) {
-    try { return JSON.parse(s); } catch (e) { /* keep text */ }
+    try { return JSON.parse(s); } catch (e) { /* Preserve raw text when JSON parsing fails. */ }
   }
   return s;
 }
@@ -942,8 +942,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
     if (!maxK && a.min_mireds) maxK = Math.round(1000000 / a.min_mireds);
     const curK = a.color_temp_kelvin || (a.color_temp ? Math.round(1000000 / a.color_temp) : (minK && maxK ? Math.round((minK + maxK) / 2) : null));
     const hasKt = (modes.includes("color_temp") || curK != null) && minK && maxK && maxK > minK;
-    // HA also reports rgb_color for a light in color_temp mode (converted from the kelvin), so only
-    // the color modes say whether the light can show colors.
+    // Color modes indicate RGB support; HA reports rgb_color even in color_temp mode.
     const RGB_MODES = ["rgb", "rgbw", "rgbww", "hs", "xy"];
     const hasRgb = modes.length ? modes.some((m) => RGB_MODES.includes(m)) : RGB_MODES.includes(a.color_mode);
     const rgbNums = Array.isArray(a.rgb_color) && a.rgb_color.length >= 3
@@ -1142,7 +1141,7 @@ function renderDispBlock(dev, s, esc, icon, isZh, panel) {
     }).join("")}</div>`;
 }
 
-export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline, localityOf, deviceType, deviceIcon, KIND_ICONS, lang, tab, draft, busy }) {
+export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, localityOf, deviceType, deviceIcon, KIND_ICONS, lang, tab, draft, busy }) {
   const s = loc(lang);
   const isZh = !!(lang && lang.startsWith("zh"));
   const d = draft || {};
@@ -1160,7 +1159,7 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
 
   const prim = ctlEnts.find((e) => e.primary) || ctlEnts[0] || null;
   const primSt = prim ? entState(panel, prim) : { state: "unknown", attributes: {} };
-  const active = dev.online && ["on", "open", "opening", "cleaning", "heat", "cool", "auto", "dry", "fan_only", "unlocked", "playing"].includes(primSt.state);
+  const active = dev.online && ACTIVE_ST.has(primSt.state);
   const type = deviceType ? deviceType(dev) : "other";
   const tone = panel && typeof panel._hkTone === "function" ? panel._hkTone(dev, type) : "hk-sw";
   const accVar = tone === "hk-light" ? "var(--uh-hkl,#f59e0b)" : tone === "hk-clim" ? "var(--uh-hkc,#06b6d4)" : tone === "hk-sec" ? "var(--uh-hks,#10b981)" : "var(--uh-pri,#0277bd)";
@@ -1178,7 +1177,9 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
     ["link", "lan-connect", s.tab_link, (dev.paths || []).length],
   ];
 
-  // 1. Controls Tab
+  const disabledFold = (list, ic, rowFn) => (list.length ? `<details class="dev-fold"><summary>${icon(ic, 15)}<span>${esc(s.hidden_disabled)} (${list.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${list.map(rowFn).join("")}</div></details>` : "");
+
+  // Controls tab
   const allSwitches = ctlEnts.length >= 2 && ctlEnts.length <= 4 && ctlEnts.every((e) => e.platform === "switch");
   let ctlBody = "";
   if (allSwitches) {
@@ -1198,9 +1199,7 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
     if (restActive.length) {
       ctlBody += `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.other_ctl)}</div>${restActive.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("")}</div>`;
     }
-    if (restDisabled.length) {
-      ctlBody += `<details class="dev-fold"><summary>${icon("tune", 15)}<span>${esc(s.hidden_disabled)} (${restDisabled.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${restDisabled.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("")}</div></details>`;
-    }
+    ctlBody += disabledFold(restDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh));
   }
   if (isSpeaker) {
     ctlBody += `<div class="ios-group"><div class="ios-hd">${icon("speaker", 15)}${esc(s.speaker_title)}</div>
@@ -1223,14 +1222,14 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
   }
   if (!ctlBody) ctlBody = `<div class="empty" style="padding:32px 16px">${icon("tune", 36)}<p>${esc(s.no_controls)}</p></div>`;
 
-  // 2. Settings Tab
+  // Settings tab
   const specBusy = busy && busy.has("spec:" + dev.did);
   const cfgActive = cfgEnts.filter((e) => !e.disabled);
   const cfgDisabled = cfgEnts.filter((e) => e.disabled);
   const cfgGroup = `<div class="ios-group"><div class="ios-hd">${icon("cog-outline", 15)}${esc(s.cfg_title)}</div>
     <div class="ios-row" style="padding-top:4px;padding-bottom:8px"><small class="muted">${esc(s.cfg_hint)}</small></div>
     ${cfgActive.length ? cfgActive.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("") : (!cfgDisabled.length ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}
-  </div>${cfgDisabled.length ? `<details class="dev-fold"><summary>${icon("tune", 15)}<span>${esc(s.hidden_disabled)} (${cfgDisabled.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${cfgDisabled.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("")}</div></details>` : ""}`;
+  </div>${disabledFold(cfgDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh))}`;
   const toolsGroup = `<div class="ios-group"><div class="ios-hd">${icon("swap-horizontal", 15)}${esc(s.tools_title)}</div>
     <div class="ios-row"><div class="acts">
       <button type="button" class="btn sm" data-a="spec_refresh" data-did="${esc(dev.did)}" ${specBusy ? "disabled" : ""}>${icon("refresh", 15, specBusy ? "spin" : "")}${esc(s.spec_refresh)}</button>
@@ -1253,7 +1252,7 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
     </div></details>`;
   const setBody = `${cfgGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}${toolsGroup}${rawFold}`;
 
-  // 3. Status & Logs Tab
+  // Status and logs tab
   const sensActive = sensEnts.filter((e) => !e.disabled);
   const sensDisabled = sensEnts.filter((e) => e.disabled);
   const diagActive = diagEnts.filter((e) => !e.disabled);
@@ -1288,10 +1287,10 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
   const sensGrid = sensActive.length ? `<div class="bento-grid">${sensActive.map(tileHtml).join("")}</div>` : "";
   const diagGroup = diagActive.length ? `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.diag_title)}</div>${diagActive.map(diagRow).join("")}</div>` : "";
   const disSensList = [...sensDisabled, ...diagDisabled];
-  const sensFold = disSensList.length ? `<details class="dev-fold"><summary>${icon("information-outline", 15)}<span>${esc(s.hidden_disabled)} (${disSensList.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${disSensList.map(diagRow).join("")}</div></details>` : "";
+  const sensFold = disabledFold(disSensList, "information-outline", diagRow);
   const sensBody = sensGrid || diagGroup || sensFold ? `${sensGrid}${diagGroup}${sensFold}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>`;
 
-  // 4. General & Network Tab
+  // General and network tab
   const roomsList = (panel && panel._s && panel._s.rooms) || [];
   const genGroup = `<div class="ios-group"><div class="ios-hd">${icon("home-import-outline", 15)}${esc(s.general_title)}</div>
     <div class="ios-row"><div class="raw-grid">
@@ -1366,6 +1365,12 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
   </div>`;
 }
 
+function closeDlg(panel) {
+  panel._s.devDid = "";
+  if (panel._closeDlg) panel._closeDlg();
+  else if (panel._dlg && panel._dlg.open) panel._dlg.close();
+}
+
 export async function handleAction({ fn, ds, panel }) {
   const s = loc(panel._effLang && panel._effLang());
   const draft = ((panel._s.lazyDraft = panel._s.lazyDraft || {}).device = panel._s.lazyDraft.device || {});
@@ -1385,17 +1390,13 @@ export async function handleAction({ fn, ds, panel }) {
       if (ds.eid) panel.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: ds.eid }, bubbles: true, composed: true }));
       return;
     case "go_customizes":
-      panel._s.devDid = "";
-      if (panel._closeDlg) panel._closeDlg();
-      else if (panel._dlg && panel._dlg.open) panel._dlg.close();
+      closeDlg(panel);
       if (ds.model) {
         panel._s.lazyDraft.customizes = { ...(panel._s.lazyDraft.customizes || {}), model: ds.model, scope: "home" };
       }
       return panel._go("customizes");
     case "go_keys":
-      panel._s.devDid = "";
-      if (panel._closeDlg) panel._closeDlg();
-      else if (panel._dlg && panel._dlg.open) panel._dlg.close();
+      closeDlg(panel);
       return panel._go("keys");
     case "copy_txt":
       if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -1456,7 +1457,6 @@ export async function handleAction({ fn, ds, panel }) {
       if (dev) {
         if (newName) dev.name = newName;
         dev.room = newRoom || null;
-        if (panel._dcC) panel._dcC.delete(dev);
         if (panel._leafC) panel._leafC.delete(dev);
         if (panel._invalidateDevs) panel._invalidateDevs();
         const rooms = new Set();

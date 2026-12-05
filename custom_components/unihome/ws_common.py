@@ -13,9 +13,15 @@ from ._util import update_entry_options
 from .const import CONF_MODE, DOMAIN, MODE_CLOUD
 
 
-# Same logger name as before the split, so log filters keep matching.
+# Shared logger name matching the websocket package prefix.
 _LOG = logging.getLogger(__name__.rpartition(".")[0] + ".websocket")
 MAX_DID = 64
+
+
+def _is_valid_port(port: Any, *, allow_zero: bool = False) -> bool:
+    """Return True if *port* is an integer TCP/UDP port within range."""
+    lo = 0 if allow_zero else 1
+    return not isinstance(port, bool) and isinstance(port, int) and lo <= port <= 65535
 
 
 def _runtime(hass: HomeAssistant) -> Any:

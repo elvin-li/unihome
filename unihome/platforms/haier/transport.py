@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable
+import contextlib
 from dataclasses import dataclass, field
 import logging
 import time
@@ -31,9 +32,16 @@ from .protocol import (
     pack_frame,
     unpack_frame,
 )
+from .uss import (
+    LocalKeyRotatedError,
+    async_udiscovery_query,
+    uss_read_status,
+    uss_set_property,
+)
 
 _LOG = logging.getLogger(__name__)
 MAX_RECV_BUF = 65536
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
 @dataclass(slots=True)
@@ -47,6 +55,7 @@ class HaierLanConfig:
     model: str = "LHPA200-1.0HU1"
     name: str = ""
     timeout: float = 3.0
+    protocol: str = "auto"
 
 
 @dataclass(slots=True)
@@ -55,6 +64,7 @@ class _HaierDev:
     cfg: HaierLanConfig
     attrs: dict[str, Any] = field(default_factory=dict)
     online: bool | None = None
+    resolved_proto: str = ""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -76,7 +86,7 @@ def _prime_spec(loader: Any, prof: HaierProfile) -> None:
 
 
 class HaierLanClient:
-    """Async TCP client speaking framed uHome LAN packets on port 56800."""
+    """Async TCP client speaking Haier uSS v2 or uHome JSON LAN packets on port 56800."""
 
     def __init__(self, cfg: HaierLanConfig) -> None:
         self.cfg = cfg
@@ -85,37 +95,132 @@ class HaierLanClient:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._recv_buf = bytearray()
+        self._proto = ""
+        self._resolved_mac = cfg.mac.replace(":", "").replace("-", "").strip().upper()
+        self._uss_attrs: dict[str, Any] = {}
+        self._uss_fetched = False
+        self._localkey_version = 0
 
     def _next_seq(self) -> int:
         self._seq = (self._seq + 1) & 0xFFFF
         return self._seq or 1
 
-    async def connect(self) -> dict[str, Any]:
-        """Open TCP connection and execute hello/hello_ack handshake."""
-        await self.close()
+    def _protocol_order(self) -> tuple[str, ...]:
+        mode = (self.cfg.protocol or "auto").strip().lower()
+        if mode in ("uss", "uhome_json"):
+            return (mode,)
+        if not (self.cfg.key or "").strip():
+            return ("uhome_json",)
+        if self.cfg.host.strip().lower() in _LOOPBACK_HOSTS and self.cfg.port != UHOME_PORT:
+            return ("uhome_json", "uss")
+        return ("uss", "uhome_json")
+
+    async def _connect_uhome_json(self) -> dict[str, Any]:
         self._reader, self._writer = await asyncio.wait_for(
             asyncio.open_connection(self.cfg.host, self.cfg.port),
             timeout=self.cfg.timeout,
         )
         try:
-            return await self._exchange(MSG_HELLO, build_hello_payload(self.cfg.mac), expect=MSG_HELLO_ACK)
+            hello = await self._exchange(
+                MSG_HELLO, build_hello_payload(self.cfg.mac), expect=MSG_HELLO_ACK
+            )
+            self._proto = "uhome_json"
+            return hello
         except BaseException:
             await self.close()
             raise
+
+    async def _connect_uss(self) -> dict[str, Any]:
+        mac = self._resolved_mac
+        if not mac:
+            uinfo = await async_udiscovery_query(
+                self.cfg.host, timeout=min(float(self.cfg.timeout), 2.0)
+            )
+            if uinfo is not None and uinfo.device_id:
+                mac = uinfo.device_id.replace(":", "").replace("-", "").strip().upper()
+                self._resolved_mac = mac
+        attrs, kv = await uss_read_status(
+            self.cfg.host,
+            mac,
+            self.cfg.key,
+            port=self.cfg.port,
+            timeout=self.cfg.timeout,
+        )
+        self._proto = "uss"
+        self._uss_attrs = dict(attrs)
+        self._uss_fetched = True
+        self._localkey_version = kv
+        return {
+            "model": self.cfg.model,
+            "mac": mac or self.cfg.mac,
+            "protocol": "uss",
+            "localkey_version": kv,
+        }
+
+    async def connect(self) -> dict[str, Any]:
+        """Connect using configured or auto-detected Haier LAN protocol."""
+        await self.close()
+        order = self._protocol_order()
+        last_err: Exception | None = None
+        for idx, proto in enumerate(order):
+            try:
+                if proto == "uss":
+                    return await self._connect_uss()
+                return await self._connect_uhome_json()
+            except LocalKeyRotatedError:
+                raise
+            except HaierProtocolError as err:
+                if "localKey" in str(err) or "rejected handshake" in str(err):
+                    raise
+                last_err = err
+            except TransportError as err:
+                msg = str(err)
+                if (
+                    proto == "uhome_json"
+                    and len(order) > 1
+                    and idx == 0
+                    and any(
+                        tok in msg
+                        for tok in ("plaintext", "CRC16", "invalid frame", "encrypted frame", "unsupported frame", "unexpected haier")
+                    )
+                ):
+                    raise
+                last_err = err
+            except TimeoutError as err:
+                if proto == "uhome_json" and len(order) > 1 and idx == 0:
+                    raise
+                last_err = err
+            except Exception as err:
+                last_err = err
+        assert last_err is not None
+        raise last_err
 
     async def close(self) -> None:
         writer, self._writer = self._writer, None
         self._reader = None
         self._recv_buf.clear()
+        self._uss_fetched = False
         if writer is not None:
             writer.close()
-            try:
+            with contextlib.suppress(Exception):
                 await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
-            except Exception:
-                pass
 
     async def get_status(self) -> dict[str, Any]:
         """Request current appliance attribute map."""
+        if self._proto == "uss":
+            if self._uss_fetched:
+                self._uss_fetched = False
+                return dict(self._uss_attrs)
+            attrs, kv = await uss_read_status(
+                self.cfg.host,
+                self._resolved_mac or self.cfg.mac,
+                self.cfg.key,
+                port=self.cfg.port,
+                timeout=self.cfg.timeout,
+            )
+            self._uss_attrs = dict(attrs)
+            self._localkey_version = kv
+            return dict(attrs)
         rsp = await self._exchange(MSG_STATUS_REQ, build_status_payload(self.cfg.mac), expect=MSG_STATUS_RSP)
         attrs = rsp.get("attrs")
         return dict(attrs) if isinstance(attrs, dict) else dict(rsp)
@@ -133,6 +238,19 @@ class HaierLanClient:
             if spec.max_value is not None:
                 fval = min(spec.max_value, fval)
             value = fval
+        if self._proto == "uss":
+            attrs, kv = await uss_set_property(
+                self.cfg.host,
+                self._resolved_mac or self.cfg.mac,
+                self.cfg.key,
+                attr,
+                value,
+                port=self.cfg.port,
+                timeout=self.cfg.timeout,
+            )
+            self._uss_attrs.update(attrs)
+            self._localkey_version = kv
+            return {"ok": True, "attrs": dict(self._uss_attrs)}
         return await self._exchange(
             MSG_SET_REQ,
             build_command_payload({attr: value}, self.cfg.mac),
@@ -186,23 +304,36 @@ async def probe_haier_lan(
     key: str = "",
     model: str = "LHPA200-1.0HU1",
     timeout: float = 3.0,
+    protocol: str = "auto",
 ) -> dict[str, Any]:
-    """Read-only probe of a Haier uHome LAN endpoint."""
-    cfg = HaierLanConfig(host=host.strip(), port=int(port), mac=mac.strip(), key=key, model=model, timeout=timeout)
+    """Read-only probe of a Haier uHome/uSS LAN endpoint."""
+    cfg = HaierLanConfig(
+        host=host.strip(),
+        port=int(port),
+        mac=mac.strip(),
+        key=key,
+        model=model,
+        timeout=timeout,
+        protocol=protocol,
+    )
     client = HaierLanClient(cfg)
     try:
         hello = await client.connect()
         status = await client.get_status()
         resolved_model = str(hello.get("model") or model)
-        return {
+        out: dict[str, Any] = {
             "reachable": True,
             "host": cfg.host,
             "port": cfg.port,
             "mac": str(hello.get("mac") or cfg.mac),
             "model": resolved_model,
+            "protocol": str(hello.get("protocol") or client._proto or "uhome_json"),
             "attrs": status,
             "error": "",
         }
+        if "localkey_version" in hello:
+            out["localkey_version"] = hello["localkey_version"]
+        return out
     except Exception as err:
         return {
             "reachable": False,
@@ -210,6 +341,7 @@ async def probe_haier_lan(
             "port": cfg.port,
             "mac": cfg.mac,
             "model": cfg.model,
+            "protocol": "",
             "attrs": {},
             "error": str(err) or type(err).__name__,
         }
@@ -285,11 +417,25 @@ class HaierLanTransport(Transport):
             if dev is None:
                 raise NotSupported(f"haier: unknown device {did}")
             async with dev.lock:
-                client = HaierLanClient(dev.cfg)
+                cfg = HaierLanConfig(
+                    host=dev.cfg.host,
+                    port=dev.cfg.port,
+                    mac=dev.cfg.mac,
+                    key=dev.cfg.key,
+                    model=dev.cfg.model,
+                    name=dev.cfg.name,
+                    timeout=dev.cfg.timeout,
+                    protocol=dev.resolved_proto or dev.cfg.protocol,
+                )
+                client = HaierLanClient(cfg)
                 try:
                     t0 = self._clock()
                     await client.connect()
                     attrs = await client.get_status()
+                    if client._proto:
+                        dev.resolved_proto = client._proto
+                    if client._resolved_mac and not dev.cfg.mac:
+                        dev.cfg.mac = client._resolved_mac
                     self._record_rtt(
                         (self._clock() - t0) * 1000.0,
                         alpha=1.0,
@@ -345,9 +491,23 @@ class HaierLanTransport(Transport):
         for did, items in by_did.items():
             dev = self._devs[did]
             async with dev.lock:
-                client = HaierLanClient(dev.cfg)
+                cfg = HaierLanConfig(
+                    host=dev.cfg.host,
+                    port=dev.cfg.port,
+                    mac=dev.cfg.mac,
+                    key=dev.cfg.key,
+                    model=dev.cfg.model,
+                    name=dev.cfg.name,
+                    timeout=dev.cfg.timeout,
+                    protocol=dev.resolved_proto or dev.cfg.protocol,
+                )
+                client = HaierLanClient(cfg)
                 try:
                     await client.connect()
+                    if client._proto:
+                        dev.resolved_proto = client._proto
+                    if client._resolved_mac and not dev.cfg.mac:
+                        dev.cfg.mac = client._resolved_mac
                     for key, value, _, attr_name in items:
                         rsp = await client.set_property(attr_name, value)
                         if isinstance(rsp, dict):
@@ -360,8 +520,10 @@ class HaierLanTransport(Transport):
                                 raise TransportError(
                                     f"haier set rejected: {rsp.get('error') or rc or 'ok=False'}"
                                 )
-                        dev.attrs[attr_name] = value
-                        pv = PropValue(key=key, value=value, code=0, source=self.kind)
+                            if isinstance(rsp.get("attrs"), dict):
+                                dev.attrs.update(rsp["attrs"])
+                        dev.attrs[attr_name] = dev.attrs.get(attr_name, value) if client._proto == "uss" else value
+                        pv = PropValue(key=key, value=dev.attrs[attr_name], code=0, source=self.kind)
                         self.bus.publish(PROP, pv)
                         results[key] = pv
                 except NotSupported:

@@ -59,10 +59,8 @@ class JsonFileTokenStore:
         os.replace(tmp, self.path)
 
     def _clear(self) -> None:
-        try:
+        with contextlib.suppress(FileNotFoundError):
             self.path.unlink()
-        except FileNotFoundError:
-            pass
 
     async def load(self) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._load)

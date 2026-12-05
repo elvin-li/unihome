@@ -81,7 +81,7 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
         if isinstance(body.get("options"), Mapping):
             row["options"] = dict(body["options"])
         transports[kind] = row
-    # P1-4: miio LAN push subscription, subscriber id = the persistent install id
+    # miio LAN push subscription; subscriber id uses the persistent install id
     lan = transports.setdefault("miio_lan", {"enabled": None})
     lan_opts = dict(lan.get("options") or {})
     lan_opts["subscribe"] = bool(options.get("lan_subscribe", True))
@@ -260,10 +260,8 @@ def _preload_sync_resources() -> None:
         "unihome.transports.miio_lan",
         "unihome.transports.cloud",
     ):
-        try:
+        with contextlib.suppress(Exception):
             importlib.import_module(mod)
-        except Exception:
-            pass
     with contextlib.suppress(ImportError):
         importlib.import_module("aioesphomeapi")
     try:

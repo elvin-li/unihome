@@ -7,7 +7,7 @@ constant names from the vendored ``converters/const.py`` and writes a plain-data
     .venv/bin/python third_party/xg3/catalog.py            # rewrite the shipped JSON
     .venv/bin/python third_party/xg3/catalog.py --check    # exit 1 if the JSON is stale
 
-The JSON lands in ``unihome/transports/gateway_root/converters/data/xg3_devices.json`` so it
+The JSON lands in ``unihome/transports/gateway_root/converters/data/xg3_devices.json.gz`` so it
 ships inside the ``unihome`` package. UniHome's own interpreters
 (:mod:`unihome.transports.gateway_root.converters.catalog`, :mod:`unihome.ble.catalog`) read it.
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import gzip
 import json
 import sys
 from pathlib import Path
@@ -30,7 +31,7 @@ ROOT = HERE.parent.parent
 UPSTREAM = HERE / "upstream" / "core"
 DEVICES_PY = UPSTREAM / "devices.py"
 CONST_PY = UPSTREAM / "converters" / "const.py"
-OUT = ROOT / "unihome" / "transports" / "gateway_root" / "converters" / "data" / "xg3_devices.json"
+OUT = ROOT / "unihome" / "transports" / "gateway_root" / "converters" / "data" / "xg3_devices.json.gz"
 
 UPSTREAM_REPO = "AlexxIT/XiaomiGateway3"
 UPSTREAM_PATH = "custom_components/xiaomi_gateway3/core/devices.py"
@@ -198,11 +199,7 @@ def extract(devices_py: Path = DEVICES_PY, const_py: Path = CONST_PY) -> dict[st
 
 
 def render(doc: dict[str, Any]) -> str:
-    lines = ['{"meta": ' + json.dumps(doc["meta"], ensure_ascii=False) + ',', '"devices": [']
-    rows = [json.dumps(d, ensure_ascii=False, separators=(",", ":")) for d in doc["devices"]]
-    lines.append(",\n".join(rows))
-    lines.append("]}")
-    return "\n".join(lines) + "\n"
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -212,11 +209,17 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     text = render(extract())
     if args.check:
-        same = args.out.exists() and args.out.read_text(encoding="utf-8") == text
+        if args.out.suffix == ".gz":
+            same = args.out.exists() and gzip.decompress(args.out.read_bytes()).decode("utf-8") == text
+        else:
+            same = args.out.exists() and args.out.read_text(encoding="utf-8") == text
         print("up to date" if same else f"stale: {args.out}")
         return 0 if same else 1
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(text, encoding="utf-8")
+    if args.out.suffix == ".gz":
+        args.out.write_bytes(gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0))
+    else:
+        args.out.write_text(text, encoding="utf-8")
     doc = json.loads(text)
     n = sum(len(d["models"]) for d in doc["devices"])
     print(f"{len(doc['devices'])} entries, {n} models -> {args.out}")

@@ -10,6 +10,7 @@ other than reading and writing its cache directory (off the event loop).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -351,10 +352,7 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
         else ()
     )
     unit = d.get("unit")
-    if unit in ("none", "") or not isinstance(unit, str):
-        unit = None
-    else:
-        unit = sys.intern(unit)
+    unit = None if unit in ("none", "") or not isinstance(unit, str) else sys.intern(unit)
     raw_icon = d.get("x-unihome-icon")
     icon = sys.intern(raw_icon.strip()) if isinstance(raw_icon, str) and raw_icon.strip() else None
     raw_access = _seq(d.get("access"), "access")
@@ -442,9 +440,7 @@ class SpecFetcher(Protocol):
     async def fetch_index(self) -> list[dict[str, Any]]:
         """Return released instances: ``[{"model", "version", "type", "status"?}]``."""
 
-    # optional:
-    # async def fetch_translations(self, urn: str) -> dict[str, dict[str, str]]:
-    #     """``{lang: {"service:002:property:001": text, ...}}`` for one instance."""
+    # Optional hook: fetch_translations(urn) -> {lang: {"service:002:property:001": text, ...}}.
 
 
 TRANSLATION_RETRY_S = 3600.0     # a failed translation fetch is retried after this long
@@ -624,9 +620,8 @@ class SpecLoader:
             return await self.get_by_model(model)
         raise SpecError("need urn or model")
 
-    # -- translations (backlog P0-10)
-    # Backlog P0-10: per-instance translations from miot-spec multiLanguage, cached on disk
-    # next to the instance and read back on the next start.
+    # -- translations
+    # Per-instance translations from miot-spec multiLanguage, cached on disk next to the instance.
 
     async def translations(self, urn: str, lang: str | None) -> dict[str, str]:
         """Translated names for one instance in ``lang``, keyed ``s:<siid>``, ``p:<siid>:<piid>``,
@@ -732,7 +727,7 @@ class SpecLoader:
 
     async def forget(self, urn: str) -> None:
         """Drop the cached instance and translations of ``urn`` (memory and disk) so the next
-        ``get`` / ``translations`` fetches them again (backlog P1-12, refresh spec)."""
+        ``get`` / ``translations`` fetches them again."""
         self._generation += 1
         self._specs.pop(urn, None)
         self._trans.pop(urn, None)
@@ -877,10 +872,8 @@ def _read_json(path: Path) -> Any:
 
 
 def _unlink(path: Path) -> None:
-    try:
+    with contextlib.suppress(FileNotFoundError):
         path.unlink()
-    except FileNotFoundError:
-        pass
 
 
 def _write_json(path: Path, doc: Any) -> None:

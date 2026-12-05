@@ -70,7 +70,7 @@ class PathStats:
     last_fail: float | None = None   # ts of the newest failed outcome (fast "no recent failure")
     last_ok: float | None = None     # ts of the newest successful outcome
     outcomes_window: int = 32
-    # sorted copy of lat_ms, rebuilt on the first read after a new sample (perf H2)
+    # Sorted copy of lat_ms, rebuilt on the first read after a new sample.
     _sorted: list | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:

@@ -1,4 +1,4 @@
-"""Entity names in the user's language (backlog P0-10).
+"""Entity names in the user's language.
 
 The miot-spec site publishes per-instance translations as ``{lang: {tag: text}}`` where a tag
 names one spec element: ``service:002``, ``service:002:property:001``, ``service:002:action:001``,
@@ -224,12 +224,6 @@ def pick_language(raw: Mapping[str, Mapping[str, str]] | None, lang: str) -> dic
     return out
 
 
-def _sub(name: str, en: str, tr: str | None) -> str:
-    if not tr or not en or en not in name:
-        return name
-    return name.replace(en, tr, 1)
-
-
 def _cjk(text: str) -> bool:
     return any("\u3000" <= ch <= "\u9fff" or "\uac00" <= ch <= "\ud7af" for ch in text)
 
@@ -293,11 +287,6 @@ def _element_obj(spec: DeviceSpec, short: str) -> Any:
     if kind == "a":
         return spec.action(s, i)
     return spec.event(s, i)
-
-
-def _english(spec: DeviceSpec, short: str) -> str:
-    el = _element_obj(spec, short)
-    return (getattr(el, "description", "") or getattr(el, "name", "")) if el is not None else ""
 
 
 def _join_localized(tr_svc: str, el_tr: str) -> str:

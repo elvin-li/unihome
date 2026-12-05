@@ -1,4 +1,4 @@
-"""Import filters and the home picker (backlog P0-5).
+"""Import filters and the home picker.
 
 Stored in the entry options under ``filters`` and edited only in the panel (there is no options
 flow). Shape::

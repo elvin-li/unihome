@@ -1,4 +1,4 @@
-"""Per-model BLE (MiBeacon) and Mesh catalogs (PARITY P1-1).
+"""Per-model BLE (MiBeacon) and Mesh catalogs.
 
 Model data is the XG3 device catalog (:mod:`unihome.transports.gateway_root.converters.catalog`,
 MIT data, UniHome code). This module adds the BLE view of it:

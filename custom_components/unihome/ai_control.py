@@ -224,9 +224,8 @@ class AiManager:
             self.steward.configure(enabled=steward_on,
                                    interval_s=int(self.cfg.get("steward_interval_s") or 900))
         stored = merged_options(dict(self.rt.entry.options)).get("ai_rules") or []
-        if stored or self._book is not None:
-            if stored != self.book.to_store():
-                self.book.load(stored)
+        if (stored or self._book is not None) and stored != self.book.to_store():
+            self.book.load(stored)
         self._sync_subscriptions()
         self._schedule_tick()
 

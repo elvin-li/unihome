@@ -89,7 +89,7 @@ class DeviceInfo:
         return f"DeviceInfo(did={self.did!r}, model={self.model!r}, name={self.name!r})"
 
 
-#: ``TransportHealth`` fields whose change is announced to health listeners (R11 events1).
+#: ``TransportHealth`` fields whose change is announced to health listeners.
 HEALTH_WATCHED = frozenset({"connected", "state", "last_error"})
 
 #: ``listener(health, field)``: called after ``health.<field>`` took a different value.

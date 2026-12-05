@@ -216,10 +216,8 @@ class _SimpleReconnectLoop:
     async def _handle_error(self, err: Exception) -> None:
         if self._on_connect_error is not None:
             await self._on_connect_error(err)
-        try:
+        with contextlib.suppress(Exception):
             await self._client.disconnect()
-        except Exception:
-            pass
 
     async def _session(self) -> None:
         await asyncio.wait_for(self._client.connect(login=True), timeout=CONNECT_TIMEOUT_S)
@@ -231,20 +229,16 @@ class _SimpleReconnectLoop:
             if self._runner.running:
                 await self._on_disconnect(False)
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 await self._client.disconnect()
-            except Exception:
-                pass
 
     async def start(self) -> None:
         await self._runner.start()
 
     async def stop(self) -> None:
         await self._runner.stop()
-        try:
+        with contextlib.suppress(Exception):
             await self._client.disconnect()
-        except Exception:
-            pass
 
 
 class EspHomeManager:
@@ -327,17 +321,13 @@ class EspHomeManager:
     @staticmethod
     def _clear_unsubs(rt: _NodeRuntime) -> None:
         for unsub in rt.unsubs:
-            try:
+            with contextlib.suppress(Exception):
                 unsub()
-            except Exception:
-                pass
         rt.unsubs.clear()
         ble_unsub, rt.ble_unsub = rt.ble_unsub, None
         if callable(ble_unsub):
-            try:
+            with contextlib.suppress(Exception):
                 ble_unsub()
-            except Exception:
-                pass
 
     def _emit_state(self, node_id: str, key: int, state: Any) -> None:
         for cb in list(self._state_listeners):
@@ -493,7 +483,7 @@ class EspHomeManager:
         proxy_flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
         if proxy_flags <= 0:
             return
-        from unihome.ble.ad import Advertisement, mac_from_int, parse_ad_structures
+        from unihome.ble.ad import Advertisement, _uuid_to_u16, mac_from_int, parse_ad_structures
 
         def _safe_int(val: Any, default: int) -> int:
             if val is None or isinstance(val, bool):
@@ -527,11 +517,9 @@ class EspHomeManager:
                             if isinstance(k, int) and not isinstance(k, bool):
                                 sdata[k] = bytes(v)
                             elif isinstance(k, str):
-                                ks = k.lower().strip()
-                                if len(ks) == 4:
-                                    sdata[int(ks, 16)] = bytes(v)
-                                elif len(ks) == 36 and ks.startswith("0000") and ks.endswith("-0000-1000-8000-00805f9b34fb"):
-                                    sdata[int(ks[4:8], 16)] = bytes(v)
+                                u16 = _uuid_to_u16(k)
+                                if u16 is not None:
+                                    sdata[u16] = bytes(v)
                         name = str(getattr(item, "name", "") or "")
                         adv = Advertisement(mac=mac.upper(), rssi=rssi, address_type=atype, name=name, service_data=sdata)
                     cb_ble(adv)
@@ -625,10 +613,8 @@ class EspHomeManager:
                 rt.reconnect_logic = None
                 rt.client = None
                 rt.connected = False
-                try:
+                with contextlib.suppress(Exception):
                     await client.disconnect()
-                except Exception:
-                    pass
                 raise
             started.append(node_id)
         return started
@@ -675,10 +661,8 @@ class EspHomeManager:
                 await self._populate_runtime(node_id, rt, client)
             except Exception as err:
                 rt.last_error = str(err)
-                try:
+                with contextlib.suppress(Exception):
                     await client.disconnect()
-                except Exception:
-                    pass
                 raise
 
             self._emit_node(node_id, True)
@@ -805,10 +789,8 @@ class EspHomeManager:
         """Stop background reaper, reconnect loops, and disconnect every open ESPHome client."""
         if self._reaper_task is not None and not self._reaper_task.done():
             self._reaper_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._reaper_task
-            except asyncio.CancelledError:
-                pass
         self._reaper_task = None
         for node_id in list(self._nodes):
             rt = self._nodes.get(node_id)

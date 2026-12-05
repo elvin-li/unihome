@@ -93,10 +93,10 @@ class _Dev:
     online: bool | None = None
     legacy: bool | None = None   # None = unknown, True = use get_prop
     legacy_map: dict[tuple[int, int], str] = field(default_factory=dict)
-    legacy_rules: dict[tuple[int, int], Any] = field(default_factory=dict)   # miio2miot (PARITY P1-8)
+    legacy_rules: dict[tuple[int, int], Any] = field(default_factory=dict)   # miio2miot property rules
     action_rules: dict[tuple[int, int], Any] = field(default_factory=dict)   # miio2miot action.* rules
-    parallel_ok: bool = True     # False after a parallel batched get timed out (perf H5)
-    # LAN push (P1-4)
+    parallel_ok: bool = True     # False after a parallel batched get times out
+    # LAN push subscription state
     subscribed: bool = False
     sub_ts: int = 0
     wildcard: bool = False
@@ -227,8 +227,7 @@ class MiioLanTransport(Transport):
         self._hello_wait: dict[tuple[tuple[str, int], str], asyncio.Future] = {}
         self._udp: asyncio.DatagramTransport | None = None
         self._configured = list(devices)
-        # LAN push subscription (backlog P1-4): the subscriber id is the persistent install id
-        # when one is given, so devices keep recognising us across restarts
+        # LAN push subscriber id uses the persistent install id when given so devices recognise us across restarts.
         self.subscribe = bool(subscribe)
         self.subscriber = PU.subscriber_id(client_id)
         self._probe = PU.build_probe(self.subscriber) if self.subscribe else HELLO
@@ -416,29 +415,27 @@ class MiioLanTransport(Transport):
         self._children[info.did] = _ChildDev(info=info, parent_did=info.parent_did)
         return True
 
+    @staticmethod
+    def _apply_mm_rules(dev: _Dev, mm: Any) -> None:
+        if mm is None:
+            return
+        if not dev.legacy_map and not dev.is_roborock and mm.rules:
+            dev.legacy_rules = dict(mm.rules)
+            dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+        if not dev.action_rules and mm.actions:
+            dev.action_rules = dict(mm.actions)
+
     def _populate_legacy_map(self, dev: _Dev) -> None:
         """Resolve shipped miio2miot mapping; offloads JSON load off-loop if uncached."""
         from unihome.core.customizes import miio2miot
 
         if miio2miot._data.cache_info().currsize > 0:
-            mm = miio2miot.for_model(dev.info.model)
-            if mm is not None:
-                if not dev.legacy_map and not dev.is_roborock and mm.rules:
-                    dev.legacy_rules = dict(mm.rules)
-                    dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
-                if not dev.action_rules and mm.actions:
-                    dev.action_rules = dict(mm.actions)
+            self._apply_mm_rules(dev, miio2miot.for_model(dev.info.model))
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            mm = miio2miot.for_model(dev.info.model)
-            if mm is not None:
-                if not dev.legacy_map and not dev.is_roborock and mm.rules:
-                    dev.legacy_rules = dict(mm.rules)
-                    dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
-                if not dev.action_rules and mm.actions:
-                    dev.action_rules = dict(mm.actions)
+            self._apply_mm_rules(dev, miio2miot.for_model(dev.info.model))
             return
         if dev.map_task is None or dev.map_task.done():
             dev.map_task = loop.create_task(self._apply_miio2miot(dev))
@@ -447,13 +444,7 @@ class MiioLanTransport(Transport):
         from unihome.core.customizes import miio2miot
 
         try:
-            mm = await asyncio.to_thread(miio2miot.for_model, dev.info.model)
-            if mm is not None:
-                if not dev.legacy_map and not dev.is_roborock and mm.rules:
-                    dev.legacy_rules = dict(mm.rules)
-                    dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
-                if not dev.action_rules and mm.actions:
-                    dev.action_rules = dict(mm.actions)
+            self._apply_mm_rules(dev, await asyncio.to_thread(miio2miot.for_model, dev.info.model))
         finally:
             dev.map_task = None
 
@@ -590,6 +581,17 @@ class MiioLanTransport(Transport):
                 out.append(child.info)
         return out
 
+    @staticmethod
+    def _rpc_ready(target: _Dev | _ChildDev, now: float) -> bool:
+        if target.rpc_unsupported:
+            if target.rpc_unsupported_until and now >= target.rpc_unsupported_until:
+                target.rpc_unsupported = False
+                target.rpc_unsupported_until = 0.0
+                target.rpc_fails = 0
+            else:
+                return False
+        return not (target.rpc_backoff_until and now < target.rpc_backoff_until)
+
     def can_reach(self, did: str) -> bool:
         if self._udp is None or did in self._excluded:
             return False
@@ -597,32 +599,14 @@ class MiioLanTransport(Transport):
         dev = self._devs.get(did)
         if dev is None:
             child = self._children.get(did)
-            if child is None:
-                return False
-            if child.rpc_unsupported:
-                if child.rpc_unsupported_until and now >= child.rpc_unsupported_until:
-                    child.rpc_unsupported = False
-                    child.rpc_unsupported_until = 0.0
-                    child.rpc_fails = 0
-                else:
-                    return False
-            if child.rpc_backoff_until and now < child.rpc_backoff_until:
+            if child is None or not self._rpc_ready(child, now):
                 return False
             return self.can_reach(child.parent_did)
-        if dev.rpc_unsupported:
-            if dev.rpc_unsupported_until and now >= dev.rpc_unsupported_until:
-                dev.rpc_unsupported = False
-                dev.rpc_unsupported_until = 0.0
-                dev.rpc_fails = 0
-            else:
-                return False
+        if not self._rpc_ready(dev, now):
+            return False
         if self.subscribe and (dev.online is False or dev.last_seen == 0.0):
             return False
-        if dev.dead_until and now < dev.dead_until:
-            return False
-        if dev.rpc_backoff_until and now < dev.rpc_backoff_until:
-            return False
-        return True
+        return not (dev.dead_until and now < dev.dead_until)
 
     # ------------------------------------------------------------ socket
     def _match_dev(self, addr: tuple[str, int], hdr_did: int | None) -> _Dev | None:
@@ -717,7 +701,7 @@ class MiioLanTransport(Transport):
             raise TransportError("transport not started")
         self._udp.sendto(pkt, addr)
 
-    # ------------------------------------------------------------ LAN push (P1-4)
+    # ------------------------------------------------------------ LAN push
     def _spawn(self, coro: Any) -> None:
         t = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(t)
@@ -814,10 +798,8 @@ class MiioLanTransport(Transport):
             for _ in range(1 + PU.FAST_PINGS):
                 before = dev.last_seen
                 dev.seen_ev.clear()
-                try:
+                with contextlib.suppress(TransportError, OSError):
                     self._send(self._probe, dev.addr)
-                except (TransportError, OSError):
-                    pass
                 deadline = loop.time() + PU.FAST_PING
                 while dev.last_seen == before:
                     remaining = deadline - loop.time()
@@ -891,7 +873,7 @@ class MiioLanTransport(Transport):
         if ok:
             dev.fails = 0
             dev.dead_until = 0.0
-            self.health.last_ok = time.monotonic()   # same clock as every other path (R11 events1)
+            self.health.last_ok = time.monotonic()   # shared monotonic clock with all transports
             if dev.rpc_ok > 0:
                 self.health.last_error = ""
             if dev.online is not True:
@@ -1046,13 +1028,6 @@ class MiioLanTransport(Transport):
             if parent is not None and child.parent_did not in self._excluded:
                 return parent, child
         raise NotSupported(f"miio: cannot reach {did}")
-
-    def _devs_for(self, dids: Iterable[str]) -> dict[str, _Dev]:
-        out = {}
-        for did in dids:
-            dev, _ = self._resolve_target(did)
-            out[did] = dev
-        return out
 
     def _park_child_unsupported(self, child: _ChildDev, parent: _Dev, reason: str) -> NotSupported:
         child.rpc_unsupported = True
@@ -1264,9 +1239,19 @@ class MiioLanTransport(Transport):
         dev.legacy = False
         return self._match_list(dev, chunk, result, with_value=True)
 
-    async def _get_chunk(self, dev: _Dev, chunk: list[PropKey]) -> dict[PropKey, PropValue] | None:
-        parts = await self._get_chunk_list(dev, chunk)
-        return None if parts is None else dict(zip(chunk, parts))
+    @staticmethod
+    def _parse_item_code(item: dict[str, Any]) -> int:
+        raw_code = item.get("code", 0)
+        if raw_code is None:
+            return 0
+        if type(raw_code) is int:
+            return raw_code
+        if isinstance(raw_code, bool):
+            return -1
+        try:
+            return int(raw_code)
+        except (TypeError, ValueError, OverflowError):
+            return -1
 
     def _match_list(self, dev: _Dev, chunk: list[PropKey], result: Any,
                     *, with_value: bool, target_did: str | None = None) -> list[PropValue]:
@@ -1284,20 +1269,8 @@ class MiioLanTransport(Transport):
                 if type(raw_s) is not int or type(raw_p) is not int or raw_s != k.siid or raw_p != k.piid:
                     in_order = False
                     break
-                raw_code = item.get("code", 0)
-                if raw_code is None:
-                    code = 0
-                elif type(raw_code) is int:
-                    code = raw_code
-                elif isinstance(raw_code, bool):
-                    code = -1
-                else:
-                    try:
-                        code = int(raw_code)
-                    except (TypeError, ValueError, OverflowError):
-                        code = -1
                 out.append(PropValue(key=k, value=item.get("value") if with_value else None,
-                                     code=code, ts=now, source=kind))
+                                     code=self._parse_item_code(item), ts=now, source=kind))
             if in_order:
                 return out
 
@@ -1332,20 +1305,8 @@ class MiioLanTransport(Transport):
                 code = fallback_code if fallback_code is not None else CODE_MISSING
                 out.append(PropValue(key=k, value=None, code=code, ts=now, source=kind))
             else:
-                raw_code = item.get("code", 0)
-                if raw_code is None:
-                    code = 0
-                elif type(raw_code) is int:
-                    code = raw_code
-                elif isinstance(raw_code, bool):
-                    code = -1
-                else:
-                    try:
-                        code = int(raw_code)
-                    except (TypeError, ValueError, OverflowError):
-                        code = -1
                 out.append(PropValue(key=k, value=item.get("value") if with_value else None,
-                                     code=code, ts=now, source=kind))
+                                     code=self._parse_item_code(item), ts=now, source=kind))
         return out
 
     def _match(self, dev: _Dev, chunk: list[PropKey], result: Any,
@@ -1476,7 +1437,7 @@ class MiioLanTransport(Transport):
         return [next(queue[v.key.did]) for v in values]
 
     async def _set_legacy(self, dev: _Dev, vals: list[PropValue]) -> list[PropValue]:
-        """Legacy write through the model's miio setter (PARITY P1-8)."""
+        """Legacy write through the model's miio setter."""
         plans = []
         for v in vals:
             rule = dev.legacy_rules.get((v.key.siid, v.key.piid))
@@ -1485,13 +1446,11 @@ class MiioLanTransport(Transport):
             raise NotSupported(f"miio {dev.info.did}: legacy device, no setter for these properties")
         return await self._write_plans(dev, zip(vals, plans))
 
-    async def _call_roborock_action(self, dev: _Dev, call: ActionCall) -> dict:
-        plan = encode_roborock_action(call)
+    async def _exec_mapped_action(
+        self, dev: _Dev, call: ActionCall, plan: tuple[str, Any] | None, label: str
+    ) -> dict:
         if plan is None:
-            rule = dev.action_rules.get((call.siid, call.aiid))
-            plan = rule.encode(call.params) if rule is not None else None
-        if plan is None:
-            raise NotSupported(f"miio {call.did}: unsupported roborock action {call.siid}.{call.aiid}")
+            raise NotSupported(f"miio {call.did}: unsupported {label} action {call.siid}.{call.aiid}")
         method, params = plan
         try:
             result = await self._request(dev, method, params, retry=False)
@@ -1499,17 +1458,17 @@ class MiioLanTransport(Transport):
             _raise_mapped_action_error(call.did, exc)
         return _normalize_action_result(call.did, result)
 
+    async def _call_roborock_action(self, dev: _Dev, call: ActionCall) -> dict:
+        plan = encode_roborock_action(call)
+        if plan is None:
+            rule = dev.action_rules.get((call.siid, call.aiid))
+            plan = rule.encode(call.params) if rule is not None else None
+        return await self._exec_mapped_action(dev, call, plan, "roborock")
+
     async def _call_legacy_action(self, dev: _Dev, call: ActionCall) -> dict:
         rule = dev.action_rules.get((call.siid, call.aiid))
         plan = rule.encode(call.params) if rule is not None else None
-        if plan is None:
-            raise NotSupported(f"miio {call.did}: unsupported legacy action {call.siid}.{call.aiid}")
-        method, params = plan
-        try:
-            result = await self._request(dev, method, params, retry=False)
-        except MiioError as exc:
-            _raise_mapped_action_error(call.did, exc)
-        return _normalize_action_result(call.did, result)
+        return await self._exec_mapped_action(dev, call, plan, "legacy")
 
     async def call_action(self, call: ActionCall) -> dict:
         dev, child = self._resolve_target(call.did)

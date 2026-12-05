@@ -1,11 +1,11 @@
-// AI page (lane ai2): command preview and run, confirms, audit with undo, rules, steward,
-// per-device "allow AI control" switches. Loaded only when the page is opened.
-// Talks only to the admin websocket commands in websocket_ai.py (names come from the panel's WS map).
+// AI control view: command preview, execution, confirmations, audit undo, rules, steward, and device permissions.
+// Talks to websocket_ai.py commands via the panel WS map.
 import { AI_STR } from "./ai-i18n.js";
+import { esc as _esc } from "./i18n.js";
 
 export const RISKS = ["lock", "opener", "valve", "heater", "cooking", "alarm", "camera"];
 const OPS = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤" };
-// page-only styles, theme variables only (the panel's CSS stays the same size)
+// Page-scoped styles using theme variables.
 const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums}"
   + ".ai-page textarea{width:100%;box-sizing:border-box;resize:vertical}.ai-page h3{font-size:13.5px;font-weight:600;margin:14px 0 6px}"
   + ".ai-dev.risky{border-left:3px solid var(--uh-warn);padding-left:10px;background:color-mix(in oklab,var(--uh-warn) 5%,transparent)}"
@@ -80,8 +80,6 @@ function fmtAiSkip(v, isZh) {
   return SKIP_ZH[s.trim().toLowerCase()] || s;
 }
 
-const escHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
 function fmtV(v, s) {
   if (v === true) return s.on;
   if (v === false) return s.off;
@@ -117,20 +115,20 @@ function cmp(c, name, s, esc) {
   return `${esc(name(c.device))} · ${esc(c.prop)} ${op}`;
 }
 
-export function triggerText(t, name, s, esc = escHtml) {
+export function triggerText(t, name, s, esc = _esc) {
   if (t.type === "state") return cmp(t, name, s, esc);
   if (t.type === "time") return `${esc(s.at)} ${esc(t.at)} (${esc(days(t.days, s))})`;
   if (t.type === "interval") return `${esc(s.every)} ${esc(t.minutes)} ${esc(s.min)}`;
   return esc(JSON.stringify(t));
 }
 
-export function conditionText(c, name, s, esc = escHtml) {
+export function conditionText(c, name, s, esc = _esc) {
   if (c.type === "state") return cmp(c, name, s, esc);
   if (c.type === "time") return `${esc(c.after)}–${esc(c.before)}`;
   return esc(JSON.stringify(c));
 }
 
-export function actionText(a, name, s, esc = escHtml) {
+export function actionText(a, name, s, esc = _esc) {
   if (a.prop) return `${esc(name(a.device))} · ${esc(a.prop)} → ${esc(fmtV(a.value, s))}`;
   return `${esc(name(a.device))} · ${esc(a.action)}(${esc(fmtV(a.args || [], s))})`;
 }
@@ -185,12 +183,11 @@ ${tts.map((t) => `<option value="${esc(t)}" ${c.tts_entity === t ? "selected" : 
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="v_add" data-kind="${kind}">${icon("plus", 15)}${esc(s.v_add)}</button></div>` : "");
   const failed = res && !res.ok;
   const note = res ? `<p class="${failed ? "err" : "muted"}">${esc(failed ? (res.skipped ? `${s.failed}: ${fmtAiSkip(res.skipped, isZh)}` : s.v_failed) : s.v_spoken)}</p>` : "";
+  const swRow = (fn, checked, label) => `<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="${fn}" ${checked ? "checked" : ""}><span>${esc(label)}</span></label>`;
   return `<div class="card"><h2>${icon("speaker")}<span>${esc(s.v_title)}</span><span class="sp"></span>
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="v_test" data-id="" ${b.has("ai:vtest") || !tg.length ? "disabled" : ""}>${icon("play", 15)}${esc(s.v_test_all)}</button></h2>
 <p class="muted" style="margin-top:0">${esc(s.v_hint)}</p>
-<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="v_enable" ${c.enabled ? "checked" : ""}><span>${esc(s.v_enable)}</span></label>
-<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="v_answers" ${c.speak_answers ? "checked" : ""}><span>${esc(s.v_answers)}</span></label>
-<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="v_alerts" ${c.speak_alerts ? "checked" : ""}><span>${esc(s.v_alerts)}</span></label>
+${swRow("v_enable", c.enabled, s.v_enable)}${swRow("v_answers", c.speak_answers, s.v_answers)}${swRow("v_alerts", c.speak_alerts, s.v_alerts)}
 <h3>${esc(s.v_targets)}</h3>${tg.length ? tg.map(row).join("") : `<p class="muted">${esc(s.v_none)}</p>`}
 ${pick("v_mp", mpOpts, "media_player", s.v_add_mp)}${pick("v_xa", xaOpts, "xiaoai", s.v_add_xa)}${note}
 <label class="field"><span>${esc(s.v_mode)}</span><select data-ch="lazy" data-mod="ai" data-fn="v_mode"><option value="first" ${c.mode !== "all" ? "selected" : ""}>${esc(s.v_mode_first)}</option><option value="all" ${c.mode === "all" ? "selected" : ""}>${esc(s.v_mode_all)}</option></select></label>
@@ -213,7 +210,7 @@ function undoable(r) {
   return r.ok && r.kind === "set" && !r.undone && r.before != null && r.source !== "undo";
 }
 
-export function render({ data, busy, esc = escHtml, icon, draft, lang, rooms }) {
+export function render({ data, busy, esc = _esc, icon, draft, lang, rooms }) {
   const s = aiStrings(lang);
   const isZh = !!(lang && String(lang).toLowerCase().startsWith("zh"));
   if (!data || !data.st) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${esc(s.loading)}</p></div>`;
@@ -227,7 +224,7 @@ export function render({ data, busy, esc = escHtml, icon, draft, lang, rooms }) 
   const steward = st.steward || {};
   const lastErr = data.lastErr || (steward.last && steward.last.error) || "";
 
-  // status
+  // Status card
   const models = data.models || [];
   const modelSel = models.length ? `<label class="field"><span>${esc(s.model)}</span><select data-ch="lazy" data-mod="ai" data-fn="model">
 <option value="" ${!data.settings || !data.settings.ai_model ? "selected" : ""}>${esc(s.model_auto)}</option>
@@ -251,7 +248,7 @@ ${acts ? `<button class="btn sm danger" data-a="lazy" data-mod="ai" data-fn="sto
 
   const offBanner = on ? "" : `<div class="banner warn">${icon("alert-outline")}<div>${esc(s.off_banner)}</div></div>`;
 
-  // command box + preview
+  // Command box and preview
   const pv = data.preview, plan = pv && pv.plan;
   let preview = "";
   if (pv) {
@@ -276,7 +273,7 @@ ${!(res.done || []).length && !(res.skipped || []).length ? `<p class="muted">${
 <div class="acts"><button class="btn pri" data-a="lazy" data-mod="ai" data-fn="preview" ${!text.trim() || b.has("ai:preview") || !on ? "disabled" : ""}>${spin("ai:preview", "magnify")}${esc(s.preview)}</button></div></div>
 ${preview}${result}</div>`;
 
-  // pending confirms
+  // Pending confirmations
   const pend = st.pending_list || [];
   const pending = `<div class="card"><h2>${icon("shield-alert-outline")}<span>${esc(s.pending_title)}</span><span class="sp"></span><span class="muted num">${pend.length}</span></h2>
 ${pend.length ? pend.map((p) => `<div class="row" style="display:block"><ol class="plan">${(p.steps || []).map((x) => stepLine(x, s, esc)).join("")}</ol>
@@ -284,7 +281,7 @@ ${pend.length ? pend.map((p) => `<div class="row" style="display:block"><ol clas
 <div class="acts"><button class="btn sm pri" data-a="lazy" data-mod="ai" data-fn="p_confirm" data-pid="${esc(p.plan_id)}">${icon("check", 15)}${esc(s.confirm)}</button>
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="p_reject" data-pid="${esc(p.plan_id)}">${icon("close", 15)}${esc(s.reject)}</button></div></div>`).join("") : `<p class="muted">${esc(s.pending_none)}</p>`}</div>`;
 
-  // audit
+  // Audit log
   const audit = data.audit || [];
   const seen = new Set();
   const auditRows = audit.map((r) => {
@@ -303,7 +300,7 @@ ${r.error ? `<span class="err">${esc(r.error)}</span>` : ""}<span class="sp"></s
 ${audit.some(undoable) ? `<button class="btn sm" data-a="lazy" data-mod="ai" data-fn="undo">${icon("undo", 15)}${esc(s.undo_last)}</button>` : ""}</h2>
 ${audit.length ? auditRows : `<p class="muted">${esc(s.audit_none)}</p>`}</div>`;
 
-  // rules
+  // Automation rules
   const rules = st.rule_list || [];
   const rtext = d.rule || "";
   const rulesCard = `<div class="card"><h2>${icon("timer-outline")}<span>${esc(s.rules_title)}</span><span class="sp"></span><span class="muted num">${rules.length}</span></h2>
@@ -312,7 +309,7 @@ ${audit.length ? auditRows : `<p class="muted">${esc(s.audit_none)}</p>`}</div>`
 <div class="acts"><button class="btn pri" data-a="lazy" data-mod="ai" data-fn="compile" ${!rtext.trim() || b.has("ai:compile") || !on ? "disabled" : ""}>${spin("ai:compile", "check")}${esc(s.compile)}</button></div></div>
 ${rules.length ? rules.map((r) => ruleCard(r, name, s, esc, icon, isZh)).join("") : `<p class="muted">${esc(s.rule_none)}</p>`}</div>`;
 
-  // steward
+  // AI steward
   const last = steward.last;
   const stewardCard = `<div class="card"><h2>${icon("home-automation")}<span>${esc(s.steward_title)}</span></h2>
 <p class="muted" style="margin-top:0">${esc(s.steward_hint)}</p>
@@ -320,7 +317,7 @@ ${rules.length ? rules.map((r) => ruleCard(r, name, s, esc, icon, isZh)).join(""
 <div class="kv" style="margin-top:10px"><span>${esc(s.steward_every)}</span><span class="num">${esc(Math.round((steward.interval_s || 900) / 60))} ${esc(s.min)}</span>
 <span>${esc(s.steward_last)}</span><span>${last ? `${esc(last.answer || "–")}${last.error ? ` <span class="err">${esc(last.error)}</span>` : ""}` : "–"}</span></div></div>`;
 
-  // devices grouped by room
+  // Devices grouped by room
   const groups = {};
   for (const x of devs) {
     const room = (rooms && rooms[x.did]) || s.no_room;
@@ -410,7 +407,7 @@ async function voiceAction({ fn, el, ds, panel, WS, d }) {
     case "v_mode": return setVoice(panel, WS, { mode: el.value === "all" ? "all" : "first" });
     case "v_tts": return setVoice(panel, WS, { tts_entity: String(el.value || "") });
     case "v_qfrom": case "v_qto": {
-      // keep a half-filled pair in the draft; save once both ends are set (or both cleared)
+      // Keep partial quiet-hours edits in draft until both bounds are set or cleared.
       d[fn === "v_qfrom" ? "qf" : "qt"] = String(el.value || "");
       const q = { from: d.qf ?? (cur.quiet || {}).from ?? "", to: d.qt ?? (cur.quiet || {}).to ?? "" };
       if (!q.from !== !q.to) return panel._render();

@@ -10,7 +10,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
 from ._util import update_entry_options
-from .ws_common import _fail, _need_rt, _resolve_masked_secret
+from .ws_common import _fail, _is_valid_port, _need_rt, _resolve_masked_secret
 
 
 @websocket_api.websocket_command({vol.Required("type"): "unihome/ecosystems"})
@@ -452,7 +452,7 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict) -> Non
         connection.send_error(msg["id"], "invalid_args", "host is required")
         return
     port = msg.get("port", 56800)
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+    if not _is_valid_port(port):
         connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
         return
     raw_key = str(msg.get("key") or "")
@@ -500,7 +500,7 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
         connection.send_error(msg["id"], "invalid_args", "host is required")
         return
     port = msg.get("port", 56800)
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+    if not _is_valid_port(port):
         connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
         return
     cur = dict(rt.option("haier") or {})

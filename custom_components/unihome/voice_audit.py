@@ -103,9 +103,7 @@ def suggested_room_alias(room: str, name: str) -> str | None:
     n = name.strip()
     if not r or not n or len(n) <= len(r):
         return None
-    if n.startswith(r):
-        rest = n[len(r):]
-    elif n.lower().startswith(r.lower()):
+    if n.startswith(r) or n.lower().startswith(r.lower()):
         rest = n[len(r):]
     else:
         return None

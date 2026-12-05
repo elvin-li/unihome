@@ -99,10 +99,8 @@ class LinkedXiaomiHubTransport(Transport):
         try:
             if self.link_cfg.enabled:
                 self._tasks.append(asyncio.create_task(self._link_loop(), name="xhub-link"))
-                try:
+                with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._link_ready.wait(), self.link_cfg.first_wait_s)
-                except TimeoutError:
-                    pass
             if not self._link_ready.is_set():
                 # MQTT first sweep is bounded by the fallback; a link that comes up meanwhile wins
                 self._spawn_fallback()
@@ -211,8 +209,7 @@ class LinkedXiaomiHubTransport(Transport):
                 continue
             try:
                 snap = await client.request(C.SUB, None, lc.request_timeout_s)
-                # a malformed snapshot is a failed attempt like any other, never the end of
-                # the retry loop (R6 review LINK-1)
+                # A malformed snapshot fails the attempt cleanly without aborting the retry loop.
                 self._apply_snapshot(snap)
             except LinkError as exc:
                 self._note_error(f"link subscribe: {type(exc).__name__}")
@@ -329,10 +326,8 @@ class LinkedXiaomiHubTransport(Transport):
     async def _stop_fallback(self) -> None:
         if self._fb_task is not None and self._fb_task is not asyncio.current_task():
             self._fb_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._fb_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
             self._fb_task = None
         async with self._fb_lock:
             fb, self._fallback = self._fallback, None
@@ -436,6 +431,12 @@ class LinkedXiaomiHubTransport(Transport):
             for k in [k for k in self._cache if k[0] not in devs]:
                 del self._cache[k]
 
+    def _cache_set(self, did: str, siid: int, piid: int, val: Any, now: float) -> None:
+        self._cache[(did, siid, piid)] = (val, now)
+        if len(self._cache) > 65536:
+            for old_k, _ in sorted(self._cache.items(), key=lambda kv: kv[1][1])[:32768]:
+                self._cache.pop(old_k, None)
+
     def _apply_snapshot(self, snap: Any) -> None:
         if not isinstance(snap, dict):
             raise LinkError("bad snapshot")
@@ -447,10 +448,7 @@ class LinkedXiaomiHubTransport(Transport):
             if isinstance(rec, list) and len(rec) >= 4:
                 did = self._did_by_ref.get(rec[0]) if isinstance(rec[0], int) else None
                 if did and isinstance(rec[1], int) and isinstance(rec[2], int):
-                    self._cache[(did, rec[1], rec[2])] = (rec[3], now)
-                if len(self._cache) > 65536:
-                    for old_k, _ in sorted(self._cache.items(), key=lambda kv: kv[1][1])[:32768]:
-                        self._cache.pop(old_k, None)
+                    self._cache_set(did, rec[1], rec[2], rec[3], now)
 
     def _on_push(self, ftype: int, body: Any) -> None:
         if self._active != "link":
@@ -466,10 +464,7 @@ class LinkedXiaomiHubTransport(Transport):
                 did = self._did(rec[0])
                 if did is None or self._is_excluded(did):
                     continue
-                self._cache[(did, rec[1], rec[2])] = (rec[3], now)
-                if len(self._cache) > 65536:
-                    for old_k, _ in sorted(self._cache.items(), key=lambda kv: kv[1][1])[:32768]:
-                        self._cache.pop(old_k, None)
+                self._cache_set(did, rec[1], rec[2], rec[3], now)
                 self.bus.publish(busmod.PROP, PropValue(PropKey(did, rec[1], rec[2]), rec[3], 0, now, self.kind))
             self.health.last_ok = now
         elif ftype == C.EVENT and isinstance(body, list) and len(body) >= 3:

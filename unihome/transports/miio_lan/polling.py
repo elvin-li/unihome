@@ -151,10 +151,8 @@ class AdaptivePoller:
             delay = self._interval.get(did, self.min_interval)
             if self.min_interval >= 0.5:
                 delay = delay * (0.9 + 0.2 * random.random())
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(wake.wait(), delay)
-            except TimeoutError:
-                pass
             wake.clear()
 
     async def stop(self) -> None:
@@ -162,7 +160,5 @@ class AdaptivePoller:
         for did in list(self._tasks):
             self.unwatch(did)
         for t in tasks:
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await t
-            except asyncio.CancelledError:
-                pass

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import math
 import re
@@ -47,9 +48,6 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# fields merged by source priority; everything else: non-empty wins, latest first
-_RANKED_FIELDS = ("ip", "token", "parent_did")
-_PLAIN_FIELDS = ("model", "name", "urn", "mac", "protocol")
 _UNRANKED = 1000
 
 # Virtual siid=90 MiBeacon readings (xiaomihub / BLE_LOCAL) -> candidate MIoT spec prop names.
@@ -120,10 +118,6 @@ def is_placeholder_name(val: str | None, *, did: str = "", model: str = "") -> b
     return bool(_PLACEHOLDER_NAME_RE.match(s))
 
 
-_is_placeholder_model = is_placeholder_model
-_is_placeholder_name = is_placeholder_name
-
-
 class Router(Protocol):
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]: ...
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]: ...
@@ -150,11 +144,10 @@ def _decode_pv_with_spec(spec: DeviceSpec, key: PropKey, pv: PropValue, val: Any
         else:
             decoded = decode_value(p, val)
     if type(decoded) is not type(val) or (decoded is not val and decoded != val):
-        # copy: the same object reaches every bus subscriber (R1 H1)
+        # Copy so the shared bus payload is never mutated across subscribers.
         if type(pv) is PropValue:
             pv = PropValue(key=key, value=decoded, code=0, ts=pv.ts, source=pv.source)
         else:
-            import dataclasses
             pv = dataclasses.replace(pv, value=decoded)
         val = decoded
     return pv, val
@@ -365,19 +358,19 @@ class Hub:
                 fr["parent_did"] = rank
 
         v_model = new.model
-        if v_model and info.model != v_model:
-            if not (info.model and not is_placeholder_model(info.model) and is_placeholder_model(v_model)):
-                info.model = sys.intern(v_model) if type(v_model) is str else v_model
-                changed = True
+        if v_model and info.model != v_model and not (
+            info.model and not is_placeholder_model(info.model) and is_placeholder_model(v_model)
+        ):
+            info.model = sys.intern(v_model) if type(v_model) is str else v_model
+            changed = True
         v_name = new.name
-        if v_name and info.name != v_name:
-            if not (
-                info.name
-                and not is_placeholder_name(info.name, did=did, model=info.model)
-                and is_placeholder_name(v_name, did=did, model=v_model)
-            ):
-                info.name = v_name
-                changed = True
+        if v_name and info.name != v_name and not (
+            info.name
+            and not is_placeholder_name(info.name, did=did, model=info.model)
+            and is_placeholder_name(v_name, did=did, model=v_model)
+        ):
+            info.name = v_name
+            changed = True
         v_urn = new.urn
         if v_urn and info.urn != v_urn:
             if info.urn:
@@ -655,7 +648,7 @@ class Hub:
         spec = self._dev_specs.get(did)
         if spec is not None:
             return spec
-        # one resolve per did even when many batches ask at once (R1 H2)
+        # One resolve per did even when many batches ask at once.
         tasks = self._spec_tasks
         task = tasks.get(did)
         if task is None:

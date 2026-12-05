@@ -1,4 +1,5 @@
-// Lazy-loaded view for Zero-Overhead Multi-Protocol Hub + ESPHome + Appliances + Cameras.
+// Lazy-loaded multi-protocol hub, ESPHome, appliances, and cameras view.
+import { esc as _esc } from "./i18n.js";
 
 const L = {
   zh: {
@@ -429,6 +430,7 @@ function renderCameraCards(items, s, { esc, icon, isZh }) {
 function protoFields(pid, cfg, hints, d, s, esc) {
   const fld = s.fields;
   const val = (k, fallback) => (d[k] !== undefined ? d[k] : (fallback ?? ""));
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(l)}</option>`;
   switch (pid) {
     case "thread": {
       const url = val("thread_otbr_url", cfg.otbr_url || hints.otbr_url || "");
@@ -444,10 +446,7 @@ function protoFields(pid, cfg, hints, d, s, esc) {
       const topic = val("zigbee_mqtt_topic", cfg.mqtt_topic || "zigbee2mqtt");
       return `<div class="form-grid">
         <label class="field"><span>${esc(fld.zigbee_backend)}</span><select data-bind="lazy.ecosystems.zigbee_backend">
-          <option value="auto" ${bk === "auto" ? "selected" : ""}>${esc(fld.z_auto)}</option>
-          <option value="zha" ${bk === "zha" ? "selected" : ""}>ZHA</option>
-          <option value="zigbee2mqtt" ${bk === "zigbee2mqtt" ? "selected" : ""}>Zigbee2MQTT</option>
-          <option value="deconz" ${bk === "deconz" ? "selected" : ""}>deCONZ</option>
+          ${[["auto", fld.z_auto], ["zha", "ZHA"], ["zigbee2mqtt", "Zigbee2MQTT"], ["deconz", "deCONZ"]].map(([v, l]) => opt(v, l, bk)).join("")}
         </select></label>
         <label class="field"><span>${esc(fld.zigbee_topic)}</span><input data-bind="lazy.ecosystems.zigbee_mqtt_topic" value="${esc(topic)}" placeholder="zigbee2mqtt" spellcheck="false" autocomplete="off"></label>
         <label class="field span2"><span>${esc(fld.zigbee_z2m_url)}</span><input data-bind="lazy.ecosystems.zigbee_z2m_url" value="${esc(z2m)}" placeholder="http://10.0.0.10:8080" spellcheck="false" autocomplete="off"></label>
@@ -459,9 +458,7 @@ function protoFields(pid, cfg, hints, d, s, esc) {
       const pw = val("aqara_password", "");
       return `<div class="form-grid">
         <label class="field"><span>${esc(fld.aqara_mode)}</span><select data-bind="lazy.ecosystems.aqara_enabled">
-          <option value="auto" ${mode === "auto" ? "selected" : ""}>${esc(fld.tri_auto)}</option>
-          <option value="on" ${mode === "on" ? "selected" : ""}>${esc(fld.tri_on)}</option>
-          <option value="off" ${mode === "off" ? "selected" : ""}>${esc(fld.tri_off)}</option>
+          ${[["auto", fld.tri_auto], ["on", fld.tri_on], ["off", fld.tri_off]].map(([v, l]) => opt(v, l, mode)).join("")}
         </select></label>
         <label class="field"><span>${esc(fld.aqara_password)}</span><input type="password" data-bind="lazy.ecosystems.aqara_password" value="${esc(pw)}" placeholder="${cfg.has_password ? "***" : ""}" autocomplete="new-password"></label>
         <label class="field span2"><span>${esc(fld.aqara_hosts)}</span><input data-bind="lazy.ecosystems.aqara_hosts" value="${esc(hosts)}" placeholder="10.0.0.6, 10.0.0.7" spellcheck="false" autocomplete="off"></label>
@@ -546,7 +543,7 @@ function renderProtocolCard(pid, proto, s, { busy, draft, protoProbe, esc, icon 
   </article>`;
 }
 
-export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft, haierProbe, protoProbe, ecoTab }) {
+export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft, draft, haierProbe, protoProbe, ecoTab }) {
   const s = loc(lang);
   const isZh = !!(lang && lang.startsWith("zh"));
   if (!data) {

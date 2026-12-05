@@ -39,9 +39,9 @@ class PlatformError(ValueError):
 
 
 def _coerce(obj: Any, origin: str) -> Platform:
-    if isinstance(obj, type) and issubclass(obj, Platform):
-        obj = obj()
-    elif not isinstance(obj, Platform) and callable(obj):
+    if (isinstance(obj, type) and issubclass(obj, Platform)) or (
+        not isinstance(obj, Platform) and callable(obj)
+    ):
         obj = obj()
     if not isinstance(obj, Platform):
         raise PlatformError(f"{origin}: not a Platform ({type(obj).__name__})")

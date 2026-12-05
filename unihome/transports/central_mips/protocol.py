@@ -78,11 +78,6 @@ class Frame:
     sender: str | None = None
 
 
-def _rec_str(rtype: int, text: str) -> bytes:
-    raw = text.encode("utf-8") + b"\x00"
-    return _HDR_STR.pack(len(raw), rtype) + raw
-
-
 def pack_frame(mid: int, payload: str, *, sender: str | None = SENDER,
                ret_topic: str | None = None) -> bytes:
     if not 0 <= mid <= U32_MAX:
@@ -300,7 +295,9 @@ def _coerce_notify_item(did: str, kind: str, topic_siid: int | None, topic_iid: 
     return Notify(kind, did, siid, iid, obj)
 
 
-def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = False) -> Notify | None:
+def _decode_notify_frame(
+    client_id: str, topic: str, raw: bytes, *, local_bus: bool
+) -> tuple[str, str, int | None, int | None, dict[str, Any]] | None:
     parsed = _notify_topic_parts(client_id, topic, local_bus=local_bus)
     if parsed is None:
         return None
@@ -319,33 +316,35 @@ def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = Fa
     obj = loads_object(fr.payload)
     if obj is None:
         return None
+    return did, kind, topic_siid, topic_iid, obj
+
+
+def _unwrap_notify_dict(kind: str, obj: dict[str, Any]) -> dict[str, Any]:
     method = obj.get("method")
-    if isinstance(method, str) and isinstance(obj.get("params"), dict):
-        if (kind == "event" and method in _EVENT_KINDS) or (kind == "property" and method in _PROP_KINDS):
-            obj = obj["params"]
-    return _coerce_notify_item(did, kind, topic_siid, topic_iid, obj)
+    params = obj.get("params")
+    if (
+        isinstance(method, str)
+        and isinstance(params, dict)
+        and ((kind == "event" and method in _EVENT_KINDS) or (kind == "property" and method in _PROP_KINDS))
+    ):
+        return params
+    return obj
+
+
+def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = False) -> Notify | None:
+    decoded = _decode_notify_frame(client_id, topic, raw, local_bus=local_bus)
+    if decoded is None:
+        return None
+    did, kind, topic_siid, topic_iid, obj = decoded
+    return _coerce_notify_item(did, kind, topic_siid, topic_iid, _unwrap_notify_dict(kind, obj))
 
 
 def parse_notifies(client_id: str, topic: str, raw: bytes, *, local_bus: bool = False) -> list[Notify]:
     """Like :func:`parse_notify`, also expanding ``properties_changed`` batch lists."""
-    parsed = _notify_topic_parts(client_id, topic, local_bus=local_bus)
-    if parsed is None:
+    decoded = _decode_notify_frame(client_id, topic, raw, local_bus=local_bus)
+    if decoded is None:
         return []
-    did, kind, ids = parsed
-    topic_siid: int | None = None
-    topic_iid: int | None = None
-    if ids is not None:
-        a, _, b = ids.partition(".")
-        try:
-            topic_siid, topic_iid = int(a), int(b)
-        except ValueError:
-            return []
-    fr = unpack_frame(raw)
-    if fr is None or not fr.payload:
-        return []
-    obj = loads_object(fr.payload)
-    if obj is None:
-        return []
+    did, kind, topic_siid, topic_iid, obj = decoded
     method = obj.get("method")
     params = obj.get("params")
     if kind == "property" and method in _PROP_KINDS and isinstance(params, list):
@@ -356,10 +355,7 @@ def parse_notifies(client_id: str, topic: str, raw: bytes, *, local_bus: bool = 
                 if n is not None:
                     out.append(n)
         return out
-    if isinstance(method, str) and isinstance(params, dict):
-        if (kind == "event" and method in _EVENT_KINDS) or (kind == "property" and method in _PROP_KINDS):
-            obj = params
-    n = _coerce_notify_item(did, kind, topic_siid, topic_iid, obj)
+    n = _coerce_notify_item(did, kind, topic_siid, topic_iid, _unwrap_notify_dict(kind, obj))
     return [n] if n is not None else []
 
 

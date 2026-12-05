@@ -73,6 +73,9 @@ LHPA200_PROFILE = HaierProfile(
         HaierAttrSpec("defrost", "化霜状态", "binary_sensor"),
         HaierAttrSpec("power_w", "实时功率", "sensor", unit="W", device_class="power"),
         HaierAttrSpec("energy_kwh", "累计用电量", "sensor", unit="kWh", device_class="energy"),
+        HaierAttrSpec("dual_heater", "双源速热", "switch", writable=True),
+        HaierAttrSpec("odd_hot_water", "剩余热水量", "sensor", unit="L"),
+        HaierAttrSpec("work_status", "工作状态", "sensor", options=("保温", "加热")),
     ),
 )
 
@@ -123,6 +126,7 @@ _UNIT_TO_MIOT: dict[str, str] = {
     "kW": "kw",
     "Wh": "wh",
     "kWh": "kwh",
+    "L": "L",
 }
 
 
@@ -137,7 +141,7 @@ def profile_spec_doc(model_or_profile: str | HaierProfile) -> dict[str, Any]:
         )
         if attr.platform in ("switch", "binary_sensor"):
             fmt = "bool"
-        elif attr.platform == "select":
+        elif attr.platform == "select" or (attr.platform == "sensor" and attr.options):
             fmt = "string"
         elif attr.platform in ("sensor", "number"):
             fmt = "float"

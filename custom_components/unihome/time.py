@@ -6,7 +6,8 @@ from typing import Any
 
 from homeassistant.components.time import TimeEntity
 
-from .entity import UniHomeEntity, async_setup_platform_entities
+from ._platform_helpers import make_platform_setup
+from .entity import UniHomeEntity
 
 
 def parse_time(v: Any, fmt: str | None) -> dt.time | None:
@@ -43,5 +44,4 @@ class UniHomeTime(UniHomeEntity, TimeEntity):
         await self.async_set_roles({"value": format_time(value, self._fmt, self.pv())})
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "time", UniHomeTime)
+async_setup_entry = make_platform_setup("time", UniHomeTime)

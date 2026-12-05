@@ -1,4 +1,4 @@
-"""Chinese map datums to WGS-84 for device trackers (backlog P1-14).
+"""Chinese map datums to WGS-84 for device trackers.
 
 Watches and trackers sold in China report GCJ-02 coordinates, some apps use Baidu's BD-09.
 Home Assistant maps expect WGS-84. GCJ-02 is a published forward transform from WGS-84 with

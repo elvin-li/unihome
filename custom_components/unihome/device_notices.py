@@ -1,4 +1,4 @@
-"""Device added / removed notices (R8 wire3 item 2).
+"""Device added / removed notices.
 
 After the device list changes (a cloud sync or a hub listing its devices), UniHome shows one
 HA persistent notification with the names and counts, and fires one HA bus event per device
@@ -110,7 +110,7 @@ class DeviceNotices:
             self._seed_until = self._clock() + self.seed_s
             self._dirty = True
         self.loaded = True
-        # lists published before the store was read, then what the hub already knows
+        # Replay events buffered during store load, then sync devices already in the hub.
         hub = getattr(self.rt, "hub", None)
         if hub is not None:
             for did, info in list(hub.devices.items()):

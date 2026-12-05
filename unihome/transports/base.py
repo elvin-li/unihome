@@ -71,7 +71,7 @@ class Transport(abc.ABC):
         self.bus = bus
         self.health = TransportHealth(kind=self.kind)
 
-    # health-change notification (R11 events1). ``health`` is a property so a subclass that
+    # Health-change notification; ``health`` is a property so a subclass that
     # assigns a new health object keeps its subscribers.
     @property
     def health(self) -> TransportHealth:

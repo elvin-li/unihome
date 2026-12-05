@@ -1,12 +1,13 @@
-"""Reauth steps of the config flow: the saved cloud session was rejected, scan a new QR code.
+"""Reauth steps of the config flow: scan a new QR code when the saved cloud session is rejected.
 
-Backlog P0-1: the user scans a QR code, the same login the panel uses.
+Uses the same QR/OAuth login as the panel.
 
 The running entry is not reloaded. The account swaps in the new session, which every cloud
 transport reads through :class:`.cloud.LiveCloudApi`; local transports never notice.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Any
 
@@ -55,10 +56,8 @@ class ReauthSteps:
             cancel = getattr(account, "async_login_cancel", None)
             old_fid, self._reauth_login = self._reauth_login, None
             if callable(cancel):
-                try:
+                with contextlib.suppress(Exception):
                     await cancel(old_fid)
-                except Exception:
-                    pass
         try:
             res = await account.async_login_start(region, method)
         except Exception as e:

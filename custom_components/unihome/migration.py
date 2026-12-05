@@ -6,6 +6,7 @@ Xiaomi / Aqara integrations.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -53,7 +54,7 @@ from unihome.cli.migrate_cmd import (  # noqa: E402
     build_dry_run_result,
     build_restore_result,
     build_snapshot_identities,
-    classify_match_action,  # noqa: F401  (old import path)
+    classify_match_action,  # noqa: F401  (re-export)
     classify_matches,
     delete_backup_file,
     export_backup_file,
@@ -66,7 +67,7 @@ from unihome.cli.migrate_cmd import (  # noqa: E402
     occupied_conflict,
     restore_order,
     save_backup_file,
-    validate_match_record,  # noqa: F401  (old import path)
+    validate_match_record,  # noqa: F401  (re-export)
     validate_plan_sources,
 )
 
@@ -441,10 +442,8 @@ def _safe_update_device(dev_reg: Any, device_id: str, **kwargs: Any) -> None:
         # Fallback if a minimal registry implementation lacks newer optional kwargs
         for key in ("area_id", "name_by_user"):
             if key in kwargs:
-                try:
+                with contextlib.suppress(TypeError):
                     dev_reg.async_update_device(device_id, **{key: kwargs[key]})
-                except TypeError:
-                    pass
 
 
 async def _set_config_entry_disabled_by(hass: Any, entry_id: str, disabled_by: Any) -> None:
@@ -581,19 +580,18 @@ async def async_apply_migration(
                 disabled_entities.append(parked)
 
             ent_reg.async_update_entity(orig_tgt_eid, new_entity_id=orig_src_eid, **meta_kwargs)
-            for opt_dom, opt_val in src_opts.items():
-                if isinstance(opt_val, Mapping):
-                    ent_reg.async_update_entity_options(orig_src_eid, opt_dom, dict(opt_val))
+            final_tgt_eid = orig_src_eid
             handed_over.append({"from": orig_tgt_eid, "to": orig_src_eid, "parked_source": parked})
         else:
             if meta_kwargs:
                 ent_reg.async_update_entity(orig_tgt_eid, **meta_kwargs)
-            for opt_dom, opt_val in src_opts.items():
-                if isinstance(opt_val, Mapping):
-                    ent_reg.async_update_entity_options(orig_tgt_eid, opt_dom, dict(opt_val))
+            final_tgt_eid = orig_tgt_eid
             if disable_source_entities:
                 ent_reg.async_update_entity(orig_src_eid, disabled_by=disabler_user)
                 disabled_entities.append(orig_src_eid)
+        for opt_dom, opt_val in src_opts.items():
+            if isinstance(opt_val, Mapping):
+                ent_reg.async_update_entity_options(final_tgt_eid, opt_dom, dict(opt_val))
 
     if copy_metadata and classified:
         for dm in plan.get("device_matches") or []:

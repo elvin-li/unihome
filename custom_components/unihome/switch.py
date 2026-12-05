@@ -9,7 +9,8 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from unihome.core.values import safe_bool
 
-from .entity import UniHomeEntity, async_setup_platform_entities
+from ._platform_helpers import make_platform_setup
+from .entity import UniHomeEntity
 
 
 class UniHomeSwitch(UniHomeEntity, RestoreEntity, SwitchEntity):
@@ -40,5 +41,4 @@ class UniHomeSwitch(UniHomeEntity, RestoreEntity, SwitchEntity):
         await self.async_set_roles({self._role: False})
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "switch", UniHomeSwitch, esphome=True)
+async_setup_entry = make_platform_setup("switch", UniHomeSwitch, esphome=True)

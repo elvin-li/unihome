@@ -74,7 +74,7 @@ def _is_z2m_device(dev: Any, mqtt_topic: str) -> bool:
     for ns, ident in _iter_pairs(getattr(dev, "identifiers", ())):
         if str(ns) == "mqtt":
             low = str(ident).lower()
-            if "zigbee2mqtt" in low or (topic and (low.startswith(f"{topic}_") or low.startswith(f"{topic}/"))):
+            if "zigbee2mqtt" in low or (topic and low.startswith((f"{topic}_", f"{topic}/"))):
                 return True
     for field in (
         getattr(dev, "manufacturer", ""),
@@ -263,7 +263,7 @@ def _collect_ha_ecosystem_data(
                 if d_dom:
                     domains.append(d_dom)
 
-            # 1) Legacy ECOSYSTEM_DOMAINS classification
+            # 1) ECOSYSTEM_DOMAINS classification
             matched_cat = ""
             matched_dom = ""
             matched_label = ""

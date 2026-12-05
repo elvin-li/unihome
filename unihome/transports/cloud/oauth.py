@@ -261,25 +261,18 @@ class OAuthApi(CloudApi):
             return 200, await _json_body(r, path)
 
     async def _call(self, path: str, payload: dict[str, Any]) -> Any:
-        import aiohttp
+        def _refresh(tok: str) -> Any:
+            if isinstance(self.auth, OAuthClient):
+                return self.auth.access_token(force_refresh=True, failed_token=tok)
+            return self.auth.access_token(force_refresh=True)
 
-        try:
-            tok = await self.auth.access_token()
-            status, body = await self._post(path, payload, tok)
-            if status == 401:
-                next_tok = (
-                    await self.auth.access_token(force_refresh=True, failed_token=tok)
-                    if isinstance(self.auth, OAuthClient)
-                    else await self.auth.access_token(force_refresh=True)
-                )
-                status, body = await self._post(path, payload, next_tok)
-                if status == 401:
-                    raise AuthError(f"{path}: token rejected after refresh", status=401)
-        except aiohttp.ClientError as e:
-            raise CloudError(f"{path}: {type(e).__name__}") from e
-        except TimeoutError as e:
-            raise CloudError(f"{path}: timeout") from e
-        return body
+        return await self._call_with_refresh(
+            path,
+            lambda tok: self._post(path, payload, tok),
+            self.auth.access_token,
+            _refresh,
+            rejected_msg="token rejected after refresh",
+        )
 
     path_central_crt = "/v2/ha/oauth/get_central_crt"
 

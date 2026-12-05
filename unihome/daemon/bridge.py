@@ -28,6 +28,7 @@ from typing import Any
 
 from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
+from unihome.core.customizes.converters import vacuum_state_from_text
 from unihome.core.entities import EntityDesc
 from unihome.core.spec import DeviceSpec
 from unihome.core.types import (
@@ -50,6 +51,8 @@ from .entities import (
     decode_int,
     encode_plain,
     encode_state,
+    norm_object_id as _norm_obj_id,
+    opt_key as _opt_key,
 )
 from .interfaces import HubLike, optional
 from .metrics import Metrics
@@ -57,7 +60,6 @@ from .mqtt import Message, MqttClient
 
 _LOG = logging.getLogger(__name__)
 _SAFE = re.compile(r"[^A-Za-z0-9_-]+")
-_OBJ_RE = re.compile(r"[^a-z0-9_]+")
 MAX_COMMAND_BYTES = 1024
 BATCH = 16
 RICH_COMPONENTS = ("climate", "fan", "cover", "vacuum")
@@ -75,22 +77,6 @@ _VACUUM_FEATURE_FOR_CMD = {
 
 def safe_id(did: str) -> str:
     return _SAFE.sub("_", did).strip("_") or "x"
-
-
-def _norm_obj_id(raw: Any) -> str:
-    obj_id = _OBJ_RE.sub("_", str(raw).lower()).strip("_")
-    if not obj_id:
-        raise EntityError("object_id is required")
-    return obj_id
-
-
-def _opt_key(k: Any) -> Any:
-    if isinstance(k, str):
-        try:
-            return int(k)
-        except ValueError:
-            return k
-    return k
 
 
 def _num_json(v: float | int) -> int | float:
@@ -717,8 +703,8 @@ class MqttBridge:
         self._cmd_workers: dict[str, asyncio.Task] = {}
         self._sem = asyncio.Semaphore(4)
         self._started = False
-        # perf H4: prop pushes are queued here (last value wins) and written by one
-        # flusher task, many publishes per write/drain, instead of one task per prop
+        # Prop pushes are queued here (last value wins) and written by one
+        # flusher task, batching publishes per write/drain.
         self._pending: dict[str, str] = {}
         self._flusher: asyncio.Task | None = None
         self._state_lock = asyncio.Lock()   # state publishes reach the broker in record order
@@ -984,7 +970,9 @@ class MqttBridge:
             device["suggested_area"] = ov.room
         if dev.parent_did and dev.parent_did in self._tdid:
             device["via_device"] = f"unihome_{dev.parent_did}"
-        t = lambda *p: self._t(did, spec.object_id, *p)  # noqa: E731
+
+        def t(*p: str) -> str:
+            return self._t(did, spec.object_id, *p)
         pl: dict[str, Any] = {
             "name": spec.name or spec.object_id.replace("_", " ").title(),
             "unique_id": f"{self.cfg.node_id}_{self._tdid[did]}_{spec.object_id}",
@@ -1341,8 +1329,6 @@ class MqttBridge:
             if desc is None and isinstance(st_val, str):
                 desc = st_val
             if desc:
-                from unihome.core.customizes.converters import vacuum_state_from_text
-
                 low = desc.strip().lower()
                 st = low if low in _VACUUM_STATES else vacuum_state_from_text(desc)
                 if st:
@@ -1360,83 +1346,83 @@ class MqttBridge:
         return dumps_compact(payload, sort_keys=True) if payload else None
 
     def _rich_updates(self, did: str, spec: _RichEntity, role: str) -> list[tuple[str, str]]:
-        t = lambda *p: self._t(did, spec.object_id, *p)  # noqa: E731
+        base = self._t(did, spec.object_id)
         c = spec.component
         out: list[tuple[str, str]] = []
         if c == "climate":
             if role in ("on", "mode"):
                 st = self._climate_hvac_state(did, spec)
                 if st is not None:
-                    out.append((t("mode"), st))
+                    out.append((f"{base}/mode", st))
             elif role == "target_temperature":
                 v = self._prop_val(did, spec, "target_temperature")
                 if v is not None:
-                    out.append((t("temperature"), encode_plain(v)))
+                    out.append((f"{base}/temperature", encode_plain(v)))
             elif role == "current_temperature":
                 v = self._prop_val(did, spec, "current_temperature")
                 if v is not None:
-                    out.append((t("current_temperature"), encode_plain(v)))
+                    out.append((f"{base}/current_temperature", encode_plain(v)))
             elif role == "current_humidity":
                 v = self._prop_val(did, spec, "current_humidity")
                 if v is not None:
-                    out.append((t("current_humidity"), encode_plain(v)))
+                    out.append((f"{base}/current_humidity", encode_plain(v)))
             elif role == "fan_level":
                 v = self._prop_val(did, spec, "fan_level")
                 label = _lookup_option(spec.fan_options, v)
                 if label is not None:
-                    out.append((t("fan_mode"), label))
+                    out.append((f"{base}/fan_mode", label))
             elif role == "swing":
                 v = self._prop_val(did, spec, "swing")
                 if v is not None:
                     label = _lookup_option(spec.swing_options, v) if spec.swing_options else ("on" if bool(v) and v != 0 else "off")
                     if label is not None:
-                        out.append((t("swing_mode"), label))
+                        out.append((f"{base}/swing_mode", label))
         elif c == "fan":
             if role == "on":
                 v = self._prop_val(did, spec, "on")
                 if v is not None:
-                    out.append((t("state"), "ON" if _is_truthy_value(v, spec.on_value, spec.off_value) else "OFF"))
+                    out.append((f"{base}/state", "ON" if _is_truthy_value(v, spec.on_value, spec.off_value) else "OFF"))
                 if "speed" in spec.props or ("fan_level" in spec.props and spec.fan_levels):
                     pct = self._fan_pct_state(did, spec)
                     if pct is not None:
-                        out.append((t("percentage"), pct))
+                        out.append((f"{base}/percentage", pct))
             elif role == "speed":
                 pct = self._fan_pct_state(did, spec)
                 if pct is not None:
-                    out.append((t("percentage"), pct))
+                    out.append((f"{base}/percentage", pct))
             elif role == "fan_level":
                 if "speed" not in spec.props and spec.fan_levels:
                     pct = self._fan_pct_state(did, spec)
                     if pct is not None:
-                        out.append((t("percentage"), pct))
+                        out.append((f"{base}/percentage", pct))
                 if spec.preset_role == "fan_level":
                     v = self._prop_val(did, spec, "fan_level")
                     label = _lookup_option(spec.preset_options, v)
                     if label is not None:
-                        out.append((t("preset_mode"), label))
+                        out.append((f"{base}/preset_mode", label))
             elif role == "mode" and spec.preset_role == "mode":
                 v = self._prop_val(did, spec, "mode")
                 label = _lookup_option(spec.preset_options, v)
                 if label is not None:
-                    out.append((t("preset_mode"), label))
+                    out.append((f"{base}/preset_mode", label))
             elif role == "swing":
                 v = self._prop_val(did, spec, "swing")
                 if v is not None:
-                    out.append((t("oscillation"), "ON" if bool(v) and v != 0 else "OFF"))
+                    out.append((f"{base}/oscillation", "ON" if bool(v) and v != 0 else "OFF"))
         elif c == "cover":
             pos = self._cover_position(did, spec)
             if pos is not None and (
                 role == "position"
                 or (role == "target_position" and ("position" not in spec.props or self._prop_val(did, spec, "position") is None))
             ):
-                out.append((t("position"), str(pos)))
+                out.append((f"{base}/position", str(pos)))
             st = self._cover_state(did, spec, pos)
             if st is not None:
-                out.append((t("state"), st))
+                out.append((f"{base}/state", st))
         elif c == "vacuum":
             js = self._vacuum_state_json(did, spec)
             if js is not None:
-                out.append((t("state"), js))
+                out.append((f"{base}/state", js))
         return out
 
     def _queue_state(self, topic: str, payload: str) -> None:
@@ -1750,10 +1736,12 @@ class MqttBridge:
             if eff in spec.motor_values and "motor" in spec.props:
                 mkey = spec.prop_key(did, "motor")
                 assert mkey is not None
-                if await self._write_props([(mkey, spec.motor_values[eff])]):
-                    if not any(k in spec.props for k in ("status", "position", "target_position")):
-                        state = {"OPEN": "open", "CLOSE": "closed", "STOP": "stopped"}[cmd]
-                        await self._pub_state(self._t(did, spec.object_id, "state"), state)
+                if (
+                    await self._write_props([(mkey, spec.motor_values[eff])])
+                    and not any(k in spec.props for k in ("status", "position", "target_position"))
+                ):
+                    state = {"OPEN": "open", "CLOSE": "closed", "STOP": "stopped"}[cmd]
+                    await self._pub_state(self._t(did, spec.object_id, "state"), state)
                 return
             if cmd in ("OPEN", "CLOSE") and "target_position" in spec.props:
                 pct = 100 if cmd == "OPEN" else 0

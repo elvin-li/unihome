@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 
+from unihome.core.values import safe_bool
+
 from ._platform_helpers import const_role_method, make_platform_setup
 from .entity import UniHomeEntity
 
@@ -48,18 +50,6 @@ def _validate_url(raw: Any, allowed_schemes: frozenset[str]) -> str | None:
     return url
 
 
-def _coerce_bool_state(val: Any) -> bool | None:
-    if val is None:
-        return None
-    if isinstance(val, str):
-        low = val.strip().lower()
-        if low in ("false", "0", "off", "disabled", "no", ""):
-            return False
-        if low in ("true", "1", "on", "enabled", "yes"):
-            return True
-    return bool(val)
-
-
 class UniHomeCamera(UniHomeEntity, Camera):
     """Home Assistant ``camera`` entity backed by MIoT ``camera-control`` / ``video-doorbell``."""
 
@@ -68,7 +58,7 @@ class UniHomeCamera(UniHomeEntity, Camera):
 
     @property
     def is_on(self) -> bool | None:
-        return _coerce_bool_state(self.pv("on"))
+        return safe_bool(self.pv("on"))
 
     def __init__(self, rt: Any, info: Any, desc: Any, use_device_name: bool = False) -> None:
         cam_init = getattr(Camera, "__init__", None)
@@ -103,7 +93,7 @@ class UniHomeCamera(UniHomeEntity, Camera):
     def motion_detection_enabled(self) -> bool | None:
         if not self.has("motion_detection"):
             return None
-        return _coerce_bool_state(self.pv("motion_detection"))
+        return safe_bool(self.pv("motion_detection"))
 
     @property
     def is_recording(self) -> bool:

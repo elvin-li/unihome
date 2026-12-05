@@ -1,4 +1,4 @@
-// Strings of the AI page in all 13 panel languages (own translations). Loaded with ai-view.js only.
+// AI view strings in all 13 panel languages (loaded with ai-view.js).
 export const AI_STR = {};
 AI_STR.zh = {
  loading: "加载中…", title: "AI 控制", refresh: "刷新",
@@ -351,7 +351,7 @@ AI_STR.tr = {
  risk: "Risk", risk_hint: "Bu cihazdaki adımlar onayınızı gerektirir", risk_lock: "kilit", risk_opener: "kapı/pencere/garaj açıcı", risk_valve: "gaz/su vanası",
  risk_heater: "ısıtıcı", risk_cooking: "mutfak cihazı", risk_alarm: "alarm paneli", risk_camera: "kamera gizliliği",
 };
-// R12 voice2: spoken answers and the voice pipeline (own translations)
+// Spoken answers and voice pipeline strings.
 Object.assign(AI_STR.zh, {
  v_title: "语音播报", v_hint: "输入指令得到的 AI 回答和 AI 管家提醒，可以在下面的音箱上说出来。默认关闭。语音助手（Assist）的回答由语音流程自己播报。",
  v_enable: "播报 AI 回答和提醒", v_answers: "输入指令的回答", v_alerts: "AI 管家提醒", v_targets: "音箱（按备用顺序）", v_none: "还没有选择音箱。",
@@ -482,7 +482,7 @@ Object.assign(AI_STR.tr, {
  p_create: "UniHome yapay zekâ ses hattını oluştur", p_made: "Oluşturuldu: ", p_updated: "Güncellendi: ", p_ready: "Ses hattı hazır", p_missing: "Henüz oluşturulmadı", p_local: "Önce yerel niyetler",
  p_guide: "Siri, Nest ve XiaoAI adımları: docs/voice.md",
 });
-// R12 voice2: warning line under the pipeline button
+// Voice pipeline warning string.
 Object.assign(AI_STR.zh, { p_warn: "请在“设置 → 语音助手”里检查语音识别和合成：" });
 Object.assign(AI_STR.en, { p_warn: "Check the speech settings in Settings → Voice assistants:" });
 Object.assign(AI_STR["zh-Hant"], { p_warn: "請在「設定 → 語音助理」檢查語音辨識和合成：" });

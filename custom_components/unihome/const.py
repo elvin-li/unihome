@@ -135,11 +135,11 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "hide_non_standard": True,                  # vendor-namespace entities start disabled
     "log_level": "info",
     "pins": {},                                 # did -> router path name (panel "Switch path")
-    # Backlog P0-5: import filters + home picker, see filters.py (edited in the panel only)
+    # Import filters + home picker, see filters.py (edited in the panel only)
     "filters": {},
-    # Backlog P1-11: per-entity display options {unique_id: {...}}, see display.py
+    # Per-entity display options {unique_id: {...}}, see display.py
     "display": {},
-    # PARITY P1-7 link statistics: per-device diagnostic sensors (last seen, path, latency,
+    # Link statistics: per-device diagnostic sensors (last seen, path, latency,
     # failed requests, RSSI where known). Off by default: 4-5 extra entities per device.
     "link_stats": False,
     # router tuning, RouterConfig field overrides (panel "Routing"; only non-default values)
@@ -177,7 +177,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
 }
 
 # changing only these keys does not rebuild the stack (applied live)
-CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id (P0-9)
+CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id
 LIVE_KEYS = frozenset({
     "pins", "central_pins", "filters", "display", "esphome", "sgcc", "customizes", "ecosystems", CONF_CENTRAL_CLIENT_ID,
     "ai", "ai_rules", "panel",
@@ -204,7 +204,7 @@ def merged_options(options: dict[str, Any] | None) -> dict[str, Any]:
     """Defaults deep-merged with stored options (one level for dict settings)."""
     out = fast_copy(DEFAULT_OPTIONS)
     options = dict(options or {})
-    legacy = options.pop("bindkeys", None)       # R1 name of ble_bindkeys
+    legacy = options.pop("bindkeys", None)       # alias of ble_bindkeys
     if isinstance(legacy, dict) and not options.get("ble_bindkeys"):
         options["ble_bindkeys"] = legacy
     for k, v in options.items():

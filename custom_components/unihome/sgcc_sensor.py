@@ -15,7 +15,7 @@ from .entity import coerce_device_class
 
 _LOG = logging.getLogger(__name__)
 
-# (metric, name, unit, device_class_name, state_class_attr, icon)
+# Metric fields: metric, name, unit, device_class_name, state_class_attr, icon.
 _SGCC_METRICS: tuple[tuple[str, str, str | None, str | None, str | None, str], ...] = (
     ("balance", "Electricity Balance", "CNY", "monetary", None, "mdi:cash"),
     ("last_day_usage", "Last Day Usage", "kWh", "energy", "TOTAL", "mdi:flash"),

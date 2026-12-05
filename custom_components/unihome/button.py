@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
 
-from .entity import UniHomeEntity, async_setup_platform_entities
+from ._platform_helpers import make_platform_setup
+from .entity import UniHomeEntity
 
 
 class UniHomeButton(UniHomeEntity, ButtonEntity):
@@ -13,5 +14,4 @@ class UniHomeButton(UniHomeEntity, ButtonEntity):
         await self.async_run_action("press", params)
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "button", UniHomeButton, esphome=True)
+async_setup_entry = make_platform_setup("button", UniHomeButton, esphome=True)

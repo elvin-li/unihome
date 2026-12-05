@@ -1,4 +1,5 @@
-// Lazy-loaded Migration & Rollback Assistant ("切换助理") view.
+// Lazy-loaded migration and rollback assistant view.
+import { esc as _esc } from "./i18n.js";
 
 const SOURCES = [
   "xiaomi_home",
@@ -114,10 +115,6 @@ const L = {
 
 function loc(lang) {
   return lang && lang.startsWith("zh") ? L.zh : L.en;
-}
-
-function escHtml(v) {
-  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 function boolOpt(draft, key, fallback) {
@@ -306,6 +303,8 @@ function renderPreview(plan, st, refState, s, icon, esc, isZh) {
   const alreadyCount = (dryRun && dryRun.already_migrated_count) || (lastApply && lastApply.already_migrated_count) || scanAlready || 0;
   const hasContent = matches.length || cross.length || refs.length || handovers.length || unscanned.length || conflicts.length || alreadyMigrated;
 
+  const subFold = (title, body, open) => `<details class="sub-card"${open ? " open" : ""}><summary><span>${title}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body">${body}</div></details>`;
+
   return `<article class="card" style="margin-bottom:16px">
     <h2>${icon("text-box-outline", 20)}<span>${esc(s.preview_title)}</span><span class="sp"></span>
       ${dryRun ? `<span class="pill pri">${esc(s.dry_badge || "DRY-RUN")}</span>` : ""}
@@ -314,18 +313,18 @@ function renderPreview(plan, st, refState, s, icon, esc, isZh) {
       ${alreadyMigrated ? `<div class="banner" style="margin-bottom:12px">${icon("check", 18)}<div><b>${esc(s.already_migrated)}</b>${alreadyCount ? ` <span class="pill ok num">${esc(alreadyCount)}</span>` : ""}</div></div>` : ""}
       ${conflicts.length ? `<div class="banner warn" style="margin-bottom:12px">${icon("alert-outline", 18)}<div><b>${esc(s.conflicts_title)} (${conflicts.length})</b><div style="margin-top:6px;display:grid;gap:4px">${conflicts.slice(0, 20).map((c) => `<div><code>${esc(c.entity_id || "")}</code> · <span class="cat-tag">${esc(fmtConflictReason(c.reason, isZh))}</span> <span class="muted">${esc(c.occupant_platform || "")} ${c.occupant_unique_id ? `(${esc(c.occupant_unique_id)})` : ""}</span></div>`).join("")}</div></div></div>` : ""}
       ${cross.length ? `<div class="banner warn" style="margin-bottom:12px">${icon("alert-outline", 18)}<div><b>${esc(s.cross_list)} (${cross.length})</b><div style="margin-top:6px;display:grid;gap:4px">${cross.slice(0, 20).map((c) => `<div><code>${esc(c.source_entity_id)}</code> → <code>${esc(c.target_entity_id)}</code> <span class="muted">(${esc(c.source_domain)} → ${esc(c.target_domain)})</span></div>`).join("")}</div></div></div>` : ""}
-      ${refs.length ? `<details class="sub-card" open><summary><span>${esc(s.ref_list)} (${refs.length} · ${esc(s.preserved)} ${preserved.length} / ${esc(s.needs_manual)} ${needsManual.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body">${refs.slice(0, 30).map((r) => `<div class="row">
+      ${refs.length ? subFold(`${esc(s.ref_list)} (${refs.length} · ${esc(s.preserved)} ${preserved.length} / ${esc(s.needs_manual)} ${needsManual.length})`, refs.slice(0, 30).map((r) => `<div class="row">
         <div class="name"><b><code>${esc(r.entity_id || r.device_id || "")}</code></b>${r.ref_type && r.ref_type !== "entity_id" ? ` <span class="cat-tag">${esc(fmtRefType(r.ref_type, isZh))}</span>` : ""}<small>${(r.locations || []).map((l) => `${esc(l.file)} ×${esc(l.count)}`).join(" · ")}</small></div>
         <span class="pill ${r.category === "preserved" ? "ok" : "warn"}">${esc(r.category === "preserved" ? s.preserved : s.needs_manual)}</span>
-      </div>`).join("")}</div></details>` : ""}
-      ${unscanned.length ? `<details class="sub-card" open><summary><span>${esc(s.unscanned)} (${unscanned.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body">${unscanned.slice(0, 30).map((u) => `<div class="row">
+      </div>`).join(""), true) : ""}
+      ${unscanned.length ? subFold(`${esc(s.unscanned)} (${unscanned.length})`, unscanned.slice(0, 30).map((u) => `<div class="row">
         <div class="name"><b><code>${esc(u.file || "")}</code></b></div>
         <span class="pill warn">${esc(fmtUnscannedReason(u.reason, isZh))}</span>
-      </div>`).join("")}</div></details>` : ""}
-      ${matches.length ? `<details class="sub-card" ${matches.length <= 12 ? "open" : ""}><summary><span>${esc(s.handovers)} (${matches.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body">${matches.slice(0, 40).map((m) => `<div class="row">
+      </div>`).join(""), true) : ""}
+      ${matches.length ? subFold(`${esc(s.handovers)} (${matches.length})`, matches.slice(0, 40).map((m) => `<div class="row">
         <div class="name"><b><code>${esc(m.source_entity_id)}</code></b><small>← <code>${esc(m.target_entity_id)}</code> · <span class="cat-tag">${esc(fmtMatchReason(m.match_reason, isZh))}</span></small></div>
         <span class="pill ok">${esc(m.source_platform)}</span>
-      </div>`).join("")}</div></details>` : ""}
+      </div>`).join(""), matches.length <= 12) : ""}
     `}
   </article>`;
 }
@@ -359,7 +358,7 @@ function renderBackups(backups, d, busy, s, icon, esc) {
   </article>`;
 }
 
-export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
+export function render({ data, busy, esc = _esc, icon, lang, draft }) {
   const s = loc(lang);
   const isZh = !!(lang && lang.startsWith("zh"));
   const st = data || {};
@@ -397,11 +396,13 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft }) {
     ${renderKpi(icon("information-outline", 22), refWarn ? "warn" : "ok", `${refPreserved}/${refTotal}`, s.refs, esc)}
   </div>
   <div style="display:grid;gap:6px;margin-bottom:12px">
-    <label class="tog-row"><input type="checkbox" class="sw" data-bind="lazy.migration.backup" ${optBackup ? "checked" : ""}><span>${esc(s.opt_backup)}</span></label>
-    <label class="tog-row"><input type="checkbox" class="sw" data-bind="lazy.migration.rename_entity_ids" ${optRename ? "checked" : ""}><span>${esc(s.opt_rename)}</span></label>
-    <label class="tog-row"><input type="checkbox" class="sw" data-bind="lazy.migration.copy_metadata" ${optMeta ? "checked" : ""}><span>${esc(s.opt_meta)}</span></label>
-    <label class="tog-row"><input type="checkbox" class="sw" data-bind="lazy.migration.disable_source_entities" ${optDisEnt ? "checked" : ""}><span>${esc(s.opt_disable_ent)}</span></label>
-    <label class="tog-row"><input type="checkbox" class="sw" data-bind="lazy.migration.disable_source_entries" ${optDisEntry ? "checked" : ""}><span>${esc(s.opt_disable_entry)}</span></label>
+    ${[
+      ["backup", optBackup, s.opt_backup],
+      ["rename_entity_ids", optRename, s.opt_rename],
+      ["copy_metadata", optMeta, s.opt_meta],
+      ["disable_source_entities", optDisEnt, s.opt_disable_ent],
+      ["disable_source_entries", optDisEntry, s.opt_disable_entry],
+    ].map(([k, on, lbl]) => `<label class="tog-row"><input type="checkbox" class="sw" data-bind="lazy.migration.${k}" ${on ? "checked" : ""}><span>${esc(lbl)}</span></label>`).join("")}
   </div>
   <div class="form-grid" style="margin-bottom:12px">
     <label class="field span2"><span>${esc(s.tag)}</span><input data-bind="lazy.migration.tag" value="${esc(d.tag || "")}" placeholder="${esc(s.tag_ph)}"></label>

@@ -5,6 +5,18 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.40] - 2026-12-06
+
+### Added & Changed
+
+* **Haier Local LAN Direct Control via uSS v2 (`unihome/platforms/haier/uss.py`, `profiles.py`, `transport.py`)**:
+  - Implemented real Haier uSS v2 (`TCP 56800`: `0xEA60` handshake + AES-128-CBC biz-data framing with `MD5(localKey)` + EPP `0xFFFF` stuffing/checksums), `UDISCOVERY_UWT` (`UDP 7083`), and Mainland China uSDK `devLocalkey` MQTT/TLS client (`gw.haier.net`, `39.107.46.61:56262`).
+  - Added hardware-verified `6D01` telemetry decoding (`current_temp`, `target_temp`, `odd_hot_water`, `ambient_temp`, `energy_kwh`, `power_w`, `heating`, `defrost`, `dual_heater`, `work_status`, `mode`, `power`) and `5Dxx` single-attribute control (`5D00`/`5D01`/`5D04`/`5D05`) for `LHPA200-1.0HU1`, alongside auto-detection preserving backward compatibility with `uhome_json`.
+* **Code Cleanup, Deduplication, Bundle Compression & Runtime Optimization**:
+  - Compressed `xg3_devices.json` (`445 KB`) to `xg3_devices.json.gz` (`43.3 KB`, `-90.3%`) and minified bundled customize/spec JSON tables (`-59.4%` total data footprint).
+  - Deduplicated shared helpers and eliminated dead code/unused imports across core, router, transports, HA integration backend (`make_platform_setup`, shared WS/esphome/cloud/notify helpers, zero-alloc single-entity `_notify` fast path), and frontend JS views (`esc` helper consolidation, hoisted `Set`s, cached layout refs, core gzip-9 kept at `52,783 B`).
+  - Standardized all repository comments and docstrings to concise present-tense descriptions and passed all lint, pytest, and `bench.gate` checks.
+
 ## [0.1.39] - 2026-12-06
 
 ### Fixed & Improved

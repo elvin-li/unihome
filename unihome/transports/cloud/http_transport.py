@@ -59,8 +59,7 @@ class CloudHttpTransport(Transport):
                     if self._retry_task is None or self._retry_task.done():
                         self._retry_task = asyncio.create_task(self._retry_list_devices())
         except asyncio.CancelledError:
-            # a cancelled start owns what it opened: close the HTTP session (and its pooled
-            # connection) even when nobody calls stop() afterwards (R11 events1)
+            # A cancelled start closes the HTTP session (and its pooled connection) even if stop() is never called.
             await asyncio.shield(self.stop())
             raise
 

@@ -89,9 +89,9 @@ class CentralMipsConfig:
 
 class CentralMipsTransport(Transport):
     kind = TransportKind.CENTRAL_MIPS
-    # one key per get_props call in a full refresh: the hub reads a device one key per round
-    # trip anyway (serialised per device), so a whole-device call only adds up the round
-    # trips under one attempt timeout; a slow Mesh/BLE device then always ran past it
+    # One key per get_props call in a full refresh: the hub reads a device one key per round
+    # trip (serialised per device), so batching a whole device only adds up round trips under
+    # one attempt timeout and causes slow Mesh/BLE devices to time out.
     read_batch = 1
 
     def __init__(
@@ -246,31 +246,21 @@ class CentralMipsTransport(Transport):
                     continue
                 backoff.reset()
                 continue
+            wait_cert = True
             if self.state in ("waiting_certs", "no_hub", "cert_rejected"):
                 wait = {"no_hub": self._rediscover, "cert_rejected": self._rmax}.get(self.state)
-                waiter = getattr(self.cert_provider, "wait_changed", None)
-                if waiter is not None:
-                    await waiter(wait, since=self._cert_gen)
-                else:
-                    await asyncio.sleep(wait or self._rmax)
+            elif self.idle_hub:
+                wait = 300.0
+            elif self._devlist_timeouts >= 2:
+                wait = capped_doubling(self._rmax, 600.0, self._devlist_timeouts - 1)
             else:
-                if self.idle_hub:
-                    wait = 300.0
-                    waiter = getattr(self.cert_provider, "wait_changed", None)
-                    if waiter is not None:
-                        await waiter(wait, since=self._cert_gen)
-                    else:
-                        await asyncio.sleep(wait)
-                elif self._devlist_timeouts >= 2:
-                    wait = capped_doubling(self._rmax, 600.0, self._devlist_timeouts - 1)
-                    waiter = getattr(self.cert_provider, "wait_changed", None)
-                    if waiter is not None:
-                        await waiter(wait, since=self._cert_gen)
-                    else:
-                        await asyncio.sleep(wait)
-                else:
-                    wait = extended_delay(backoff, self._consec_fails)
-                    await asyncio.sleep(wait)
+                wait = extended_delay(backoff, self._consec_fails)
+                wait_cert = False
+            waiter = getattr(self.cert_provider, "wait_changed", None) if wait_cert else None
+            if waiter is not None:
+                await waiter(wait, since=self._cert_gen)
+            else:
+                await asyncio.sleep(wait if wait is not None else self._rmax)
             try:
                 await self._connect_once()
                 backoff.reset()
@@ -341,9 +331,8 @@ class CentralMipsTransport(Transport):
         return hub.address, self._port or hub.port
 
     async def _connect_once(self) -> None:
-        """One connection attempt. An SSH fast-link started by it is stopped if the attempt does
-        not finish (cancelled by stop()/reload, or any error before the link is handed over);
-        otherwise its ssh/socat child would outlive the transport (R9 R1)."""
+        """One connection attempt. Stops any SSH fast-link started here if the attempt
+        fails or cancels before handover so its ssh/socat child does not outlive the transport."""
         self._starting_bridge = None
         try:
             await self._connect_attempt()
@@ -486,7 +475,7 @@ class CentralMipsTransport(Transport):
             if bridge is not None:
                 await bridge.stop()
             if exc.auth and use_tls:
-                # Backlog P0-9: a refused cert triggers a renewal instead of blind retries
+                # A refused cert triggers immediate renewal instead of blind retries.
                 self.state = "cert_rejected"
                 self._note_error("hub rejected the client certificate; renewing")
                 self._report_auth_failure()
@@ -599,7 +588,7 @@ class CentralMipsTransport(Transport):
             for did, dev in self._devices.items():
                 if dev.online is not False:
                     self.bus.publish(B.AVAILABILITY, B.AvailEvent(did, False, self.kind, origin=self))
-                # Remember the device as offline (copy: the original was shared
+                # Remember the device as offline (copy: the original is shared
                 # on the bus) so the next list_devices() re-announces it online.
                 offline[did] = replace(dev, online=False)
             self._devices = offline
@@ -636,8 +625,7 @@ class CentralMipsTransport(Transport):
         client = self._mqtt
         if client is None or not client.connected:
             raise TransportError("central_mips not connected")
-        rid = self._req_id
-        self._req_id = (self._req_id + 1) % P.U32_MAX
+        rid = self._next_rpc_id()
         sent = False
         try:
             async with self._inflight:
@@ -717,10 +705,7 @@ class CentralMipsTransport(Transport):
                 elif self._devlist_timeouts >= 2:
                     self.health.last_error = "proxy/getDevList timeout (idle hub or needs SSH fast-link)"
             raise
-        if isinstance(result, dict) and "devList" not in result and isinstance(result.get("result"), dict):
-            result = result["result"]
-        if not isinstance(result, dict) or "devList" not in result:
-            raise TransportError("getDevList: reply has no devList")
+        result = self._unwrap_devlist(result)
         self._devlist_timeouts = 0
         self.idle_hub = False
         devs = _parse_devlist(result)
@@ -734,13 +719,17 @@ class CentralMipsTransport(Transport):
             self._publish_devices(old, new_map)
         return list(self._devices.values())
 
-    async def _refresh_changed(self, dids: list[str]) -> None:
-        """Re-read only the devices a devListChange push named."""
-        result = await self._request(P.M_DEVLIST, P.devlist_payload(dids))
+    @staticmethod
+    def _unwrap_devlist(result: Any) -> dict[str, Any]:
         if isinstance(result, dict) and "devList" not in result and isinstance(result.get("result"), dict):
             result = result["result"]
         if not isinstance(result, dict) or "devList" not in result:
             raise TransportError("getDevList: reply has no devList")
+        return result
+
+    async def _refresh_changed(self, dids: list[str]) -> None:
+        """Re-read only the devices a devListChange push named."""
+        result = self._unwrap_devlist(await self._request(P.M_DEVLIST, P.devlist_payload(dids)))
         fresh = {d.did: d for d in _parse_devlist(result)}
         old = self._devices
         merged = {did: d for did, d in old.items() if did not in dids}
@@ -856,9 +845,8 @@ class CentralMipsTransport(Transport):
             to = min(self.request_timeout, 1.2) if is_ble_passive else None
             rtt_box: list[float] = []
             try:
-                # device lock first: a read waiting for its own device must not hold one
-                # of the hub-wide read slots meanwhile (R12 hub2: that left the hub reading
-                # one device at a time during a full refresh)
+                # Acquire device lock first so waiting for a single device does not occupy
+                # a hub-wide read slot during full refresh.
                 async with lock, self._read_inflight:
                     res = await self._request(
                         P.M_GET, P.get_payload(k.did, k.siid, k.piid, local_bus=self._local_bus),
@@ -1054,9 +1042,12 @@ def _unwrap_get_item(res: dict[str, Any], k: PropKey) -> dict[str, Any]:
     if isinstance(inner, list):
         dicts = [x for x in inner if isinstance(x, dict)]
         for item in dicts:
-            if item.get("siid") == k.siid and item.get("piid") == k.piid:
-                if item.get("did") in (None, "", k.did) or str(item.get("did")) == k.did:
-                    return item
+            if (
+                item.get("siid") == k.siid
+                and item.get("piid") == k.piid
+                and (item.get("did") in (None, "", k.did) or str(item.get("did")) == k.did)
+            ):
+                return item
         if len(dicts) == 1:
             return dicts[0]
     return res

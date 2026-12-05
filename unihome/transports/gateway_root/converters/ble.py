@@ -63,8 +63,12 @@ _EVENT: dict[int, tuple[int, int, Callable[[bytes], list[dict[str, Any]]]]] = {
 }
 
 
-def decode_ble_event(payload: bytes | str | dict, *, model: str | int | None = None
-                     ) -> tuple[list[PropValue], list[Event]]:
+def decode_ble_event(
+    payload: bytes | str | dict,
+    *,
+    model: str | int | None = None,
+    _parsed: tuple[str, list[dict]] | None = None,
+) -> tuple[list[PropValue], list[Event]]:
     """Decode one ``miio/report`` ble_event frame.
 
     Returns ``(props, events)``. Unknown object ids are skipped (logged at
@@ -76,8 +80,8 @@ def decode_ble_event(payload: bytes | str | dict, *, model: str | int | None = N
     Objects the catalog does not cover then use the generic MiBeacon decoder.
     """
     if model is not None and model != "":
-        return _decode_virtual(payload, model)
-    did, entries = _frame(payload)
+        return _decode_virtual(payload, model, _parsed=_parsed)
+    did, entries = _parsed if _parsed is not None else _frame(payload)
     if did is None:
         return [], []
 
@@ -125,11 +129,16 @@ def decode_ble_event(payload: bytes | str | dict, *, model: str | int | None = N
     return props, events
 
 
-def _decode_virtual(payload: bytes | str | dict, model: str | int) -> tuple[list[PropValue], list[Event]]:
+def _decode_virtual(
+    payload: bytes | str | dict,
+    model: str | int,
+    *,
+    _parsed: tuple[str, list[dict]] | None = None,
+) -> tuple[list[PropValue], list[Event]]:
     from unihome.ble.catalog import decode_for_model
     from unihome.ble.objects import decode_object, event_args
 
-    did, entries = _frame(payload)
+    did, entries = _parsed if _parsed is not None else _frame(payload)
     if did is None:
         return [], []
     props: list[PropValue] = []

@@ -133,7 +133,7 @@ class MqttClient(_n.MqttClient):
             return False
 
     async def publish_many(self, items: list[tuple[str, str | bytes]], *, retain: bool = False) -> bool:
-        """Publish several QoS 0 messages with one write and one drain (perf H4).
+        """Publish several QoS 0 messages with one write and one drain.
 
         Returns False (never raises) when disconnected or the write failed; then
         none of them can be assumed delivered.

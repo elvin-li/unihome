@@ -137,8 +137,6 @@ async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict) ->
     async def _work() -> Any:
         dry_run = bool(msg.get("dry_run", False))
         lock = _apply_lock(hass)
-        if not dry_run and lock.locked():
-            raise MigrationError("Migration already in progress")
 
         async def _execute() -> Any:
             plan = msg.get("plan")

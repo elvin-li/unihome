@@ -39,7 +39,7 @@ from .ws_migration import (
     ws_migration_export, ws_migration_import, ws_migration_restore, ws_migration_scan,
 )
 
-# Commands live in the ws_* modules; this module keeps every old name.
+# Re-export WebSocket command handlers and helpers from ws_* modules.
 __all__ = [
     "_activate_cloud_after_login", "async_register_commands", "COMMANDS", "_fail", "_filters_body",
     "_LOG", "MAX_DID", "_need_cloud_flow", "_need_rt", "_resolve_masked_secret", "_runtime",

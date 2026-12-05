@@ -197,8 +197,7 @@ class CloudMqttTransport(Transport):
         try:
             await self._start()
         except BaseException:
-            # a failed or cancelled start stops the client it may have started (its connect, rx and
-            # ping tasks and the socket), even when nobody calls stop() afterwards (R11 events1)
+            # Stop any started client (connect/rx/ping tasks and socket) on failed or cancelled start.
             await finish_cleanup(self.stop())
             raise
 
@@ -339,27 +338,38 @@ class CloudMqttTransport(Transport):
         except (TypeError, ValueError, KeyError, OverflowError):   # OverflowError: ids of Infinity
             _LOG.debug("cloud mqtt: bad message on %s", topic)
 
+    def _resolve_item_target(
+        self, did: str, siid: int | None, iid: int | None, iid_key: str, item: dict[str, Any]
+    ) -> tuple[str, int, int] | None:
+        raw_did = item.get("did")
+        if raw_did is None or raw_did == "":
+            item_did = did
+        elif isinstance(raw_did, (bool, list, dict)):
+            return None
+        else:
+            item_did = str(raw_did)
+        if item_did in self._excluded:
+            return None
+        raw_siid = item.get("siid")
+        raw_iid = item.get(iid_key)
+        return (
+            item_did,
+            self._parse_int(siid if raw_siid is None else raw_siid),
+            self._parse_int(iid if raw_iid is None else raw_iid),
+        )
+
     def _prop(self, did: str, siid: int | None, piid: int | None, params: Any) -> None:
         items = params if isinstance(params, list) else [params]
         for item in items:
             if not isinstance(item, dict) or "value" not in item:
                 continue
             try:
-                raw_did = item.get("did")
-                if raw_did is None or raw_did == "":
-                    item_did = did
-                elif isinstance(raw_did, (bool, list, dict)):
-                    continue
-                else:
-                    item_did = str(raw_did)
-                if item_did in self._excluded:
-                    continue
-                raw_siid = item.get("siid")
-                raw_piid = item.get("piid")
-                item_siid = self._parse_int(siid if raw_siid is None else raw_siid)
-                item_piid = self._parse_int(piid if raw_piid is None else raw_piid)
+                target = self._resolve_item_target(did, siid, piid, "piid", item)
             except (TypeError, ValueError, KeyError, OverflowError):
                 continue
+            if target is None:
+                continue
+            item_did, item_siid, item_piid = target
             self.bus.publish(topics.PROP, PropValue(
                 PropKey(item_did, item_siid, item_piid),
                 item["value"], source=self.kind))
@@ -370,21 +380,12 @@ class CloudMqttTransport(Transport):
             if not isinstance(item, dict):
                 continue
             try:
-                raw_did = item.get("did")
-                if raw_did is None or raw_did == "":
-                    ev_did = did
-                elif isinstance(raw_did, (bool, list, dict)):
-                    continue
-                else:
-                    ev_did = str(raw_did)
-                if ev_did in self._excluded:
-                    continue
-                raw_siid = item.get("siid")
-                raw_eiid = item.get("eiid")
-                ev_siid = self._parse_int(siid if raw_siid is None else raw_siid)
-                ev_eiid = self._parse_int(eiid if raw_eiid is None else raw_eiid)
+                target = self._resolve_item_target(did, siid, eiid, "eiid", item)
             except (TypeError, ValueError, KeyError, OverflowError):
                 continue
+            if target is None:
+                continue
+            ev_did, ev_siid, ev_eiid = target
             args = item.get("arguments", item.get("args", []))
             self.bus.publish(topics.EVENT, Event(
                 did=ev_did, siid=ev_siid, eiid=ev_eiid,

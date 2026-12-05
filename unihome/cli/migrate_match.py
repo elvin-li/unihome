@@ -343,12 +343,11 @@ def _score_entity_pair(
                 return (94.0 if same_domain else 56.0, f"claimed_{kind}")
 
     # 4. Service-level match (e.g. xiaomi_home _s_2 or xiaomi_miot <did>-2)
-    if sk == "service" and src_parsed["siid"] is not None:
-        if tgt_parsed["siid"] == src_parsed["siid"]:
-            if tk == "service":
-                return (98.0 if same_domain else 55.0, "exact_siid_service")
-            if same_domain:
-                return (85.0, "siid_domain_match")
+    if sk == "service" and src_parsed["siid"] is not None and tgt_parsed["siid"] == src_parsed["siid"]:
+        if tk == "service":
+            return (98.0 if same_domain else 55.0, "exact_siid_service")
+        if same_domain:
+            return (85.0, "siid_domain_match")
 
     # 5. Primary single-domain match (e.g. xiaomi_miio single light/vacuum/remote)
     if sk == "primary" and same_domain:

@@ -109,9 +109,7 @@ def coerce_entity(obj: Any) -> EntitySpec:
         raise EntityError(f"cannot build an entity from {type(obj).__name__}")
     if spec.component not in COMPONENTS:
         raise EntityError(f"unsupported component {spec.component!r}")
-    spec.object_id = _OBJ_RE.sub("_", str(spec.object_id).lower()).strip("_")
-    if not spec.object_id:
-        raise EntityError("object_id is required")
+    spec.object_id = norm_object_id(spec.object_id)
     if spec.component == "button":
         if spec.aiid is None or spec.siid is None:
             raise EntityError("button needs siid and aiid")
@@ -122,13 +120,23 @@ def coerce_entity(obj: Any) -> EntitySpec:
     return spec
 
 
-def _opt_key(k: Any) -> Any:
+def norm_object_id(raw: Any) -> str:
+    obj_id = _OBJ_RE.sub("_", str(raw).lower()).strip("_")
+    if not obj_id:
+        raise EntityError("object_id is required")
+    return obj_id
+
+
+def opt_key(k: Any) -> Any:
     if isinstance(k, str):
         try:
             return int(k)
         except ValueError:
             return k
     return k
+
+
+_opt_key = opt_key
 
 
 # ---- payload conversion ---------------------------------------------------

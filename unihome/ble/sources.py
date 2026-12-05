@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import re
@@ -163,10 +164,8 @@ class HaBluetoothSource:
 
         def _stop_all() -> None:
             for u in unsubs:
-                try:
+                with contextlib.suppress(Exception):
                     u()
-                except Exception:
-                    pass
 
         self._unsub = _stop_all
 

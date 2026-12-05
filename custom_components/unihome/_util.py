@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import inspect
 from collections.abc import Callable, Iterator, Mapping
@@ -32,10 +33,8 @@ async def close_obj(obj: Any) -> None:
     """Best-effort close of sync or async ``obj.close()``."""
     close = getattr(obj, "close", None)
     if callable(close):
-        try:
+        with contextlib.suppress(Exception):
             await maybe_await(close())
-        except Exception:
-            pass
 
 
 async def run_blocking(hass: Any, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
