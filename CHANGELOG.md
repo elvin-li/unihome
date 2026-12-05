@@ -5,6 +5,21 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.35] - 2026-12-05
+
+### Added
+
+* **Localized product names (`产品名`) across Import Filters, Device Info, and Customizes catalog**:
+  - Added bundled compressed product-name catalog (`unihome/core/customizes/data/product_names.json.gz`, synced via `scripts/sync_product_names.py`) covering 1,000+ Xiaomi/MIoT models, Xiaomi Gateway 3 models, and built-in ecosystems (`zhonghong.vrf.*`, `sgcc.*`, `csg.*`), plus on-demand Mi Home Baike caching (`unihome/core/customizes/product_names.py`, `runtime.py`).
+  - `Advanced → Import Filters → Models` (`filters.py`, `ws_panel.py`, `unihome-panel.js`) now displays human-readable product names with automatic suffix disambiguation (`Name (suffix)`) and hover tooltips showing raw technical model IDs, while preserving model IDs as filter storage keys.
+  - Updated `Customizes` loaded/market search (`catalog.py`, `ws_panel.py`), `BLE/Mesh Keys` (`unihome-panel.js`), `Device Info` (`device-view.js`, `device_payload.model_name`), and HA `DeviceInfo.model` to surface product names cleanly.
+
+### Improved & Fixed
+
+* **Zigbee door/window sensor 1-hour (`SILENCE_NO_HISTORY_S = 3600s`) stability follow-up**:
+  - Clarified and verified that the `0.1.32` 1-hour closed->open flip was triggered by `ReadScheduler.check_silence()` (`SILENCE_NO_HISTORY_S = 3600s` when `< 3` push events had been recorded) falling through `-4001` into `0.1.32`'s unscoped `lumi.*` `(2, 1)` cloud `updateTime > 90s` bug (resolved since `v0.1.33`/`v0.1.34`).
+  - Also bridged hourly `zigbee/send` `8.0.2008` battery voltage reports (`-> (3, 1)`) for MIoT-enabled `lumi.sensor_magnet*` / `lumi.magnet.*` sensors in `MqttBridge._handle_zigbee_item` (`mqtt_bridge.py`) and added explicit 3,600s silence + hourly `cmd="heartbeat"` regression coverage (`test_r29_v0135_product_names_and_magnet_1h.py`).
+
 ## [0.1.34] - 2026-12-05
 
 ### Fixed

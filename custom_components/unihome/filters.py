@@ -164,8 +164,13 @@ def preview(devices: Iterable[Any], f: Mapping[str, Any]) -> dict[str, Any]:
             "included_dids": sorted(keep)}
 
 
-def choices(devices: Iterable[Any]) -> dict[str, Any]:
-    """What the panel offers in each picker, with device counts."""
+def choices(
+    devices: Iterable[Any],
+    *,
+    model_names: Mapping[str, str] | None = None,
+    lang: str = "zh",
+) -> dict[str, Any]:
+    """What the panel offers in each picker, with device counts and localized product names."""
     counts: dict[str, dict[str, int]] = {k: {} for k in ("home", "rooms", "connection", "models")}
     rows = []
     for d in devices:
@@ -180,8 +185,16 @@ def choices(devices: Iterable[Any]) -> dict[str, Any]:
     def lst(k: str) -> list[dict[str, Any]]:
         return [{"value": v, "count": n} for v, n in sorted(counts[k].items())]
 
+    if model_names is not None:
+        mnames = {k: v for k, v in model_names.items() if isinstance(k, str) and isinstance(v, str) and v}
+    else:
+        from unihome.core.customizes.product_names import disambiguate_model_names
+
+        mnames = disambiguate_model_names(counts["models"].keys(), lang=lang)
+
     return {"homes": lst("home"), "rooms": lst("rooms"), "connection": lst("connection"),
-            "models": lst("models"), "devices": sorted(rows, key=lambda x: (x["home"], x["room"], x["name"]))}
+            "models": lst("models"), "model_names": mnames,
+            "devices": sorted(rows, key=lambda x: (x["home"], x["room"], x["name"]))}
 
 
 __all__ = ["CATEGORIES", "DEFAULT_FILTERS", "FilterError", "choices", "default_filters", "facts",

@@ -424,10 +424,14 @@ class MqttBridge:
                     self._emit_prop(PropValue(PropKey(pv.key.did, 2, 2), pv.value, source=pv.source))
                 elif tup == batt_lumi:
                     self._emit_prop(PropValue(PropKey(pv.key.did, 3, 1), pv.value, source=pv.source))
-            elif is_miot_magnet and pv.value is not None and (pv.key.siid, pv.key.piid) == motion_lumi:
-                # Legacy lumi 3.1.85: 1/True = open, 0/False = closed.
-                # MIoT magnet-sensor 2.1 (contact-state): True = closed, False = open.
-                self._emit_prop(PropValue(PropKey(pv.key.did, 2, 1), not bool(pv.value), source=pv.source))
+            elif is_miot_magnet and pv.value is not None:
+                tup = (pv.key.siid, pv.key.piid)
+                if tup == motion_lumi:
+                    # Legacy lumi 3.1.85: 1/True = open, 0/False = closed.
+                    # MIoT magnet-sensor 2.1 (contact-state): True = closed, False = open.
+                    self._emit_prop(PropValue(PropKey(pv.key.did, 2, 1), not bool(pv.value), source=pv.source))
+                elif tup == batt_lumi:
+                    self._emit_prop(PropValue(PropKey(pv.key.did, 3, 1), pv.value, source=pv.source))
             if rev_miot and pv.value is not None:
                 for m_siid, m_piid, mode in rev_miot.get((pv.key.siid, pv.key.piid), ()):
                     self._emit_prop(PropValue(

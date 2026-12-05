@@ -144,7 +144,15 @@ def _filters_body(rt: Any, f: dict[str, Any]) -> dict[str, Any]:
     from . import filters as flt
 
     devs = list(rt.hub.devices.values())
-    return {"filters": f, "choices": flt.choices(devs), "preview": flt.preview(devs, f)}
+    mnames_fn = getattr(rt, "model_names_map", None)
+    mnames = mnames_fn(d.model for d in devs if getattr(d, "model", None)) if callable(mnames_fn) else None
+    lang_fn = getattr(rt, "_ui_lang", None)
+    lang = lang_fn() if callable(lang_fn) else "zh"
+    return {
+        "filters": f,
+        "choices": flt.choices(devs, model_names=mnames, lang=lang),
+        "preview": flt.preview(devs, f),
+    }
 
 
 @websocket_api.websocket_command({vol.Required("type"): "unihome/filters_get"})
@@ -292,6 +300,7 @@ async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> 
         return
     shipped_models = set(summary["models"])
     user_prefixes = {k.partition(":")[0] for k in user}
+    pname_fn = getattr(rt, "product_name", None)
     by_model: dict[str, dict[str, Any]] = {}
     for _did, info in rt.hub.devices.items():
         model = str(getattr(info, "model", "") or "")
@@ -299,9 +308,10 @@ async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> 
             continue
         rec = by_model.get(model)
         if rec is None:
+            pname = pname_fn(model) if callable(pname_fn) else ""
             rec = by_model[model] = {
                 "model": model,
-                "name": str(getattr(info, "name", "") or model),
+                "name": pname or str(getattr(info, "name", "") or model),
                 "count": 0,
                 "spec_url": spec_page_url(model, getattr(info, "urn", None)) or f"https://home.miot-spec.com/spec/{model}",
                 "has_shipped": model in shipped_models or cz.has_model(model),
@@ -337,6 +347,7 @@ async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict) 
     limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 60
     limit = max(1, min(limit, 200))
     opt_user = dict(rt.option("customizes") or {})
+    pname_fn = getattr(rt, "product_name", None)
     loaded: dict[str, dict[str, Any]] = {}
     for _did, info in rt.hub.devices.items():
         model = str(getattr(info, "model", "") or "")
@@ -344,7 +355,8 @@ async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict) 
             continue
         rec = loaded.get(model)
         if rec is None:
-            rec = loaded[model] = {"count": 0, "name": str(getattr(info, "name", "") or model)}
+            pname = pname_fn(model) if callable(pname_fn) else ""
+            rec = loaded[model] = {"count": 0, "name": pname or str(getattr(info, "name", "") or model)}
         rec["count"] += 1
 
     def _search() -> dict[str, Any]:

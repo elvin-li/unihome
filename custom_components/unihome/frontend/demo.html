@@ -176,7 +176,7 @@ const push = (event, data) => subs.forEach((cb) => cb({ event, data }));
 let filters = { homes: [], rooms: { mode: "exclude", items: [] }, connection: { mode: "exclude", items: [] }, models: { mode: "exclude", items: [] }, devices: { mode: "exclude", items: [] }, logic: "or" };
 const fltPreview = (f) => { const keep = DEVICES.filter((d) => !(f.homes?.length && !f.homes.includes(d.home)) && !(f.devices.items || []).includes(d.did) && !(f.rooms.mode === "exclude" && (f.rooms.items || []).includes(d.room))); return { total: DEVICES.length, included: keep.length, excluded: DEVICES.length - keep.length, included_dids: keep.map((d) => d.did) }; };
 const fltChoices = () => { const cnt = (k) => { const m = {}; for (const d of DEVICES) if (d[k]) m[d[k]] = (m[d[k]] || 0) + 1; return Object.entries(m).map(([value, count]) => ({ value, count })); };
-  return { homes: cnt("home"), rooms: cnt("room"), connection: cnt("protocol"), models: cnt("model"), devices: DEVICES.map((d) => ({ did: d.did, name: d.name, model: d.model, room: d.room || "", home: d.home || "", connection: d.protocol })) }; };
+  return { homes: cnt("home"), rooms: cnt("room"), connection: cnt("protocol"), models: cnt("model"), model_names: { "xiaomi.light.ceiling1": "米家LED吸顶灯", "lumi.plug.v1": "米家智能插座（Zigbee版）", "xiaomi.airpurifier.mb3": "米家空气净化器3", "xiaomi.vacuum.b108cn": "米家扫拖机器人", "lumi.sensor_ht.v1": "米家温湿度传感器" }, devices: DEVICES.map((d) => ({ did: d.did, name: d.name, model: d.model, room: d.room || "", home: d.home || "", connection: d.protocol })) }; };
 
 // AI page (fake: no model is ever called; the plan is canned)
 const AI = { enabled: true, actions_enabled: true, steward: false, model: "", allowed: [], rules: [], pending: [], audit: [], batch: 0, plans: {} };

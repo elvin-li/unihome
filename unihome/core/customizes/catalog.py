@@ -54,20 +54,34 @@ load_market_index.cache_clear = _load_market_index_cached.cache_clear  # type: i
 
 def clear_market_index_cache() -> None:
     """Release the cached bundled market index to reclaim memory when idle."""
+    from .product_names import clear_product_names_cache
+
     with _INDEX_LOCK:
         _load_market_index_cached.cache_clear()
         _market_search_rows.cache_clear()
+    clear_product_names_cache()
 
 
 @lru_cache(maxsize=1)
-def _market_search_rows() -> tuple[tuple[str, str, str, str, str], ...]:
-    """Precompute lowercase search fields ``(model, m_low, urn, cat, hay_base)``."""
+def _market_search_rows() -> tuple[tuple[str, str, str, str, str, str], ...]:
+    """Precompute lowercase search fields ``(model, m_low, urn, cat, hay_base, pname)``."""
+    from .product_names import load_product_names
+
     market_models, _ = load_market_index()
-    rows: list[tuple[str, str, str, str, str]] = []
+    zh_map, en_map = load_product_names()
+    rows: list[tuple[str, str, str, str, str, str]] = []
     for model, urn in market_models.items():
         m_low = model.lower()
         cat = _category_from_urn(urn)
-        rows.append((model, m_low, urn, cat, f"{m_low} {cat.lower()}"))
+        pn_zh = zh_map.get(model) or ""
+        pn_en = en_map.get(model) or ""
+        pname = pn_zh or pn_en
+        parts = [m_low, cat.lower()]
+        if pn_zh:
+            parts.append(pn_zh.lower())
+        if pn_en and pn_en.lower() != pn_zh.lower():
+            parts.append(pn_en.lower())
+        rows.append((model, m_low, urn, cat, " ".join(parts), pname))
     return tuple(rows)
 
 
@@ -113,6 +127,8 @@ def search_market_models(
     loaded_map = loaded or {}
     loaded_keys = {str(m) for m in loaded_map if m}
 
+    from .product_names import load_product_names
+
     extras = (shipped_set | user_set | loaded_keys) - market_models.keys()
     q = (query or "").strip()
     q_low = q.lower()
@@ -122,21 +138,37 @@ def search_market_models(
     has_q = bool(q_low)
     get_loaded = loaded_map.get if loaded_map else None
 
-    extra_rows = ((m, m.lower(), "", "", m.lower()) for m in extras)
+    if extras:
+        zh_map, en_map = load_product_names()
+        extra_rows = tuple(
+            (
+                m,
+                m.lower(),
+                "",
+                "",
+                " ".join(
+                    p for p in (m.lower(), (zh_map.get(m) or "").lower(), (en_map.get(m) or "").lower()) if p
+                ),
+                zh_map.get(m) or en_map.get(m) or "",
+            )
+            for m in extras
+        )
+    else:
+        extra_rows = ()
     candidates: list[
         tuple[int, str, str, str, str, bool, bool, int, str]
     ] = []
-    for model, m_low, urn, cat, hay_base in itertools.chain(_market_search_rows(), extra_rows):
+    for model, m_low, urn, cat, hay_base, pname in itertools.chain(_market_search_rows(), extra_rows):
         loc = get_loaded(model) if get_loaded is not None else None
         if loc:
             loaded_count = int(loc.get("count") or 0)
-            loaded_name = str(loc.get("name") or "")
+            loaded_name = str(loc.get("name") or "") or pname
         else:
             loaded_count = 0
-            loaded_name = ""
+            loaded_name = pname
 
         if tokens:
-            hay = f"{hay_base} {loaded_name.lower()}" if loaded_name else hay_base
+            hay = f"{hay_base} {loaded_name.lower()}" if loaded_name and loaded_name != pname else hay_base
             if single_tok is not None:
                 if single_tok not in hay:
                     continue

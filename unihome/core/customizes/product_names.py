@@ -1,0 +1,198 @@
+"""Bundled and on-demand Mi Home product names (``model -> human product name``)."""
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import logging
+import threading
+import urllib.parse
+from collections.abc import Iterable, Mapping
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+_LOG = logging.getLogger(__name__)
+
+PRODUCT_NAMES_FILE = Path(__file__).with_name("data") / "product_names.json.gz"
+_LOCK = threading.RLock()
+
+BAIKE_URL_TEMPLATE = "https://home.mi.com/cgi-op/api/v1/baike/v2/product?model={model}"
+
+BUILTIN_NAMES: dict[str, tuple[str, str]] = {
+    "zhonghong.vrf.indoor": ("中弘中央空调内机", "Zhonghong VRF Indoor Unit"),
+    "zhonghong.vrf.gateway": ("中弘中央空调网关", "Zhonghong VRF Gateway"),
+    "sgcc.electricity.account": ("国家电网户号", "SGCC Electricity Account"),
+    "csg.electricity.account": ("南方电网户号", "CSG Electricity Account"),
+}
+
+_SKIP_PREFIXES = (
+    "zhonghong.",
+    "sgcc.",
+    "csg.",
+    "haier.",
+    "esphome.",
+    "fake.",
+    "test.",
+    "toy.",
+    "miot.ble.",
+    "xiaomi.pdid.",
+)
+
+
+@lru_cache(maxsize=1)
+def _load_product_names_cached() -> tuple[dict[str, str], dict[str, str]]:
+    zh: dict[str, str] = {m: pair[0] for m, pair in BUILTIN_NAMES.items() if pair[0]}
+    en: dict[str, str] = {m: pair[1] for m, pair in BUILTIN_NAMES.items() if pair[1]}
+    try:
+        with gzip.open(PRODUCT_NAMES_FILE, "rt", encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return zh, en
+    except (OSError, ValueError) as exc:
+        _LOG.warning("unreadable bundled product names %s: %s", PRODUCT_NAMES_FILE.name, type(exc).__name__)
+        return zh, en
+    if not isinstance(doc, dict):
+        return zh, en
+    raw_zh = doc.get("zh")
+    if isinstance(raw_zh, dict):
+        for k, v in raw_zh.items():
+            if isinstance(k, str) and isinstance(v, str) and v.strip():
+                zh[k] = v.strip()
+    raw_en = doc.get("en")
+    if isinstance(raw_en, dict):
+        for k, v in raw_en.items():
+            if isinstance(k, str) and isinstance(v, str) and v.strip():
+                en[k] = v.strip()
+    return zh, en
+
+
+def load_product_names() -> tuple[dict[str, str], dict[str, str]]:
+    """Thread-safe cached loader returning ``(zh_map, en_map)``."""
+    with _LOCK:
+        return _load_product_names_cached()
+
+
+load_product_names.cache_info = _load_product_names_cached.cache_info  # type: ignore[attr-defined]
+load_product_names.cache_clear = _load_product_names_cached.cache_clear  # type: ignore[attr-defined]
+
+
+def clear_product_names_cache() -> None:
+    """Release the cached product-name tables."""
+    with _LOCK:
+        _load_product_names_cached.cache_clear()
+
+
+def product_name(
+    model: str | None,
+    *,
+    lang: str = "zh",
+    extra: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve human-readable product name for *model*, or ``""`` when unknown."""
+    m = (model or "").strip()
+    if not m:
+        return ""
+    if extra is not None:
+        ev = extra.get(m)
+        if isinstance(ev, str):
+            ev_s = ev.strip()
+            if ev_s:
+                return ev_s
+    zh_map, en_map = load_product_names()
+    if str(lang or "zh").strip().lower().startswith("zh"):
+        return zh_map.get(m) or en_map.get(m) or ""
+    return en_map.get(m) or zh_map.get(m) or ""
+
+
+def disambiguate_model_names(
+    models: Iterable[str],
+    *,
+    lang: str = "zh",
+    extra: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return ``{model: display_name}`` with short suffixes when 2+ models share a name."""
+    distinct = sorted({str(m).strip() for m in models if isinstance(m, str) and m.strip()})
+    resolved: dict[str, str] = {}
+    counts: dict[str, int] = {}
+    for m in distinct:
+        nm = product_name(m, lang=lang, extra=extra)
+        if not nm:
+            continue
+        resolved[m] = nm
+        k = nm.lower()
+        counts[k] = counts.get(k, 0) + 1
+    if not resolved or all(c == 1 for c in counts.values()):
+        return resolved
+
+    out: dict[str, str] = {}
+    suffix_counts: dict[tuple[str, str], int] = {}
+    for m, nm in resolved.items():
+        if counts[nm.lower()] > 1:
+            suf = m.rsplit(".", 1)[-1]
+            key = (nm.lower(), suf.lower())
+            suffix_counts[key] = suffix_counts.get(key, 0) + 1
+    for m, nm in resolved.items():
+        if counts[nm.lower()] > 1:
+            suf = m.rsplit(".", 1)[-1]
+            tag = suf if suffix_counts.get((nm.lower(), suf.lower()), 0) == 1 and suf != m else m
+            out[m] = f"{nm} ({tag})"
+        else:
+            out[m] = nm
+    return out
+
+
+def is_queryable_miot_model(model: str | None) -> bool:
+    """True when *model* is a MIoT model string safe/useful to query on Xiaomi Baike."""
+    m = (model or "").strip()
+    if not m or "." not in m:
+        return False
+    if any(ch in m for ch in "*?[] \t\r\n"):
+        return False
+    return not m.lower().startswith(_SKIP_PREFIXES)
+
+
+async def async_fetch_product_names(
+    session: Any,
+    models: Iterable[str],
+    *,
+    timeout: float = 4.0,
+) -> dict[str, str]:
+    """Query Xiaomi Baike for unknown models; returns ``{model: name_or_empty}``.
+
+    HTTP 200 replies without a product name map to ``""`` (safe negative cache);
+    network errors or non-200 replies are omitted so later startups can retry.
+    """
+    targets = sorted({str(m).strip() for m in models if is_queryable_miot_model(m)})
+    if not targets or session is None:
+        return {}
+
+    try:
+        import aiohttp
+
+        req_timeout: Any = aiohttp.ClientTimeout(total=timeout)
+    except Exception:
+        req_timeout = timeout
+
+    sem = asyncio.Semaphore(6)
+    out: dict[str, str] = {}
+
+    async def _one(m: str) -> None:
+        url = BAIKE_URL_TEMPLATE.format(model=urllib.parse.quote(m, safe="._-"))
+        async with sem:
+            try:
+                async with session.get(url, timeout=req_timeout) as resp:
+                    if getattr(resp, "status", 0) != 200:
+                        return
+                    body = await resp.json(content_type=None)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return
+        if isinstance(body, dict) and body.get("code") in (0, None):
+            data = body.get("data")
+            name = str(data.get("name") or "").strip() if isinstance(data, dict) else ""
+            out[m] = name
+
+    await asyncio.gather(*(_one(m) for m in targets))
+    return out

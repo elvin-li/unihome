@@ -137,10 +137,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         spec_loader = data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass)
         from . import runtime as rt_mod
 
-        if rt_mod._INTEGRATION_VERSION is None:
-            exec_job = getattr(hass, "async_add_executor_job", None)
-            if callable(exec_job):
-                await exec_job(rt_mod.integration_version)
+        exec_job = getattr(hass, "async_add_executor_job", None)
+        if rt_mod._INTEGRATION_VERSION is None and callable(exec_job):
+            await exec_job(rt_mod.integration_version)
+        if callable(exec_job):
+            from unihome.core.customizes.product_names import load_product_names
+
+            await exec_job(load_product_names)
         try:
             config_dir = getattr(getattr(hass, "config", None), "config_dir", None)
             providers = sa.make_providers(account=account, options=options, spec_loader=spec_loader,

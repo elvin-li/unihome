@@ -182,6 +182,9 @@ class UniHomeRuntime:
         self._cloud_stat_handle: asyncio.TimerHandle | None = None
         self._cloud_stats: dict[str, dict[str, Any]] = {}
         self._cloud_stat_specs: dict[str, tuple[str, str, float]] = {}
+        self._product_names: dict[str, str] = {}
+        self._product_names_loaded: bool = False
+        self._product_names_warming: bool = False
         self._stopped = False
         self._initial_sync_done = False
         self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
@@ -292,6 +295,8 @@ class UniHomeRuntime:
         self.sgcc.start()
         self._start_seed_load()
         self._spawn(self.notices.async_start())
+        if self.account is not None:
+            self._spawn(self._async_warm_product_names())
         if self.is_esphome_enabled():
             self._spawn(self._async_start_esphome())
 
@@ -331,6 +336,80 @@ class UniHomeRuntime:
                     return 0
             return 0
         return await self._run_seed_load()
+
+    def _ui_lang(self) -> str:
+        return str(getattr(getattr(self.hass, "config", None), "language", "") or "zh")
+
+    def product_name(self, model: str | None, *, lang: str | None = None) -> str:
+        if not model:
+            return ""
+        from unihome.core.customizes.product_names import product_name as _pname
+
+        return _pname(model, lang=lang or self._ui_lang(), extra=self._product_names)
+
+    def model_names_map(self, models: Iterable[str], *, lang: str | None = None) -> dict[str, str]:
+        from unihome.core.customizes.product_names import disambiguate_model_names
+
+        return disambiguate_model_names(models, lang=lang or self._ui_lang(), extra=self._product_names)
+
+    async def _async_warm_product_names(self) -> None:
+        if self.account is None or getattr(self, "_stopped", False) or getattr(self, "hass", None) is None:
+            return
+        if self._product_names_warming:
+            return
+        self._product_names_warming = True
+        try:
+            from homeassistant.helpers import aiohttp_client
+            from homeassistant.helpers.storage import Store
+            from unihome.core.customizes.product_names import (
+                async_fetch_product_names,
+                is_queryable_miot_model,
+                load_product_names,
+            )
+
+            store = Store(self.hass, 1, f"{DOMAIN}.product_names")
+            if not self._product_names_loaded:
+                try:
+                    raw = await store.async_load()
+                    if isinstance(raw, Mapping):
+                        for k, v in raw.items():
+                            if isinstance(k, str) and isinstance(v, str):
+                                self._product_names.setdefault(k, v)
+                except Exception:
+                    pass
+                self._product_names_loaded = True
+
+            zh_map, _en_map = await _util.run_blocking(self.hass, load_product_names)
+            missing = sorted({
+                str(d.model).strip()
+                for d in self.hub.devices.values()
+                if getattr(d, "model", None)
+                and is_queryable_miot_model(d.model)
+                and str(d.model).strip() not in zh_map
+                and str(d.model).strip() not in self._product_names
+            })
+            if not missing:
+                return
+            session = aiohttp_client.async_get_clientsession(self.hass)
+            fetched = await async_fetch_product_names(session, missing)
+            if not fetched or getattr(self, "_stopped", False):
+                return
+            self._product_names.update(fetched)
+            try:
+                await store.async_save(self._product_names)
+            except Exception:
+                pass
+            named_models = {m for m, nm in fetched.items() if nm}
+            if named_models:
+                for d in list(self.hub.devices.values()):
+                    if d.model in named_models and d.did not in self.excluded:
+                        self.async_register_device(d)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            _LOG.debug("product name warm failed: %s", type(err).__name__)
+        finally:
+            self._product_names_warming = False
 
     async def _async_start_esphome(self) -> None:
         if not self.is_esphome_enabled():
@@ -1541,6 +1620,17 @@ class UniHomeRuntime:
             self.hass.loop.call_soon(self._retry_pin, info.did)
         if getattr(self, "_initial_sync_done", True):
             self._spawn(self.async_add_device(info.did))
+        if (
+            self.account is not None
+            and not self._product_names_warming
+            and getattr(info, "model", None)
+            and str(info.model).strip() not in self._product_names
+        ):
+            from unihome.core.customizes.product_names import is_queryable_miot_model, load_product_names
+
+            m_str = str(info.model).strip()
+            if is_queryable_miot_model(m_str) and m_str not in load_product_names()[0]:
+                self._spawn(self._async_warm_product_names())
         self._notify(info.did, "device", None)
 
     def subscribe(self, did: str, cb: DeviceCb) -> Callable[[], None]:
@@ -2322,10 +2412,12 @@ class UniHomeRuntime:
                 chosen_kind = "ble"
                 chosen_p50 = 0.0
                 promoted_ble = True
+        pname = self.product_name(info.model)
         row: dict[str, Any] = {
             "did": did,
             "name": dev_name,
             "model": info.model,
+            **({"model_name": pname} if pname else {}),
             "room": dev_room,
             **({"home": dev_home} if dev_home else {}),
             "protocol": info.protocol,
@@ -2566,10 +2658,12 @@ class UniHomeRuntime:
 
         raw_mfg = (getattr(info, "extra", None) or {}).get("manufacturer")
         mfg = str(raw_mfg).strip() if raw_mfg and str(raw_mfg).strip() else manufacturer(info.model)
+        pname = self.product_name(info.model)
+        dev_model = f"{pname} ({info.model})" if pname and info.model and pname != info.model else (info.model or None)
         kw: dict[str, Any] = {
             "identifiers": {(DOMAIN, info.did)},
             "name": info.name or info.model or info.did,
-            "model": info.model or None,
+            "model": dev_model,
             "manufacturer": mfg,
             "configuration_url": _CONFIGURATION_URL,
         }
@@ -2647,7 +2741,12 @@ class UniHomeRuntime:
                 and not is_placeholder_model(existing.model)
                 and is_placeholder_model(info.model)
             ):
-                info.model = existing.model
+                ex_m = existing.model
+                if ex_m.endswith(")") and " (" in ex_m:
+                    inner = ex_m.rsplit(" (", 1)[-1][:-1].strip()
+                    if "." in inner and " " not in inner:
+                        ex_m = inner
+                info.model = ex_m
         kw = self._device_info_kwargs(info, _seen=_seen)
         kw.pop("suggested_area", None)
         dev = dev_reg.async_get_or_create(config_entry_id=self.entry.entry_id, **kw)
