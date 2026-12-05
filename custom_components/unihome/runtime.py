@@ -237,6 +237,9 @@ class UniHomeRuntime:
     _cloud_stat_handle: asyncio.TimerHandle | None = None
     _cloud_stats: dict[str, dict[str, Any]] | None = None
     _cloud_stat_specs: dict[str, tuple[str, str, float]] | None = None
+    _product_names: dict[str, str] | None = None
+    _product_names_loaded: bool = False
+    _product_names_warming: bool = False
 
     def option(self, key: str, default: Any = None) -> Any:
         """``self.options.get(key, default)`` from the cached merged view. Containers come back
@@ -345,12 +348,12 @@ class UniHomeRuntime:
             return ""
         from unihome.core.customizes.product_names import product_name as _pname
 
-        return _pname(model, lang=lang or self._ui_lang(), extra=self._product_names)
+        return _pname(model, lang=lang or self._ui_lang(), extra=getattr(self, "_product_names", None))
 
     def model_names_map(self, models: Iterable[str], *, lang: str | None = None) -> dict[str, str]:
         from unihome.core.customizes.product_names import disambiguate_model_names
 
-        return disambiguate_model_names(models, lang=lang or self._ui_lang(), extra=self._product_names)
+        return disambiguate_model_names(models, lang=lang or self._ui_lang(), extra=getattr(self, "_product_names", None))
 
     async def _async_warm_product_names(self) -> None:
         if self.account is None or getattr(self, "_stopped", False) or getattr(self, "hass", None) is None:
@@ -367,6 +370,8 @@ class UniHomeRuntime:
                 load_product_names,
             )
 
+            if getattr(self, "_product_names", None) is None:
+                self._product_names = {}
             store = Store(self.hass, 1, f"{DOMAIN}.product_names")
             if not self._product_names_loaded:
                 try:
