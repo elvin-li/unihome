@@ -55,7 +55,7 @@ _REFRESH_RETRY_MIN = 0.5   # s, first retry of a failed devListChange re-read
 _REFRESH_RETRY_MAX = 30.0
 
 
-@dataclass
+@dataclass(slots=True)
 class CentralMipsConfig:
     """Every field has a default; an empty dict is a working config.
 
@@ -460,7 +460,8 @@ class CentralMipsTransport(Transport):
             cand_client = MqttClient(
                 self.client_id, keepalive=self.keepalive,
                 on_message=self._on_message, on_close=self._on_close,
-                on_ping=self._on_ping_rtt, ping_tick=15.0,
+                on_ping=self._on_ping_rtt,
+                ping_tick=max(15.0, self.keepalive / 2) if self.keepalive else 15.0,
                 ack_timeout=self.request_timeout, version=P.MQTT_VERSION,
             )
             try:

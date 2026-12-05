@@ -114,30 +114,48 @@ class UniHomeSgccSensor(SensorEntity):
         if self._metric == "last_day_usage":
             date = rec.get("last_day_date")
             return {"last_day_date": date} if date is not None else None
+        history = list(rec.get("monthly_history") or ())
         if self._metric == "month_usage":
-            return {
+            attrs = {
                 k: month.get(k)
-                for k in ("month", "days_covered", "projected_usage", "period_usage")
+                for k in ("month", "days_covered", "projected_usage", "period_usage", "year_usage")
                 if month.get(k) is not None
             }
+            if history:
+                attrs["monthly_history"] = history
+                attrs["monthly_usage"] = {
+                    h["month"]: h["usage"] for h in history if h.get("month") and h.get("usage") is not None
+                }
+            return attrs
         if self._metric == "month_cost":
-            return {
+            attrs = {
                 k: month.get(k)
-                for k in ("month", "avg_price", "projected_cost", "period_cost")
+                for k in ("month", "avg_price", "projected_cost", "period_cost", "year_usage")
                 if month.get(k) is not None
             }
+            if history:
+                attrs["monthly_history"] = history
+                attrs["monthly_cost"] = {
+                    h["month"]: h["cost"] for h in history if h.get("month") and h.get("cost") is not None
+                }
+            return attrs
         if self._metric == "month_estimate":
             return {
                 k: month.get(k)
-                for k in ("month", "projected_cost")
+                for k in ("month", "projected_cost", "projected_usage")
                 if month.get(k) is not None
             }
         if self._metric == "tier":
-            return {
+            attrs = {
                 k: month.get(k)
-                for k in ("tier", "tier_limit", "to_next_tier", "tariff", "prices")
+                for k in ("tier", "tier_limit", "to_next_tier", "tariff", "prices", "annual_tier", "year_usage")
                 if month.get(k) is not None
             }
+            prices = month.get("prices") or {}
+            for cn, en in (("尖", "tip_price"), ("峰", "peak_price"), ("平", "flat_price"), ("谷", "valley_price")):
+                if prices.get(cn) is not None:
+                    attrs[en] = prices[cn]
+            return attrs
         return None
 
     @callback

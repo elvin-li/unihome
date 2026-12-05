@@ -307,9 +307,13 @@ class SgccHub:
 
                 bal = parse_balance(api.balance(acct), uid)
                 months: list[dict[str, Any]] = []
-                for year in (today.year - 1, today.year):
-                    mb = api.month_bills(acct, year)
-                    months.extend(parse_month_rows(mb.get("mothEleList")))
+                for year in (today.year - 2, today.year - 1, today.year):
+                    try:
+                        mb = api.month_bills(acct, year)
+                        months.extend(parse_month_rows(mb.get("mothEleList")))
+                    except Exception:
+                        if year >= today.year - 1:
+                            raise
 
                 raw_daily: list[dict[str, Any]] = []
                 for s, e in _year_spans(since, yesterday):
@@ -339,7 +343,7 @@ class SgccHub:
         series_list: list[dict[str, Any]] = []
         for uid in account_ids:
             snap = self._store.account_snapshot(uid)
-            base_tariff = select_tariff(snap["meta"], snap["months"], override=override)
+            base_tariff = select_tariff(snap["meta"], snap["months"], override=override, daily=snap["daily"])
             tariff, _rep = calibrate(base_tariff, snap["daily"], snap["months"])
             costs = daily_costs(tariff, snap["daily"], snap["months"])
             series_list.extend(build_all_account_statistics(uid, snap["daily"], costs, tz_suffix=tz_suffix))
@@ -448,9 +452,24 @@ class SgccHub:
 
     def _build_account_record(self, uid: str, override: str) -> dict[str, Any]:
         snap = self._store.account_snapshot(uid)
-        base_t = select_tariff(snap["meta"], snap["months"], override=override)
+        base_t = select_tariff(snap["meta"], snap["months"], override=override, daily=snap["daily"])
         tariff, _rep = calibrate(base_t, snap["daily"], snap["months"])
-        ms = month_status(tariff, snap["daily"])
+        ms = month_status(tariff, snap["daily"], months=snap["months"])
+        monthly_history = []
+        for m in snap["months"][-24:]:
+            mon = m.get("month")
+            if not mon:
+                continue
+            u = m.get("total_usage")
+            c = m.get("total_charge")
+            monthly_history.append({
+                "month": mon,
+                "usage": round(float(u), 2) if isinstance(u, (int, float)) else None,
+                "cost": round(float(c), 2) if isinstance(c, (int, float)) else None,
+                "avg_price": round(float(c) / float(u), 4)
+                if isinstance(u, (int, float)) and isinstance(c, (int, float)) and float(u) > 0
+                else None,
+            })
         bal = dict(snap["balance"] or {})
         latest_day = snap["daily"][-1] if snap["daily"] else {}
         try:
@@ -481,6 +500,7 @@ class SgccHub:
             "last_day_usage": latest_day.get("total_usage"),
             "last_day_date": latest_day.get("date"),
             "month": ms,
+            "monthly_history": monthly_history,
             "price_table": price_table(tariff),
             "synced_at": snap["synced_at"],
         }
@@ -513,6 +533,7 @@ class SgccHub:
                 "last_day_usage": rec["last_day_usage"],
                 "last_day_date": rec["last_day_date"],
                 "month": rec["month"],
+                "monthly_history": rec["monthly_history"],
                 "price_table": rec["price_table"],
                 "synced_at": rec["synced_at"],
             })

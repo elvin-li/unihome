@@ -6,11 +6,9 @@ variables override file values at load time and are never written back.
 """
 from __future__ import annotations
 
-import copy
 import json
 import os
 import re
-import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,8 +24,8 @@ class ConfigError(ValueError):
     """Raised for any invalid configuration; message never contains secrets."""
 
 
-_NODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_PREFIX_RE = re.compile(r"^[A-Za-z0-9_/-]{1,64}$")
+_NODE_RE: re.Pattern[str] | None = None
+_PREFIX_RE: re.Pattern[str] | None = None
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 LANGUAGES = ("zh", "en")
 
@@ -159,6 +157,9 @@ def _parse_mqtt(m: Mapping[str, Any]) -> MqttConfig:
         c.discovery_prefix = _str(m["discovery_prefix"], "mqtt.discovery_prefix").strip("/")
     if "base_topic" in m:
         c.base_topic = _str(m["base_topic"], "mqtt.base_topic").strip("/")
+    global _PREFIX_RE
+    if _PREFIX_RE is None:
+        _PREFIX_RE = re.compile(r"^[A-Za-z0-9_/-]{1,64}$")
     for name in ("discovery_prefix", "base_topic"):
         if not _PREFIX_RE.match(getattr(c, name)):
             raise ConfigError(f"mqtt.{name} has invalid characters")
@@ -253,6 +254,9 @@ def parse_config(data: Mapping[str, Any] | None, env: Mapping[str, str] | None =
     if "initial_refresh" in m:
         cfg.initial_refresh = _bool(m["initial_refresh"], "initial_refresh")
     _apply_env(cfg, os.environ if env is None else env)
+    global _NODE_RE
+    if _NODE_RE is None:
+        _NODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
     if not _NODE_RE.match(cfg.node_id):
         raise ConfigError("node_id must match [A-Za-z0-9_-]{1,64}")
     if cfg.log_level not in LOG_LEVELS:
@@ -304,6 +308,8 @@ def default_path(env: Mapping[str, str] | None = None) -> Path:
 
 def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
     """Merge ``patch`` into a copy of ``base``. ``None`` deletes a key. Lists replace."""
+    import copy
+
     out = copy.deepcopy(base)
     for k, v in patch.items():
         if v is None:
@@ -315,12 +321,16 @@ def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any
     return out
 
 
-_SECRET_KEY = re.compile(
-    r"token|secret|pass|key|cert|cookie|ssecurity|credential|private|signature", re.I)
+_SECRET_KEY: re.Pattern[str] | None = None
 _ID_KEYS = ("did", "id", "mac", "host", "name")
 
 
 def _is_secret_key(key: Any) -> bool:
+    global _SECRET_KEY
+    if _SECRET_KEY is None:
+        _SECRET_KEY = re.compile(
+            r"token|secret|pass|key|cert|cookie|ssecurity|credential|private|signature", re.I
+        )
     return bool(_SECRET_KEY.search(str(key)))
 
 
@@ -363,6 +373,8 @@ def _strip_masked(patch: Any, base: Any = None) -> Any:
         b = base if isinstance(base, Mapping) else {}
         return {k: _strip_masked(v, b.get(k)) for k, v in patch.items() if v != SECRET_MASK}
     if isinstance(patch, list):
+        import copy
+
         b = base if isinstance(base, list) else []
         out = []
         for i, item in enumerate(patch):
@@ -381,6 +393,8 @@ def _strip_masked(patch: Any, base: Any = None) -> Any:
 
 def _restore(item: Mapping[str, Any], src: Any) -> dict[str, Any]:
     """Like _strip_masked for a list element, but put back stored secrets."""
+    import copy
+
     srcm = src if isinstance(src, Mapping) else {}
     out: dict[str, Any] = {}
     for k, v in item.items():
@@ -397,6 +411,8 @@ def _restore(item: Mapping[str, Any], src: Any) -> dict[str, Any]:
 
 class ConfigStore:
     """Owns ``raw`` (what is on disk) and the parsed :class:`Config` (raw + env overrides)."""
+
+    __slots__ = ("path", "env", "raw", "cfg")
 
     def __init__(self, path: str | os.PathLike[str] | None, env: Mapping[str, str] | None = None) -> None:
         self.path = Path(path) if path else None
@@ -432,6 +448,8 @@ class ConfigStore:
     def _write(self, data: Mapping[str, Any]) -> None:
         if self.path is None:
             return
+        import tempfile
+
         text = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -454,6 +472,8 @@ class ConfigStore:
 
     def public(self) -> dict[str, Any]:
         """The file contents with secrets masked, for the settings page."""
+        import copy
+
         return _mask(copy.deepcopy(self.raw))
 
 

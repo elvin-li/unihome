@@ -7,10 +7,14 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 
+from ._util import device_config_entry_ids, iter_device_entries, iter_entity_entries
 from .eco_config import (
     _CAMERA_BRANDS, _DOMAIN_LABELS, ECOSYSTEM_DOMAINS, is_protocol_enabled,
     PROTOCOL_ENTRY_DOMAINS, PROTOCOL_IDS,
 )
+
+
+_EMPTY_DICT: dict[str, Any] = {}
 
 
 def _iter_pairs(items: Any) -> Iterable[tuple[Any, Any]]:
@@ -21,17 +25,31 @@ def _iter_pairs(items: Any) -> Iterable[tuple[Any, Any]]:
 
 
 def _entity_entry_to_summary(hass: Any, ent: Any) -> dict[str, Any]:
-    state_obj = hass.states.get(ent.entity_id) if getattr(hass, "states", None) is not None else None
-    attrs = getattr(state_obj, "attributes", None) or {}
-    sf = attrs.get("supported_features") if state_obj is not None else None
+    eid = ent.entity_id
+    states = getattr(hass, "states", None)
+    state_obj = states.get(eid) if states is not None else None
+    if state_obj is not None:
+        attrs = getattr(state_obj, "attributes", None) or _EMPTY_DICT
+        sf = attrs.get("supported_features")
+        state_val = state_obj.state
+        unit = attrs.get("unit_of_measurement") or ""
+        fname = attrs.get("friendly_name")
+    else:
+        sf = None
+        state_val = "unavailable"
+        unit = ""
+        fname = None
     if sf is None:
         sf = getattr(ent, "supported_features", 0)
+    dom = getattr(ent, "domain", None)
+    if not dom:
+        dom = eid.partition(".")[0] if isinstance(eid, str) else str(eid).partition(".")[0]
     return {
-        "entity_id": ent.entity_id,
-        "name": getattr(ent, "name", None) or getattr(ent, "original_name", None) or attrs.get("friendly_name") or ent.entity_id,
-        "domain": getattr(ent, "domain", None) or str(ent.entity_id).split(".", 1)[0],
-        "state": state_obj.state if state_obj is not None else "unavailable",
-        "unit": attrs.get("unit_of_measurement") or "",
+        "entity_id": eid,
+        "name": getattr(ent, "name", None) or getattr(ent, "original_name", None) or fname or eid,
+        "domain": dom,
+        "state": state_val,
+        "unit": unit,
         "supported_features": int(sf or 0),
     }
 
@@ -142,14 +160,17 @@ def _collect_ha_ecosystem_data(
     for entry in hass.config_entries.async_entries():
         if getattr(entry, "source", None) == "ignore" or getattr(entry, "disabled_by", None) is not None:
             continue
-        dom = str(getattr(entry, "domain", "") or "")
-        eid = str(getattr(entry, "entry_id", "") or "")
+        raw_dom = getattr(entry, "domain", "") or ""
+        dom = raw_dom if isinstance(raw_dom, str) else str(raw_dom)
+        raw_eid = getattr(entry, "entry_id", "") or ""
+        eid = raw_eid if isinstance(raw_eid, str) else str(raw_eid)
         if eid:
             entry_domain[eid] = dom
         pid = PROTOCOL_ENTRY_DOMAINS.get(dom)
         if not pid:
             continue
-        title = str(getattr(entry, "title", "") or _DOMAIN_LABELS.get(dom, dom))
+        raw_title = getattr(entry, "title", "") or _DOMAIN_LABELS.get(dom, dom)
+        title = raw_title if isinstance(raw_title, str) else str(raw_title)
         ha_entries[pid].append({
             "entry_id": eid,
             "domain": dom,
@@ -177,23 +198,35 @@ def _collect_ha_ecosystem_data(
         from homeassistant.helpers import entity_registry as er
 
         reg = er.async_get(hass)
-        raw_entities = getattr(reg, "entities", None) or {}
-        iter_ents = raw_entities.values() if isinstance(raw_entities, Mapping) else raw_entities
-        for ent in iter_ents:
+        for ent in iter_entity_entries(reg):
             has_er_index = True
-            eid = str(getattr(ent, "entity_id", "") or "")
-            dom = str(getattr(ent, "domain", "") or (eid.split(".", 1)[0] if "." in eid else ""))
-            dev_id = getattr(ent, "device_id", None)
-            disabled = getattr(ent, "disabled_by", None) is not None
-            if not disabled and dev_id:
-                er_ents_by_dev.setdefault(str(dev_id), []).append(ent)
-            if dom != "camera" or not eid:
+            if getattr(ent, "disabled_by", None) is not None:
+                dom = getattr(ent, "domain", None)
+                if dom == "camera":
+                    eid = getattr(ent, "entity_id", None)
+                    if eid:
+                        disabled_cam_eids.add(eid if isinstance(eid, str) else str(eid))
+                elif not dom:
+                    eid = getattr(ent, "entity_id", None)
+                    if isinstance(eid, str) and eid.startswith("camera."):
+                        disabled_cam_eids.add(eid)
                 continue
-            if disabled:
-                disabled_cam_eids.add(eid)
+            dev_id = getattr(ent, "device_id", None)
+            dom = getattr(ent, "domain", None)
+            if not dom:
+                eid = getattr(ent, "entity_id", None) or ""
+                dom = eid.partition(".")[0] if isinstance(eid, str) and "." in eid else ""
+            if dev_id:
+                dev_key = dev_id if isinstance(dev_id, str) else str(dev_id)
+                er_ents_by_dev.setdefault(dev_key, []).append(ent)
+            if dom != "camera":
+                continue
+            eid = getattr(ent, "entity_id", None)
+            if not eid:
                 continue
             if dev_id:
-                er_cams_by_dev.setdefault(str(dev_id), []).append(ent)
+                dev_key = dev_id if isinstance(dev_id, str) else str(dev_id)
+                er_cams_by_dev.setdefault(dev_key, []).append(ent)
             else:
                 deviceless_cams.append(ent)
     except Exception:
@@ -210,14 +243,15 @@ def _collect_ha_ecosystem_data(
     z2m_topic = str((cfg.get("zigbee") or {}).get("mqtt_topic") or "zigbee2mqtt")
     hk_include_bridges = bool((cfg.get("homekit") or {}).get("include_bridges", True))
 
+    all_devs = list(iter_device_entries(dev_reg)) if dev_reg is not None else []
     children_by_parent: dict[str, list[Any]] = {}
-    if dev_reg is not None:
-        for dev in dev_reg.devices.values():
+    if er_cams_by_dev or not has_er_index:
+        for dev in all_devs:
             if getattr(dev, "disabled_by", None) is not None:
                 continue
             parent_id = getattr(dev, "via_device_id", None)
             if parent_id:
-                children_by_parent.setdefault(str(parent_id), []).append(dev)
+                children_by_parent.setdefault(parent_id if isinstance(parent_id, str) else str(parent_id), []).append(dev)
 
     ents_by_dev: dict[str, list[dict[str, Any]]] = {}
     seen_cam_eids: set[str] = set(disabled_cam_eids)
@@ -235,16 +269,29 @@ def _collect_ha_ecosystem_data(
         ents_by_dev[dev_id] = out_ents
         return out_ents
 
-    for dev in (dev_reg.devices.values() if dev_reg is not None else ()):
+    for dev in all_devs:
         if getattr(dev, "disabled_by", None) is not None:
             continue
-        domains = [entry_domain.get(eid, "") for eid in (getattr(dev, "config_entries", None) or ()) if entry_domain.get(eid, "")]
+        domains: list[str] = []
+        for eid in device_config_entry_ids(dev):
+            d_dom = entry_domain.get(eid)
+            if d_dom:
+                domains.append(d_dom)
 
         # 1) Legacy ECOSYSTEM_DOMAINS classification
         matched_cat = ""
         matched_dom = ""
         matched_label = ""
-        if any(ns == "unihome" and str(ident).startswith("esphome:") for ns, ident in _iter_pairs(getattr(dev, "identifiers", ()))):
+        is_uh_esp = False
+        idents = getattr(dev, "identifiers", None)
+        if idents:
+            for item in idents:
+                if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == "unihome":
+                    val = item[1]
+                    if (val if isinstance(val, str) else str(val)).startswith("esphome:"):
+                        is_uh_esp = True
+                        break
+        if is_uh_esp:
             matched_cat, matched_label, matched_dom = "esphome", "ESPHome", "esphome"
         else:
             for dom in domains:

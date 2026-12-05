@@ -51,6 +51,24 @@ def _merge_opts(into: dict[str, Any], new: Mapping[str, Any]) -> None:
             into[k] = _clone(v) if isinstance(v, (list, dict)) else v
 
 
+def _compile_glob(pat: str) -> tuple[str, int, int, str]:
+    """Classify a glob pattern into ``(pattern, specificity, kind, arg)`` for fast matching.
+
+    kind: 0=fnmatch, 1=startswith, 2=endswith, 3=substring.
+    """
+    spec_score = len(pat.replace("*", "").replace("?", ""))
+    if "?" not in pat and "[" not in pat:
+        stars = pat.count("*")
+        if stars == 1:
+            if pat.endswith("*"):
+                return (pat, spec_score, 1, pat[:-1])
+            if pat.startswith("*"):
+                return (pat, spec_score, 2, pat[1:])
+        elif stars == 2 and pat.startswith("*") and pat.endswith("*"):
+            return (pat, spec_score, 3, pat[1:-1])
+    return (pat, spec_score, 0, pat)
+
+
 @dataclass(slots=True)
 class Customizes:
     """Model wide and per entity options, keyed by model name or glob."""
@@ -61,7 +79,7 @@ class Customizes:
     meta: dict[str, Any] = field(default_factory=dict)
 
     # lookup caches; the tables are read only once built (with_user() makes a new object)
-    _globs: dict[int, tuple[Mapping[str, Any], int, list[tuple[str, int]]]] = field(
+    _globs: dict[int, tuple[Mapping[str, Any], int, list[tuple[str, int, int, str]]]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
     _hits: dict[tuple[int, str], list[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
@@ -72,12 +90,12 @@ class Customizes:
 
     # -- lookup
 
-    def _glob_index(self, table: Mapping[str, Any]) -> list[tuple[str, int]]:
-        """``(pattern, specificity)`` of the glob keys, in table order."""
+    def _glob_index(self, table: Mapping[str, Any]) -> list[tuple[str, int, int, str]]:
+        """``(pattern, specificity, kind, arg)`` of the glob keys, in table order."""
         got = self._globs.get(id(table))
         if got is not None and got[0] is table and got[1] == len(table):
             return got[2]
-        idx = [(pat, len(pat.replace("*", "").replace("?", ""))) for pat in table if has_glob(pat)]
+        idx = [_compile_glob(pat) for pat in table if has_glob(pat)]
         self._globs[id(table)] = (table, len(table), idx)
         self._hits = {k: v for k, v in self._hits.items() if k[0] != id(table)}
         return idx
@@ -89,7 +107,20 @@ class Customizes:
             key = (id(table), model)
             pats = self._hits.get(key)
             if pats is None:
-                hits = [(s, pat) for pat, s in idx if pat != model and fnmatch.fnmatchcase(model, pat)]
+                hits: list[tuple[int, str]] = []
+                for pat, s, kind, arg in idx:
+                    if pat == model:
+                        continue
+                    if kind == 1:
+                        matched = model.startswith(arg)
+                    elif kind == 2:
+                        matched = model.endswith(arg)
+                    elif kind == 3:
+                        matched = arg in model
+                    else:
+                        matched = fnmatch.fnmatchcase(model, pat)
+                    if matched:
+                        hits.append((s, pat))
                 hits.sort(key=lambda t: t[0])           # stable: table order among equal scores
                 pats = [pat for _, pat in hits]
                 if model in table:

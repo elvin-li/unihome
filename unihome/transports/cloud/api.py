@@ -268,6 +268,7 @@ class CloudApi(abc.ABC):
     path_beaconkey = "/v2/device/blt_get_beaconkey"
     path_scenes_list = "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList"
     path_scene_run = "/appgateway/miot/appsceneservice/AppSceneService/RunScene"
+    path_statistics = "/v2/user/statistics"
 
     def account_uid(self) -> str:
         """Xiaomi user id if the auth style knows it without a request."""
@@ -370,6 +371,34 @@ class CloudApi(abc.ABC):
     async def central_cert(self, csr_pem: bytes) -> str | None:
         """Sign a central-hub client CSR. Only the OAuth API supports it."""
         return None
+
+    async def get_statistics(
+        self,
+        did: str,
+        key: str,
+        *,
+        data_type: str = "stat_day_v3",
+        time_start: int,
+        time_end: int,
+        limit: int = 31,
+    ) -> list[dict[str, Any]]:
+        """Fetch historical power/metering rows from Xiaomi Cloud ``/v2/user/statistics``."""
+        payload = {
+            "did": did,
+            "key": key,
+            "data_type": data_type,
+            "limit": int(limit),
+            "time_start": int(time_start),
+            "time_end": int(time_end),
+        }
+        res = _result(await self._call(self.path_statistics, payload), "statistics")
+        if isinstance(res, list):
+            return [dict(r) for r in res if isinstance(r, dict)]
+        if isinstance(res, dict):
+            for k in ("data", "list", "result"):
+                if isinstance(res.get(k), list):
+                    return [dict(r) for r in res[k] if isinstance(r, dict)]
+        return []
 
     async def action(self, call: ActionCall) -> dict[str, Any]:
         payload = {"params": {"did": call.did, "siid": call.siid, "aiid": call.aiid,

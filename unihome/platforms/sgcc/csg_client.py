@@ -17,10 +17,6 @@ import urllib.error
 import urllib.request
 import uuid
 
-from cryptography.hazmat.primitives import padding as sym_padding, serialization
-from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
 from .client import ApiAuthError, ApiError, ApiSessionDead
 
 BASE_APP = "https://95598.csg.cn/ucs/ma/zt/"
@@ -59,6 +55,9 @@ _UA = (
 
 def encrypt_params(payload: dict[str, Any]) -> str:
     """Encrypt CSG login parameter payload with AES-128-CBC (PKCS7 padding)."""
+    from cryptography.hazmat.primitives import padding as sym_padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     padder = sym_padding.PKCS7(128).padder()
     padded = padder.update(raw) + padder.finalize()
@@ -69,6 +68,9 @@ def encrypt_params(payload: dict[str, Any]) -> str:
 
 def encrypt_credential(password: str) -> str:
     """Encrypt password with CSG's RSA public key using PKCS#1 v1.5."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
+
     pub = serialization.load_der_public_key(b64decode(CREDENTIAL_PUBKEY))
     ct = pub.encrypt(password.encode("utf-8"), asym_padding.PKCS1v15())  # type: ignore[union-attr]
     return b64encode(ct).decode("ascii")

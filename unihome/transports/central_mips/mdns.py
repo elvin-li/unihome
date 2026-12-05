@@ -41,7 +41,7 @@ class DnsError(ValueError):
     pass
 
 
-@dataclass
+@dataclass(slots=True)
 class Record:
     name: str
     rtype: int
@@ -49,7 +49,7 @@ class Record:
     data: object
 
 
-@dataclass
+@dataclass(slots=True)
 class HubProfile:
     role: int          # high nibble of byte 20
     did: str
@@ -72,7 +72,7 @@ class HubProfile:
         return self.role == 1 and self.suite_mqtt
 
 
-@dataclass
+@dataclass(slots=True)
 class CentralService:
     instance: str
     host: str = ""

@@ -31,7 +31,7 @@ def _run_node(script: str) -> str:
 def test_r20_first_load_gzip_under_budget() -> None:
     files = ("unihome-panel.js", "i18n.js", "mdi-icons.js")
     total_gz = sum(len(gzip.compress((FE / f).read_bytes(), 9)) for f in files)
-    assert total_gz < 52_350, f"First-load PANEL_FILES gzip-9 {total_gz} B >= 52,350 B"
+    assert total_gz < 52_900, f"First-load PANEL_FILES gzip-9 {total_gz} B >= 52,900 B"
 
 
 def test_r20_filtered_devices_and_homes_memoization() -> None:

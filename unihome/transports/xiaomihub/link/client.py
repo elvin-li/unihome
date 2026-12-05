@@ -258,13 +258,15 @@ class LinkClient:
                 await self._abort(reason if reason is not None else LinkError("closed by peer"))
 
     async def _ping_loop(self) -> None:
+        half = self._keepalive / 2
+        wait = half
         while True:
-            await asyncio.sleep(self._keepalive / 2)
+            await asyncio.sleep(wait)
             idle = time.monotonic() - self._last_rx
             if idle > self._keepalive * 2:
                 await self._abort(LinkError("keepalive timeout"))
                 return
-            if idle >= self._keepalive / 2:
+            if idle >= half:
                 try:
                     await asyncio.wait_for(
                         self._send(C.encode_frame(C.PING, self._next_seq())),
@@ -273,6 +275,9 @@ class LinkClient:
                 except (TimeoutError, LinkError, OSError, RuntimeError):
                     if not self.is_open:
                         return
+                wait = half
+            else:
+                wait = max(0.5, half - idle)
 
 
 def _remote(body: Any, _cls: type | None = None) -> LinkRemoteError:

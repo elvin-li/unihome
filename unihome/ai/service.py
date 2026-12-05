@@ -118,6 +118,8 @@ def compose_answer(lang: str | None, *, done: list[dict], pending: list[dict],
 
 
 class AiService:
+    __slots__ = ("_client", "_catalog", "executor", "clock", "pending_ttl", "_pending", "fast_enabled")
+
     def __init__(
         self,
         *,
@@ -159,6 +161,8 @@ class AiService:
         Only for typed or spoken commands (not the steward's own prompt); free of side effects.
         """
         if system != SYSTEM_PROMPT or source == "steward" or not self.fast_enabled:
+            return None
+        if not isinstance(text, str) or len(text) > 120 or not text.strip():
             return None
         try:
             return fast_plan(text, self._catalog())

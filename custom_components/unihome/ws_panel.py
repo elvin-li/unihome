@@ -290,20 +290,24 @@ async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> 
     except Exception as e:
         _fail(connection, msg, e)
         return
+    shipped_models = set(summary["models"])
+    user_prefixes = {k.partition(":")[0] for k in user}
     by_model: dict[str, dict[str, Any]] = {}
     for _did, info in rt.hub.devices.items():
         model = str(getattr(info, "model", "") or "")
         if not model:
             continue
-        rec = by_model.setdefault(model, {
-            "model": model,
-            "name": str(getattr(info, "name", "") or model),
-            "count": 0,
-            "spec_url": spec_page_url(model, getattr(info, "urn", None)) or f"https://home.miot-spec.com/spec/{model}",
-            "has_shipped": model in set(summary["models"]) or cz.has_model(model),
-            "has_user": model in user or any(k.startswith(f"{model}:") for k in user),
-            "effective": cz.model_options(model),
-        })
+        rec = by_model.get(model)
+        if rec is None:
+            rec = by_model[model] = {
+                "model": model,
+                "name": str(getattr(info, "name", "") or model),
+                "count": 0,
+                "spec_url": spec_page_url(model, getattr(info, "urn", None)) or f"https://home.miot-spec.com/spec/{model}",
+                "has_shipped": model in shipped_models or cz.has_model(model),
+                "has_user": model in user or model in user_prefixes,
+                "effective": cz.model_options(model),
+            }
         rec["count"] += 1
     connection.send_result(msg["id"], {
         "shipped": summary,
@@ -338,7 +342,9 @@ async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict) 
         model = str(getattr(info, "model", "") or "")
         if not model:
             continue
-        rec = loaded.setdefault(model, {"count": 0, "name": str(getattr(info, "name", "") or model)})
+        rec = loaded.get(model)
+        if rec is None:
+            rec = loaded[model] = {"count": 0, "name": str(getattr(info, "name", "") or model)}
         rec["count"] += 1
 
     def _search() -> dict[str, Any]:

@@ -23,8 +23,6 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
 from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.net.jsonwire import dumps_bytes, dumps_compact, loads_object
@@ -53,6 +51,8 @@ def lan_key(password: str, token: str) -> str:
     tk = token.encode("ascii")
     if len(pw) != 16 or len(tk) != 16:
         raise ValueError("LAN password and token must be 16 characters")
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     enc = Cipher(algorithms.AES(pw), modes.CBC(_IV)).encryptor()
     return (enc.update(tk) + enc.finalize()).hex()
 

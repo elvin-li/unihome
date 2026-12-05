@@ -111,6 +111,7 @@ def invert_value_ratio(value: float, ratio: float | None) -> float:
 
 
 class Converter:
+    __slots__ = ("ent", "spec")
     platform: ClassVar[Platform]
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
@@ -177,6 +178,7 @@ def hvac_mode_from_text(text: str) -> str | None:
 class ClimateConverter(Converter):
     """Air conditioners, heaters, thermostats, bath heaters."""
 
+    __slots__ = ("mode_to_value", "value_to_mode", "_svc", "has_off_item", "default_mode", "hvac_modes")
     platform = Platform.CLIMATE
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
@@ -289,6 +291,7 @@ class ClimateConverter(Converter):
 class FanConverter(Converter):
     """Fans and air purifiers: percentage from a speed range or from discrete levels."""
 
+    __slots__ = ("_speed_range", "_levels", "preset_modes")
     platform = Platform.FAN
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
@@ -394,6 +397,11 @@ class FanConverter(Converter):
 class CoverConverter(Converter):
     """Curtains, window openers, airers with reverse direction and position mapping."""
 
+    __slots__ = (
+        "motor_reverse", "position_reverse", "open_texts", "close_texts",
+        "position_mapping", "deviated", "target_range", "current_range",
+        "target2current", "is_airer",
+    )
     platform = Platform.COVER
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
@@ -540,6 +548,7 @@ def vacuum_state_from_text(text: str) -> str | None:
 
 
 class VacuumConverter(Converter):
+    __slots__ = ()
     platform = Platform.VACUUM
 
     def decode(self, values: Values) -> dict[str, Any]:
@@ -576,6 +585,7 @@ class VacuumConverter(Converter):
 
 
 class MediaPlayerConverter(Converter):
+    __slots__ = ("volume_range", "volume_step")
     platform = Platform.MEDIA_PLAYER
 
     _STATES = (
@@ -641,6 +651,7 @@ class MediaPlayerConverter(Converter):
 class HumidifierConverter(Converter):
     """Humidifiers and dehumidifiers, with ``target_humidity_ratio`` for odd scales."""
 
+    __slots__ = ("ratio", "raw_range", "min_humidity", "max_humidity", "modes")
     platform = Platform.HUMIDIFIER
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:

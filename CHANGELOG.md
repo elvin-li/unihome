@@ -5,6 +5,28 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.28] - 2026-12-05
+
+### Fixed & Added
+
+* **Home Assistant 2026.12 Deprecation Warnings & PM2.5 Native Unit (#66 & Hassbian #110)**:
+  - Replaced deprecated `dev_reg.devices.values()` / `ent_reg.entities.values()` mapping lookups and `DeviceEntry.config_entries` accesses across `eco_collect.py`, `migrate.py`, `migration.py`, `runtime.py`, and `esphome_bridge.py` with modern HA registry iterators and `config_entry_id` helpers.
+  - Added `_normalize_ha_sensor_unit()` in `sensor.py` so `pm25` (including Zhimi/Mijia air purifiers and hoods with missing/legacy unit strings) and other typed sensors normalize `'µ'` to `'μg/m³'` and populate valid canonical HA units cleanly.
+* **Xiaomi Gateway 3 / Miot Migration Parity (#67)**:
+  - **Wireless Switch Click (`lumi.sensor_switch.v2`)**: Mapped legacy Zigbee `13.1.85` button actions (`single` / `double` / `hold`) and `miio/report` `event.click` / `event.double_click` / `event.long_click_press` to MIoT `(2, 1)` / `(2, 2)` / `(2, 3)` with 1s cross-channel deduplication in `MqttBridge._emit_event()` so each physical press triggers the HA `click` event entity cleanly without duplicates.
+  - **Zigbee Battery Entities (`lumi.sensor_motion.v2`, `lumi.sensor_switch.v2`, `lumi.sensor_cube.aqgl01`, `lumi.weather.v1`)**: Fallback to `zigbee.entities_for()` when URN/spec is missing and append missing `battery` (`8.0.2008` `BatVoltConv` %) entities even when MIoT specs omit battery properties.
+  - **Plug & AC Partner Metering (`chuangmi.plug.212a01`, `lumi.acpartner.mcn02`)**: Fixed double-scaling in `customizes/apply.py` when `spec_patches.json` transforms already normalize cumulative energy (`5.1`), kept `0.01` watt scaling on `electric_power` (`5.6`), and added Mi Cloud `/v2/user/statistics` support (`UniHomeCloudStatSensor`) exposing `power_cost_today` and `power_cost_month`.
+  - **Gateway Online Diagnostic & Alarm Trigger (`lumi.gateway.mgl03`)**: Added live `gateway_mqtt` `connectivity` diagnostic binary sensor (`UniHomeGatewayConnectivity`) driven by `MqttBridge` connection state events, and wired `(3, 22)` trigger support into `mgl03` `alarm_control_panel` (`supported_features = 15`) with `Hub.set_props` validation passthrough.
+* **Official ESPHome Migration Inheritance, BLE Proxy & BLE Mesh Local Routing**:
+  - **ESPHome Entity ID Inheritance & Float32 Rounding (`esphome_bridge.py`, `ecosystems-view.js`)**: Automatically adopts disabled official `esphome` entity IDs (backing up the disabled IDs to `*_esphome_backup` and restoring them if official `esphome` is re-enabled), preserving names, icons, areas, aliases, and labels; rounds IEEE-754 `float32` sensor noise cleanly in both backend (`accuracy_decimals`) and frontend (`fmtEcoState()`).
+  - **BLE Plant Sensors (`hhcc.plantmonitor.v1`) & Linptech BLE Mesh Presence (`linp.sensor_occupy.hb01`)**: `HaBluetoothSource.start()` replays cached `FE95`/`BTHOME` advertisements at boot and `runtime.py` prioritizes local `ble` paths over cloud; `gateway_root` seeds home-scoped BLE Mesh devices across multi-gateway homes and decodes `miio/report` `event_occured` / `event_occurred` frames.
+* **State Grid (SGCC) Provincial Annual Tiered + TOU Tariffs & 24-Month History (`tariff.py`, `sgcc_hub.py`, `sgcc_sensor.py`, `energy-view.js`)**:
+  - Added annual & monthly tiered + peak/valley/tip TOU tariff presets covering major provinces (Zhejiang, Jiangsu, Shanghai, Beijing, Shandong, Anhui, Hubei, Hunan, Sichuan, Hebei, Henan, Fujian, Guangdong) with automatic `province`/`org_name` matching and annual cumulative usage tracking.
+  - Extended bill sync to fetch up to 2 years of history and exposed `monthly_history`, `monthly_usage`, `monthly_cost`, `year_usage`, `annual_tier`, and tier TOU prices on SGCC sensor attributes.
+* **Mobile WebKit Wrapping/Overflow Fixes, iOS Safe Area & R22/R23 Performance Polish (`unihome-panel.js`, `ecosystems-view.js`, `energy-view.js`, `migration-view.js`, `ai-view.js`, `customizes-view.js`)**:
+  - Fixed iOS `safe-area-inset-top` header overlap, stretched `.field` toggle switches, and mobile wrapping/horizontal overflow across all 18 panel views and subtabs (including single-column mobile Energy/Appliances/ESPHome/Migration cards, non-wrapping `.kv` labels, and action buttons).
+  - Applied R22/R23 runtime, transport, AI/daemon, and frontend optimizations across the stack (core frontend bundle stays `< 52.9 KB` gzip-9), plus AI bulk allow/clear controls (`allow_all` / `allow_none`).
+
 ## [0.1.27] - 2026-12-05
 
 ### Fixed & Added

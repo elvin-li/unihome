@@ -506,6 +506,11 @@ function fmtState(val, isZh) {
   if (m) return `${m[1]} 档`;
   return s;
 }
+function hasValState(v) {
+  if (v == null) return false;
+  const s = String(v).trim().toLowerCase();
+  return s !== "" && s !== "–" && s !== "unavailable" && s !== "unknown";
+}
 function fmtOpt(val, isZh) { return fmtState(val, isZh); }
 export function fmtHvacMode(val, isZh) {
   const s = String(val ?? "");
@@ -883,7 +888,8 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
       const val = isNaN(Number(st.state)) ? mn : Number(st.state);
       const pct = Math.max(0, Math.min(100, ((val - mn) / ((mx - mn) || 1)) * 100));
       const u = fmtUnit(a.unit_of_measurement || e.unit, isZh), uTxt = u ? ` ${esc(u)}` : "";
-      return wrap(`<span class="dev-val num">${esc(st.state)}${uTxt}</span>`, `<div class="dev-srow"><input class="uh-slider" type="range" min="${mn}" max="${mx}" step="${step}" value="${val}" style="--pct:${pct.toFixed(1)}%" ${disHa} data-preview="1" data-unit="${uTxt}" data-ch="dev_ctl" data-mode="num_val" data-eid="${esc(eid)}"><output>${esc(val)}${uTxt}</output></div>`);
+      const dispTxt = hasValState(st.state) ? `${esc(st.state)}${uTxt}` : esc(fmtState(st.state, isZh) || "–");
+      return wrap(`<span class="dev-val num">${dispTxt}</span>`, `<div class="dev-srow"><input class="uh-slider" type="range" min="${mn}" max="${mx}" step="${step}" value="${val}" style="--pct:${pct.toFixed(1)}%" ${disHa} data-preview="1" data-unit="${uTxt}" data-ch="dev_ctl" data-mode="num_val" data-eid="${esc(eid)}"><output>${esc(val)}${uTxt}</output></div>`);
     }
     case "button":
       return wrap(`<button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="button" data-svc="press" data-eid="${esc(eid)}">${icon("gesture-tap-button", 15)}${esc(s.press)}</button>`);
@@ -903,8 +909,8 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, isSpeaker, dra
   const a = st.attributes || {};
   const metricPills = sensEnts.filter((se) => !se.disabled).slice(0, 4).map((se) => {
     const ss = entState(panel, se), sa = ss.attributes || {};
-    const val = ss.state !== "unknown" && ss.state !== "unavailable" ? ss.state : se.cur_val;
-    if (val == null || val === "unknown" || val === "unavailable") return "";
+    const val = hasValState(ss.state) ? ss.state : se.cur_val;
+    if (!hasValState(val)) return "";
     if (isFaultEnt(se)) {
       const fp = renderFaultPill(val, isZh, esc);
       if (fp) return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(cleanEntName(se, isZh))}</span>${fp}</span>`;
@@ -1256,15 +1262,16 @@ export function renderDeviceDialog({ dev, panel, esc = escHtml, icon, sparkline,
     }
     const isFan = /fan|wind|风速|风量|风档/i.test(`${e.key || ""} ${e.name || ""}`);
     const val = isFan ? fmtFanMode(rawVal, isZh) : fmtState(rawVal, isZh);
-    const unit = fmtUnit(sa.unit_of_measurement || e.unit || "", isZh);
+    const unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
     return `<div class="bento-tile">
       <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
       <div class="bento-val">${esc(val)}${unit ? ` <small class="muted" style="font-size:13px;font-weight:500">${esc(unit)}</small>` : ""}</div>
     </div>`;
   };
   const diagRow = (e) => {
-    const ss = entState(panel, e), sa = ss.attributes || {}, unit = fmtUnit(sa.unit_of_measurement || e.unit || "", isZh);
-    const rawVal = ss.state !== "unknown" && ss.state !== "unavailable" ? ss.state : (e.cur_val != null ? String(e.cur_val) : ss.state);
+    const ss = entState(panel, e), sa = ss.attributes || {};
+    const rawVal = hasValState(ss.state) ? ss.state : (e.cur_val != null ? String(e.cur_val) : ss.state);
+    const unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
     const faultPill = isFaultEnt(e) ? renderFaultPill(rawVal, isZh, esc) : "";
     const rightVal = faultPill || `<span class="dev-val num">${esc(fmtState(rawVal, isZh))}${unit ? ` ${esc(unit)}` : ""}</span>`;
     return `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon(entIcon(e), 16)}</div><div class="ios-info"><b title="${esc(e.name)}">${esc(cleanEntName(e, isZh))}</b></div>${rightVal}${haInfoBtn(e, esc, icon, s)}</div></div>`;
@@ -1440,6 +1447,7 @@ export async function handleAction({ fn, ds, panel }) {
       if (dev) {
         if (newName) dev.name = newName;
         dev.room = newRoom || null;
+        if (panel._dcC) panel._dcC.delete(dev);
         if (panel._invalidateDevs) panel._invalidateDevs();
         const rooms = new Set();
         for (const x of panel._devs || []) if (x.room) rooms.add(x.room);

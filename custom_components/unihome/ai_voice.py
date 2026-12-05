@@ -37,6 +37,7 @@ from ._util import update_entry_options
 from .const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
+_MISSING = object()
 
 MAX_CANDIDATES = 60
 SPEAK_SOURCES = frozenset({"panel", "service"})   # typed commands; Assist voice already speaks itself
@@ -59,10 +60,20 @@ class AiVoice:
         self.mgr = mgr
         self.speaker = Speaker({KIND_MEDIA_PLAYER: self._media_player, KIND_XIAOAI: self._xiaoai},
                                local_hhmm=_now_hhmm)
+        self._cfg_raw: Any = _MISSING
+        self._cfg_cache: VoiceConfig | None = None
 
     @property
     def cfg(self) -> VoiceConfig:
-        return parse_voice(self.mgr.cfg.get("voice"))
+        raw = self.mgr.cfg.get("voice")
+        if raw is None:
+            return VoiceConfig()
+        if self._cfg_cache is not None and raw == self._cfg_raw:
+            return self._cfg_cache
+        parsed = parse_voice(raw)
+        self._cfg_raw = dict(raw) if isinstance(raw, dict) else raw
+        self._cfg_cache = parsed
+        return parsed
 
     @property
     def lang(self) -> str:

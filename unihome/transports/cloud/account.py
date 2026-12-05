@@ -9,11 +9,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519
-from cryptography.x509.oid import NameOID
-
 from unihome.core.types import DeviceInfo
 from unihome.transports.base import TransportError
 from unihome.transports.cloud.api import AuthError, CloudApi, _SPLIT_DID_RE, _rows, _str_list, fold_split_devices
@@ -147,6 +142,11 @@ def default_central_cn(uid: str, device_id: str) -> str:
 def make_csr(cn: str) -> tuple[bytes, bytes]:
     """Fresh Ed25519 key + CSR, both PEM. The key stays in this process unless
     the caller stores it."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.x509.oid import NameOID
+
     key = ed25519.Ed25519PrivateKey.generate()
     subject = x509.Name([
         x509.NameAttribute(NameOID.COUNTRY_NAME, CENTRAL_CERT_COUNTRY),
@@ -161,6 +161,8 @@ def make_csr(cn: str) -> tuple[bytes, bytes]:
 
 def cert_seconds_left(cert_pem: str | bytes, now: float | None = None) -> float:
     """Seconds until ``not_valid_after``; negative when expired."""
+    from cryptography import x509
+
     data = cert_pem.encode() if isinstance(cert_pem, str) else cert_pem
     cert = x509.load_pem_x509_certificate(data)
     end = cert.not_valid_after_utc.timestamp()

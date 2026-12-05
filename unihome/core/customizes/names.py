@@ -43,6 +43,7 @@ def clear_caches() -> None:
     _element_names.cache_clear()
     _compile.cache_clear()
     _compile_any.cache_clear()
+    _match_plan.cache_clear()
     _hit_cached.cache_clear()
 
 
@@ -118,24 +119,75 @@ def _compile_any(patterns: tuple[str, ...]) -> re.Pattern[str] | None:
     return re.compile("|".join(f"(?:{x})" for x in parts)) if parts else None
 
 
+@lru_cache(maxsize=512)
+def _match_plan(
+    patterns: tuple[str, ...],
+) -> tuple[frozenset[str], tuple[str, ...], tuple[str, ...], tuple[str, ...], re.Pattern[str] | None]:
+    """Compile ``patterns`` into fast exact/prefix/suffix/substr checks plus fallback regex."""
+    exact: list[str] = []
+    prefixes: list[str] = []
+    suffixes: list[str] = []
+    substrs: list[str] = []
+    complex_parts: list[str] = []
+    for raw in patterns:
+        p = raw.strip().lower() if raw else ""
+        if not p:
+            continue
+        if "?" not in p and "[" not in p:
+            stars = p.count("*")
+            if stars == 0:
+                exact.append(p)
+                continue
+            if stars == 1:
+                if p.endswith("*"):
+                    prefixes.append(p[:-1])
+                    continue
+                if p.startswith("*"):
+                    suffixes.append(p[1:])
+                    continue
+            elif stars == 2 and p.startswith("*") and p.endswith("*"):
+                substrs.append(p[1:-1])
+                continue
+        complex_parts.append(_compile(p).pattern)
+    rx = re.compile("|".join(f"(?:{x})" for x in complex_parts)) if complex_parts else None
+    return frozenset(exact), tuple(prefixes), tuple(suffixes), tuple(substrs), rx
+
+
+def _plan_matches(
+    names: Iterable[str],
+    plan: tuple[frozenset[str], tuple[str, ...], tuple[str, ...], tuple[str, ...], re.Pattern[str] | None],
+) -> bool:
+    exact, prefixes, suffixes, substrs, rx = plan
+    if exact:
+        if isinstance(names, (frozenset, set)):
+            if not exact.isdisjoint(names):
+                return True
+        elif any(n in exact for n in names):
+            return True
+    if not (prefixes or suffixes or substrs or rx is not None):
+        return False
+    for n in names:
+        if prefixes and n.startswith(prefixes):
+            return True
+        if suffixes and n.endswith(suffixes):
+            return True
+        if substrs and any(sub in n for sub in substrs):
+            return True
+        if rx is not None and rx.match(n):
+            return True
+    return False
+
+
 @lru_cache(maxsize=16384)       # same bound as _element_names: about 2.5 MB when full
 def _hit_cached(names: frozenset[str], patterns: tuple[str, ...]) -> bool:
-    rx = _compile_any(patterns)
-    if rx is None:
-        return False
-    return any(rx.match(n) for n in names)
+    return _plan_matches(names, _match_plan(patterns))
 
 
 def _hit(names: Iterable[str], patterns: Iterable[str]) -> bool:
     pats = patterns if isinstance(patterns, tuple) else tuple(patterns)
     if isinstance(names, frozenset):
-        # the name sets are shared per distinct element (see _element_names), so the answer
-        # for one (element, pattern list) pair is computed once and then looked up
         return _hit_cached(names, pats)
-    rx = _compile_any(pats)
-    if rx is None:
-        return False
-    return any(rx.match(n) for n in names)
+    return _plan_matches(names, _match_plan(pats))
 
 
 def _only_exclude(prop: SpecProperty, only: Iterable[str] | None, exclude: Iterable[str] | None) -> bool:
@@ -154,8 +206,8 @@ def iter_services(spec: DeviceSpec) -> Iterator[SpecService]:
 
 
 def match_services(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecService]:
-    pats = tuple(patterns)
-    return [s for s in spec.services.values() if _hit(_svc_key(s), pats)]
+    plan = _match_plan(patterns if isinstance(patterns, tuple) else tuple(patterns))
+    return [s for s in spec.services.values() if _plan_matches(_svc_key(s), plan)]
 
 
 def match_props(
@@ -167,11 +219,11 @@ def match_props(
     exclude_format: Iterable[str] | None = None,
 ) -> list[SpecProperty]:
     """All properties whose name matches any pattern (spec order)."""
-    pats = tuple(patterns)
+    plan = _match_plan(patterns if isinstance(patterns, tuple) else tuple(patterns))
     out: list[SpecProperty] = []
     for svc in (spec.services.values() if services is None else services):
         for p in svc.properties.values():
-            if _hit(_prop_key(svc, p), pats) and _only_exclude(p, only_format, exclude_format):
+            if _plan_matches(_prop_key(svc, p), plan) and _only_exclude(p, only_format, exclude_format):
                 out.append(p)
     return out
 
@@ -179,17 +231,17 @@ def match_props(
 def first_prop(spec: DeviceSpec, *patterns: str) -> SpecProperty | None:
     """First match, trying the patterns in the given order (like upstream ``get_property``)."""
     for pat in patterns:
-        hits = match_props(spec, [pat])
+        hits = match_props(spec, (pat,))
         if hits:
             return hits[0]
     return None
 
 
 def match_actions(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecAction]:
-    pats = tuple(patterns)
+    plan = _match_plan(patterns if isinstance(patterns, tuple) else tuple(patterns))
     out: list[SpecAction] = []
     for svc in spec.services.values():
         for a in svc.actions.values():
-            if _hit(_act_key(svc, a), pats):
+            if _plan_matches(_act_key(svc, a), plan):
                 out.append(a)
     return out

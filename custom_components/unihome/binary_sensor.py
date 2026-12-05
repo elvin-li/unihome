@@ -144,5 +144,53 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
         return (not bool(v)) if self._invert else bool(v)
 
 
+class UniHomeGatewayConnectivity(UniHomeEntity, BinarySensorEntity):
+    """Diagnostic binary sensor exposing the live ``gateway_root`` local MQTT connection state."""
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, False)
+        from homeassistant.const import EntityCategory
+
+        self._attr_device_class = coerce_device_class(BinarySensorDeviceClass, desc.device_class or "connectivity")
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self._attr_icon = "mdi:lan-connect"
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool | None:
+        fn = getattr(self.rt, "gateway_mqtt_state", None)
+        if callable(fn):
+            conn, _attrs = fn(self.did)
+            if conn is not None:
+                return conn
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        fn = getattr(self.rt, "gateway_mqtt_state", None)
+        if callable(fn):
+            _conn, attrs = fn(self.did)
+            return attrs or None
+        return None
+
+    @callback
+    def _on_push(self, kind: str, payload: Any = None) -> None:
+        if kind in ("avail", "device"):
+            if getattr(self, "hass", None) is not None:
+                self._last_snap = (self.available, self.is_on)
+                self.async_write_ha_state()
+            return
+        super()._on_push(kind, payload)
+
+
+def _binary_factory(rt, info, desc, use_device_name=False):
+    if (getattr(desc, "options", None) or {}).get("diagnostic") == "gateway_mqtt":
+        return UniHomeGatewayConnectivity(rt, info, desc, use_device_name)
+    return UniHomeBinarySensor(rt, info, desc, use_device_name)
+
+
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "binary_sensor", UniHomeBinarySensor, esphome=True)
+    await async_setup_platform_entities(hass, entry, async_add_entities, "binary_sensor", _binary_factory, esphome=True)

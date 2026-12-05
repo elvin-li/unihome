@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import itertools
 import logging
 import math
@@ -27,7 +28,6 @@ from typing import Any
 
 from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
-from unihome.core.customizes.converters import hvac_mode_from_text, vacuum_state_from_text
 from unihome.core.entities import EntityDesc
 from unihome.core.spec import DeviceSpec
 from unihome.core.types import (
@@ -237,6 +237,8 @@ def _to_hvac_mode(label: str) -> str | None:
     low = label.strip().lower()
     if low in _HA_HVAC_MODES:
         return low
+    from unihome.core.customizes.converters import hvac_mode_from_text
+
     return hvac_mode_from_text(label)
 
 
@@ -680,6 +682,14 @@ class _Route:
 
 
 class MqttBridge:
+    __slots__ = (
+        "cfg", "bus", "hub", "mqtt", "metrics", "_base", "_prefix", "status_topic",
+        "_tdid", "_specs", "_devices", "_cmd_routes", "_state_routes", "_rich_keys",
+        "_prop_cache", "_avail_src", "_last", "_disc", "_unsubs", "_sync_task",
+        "_sync_lock", "_bg", "_cmd_queues", "_cmd_workers", "_sem", "_started",
+        "_pending", "_flusher", "_state_lock",
+    )
+
     def __init__(self, cfg: Config, bus: EventBus, hub: HubLike, mqtt: MqttClient | None = None,
                  metrics: Metrics | None = None) -> None:
         self.cfg, self.bus, self.hub = cfg, bus, hub
@@ -694,10 +704,11 @@ class MqttBridge:
         self._devices: dict[str, DeviceInfo] = {}
         self._cmd_routes: dict[str, _Route] = {}
         self._state_routes: dict[tuple[str, int, int], list[tuple[EntitySpec | _RichEntity, str]]] = {}
+        self._rich_keys: set[tuple[str, int, int]] = set()
         self._prop_cache: dict[tuple[str, int, int], Any] = {}
         self._avail_src: dict[str, dict[TransportKind | None, bool]] = {}
         self._last: dict[str, str] = {}                       # topic -> last published payload
-        self._disc: dict[str, str] = {}                       # discovery topic -> payload json
+        self._disc: dict[str, bytes] = {}                      # discovery topic -> blake2b digest
         self._unsubs: list[Any] = []
         self._sync_task: asyncio.Task | None = None
         self._sync_lock = asyncio.Lock()
@@ -868,6 +879,7 @@ class MqttBridge:
     def _clear_routes(self, did: str) -> None:
         for k in [k for k in self._state_routes if k[0] == did]:
             del self._state_routes[k]
+            self._rich_keys.discard(k)
         for t in [t for t, r in self._cmd_routes.items() if r.did == did]:
             del self._cmd_routes[t]
 
@@ -877,7 +889,9 @@ class MqttBridge:
             base = self._t(did, s.object_id)
             if isinstance(s, _RichEntity):
                 for role, (siid, piid) in s.props.items():
-                    self._state_routes.setdefault((did, siid, piid), []).append((s, role))
+                    k3 = (did, siid, piid)
+                    self._state_routes.setdefault(k3, []).append((s, role))
+                    self._rich_keys.add(k3)
                 self._index_rich(did, base, s)
                 continue
             roles = [("main", s.state_key(did)), ("brightness", s.bright_key(did)),
@@ -1131,12 +1145,24 @@ class MqttBridge:
             )
 
     async def _publish_device(self, did: str, dev: DeviceInfo, specs: list[EntitySpec | _RichEntity]) -> None:
+        items: list[tuple[str, str]] = []
+        digests: list[tuple[str, bytes]] = []
         for spec in specs:
             topic = self._disc_topic(did, spec)
             body = dumps_compact(self.discovery_payload(dev, spec), sort_keys=True)
-            if self._disc.get(topic) != body:
-                if await self.mqtt.publish(topic, body, retain=True):
-                    self._disc[topic] = body
+            digest = hashlib.blake2b(body.encode("utf-8"), digest_size=16).digest()
+            if self._disc.get(topic) != digest:
+                items.append((topic, body))
+                digests.append((topic, digest))
+        if items:
+            if len(items) > 1 and getattr(self.mqtt, "publish_many", None) is not None:
+                if await self.mqtt.publish_many(items, retain=True):
+                    for topic, digest in digests:
+                        self._disc[topic] = digest
+            else:
+                for (topic, body), (_t, digest) in zip(items, digests):
+                    if await self.mqtt.publish(topic, body, retain=True):
+                        self._disc[topic] = digest
         await self._publish_avail(did)
 
     # ---- availability -----------------------------------------------------
@@ -1207,7 +1233,8 @@ class MqttBridge:
         routes = self._state_routes.get(k3)
         if not routes:
             return
-        self._prop_cache[k3] = pv.value
+        if k3 in self._rich_keys:
+            self._prop_cache[k3] = pv.value
         try:
             for spec, role in routes:
                 if isinstance(spec, _RichEntity):
@@ -1313,6 +1340,8 @@ class MqttBridge:
             if desc is None and isinstance(st_val, str):
                 desc = st_val
             if desc:
+                from unihome.core.customizes.converters import vacuum_state_from_text
+
                 low = desc.strip().lower()
                 st = low if low in _VACUUM_STATES else vacuum_state_from_text(desc)
                 if st:
@@ -1541,7 +1570,9 @@ class MqttBridge:
         if any(r.code != 0 for r in res):
             return False  # code == 1 (WRITE_ACCEPTED): let device push confirm
         for k, v in pairs:
-            self._prop_cache[(k.did, k.siid, k.piid)] = v
+            k3 = (k.did, k.siid, k.piid)
+            if k3 in self._rich_keys:
+                self._prop_cache[k3] = v
         return True
 
     async def _execute(self, route: _Route, text: str) -> None:

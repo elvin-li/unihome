@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any
+import re
 from collections.abc import Callable
+from typing import Any
 
 from homeassistant.components import button as ha_button
 from homeassistant.components import number as ha_number
@@ -40,7 +41,11 @@ from unihome.platforms.esphome import (
     ota_update_node,
 )
 
+from . import _util
 from .const import DOMAIN
+
+_ESP_BACKUP_RE = re.compile(r"^(.+?)_esphome_backup(?:_\d+)?$")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 __all__ = [
     "EspHomeHaBridge",
@@ -159,7 +164,10 @@ class _UniHomeEspEntity(Entity):
         self._info = info
         self._key = int(info.key)
         self._esp_kind = esp_kind
+        self._object_id = str(getattr(info, "object_id", "") or "").strip()
         self._attr_name = str(getattr(info, "name", "") or f"{esp_kind}_{self._key}")
+        if self._object_id:
+            self._attr_suggested_object_id = self._object_id
         self._attr_unique_id = esphome_unique_id(self._mac, esp_kind, self._attr_name)
         icon = str(getattr(info, "icon", "") or "").strip()
         if icon:
@@ -222,8 +230,15 @@ class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
         val = self._valid_state()
         if val is None:
             return None
-        if isinstance(val, float) and math.isnan(val):
-            return None
+        if isinstance(val, float):
+            if math.isnan(val):
+                return None
+            dec = getattr(self._info, "accuracy_decimals", None)
+            if isinstance(dec, int) and not isinstance(dec, bool) and 0 <= dec <= 6:
+                return round(val, dec)
+            if abs(val) < 1e9 and not val.is_integer():
+                return round(val, 4)
+            return val
         if isinstance(val, str) and len(val) > 255:
             return val[:252] + "..."
         return val
@@ -353,22 +368,13 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
         if max_k:
             self._attr_max_color_temp_kelvin = max_k
 
-    @staticmethod
-    def _map_color_modes(raw_modes: list[Any]) -> set[ColorMode]:
+    @classmethod
+    def _map_color_modes(cls, raw_modes: list[Any]) -> set[ColorMode]:
         out: set[ColorMode] = set()
         for m in raw_modes:
-            val = int(m) if isinstance(m, int) else -1
-            name = str(getattr(m, "name", m) or "").upper()
-            if val in (35, 39, 47, 51) or "RGB" in name:
-                out.add(ColorMode.RGB)
-            elif val in (11, 19) or "COLOR_TEMP" in name:
-                out.add(ColorMode.COLOR_TEMP)
-            elif val == 7 or name == "WHITE":
-                out.add(ColorMode.WHITE)
-            elif val in (2, 3) or "BRIGHTNESS" in name:
-                out.add(ColorMode.BRIGHTNESS)
-            elif val == 1 or "ON_OFF" in name or "ONOFF" in name:
-                out.add(ColorMode.ONOFF)
+            cm = cls._map_color_mode_single(m)
+            if cm is not None:
+                out.add(cm)
         if len(out) > 1:
             out.discard(ColorMode.ONOFF)
             out.discard(ColorMode.BRIGHTNESS)
@@ -376,15 +382,30 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
             out.add(ColorMode.ONOFF)
         return out
 
+    @staticmethod
+    def _map_color_mode_single(m: Any) -> ColorMode | None:
+        val = int(m) if isinstance(m, int) else -1
+        name = str(getattr(m, "name", m) or "").upper()
+        if val in (35, 39, 47, 51) or "RGB" in name:
+            return ColorMode.RGB
+        if val in (11, 19) or "COLOR_TEMP" in name:
+            return ColorMode.COLOR_TEMP
+        if val == 7 or name == "WHITE":
+            return ColorMode.WHITE
+        if val in (2, 3) or "BRIGHTNESS" in name:
+            return ColorMode.BRIGHTNESS
+        if val == 1 or "ON_OFF" in name or "ONOFF" in name:
+            return ColorMode.ONOFF
+        return None
+
     @property
     def color_mode(self) -> ColorMode:
         st = self._raw_state()
         raw_cm = getattr(st, "color_mode", None) if st is not None else None
         if raw_cm is not None:
-            mapped = self._map_color_modes([raw_cm])
-            for cm in mapped:
-                if cm in self._attr_supported_color_modes:
-                    return cm
+            cm = self._map_color_mode_single(raw_cm)
+            if cm is not None and cm in self._attr_supported_color_modes:
+                return cm
         return next(iter(self._attr_supported_color_modes), ColorMode.ONOFF)
 
     @property
@@ -535,6 +556,70 @@ _ENTITY_CLASS_MAP: dict[str, type[_UniHomeEspEntity]] = {
 }
 
 
+def _norm_esp_token(raw: str) -> str:
+    return _NON_ALNUM_RE.sub("_", str(raw or "").strip().lower()).strip("_")
+
+
+def _official_esphome_unique_tail(unique_id: str, esp_kind: str) -> str:
+    uid = str(unique_id or "").strip()
+    marker = f"-{esp_kind}-"
+    low = uid.lower()
+    idx = low.find(marker)
+    if idx >= 0:
+        return _norm_esp_token(uid[idx + len(marker) :])
+    idx2 = low.find(esp_kind)
+    if idx2 > 0:
+        return _norm_esp_token(uid[idx2 + len(esp_kind) :])
+    return ""
+
+
+def _next_esphome_backup_id(ent_reg: Any, eid: str) -> str:
+    domain, _, obj = eid.partition(".")
+    base = f"{domain}.{obj}_esphome_backup"
+    if _util.get_entity_entry(ent_reg, base) is None:
+        return base
+    for n in range(2, 1000):
+        cand = f"{base}_{n}"
+        if _util.get_entity_entry(ent_reg, cand) is None:
+            return cand
+    return f"{base}_{id(eid)}"
+
+
+def _collect_official_esphome_entries(
+    hass: Any, ent_reg: Any, mac: str, spec: Any, *, disabled_only: bool
+) -> list[Any]:
+    ha_entry_id = str(getattr(spec, "ha_entry_id", "") or "").strip() if spec is not None else ""
+    dev_ids: set[str] = set()
+    clean_mac = str(mac or "").strip().lower()
+    if clean_mac and ":" in clean_mac:
+        try:
+            from homeassistant.helpers import device_registry as dr
+
+            dev_reg = dr.async_get(hass)
+            for dev in _util.iter_device_entries(dev_reg):
+                conns = getattr(dev, "connections", None) or ()
+                if any(
+                    isinstance(c, tuple) and len(c) == 2 and c[0] == "mac" and str(c[1]).lower() == clean_mac
+                    for c in conns
+                ):
+                    did = getattr(dev, "id", None)
+                    if did:
+                        dev_ids.add(did)
+        except Exception:
+            pass
+    out: list[Any] = []
+    for ent in _util.iter_entity_entries(ent_reg):
+        if getattr(ent, "platform", None) != "esphome":
+            continue
+        if disabled_only and getattr(ent, "disabled_by", None) is None:
+            continue
+        match_entry = bool(ha_entry_id and getattr(ent, "config_entry_id", None) == ha_entry_id)
+        match_dev = bool(dev_ids and getattr(ent, "device_id", None) in dev_ids)
+        if match_entry or match_dev:
+            out.append(ent)
+    return out
+
+
 class EspHomeHaBridge:
     """Connect `EspHomeManager` state streams to dynamic Home Assistant entities."""
 
@@ -680,8 +765,9 @@ class EspHomeHaBridge:
             return False
         return getattr(entry, "disabled_by", None) is None and getattr(entry, "source", None) != "ignore"
 
+
     def _cleanup_stale_duplicate_entities(self, node_id: str, spec: Any) -> int:
-        """Remove stale UniHome-owned `esphome:{MAC}:*` entities when official esphome owns the node."""
+        """Remove stale UniHome-owned ``esphome:{MAC}:*`` entities and restore backed-up official IDs."""
         if node_id in self._cleaned_dup_nodes:
             return 0
         self._cleaned_dup_nodes.add(node_id)
@@ -701,10 +787,8 @@ class EspHomeHaBridge:
             return 0
 
         prefix = f"ESPHOME:{mac}:"
-        raw_entities = getattr(ent_reg, "entities", None) or {}
-        iter_ents = list(raw_entities.values()) if isinstance(raw_entities, dict) else list(raw_entities)
         removed = 0
-        for ent in iter_ents:
+        for ent in list(_util.iter_entity_entries(ent_reg)):
             uid = str(getattr(ent, "unique_id", "") or "").upper()
             if not uid.startswith(prefix):
                 continue
@@ -717,14 +801,27 @@ class EspHomeHaBridge:
                 except Exception:
                     pass
 
+        upd_fn = getattr(ent_reg, "async_update_entity", None)
+        if callable(upd_fn):
+            for ent in _collect_official_esphome_entries(hass, ent_reg, mac, spec, disabled_only=False):
+                m = _ESP_BACKUP_RE.match(str(getattr(ent, "entity_id", "") or ""))
+                if not m:
+                    continue
+                orig_eid = m.group(1)
+                if _util.get_entity_entry(ent_reg, orig_eid) is None:
+                    try:
+                        upd_fn(ent.entity_id, new_entity_id=orig_eid)
+                    except Exception:
+                        pass
+
         if removed > 0:
             try:
                 dev_reg = dr.async_get(hass)
                 target_ident = (DOMAIN, f"esphome:{mac}")
-                for dev in list(getattr(dev_reg, "devices", {}).values()):
+                for dev in list(_util.iter_device_entries(dev_reg)):
                     if target_ident not in (getattr(dev, "identifiers", None) or ()):
                         continue
-                    cfg_entries = set(getattr(dev, "config_entries", None) or ())
+                    cfg_entries = set(_util.device_config_entry_ids(dev))
                     if cfg_entries and (not unihome_entry_id or cfg_entries != {unihome_entry_id}):
                         continue
                     rem_ents = er.async_entries_for_device(ent_reg, dev.id, include_disabled_entities=True)
@@ -733,6 +830,124 @@ class EspHomeHaBridge:
             except Exception:
                 pass
         return removed
+
+    def _adopt_disabled_official_esphome_entities(
+        self,
+        node_id: str,
+        mac: str,
+        spec: Any,
+        pending: list[tuple[str, str, Any, Entity]],
+    ) -> int:
+        """Park disabled official ``esphome`` entity IDs and inherit them onto new UniHome entities."""
+        hass = getattr(self._rt, "hass", None)
+        if hass is None or not pending:
+            return 0
+        try:
+            from homeassistant.helpers import entity_registry as er
+
+            ent_reg = er.async_get(hass)
+        except Exception:
+            return 0
+        get_or_create = getattr(ent_reg, "async_get_or_create", None)
+        upd_fn = getattr(ent_reg, "async_update_entity", None)
+        get_eid = getattr(ent_reg, "async_get_entity_id", None)
+        if not (callable(get_or_create) and callable(upd_fn)):
+            return 0
+        disabled = _collect_official_esphome_entries(hass, ent_reg, mac, spec, disabled_only=True)
+        if not disabled:
+            return 0
+
+        by_tail: dict[tuple[str, str], list[Any]] = {}
+        by_name: dict[tuple[str, str], list[Any]] = {}
+        for old in disabled:
+            eid = str(getattr(old, "entity_id", "") or "")
+            dom, _, _obj = eid.partition(".")
+            if not dom:
+                continue
+            uid = str(getattr(old, "unique_id", "") or "")
+            for kind_guess in ("sensor", "binary_sensor", "switch", "number", "button", "light", "select", "text_sensor"):
+                tail = _official_esphome_unique_tail(uid, kind_guess)
+                if tail:
+                    by_tail.setdefault((dom, tail), []).append(old)
+            oname = _norm_esp_token(str(getattr(old, "original_name", "") or ""))
+            if oname:
+                by_name.setdefault((dom, oname), []).append(old)
+
+        node_slug = _norm_esp_token(
+            str(getattr(spec, "name", "") or getattr(spec, "friendly_name", "") or node_id)
+        )
+        claimed: set[str] = set()
+        adopted = 0
+        entry = getattr(self._rt, "entry", None)
+
+        for domain, _esp_kind, info, ent in pending:
+            uid = getattr(ent, "unique_id", None)
+            if not uid:
+                continue
+            if callable(get_eid) and get_eid(domain, DOMAIN, uid) is not None:
+                continue
+            obj_tok = _norm_esp_token(str(getattr(info, "object_id", "") or ""))
+            name_tok = _norm_esp_token(str(getattr(info, "name", "") or ""))
+
+            cand: Any = None
+            if obj_tok:
+                for old in by_tail.get((domain, obj_tok), ()):
+                    if old.entity_id not in claimed:
+                        cand = old
+                        break
+                if cand is None:
+                    cands = [
+                        old
+                        for old in disabled
+                        if old.entity_id not in claimed
+                        and old.entity_id.startswith(f"{domain}.")
+                        and (
+                            old.entity_id.split(".", 1)[1] == obj_tok
+                            or (node_slug and old.entity_id.split(".", 1)[1] == f"{node_slug}_{obj_tok}")
+                        )
+                    ]
+                    if len(cands) == 1:
+                        cand = cands[0]
+            if cand is None and name_tok:
+                cands = [old for old in by_name.get((domain, name_tok), ()) if old.entity_id not in claimed]
+                if len(cands) == 1:
+                    cand = cands[0]
+            if cand is None:
+                continue
+
+            old_eid = str(cand.entity_id)
+            if _ESP_BACKUP_RE.match(old_eid):
+                continue
+            parked_id = _next_esphome_backup_id(ent_reg, old_eid)
+            claimed.add(old_eid)
+            try:
+                upd_fn(old_eid, new_entity_id=parked_id)
+                old_obj = old_eid.split(".", 1)[1]
+                reg_kw: dict[str, Any] = {
+                    "suggested_object_id": old_obj,
+                    "original_name": getattr(ent, "name", None),
+                }
+                if entry is not None:
+                    reg_kw["config_entry"] = entry
+                created = get_or_create(domain, DOMAIN, uid, **reg_kw)
+                cur_eid = str(getattr(created, "entity_id", "") or "")
+                meta_kw: dict[str, Any] = {}
+                if cur_eid and cur_eid != old_eid:
+                    meta_kw["new_entity_id"] = old_eid
+                for fld in ("name", "icon", "area_id"):
+                    val = getattr(cand, fld, None)
+                    if val:
+                        meta_kw[fld] = val
+                for fld in ("aliases", "labels"):
+                    val = getattr(cand, fld, None)
+                    if val:
+                        meta_kw[fld] = set(val)
+                if meta_kw and cur_eid:
+                    upd_fn(cur_eid, **meta_kw)
+                adopted += 1
+            except Exception as err:
+                _LOG.debug("Failed to adopt official ESPHome entity %s: %s", old_eid, err)
+        return adopted
 
     def sync_node_entities(self, node_id: str, *, only_domain: str | None = None) -> int:
         """Create and register any newly discovered HA entities for *node_id*."""
@@ -748,6 +963,7 @@ class EspHomeHaBridge:
         ).strip().upper()
 
         to_add: dict[str, list[Entity]] = {}
+        pending_adopt: list[tuple[str, str, Any, Entity]] = []
 
         snap: dict[str, Any] = {}
         try:
@@ -786,6 +1002,10 @@ class EspHomeHaBridge:
             self._entities_by_key[(node_id, int(key))] = ent
             self._entities_by_node.setdefault(node_id, []).append(ent)
             to_add.setdefault(domain, []).append(ent)
+            pending_adopt.append((domain, esp_kind, info, ent))
+
+        if pending_adopt:
+            self._adopt_disabled_official_esphome_entities(node_id, mac, spec, pending_adopt)
 
         added_total = 0
         for domain, ents in to_add.items():

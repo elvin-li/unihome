@@ -614,10 +614,11 @@ class Supervisor:
         active central hub passes its grace period."""
         now = self.clock()
         due = self.reads._next_silence
-        for t in self._active_central(self.rt._router_transports()):
-            since = self.watch.down_since(t)
-            if since is not None and since + CENTRAL_DOWN_GRACE_S > now:
-                due = min(due, since + CENTRAL_DOWN_GRACE_S)
+        if self.watch._down_since:
+            for t in self._active_central(self.rt._router_transports()):
+                since = self.watch.down_since(t)
+                if since is not None and since + CENTRAL_DOWN_GRACE_S > now:
+                    due = min(due, since + CENTRAL_DOWN_GRACE_S)
         return max(0.0, due - now)
 
     def tick(self) -> None:
@@ -683,7 +684,11 @@ class Supervisor:
         for t, first in self.watch.observe(paths):
             self.on_path_back(t, boot=first)
         central = self._central(paths)
-        active_central = self._active_central(paths)
+        active_central = [
+            t for t in central
+            if not getattr(t, "idle_hub", False)
+            and str(getattr(getattr(t, "health", None), "state", "") or "") not in ("disabled", "waiting_certs")
+        ] if central else []
         if active_central:
             down = [t for t in active_central if self.watch.down_for(t) >= CENTRAL_DOWN_GRACE_S]
             if down and len(down) == len(active_central):
@@ -702,13 +707,18 @@ class Supervisor:
 
     def _push_dids(self, paths: list[tuple[str, Any]]) -> list[str]:
         push = {kind_str(t.kind) for _, t in paths if getattr(t, "supports_push", False)}
+        if not push:
+            return []
         excluded = getattr(self.rt, "excluded", ())
+        sources_fn = self.rt.hub.sources
         out = []
         for did in self.rt.hub.devices:
             if did in excluded:
                 continue
-            if {kind_str(s) for s in self.rt.hub.sources(did)} & push:
-                out.append(did)
+            for s in sources_fn(did):
+                if kind_str(s) in push:
+                    out.append(did)
+                    break
         return out
 
     def on_path_back(self, t: Any, *, boot: bool = False) -> None:

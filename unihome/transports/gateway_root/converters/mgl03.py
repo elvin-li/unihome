@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from unihome.core.entities import EntityDesc, Platform, PropRef
-from unihome.core.types import PropKey, PropValue, TransportKind
+from unihome.core.types import Event, PropKey, PropValue, TransportKind
 from unihome.net.jsonwire import dumps_bytes, loads_object
 
 MGL03_MODELS: tuple[str, ...] = ("lumi.gateway.mgl03",)
@@ -111,6 +111,67 @@ def decode_miio_props(payload: bytes | str | dict[str, Any], *, default_did: str
             key=PropKey(did=did, siid=siid, piid=piid),
             value=item.get("value"),
             code=code,
+            source=TransportKind.GATEWAY_ROOT,
+        ))
+    return out
+
+
+_LEGACY_EVENT_EIID: dict[str, tuple[int, int, str]] = {
+    "event.click": (2, 1, "click"),
+    "event.double_click": (2, 2, "double_click"),
+    "event.long_click_press": (2, 3, "long_press"),
+}
+
+
+def decode_miio_events(
+    payload: bytes | str | dict[str, Any],
+    *,
+    default_did: str | None = None,
+    known_dids: Iterable[str] = (),
+) -> list[Event]:
+    """Decode ``miio/report`` ``event_occured`` / ``event_occurred`` and legacy button events."""
+    data = payload if isinstance(payload, dict) else loads_object(payload)
+    if not isinstance(data, dict):
+        return []
+    method = data.get("method")
+    if method in _LEGACY_EVENT_EIID:
+        siid, eiid, act = _LEGACY_EVENT_EIID[method]
+        raw_did = str(data.get("did") or data.get("sid") or default_did or "").strip()
+        if not raw_did:
+            return []
+        known_set = set(known_dids)
+        did = raw_did
+        if known_set and did not in known_set and not did.startswith("lumi.") and f"lumi.{did}" in known_set:
+            did = f"lumi.{did}"
+        return [Event(
+            did=did,
+            siid=siid,
+            eiid=eiid,
+            args=[{"button_action": act}],
+            source=TransportKind.GATEWAY_ROOT,
+        )]
+    if method not in ("event_occured", "event_occurred"):
+        return []
+    raw_params = data.get("params")
+    items = raw_params if isinstance(raw_params, list) else ([raw_params] if isinstance(raw_params, dict) else [])
+    out: list[Event] = []
+    for item in items:
+        if not isinstance(item, dict) or "siid" not in item or "eiid" not in item:
+            continue
+        did = str(item.get("did") or default_did or "").strip()
+        if not did:
+            continue
+        try:
+            siid = int(item["siid"])
+            eiid = int(item["eiid"])
+        except _BAD_INT:
+            continue
+        args = item.get("arguments")
+        out.append(Event(
+            did=did,
+            siid=siid,
+            eiid=eiid,
+            args=list(args) if isinstance(args, list) else [],
             source=TransportKind.GATEWAY_ROOT,
         ))
     return out

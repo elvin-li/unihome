@@ -23,7 +23,6 @@ import contextlib
 import dataclasses
 import importlib
 import inspect
-import ipaddress
 import logging
 import re
 from collections import Counter
@@ -80,6 +79,8 @@ def _is_miio_lan_candidate(d: DeviceInfo) -> bool:
         return False
     if d.ip is None:
         return _is_token_only_miio_candidate(d)
+    import ipaddress
+
     try:
         addr = ipaddress.ip_address(str(d.ip).strip())
     except ValueError:
@@ -408,6 +409,8 @@ def _device_from_dict(d: Mapping[str, Any]) -> DeviceInfo:
 def _is_loopback_host(host: str) -> bool:
     if host.lower() == "localhost":
         return True
+    import ipaddress
+
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
@@ -544,14 +547,17 @@ class Stack:
             devs: dict[str, DeviceInfo] = {}
             subs: list[DeviceInfo] = []
             if p.tokens is not None:
-                from unihome.core.customizes import miio2miot
-
-                if miio2miot._data.cache_info().currsize == 0:
-                    await asyncio.to_thread(miio2miot._data)
                 raw_all = list(p.tokens.devices() or ())
-                for d in _miio_lan_candidates(raw_all):
-                    devs[d.did] = d
-                subs = _miio_lan_subdevices(raw_all, devs.values())
+                cands = [d for d in raw_all if _is_miio_lan_candidate(d)]
+                if cands:
+                    if any(d.model and ".router." not in d.model.lower() for d in cands):
+                        from unihome.core.customizes import miio2miot
+
+                        if miio2miot._data.cache_info().currsize == 0:
+                            await asyncio.to_thread(miio2miot._data)
+                    for d in _miio_lan_candidates(cands):
+                        devs[d.did] = d
+                    subs = _miio_lan_subdevices(raw_all, devs.values())
             for raw in o["miio_devices"]:
                 d = _device_from_dict(raw)
                 devs[d.did] = d
@@ -735,13 +741,15 @@ class Stack:
         # running miio LAN transports learn new tokens / ips in place
         tokens = self.providers.tokens
         if tokens is not None:
-            from unihome.core.customizes import miio2miot
-
-            if miio2miot._data.cache_info().currsize == 0:
-                await asyncio.to_thread(miio2miot._data)
             raw_all = list(tokens.devices() or ())
-            fresh = _miio_lan_candidates(raw_all)
-            subs = _miio_lan_subdevices(raw_all, fresh)
+            cands = [d for d in raw_all if _is_miio_lan_candidate(d)]
+            if cands and any(d.model and ".router." not in d.model.lower() for d in cands):
+                from unihome.core.customizes import miio2miot
+
+                if miio2miot._data.cache_info().currsize == 0:
+                    await asyncio.to_thread(miio2miot._data)
+            fresh = _miio_lan_candidates(cands) if cands else []
+            subs = _miio_lan_subdevices(raw_all, fresh) if fresh else []
             for t in self.transports:
                 add = getattr(t, "add_device", None)
                 if t.kind is TransportKind.MIIO_LAN and callable(add):

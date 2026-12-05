@@ -169,6 +169,19 @@ class HaBluetoothSource:
                     pass
 
         self._unsub = _stop_all
+
+        discovered_fn = getattr(bluetooth, "async_discovered_service_info", None)
+        if callable(discovered_fn):
+            try:
+                for info in discovered_fn(self.hass, connectable=False) or ():
+                    svc = getattr(info, "service_data", None) or {}
+                    if any(
+                        k == 0xFE95 or "fe95" in str(k).lower() or str(k).lower() in BTHOME_UUID128_TO_16
+                        for k in svc
+                    ):
+                        _cb(info, None)
+            except Exception as err:
+                _LOG.debug("HA bluetooth initial replay skipped: %s", err)
         return True
 
     def stop(self) -> None:

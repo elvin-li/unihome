@@ -56,18 +56,20 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict) -
     action = str(msg["action"])
     raw_cfg = dict(msg.get("config") or {})
     built = list(getattr(rt.stack, "platforms", None) or [])
+    cur_opts = getattr(rt, "options", None)
+    rt_opts = cur_opts if isinstance(cur_opts, dict) else {}
 
     if action == "probe":
         if "enabled" in msg and msg["enabled"] is not None:
             raw_cfg["enabled"] = msg["enabled"]
-        cur_cfg = normalize_ecosystems_config(rt.options).get(protocol, {})
+        cur_cfg = normalize_ecosystems_config(rt_opts).get(protocol, {})
         cand_enabled = raw_cfg.get("enabled", cur_cfg.get("enabled", True))
         disabled = (cand_enabled == "off" or cand_enabled is False) if protocol == "aqara" else not bool(cand_enabled)
         if disabled:
             connection.send_error(msg["id"], "protocol_disabled", f"{protocol} is disabled")
             return
         try:
-            res = await async_probe_protocol(hass, protocol, raw_cfg, rt.options)
+            res = await async_probe_protocol(hass, protocol, raw_cfg, rt_opts)
         except ValueError as err:
             connection.send_error(msg["id"], "invalid_args", str(err))
             return
@@ -90,7 +92,7 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict) -
         else:
             if "enabled" in msg and msg["enabled"] is not None:
                 raw_cfg["enabled"] = bool(msg["enabled"])
-            validated = validate_protocol_config(protocol, raw_cfg, rt.options)
+            validated = validate_protocol_config(protocol, raw_cfg, rt_opts)
             eco_all = dict(rt.option("ecosystems") or {})
             eco_all[protocol] = validated
             next_opts = {**rt.entry.options, "ecosystems": eco_all}
@@ -99,10 +101,7 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict) -
         connection.send_error(msg["id"], "invalid_args", str(err))
         return
 
-    if hasattr(rt, "options") and isinstance(rt.options, dict):
-        full_opts = {**rt.options, **next_opts}
-    else:
-        full_opts = next_opts
+    full_opts = {**rt_opts, **next_opts} if rt_opts else next_opts
     connection.send_result(
         msg["id"],
         await async_build_ecosystems_payload(hass, rt.esphome, full_opts, built_platforms=built),

@@ -25,11 +25,12 @@ from __future__ import annotations
 import re
 import struct
 from dataclasses import dataclass
-
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+from typing import TYPE_CHECKING
 
 from unihome.core.values import accepts
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
 FE95_UUID16 = 0xFE95
 FE95_UUID128 = "0000fe95-0000-1000-8000-00805f9b34fb"
@@ -45,6 +46,8 @@ _CCM_CACHE: dict[bytes, AESCCM] = {}
 def _get_ccm(bindkey: bytes) -> AESCCM:
     ccm = _CCM_CACHE.get(bindkey)
     if ccm is None:
+        from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
         if len(_CCM_CACHE) >= 256:
             _CCM_CACHE.pop(next(iter(_CCM_CACHE)))
         ccm = AESCCM(bindkey, tag_length=4)
@@ -181,6 +184,8 @@ def _ccm_keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
     """CCM payload encryption/decryption without tag (counter blocks start at 1)."""
     if len(nonce) != 13:
         raise MiBeaconError("legacy nonce must be 13 bytes")
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     cipher = Cipher(algorithms.AES(key), modes.ECB())
     out = bytearray()
     for i in range(0, len(data), 16):

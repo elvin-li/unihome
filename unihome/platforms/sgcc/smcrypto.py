@@ -5,9 +5,6 @@ from __future__ import annotations
 import base64
 import secrets
 
-from cryptography.hazmat.primitives import hashes, padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
 _P = int("FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFF", 16)
 _A = int("FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFC", 16)
 _B = int("28E9FA9E9D9F5E344D5A9E4BCF6509A7F39789F515AB8F92DDBCBD414D940E93", 16)
@@ -25,6 +22,8 @@ _G_TABLE: list[list[tuple[int, int] | None]] | None = None
 
 def sm3_hex(data: bytes | str) -> str:
     """Return lowercase hexadecimal SM3 digest."""
+    from cryptography.hazmat.primitives import hashes
+
     raw = data.encode("utf-8") if isinstance(data, str) else data
     h = hashes.Hash(hashes.SM3())
     h.update(raw)
@@ -40,6 +39,9 @@ def _sm4_parts(key: str) -> tuple[bytes, bytes]:
 
 def sm4_encrypt_b64(plain: str, key: str) -> str:
     """Encrypt UTF-8 *plain* with SM4-CBC + PKCS7 and encode as base64."""
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     k, iv = _sm4_parts(key)
     padder = padding.PKCS7(128).padder()
     padded = padder.update(plain.encode("utf-8")) + padder.finalize()
@@ -49,6 +51,9 @@ def sm4_encrypt_b64(plain: str, key: str) -> str:
 
 def sm4_decrypt_b64(blob: str, key: str) -> str:
     """Inverse of :func:`sm4_encrypt_b64`."""
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     k, iv = _sm4_parts(key)
     dec = Cipher(algorithms.SM4(k), modes.CBC(iv)).decryptor()
     data = dec.update(base64.b64decode(blob)) + dec.finalize()

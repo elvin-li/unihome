@@ -12,7 +12,8 @@ const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums}"
   + ".ai-room+.ai-room{margin-top:10px;padding-top:6px;border-top:1px dashed color-mix(in oklab,var(--uh-div) 80%,transparent)}"
   + ".ai-rule{margin-top:12px;box-shadow:none;background:color-mix(in oklab,var(--uh-s2) 38%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06))}"
   + ".ai-preview,.ai-result{padding:12px 14px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 42%,var(--uh-s1));border:1px solid var(--uh-div)}"
-  + ".ai-audit{font-size:13px;font-variant-numeric:tabular-nums}";
+  + ".ai-audit{font-size:13px;font-variant-numeric:tabular-nums}"
+  + "@media(max-width:640px){.ai-page .card>h2{flex-wrap:wrap;row-gap:6px}.ai-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.ai-page .btn,.ai-page .pill{white-space:nowrap}.ai-page .row{flex-wrap:wrap;gap:8px}.ai-page .row .acts{width:100%;flex-wrap:wrap}}";
 
 const SRC_ZH = {
   panel: "面板指令",
@@ -327,7 +328,10 @@ ${rules.length ? rules.map((r) => ruleCard(r, name, s, esc, icon, isZh)).join(""
   }
   const roomNames = Object.keys(groups).sort((a, z) => (a === s.no_room) - (z === s.no_room) || a.localeCompare(z));
   const allowedN = devs.filter((x) => x.allowed).length;
-  const devCard = `<div class="card"><h2>${icon("devices")}<span>${esc(s.dev_title)}</span><span class="sp"></span><span class="muted num">${allowedN} / ${devs.length}</span></h2>
+  const eligible = devs.filter((x) => x.has_spec !== false);
+  const allAllowed = eligible.length > 0 && eligible.every((x) => x.allowed);
+  const bulkBtns = devs.length ? `<button class="btn sm" data-a="lazy" data-mod="ai" data-fn="allow_all" data-on="1" ${!eligible.length || allAllowed || b.has("ai:allow") ? "disabled" : ""}>${icon("check", 15)}${esc(s.allow_all)}</button><button class="btn sm" data-a="lazy" data-mod="ai" data-fn="allow_all" data-on="0" ${!allowedN || b.has("ai:allow") ? "disabled" : ""}>${icon("close", 15)}${esc(s.allow_none)}</button>` : "";
+  const devCard = `<div class="card"><h2>${icon("devices")}<span>${esc(s.dev_title)}</span><span class="sp"></span>${bulkBtns}<span class="muted num">${allowedN} / ${devs.length}</span></h2>
 <p class="muted" style="margin-top:0">${esc(s.dev_hint)}</p>
 ${devs.length ? roomNames.map((room) => `<section class="ai-room"><h3>${esc(room)}</h3>${groups[room].sort((a, z) => String(a.name).localeCompare(String(z.name))).map((x) => `<div class="row ai-dev${x.risk ? " risky" : ""}">
 <span><b>${esc(x.name)}</b></span>${riskPill(x.risk, s, esc)}${x.has_spec === false ? `<span class="pill">${esc(s.no_spec)}</span>` : ""}<span class="sp"></span>
@@ -536,6 +540,17 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       const r = await call(panel, WS.AI_ALLOW, { did: ds.did, allowed });
       const list = (r && r.allowed) || [];
       ai.st = { ...ai.st, allowed: list, devices: (ai.st.devices || []).map((x) => ({ ...x, allowed: list.includes(x.did) })) };
+      return panel._render();
+    }
+    case "allow_all": {
+      const allowed = ds.on === "1";
+      const devs = (ai.st && ai.st.devices) || [];
+      const dids = (allowed ? devs.filter((x) => x.has_spec !== false) : devs.filter((x) => x.allowed)).map((x) => x.did);
+      if (!dids.length) return undefined;
+      const r = await busyCall(panel, "ai:allow", () => call(panel, WS.AI_ALLOW, { dids, allowed }));
+      if (r === undefined) return undefined;
+      const allowSet = new Set((r && r.allowed) || []);
+      ai.st = { ...ai.st, allowed: [...allowSet], devices: devs.map((x) => ({ ...x, allowed: allowSet.has(x.did) })) };
       return panel._render();
     }
   }

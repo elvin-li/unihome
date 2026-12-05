@@ -17,12 +17,13 @@ import os
 import re
 import sys
 import time
-import urllib.parse
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _LOG = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ class Urn:
             kind=sys.intern(parts[2]),
             name=sys.intern(parts[3]),
             value=parts[4] if len(parts) > 4 else "",
-            vendor=parts[5] if len(parts) > 5 else "",
+            vendor=sys.intern(parts[5]) if len(parts) > 5 and parts[5] else "",
             version=ver,
         )
 
@@ -95,12 +96,12 @@ def _parse_urn_cached(raw: str) -> Urn:
     if len(parts) > 6 and parts[6].isdigit():
         ver = int(parts[6])
     return Urn(
-        raw=raw,
+        raw=sys.intern(raw),
         namespace=sys.intern(parts[1]),
         kind=sys.intern(parts[2]),
         name=sys.intern(parts[3]),
         value=parts[4] if len(parts) > 4 else "",
-        vendor=parts[5] if len(parts) > 5 else "",
+        vendor=sys.intern(parts[5]) if len(parts) > 5 and parts[5] else "",
         version=ver,
     )
 
@@ -325,7 +326,7 @@ def _seq(v: Any, what: str) -> Sequence[Any]:
 def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
     d = _obj(d, "property")
     piid = _int(d.get("iid"), "piid")
-    fmt = str(d.get("format") or "string")
+    fmt = sys.intern(str(d.get("format") or "string"))
     vr = d.get("value-range")
     rng: ValueRange | None = None
     if isinstance(vr, (list, tuple)) and len(vr) >= 2:
@@ -352,8 +353,10 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
     unit = d.get("unit")
     if unit in ("none", "") or not isinstance(unit, str):
         unit = None
+    else:
+        unit = sys.intern(unit)
     raw_icon = d.get("x-unihome-icon")
-    icon = raw_icon.strip() if isinstance(raw_icon, str) and raw_icon.strip() else None
+    icon = sys.intern(raw_icon.strip()) if isinstance(raw_icon, str) and raw_icon.strip() else None
     raw_access = _seq(d.get("access"), "access")
     access = (
         tuple(sys.intern(a) if type(a) is str else str(a) for a in raw_access)
@@ -477,7 +480,12 @@ class SpecLoader:
         #: document before it is parsed (cached documents stay unpatched on disk)
         self.patches = patches
         self._fetcher = fetcher
-        self._dir = Path(cache_dir) if cache_dir else None
+        if cache_dir:
+            from pathlib import Path
+
+            self._dir: Path | None = Path(cache_dir)
+        else:
+            self._dir = None
         self._index_ttl = index_ttl
         self._specs: dict[str, DeviceSpec] = {}
         self._inflight: dict[str, asyncio.Future[DeviceSpec]] = {}
@@ -890,6 +898,7 @@ def _write_json(path: Path, doc: Any) -> None:
 class HttpSpecFetcher:
     """aiohttp fetcher for the public miot-spec site. Not used by tests."""
 
+    __slots__ = ("_session", "_base", "_timeout")
     BASE = "https://miot-spec.org/miot-spec-v2"
 
     def __init__(self, session: Any, base: str | None = None, timeout: float = 15.0) -> None:
@@ -944,6 +953,8 @@ _PLACEHOLDER_SPEC_PREFIXES = ("miot.ble", "miot.mesh", "xiaomi.pdid.", "xiaomi.b
 
 def spec_page_url(model: str | None = None, urn: str | None = None) -> str | None:
     """Public https://home.miot-spec.com/ reference URL for a MIoT model or URN."""
+    import urllib.parse
+
     m = (model or "").strip()
     low = m.lower()
     if m and "." in m and low != "xiaomi.unknown" and not low.startswith(_PLACEHOLDER_SPEC_PREFIXES):

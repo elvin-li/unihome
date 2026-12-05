@@ -8,12 +8,13 @@ import math
 import secrets
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
-import aiohttp
-
 from unihome.core.types import DeviceInfo
+
+if TYPE_CHECKING:
+    import aiohttp
 from unihome.transports.cloud.api import (
     AuthError, CloudApi, CloudError, _result, device_rows, fold_split_devices, parse_device,
 )
@@ -63,6 +64,8 @@ class _SessionOwner:
 
     def session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
+            import aiohttp
+
             # Polling is every 60 s or slower. aiohttp closes an idle connection after 15 s by
             # default, so every poll paid DNS + TCP + TLS again; keep it for the poll interval.
             self._session = aiohttp.ClientSession(
@@ -143,6 +146,8 @@ class OAuthClient(_SessionOwner):
         return bool(self._token and self._token.get("access_token"))
 
     async def _token_request(self, extra: dict[str, str]) -> None:
+        import aiohttp
+
         cid: int | str = int(self.client_id) if self.client_id.isdigit() else self.client_id
         data: dict[str, Any] = {"client_id": cid, "redirect_uri": self.redirect_uri}
         if "code" in extra:
@@ -256,6 +261,8 @@ class OAuthApi(CloudApi):
             return 200, await _json_body(r, path)
 
     async def _call(self, path: str, payload: dict[str, Any]) -> Any:
+        import aiohttp
+
         try:
             tok = await self.auth.access_token()
             status, body = await self._post(path, payload, tok)

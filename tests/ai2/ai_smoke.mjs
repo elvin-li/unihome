@@ -86,7 +86,13 @@ const reply = (m) => {
     case P.WS.AI_SETTINGS_GET: case P.WS.AI_SETTINGS_SET: return { options: { ai_enabled: true, ai_steward: false, ai_model: "" }, schema: [], privacy: {} };
     case P.WS.AI_DETECT: return { found: { base_url: "http://127.0.0.1:8092/v1", models: ["a"] } };
     case P.WS.AI_MODELS: return { models: ["a", `b${EVIL}`], model: "a" };
-    case P.WS.AI_ALLOW: return { allowed: m.allowed ? ["1", m.did] : [] };
+    case P.WS.AI_ALLOW: {
+      const ds = new Set(Array.isArray(m.dids) ? m.dids : [m.did]);
+      let cur = (STATUS.allowed || []).filter((d) => !ds.has(d));
+      if (m.allowed) cur = [...cur, ...ds];
+      STATUS.allowed = cur;
+      return { allowed: cur };
+    }
     case P.WS.AI_PLAN: return JSON.parse(JSON.stringify(PLAN));
     case P.WS.AI_RUN: return { batch: 8, done: [PLAN.plan.steps[0]], skipped: [{ ...PLAN.plan.steps[1], why: `AI never unlocks a lock ${EVIL}` }] };
     case P.WS.AI_DISCARD: return { discarded: true };
@@ -223,6 +229,17 @@ assert.deepEqual(ms, [{ type: P.WS.AI_ALLOW, did: "3", allowed: true }]);
 assert.equal(el._s.ai.st.devices.find((d) => d.did === "3").allowed, true);
 ms = await act("allow", { did: "1" }, { checked: false });
 assert.deepEqual(ms, [{ type: P.WS.AI_ALLOW, did: "1", allowed: false }]);
+// bulk select all skips devices without spec ("4") and clear all empties allowed
+assert.match(el._p_ai(), /data-fn="allow_all" data-on="1"/);
+assert.match(el._p_ai(), /data-fn="allow_all" data-on="0"/);
+ms = await act("allow_all", { on: "1" });
+assert.deepEqual(ms, [{ type: P.WS.AI_ALLOW, dids: ["1", "2", "3"], allowed: true }]);
+assert.deepEqual(el._s.ai.st.devices.filter((d) => d.allowed).map((d) => d.did), ["1", "2", "3"]);
+ms = await act("allow_all", { on: "0" });
+assert.deepEqual(ms, [{ type: P.WS.AI_ALLOW, dids: ["1", "2", "3"], allowed: false }]);
+assert.deepEqual(el._s.ai.st.devices.filter((d) => d.allowed), []);
+ms = await act("allow", { did: "1" }, { checked: true });
+assert.deepEqual(ms, [{ type: P.WS.AI_ALLOW, did: "1", allowed: true }]);
 
 // command: nothing is sent without text; preview -> run
 ms = await act("preview");

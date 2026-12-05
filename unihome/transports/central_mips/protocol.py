@@ -66,7 +66,11 @@ F_ID, F_RET_TOPIC, F_PAYLOAD, F_FROM = 0, 1, 2, 3
 U32_MAX = 0xFFFFFFFF
 
 
-@dataclass
+_HDR_ID = struct.Struct("<IBI")
+_HDR_STR = struct.Struct("<IB")
+
+
+@dataclass(slots=True)
 class Frame:
     mid: int = 0
     payload: str | None = None
@@ -76,46 +80,63 @@ class Frame:
 
 def _rec_str(rtype: int, text: str) -> bytes:
     raw = text.encode("utf-8") + b"\x00"
-    return struct.pack("<IB", len(raw), rtype) + raw
+    return _HDR_STR.pack(len(raw), rtype) + raw
 
 
 def pack_frame(mid: int, payload: str, *, sender: str | None = SENDER,
                ret_topic: str | None = None) -> bytes:
     if not 0 <= mid <= U32_MAX:
         raise ValueError("frame id out of range")
-    out = struct.pack("<IBI", 4, F_ID, mid)
+    out = bytearray(_HDR_ID.pack(4, F_ID, mid))
     if sender:
-        out += _rec_str(F_FROM, sender)
+        raw = sender.encode("utf-8")
+        out += _HDR_STR.pack(len(raw) + 1, F_FROM)
+        out += raw
+        out.append(0)
     if ret_topic:
-        out += _rec_str(F_RET_TOPIC, ret_topic)
-    return out + _rec_str(F_PAYLOAD, payload)
+        raw = ret_topic.encode("utf-8")
+        out += _HDR_STR.pack(len(raw) + 1, F_RET_TOPIC)
+        out += raw
+        out.append(0)
+    raw = payload.encode("utf-8")
+    out += _HDR_STR.pack(len(raw) + 1, F_PAYLOAD)
+    out += raw
+    out.append(0)
+    return bytes(out)
 
 
 def unpack_frame(raw: bytes) -> Frame | None:
     """Decode a MIPS frame; None when the bytes are not one."""
     fr = Frame()
     off, seen = 0, False
-    while off < len(raw):
-        if off + 5 > len(raw):
-            return None
-        ln, rtype = struct.unpack_from("<IB", raw, off)
-        off += 5
-        if off + ln > len(raw):
-            return None
-        val = raw[off:off + ln]
-        off += ln
-        seen = True
-        if rtype == F_ID:
-            fr.mid = int.from_bytes(val, "little")
-        elif rtype in (F_RET_TOPIC, F_PAYLOAD, F_FROM):
-            text = val.rstrip(b"\x00").decode("utf-8", "replace")
-            if rtype == F_PAYLOAD:
-                fr.payload = text
-            elif rtype == F_RET_TOPIC:
-                fr.ret_topic = text
-            else:
-                fr.sender = text
-    return fr if seen else None
+    rlen = len(raw)
+    mv = memoryview(raw)
+    try:
+        while off < rlen:
+            if off + 5 > rlen:
+                return None
+            ln, rtype = _HDR_STR.unpack_from(raw, off)
+            off += 5
+            if off + ln > rlen:
+                return None
+            if rtype == F_ID:
+                fr.mid = int.from_bytes(mv[off:off + ln], "little")
+            elif rtype in (F_RET_TOPIC, F_PAYLOAD, F_FROM):
+                end = off + ln
+                while end > off and raw[end - 1] == 0:
+                    end -= 1
+                text = bytes(mv[off:end]).decode("utf-8", "replace")
+                if rtype == F_PAYLOAD:
+                    fr.payload = text
+                elif rtype == F_RET_TOPIC:
+                    fr.ret_topic = text
+                else:
+                    fr.sender = text
+            off += ln
+            seen = True
+        return fr if seen else None
+    finally:
+        del mv
 
 
 def request_topic(method: str, *, local_bus: bool = False) -> str:
@@ -219,7 +240,7 @@ def parse_devlist_change(raw: bytes) -> list[str] | None:
     return [str(d) for d in lst]
 
 
-@dataclass
+@dataclass(slots=True)
 class Notify:
     kind: str  # "property" | "event"
     did: str

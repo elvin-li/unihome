@@ -36,6 +36,13 @@ def event_types(desc: Any) -> list[str]:
     return types
 
 
+_ACTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "single": ("click", "press"),
+    "double": ("double-click", "double_click"),
+    "hold": ("long-press", "long_press", "long_click_press"),
+}
+
+
 def resolve_event_type(desc: Any, ev: Any) -> str | None:
     """The HA event type of bus event ``ev`` for entity ``desc``; ``None`` if not ours."""
     ref = (getattr(ev, "siid", None), getattr(ev, "eiid", None))
@@ -47,7 +54,12 @@ def resolve_event_type(desc: Any, ev: Any) -> str | None:
     for a in args:
         if isinstance(a, dict) and a.get("action") is not None:
             t = str(a["action"])
-            return t if t in types else None
+            if t in types:
+                return t
+            for alias in _ACTION_ALIASES.get(t, ()):
+                if alias in types:
+                    return alias
+            return None
     type_arg = opts.get("type_arg")
     if type_arg is not None:
         for a in args:

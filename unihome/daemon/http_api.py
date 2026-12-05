@@ -13,12 +13,10 @@ Binding a non-loopback address without a token is refused at start().
 from __future__ import annotations
 
 import asyncio
-import hmac
 import ipaddress
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict
 from typing import Any
 
 from aiohttp import web
@@ -45,6 +43,8 @@ def prop_json(pv: PropValue) -> dict[str, Any]:
 
 
 class ApiError(Exception):
+    __slots__ = ("status", "message")
+
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status, self.message = status, message
@@ -89,17 +89,31 @@ class HttpApi:
                  health: Callable[[], dict[str, Any]] | None = None) -> None:
         self.cfg, self.hub, self.metrics = cfg, hub, metrics
         self._health = health or (lambda: {})
-        self._runner: web.AppRunner | None = None
+        self._runner: Any = None
         self.port: int = cfg.port
-        self.app = web.Application(middlewares=[self._middleware], client_max_size=64 * 1024)
-        r = self.app.router
-        r.add_get("/healthz", self.healthz)
-        r.add_get("/metrics", self.prom)
-        r.add_get("/api/devices", self.devices)
-        r.add_get("/api/props", self.get_props)
-        r.add_post("/api/props", self.set_props)
-        r.add_post("/api/action", self.action)
-        r.add_get("/api/latency", self.latency)
+        self._app: Any = None
+
+    @property
+    def app(self) -> web.Application:
+        if self._app is None:
+            @web.middleware
+            async def _mw(
+                request: web.Request,
+                handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+            ) -> web.StreamResponse:
+                return await self._middleware(request, handler)
+
+            app = web.Application(middlewares=[_mw], client_max_size=64 * 1024)
+            r = app.router
+            r.add_get("/healthz", self.healthz)
+            r.add_get("/metrics", self.prom)
+            r.add_get("/api/devices", self.devices)
+            r.add_get("/api/props", self.get_props)
+            r.add_post("/api/props", self.set_props)
+            r.add_post("/api/action", self.action)
+            r.add_get("/api/latency", self.latency)
+            self._app = app
+        return self._app
 
     # ---- lifecycle ----
     async def start(self) -> None:
@@ -126,12 +140,13 @@ class HttpApi:
             self._runner = None
 
     # ---- auth + errors ----
-    @web.middleware
     async def _middleware(self, request: web.Request,
                           handler: Callable[[web.Request], Awaitable[web.StreamResponse]]) -> web.StreamResponse:
         t0 = time.monotonic()
         try:
             if self.cfg.token and request.path != "/healthz":
+                import hmac
+
                 supplied = request.headers.get("Authorization", "")
                 expected = f"Bearer {self.cfg.token}"
                 if not hmac.compare_digest(supplied.encode(), expected.encode()):
@@ -219,6 +234,8 @@ class HttpApi:
         return web.json_response({"result": result})
 
     async def latency(self, _r: web.Request) -> web.Response:
+        from dataclasses import asdict
+
         out: dict[str, Any] = {}
         for h in health_rows(self.hub):
             row = asdict(h)

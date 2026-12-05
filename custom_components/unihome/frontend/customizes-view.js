@@ -97,9 +97,11 @@ const CAT_ZH = {
 };
 
 const CUS_CSS = `
-.cus-page{font-variant-numeric:tabular-nums}
+.cus-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
+.cus-page .card,.cus-page .row,.cus-page .name,.cus-page .form-grid,.cus-page .field{min-inline-size:0;max-inline-size:100%}
 .cus-page .row.sel{background:color-mix(in oklab,var(--uh-pri) 11%,var(--uh-s1));box-shadow:inset 3px 0 0 var(--uh-pri)}
 .cus-page .name small{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px}
+@media (max-width:640px){.cus-page .card>h2{flex-wrap:wrap;row-gap:6px}.cus-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.cus-page .row{flex-wrap:wrap;gap:8px}.cus-page .row .acts{width:100%}.cus-page .btn,.cus-page .pill{white-space:nowrap}.cus-page .form-grid{grid-template-columns:minmax(0,1fr)}}
 `;
 
 function loc(lang) {

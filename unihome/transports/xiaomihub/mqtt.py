@@ -48,6 +48,9 @@ MessageHandler = Callable[[str, bytes, bool], None]
 
 
 class MqttClient:
+    __slots__ = ("host", "port", "_user", "_pw", "_ssl", "_connect_timeout",
+                 "on_message", "closed", "close_reason", "_s")
+
     def __init__(
         self, host: str, port: int, *, client_id: str, username: str = "", password: str = "",
         ssl_ctx: ssl.SSLContext | None = None, keepalive: int = 30,
@@ -63,7 +66,7 @@ class MqttClient:
         self._s = _n.MqttSession(
             client_id, keepalive=keepalive, on_message=self._deliver, on_close=self._ended,
             ack_timeout=4.0, max_packet=MAX_PACKET, ping_tick=keepalive / 2,
-            dead_after=keepalive * 1.5, name="xhub-mqtt")
+            ping_idle=keepalive * 0.75, dead_after=keepalive * 1.5, name="xhub-mqtt")
 
     @property
     def is_open(self) -> bool:

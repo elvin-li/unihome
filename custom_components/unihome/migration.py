@@ -15,7 +15,23 @@ from pathlib import Path
 from typing import Any
 
 from ._bootstrap import ensure_core_importable
-from ._util import run_blocking as _run_blocking
+from ._util import (
+    device_config_entry_ids,
+    get_entity_entry,
+    iter_device_entries,
+    iter_entity_entries,
+    run_blocking as _run_blocking,
+)
+
+
+class _EntityIdPresence:
+    """Membership adapter over ``ent_reg`` without mapping calls on ``ent_reg.entities``."""
+
+    def __init__(self, ent_reg: Any) -> None:
+        self._ent_reg = ent_reg
+
+    def __contains__(self, entity_id: object) -> bool:
+        return isinstance(entity_id, str) and get_entity_entry(self._ent_reg, entity_id) is not None
 
 ensure_core_importable()
 
@@ -225,10 +241,10 @@ def _snapshot_hass_state(
 
     rt_devs, rt_ents = _runtime_hints(hass)
 
-    for dev in dev_reg.devices.values():
+    for dev in iter_device_entries(dev_reg):
         idents = [(str(p[0]), str(p[1])) for p in (getattr(dev, "identifiers", None) or ()) if len(p) >= 2]
         conns = [(str(p[0]), str(p[1])) for p in (getattr(dev, "connections", None) or ()) if len(p) >= 2]
-        cfg_ids = [str(x) for x in (getattr(dev, "config_entries", None) or ())]
+        cfg_ids = device_config_entry_ids(dev)
         extra_dids: list[str] = []
         extra_macs: list[str] = []
         for dom, val in idents:
@@ -257,7 +273,7 @@ def _snapshot_hass_state(
         )
         buckets.add_device(snap)
 
-    for ent in ent_reg.entities.values():
+    for ent in iter_entity_entries(ent_reg):
         claimed_props: list[tuple[int, int]] = []
         claimed_actions: list[tuple[int, int]] = []
         claimed_events: list[tuple[int, int]] = []
@@ -387,9 +403,9 @@ def _find_live_entity(
     if domain and hasattr(ent_reg, "async_get_entity_id"):
         eid = ent_reg.async_get_entity_id(domain, platform, unique_id)
         if eid is not None:
-            entry = ent_reg.entities.get(eid)
+            entry = get_entity_entry(ent_reg, eid)
     if entry is None:
-        for cand in ent_reg.entities.values():
+        for cand in iter_entity_entries(ent_reg):
             cand_dom = getattr(cand, "domain", None) or str(cand.entity_id).split(".", 1)[0]
             if (
                 getattr(cand, "platform", None) == platform
@@ -406,7 +422,7 @@ def _find_live_entity(
 
 
 def _sync_entity_options(ent_reg: Any, entity_id: str, target_options: Mapping[str, Any]) -> None:
-    cur_entry = ent_reg.entities.get(entity_id)
+    cur_entry = get_entity_entry(ent_reg, entity_id)
     cur_opts = dict(getattr(cur_entry, "options", None) or {})
     all_domains = set(cur_opts) | set(target_options)
     for opt_dom in sorted(all_domains):
@@ -483,7 +499,7 @@ async def async_apply_migration(
         find=lambda eid, platform, uid, reg_id: _find_live_entity(
             ent_reg, eid, platform, uid, registry_id=reg_id
         ),
-        occupant=ent_reg.entities.get,
+        occupant=lambda eid: get_entity_entry(ent_reg, eid),
         found=lambda e: (e.entity_id, _enum_str(getattr(e, "disabled_by", None))),
         occupant_ident=lambda e: (str(getattr(e, "platform", "")), str(getattr(e, "unique_id", ""))),
     )
@@ -556,7 +572,7 @@ async def async_apply_migration(
             metadata_copied.append(orig_tgt_eid)
 
         if rename_entity_ids and orig_src_eid != orig_tgt_eid:
-            parked = next_parked_entity_id(orig_src_eid, ent_reg.entities)
+            parked = next_parked_entity_id(orig_src_eid, _EntityIdPresence(ent_reg))
             src_upd: dict[str, Any] = {"new_entity_id": parked}
             if disable_source_entities:
                 src_upd["disabled_by"] = disabler_user
@@ -657,13 +673,13 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
             "hidden_by": _entity_hider(s.get("hidden_by")),
         }
         if cur_eid != orig_eid:
-            occupant = ent_reg.entities.get(orig_eid)
+            occupant = get_entity_entry(ent_reg, orig_eid)
             if occupant is not None and occupant is not entry:
                 occ_ident = (str(getattr(occupant, "platform", "")), str(getattr(occupant, "unique_id", "")))
                 if occ_ident not in snapshot_identities:
                     conflicts.append(occupied_conflict(s, orig_eid, occ_ident))
                     continue
-                parked = next_parked_entity_id(orig_eid, ent_reg.entities)
+                parked = next_parked_entity_id(orig_eid, _EntityIdPresence(ent_reg))
                 occ_upd: dict[str, Any] = {"new_entity_id": parked}
                 if getattr(occupant, "platform", "") == TARGET_DOMAIN:
                     occ_upd["disabled_by"] = disabler_user

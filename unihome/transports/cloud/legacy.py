@@ -12,11 +12,12 @@ import secrets
 import string
 import time
 from collections.abc import Callable
-from typing import Any
-
-import aiohttp
+from typing import TYPE_CHECKING, Any
 
 from unihome.core.types import DeviceInfo
+
+if TYPE_CHECKING:
+    import aiohttp
 from unihome.net.jsonwire import dumps_compact, loads
 from unihome.transports.cloud import rc4
 from unihome.transports.cloud.api import (
@@ -99,6 +100,8 @@ class LegacyAuth(_SessionOwner):
     async def _login(self) -> None:
         if not self.username or not self._password:
             raise AuthError("legacy cloud session expired and no credentials were supplied")
+        import aiohttp
+
         base = self.endpoints.account_base
         s = self.session()
         cookies = {"sdkVersion": "accountsdk-18.8.15", "deviceId": self.client_id, "userId": self.username}
@@ -155,6 +158,8 @@ class LegacyAuth(_SessionOwner):
     async def qr_start(self) -> dict[str, str]:
         """Ask the account server for a login QR. Returns ``qr`` (image URL),
         ``login_url`` (what the QR encodes) and ``lp`` (long-poll URL)."""
+        import aiohttp
+
         base = self.endpoints.account_base
         params = {
             "_qrsize": "240", "qs": "%3Fsid%3Dxiaomiio%26_json%3Dtrue", "callback": STS_CALLBACK,
@@ -176,6 +181,8 @@ class LegacyAuth(_SessionOwner):
 
     async def qr_wait(self, lp: str, *, deadline: float, poll_timeout: float = 30.0) -> None:
         """Long-poll until the user confirms in the app or ``deadline`` (monotonic)."""
+        import aiohttp
+
         hdr = {"User-Agent": self.user_agent}
         while True:
             left = deadline - time.monotonic()
@@ -265,6 +272,8 @@ class LegacyApi(CloudApi):
             raise CloudError(f"{path}: undecodable reply") from e
 
     async def _call(self, path: str, payload: dict[str, Any]) -> Any:
+        import aiohttp
+
         try:
             tok = await self.auth.session_token()
             status, body = await self._post(path, payload, tok)

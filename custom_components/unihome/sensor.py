@@ -10,7 +10,60 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from .entity import UniHomeEntity, async_setup_platform_entities, coerce_device_class
 from .sgcc_sensor import async_setup_sgcc_sensors
 
+try:
+    from homeassistant.components.sensor.const import DEVICE_CLASS_UNITS as _HA_DC_UNITS
+except Exception:
+    _HA_DC_UNITS = {}
+
 _MISSING = object()
+_HA_UNIT_REWRITES: dict[str, str] = {
+    "ug/m3": "μg/m³",
+    "ug/m³": "μg/m³",
+    "μg/m3": "μg/m³",
+    "mg/m3": "mg/m³",
+    "m3/h": "m³/h",
+}
+_HA_SENSOR_DEFAULT_UNITS: dict[str, str] = {
+    "pm1": "μg/m³",
+    "pm25": "μg/m³",
+    "pm10": "μg/m³",
+    "pm4": "μg/m³",
+    "volatile_organic_compounds": "μg/m³",
+    "volatile_organic_compounds_parts": "ppb",
+    "carbon_dioxide": "ppm",
+    "carbon_monoxide": "ppm",
+    "temperature": "°C",
+    "humidity": "%",
+    "moisture": "%",
+    "battery": "%",
+    "illuminance": "lx",
+    "power": "W",
+    "energy": "kWh",
+    "current": "A",
+    "voltage": "V",
+    "pressure": "Pa",
+    "atmospheric_pressure": "Pa",
+    "signal_strength": "dBm",
+    "sound_pressure": "dB",
+    "volume_flow_rate": "L/min",
+    "duration": "s",
+    "frequency": "Hz",
+}
+
+
+def _normalize_ha_sensor_unit(dc: str | None, unit: str | None) -> tuple[str | None, str | None]:
+    """Normalize micro sign and assign canonical HA units when missing on a typed sensor."""
+    if isinstance(unit, str):
+        u = unit.strip().replace("\u00b5", "\u03bc")
+        if not u or u.lower() == "none":
+            unit = None
+        else:
+            unit = _HA_UNIT_REWRITES.get(u.lower(), u)
+    if dc == "volatile_organic_compounds" and unit in ("ppb", "ppm"):
+        dc = "volatile_organic_compounds_parts"
+    if dc and unit is None and dc in _HA_SENSOR_DEFAULT_UNITS:
+        unit = _HA_SENSOR_DEFAULT_UNITS[dc]
+    return dc, unit
 
 
 class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
@@ -21,7 +74,6 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         dc = desc.device_class
-        self._attr_device_class = coerce_device_class(SensorDeviceClass, dc)
         self._enum = dc == "enum"
         raw_ratio = self.desc_opts.get("value_ratio")
         self._ratio = (
@@ -30,10 +82,18 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
             else None
         )
         if self._enum:
+            self._attr_device_class = coerce_device_class(SensorDeviceClass, dc)
             self._attr_native_unit_of_measurement = None
             self._attr_state_class = None
         else:
-            self._attr_native_unit_of_measurement = desc.unit
+            dc, unit = _normalize_ha_sensor_unit(dc, desc.unit)
+            ha_dc = coerce_device_class(SensorDeviceClass, dc)
+            if ha_dc is not None and _HA_DC_UNITS and ha_dc in _HA_DC_UNITS:
+                allowed = {str(x) if x is not None else None for x in _HA_DC_UNITS[ha_dc]}
+                if unit not in allowed:
+                    ha_dc = None
+            self._attr_device_class = ha_dc
+            self._attr_native_unit_of_measurement = unit
             prec = self.desc_opts.get("precision")
             if isinstance(prec, int) and not isinstance(prec, bool) and 0 <= prec <= 6:
                 self._attr_suggested_display_precision = prec    # Backlog P1-6: from the spec step
@@ -208,12 +268,65 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
         return sum(int(s.get("error", 0)) + int(s.get("timeout", 0)) for s in m.values() if isinstance(s, dict))
 
 
+class UniHomeCloudStatSensor(UniHomeEntity, RestoreEntity, SensorEntity):
+    """Cloud daily/monthly energy consumption sensor backed by Mi Cloud ``/v2/user/statistics``."""
+
+    _restored: float | None = None
+    _stat_attr: str = ""
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, use_device_name)
+        self._stat_attr = str(self.desc_opts.get("cloud_stat") or "power_cost_today")
+        self._attr_device_class = coerce_device_class(SensorDeviceClass, desc.device_class or "energy")
+        self._attr_native_unit_of_measurement = desc.unit or "kWh"
+        sc = self.desc_opts.get("state_class") or "total_increasing"
+        self._attr_state_class = coerce_device_class(SensorStateClass, sc)
+        reg_fn = getattr(rt, "register_cloud_stat", None)
+        if callable(reg_fn):
+            reg_fn(
+                info.did,
+                str(self.desc_opts.get("stat_key") or "prop.5.1"),
+                str(self.desc_opts.get("stat_type") or "stat_day_v3"),
+                float(self.desc_opts.get("value_ratio") or 0.001),
+            )
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        val = await self.async_restore_last_value()
+        if val is not None:
+            try:
+                self._restored = float(val)
+            except ValueError:
+                self._restored = None
+
+    @callback
+    def _on_push(self, kind: str, payload: Any = None) -> None:
+        if kind == "cloud_stat":
+            if getattr(self, "hass", None) is not None:
+                self._last_snap = (self.available, self.native_value)
+                self.async_write_ha_state()
+            return
+        super()._on_push(kind, payload)
+
+    @property
+    def native_value(self) -> float | None:
+        fn = getattr(self.rt, "cloud_stat_value", None)
+        v = fn(self.did, self._stat_attr) if callable(fn) else None
+        if v is None:
+            return self._restored
+        self._restored = None
+        return v
+
+
 def _factory(rt, info, desc, use_device_name=False):
-    if (getattr(desc, "options", None) or {}).get("diagnostic") == "link":
+    opts = getattr(desc, "options", None) or {}
+    if opts.get("cloud_stat"):
+        return UniHomeCloudStatSensor(rt, info, desc, use_device_name)
+    if opts.get("diagnostic") == "link":
         return UniHomeLinkStat(rt, info, desc)
-    if (getattr(desc, "options", None) or {}).get("diagnostic") == "spec_missing":
+    if opts.get("diagnostic") == "spec_missing":
         return UniHomeSpecMissing(rt, info, desc)
-    if (getattr(desc, "options", None) or {}).get("binary_text"):
+    if opts.get("binary_text"):
         return UniHomeBinaryText(rt, info, desc, use_device_name)
     return UniHomeSensor(rt, info, desc, use_device_name)
 

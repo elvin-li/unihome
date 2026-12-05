@@ -294,7 +294,7 @@ const HANDLERS = {
   "unihome/ai_settings_set": (m) => { const o = m.options || {}; if ("ai_enabled" in o) AI.enabled = !!o.ai_enabled; if ("ai_actions_enabled" in o) AI.actions_enabled = !!o.ai_actions_enabled; if ("ai_steward" in o) AI.steward = !!o.ai_steward; if ("ai_model" in o) AI.model = o.ai_model; return aiSettings(); },
   "unihome/ai_detect": () => ({ found: { base_url: "http://127.0.0.1:8092/v1", models: ["demo-model", "demo-model-2"] } }),
   "unihome/ai_models": () => ({ models: ["demo-model", "demo-model-2"], model: AI.model || "demo-model" }),
-  "unihome/ai_allow": (m) => { AI.allowed = AI.allowed.filter((d) => d !== m.did); if (m.allowed) AI.allowed.push(m.did); return { allowed: AI.allowed }; },
+  "unihome/ai_allow": (m) => { const ds = new Set(Array.isArray(m.dids) ? m.dids : [m.did]); AI.allowed = AI.allowed.filter((d) => !ds.has(d)); if (m.allowed) for (const d of ds) if (d) AI.allowed.push(d); return { allowed: AI.allowed }; },
   "unihome/ai_plan": () => aiPlan(),
   "unihome/ai_run": (m) => { if (m.confirm !== true) throw { code: "confirm_required", message: "needs confirm" }; return aiRun(m.plan_id); },
   "unihome/ai_discard": (m) => { const had = !!AI.plans[m.plan_id] || AI.pending.some((p) => p.plan_id === m.plan_id); delete AI.plans[m.plan_id]; AI.pending = AI.pending.filter((p) => p.plan_id !== m.plan_id); return { discarded: had }; },

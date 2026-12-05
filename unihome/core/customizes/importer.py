@@ -25,12 +25,13 @@ listed twice upstream is merged here (later keys win) instead of replaced.
 """
 from __future__ import annotations
 
-import argparse
-import ast
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import ast
 
 SOURCE = "al-one/hass-xiaomi-miot"
 SOURCE_PATH = "custom_components/xiaomi_miot/core/device_customizes.py"
@@ -176,7 +177,10 @@ def _convert_global(items: Any) -> list[dict[str, Any]]:
 
 def convert_source(source: str, sha: str = "") -> dict[str, Any]:
     """Parse the text of ``device_customizes.py`` and return the data document."""
-    tree = ast.parse(source)
+    import ast as _ast
+
+    globals()["ast"] = _ast
+    tree = _ast.parse(source)
     consts: dict[str, Any] = {}
     table: ast.Dict | None = None
     global_node: ast.AST | None = None
@@ -268,6 +272,8 @@ def dump(doc: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import argparse
+
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("source", type=Path, help="upstream device_customizes.py")
     ap.add_argument("--out", type=Path, default=Path(__file__).with_name("data") / "miot_customizes.json")

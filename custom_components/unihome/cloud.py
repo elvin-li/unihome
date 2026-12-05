@@ -14,9 +14,7 @@ Nothing here logs a token, a key or a certificate. The user never types a secret
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
-import html
 import inspect
 import logging
 import re
@@ -24,7 +22,6 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
 from ._util import accepts_kw as _accepts_kw
 from ._util import close_obj as _close_obj
@@ -95,6 +92,8 @@ class LiveCloudApi:
 
     Coroutine methods report an auth failure to the account before re-raising it."""
 
+    __slots__ = ("_account",)
+
     def __init__(self, account: CloudAccountManager) -> None:
         object.__setattr__(self, "_account", account)
 
@@ -123,6 +122,8 @@ class LiveCloudApi:
 
 class StoreTokenStore:
     """:class:`unihome.transports.cloud.TokenStore` on top of an HA ``Store``."""
+
+    __slots__ = ("_store",)
 
     def __init__(self, store: Any) -> None:
         self._store = store
@@ -221,7 +222,7 @@ def cloud_fw_version(extra: Any) -> str:
     return ""
 
 
-_WEBHOOK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+_WEBHOOK_ID_RE: re.Pattern[str] | None = None
 
 
 def _new_oauth_webhook_id() -> str:
@@ -231,6 +232,11 @@ def _new_oauth_webhook_id() -> str:
 def _extract_oauth_webhook_id(auth_url: str) -> str:
     if not auth_url:
         return ""
+    from urllib.parse import parse_qs, urlsplit
+
+    global _WEBHOOK_ID_RE
+    if _WEBHOOK_ID_RE is None:
+        _WEBHOOK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
     qs = parse_qs(urlsplit(auth_url).query)
     redir = str((qs.get("redirect_uri") or [""])[0]).strip()
     if not redir:
@@ -244,6 +250,8 @@ def _extract_oauth_webhook_id(auth_url: str) -> str:
 
 
 def _oauth_callback_html(ok: bool, error: str = "") -> str:
+    import html
+
     title = "UniHome 授权成功" if ok else "UniHome 授权未完成"
     color = "#16a34a" if ok else "#dc2626"
     msg = (
@@ -1080,6 +1088,8 @@ class CloudAccountManager:
             if m:
                 raw = m.group(0)
         if "code=" in raw:
+            from urllib.parse import parse_qs, urlsplit
+
             parts = urlsplit(raw)
             q_str = parts.query
             if "code=" not in q_str and "code=" in parts.fragment:
@@ -1203,6 +1213,9 @@ def make_qr_fetcher(session: Any, *, timeout: float = QR_TIMEOUT_S) -> Callable[
     """Fetch the account server's QR PNG and inline it as a data URL for the panel."""
 
     async def fetch(url: str) -> str | None:
+        import base64
+        from urllib.parse import urlsplit
+
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.netloc:
             return None

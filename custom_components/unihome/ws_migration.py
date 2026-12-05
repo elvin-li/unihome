@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -12,6 +12,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
 from ._util import run_blocking as _run_blocking
+from ._util import update_entry_options
 from .ws_common import _fail, _need_rt
 
 _APPLY_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
@@ -128,7 +129,8 @@ async def ws_migration_backup(hass: HomeAssistant, connection: Any, msg: dict) -
 @websocket_api.async_response
 async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Preview (dry_run) or apply lossless UniHome migration takeover."""
-    if _need_rt(hass, connection, msg) is None:
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
         return
     from .migration import MigrationError, MigrationStalePlanError, async_apply_migration, async_scan_migration
 
@@ -142,7 +144,7 @@ async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict) ->
             plan = msg.get("plan")
             if not isinstance(plan, dict) or not plan:
                 plan = await async_scan_migration(hass, sources=msg.get("sources"))
-            return await async_apply_migration(
+            res = await async_apply_migration(
                 hass,
                 plan,
                 backup=bool(msg.get("backup", True)),
@@ -154,6 +156,19 @@ async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict) ->
                 tag=msg.get("tag"),
                 sources=msg.get("sources"),
             )
+            if not dry_run and isinstance(res, Mapping) and res.get("applied") is True:
+                entry = getattr(rt, "entry", None)
+                if entry is not None:
+                    opts = getattr(entry, "options", None) or {}
+                    panel_opt = opts.get("panel")
+                    next_panel = dict(panel_opt) if isinstance(panel_opt, Mapping) else {}
+                    if not next_panel.get("migration_adapted"):
+                        next_panel["migration_adapted"] = True
+                        update_entry_options(hass, entry, panel=next_panel)
+                push_fn = getattr(rt, "panel_push", None) or getattr(rt, "push", None)
+                if callable(push_fn):
+                    push_fn("status", rt.status_payload())
+            return res
 
         if dry_run:
             return await _execute()

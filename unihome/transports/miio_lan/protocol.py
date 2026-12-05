@@ -16,15 +16,16 @@ Nothing in this module logs or returns token material.
 from __future__ import annotations
 
 import hashlib
+import struct
 from dataclasses import dataclass
 from typing import Any
 
-from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from unihome.net.jsonwire import dumps_bytes, loads
 
 MAGIC = b"\x21\x31"
+_MAGIC_U16 = 0x2131
 HEADER_LEN = 32
 PORT = 54321
 SHORT_PREFIX = MAGIC + HEADER_LEN.to_bytes(2, "big")   # a bare 32-byte header frame
@@ -32,13 +33,18 @@ HELLO = SHORT_PREFIX + b"\xff" * 28
 _FF16 = b"\xff" * 16
 _ZERO16 = b"\x00" * 16
 
+_HDR16_STRUCT = struct.Struct(">HHQI")
+_HDR_UNPACK = struct.Struct(">HQI")
+_PAD_BYTES = tuple(bytes((i,)) * i for i in range(17))
+_md5_new = hashlib.md5
+
 
 class FrameError(ValueError):
     """Malformed, truncated or wrongly signed frame."""
 
 
 def _md5(data: bytes) -> bytes:
-    return hashlib.md5(data).digest()  # noqa: S324 - protocol mandated
+    return _md5_new(data).digest()  # noqa: S324 - protocol mandated
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,21 +56,18 @@ class HelloReply:
 
 def header16(did: int, stamp: int, length: int = HEADER_LEN) -> bytes:
     """First 16 header bytes of a data frame or a hello/probe reply (checksum not included)."""
-    return (MAGIC + length.to_bytes(2, "big")
-            + (did & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big") + (stamp & 0xFFFFFFFF).to_bytes(4, "big"))
+    return _HDR16_STRUCT.pack(_MAGIC_U16, length, did & 0xFFFFFFFFFFFFFFFF, stamp & 0xFFFFFFFF)
 
 
 def parse_hello_reply(data: bytes) -> HelloReply | None:
     if not isinstance(data, (bytes, bytearray)) or len(data) < HEADER_LEN:
         return None
-    if data[:2] != MAGIC:
+    if data[0] != 0x21 or data[1] != 0x31:
         return None
-    length = int.from_bytes(data[2:4], "big")
+    length, did, stamp = _HDR_UNPACK.unpack_from(data, 2)
     if length < HEADER_LEN or length > len(data):
         return None
-    did = int.from_bytes(data[4:12], "big")
-    stamp = int.from_bytes(data[12:16], "big")
-    checksum = bytes(data[16:32])
+    checksum = data[16:32] if type(data) is bytes else bytes(data[16:32])
     return HelloReply(did=did, stamp=stamp, token_present=checksum not in (_FF16, _ZERO16))
 
 
@@ -106,54 +109,58 @@ class Codec:
         return "Codec(<redacted>)"
 
     def encrypt(self, plain: bytes) -> bytes:
-        padder = padding.PKCS7(128).padder()
-        data = padder.update(plain) + padder.finalize()
+        pad_len = 16 - (len(plain) & 15)
+        data = plain + _PAD_BYTES[pad_len]
         enc = self._cipher.encryptor()
-        return enc.update(data) + enc.finalize()
+        return enc.update(data)
 
-    def decrypt(self, cipher: bytes) -> bytes:
-        if not cipher or len(cipher) % 16:
+    def decrypt(self, cipher: bytes | bytearray | memoryview) -> bytes:
+        if not cipher or len(cipher) & 15:
             raise FrameError("ciphertext not block aligned")
         dec = self._cipher.decryptor()
-        data = dec.update(cipher) + dec.finalize()
-        unpadder = padding.PKCS7(128).unpadder()
-        try:
-            return unpadder.update(data) + unpadder.finalize()
-        except ValueError:
-            raise FrameError("bad padding") from None
+        data = dec.update(cipher)
+        pad_len = data[-1]
+        if pad_len < 1 or pad_len > 16 or data[-pad_len:] != _PAD_BYTES[pad_len]:
+            raise FrameError("bad padding")
+        return data[:-pad_len]
 
     def _checksum(self, head16: bytes, payload: bytes) -> bytes:
-        h = hashlib.md5(head16)
+        h = _md5_new(head16)
         h.update(self._token)
         h.update(payload)
         return h.digest()
 
     def pack(self, did: int, stamp: int, plain: bytes) -> bytes:
         payload = self.encrypt(plain)
-        head16 = header16(did, stamp, HEADER_LEN + len(payload))
-        return head16 + self._checksum(head16, payload) + payload
+        head16 = _HDR16_STRUCT.pack(
+            _MAGIC_U16, HEADER_LEN + len(payload), did & 0xFFFFFFFFFFFFFFFF, stamp & 0xFFFFFFFF
+        )
+        h = _md5_new(head16)
+        h.update(self._token)
+        h.update(payload)
+        return head16 + h.digest() + payload
 
     def unpack(self, frame: bytes) -> tuple[int, int, bytes]:
         """Return (did, stamp, plaintext). Raises FrameError on any defect."""
-        if len(frame) < HEADER_LEN or frame[:2] != MAGIC:
+        flen = len(frame)
+        if flen < HEADER_LEN or frame[0] != 0x21 or frame[1] != 0x31:
             raise FrameError("not a miio frame")
-        length = int.from_bytes(frame[2:4], "big")
-        if length != len(frame):
+        length, did, stamp = _HDR_UNPACK.unpack_from(frame, 2)
+        if length != flen:
             raise FrameError("length mismatch")
         if length == HEADER_LEN:
             raise FrameError("empty payload")
         mv = memoryview(frame)
-        h = hashlib.md5(mv[:16])
+        h = _md5_new(mv[:16])
         h.update(self._token)
         h.update(mv[HEADER_LEN:])
         if h.digest() != mv[16:32]:
             del mv
             raise FrameError("checksum mismatch")
-        did = int.from_bytes(mv[4:12], "big")
-        stamp = int.from_bytes(mv[12:16], "big")
-        payload = bytes(mv[HEADER_LEN:])
-        del mv
-        return did, stamp, self.decrypt(payload)
+        try:
+            return did, stamp, self.decrypt(mv[HEADER_LEN:])
+        finally:
+            del mv
 
 
 def encode_request(msg_id: int, method: str, params: Any) -> bytes:
@@ -162,16 +169,20 @@ def encode_request(msg_id: int, method: str, params: Any) -> bytes:
 
 def decode_json(plain: bytes) -> dict:
     """Parse a device reply. Tolerates trailing NULs and the ',,' quirk."""
-    text = plain.rstrip(b"\x00").decode("utf-8", "replace").strip()
+    trimmed = plain.rstrip(b"\x00")
     try:
-        obj = loads(text)
-    except ValueError:
-        # some firmwares emit ",," or a trailing comma inside arrays
-        fixed = text.replace(",,", ",").replace(",]", "]").replace(",}", "}")
+        obj = loads(trimmed.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        text = trimmed.decode("utf-8", "replace").strip()
         try:
-            obj = loads(fixed)
+            obj = loads(text)
         except ValueError:
-            raise FrameError("reply is not JSON") from None
+            # some firmwares emit ",," or a trailing comma inside arrays
+            fixed = text.replace(",,", ",").replace(",]", "]").replace(",}", "}")
+            try:
+                obj = loads(fixed)
+            except ValueError:
+                raise FrameError("reply is not JSON") from None
     if not isinstance(obj, dict):
         raise FrameError("reply is not a JSON object")
     return obj

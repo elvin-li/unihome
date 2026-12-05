@@ -21,9 +21,7 @@ import ssl
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
-
-import aiohttp
+from typing import TYPE_CHECKING, Any
 
 from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
@@ -45,6 +43,9 @@ from .config import XhubConfig
 from .discovery import Candidate, build_candidates, http_bases
 from .hubhttp import HubHttp
 from .mqtt import AuthError, MqttClient, MqttError
+
+if TYPE_CHECKING:
+    import aiohttp
 
 _LOG = logging.getLogger(__name__)
 WRITE_ACCEPTED = 1
@@ -146,10 +147,10 @@ class XiaomiHubTransport(Transport):
             return
         self._stopping = False
         self._state = "searching"
-        self._http = aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=4))
         self._unsub = self.bus.subscribe(busmod.DEVICES, self._on_devices)
-        self._tasks = [asyncio.create_task(self._run(), name="xhub-run"),
-                       asyncio.create_task(self._http_loop(), name="xhub-http")]
+        self._tasks = [asyncio.create_task(self._run(), name="xhub-run")]
+        if self.cfg.http_ports:
+            self._tasks.append(asyncio.create_task(self._http_loop(), name="xhub-http"))
         try:  # first sweep is bounded; the transport keeps searching in the background
             await asyncio.wait_for(self._first_sweep.wait(), 15.0)
         except TimeoutError:
@@ -247,11 +248,21 @@ class XiaomiHubTransport(Transport):
                 return client
         return None
 
+    def _ensure_http(self) -> aiohttp.ClientSession | None:
+        if self._stopping or not self.cfg.http_ports:
+            return None
+        if self._http is None:
+            import aiohttp
+
+            self._http = aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=4))
+        return self._http
+
     async def _probe_hub_http(self) -> dict[str, Any] | None:
-        if not self._http:
+        http = self._ensure_http()
+        if http is None:
             return None
         for base in http_bases(self.cfg):
-            doc = await HubHttp(self._http, base, timeout=self.cfg.http_timeout_s).ha_bridge()
+            doc = await HubHttp(http, base, timeout=self.cfg.http_timeout_s).ha_bridge()
             if doc is not None:
                 self._hub_http_base, self._hub_bridge = base, doc
                 return doc
@@ -348,13 +359,14 @@ class XiaomiHubTransport(Transport):
 
     async def refresh_http(self) -> None:
         """Learn DIDs (and names/models) from the hub's read-only HTTP surface."""
-        if not self._http:
+        http = self._ensure_http()
+        if http is None:
             return
         if not self._hub_http_base:
             await self._probe_hub_http()
         if not self._hub_http_base:
             return
-        h = HubHttp(self._http, self._hub_http_base, timeout=self.cfg.http_timeout_s)
+        h = HubHttp(http, self._hub_http_base, timeout=self.cfg.http_timeout_s)
         learned: dict[str, dict[str, Any]] = {}
         for row in await h.topo_dids():
             learned[row["did"]] = {"name": row["name"], "ip": row["ip"], "model": ""}
@@ -544,7 +556,8 @@ class XiaomiHubTransport(Transport):
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._devices_handle = loop.call_later(0.2, self._emit_devices)
+        delay = min(0.2, max(0.02, self.cfg.discovery_settle_s))
+        self._devices_handle = loop.call_later(delay, self._emit_devices)
 
     def _emit_devices(self) -> None:
         self._devices_handle = None

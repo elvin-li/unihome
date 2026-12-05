@@ -11,7 +11,6 @@ from typing import Any
 from .bridge import MqttBridge
 from .config import Config
 from .http_api import HttpApi
-from .integration import default_stack_factory
 from .interfaces import HubLike, StackFactory, health_rows
 from .metrics import Metrics
 from .mqtt import MqttClient
@@ -34,7 +33,10 @@ def default_mqtt_factory(cfg: Config, bridge: MqttBridge) -> MqttClient:
 
 
 class Daemon:
-    def __init__(self, cfg: Config, *, stack_factory: StackFactory = default_stack_factory,
+    __slots__ = ("cfg", "_stack_factory", "_mqtt_factory", "metrics", "hub", "bridge",
+                 "mqtt", "http", "_stopped", "mqtt_start_timeout")
+
+    def __init__(self, cfg: Config, *, stack_factory: StackFactory | None = None,
                  mqtt_factory: MqttFactory = default_mqtt_factory) -> None:
         self.cfg = cfg
         self._stack_factory = stack_factory
@@ -52,7 +54,12 @@ class Daemon:
 
     async def start(self) -> None:
         cfg = self.cfg
-        bus, hub = await self._stack_factory(cfg)
+        factory = self._stack_factory
+        if factory is None:
+            from .integration import default_stack_factory
+
+            factory = default_stack_factory
+        bus, hub = await factory(cfg)
         self.hub = hub
         await hub.start()
         try:

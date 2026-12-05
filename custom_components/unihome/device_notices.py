@@ -113,7 +113,7 @@ class DeviceNotices:
         # lists published before the store was read, then what the hub already knows
         hub = getattr(self.rt, "hub", None)
         if hub is not None:
-            for did, info in dict(hub.devices).items():
+            for did, info in list(hub.devices.items()):
                 for k in hub.sources(did) or ():
                     self._listed(_kind(k), did, info)
         buf, self._buffer = self._buffer, []

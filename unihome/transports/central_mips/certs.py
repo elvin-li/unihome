@@ -26,7 +26,7 @@ MIOT_CENTRAL_GW_DER_SHA256 = "6f8610da31b4ab668c30517bcc12bac49d714481721fbd690e
 _KNOWN_CA_DER_SHA256 = frozenset({MIJIA_ROOT_DER_SHA256, MIOT_CENTRAL_GW_DER_SHA256})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CertBundle:
     ca_pem: bytes
     cert_pem: bytes
@@ -52,6 +52,8 @@ class CertSlot:
     The transport waits on `changed` so a login brings the link up at once,
     with no restart and no user field.
     """
+
+    __slots__ = ("_bundle", "_waiters", "_gen")
 
     def __init__(self, bundle: CertBundle | None = None) -> None:
         self._bundle = bundle
@@ -97,6 +99,8 @@ class CertSlot:
 
 
 class StaticCertProvider:
+    __slots__ = ("_bundle",)
+
     def __init__(self, bundle: CertBundle) -> None:
         self._bundle = bundle
 
@@ -106,6 +110,8 @@ class StaticCertProvider:
 
 class FileCertProvider:
     """Reads PEM files on every call (so a renewed cert is picked up on reconnect)."""
+
+    __slots__ = ("_paths",)
 
     def __init__(self, ca: str | Path, cert: str | Path, key: str | Path) -> None:
         self._paths = (Path(ca), Path(cert), Path(key))

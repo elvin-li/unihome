@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from .catalog import AiDevice, AiProp, Catalog, clean_text
@@ -28,12 +29,11 @@ _MARK = "\ue000"             # stands for the device in the text (a private-use 
 
 _DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6,
            "七": 7, "八": 8, "九": 9}
-_ZH_NUM = re.compile(r"[零〇一二两三四五六七八九十百]+")
-_PERCENT_ZH = re.compile(r"百分之\s*([0-9零〇一二两三四五六七八九十百]+)")
-_FILLER_ZH = re.compile(r"请|麻烦|帮我|帮忙|给我|替我|把|将|的|吧|一下|下|啊|呀|了|哦|呢")
-_FILLER_EN = re.compile(r"\b(?:please|kindly|could you|can you|would you|will you|hey|ok|okay|"
-                        r"now|the|my|for me|to be)\b")
-_PUNCT = re.compile(r"[,;:!?，。；：！？、\"'“”‘’()（）\[\]]|(?<!\d)\.|\.(?!\d)")
+_ZH_NUM: re.Pattern[str] | None = None
+_PERCENT_ZH: re.Pattern[str] | None = None
+_FILLER_ZH: re.Pattern[str] | None = None
+_FILLER_EN: re.Pattern[str] | None = None
+_PUNCT: re.Pattern[str] | None = None
 
 _ON = r"(?:turn on|switch on|power on|打开|开启|开)"
 _OFF = r"(?:turn off|switch off|power off|shut off|关闭|关掉|关)"
@@ -43,21 +43,51 @@ _KEY = r"(?P<key>亮度|brightness|温度|temperature|temp)"
 _UNIT = r"\s*(?P<unit>%|percent|pct|度|°c|°|℃|degrees?|celsius)?"
 _D = _MARK
 
-_PAT_ON = [re.compile(rf"^{_D}\s*{_ON}$"), re.compile(rf"^{_ON}\s*{_D}$"),
-           re.compile(rf"^turn\s+{_D}\s+on$"), re.compile(rf"^switch\s+{_D}\s+on$"),
-           re.compile(rf"^{_D}\s+on$")]
-_PAT_OFF = [re.compile(rf"^{_D}\s*{_OFF}$"), re.compile(rf"^{_OFF}\s*{_D}$"),
-            re.compile(rf"^turn\s+{_D}\s+off$"), re.compile(rf"^switch\s+{_D}\s+off$"),
-            re.compile(rf"^{_D}\s+off$")]
-# "set a number": the keyword (brightness / temperature) or the unit (% / degrees) says which
-_PAT_SET = [
-    re.compile(rf"^(?:set\s+)?{_D}\s*{_KEY}\s*(?:{_TO}\s*)?{_NUM}{_UNIT}$"),
-    re.compile(rf"^(?:set\s+|dim\s+|brighten\s+)?{_D}\s*(?:{_KEY}\s*)?{_TO}\s*{_NUM}{_UNIT}$"),
-    re.compile(rf"^(?:set\s+)?{_KEY}\s+(?:of\s+)?{_D}\s*{_TO}\s*{_NUM}{_UNIT}$"),
-]
+_PAT_ON: tuple[re.Pattern[str], ...] | None = None
+_PAT_OFF: tuple[re.Pattern[str], ...] | None = None
+_PAT_SET: tuple[re.Pattern[str], ...] | None = None
 _BRIGHT_WORDS = ("亮度", "brightness")
 _PCT_UNITS = ("%", "percent", "pct")
 _DEG_UNITS = ("度", "°c", "°", "℃", "degree", "degrees", "celsius")
+
+
+def _punct_re() -> re.Pattern[str]:
+    global _PUNCT
+    if _PUNCT is None:
+        _PUNCT = re.compile(r"[,;:!?，。；：！？、\"'“”‘’()（）\[\]]|(?<!\d)\.|\.(?!\d)")
+    return _PUNCT
+
+
+def _compile_text_res() -> None:
+    global _ZH_NUM, _PERCENT_ZH, _FILLER_ZH, _FILLER_EN
+    if _ZH_NUM is None:
+        _ZH_NUM = re.compile(r"[零〇一二两三四五六七八九十百]+")
+        _PERCENT_ZH = re.compile(r"百分之\s*([0-9零〇一二两三四五六七八九十百]+)")
+        _FILLER_ZH = re.compile(r"请|麻烦|帮我|帮忙|给我|替我|把|将|的|吧|一下|下|啊|呀|了|哦|呢")
+        _FILLER_EN = re.compile(
+            r"\b(?:please|kindly|could you|can you|would you|will you|hey|ok|okay|"
+            r"now|the|my|for me|to be)\b"
+        )
+
+
+def _compile_intent_res() -> None:
+    global _PAT_ON, _PAT_OFF, _PAT_SET
+    if _PAT_ON is None:
+        _PAT_ON = (
+            re.compile(rf"^{_D}\s*{_ON}$"), re.compile(rf"^{_ON}\s*{_D}$"),
+            re.compile(rf"^turn\s+{_D}\s+on$"), re.compile(rf"^switch\s+{_D}\s+on$"),
+            re.compile(rf"^{_D}\s+on$"),
+        )
+        _PAT_OFF = (
+            re.compile(rf"^{_D}\s*{_OFF}$"), re.compile(rf"^{_OFF}\s*{_D}$"),
+            re.compile(rf"^turn\s+{_D}\s+off$"), re.compile(rf"^switch\s+{_D}\s+off$"),
+            re.compile(rf"^{_D}\s+off$"),
+        )
+        _PAT_SET = (
+            re.compile(rf"^(?:set\s+)?{_D}\s*{_KEY}\s*(?:{_TO}\s*)?{_NUM}{_UNIT}$"),
+            re.compile(rf"^(?:set\s+|dim\s+|brighten\s+)?{_D}\s*(?:{_KEY}\s*)?{_TO}\s*{_NUM}{_UNIT}$"),
+            re.compile(rf"^(?:set\s+)?{_KEY}\s+(?:of\s+)?{_D}\s*{_TO}\s*{_NUM}{_UNIT}$"),
+        )
 
 
 @dataclass(slots=True)
@@ -98,12 +128,15 @@ def zh_int(s: str) -> int | None:
 
 def normalize(text: str) -> str:
     s = unicodedata.normalize("NFKC", str(text or "")).lower()
-    s = _PUNCT.sub(" ", s)
+    s = _punct_re().sub(" ", s)
     return " ".join(s.split())
 
 
 def _numerals(s: str) -> str:
     """Spoken numbers to digits: ``百分之五十`` -> ``50%``, ``二十六度`` -> ``26度``."""
+    _compile_text_res()
+    assert _ZH_NUM is not None and _PERCENT_ZH is not None
+
     def pct(m: re.Match[str]) -> str:
         raw = m.group(1)
         n = int(raw) if raw.isdigit() else zh_int(raw)
@@ -126,42 +159,65 @@ def _name_pattern(name: str) -> str:
     return pat
 
 
+@dataclass(slots=True)
+class _MatchCandidate:
+    start: int
+    end: int
+    alias: str
+    device: AiDevice
+    with_room: bool
+
+
+@lru_cache(maxsize=256)
+def _device_matcher(name: str, room: str) -> tuple[str, re.Pattern[str] | None, str]:
+    norm_name = normalize(name).replace(" ", "")
+    if not norm_name:
+        return "", None, ""
+    base = _name_pattern(name)
+    if not base:
+        return "", None, ""
+    if room:
+        room_pat = _name_pattern(room)
+        if room_pat:
+            return norm_name, re.compile(rf"(?:{room_pat}\s*(?:的|'s)?\s*)?(?:{base})"), normalize(room).replace(" ", "")
+    return norm_name, re.compile(base), ""
+
+
 def _find_device(text: str, cat: Catalog) -> tuple[str, AiDevice, int, int] | None:
     """The one device the text is about (alias, device, start, end), or ``None``."""
-    hits: list[tuple[int, int, str, AiDevice, bool]] = []
+    hits: list[_MatchCandidate] = []
+    text_nospace = text.replace(" ", "")
     for alias, d in cat.devices.items():
-        base = _name_pattern(d.name)
-        if not base or not normalize(d.name):
+        norm_name, pat, room_nospace = _device_matcher(d.name, d.room)
+        if pat is None or norm_name not in text_nospace:
             continue
-        room = _name_pattern(d.room) if d.room else ""
-        if room:
-            rp = re.compile(rf"(?:{room}\s*(?:的|'s)?\s*)?(?:{base})")
-            for m in rp.finditer(text):
-                with_room = normalize(d.room).replace(" ", "") in m.group(0).replace(" ", "")
-                hits.append((m.start(), m.end(), alias, d, with_room))
+        if room_nospace:
+            for m in pat.finditer(text):
+                with_room = room_nospace in m.group(0).replace(" ", "")
+                hits.append(_MatchCandidate(m.start(), m.end(), alias, d, with_room))
         else:
-            for m in re.finditer(base, text):
-                hits.append((m.start(), m.end(), alias, d, False))
+            for m in pat.finditer(text):
+                hits.append(_MatchCandidate(m.start(), m.end(), alias, d, False))
     if not hits:
         return None
     # longest spans first; a span inside a longer one (a name inside another name) is dropped
-    hits.sort(key=lambda h: (-(h[1] - h[0]), h[0]))
-    kept: list[tuple[int, int, str, AiDevice, bool]] = []
+    hits.sort(key=lambda h: (-(h.end - h.start), h.start))
+    kept: list[_MatchCandidate] = []
     for h in hits:
-        if not any(h[0] < k[1] and k[0] < h[1] for k in kept if (k[0], k[1]) != (h[0], h[1])):
+        if not any(h.start < k.end and k.start < h.end for k in kept if (k.start, k.end) != (h.start, h.end)):
             kept.append(h)
-    spans = {(k[0], k[1]) for k in kept}
+    spans = {(k.start, k.end) for k in kept}
     if len(spans) != 1:
         return None                          # two places named: several devices, go to the model
     span = next(iter(spans))
-    here = [k for k in kept if (k[0], k[1]) == span]
-    if len({k[2] for k in here}) > 1:
-        roomed = [k for k in here if k[4]]
-        here = roomed if len({k[2] for k in roomed}) == 1 else here
-    if len({k[2] for k in here}) != 1:
+    here = [k for k in kept if (k.start, k.end) == span]
+    if len({k.alias for k in here}) > 1:
+        roomed = [k for k in here if k.with_room]
+        here = roomed if len({k.alias for k in roomed}) == 1 else here
+    if len({k.alias for k in here}) != 1:
         return None                          # two devices with that name, and no room told them apart
     k = here[0]
-    return k[2], k[3], k[0], k[1]
+    return k.alias, k.device, k.start, k.end
 
 
 # services that are a side feature of a device (its LED, its screen), never "the device itself"
@@ -217,12 +273,16 @@ def _number_kind(d: AiDevice, key: str, unit: str) -> str | None:
 
 
 def _clean(s: str) -> str:
+    _compile_text_res()
+    assert _FILLER_EN is not None and _FILLER_ZH is not None
     s = _FILLER_EN.sub(" ", _FILLER_ZH.sub(" ", s))
     return " ".join(s.split())
 
 
 def _intent(rest: str) -> tuple[str, float | None, str, str] | None:
     """(kind, number, key, unit) of a command whose device is already replaced by the marker."""
+    _compile_intent_res()
+    assert _PAT_ON is not None and _PAT_OFF is not None and _PAT_SET is not None
     if any(p.match(rest) for p in _PAT_ON):
         return KIND_ON, None, "", ""
     if any(p.match(rest) for p in _PAT_OFF):

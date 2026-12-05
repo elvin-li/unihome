@@ -182,6 +182,8 @@ def urn_base(urn: str) -> str:
 class SpecPatches:
     """Patch data merged from the shipped file and optional user files (later files win)."""
 
+    __slots__ = ("patches", "errors")
+
     def __init__(self, patches: Mapping[str, Any] | None = None, *, errors: Iterable[str] = ()) -> None:
         self.patches: dict[str, Any] = dict(patches or {})
         self.errors: list[str] = list(errors)

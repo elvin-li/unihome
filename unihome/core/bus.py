@@ -49,6 +49,8 @@ class EventBus:
     Handlers that need I/O should schedule a task themselves.
     """
 
+    __slots__ = ("_subs",)
+
     def __init__(self) -> None:
         self._subs: dict[str, tuple[Handler, ...]] = {}
 

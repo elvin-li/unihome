@@ -445,6 +445,9 @@ class LinkedXiaomiHubTransport(Transport):
                 did = self._did_by_ref.get(rec[0]) if isinstance(rec[0], int) else None
                 if did and isinstance(rec[1], int) and isinstance(rec[2], int):
                     self._cache[(did, rec[1], rec[2])] = (rec[3], now)
+                if len(self._cache) > 65536:
+                    for old_k, _ in sorted(self._cache.items(), key=lambda kv: kv[1][1])[:32768]:
+                        self._cache.pop(old_k, None)
 
     def _on_push(self, ftype: int, body: Any) -> None:
         if self._active != "link":
@@ -461,6 +464,9 @@ class LinkedXiaomiHubTransport(Transport):
                 if did is None or self._is_excluded(did):
                     continue
                 self._cache[(did, rec[1], rec[2])] = (rec[3], now)
+                if len(self._cache) > 65536:
+                    for old_k, _ in sorted(self._cache.items(), key=lambda kv: kv[1][1])[:32768]:
+                        self._cache.pop(old_k, None)
                 self.bus.publish(busmod.PROP, PropValue(PropKey(did, rec[1], rec[2]), rec[3], 0, now, self.kind))
             self.health.last_ok = now
         elif ftype == C.EVENT and isinstance(body, list) and len(body) >= 3:

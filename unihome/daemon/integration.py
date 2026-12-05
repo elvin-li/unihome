@@ -28,7 +28,7 @@ from .config import SECRET_MASK, Config, _is_secret_key
 from .interfaces import HubLike
 
 _LOG = logging.getLogger(__name__)
-_HEX_SECRET_RE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
+_HEX_SECRET_RE: re.Pattern[str] | None = None
 
 #: kind -> module exposing ``create_transport(kind, bus, options, providers=None) -> Transport``
 TRANSPORT_MODULES: dict[TransportKind, str] = {
@@ -112,6 +112,9 @@ def _collect_secrets(obj: Any, out: set[str] | None = None) -> set[str]:
 
 
 def _safe_err(exc: BaseException, secrets: Iterable[str] = ()) -> str:
+    global _HEX_SECRET_RE
+    if _HEX_SECRET_RE is None:
+        _HEX_SECRET_RE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
     msg = str(exc).strip() or type(exc).__name__
     for secret in sorted(secrets, key=len, reverse=True):
         if secret:
@@ -134,6 +137,8 @@ def _build_router_config(router_cfg_cls: Any, priorities: dict[TransportKind, in
 
 class _HubAdapter:
     """Adapts ``unihome.core.hub.Hub`` + ``TransportRouter`` to :class:`HubLike`."""
+
+    __slots__ = ("bus", "router", "hub", "specs", "started")
 
     def __init__(self, bus: EventBus, router: Any, hub: Any) -> None:
         self.bus = bus

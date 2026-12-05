@@ -69,14 +69,17 @@ _UNSAFE_ACTION_WORDS = ("reset", "reboot", "restart", "restore", "unbind", "dele
 _LOCK_OPEN_WORDS = ("unlock", "open", "unlatch", "release", "disarm")
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+_SLUG_RE = re.compile(r"[^a-z0-9-]+")
 
 
 def clean_text(v: Any, limit: int = NAME_LEN) -> str:
     """One line of plain text: no control, bidi or zero-width characters, length capped."""
-    s = unicodedata.normalize("NFKC", str(v if v is not None else ""))
-    s = _CTRL.sub(" ", s)
-    s = " ".join(s.split())
-    return s[:limit]
+    raw = str(v if v is not None else "")
+    if raw.isascii():
+        s = _CTRL.sub(" ", raw) if any(ord(c) < 32 or ord(c) == 127 for c in raw) else raw
+    else:
+        s = _CTRL.sub(" ", unicodedata.normalize("NFKC", raw))
+    return " ".join(s.split())[:limit]
 
 
 def risk_of(kind: str, services: Iterable[str] = ()) -> str | None:
@@ -203,7 +206,7 @@ def _ai_prop(pid: str, p: SpecProperty, value: Any) -> AiProp:
 
 
 def _slug(s: str) -> str:
-    return re.sub(r"[^a-z0-9-]+", "-", (s or "").lower()).strip("-") or "x"
+    return _SLUG_RE.sub("-", (s or "").lower()).strip("-") or "x"
 
 
 def device_from_spec(
@@ -275,10 +278,15 @@ class Catalog:
     devices: dict[str, AiDevice] = field(default_factory=dict)     # alias -> device
     omitted: int = 0                                              # left out by the budget
     text: str = "[]"
+    _by_did: dict[str, tuple[str, AiDevice]] = field(default_factory=dict, repr=False, compare=False)
 
     def by_did(self, did: str) -> tuple[str, AiDevice] | None:
+        hit = self._by_did.get(did)
+        if hit is not None and self.devices.get(hit[0]) is hit[1]:
+            return hit
         for alias, d in self.devices.items():
             if d.did == did:
+                self._by_did[did] = (alias, d)
                 return alias, d
         return None
 
@@ -328,6 +336,7 @@ def build_catalog(
         rows.append(text)
         size += len(text) + 1
         cat.devices[alias] = d
+        cat._by_did[d.did] = (alias, d)
     cat.text = "[" + ",".join(rows) + "]"
     return cat
 

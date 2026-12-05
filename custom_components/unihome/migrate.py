@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from typing import Any
 
+from ._util import device_config_entry_ids, iter_device_entries
 from .const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
@@ -77,14 +78,11 @@ async def async_prune_ghost_registry_entries(hass: Any, entry: Any) -> tuple[int
     if callable(for_dev_fn) and entry_id is not None:
         dev_entries = list(for_dev_fn(dev_reg, entry_id))
     else:
-        devices_map = getattr(dev_reg, "devices", None)
-        vals = devices_map.values() if isinstance(devices_map, Mapping) else ()
-        dev_entries = [
-            d for d in vals
-            if not getattr(d, "config_entries", None)
-            or entry_id is None
-            or entry_id in d.config_entries
-        ]
+        dev_entries = []
+        for d in iter_device_entries(dev_reg):
+            ceids = device_config_entry_ids(d)
+            if not ceids or entry_id is None or entry_id in ceids:
+                dev_entries.append(d)
 
     ghost_dev_ids: list[str] = []
     for dev in dev_entries:

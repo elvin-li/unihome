@@ -501,9 +501,11 @@ async def test_xiaoai_session_fallback_and_awaited_unload(hass, harness, monkeyp
     harness.probe_open.add(("127.0.0.1", 1883))
     entry = await harness.setup()
 
-    assert len(created_sessions) == 1
+    assert len(created_sessions) == 0
     mgr = xiaoai_bridge.get_manager(hass, entry.runtime_data)
-    assert mgr._session is created_sessions[0]
+    sess = mgr._session._ensure()
+    assert len(created_sessions) == 1
+    assert sess is created_sessions[0]
 
     await hass.config_entries.async_unload(entry.entry_id)
     assert mgr._closed is True

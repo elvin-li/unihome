@@ -9,23 +9,30 @@ ours to call.
 from __future__ import annotations
 
 import logging
-from typing import Any
-
-import aiohttp
+from typing import TYPE_CHECKING, Any
 
 from unihome.net.jsonwire import loads_object
+
+if TYPE_CHECKING:
+    import aiohttp
 
 _LOG = logging.getLogger(__name__)
 MAX_BODY = 1024 * 1024
 
 
 class HubHttp:
+    __slots__ = ("_s", "base", "_timeout")
+
     def __init__(self, session: aiohttp.ClientSession, base: str, *, timeout: float = 2.0) -> None:
+        import aiohttp
+
         self._s = session
         self.base = base.rstrip("/")
         self._timeout = aiohttp.ClientTimeout(total=timeout)
 
     async def _get(self, path: str) -> dict[str, Any] | None:
+        import aiohttp
+
         try:
             async with self._s.get(self.base + path, timeout=self._timeout,
                                    allow_redirects=False) as resp:

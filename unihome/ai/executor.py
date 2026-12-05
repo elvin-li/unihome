@@ -42,6 +42,37 @@ SOURCE_UNDO = "undo"
 
 
 @dataclass(slots=True)
+class AuditEntry:
+    ts: float
+    batch: int
+    source: str
+    did: str
+    name: str
+    kind: str
+    target: str
+    siid: int
+    iid: int
+    value: Any
+    before: Any = None
+    after: Any = None
+    ok: bool = False
+    error: str = ""
+    reason: str = ""
+    undone: bool = False
+    risk: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ts": self.ts, "batch": self.batch, "source": self.source, "did": self.did,
+            "name": self.name, "kind": self.kind, "target": self.target,
+            "siid": self.siid, "iid": self.iid, "value": self.value,
+            "before": self.before, "after": self.after, "ok": self.ok,
+            "error": self.error, "reason": self.reason, "undone": self.undone,
+            "risk": self.risk,
+        }
+
+
+@dataclass(slots=True)
 class RunResult:
     batch: int
     done: list[dict[str, Any]] = field(default_factory=list)
@@ -52,6 +83,9 @@ class RunResult:
 
 
 class Executor:
+    __slots__ = ("control", "clock", "wall", "cooldown_s", "rate_per_min", "enabled",
+                 "_audit", "_last_by_did", "_window", "_batches", "listeners")
+
     def __init__(
         self,
         control: Any,
@@ -68,7 +102,7 @@ class Executor:
         self.cooldown_s = float(cooldown_s)
         self.rate_per_min = int(rate_per_min)
         self.enabled = True
-        self._audit: deque[dict[str, Any]] = deque(maxlen=int(audit_size))
+        self._audit: deque[AuditEntry] = deque(maxlen=max(0, int(audit_size)))
         self._last_by_did: dict[str, float] = {}
         self._window: deque[float] = deque()
         self._batches = itertools.count(1)
@@ -88,22 +122,25 @@ class Executor:
             self._window.popleft()
         return len(self._window) < self.rate_per_min
 
-    def _record(self, row: dict[str, Any]) -> dict[str, Any]:
+    def _record(self, row: AuditEntry) -> AuditEntry:
         self._audit.append(row)
-        for cb in tuple(self.listeners):
-            try:
-                cb(dict(row))
-            except Exception:
-                _LOG.exception("AI audit listener failed")
+        if self.listeners:
+            d = row.to_dict()
+            for cb in tuple(self.listeners):
+                try:
+                    cb(dict(d))
+                except Exception:
+                    _LOG.exception("AI audit listener failed")
         return row
 
-    def _row(self, batch: int, step: Step, source: str, reason: str) -> dict[str, Any]:
-        return {"ts": round(self.wall(), 3), "batch": batch, "source": clean_text(source, 40),
-                "did": step.did, "name": step.name, "kind": step.kind, "target": step.target,
-                "siid": step.siid, "iid": step.iid,
-                "value": step.value if step.kind == "set" else list(step.args),
-                "before": None, "after": None, "ok": False, "error": "",
-                "reason": clean_text(reason, 120), "undone": False, "risk": step.risk}
+    def _row(self, batch: int, step: Step, source: str, reason: str) -> AuditEntry:
+        return AuditEntry(
+            ts=round(self.wall(), 3), batch=batch, source=clean_text(source, 40),
+            did=step.did, name=step.name, kind=step.kind, target=step.target,
+            siid=step.siid, iid=step.iid,
+            value=step.value if step.kind == "set" else list(step.args),
+            reason=clean_text(reason, 120), risk=step.risk,
+        )
 
     # --------------------------------------------------------------- run
 
@@ -137,30 +174,33 @@ class Executor:
             row = self._row(res.batch, step, source, reason)
             why = self._gate(step, source, confirmed, cooldown)
             if why:
-                row["error"] = why
+                row.error = why
                 self._record(row)
                 res.skipped.append({**step.to_dict(), "why": why})
                 if outcomes is not None:
                     outcomes.append(False)
                 continue
             now = self.clock()
+            if len(self._last_by_did) > 256:
+                cutoff = now - self.cooldown_s
+                self._last_by_did = {k: t for k, t in self._last_by_did.items() if t > cutoff}
             self._last_by_did[step.did] = now
             if source != SOURCE_UNDO:
                 self._window.append(now)
-            row["before"] = self._before(step)
+            row.before = self._before(step)
             try:
                 ok, after = await self._apply(step)
             except Exception as e:      # spec check or transport failure: audited, not raised
                 ok, after = False, None
-                row["error"] = clean_text(type(e).__name__, 40)
-            row["ok"], row["after"] = ok, after
-            if not ok and not row["error"]:
-                row["error"] = "device refused"
+                row.error = clean_text(type(e).__name__, 40)
+            row.ok, row.after = ok, after
+            if not ok and not row.error:
+                row.error = "device refused"
             self._record(row)
             if outcomes is not None:
                 outcomes.append(ok)
             (res.done if ok else res.skipped).append(
-                {**step.to_dict(), **({} if ok else {"why": row["error"]})})
+                {**step.to_dict(), **({} if ok else {"why": row.error})})
         return res
 
     def _gate(self, step: Step, source: str, confirmed: bool, cooldown: bool = True) -> str:
@@ -191,48 +231,51 @@ class Executor:
     # -------------------------------------------------------------- audit
 
     def audit(self, limit: int = AUDIT_SIZE) -> list[dict[str, Any]]:
-        rows = list(self._audit)[-max(0, int(limit)):]
-        return [dict(r) for r in reversed(rows)]
+        n = max(0, int(limit))
+        if n == 0:
+            return []
+        rows = list(self._audit)[-n:]
+        return [r.to_dict() for r in reversed(rows)]
 
     def last_batch(self, *, undoable: bool = True) -> int | None:
         for r in reversed(self._audit):
-            if r["source"] == SOURCE_UNDO:
+            if r.source == SOURCE_UNDO:
                 continue
-            if not undoable or (r["ok"] and r["kind"] == "set" and not r["undone"]
-                                and r["before"] is not None):
-                return int(r["batch"])
+            if not undoable or (r.ok and r.kind == "set" and not r.undone
+                                and r.before is not None):
+                return int(r.batch)
         return None
 
     async def undo(self, batch: int | None = None) -> RunResult:
         """Write back the values from before ``batch`` (default: the last undoable batch)."""
         if batch is None:
             batch = self.last_batch()
-        rows = [r for r in self._audit if batch is not None and r["batch"] == batch
-                and r["source"] != SOURCE_UNDO]
-        pairs: list[tuple[dict[str, Any], Step]] = []
+        rows = [r for r in self._audit if batch is not None and r.batch == batch
+                and r.source != SOURCE_UNDO]
+        pairs: list[tuple[AuditEntry, Step]] = []
         skipped: list[dict[str, Any]] = []
         for r in reversed(rows):
-            if not r["ok"] or r["undone"]:
+            if not r.ok or r.undone:
                 continue
-            if r.get("risk") == RISK_LOCK:
-                skipped.append({"did": r["did"], "target": r["target"],
+            if r.risk == RISK_LOCK:
+                skipped.append({"did": r.did, "target": r.target,
                                 "why": "AI never unlocks a lock"})
                 continue
-            if r["kind"] != "set" or r["before"] is None:
-                skipped.append({"did": r["did"], "target": r["target"],
+            if r.kind != "set" or r.before is None:
+                skipped.append({"did": r.did, "target": r.target,
                                 "why": "cannot be undone"})
                 continue
-            pairs.append((r, Step(did=r["did"], alias="", name=r["name"], kind="set",
-                                  target=r["target"], siid=r["siid"], iid=r["iid"],
-                                  value=r["before"], risk=r.get("risk"))))
+            pairs.append((r, Step(did=r.did, alias="", name=r.name, kind="set",
+                                  target=r.target, siid=r.siid, iid=r.iid,
+                                  value=r.before, risk=r.risk)))
         outcomes: list[bool] = []
         res = await self._run([s for _, s in pairs], source=SOURCE_UNDO,
                               reason=f"undo batch {batch}", outcomes=outcomes)
         for (orig_row, _step), ok in zip(pairs, outcomes):
             if ok:
-                orig_row["undone"] = True
+                orig_row.undone = True
         res.skipped.extend(skipped)
         return res
 
 
-__all__ = ["CONFIRM_SOURCES", "Executor", "RunResult", "SOURCE_UNDO"]
+__all__ = ["AuditEntry", "CONFIRM_SOURCES", "Executor", "RunResult", "SOURCE_UNDO"]

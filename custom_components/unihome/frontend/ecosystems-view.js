@@ -260,11 +260,30 @@ const ECO_STATE_ZH = {
 };
 
 const ECO_CSS = `
-.eco-page{font-variant-numeric:tabular-nums}
+.eco-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
+.eco-page .card,.eco-cam-card,.eco-node-card,.eco-page .form-grid,.eco-page .field{min-inline-size:0;max-inline-size:100%}
 .eco-page .proto-grid>.card{background:color-mix(in oklab,var(--uh-s2) 34%,var(--uh-s1));border-color:color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06));padding:16px 18px}
 .eco-page .proto-grid>.card.is-off{opacity:.78;background:color-mix(in oklab,var(--uh-s2) 55%,var(--uh-s1))}
-.eco-page .kv-rows .kv{padding:7px 0;gap:10px}
-.eco-page .meta-line{gap:6px;font-variant-numeric:tabular-nums}
+.eco-page .tog-row{display:flex;align-items:flex-start;width:100%;max-inline-size:100%}
+.eco-page .tog-row .sw{flex:0 0 40px;width:40px;margin-top:1px}
+.eco-page .tog-row>span{flex:1;min-inline-size:0;white-space:normal;word-break:break-word;line-height:1.4}
+.eco-page .kv-rows .kv{display:flex;align-items:baseline;justify-content:space-between;padding:7px 0;gap:8px;min-inline-size:0}
+.eco-page .kv-rows .kv>span:first-child{flex:1 1 auto;min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.eco-page .kv-rows .kv>span:last-child{flex:0 1 auto;min-inline-size:0;max-inline-size:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.eco-page .meta-line{gap:4px 10px;font-variant-numeric:tabular-nums}
+.eco-cam-grid{grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));align-items:stretch;gap:14px}
+.eco-node-grid{grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));align-items:stretch;gap:14px}
+.eco-cam-card,.eco-node-card{display:flex;flex-direction:column}
+.eco-cam-card .card-foot,.eco-node-card .card-foot{margin-top:auto}
+.eco-node-card .card-foot{gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.eco-node-card .card-foot::-webkit-scrollbar{display:none}
+.eco-node-card .card-foot .btn.sm{padding:5px 9px;font-size:12.5px;gap:4px;min-height:30px;white-space:nowrap}
+.cam-stream{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:8px 0;border-top:1px solid var(--uh-div)}
+.cam-stream:first-child{border-top:0}
+.cam-stream-top{display:flex;align-items:center;gap:8px;min-inline-size:0}
+.cam-stream-name{flex:1;min-inline-size:0;font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cam-stream-id{display:block;min-inline-size:0;font-size:11.5px;color:var(--uh-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:640px){.eco-page .gd,.eco-cam-grid,.eco-node-grid,.eco-page .proto-grid,.eco-page .form-grid{grid-template-columns:minmax(0,1fr)}.eco-page .card>h2{flex-wrap:wrap;row-gap:6px}.eco-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eco-page .row{flex-wrap:wrap;gap:8px}.eco-page .row .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eco-page .btn,.eco-page .pill{white-space:nowrap}.eco-page code{overflow-wrap:anywhere}}
 `;
 
 const PROTO_ICONS = {
@@ -286,7 +305,11 @@ function loc(lang) {
 
 export function fmtEcoState(val, isZh) {
   if (val == null) return "–";
-  const s = String(val);
+  const s = typeof val === "number" ? String(val) : String(val);
+  if (/^-?\d+\.\d{5,}$/.test(s.trim())) {
+    const n = Number(s);
+    if (Number.isFinite(n)) return String(Number(n.toFixed(3)));
+  }
   if (!isZh || !s) return s;
   const low = s.trim().toLowerCase();
   return ECO_STATE_ZH[low] || s;
@@ -330,9 +353,20 @@ function renderEntityControl(e, s, esc, icon) {
   return "";
 }
 
+function hasValState(v) {
+  if (v == null) return false;
+  const s = String(v).trim().toLowerCase();
+  return s !== "" && s !== "–" && s !== "unavailable" && s !== "unknown";
+}
+
+function renderMetaLine(parts) {
+  const xs = parts.filter(Boolean);
+  return xs.length ? `<div class="meta-line">${xs.map((p) => `<span>${p}</span>`).join("")}</div>` : "";
+}
+
 function renderEntityRow(e, s, esc, icon, isZh) {
   const ctl = renderEntityControl(e, s, esc, icon);
-  const unit = fmtEcoUnit(e.unit, isZh);
+  const unit = hasValState(e.state) ? fmtEcoUnit(e.unit, isZh) : "";
   return `<div class="kv"><span>${esc(e.name || "–")}</span><span class="acts" style="justify-content:flex-end;gap:6px"><span class="num">${esc(fmtEcoState(e.state, isZh))}${unit ? ` ${esc(unit)}` : ""}</span>${ctl}</span></div>`;
 }
 
@@ -340,14 +374,14 @@ function renderHaCards(items, emptyMsg, iconName, s, { esc, icon, isZh }) {
   if (!items.length) return `<p class="muted" style="margin:6px 0">${esc(emptyMsg)}</p>`;
   return `<div class="grid gd">${items.map((d) => {
     const ents = (d.entities || []).slice(0, 6).map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("");
-    const meta = [
+    const meta = renderMetaLine([
       d.manufacturer ? esc(d.manufacturer) : "",
       d.model ? `<code>${esc(d.model)}</code>` : "",
       d.entity_count ? `<span class="num">${esc(d.entity_count)} ${esc(s.entities)}</span>` : "",
-    ].filter(Boolean).join(" · ");
+    ]);
     return `<article class="card">
       <h2>${icon(iconName, 20)}<span>${esc(d.name || "–")}</span><span class="sp"></span><span class="pill pri">${esc(d.brand || d.domain || "–")}</span></h2>
-      ${meta ? `<div class="meta-line">${meta}</div>` : ""}
+      ${meta}
       ${ents ? `<div class="kv-rows">${ents}</div>` : ""}
     </article>`;
   }).join("")}</div>`;
@@ -355,35 +389,39 @@ function renderHaCards(items, emptyMsg, iconName, s, { esc, icon, isZh }) {
 
 function renderCameraCards(items, s, { esc, icon, isZh }) {
   if (!items.length) return `<p class="muted" style="margin:6px 0">${esc(s.no_cameras)}</p>`;
-  return `<div class="grid gd">${items.map((d) => {
+  return `<div class="grid eco-cam-grid">${items.map((d) => {
     const streams = Array.isArray(d.streams) && d.streams.length
       ? d.streams
       : (d.entity_id ? [{ entity_id: d.entity_id, name: d.name || d.entity_id, state: d.state ?? "–", domain: "camera" }] : (d.entities || []).filter((e) => e && e.domain === "camera"));
     const primaryEid = d.entity_id || (streams[0] && streams[0].entity_id) || "";
-    const streamRows = streams.map((st) => `
-      <div class="kv">
-        <span>${esc(st.name || st.entity_id || "–")} ${st.entity_id ? `<code>${esc(st.entity_id)}</code>` : ""}</span>
-        <span class="acts" style="justify-content:flex-end;gap:6px">
+    const multiStream = streams.length > 1;
+    const streamRows = streams.map((st) => {
+      const sName = st.name || st.entity_id || "–";
+      return `<div class="cam-stream">
+        <div class="cam-stream-top">
+          <span class="cam-stream-name" title="${esc(sName)}">${esc(sName)}</span>
           <span class="pill ${ecoPillCls(st.state)}"><span class="dot" aria-hidden="true"></span>${esc(fmtEcoState(st.state, isZh))}</span>
-          ${st.entity_id ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="open_entity" data-eid="${esc(st.entity_id)}">${icon("play", 14)}${esc(s.cam_open)}</button>` : ""}
-        </span>
-      </div>`).join("");
+          ${multiStream && st.entity_id ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="open_entity" data-eid="${esc(st.entity_id)}">${icon("play", 14)}${esc(s.media_play)}</button>` : ""}
+        </div>
+        ${st.entity_id ? `<code class="cam-stream-id" title="${esc(st.entity_id)}">${esc(st.entity_id)}</code>` : ""}
+      </div>`;
+    }).join("");
     const otherEnts = (d.entities || []).filter((e) => e && e.domain !== "camera").slice(0, 4).map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("");
     const subs = Array.isArray(d.subdevices) ? d.subdevices : [];
     const subCard = subs.length ? `<details class="sub-card" style="margin:6px 0 0"><summary><span>${esc(s.cam_subdevices)} (${subs.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body"><div class="kv-rows">${subs.map((c) => `<div class="kv"><span>${esc(c.name || c.id || "–")}${c.model ? ` <code>${esc(c.model)}</code>` : ""}</span><span class="num muted">${esc(c.entity_count ?? 0)} ${esc(s.entities)}</span></div>`).join("")}</div></div></details>` : "";
-    const meta = [
+    const meta = renderMetaLine([
       d.manufacturer ? esc(d.manufacturer) : "",
       d.model ? `<code>${esc(d.model)}</code>` : "",
       d.domain ? `<code>${esc(d.domain)}</code>` : "",
       d.entity_count ? `<span class="num">${esc(d.entity_count)} ${esc(s.entities)}</span>` : "",
-    ].filter(Boolean).join(" · ");
-    return `<article class="card">
+    ]);
+    return `<article class="card eco-cam-card">
       <h2>${icon("camera-outline", 20)}<span>${esc(d.name || "–")}</span><span class="sp"></span><span class="pill pri">${esc(d.brand || d.domain || "–")}</span></h2>
-      ${meta ? `<div class="meta-line">${meta}</div>` : ""}
+      ${meta}
       ${streamRows ? `<div class="kv-rows">${streamRows}</div>` : ""}
       ${otherEnts ? `<div class="kv-rows">${otherEnts}</div>` : ""}
       ${subCard}
-      ${primaryEid ? `<div class="card-foot"><button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="open_entity" data-eid="${esc(primaryEid)}">${icon("camera-outline", 14)}${esc(s.cam_open)}</button></div>` : ""}
+      ${!multiStream && primaryEid ? `<div class="card-foot"><button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="open_entity" data-eid="${esc(primaryEid)}">${icon("play", 14)}${esc(s.cam_open)}</button></div>` : ""}
     </article>`;
   }).join("")}</div>`;
 }
@@ -545,35 +583,36 @@ export function renderEcosystems({ data, busy, esc, icon, lang, espDraft, draft,
   <div class="grid g2 proto-grid">${PROTO_ORDER.filter((pid) => protos[pid]).map((pid) => renderProtocolCard(pid, protos[pid], s, { busy, draft: hd, protoProbe, esc, icon })).join("")}</div>
 </article>` : "";
 
-  const nodeCards = nodes.length ? `<div class="grid gd">${nodes.map((n) => {
+  const nodeCards = nodes.length ? `<div class="grid eco-node-grid">${nodes.map((n) => {
     const isBusy = busy && busy.has(`esp:${n.node_id}`);
     const ms = Object.entries(n.metrics || {}).map(([k, m]) => {
       const label = s.metrics[k] || (m && m.name) || k;
       const raw = m && m.value !== undefined ? m.value : null;
-      const unit = fmtEcoUnit(m && m.unit, isZh);
-      const val = k === "uptime" ? fmtUptime(raw, isZh) : `${raw ?? "–"}${unit ? ` ${unit}` : ""}`;
-      return `<div class="kv"><span>${esc(label)}</span><span class="num">${esc(val)}</span></div>`;
+      const unit = hasValState(raw) ? fmtEcoUnit(m && m.unit, isZh) : "";
+      const val = k === "uptime" ? fmtUptime(raw, isZh) : `${raw == null || raw === "" ? "–" : fmtEcoState(raw, isZh)}${unit ? ` ${unit}` : ""}`;
+      return `<div class="kv"><span title="${esc(label)}">${esc(label)}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`;
     }).join("");
     const sws = (n.switches || []).map((sw) =>
       `<button type="button" class="btn sm ${sw.state ? "pri" : ""}" data-a="esp_switch" data-node="${esc(n.node_id)}" data-ent="${esc(sw.name)}" data-next="${sw.state ? "0" : "1"}" ${isBusy ? "disabled" : ""}>${icon("power-socket-eu", 15)}${esc(sw.state ? s.turn_off : s.turn_on)}</button>`
     ).join("");
     const haFallback = !ms && (n.ha_entities || []).length
       ? n.ha_entities.slice(0, 6).map((e) => {
-        const unit = fmtEcoUnit(e.unit, isZh);
-        return `<div class="kv"><span>${esc(e.name || "–")}</span><span class="num">${esc(fmtEcoState(e.state, isZh))}${unit ? ` ${unit}` : ""}</span></div>`;
+        const unit = hasValState(e.state) ? fmtEcoUnit(e.unit, isZh) : "";
+        const val = `${fmtEcoState(e.state, isZh)}${unit ? ` ${unit}` : ""}`;
+        return `<div class="kv"><span title="${esc(e.name || "–")}">${esc(e.name || "–")}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`;
       }).join("")
       : "";
-    const meta = [
+    const meta = renderMetaLine([
       n.host ? `<code>${esc(n.host)}${n.port != null ? `:${esc(n.port)}` : ""}</code>` : "",
       n.project ? esc(n.project) : "",
       n.ha_entity_count ? `<span class="num">${esc(n.ha_entity_count)} ${esc(s.entities)}</span>` : "",
-    ].filter(Boolean).join(" · ");
+    ]);
     const rows = ms || haFallback;
-    return `<article class="card">
+    return `<article class="card eco-node-card">
       <h2>${icon("power-socket-eu", 20)}<span>${esc(n.friendly_name || n.name || "–")}</span><span class="sp"></span>
       ${n.esphome_version ? `<span class="pill num">v${esc(n.esphome_version)}</span>` : ""}
       <span class="pill ${n.connected ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(n.connected ? s.connected : s.idle)}</span></h2>
-      ${meta ? `<div class="meta-line">${meta}</div>` : ""}
+      ${meta}
       ${n.last_error ? `<div class="banner err" style="margin:6px 0 8px">${icon("alert-circle-outline", 16)}<div>${esc(n.last_error)}</div></div>` : ""}
       ${rows ? `<div class="kv-rows">${rows}</div>` : ""}
       <div class="card-foot">

@@ -30,6 +30,19 @@ const L = {
     t_ev: "福建充电桩·峰谷",
     t_gd_s: "广东居民·夏季(5-10月)",
     t_gd_w: "广东居民·非夏季(11-4月)",
+    t_zj: "浙江居民·峰谷阶梯(年)",
+    t_js: "江苏居民·峰谷阶梯(年)",
+    t_sh: "上海居民·峰谷阶梯(年)",
+    t_bj: "北京居民·峰谷阶梯(年)",
+    t_sd: "山东居民·峰谷阶梯(年)",
+    t_ah: "安徽居民·峰谷阶梯(年)",
+    t_hb: "湖北居民·峰谷阶梯(年)",
+    t_hn: "湖南居民·峰谷阶梯(月)",
+    t_sc: "四川居民·峰谷阶梯(月)",
+    t_he: "河北居民·峰谷阶梯(年)",
+    t_ha: "河南居民·峰谷阶梯(年)",
+    year_kwh: "本年累计",
+    tou_prices: "峰谷电价",
     fresh: "缓存新鲜度(小时)",
     save: "保存配置",
     sync: "立即同步",
@@ -77,10 +90,23 @@ const L = {
     tok_saved: "Logged in",
     tariff: "Tariff preset",
     t_auto: "Auto detect",
-    t_res: "Resident Tier+TOU",
-    t_ev: "EV Charger TOU",
+    t_res: "Fujian Resident Tier+TOU",
+    t_ev: "Fujian EV Charger TOU",
     t_gd_s: "Guangdong Summer (May-Oct)",
     t_gd_w: "Guangdong Non-Summer (Nov-Apr)",
+    t_zj: "Zhejiang Resident Tier+TOU",
+    t_js: "Jiangsu Resident Tier+TOU",
+    t_sh: "Shanghai Resident Tier+TOU",
+    t_bj: "Beijing Resident Tier+TOU",
+    t_sd: "Shandong Resident Tier+TOU",
+    t_ah: "Anhui Resident Tier+TOU",
+    t_hb: "Hubei Resident Tier+TOU",
+    t_hn: "Hunan Resident Tier+TOU",
+    t_sc: "Sichuan Resident Tier+TOU",
+    t_he: "Hebei Resident Tier+TOU",
+    t_ha: "Henan Resident Tier+TOU",
+    year_kwh: "Year total",
+    tou_prices: "TOU prices",
     fresh: "Freshness (h)",
     save: "Save",
     sync: "Sync now",
@@ -106,15 +132,20 @@ const L = {
 };
 
 const ENG_CSS = `
-.eng-page{font-variant-numeric:tabular-nums}
+.eng-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
+.eng-page .card,.eng-page .form-grid,.eng-page .field{min-inline-size:0;max-inline-size:100%}
 .eng-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:2px 0 10px}
-.eng-kpi{padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 90%,transparent);display:grid;gap:3px}
+.eng-kpi{padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 90%,transparent);display:grid;gap:3px;min-inline-size:0}
 .eng-kpi small{font-size:11.5px;color:var(--uh-sec)}
 .eng-kpi b{font-size:18px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
-.eng-page .kv-rows .kv{padding:7px 0}
+.eng-page .kv-rows .kv{padding:7px 0;gap:8px;min-inline-size:0}
+.eng-page .kv-rows .kv>span:first-child{white-space:nowrap;flex-shrink:0}
+.eng-page .kv-rows .kv>span:last-child{min-inline-size:0;text-align:right;overflow-wrap:anywhere}
+.eng-page .meta-line{gap:4px 10px}
 .ha-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid var(--uh-div)}
-.ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-bdr);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer}
+.ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-bdr);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
 .ha-chip:hover{border-color:var(--uh-pri);color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,transparent)}
+@media (max-width:640px){.eng-page .gd,.eng-page .form-grid{grid-template-columns:minmax(0,1fr)}.eng-page .card>h2{flex-wrap:wrap;row-gap:6px}.eng-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eng-page .btn,.eng-page .pill{white-space:nowrap}.eng-page .card-foot{flex-wrap:wrap;gap:8px}}
 `;
 
 const TARIFF_ZH = {
@@ -122,6 +153,17 @@ const TARIFF_ZH = {
   fj_ev_tou: "福建充电桩·峰谷",
   gd_resident_summer: "广东居民·夏季(5-10月)",
   gd_resident_winter: "广东居民·非夏季(11-4月)",
+  zj_resident_tou: "浙江居民阶梯·峰谷(年)",
+  js_resident_tou: "江苏居民阶梯·峰谷(年)",
+  sh_resident_tou: "上海居民阶梯·峰谷(年)",
+  bj_resident_tou: "北京居民阶梯·峰谷(年)",
+  sd_resident_tou: "山东居民阶梯·峰谷(年)",
+  ah_resident_tou: "安徽居民阶梯·峰谷(年)",
+  hb_resident_tou: "湖北居民阶梯·峰谷(年)",
+  hn_resident_tou: "湖南居民阶梯·峰谷(月)",
+  sc_resident_tou: "四川居民阶梯·峰谷(月)",
+  he_resident_tou: "河北居民阶梯·峰谷(年)",
+  ha_resident_tou: "河南居民阶梯·峰谷(年)",
   resident_tou: "居民峰谷阶梯",
   resident: "居民阶梯电价",
   ev_tou: "充电桩峰谷电价",
@@ -243,13 +285,15 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
         ? `<span class="pill num ${balNum >= 0 ? "ok" : "err"}"><span class="dot" aria-hidden="true"></span>¥${balNum.toFixed(2)}</span>`
         : "";
       const tariffTxt = fmtTariff(m.tariff, isZh);
-      const meta = [a.org_name || "95598", tariffTxt].filter(Boolean).map(esc).join(" · ");
+      const meta = [a.org_name || "95598", tariffTxt].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("");
       const statIds = [a.statistic_usage_id, a.statistic_cost_id].filter(Boolean).map((id) => `<code>${esc(id)}</code>`).join(", ");
       const chips = findSgccSensors(haStates, a, acctsList.length === 1);
       const chipHtml = chips.length
         ? `<div class="ha-chips" aria-label="${esc(s.ha_sensors)}">${chips.map(({ eid, lblKey, st }) => {
-          const val = st && st.state != null && st.state !== "unknown" && st.state !== "unavailable" ? String(st.state) : "";
-          const unit = st?.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
+          const raw = st && st.state != null ? String(st.state).trim() : "";
+          const low = raw.toLowerCase();
+          const val = raw && raw !== "–" && low !== "unknown" && low !== "unavailable" ? raw : "";
+          const unit = val && st?.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
           return `<button type="button" class="chip ha-chip" data-a="lazy" data-mod="energy" data-fn="more_info" data-eid="${esc(eid)}" title="${esc(eid)}">${icon("flash", 12)}<span>${esc(s[lblKey] || lblKey)}</span>${val ? `<b class="num">${esc(val)}${esc(unit)}</b>` : ""}</button>`;
         }).join("")}</div>`
         : "";
@@ -263,6 +307,8 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
         <div class="kv-rows">
           <div class="kv"><span>${esc(s.projected)}</span><span class="num">${esc(m.projected_usage ?? "–")} kWh · ¥${esc(m.projected_cost ?? "–")}</span></div>
           <div class="kv"><span>${esc(s.tier)}</span><span><span class="pill pri">${esc(fmtTier(m.tier_name, isZh))}</span></span></div>
+          ${m.year_usage != null ? `<div class="kv"><span>${esc(s.year_kwh)}</span><span class="num">${esc(m.year_usage)} kWh</span></div>` : ""}
+          ${m.prices && Object.keys(m.prices).length ? `<div class="kv"><span>${esc(s.tou_prices)}</span><span class="num">${Object.entries(m.prices).map(([k, v]) => `${esc(k)} ¥${esc(v)}`).join(" · ")}</span></div>` : ""}
           <div class="kv"><span>${esc(s.last_day)}</span><span class="num">${esc(a.last_day_usage ?? "–")} kWh (${esc(a.last_day_date || "–")})</span></div>
         </div>
         ${chipHtml}
@@ -340,6 +386,17 @@ export function render({ data, busy, esc = escHtml, icon, lang, draft, states, p
     <label class="field"><span>${esc(s.tariff)}</span>
       <select data-bind="lazy.energy.tariff_override">
         <option value="" ${tariff === "" ? "selected" : ""}>${esc(s.t_auto)}</option>
+        <option value="zj_resident_tou" ${tariff === "zj_resident_tou" ? "selected" : ""}>${esc(s.t_zj)}</option>
+        <option value="js_resident_tou" ${tariff === "js_resident_tou" ? "selected" : ""}>${esc(s.t_js)}</option>
+        <option value="sh_resident_tou" ${tariff === "sh_resident_tou" ? "selected" : ""}>${esc(s.t_sh)}</option>
+        <option value="bj_resident_tou" ${tariff === "bj_resident_tou" ? "selected" : ""}>${esc(s.t_bj)}</option>
+        <option value="sd_resident_tou" ${tariff === "sd_resident_tou" ? "selected" : ""}>${esc(s.t_sd)}</option>
+        <option value="ah_resident_tou" ${tariff === "ah_resident_tou" ? "selected" : ""}>${esc(s.t_ah)}</option>
+        <option value="hb_resident_tou" ${tariff === "hb_resident_tou" ? "selected" : ""}>${esc(s.t_hb)}</option>
+        <option value="hn_resident_tou" ${tariff === "hn_resident_tou" ? "selected" : ""}>${esc(s.t_hn)}</option>
+        <option value="sc_resident_tou" ${tariff === "sc_resident_tou" ? "selected" : ""}>${esc(s.t_sc)}</option>
+        <option value="he_resident_tou" ${tariff === "he_resident_tou" ? "selected" : ""}>${esc(s.t_he)}</option>
+        <option value="ha_resident_tou" ${tariff === "ha_resident_tou" ? "selected" : ""}>${esc(s.t_ha)}</option>
         <option value="fj_resident_tou" ${tariff === "fj_resident_tou" ? "selected" : ""}>${esc(s.t_res)}</option>
         <option value="fj_ev_tou" ${tariff === "fj_ev_tou" ? "selected" : ""}>${esc(s.t_ev)}</option>
         <option value="gd_resident_summer" ${tariff === "gd_resident_summer" ? "selected" : ""}>${esc(s.t_gd_s)}</option>

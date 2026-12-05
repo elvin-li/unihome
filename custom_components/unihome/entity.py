@@ -23,6 +23,59 @@ EntityFactory = Callable[["UniHomeRuntime", Any, Any, bool], Entity]
 _V = TypeVar("_V")
 
 SPEC_MISSING_KEY = "spec_missing"
+_NONE_TYPE = type(None)
+_SNAP_AVAIL: tuple[bool] = (True,)
+_SNAP_UNAVAIL: tuple[bool] = (False,)
+_SNAP_NONE: dict[bool, tuple[bool, type, None]] = {
+    True: (True, _NONE_TYPE, None),
+    False: (False, _NONE_TYPE, None),
+}
+_SNAP_BOOL: dict[tuple[bool, bool], tuple[bool, type, bool]] = {
+    (True, True): (True, bool, True),
+    (True, False): (True, bool, False),
+    (False, True): (False, bool, True),
+    (False, False): (False, bool, False),
+}
+_ENTITY_CATS: dict[str, Any] | None = None
+_RAW_HELPERS: tuple[Any, ...] | None = None
+
+
+def _entity_category(cat: str) -> Any:
+    global _ENTITY_CATS
+    cats = _ENTITY_CATS
+    if cats is None:
+        try:
+            from homeassistant.const import EntityCategory
+
+            cats = _ENTITY_CATS = {
+                "config": EntityCategory("config"),
+                "diagnostic": EntityCategory("diagnostic"),
+            }
+        except Exception:
+            cats = _ENTITY_CATS = {}
+    return cats.get(cat)
+
+
+def _raw_desc_helpers() -> tuple[Any, ...]:
+    global _RAW_HELPERS
+    helpers = _RAW_HELPERS
+    if helpers is None:
+        from unihome.core.entities import EntityDesc, Platform, PropRef, ir_remote_desc, is_ir_remote_model
+        from unihome.transports.gateway_root.converters.mgl03 import PROP_ALARM_TRIGGER, is_mgl03, mgl03_entities
+        from unihome.transports.gateway_root.converters.zigbee import entities_for as zigbee_entities_for
+
+        helpers = _RAW_HELPERS = (
+            EntityDesc,
+            Platform,
+            PropRef,
+            ir_remote_desc,
+            is_ir_remote_model,
+            PROP_ALARM_TRIGGER,
+            is_mgl03,
+            mgl03_entities,
+            zigbee_entities_for,
+        )
+    return helpers
 
 
 def spec_missing_desc() -> Any:
@@ -151,6 +204,9 @@ def _normalize_split_names(info: Any) -> dict[int, str]:
 
 def _apply_split_names(info: Any, descs: list[Any]) -> list[Any]:
     """Rename multi-gang primary switch/light entities using Mi Home per-key ``split_names``."""
+    raw_splits = (getattr(info, "extra", None) or {}).get("split_names") if info is not None else None
+    if not isinstance(raw_splits, Mapping) or not raw_splits:
+        return descs
     splits = _normalize_split_names(info)
     if not splits:
         return descs
@@ -174,11 +230,14 @@ def _apply_split_names(info: Any, descs: list[Any]) -> list[Any]:
 class UniHomeEntity(Entity):
     """One HA entity backed by one core ``EntityDesc``."""
 
+    __slots__ = ("rt", "did", "desc", "_attr_unique_id", "_attr_name", "_attr_device_info")
+
     _attr_should_poll = False
     _attr_has_entity_name = True
+    _attr_entity_registry_enabled_default = True
     _refs: frozenset[tuple[int, int]] = frozenset()
     _sorted_refs: tuple[tuple[int, int], ...] = ()
-    _last_snap: tuple[bool, tuple[tuple[type, Any], ...]] | None = None
+    _last_snap: tuple[Any, ...] | None = None
 
     def __init__(self, rt: UniHomeRuntime, info: Any, desc: Any, use_device_name: bool = False) -> None:
         self.rt = rt
@@ -186,27 +245,33 @@ class UniHomeEntity(Entity):
         self.desc = desc
         self._attr_unique_id = f"{info.did}_{desc.key}"
         self._attr_name = None if use_device_name else desc.name
-        shared = getattr(getattr(rt, "manager", None), "device_info_for", None)
-        self._attr_device_info = shared(info) if callable(shared) else rt.device_info(info)
-        self._attr_entity_registry_enabled_default = not getattr(desc, "disabled", False)
-        opts = getattr(desc, "options", None) or {}
-        icon = opts.get("icon")
-        if isinstance(icon, str) and icon.strip():
-            self._attr_icon = icon.strip()
-        cat = opts.get("entity_category")
-        if cat == "config" and kind_str(getattr(desc, "platform", "")) in ("sensor", "binary_sensor", "event"):
-            cat = "diagnostic"
-        if cat in ("config", "diagnostic"):
-            try:
-                from homeassistant.const import EntityCategory
-
-                self._attr_entity_category = EntityCategory(cat)
-            except Exception:
-                pass
-        refs = {role_ref(desc, r) for r in (desc.props or {})}
-        refs.discard(None)
-        self._refs, self._sorted_refs = _shared_refs(tuple(sorted(refs)))
-        self._last_snap = None
+        mgr = getattr(rt, "manager", None)
+        dinfo_for = getattr(mgr, "device_info_for", None)
+        self._attr_device_info = dinfo_for(info) if callable(dinfo_for) else rt.device_info(info)
+        if getattr(desc, "disabled", False):
+            self._attr_entity_registry_enabled_default = False
+        opts = getattr(desc, "options", None)
+        if opts:
+            icon = opts.get("icon")
+            if isinstance(icon, str) and icon.strip():
+                self._attr_icon = icon.strip()
+            cat = opts.get("entity_category")
+            if cat == "config" and kind_str(getattr(desc, "platform", "")) in ("sensor", "binary_sensor", "event"):
+                cat = "diagnostic"
+            if cat in ("config", "diagnostic"):
+                ec = _entity_category(cat)
+                if ec is not None:
+                    self._attr_entity_category = ec
+        props = desc.props
+        if props:
+            if len(props) == 1:
+                r0 = next(iter(props.values()))
+                if r0 is not None:
+                    self._refs, self._sorted_refs = _shared_refs(((int(r0.siid), int(r0.piid)),))
+            else:
+                refs = {(int(r.siid), int(r.piid)) for r in props.values() if r is not None}
+                if refs:
+                    self._refs, self._sorted_refs = _shared_refs(tuple(sorted(refs)))
 
     # Optimistic write feedback (R12 hub2): (siid, piid) -> (value shown, owner token) while
     # a write is in flight. The state shows the new value at once; the write's own result
@@ -221,21 +286,35 @@ class UniHomeEntity(Entity):
                 return hit[0]
         return self.rt.value(self.did, siid, piid)
 
-    def _state_snapshot(self) -> tuple[bool, tuple[tuple[type, Any], ...]]:
+    def _state_snapshot(self) -> tuple[Any, ...]:
         srefs = self._sorted_refs
+        avail = self.available
         if not srefs:
-            return (self.available, ())
+            return _SNAP_AVAIL if avail is True else (_SNAP_UNAVAIL if avail is False else (avail,))
         if not self._optimistic:
             val_fn = self.rt.value
             did = self.did
             if len(srefs) == 1:
                 r0 = srefs[0]
                 v0 = val_fn(did, r0[0], r0[1])
-                return (self.available, ((type(v0), v0),))
-            vals = tuple((type(v), v) for s, p in srefs for v in (val_fn(did, s, p),))
-            return (self.available, vals)
-        vals = tuple((type(v), v) for s, p in srefs for v in (self._value(s, p),))
-        return (self.available, vals)
+                if type(avail) is bool:
+                    if v0 is None:
+                        return _SNAP_NONE[avail]
+                    if type(v0) is bool:
+                        return _SNAP_BOOL[(avail, v0)]
+                return (avail, type(v0), v0)
+            flat: list[Any] = [avail]
+            for s, p in srefs:
+                v = val_fn(did, s, p)
+                flat.append(type(v))
+                flat.append(v)
+            return tuple(flat)
+        flat = [avail]
+        for s, p in srefs:
+            v = self._value(s, p)
+            flat.append(type(v))
+            flat.append(v)
+        return tuple(flat)
 
     def _unchanged_or_update(self) -> bool:
         """Fast path when ``_last_snap`` exists, ``_sorted_refs`` is non-empty, and ``_optimistic`` is None.
@@ -251,21 +330,37 @@ class UniHomeEntity(Entity):
         if len(srefs) == 1:
             r0 = srefs[0]
             v0 = val_fn(did, r0[0], r0[1])
-            lv0 = last[1][0]
-            if avail == last[0] and type(v0) is lv0[0] and (v0 is lv0[1] or v0 == lv0[1]):
+            if avail == last[0] and type(v0) is last[1] and (v0 is last[2] or v0 == last[2]):
                 return True
-            self._last_snap = (avail, ((type(v0), v0),))
+            if type(avail) is bool:
+                if v0 is None:
+                    self._last_snap = _SNAP_NONE[avail]
+                    return False
+                if type(v0) is bool:
+                    self._last_snap = _SNAP_BOOL[(avail, v0)]
+                    return False
+            self._last_snap = (avail, type(v0), v0)
             return False
         if avail != last[0]:
-            self._last_snap = (avail, tuple((type(v), v) for s, p in srefs for v in (val_fn(did, s, p),)))
+            flat: list[Any] = [avail]
+            for s, p in srefs:
+                v = val_fn(did, s, p)
+                flat.append(type(v))
+                flat.append(v)
+            self._last_snap = tuple(flat)
             return False
-        lvals = last[1]
         for i, (s, p) in enumerate(srefs):
             v = val_fn(did, s, p)
-            lv = lvals[i]
-            if type(v) is not lv[0] or (v is not lv[1] and v != lv[1]):
-                rest = tuple((type(rv), rv) for rs, rp in srefs[i + 1:] for rv in (val_fn(did, rs, rp),))
-                self._last_snap = (avail, (*lvals[:i], (type(v), v), *rest))
+            j = 1 + 2 * i
+            if type(v) is not last[j] or (v is not last[j + 1] and v != last[j + 1]):
+                flat = list(last[:j])
+                flat.append(type(v))
+                flat.append(v)
+                for rs, rp in srefs[i + 1:]:
+                    rv = val_fn(did, rs, rp)
+                    flat.append(type(rv))
+                    flat.append(rv)
+                self._last_snap = tuple(flat)
                 return False
         return True
 
@@ -273,7 +368,11 @@ class UniHomeEntity(Entity):
 
     async def async_added_to_hass(self) -> None:
         self._last_snap = self._state_snapshot()
-        self.async_on_remove(self.rt.subscribe(self.did, self._on_push))
+        sub_ent = getattr(self.rt, "_subscribe_entity", None)
+        if callable(sub_ent):
+            self.async_on_remove(sub_ent(self))
+        else:
+            self.async_on_remove(self.rt.subscribe(self.did, self._on_push))
 
     def async_write_ha_state(self) -> None:
         if getattr(self, "hass", None) is None:
@@ -298,7 +397,7 @@ class UniHomeEntity(Entity):
             avail = self.available
             if self._last_snap is not None and avail == self._last_snap[0]:
                 return
-            self._last_snap = (avail, ())
+            self._last_snap = _SNAP_AVAIL if avail is True else (_SNAP_UNAVAIL if avail is False else (avail,))
             self.async_write_ha_state()
             return
         elif kind in ("avail", "device", "prop") and self._sorted_refs and not self._optimistic:
@@ -599,10 +698,8 @@ class EntityManager:
             except Exception:
                 reg = None
         use_reg = reg is not None and (
-            not isinstance(getattr(reg, "entities", None), Mapping)
-            or bool(reg.entities)
-            or "async_get_entity_id" in getattr(reg, "__dict__", {})
-            or "async_get" in getattr(reg, "__dict__", {})
+            callable(getattr(reg, "async_get_entity_id", None))
+            or callable(getattr(reg, "async_get", None))
         )
         spec = None
         try:
@@ -659,10 +756,19 @@ class EntityManager:
                     if isinstance(val, (bool, int, float)):
                         row["cur_val"] = val
                 lst: list[tuple[Any, str]] = []
-                try:
-                    lst = list(self.rt.value_list(did, siid, piid) or ())
-                except Exception:
-                    lst = []
+                prop = None
+                if spec is not None and "value_list" not in getattr(self.rt, "__dict__", {}):
+                    try:
+                        prop = spec.prop(siid, piid)
+                        if prop is not None and getattr(prop, "value_list", None):
+                            lst = [(i.value, i.description) for i in prop.value_list]
+                    except Exception:
+                        lst = []
+                else:
+                    try:
+                        lst = list(self.rt.value_list(did, siid, piid) or ())
+                    except Exception:
+                        lst = []
                 if not lst and isinstance(opts.get("values"), Mapping):
                     lst = [(k, str(v)) for k, v in opts["values"].items()]
                 if lst:
@@ -680,7 +786,8 @@ class EntityManager:
                         row["choices"] = choices
                 if platform == "number" and spec is not None:
                     try:
-                        prop = spec.prop(siid, piid)
+                        if prop is None:
+                            prop = spec.prop(siid, piid)
                         vr = getattr(prop, "value_range", None) if prop is not None else None
                         if vr is not None:
                             row["vrange"] = [float(vr.min), float(vr.max), float(vr.step) if getattr(vr, "step", None) else 1.0]
@@ -730,14 +837,52 @@ class EntityManager:
                                             hide_non_standard=False))
         info = self.rt.hub.device(did)
         if info is not None:
-            from unihome.core.entities import Platform, ir_remote_desc, is_ir_remote_model
-            from unihome.transports.gateway_root.converters.mgl03 import is_mgl03, mgl03_entities
+            (
+                EntityDesc,
+                Platform,
+                PropRef,
+                ir_remote_desc,
+                is_ir_remote_model,
+                PROP_ALARM_TRIGGER,
+                is_mgl03,
+                mgl03_entities,
+                zigbee_entities_for,
+            ) = _raw_desc_helpers()
 
-            if is_ir_remote_model(info.model) and not any(d.platform == Platform.REMOTE for d in descs):
+            model = str(getattr(info, "model", "") or "")
+            proto = str(getattr(info, "protocol", "") or "").lower()
+            is_gw_model = is_mgl03(model) or model.lower().startswith(("lumi.gateway.", "aqara.gateway."))
+            if (
+                model
+                and not is_gw_model
+                and (proto == "zigbee" or model.startswith(("lumi.", "aqara.")) or did.startswith("lumi."))
+            ):
+                zg_descs = zigbee_entities_for(model)
+                if not descs and zg_descs:
+                    descs = list(zg_descs)
+                elif zg_descs and not any(
+                    d.platform == Platform.SENSOR and getattr(d, "device_class", None) == "battery"
+                    for d in descs
+                ):
+                    bat = next(
+                        (d for d in zg_descs if d.platform == Platform.SENSOR and d.device_class == "battery"),
+                        None,
+                    )
+                    if bat is not None:
+                        descs.append(copy.copy(bat))
+
+            if is_ir_remote_model(model) and not any(d.platform == Platform.REMOTE for d in descs):
                 descs.insert(0, ir_remote_desc(info.name or "IR Remote"))
-            if is_mgl03(info.model):
+            if is_mgl03(model):
                 seen_keys = {d.key for d in descs}
                 has_alarm = any(d.platform == Platform.ALARM_CONTROL_PANEL for d in descs)
+                if has_alarm:
+                    for idx, d in enumerate(descs):
+                        if d.platform == Platform.ALARM_CONTROL_PANEL and "trigger" not in (d.props or {}):
+                            cloned = copy.copy(d)
+                            cloned.props = dict(d.props or {})
+                            cloned.props["trigger"] = PropRef(*PROP_ALARM_TRIGGER)
+                            descs[idx] = cloned
                 claimed_props = {
                     (r.siid, r.piid) for d in descs for r in (getattr(d, "props", None) or {}).values()
                 }
@@ -751,6 +896,63 @@ class EntityManager:
                         if ref is not None and (ref.siid, ref.piid) in claimed_props:
                             continue
                     descs.append(extra)
+                if "gateway_mqtt" not in seen_keys:
+                    descs.append(EntityDesc(
+                        platform=Platform.BINARY_SENSOR,
+                        key="gateway_mqtt",
+                        name="Gateway MQTT",
+                        siid=0,
+                        device_class="connectivity",
+                        options={"diagnostic": "gateway_mqtt", "entity_category": "diagnostic"},
+                    ))
+            else:
+                gw_check = getattr(self.rt, "has_gateway_root", None)
+                if callable(gw_check) and gw_check(did) and not any(d.key == "gateway_mqtt" for d in descs):
+                    descs.append(EntityDesc(
+                        platform=Platform.BINARY_SENSOR,
+                        key="gateway_mqtt",
+                        name="Gateway MQTT",
+                        siid=0,
+                        device_class="connectivity",
+                        options={"diagnostic": "gateway_mqtt", "entity_category": "diagnostic"},
+                    ))
+            if model == "chuangmi.plug.212a01" or model.startswith("lumi.acpartner."):
+                try:
+                    from unihome.core.customizes.store import load_customizes
+
+                    cz = load_customizes()
+                    mopts = cz.model_options(model)
+                    stat_key = mopts.get("stat_power_cost_key")
+                    attrs = mopts.get("sensor_attributes") or ()
+                    if isinstance(attrs, str):
+                        attrs = [x.strip() for x in attrs.split(",") if x.strip()]
+                    if isinstance(stat_key, str) and stat_key.strip():
+                        skey = stat_key.split(",", 1)[0].strip()
+                        stype = str(mopts.get("stat_power_cost_type") or ("stat_day" if skey == "powerCost" else "stat_day_v3"))
+                        eopts = cz.entity_options(model)
+                        existing_keys = {d.key for d in descs}
+                        for attr_key, label in (("power_cost_today", "Today Power Cost"), ("power_cost_month", "Month Power Cost")):
+                            if attr_key in attrs and attr_key not in existing_keys:
+                                ratio = (eopts.get(attr_key) or {}).get("value_ratio")
+                                if ratio is None:
+                                    ratio = 0.01 if stype == "stat_day_v3" else 0.001
+                                descs.append(EntityDesc(
+                                    platform=Platform.SENSOR,
+                                    key=attr_key,
+                                    name=label,
+                                    siid=0,
+                                    device_class="energy",
+                                    unit="kWh",
+                                    options={
+                                        "state_class": "total_increasing",
+                                        "cloud_stat": attr_key,
+                                        "stat_key": skey,
+                                        "stat_type": stype,
+                                        "value_ratio": float(ratio),
+                                    },
+                                ))
+                except Exception:
+                    pass
         return descs
 
     @callback
@@ -786,8 +988,10 @@ class EntityManager:
         if isinstance(raw, Mapping) and raw:
             prefix = f"{did}_"
             shown = tuple(sorted((str(k), repr(v)) for k, v in raw.items() if str(k).startswith(prefix)))
-        rssi = isinstance((getattr(info, "extra", None) or {}).get("rssi"), (int, float))
-        splits_sig = tuple(sorted(_normalize_split_names(info).items()))
+        extra = getattr(info, "extra", None)
+        rssi = isinstance(extra.get("rssi"), (int, float)) if isinstance(extra, Mapping) else False
+        raw_splits = extra.get("split_names") if isinstance(extra, Mapping) else None
+        splits_sig = tuple(sorted(_normalize_split_names(info).items())) if isinstance(raw_splits, Mapping) and raw_splits else ()
         return (spec, getattr(rt.hub, "overrides", None), info.model, rssi, bool(rt.option("hide_non_standard", True)),
                 bool(rt.option("link_stats")), shown, splits_sig)
 
@@ -838,7 +1042,8 @@ class EntityManager:
                 if platform in self._adders:
                     ent = self._make(self._adders[platform][1], (self.rt, info), desc, use_dev)
                     if ent is not None:
-                        self.objects[uid] = ent
+                        ent_uid = getattr(ent, "_attr_unique_id", uid)
+                        self.objects[ent_uid] = ent
                         by_platform.setdefault(platform, []).append(ent)
                 else:
                     self._pending.setdefault(platform, []).append(((self.rt, info), desc, use_dev))

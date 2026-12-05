@@ -36,9 +36,21 @@ MAX_SPEAK = 300
 ATTEMPT_TIMEOUT_S = 25.0          # a HomePod over AirPlay can take a while to wake
 ALERT_REPEAT_S = 3600.0           # the same alert text is not spoken again within an hour
 RATE_PER_MIN = 6
-_MP_ID = re.compile(r"^media_player\.[a-z0-9_]{1,80}$")
-_TTS_ID = re.compile(r"^tts\.[a-z0-9_]{1,80}$")
-_HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_MP_ID: re.Pattern[str] | None = None
+_TTS_ID: re.Pattern[str] | None = None
+_HHMM: re.Pattern[str] | None = None
+_XIAOAI_ID: re.Pattern[str] | None = None
+
+
+def _voice_res() -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    global _MP_ID, _TTS_ID, _HHMM, _XIAOAI_ID
+    if _MP_ID is None:
+        _MP_ID = re.compile(r"^media_player\.[a-z0-9_]{1,80}$")
+        _TTS_ID = re.compile(r"^tts\.[a-z0-9_]{1,80}$")
+        _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+        _XIAOAI_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+    assert _TTS_ID is not None and _HHMM is not None and _XIAOAI_ID is not None
+    return _MP_ID, _TTS_ID, _HHMM, _XIAOAI_ID
 
 TEST_TEXT = {"zh": "这是 UniHome AI 的语音测试。", "en": "This is a UniHome AI voice test."}
 
@@ -100,10 +112,11 @@ def _target(raw: Any, strict: bool) -> VoiceTarget | None:
         bad("a target needs an id")
         return None
     tid = tid.strip()
-    if kind == KIND_MEDIA_PLAYER and not _MP_ID.match(tid):
+    mp_id, _tts_id, _hhmm, xiaoai_id = _voice_res()
+    if kind == KIND_MEDIA_PLAYER and not mp_id.match(tid):
         bad("a media player id looks like media_player.living_room")
         return None
-    if kind == KIND_XIAOAI and not re.match(r"^[A-Za-z0-9_.:-]{1,64}$", tid):
+    if kind == KIND_XIAOAI and not xiaoai_id.match(tid):
         bad("a XiaoAI target needs a device id")
         return None
     name = raw.get("name")
@@ -139,10 +152,11 @@ def parse_voice(raw: Any, *, strict: bool = False) -> VoiceConfig:
             raise VoiceError(f"mode must be one of {list(MODES)}")
         mode = "first"
     cfg.mode = mode
+    _mp_id, tts_id, hhmm_re, _xiaoai_id = _voice_res()
     tts = raw.get("tts_entity", "")
     if tts in (None, ""):
         cfg.tts_entity = ""
-    elif isinstance(tts, str) and _TTS_ID.match(tts):
+    elif isinstance(tts, str) and tts_id.match(tts):
         cfg.tts_entity = tts
     elif strict:
         raise VoiceError("tts_entity looks like tts.edge_tts")
@@ -162,7 +176,7 @@ def parse_voice(raw: Any, *, strict: bool = False) -> VoiceConfig:
         a, b = quiet.get("from", ""), quiet.get("to", "")
         if a in ("", None) and b in ("", None):
             pass
-        elif isinstance(a, str) and isinstance(b, str) and _HHMM.match(a) and _HHMM.match(b):
+        elif isinstance(a, str) and isinstance(b, str) and hhmm_re.match(a) and hhmm_re.match(b):
             cfg.quiet_from, cfg.quiet_to = a, b
         elif strict:
             raise VoiceError("quiet hours need from and to as HH:MM")
@@ -188,6 +202,9 @@ class Speaker:
     A backend is ``async (target, text, lang) -> method`` and raises :class:`SpeakError` (or
     anything else, reported by its type name only) when the target could not speak.
     """
+
+    __slots__ = ("backends", "clock", "local_hhmm", "attempt_timeout_s", "rate_per_min",
+                 "repeat_s", "_window", "_alerts", "last")
 
     def __init__(
         self,

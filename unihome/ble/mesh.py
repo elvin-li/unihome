@@ -17,11 +17,11 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.ciphers.aead import AESCCM
-from cryptography.hazmat.primitives.cmac import CMAC
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.ciphers import Cipher
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
 XIAOMI_COMPANY_ID = 0x038F
 
@@ -48,11 +48,16 @@ MAX_REPLAY = 1024
 # ---- crypto primitives ------------------------------------------------------
 
 def aes_ecb(key: bytes, block: bytes) -> bytes:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     e = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
     return e.update(block) + e.finalize()
 
 
 def aes_cmac(key: bytes, msg: bytes) -> bytes:
+    from cryptography.hazmat.primitives.ciphers import algorithms
+    from cryptography.hazmat.primitives.cmac import CMAC
+
     c = CMAC(algorithms.AES(key))
     c.update(msg)
     return c.finalize()
@@ -126,6 +131,8 @@ def encrypt_network_pdu(
     *, net_key: bytes, iv_index: int, ctl: bool, ttl: int, seq: int,
     src: int, dst: int, transport_pdu: bytes,
 ) -> bytes:
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
     nid, enc, priv = k2(net_key)
     ctl_ttl = (0x80 if ctl else 0) | (ttl & 0x7F)
     iv = struct.pack(">I", iv_index)
@@ -177,7 +184,12 @@ def decrypt_network_pdu(
     if len(pdu) < 9 + tag:
         return None
     nonce = bytes((0, hdr[0])) + hdr[1:6] + b"\x00\x00" + iv
-    aead = _ccm[tag] if _ccm is not None else AESCCM(enc, tag_length=tag)
+    if _ccm is not None:
+        aead = _ccm[tag]
+    else:
+        from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
+        aead = AESCCM(enc, tag_length=tag)
     try:
         plain = aead.decrypt(nonce, pdu[7:], b"")
     except Exception:
@@ -198,6 +210,8 @@ def _access_nonce(dev: bool, aszmic: int, seq: int, src: int, dst: int, iv_index
 
 def encrypt_access(key: bytes, *, dev: bool, iv_index: int, seq: int, src: int, dst: int,
                    access: bytes, aszmic: int = 0) -> bytes:
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
     return AESCCM(key, tag_length=8 if aszmic else 4).encrypt(
         _access_nonce(dev, aszmic, seq, src, dst, iv_index), access, b"")
 
@@ -217,7 +231,12 @@ def decrypt_access(
     tag = 8 if aszmic else 4
     if len(enc) < tag + 1:
         return None
-    aead = _ccm if _ccm is not None else AESCCM(key, tag_length=tag)
+    if _ccm is not None:
+        aead = _ccm
+    else:
+        from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
+        aead = AESCCM(key, tag_length=tag)
     try:
         return aead.decrypt(_access_nonce(dev, aszmic, seq, src, dst, iv_index), enc, b"")
     except Exception:
@@ -349,6 +368,9 @@ class MeshDecoder:
     ) -> None:
         if len(net_key) != 16 or len(app_key) != 16:
             raise ValueError("net_key and app_key must be 16 bytes")
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
         self.net_key, self.app_key = net_key, app_key
         self.iv_index = iv_index
         self.device_keys = dict(device_keys or {})

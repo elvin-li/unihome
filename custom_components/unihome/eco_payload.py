@@ -95,19 +95,14 @@ def _match_spec_id(by_id: dict[str, EspHomeNodeSpec], title: str, host: str) -> 
     return None
 
 
-_HAIER_STR_DEFAULTS: tuple[tuple[str, str], ...] = (
-    ("host", ""),
-    ("mac", ""),
-    ("model", "LHPA200-1.0HU1"),
-    ("name", ""),
-)
-
-
 def redact_haier_devices(devices: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Return configured Haier LAN devices with key replaced by ``has_key``."""
     return [
         {
-            **{field: str(d.get(field) or default) for field, default in _HAIER_STR_DEFAULTS},
+            "host": str(d.get("host") or ""),
+            "mac": str(d.get("mac") or ""),
+            "model": str(d.get("model") or "LHPA200-1.0HU1"),
+            "name": str(d.get("name") or ""),
             "port": int(d.get("port") or 56800),
             "enabled": bool(d.get("enabled", True)),
             "has_key": bool(d.get("key")),
@@ -159,28 +154,29 @@ def build_ecosystems_payload(
     nodes: list[dict[str, Any]] = []
     if enabled:
         sync_esphome_specs(hass, esphome_manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
-        ha_esp_by_mac: dict[str, dict[str, Any]] = {}
-        ha_esp_by_name: dict[str, dict[str, Any]] = {}
+        ha_esp_by_mac: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        ha_esp_by_name: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         for d in ha_groups["esphome"]:
             d_score = _ha_esp_score(d)
             mac_k = (d.get("mac") or "").upper()
             if mac_k:
                 prev = ha_esp_by_mac.get(mac_k)
-                if prev is None or d_score > _ha_esp_score(prev):
-                    ha_esp_by_mac[mac_k] = d
+                if prev is None or d_score > prev[0]:
+                    ha_esp_by_mac[mac_k] = (d_score, d)
             name_k = (d.get("name") or "").lower()
             if name_k:
                 prev = ha_esp_by_name.get(name_k)
-                if prev is None or d_score > _ha_esp_score(prev):
-                    ha_esp_by_name[name_k] = d
+                if prev is None or d_score > prev[0]:
+                    ha_esp_by_name[name_k] = (d_score, d)
         nodes = esphome_manager.snapshot_all()
         for node in nodes:
-            matched = (
+            hit = (
                 ha_esp_by_mac.get((node.get("mac") or "").upper())
                 or ha_esp_by_name.get((node["friendly_name"] or "").lower())
                 or ha_esp_by_name.get((node["name"] or "").lower())
             )
-            matched_avail = _ha_esp_score(matched)[0] if matched is not None else 0
+            matched = hit[1] if hit is not None else None
+            matched_avail = hit[0][0] if hit is not None else 0
             if matched is not None and matched_avail > 0:
                 node["ha_entities"] = matched["entities"]
                 node["ha_entity_count"] = matched["entity_count"]

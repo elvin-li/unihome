@@ -34,6 +34,7 @@ import secrets
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from .catalog import AiProp, Catalog, clean_text
@@ -54,7 +55,7 @@ FIGHT_S = 300.0
 CATCH_UP_S = 300.0
 OPS = ("eq", "ne", "gt", "ge", "lt", "le", "changed")
 _NUM_OPS = ("gt", "ge", "lt", "le")
-_HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_HHMM: re.Pattern[str] | None = None
 RULE_KEYS = frozenset({"name", "triggers", "conditions", "actions", "cooldown_s", "max_per_hour",
                        "reply"})
 STATUS = ("pending", "enabled", "disabled")
@@ -87,6 +88,9 @@ class RuleError(ValueError):
 
 
 def _hhmm(v: Any, what: str) -> str:
+    global _HHMM
+    if _HHMM is None:
+        _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
     if not isinstance(v, str) or not _HHMM.match(v.strip()):
         raise RuleError(f"{what} must be HH:MM")
     return v.strip()
@@ -341,8 +345,30 @@ def find_cycle(rules: list[dict[str, Any]]) -> list[str] | None:
     return None
 
 
+@dataclass(slots=True)
+class _CompiledWatch:
+    rid: str
+    prop: str
+    op: str
+    want: Any
+
+
+@dataclass(slots=True)
+class _RuleStats:
+    runs: deque[float] = field(default_factory=deque)
+    last_run: float | None = None
+    last_fire: float | None = None
+    skipped: str = ""
+    fired_on: dict[int, Any] = field(default_factory=dict)
+
+
 class RuleEngine:
     """Runs enabled rules locally. Feed it prop changes (:meth:`on_prop`) and ticks."""
+
+    __slots__ = (
+        "executor", "_catalog", "_read", "clock", "now_local", "_spawn", "echo_s", "fight_s",
+        "rules", "_stats", "_watch", "_last", "_wrote", "_tasks", "_running", "has_timed_triggers",
+    )
 
     def __init__(
         self,
@@ -365,40 +391,54 @@ class RuleEngine:
         self.echo_s = echo_s
         self.fight_s = fight_s
         self.rules: dict[str, dict[str, Any]] = {}
-        self._stats: dict[str, dict[str, Any]] = {}
-        self._watch: dict[tuple[str, int, int], list[tuple[str, dict[str, Any]]]] = {}
+        self._stats: dict[str, _RuleStats] = {}
+        self._watch: dict[tuple[str, int, int], list[_CompiledWatch]] = {}
         self._last: dict[tuple[str, int, int], Any] = {}
         self._wrote: dict[tuple[str, int, int], tuple[float, str, Any]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._running: set[str] = set()
+        self.has_timed_triggers: bool = False
 
     # ----------------------------------------------------------- rules
 
     def set_rules(self, rules: list[dict[str, Any]]) -> None:
         self.rules = {r["id"]: r for r in rules[:MAX_RULES]}
-        self._stats = {rid: self._stats.get(rid) or {"runs": deque(), "last_run": None,
-                                                     "last_fire": None, "skipped": "",
-                                                     "fired_on": {}}
-                       for rid in self.rules}
+        self._stats = {rid: self._stats.get(rid) or _RuleStats() for rid in self.rules}
         self._index()
 
     def reindex(self) -> None:
         """Rebuild state-trigger watch table from current rules and catalog."""
         self._index()
 
+    def watches(self, did: str, siid: int, piid: int) -> bool:
+        return (did, siid, piid) in self._watch
+
     def _index(self) -> None:
         self._watch.clear()
+        self.has_timed_triggers = False
+        enabled_rules = [r for r in self.rules.values() if r.get("status") == "enabled"]
+        has_state = False
+        for r in enabled_rules:
+            for t in r.get("triggers") or ():
+                tt = t.get("type")
+                if tt == "state":
+                    has_state = True
+                elif tt in ("time", "interval"):
+                    self.has_timed_triggers = True
+        if not has_state:
+            return
         cat = self._catalog()
-        for r in self.rules.values():
-            if r.get("status") != "enabled":
-                continue
+        for r in enabled_rules:
+            rid = r["id"]
             for t in r.get("triggers") or ():
                 if t.get("type") != "state":
                     continue
                 key = self._key(cat, t)
                 if key is None:
                     continue
-                self._watch.setdefault(key, []).append((r["id"], t))
+                op = t["op"]
+                want = None if op == "changed" else self._spec_value(cat, t)
+                self._watch.setdefault(key, []).append(_CompiledWatch(rid, t["prop"], op, want))
                 if key not in self._last:
                     self._last[key] = self._read(*key)
 
@@ -409,9 +449,10 @@ class RuleEngine:
         return (hit[1].did, p.siid, p.piid) if p else None
 
     def stats(self, rid: str) -> dict[str, Any]:
-        s = self._stats.get(rid) or {}
-        return {"runs_last_hour": len(s.get("runs") or ()), "last_run": s.get("last_run"),
-                "skipped": s.get("skipped", "")}
+        s = self._stats.get(rid)
+        if s is None:
+            return {"runs_last_hour": 0, "last_run": None, "skipped": ""}
+        return {"runs_last_hour": len(s.runs), "last_run": s.last_run, "skipped": s.skipped}
 
     # --------------------------------------------------------- triggers
 
@@ -425,10 +466,17 @@ class RuleEngine:
         wrote = self._wrote.get(key)
         if wrote is not None and self.clock() - wrote[0] < self.echo_s:
             return                        # our own write coming back: never a trigger
-        cat = self._catalog()
-        for rid, t in watchers:
-            if self._edge(cat, t, old, value):
-                self._start(rid, f"{t['prop']} changed")
+        for w in watchers:
+            if w.op == "changed":
+                triggered = old is not None and old != value
+            else:
+                triggered = (
+                    old is not None
+                    and _cmp(w.op, value, w.want)
+                    and not _cmp(w.op, old, w.want)
+                )
+            if triggered:
+                self._start(w.rid, f"{w.prop} changed")
 
     def _edge(self, cat: Catalog, t: dict[str, Any], old: Any, new: Any) -> bool:
         if t["op"] == "changed":
@@ -448,6 +496,8 @@ class RuleEngine:
 
     def tick(self) -> None:
         """Time and interval triggers; call about every 30 s."""
+        if not self.has_timed_triggers:
+            return
         now = self.clock()
         local = self.now_local()
         today = local.date().isoformat()
@@ -461,15 +511,15 @@ class RuleEngine:
                     at = _minutes(t["at"])
                     late = (now_min - at) * 60 + local.second
                     if (local.weekday() in t.get("days", range(7)) and 0 <= late < CATCH_UP_S
-                            and st["fired_on"].get(i) != today):
-                        st["fired_on"][i] = today
+                            and st.fired_on.get(i) != today):
+                        st.fired_on[i] = today
                         self._start(rid, f"time {t['at']}")
                 elif t.get("type") == "interval":
-                    last = st["fired_on"].get(i)
+                    last = st.fired_on.get(i)
                     if last is None:
-                        st["fired_on"][i] = now
+                        st.fired_on[i] = now
                     elif now - last >= t["minutes"] * 60:
-                        st["fired_on"][i] = now
+                        st.fired_on[i] = now
                         self._start(rid, f"every {t['minutes']} min")
 
     # -------------------------------------------------------------- run
@@ -512,12 +562,12 @@ class RuleEngine:
             return {"ran": False, "why": "already running"}
         st = self._stats[rid]
         now = self.clock()
-        runs: deque = st["runs"]
+        runs = st.runs
         while runs and now - runs[0] >= 3600:
             runs.popleft()
         skip = ""
-        if st["last_run"] is not None and now - st["last_run"] < r.get("cooldown_s",
-                                                                       DEFAULT_COOLDOWN):
+        if st.last_run is not None and now - st.last_run < r.get("cooldown_s",
+                                                                   DEFAULT_COOLDOWN):
             skip = "cooldown"
         elif len(runs) >= r.get("max_per_hour", DEFAULT_PER_HOUR):
             skip = "max runs per hour"
@@ -539,13 +589,13 @@ class RuleEngine:
         if not skip:
             skip = self._fight(rid, steps, now)
         if skip:
-            st["skipped"] = skip
+            st.skipped = skip
             return {"ran": False, "why": skip}
         self._running.add(rid)
         try:
-            st["last_run"] = now
+            st.last_run = now
             runs.append(now)
-            st["skipped"] = ""
+            st.skipped = ""
             for s in steps:
                 if s.kind == "set":
                     self._wrote[(s.did, s.siid, s.iid)] = (self.clock(), rid, s.value)
@@ -588,6 +638,8 @@ def _referenced_devices(raw: Mapping[str, Any]) -> set[str]:
 class RuleBook:
     """The user's rules: add (pending), approve, disable, delete; feeds the engine."""
 
+    __slots__ = ("engine", "_catalog", "_device_pending", "rules", "_deferred")
+
     def __init__(
         self,
         engine: RuleEngine,
@@ -602,10 +654,15 @@ class RuleBook:
         self._deferred: set[str] = set()
 
     def load(self, stored: Any) -> None:
+        self._deferred.clear()
+        raw_list = stored[:MAX_RULES] if isinstance(stored, list) else []
+        if not raw_list:
+            self.rules = []
+            self.engine.set_rules([])
+            return
         cat = self._catalog()
         out: list[dict[str, Any]] = []
-        self._deferred.clear()
-        for raw in (stored if isinstance(stored, list) else [])[:MAX_RULES]:
+        for raw in raw_list:
             try:
                 clean = load_rule(raw, cat)
             except RuleError:

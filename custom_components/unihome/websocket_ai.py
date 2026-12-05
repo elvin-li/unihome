@@ -160,7 +160,8 @@ async def ws_ai_models(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 
 @websocket_api.websocket_command({
     vol.Required("type"): "unihome/ai_allow",
-    vol.Required("did"): str,
+    vol.Optional("did"): str,
+    vol.Optional("dids"): [str],
     vol.Required("allowed"): bool,
 })
 @websocket_api.require_admin
@@ -169,12 +170,26 @@ def ws_ai_allow(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     ai = _ai(hass, connection, msg)
     if ai is None:
         return
-    did = _ident(connection, msg, "did")
-    if did is None:
-        return
     allowed = msg.get("allowed")
     if not isinstance(allowed, bool):
         connection.send_error(msg["id"], "invalid_format", "allowed must be true or false")
+        return
+    raw_dids = msg.get("dids")
+    if raw_dids is not None:
+        if (
+            not isinstance(raw_dids, list)
+            or len(raw_dids) > 1000
+            or any(not isinstance(d, str) or not 0 < len(d) <= MAX_ID for d in raw_dids)
+        ):
+            connection.send_error(msg["id"], "invalid_format", "dids must be a list of valid device IDs")
+            return
+        if allowed and any(ai.hub.device(d) is None for d in raw_dids):
+            connection.send_error(msg["id"], "not_found", "unknown device")
+            return
+        connection.send_result(msg["id"], {"allowed": ai.set_allowed_many(raw_dids, allowed)})
+        return
+    did = _ident(connection, msg, "did")
+    if did is None:
         return
     if allowed and ai.hub.device(did) is None:
         connection.send_error(msg["id"], "not_found", "unknown device")

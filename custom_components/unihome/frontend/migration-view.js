@@ -208,11 +208,15 @@ const REF_TYPE_ZH = {
 };
 
 const MIG_CSS = `
-.mig-page{font-variant-numeric:tabular-nums}
-.mig-src{padding:14px 16px;cursor:pointer;background:color-mix(in oklab,var(--uh-s2) 34%,var(--uh-s1));border:1px solid var(--uh-div);transition:border-color .16s ease,background .16s ease,opacity .16s ease,transform .16s ease}
+.mig-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
+.mig-page .card,.mig-page .banner,.mig-page .row,.mig-page .name,.mig-page .form-grid,.mig-page .field{min-inline-size:0;max-inline-size:100%}
+.mig-page code{overflow-wrap:anywhere;word-break:break-word}
+.mig-src{padding:14px 16px;cursor:pointer;background:color-mix(in oklab,var(--uh-s2) 34%,var(--uh-s1));border:1px solid var(--uh-div);transition:border-color .16s ease,background .16s ease,opacity .16s ease,transform .16s ease;min-inline-size:0;max-inline-size:100%}
 .mig-src.on{border-color:color-mix(in oklab,var(--uh-pri) 48%,var(--uh-div));background:color-mix(in oklab,var(--uh-pri) 6%,var(--uh-s1))}
 .mig-src.off{opacity:.62}
-.mig-page .kv-rows .kv{padding:6px 0}
+.mig-page .kv-rows .kv{padding:6px 0;gap:8px}
+.mig-page .kv-rows .kv>span:first-child{white-space:nowrap;flex-shrink:0}
+@media (max-width:640px){.mig-page .gd,.mig-page .form-grid{grid-template-columns:minmax(0,1fr)}.mig-page .card>h2{flex-wrap:wrap;row-gap:6px}.mig-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.mig-page .row{flex-wrap:wrap;gap:8px}.mig-page .row .acts{width:100%;flex-wrap:wrap;justify-content:flex-start}.mig-page .btn,.mig-page .pill{white-space:nowrap}}
 `;
 
 export function fmtMatchReason(r, isZh) {

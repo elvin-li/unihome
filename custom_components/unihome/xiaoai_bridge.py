@@ -20,8 +20,6 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-import aiohttp
-
 from ._util import accepts_kw
 
 from unihome.voice.mina import (
@@ -103,6 +101,55 @@ def account_session_source(rt: Any):
     return source
 
 
+class _LazyMinaSession:
+    """Defer creating an aiohttp.ClientSession until the XiaoAI bridge actually hits the network."""
+
+    __slots__ = ("_hass", "_session")
+
+    def __init__(self, hass: Any) -> None:
+        self._hass = hass
+        self._session: Any = None
+
+    def _ensure(self) -> Any:
+        if self._session is None:
+            import aiohttp
+
+            created = None
+            try:
+                from homeassistant.helpers import aiohttp_client
+
+                create_session = getattr(aiohttp_client, "async_create_clientsession", None)
+                if callable(create_session) and self._hass is not None:
+                    if accepts_kw(create_session, "cookie_jar"):
+                        created = create_session(self._hass, cookie_jar=aiohttp.DummyCookieJar())
+                    else:
+                        created = create_session(self._hass)
+            except Exception:
+                created = None
+            self._session = created if created is not None else aiohttp.ClientSession(
+                cookie_jar=aiohttp.DummyCookieJar()
+            )
+        return self._session
+
+    @property
+    def closed(self) -> bool:
+        return True if self._session is None else bool(getattr(self._session, "closed", False))
+
+    def get(self, *args: Any, **kwargs: Any) -> Any:
+        return self._ensure().get(*args, **kwargs)
+
+    def request(self, *args: Any, **kwargs: Any) -> Any:
+        return self._ensure().request(*args, **kwargs)
+
+    async def close(self) -> None:
+        if self._session is not None and not getattr(self._session, "closed", False):
+            close = getattr(self._session, "close", None)
+            if callable(close):
+                res = close()
+                if inspect.isawaitable(res):
+                    await res
+
+
 class XiaoAiManager:
     def __init__(self, hass: Any, rt: Any, *, store: Any = None, session: Any = None,
                  endpoints: Mapping[str, str] | None = None, **bridge_kw: Any) -> None:
@@ -120,24 +167,8 @@ class XiaoAiManager:
             self._own_session = False
             self._session = session
         else:
-            created = None
-            try:
-                from homeassistant.helpers import aiohttp_client
-
-                create_session = getattr(aiohttp_client, "async_create_clientsession", None)
-                if callable(create_session) and hass is not None:
-                    if accepts_kw(create_session, "cookie_jar"):
-                        created = create_session(hass, cookie_jar=aiohttp.DummyCookieJar())
-                    else:
-                        created = create_session(hass)
-            except Exception:
-                created = None
-            if created is not None:
-                self._own_session = True
-                self._session = created
-            else:
-                self._own_session = True
-                self._session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+            self._own_session = True
+            self._session = _LazyMinaSession(hass)
         ep = dict(endpoints or {})
         tokens = PassTokenExchange(self._session, account_session_source(rt),
                                    account_base=ep.get("account_base", ACCOUNT_BASE))

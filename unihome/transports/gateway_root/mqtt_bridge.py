@@ -96,6 +96,7 @@ class MqttBridge:
         self._reconnect_task: asyncio.Task | None = None
         self._force_pair_until: float = 0.0
         self._bg_tasks: set[asyncio.Task] = set()
+        self._recent_events: dict[tuple[str, int, int], tuple[float, str]] = {}
         self.reconnects = 0
         self.instance_id = f"{self.config.host}:{self.config.port}"
         self._origin: Any = self
@@ -374,11 +375,45 @@ class MqttBridge:
                     self._emit_prop(PropValue(PropKey(pv.key.did, 2, 2), pv.value, source=pv.source))
                 elif tup == batt_lumi:
                     self._emit_prop(PropValue(PropKey(pv.key.did, 3, 1), pv.value, source=pv.source))
+        switch_lumi = _cat.lumi_key("13.1.85")
+        is_single_switch = (model or "").startswith(("lumi.sensor_switch", "lumi.remote.b1"))
+        _btn_eiid = {"single": 1, "double": 2, "hold": 3}
         for ev in zigbee_conv.decode_event(decoded, res_map=self.config.res_map, model=model):
-            if ev.did in self._excluded:
-                continue
-            self._touch(ev.did)
-            self.bus.publish(EVENT, ev)
+            self._emit_event(ev, channel="zigbee")
+            if is_single_switch and switch_lumi is not None and (ev.siid, ev.eiid) == switch_lumi:
+                a0 = ev.args[0] if ev.args and isinstance(ev.args[0], dict) else {}
+                act = a0.get("action")
+                if act in _btn_eiid:
+                    self._emit_event(
+                        Event(
+                            did=ev.did,
+                            siid=2,
+                            eiid=_btn_eiid[act],
+                            args=[{"value": a0.get("value"), "button_action": act}],
+                            source=ev.source,
+                        ),
+                        channel="zigbee",
+                    )
+
+    def _emit_event(self, ev: Event, *, channel: str) -> bool:
+        if ev.did in self._excluded:
+            return False
+        now = self.clock()
+        ekey = (ev.did, ev.siid, ev.eiid)
+        prev = self._recent_events.get(ekey)
+        if prev is not None and prev[1] != channel and (now - prev[0]) <= 1.0:
+            self._recent_events.pop(ekey, None)
+            return False
+        if len(self._recent_events) >= 512:
+            stale = [k for k, (ts, _ch) in self._recent_events.items() if (now - ts) > 2.0]
+            for k in stale:
+                self._recent_events.pop(k, None)
+            if len(self._recent_events) >= 512:
+                self._recent_events.clear()
+        self._recent_events[ekey] = (now, channel)
+        self._touch(ev.did)
+        self.bus.publish(EVENT, ev)
+        return True
 
     def _handle_miio(self, payload: bytes) -> None:
         ble_did, _ = ble_conv._frame(payload)
@@ -390,15 +425,14 @@ class MqttBridge:
                 continue
             self._emit_prop(pv)
         for ev in events:
-            if ev.did in self._excluded:
-                continue
-            self._touch(ev.did)
-            self.bus.publish(EVENT, ev)
+            self._emit_event(ev, channel="miio")
         gw_did = next((d.did for d in self.devices.values() if mgl03_conv.is_mgl03(d.model)), None)
         for pv in mgl03_conv.decode_miio_props(payload, default_did=gw_did):
             if pv.key.did in self._excluded:
                 continue
             self._emit_prop(pv)
+        for ev in mgl03_conv.decode_miio_events(payload, default_did=gw_did, known_dids=self.devices):
+            self._emit_event(ev, channel="miio")
 
     def _mark_offline(self, did: str) -> None:
         if did in self._excluded:
@@ -489,6 +523,12 @@ class GatewayRootTransport(Transport):
             record_error(self.health, "broker connection lost", count=False, disconnect=False)
             self.health.connected = False
             self.health.state = "connecting"
+        gw_did = self.config.gateway_did or next(
+            (d.did for d in self.bridge.devices.values() if mgl03_conv.is_mgl03(d.model)),
+            None,
+        )
+        if gw_did:
+            self.bridge._emit_avail(gw_did, connected)
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -645,7 +685,10 @@ class GatewayRootTransport(Transport):
             return False
         if mgl03_conv.is_mgl03(dev.model):
             return True
-        if (dev.protocol or "").strip().lower() == "mesh":
+        if (dev.protocol or "").strip().lower() in ("mesh", "ble_mesh"):
+            return True
+        urn = (dev.urn or "").strip().lower()
+        if len(urn) >= 9 and urn[-9:-2] == ":0000c8" and all(c in "0123456789abcdef" for c in urn[-2:]):
             return True
         return did.isdigit() and not did.startswith("lumi.")
 

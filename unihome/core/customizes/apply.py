@@ -354,8 +354,16 @@ def _entity_refs(ent: EntityDesc) -> set[tuple[int, int]]:
     return {(r.siid, r.piid) for r in ent.props.values()}
 
 
-def _apply_entity_options(ent: EntityDesc, opts: Mapping[str, Any]) -> None:
+def _apply_entity_options(
+    ent: EntityDesc, opts: Mapping[str, Any], spec: DeviceSpec | None = None
+) -> None:
+    has_transform = bool(
+        spec is not None
+        and any(getattr(spec.prop(*ref), "transform", None) for ref in _entity_refs(ent))
+    )
     for k, v in opts.items():
+        if k == "value_ratio" and has_transform:
+            continue
         if k == "device_class":
             ent.device_class = v
         elif k == "unit_of_measurement":
@@ -423,7 +431,7 @@ def _post(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, ents: list[
     for refs, eopts in plan.entity_opts:
         for ent in ents:
             if _entity_refs(ent) & refs and not ent.primary:
-                _apply_entity_options(ent, eopts)
+                _apply_entity_options(ent, eopts, spec)
 
     ents = _add_button_actions(spec, opts, ents)
     return ents
@@ -457,15 +465,21 @@ _DESC_FIELDS = tuple(f.name for f in fields(EntityDesc))
 def _clone_desc(d: EntityDesc) -> EntityDesc:
     """An own copy of ``d``: containers are copied (nested ones too), refs and scalars are shared
     (they are immutable)."""
-    kw = {}
-    for n in _DESC_FIELDS:
-        v = getattr(d, n)
-        if isinstance(v, dict):
-            v = {k: _clone(x) if isinstance(x, (dict, list)) else x for k, x in v.items()}
-        elif isinstance(v, list):
-            v = _clone(v)
-        kw[n] = v
-    return EntityDesc(**kw)
+    opts = d.options
+    return EntityDesc(
+        platform=d.platform,
+        key=d.key,
+        name=d.name,
+        siid=d.siid,
+        props=dict(d.props) if d.props else {},
+        actions=dict(d.actions) if d.actions else {},
+        events=dict(d.events) if d.events else {},
+        device_class=d.device_class,
+        unit=d.unit,
+        options={k: _clone(x) if isinstance(x, (dict, list)) else x for k, x in opts.items()} if opts else {},
+        primary=d.primary,
+        disabled=d.disabled,
+    )
 
 
 def build_entities_for_model(

@@ -11,20 +11,18 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 import math
 import re
+import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from unihome.core import bus as topics
 from unihome.core.bus import EventBus
-from unihome.core.customizes.store import _shipped as _shipped_customizes
-from unihome.core.entities import EntityDesc, Overrides, build_entities
 from unihome.core.spec import _PLACEHOLDER_SPEC_PREFIXES, INT_FORMATS, DeviceSpec, SpecError, SpecLoader
 from unihome.core.types import (
     DEFAULT_PRIORITY,
@@ -43,6 +41,9 @@ from unihome.core.values import (
     coerce_value,
     decode_value,
 )
+
+if TYPE_CHECKING:
+    from unihome.core.entities import EntityDesc, Overrides
 
 _LOG = logging.getLogger(__name__)
 
@@ -127,6 +128,36 @@ class Router(Protocol):
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]: ...
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]: ...
     async def call_action(self, call: ActionCall) -> dict: ...
+
+
+def _decode_pv_with_spec(spec: DeviceSpec, key: PropKey, pv: PropValue, val: Any) -> tuple[PropValue, Any]:
+    svc = spec.services.get(key.siid)
+    p = svc.properties.get(key.piid) if svc is not None else None
+    if p is None:
+        return pv, val
+    if p.transform:
+        decoded = decode_value(p, val)
+    else:
+        fmt = p.format
+        tv = type(val)
+        if (
+            (tv is bool and fmt == "bool")
+            or (tv is int and fmt in INT_FORMATS and -9007199254740992 < val < 9007199254740992)
+            or (tv is float and fmt == "float" and math.isfinite(val))
+            or (tv is str and fmt == "string")
+        ):
+            decoded = val
+        else:
+            decoded = decode_value(p, val)
+    if type(decoded) is not type(val) or (decoded is not val and decoded != val):
+        # copy: the same object reaches every bus subscriber (R1 H1)
+        if type(pv) is PropValue:
+            pv = PropValue(key=key, value=decoded, code=0, ts=pv.ts, source=pv.source)
+        else:
+            import dataclasses
+            pv = dataclasses.replace(pv, value=decoded)
+        val = decoded
+    return pv, val
 
 
 def _rank(source: TransportKind | None) -> int:
@@ -282,7 +313,8 @@ class Hub:
         did = new.did
         rec = self._devices.get(did)
         if rec is None:
-            info = DeviceInfo(did=did, model=new.model)
+            model = sys.intern(new.model) if type(new.model) is str and new.model else new.model
+            info = DeviceInfo(did=did, model=model)
             rec = DeviceRecord(info=info, last_seen=now)
             self._devices[did] = rec
             self._device_infos[did] = info
@@ -324,7 +356,7 @@ class Hub:
         v_model = new.model
         if v_model and info.model != v_model:
             if not (info.model and not is_placeholder_model(info.model) and is_placeholder_model(v_model)):
-                info.model = v_model
+                info.model = sys.intern(v_model) if type(v_model) is str else v_model
                 changed = True
         v_name = new.name
         if v_name and info.name != v_name:
@@ -339,7 +371,7 @@ class Hub:
         if v_urn and info.urn != v_urn:
             if info.urn:
                 self._dev_specs.pop(did, None)
-            info.urn = v_urn
+            info.urn = sys.intern(v_urn) if type(v_urn) is str else v_urn
             changed = True
         v_mac = new.mac
         if v_mac and info.mac != v_mac:
@@ -347,13 +379,13 @@ class Hub:
             changed = True
         v_proto = new.protocol
         if v_proto and info.protocol != v_proto:
-            info.protocol = v_proto
+            info.protocol = sys.intern(v_proto) if type(v_proto) is str else v_proto
             changed = True
 
         if new.extra:
             extra_urn = new.extra.get("urn")
             if not info.urn and isinstance(extra_urn, str) and extra_urn.strip():
-                info.urn = extra_urn.strip()
+                info.urn = sys.intern(extra_urn.strip())
                 changed = True
             info_extra = info.extra
             for k, v in new.extra.items():
@@ -449,7 +481,29 @@ class Hub:
                     if p is not None and (p.format != "bool" or isinstance(pv.value, bool)):
                         self._store(pv, _spec=spec)
                     return
-        self._store(pv)
+        if pv.code != 0:
+            return
+        state = self._state
+        cur = state.get(key)
+        ts = pv.ts
+        if cur is not None and cur.ts > ts:
+            return
+        val = pv.value
+        dev_specs = self._dev_specs
+        if dev_specs:
+            spec = dev_specs.get(key.did)
+            if spec is not None:
+                pv, val = _decode_pv_with_spec(spec, key, pv, val)
+        state[key] = pv
+        self._push_ts[key] = ts
+        did_values = self._did_values
+        dmap = did_values.get(key.did)
+        if dmap is None:
+            did_values[key.did] = {(key.siid, key.piid): val}
+        else:
+            cur_val = cur.value if cur is not None else _UNSET
+            if cur is None or type(val) is not type(cur_val) or val != cur_val:
+                dmap[(key.siid, key.piid)] = val
 
     def _virtual_target(self, spec: DeviceSpec, vpiid: int) -> tuple[int, int, Any] | None:
         sid = id(spec)
@@ -551,44 +605,22 @@ class Hub:
                 w_ts = self._write_ts.get(key)
                 if w_ts is not None and (time.monotonic() - w_ts) < 2.5:
                     return False
-        cur = self._state.get(key)
-        if cur is not None and cur.ts > pv.ts:
+        state = self._state
+        cur = state.get(key)
+        ts = pv.ts
+        if cur is not None and cur.ts > ts:
             return False  # out of order: keep the newer value
         val = pv.value
         spec = (self._dev_specs.get(key.did) if self._dev_specs else None) if _spec is _UNSET else _spec
         if spec is not None:
-            svc = spec.services.get(key.siid)
-            p = svc.properties.get(key.piid) if svc is not None else None
-            if p is not None:
-                if p.transform:
-                    decoded = decode_value(p, val)
-                else:
-                    fmt = p.format
-                    tv = type(val)
-                    if (
-                        (tv is bool and fmt == "bool")
-                        or (tv is int and fmt in INT_FORMATS and -9007199254740992 < val < 9007199254740992)
-                        or (tv is float and fmt == "float" and math.isfinite(val))
-                        or (tv is str and fmt == "string")
-                    ):
-                        decoded = val
-                    else:
-                        decoded = decode_value(p, val)
-                if type(decoded) is not type(val) or (decoded is not val and decoded != val):
-                    # copy: the same object reaches every bus subscriber (R1 H1)
-                    if type(pv) is PropValue:
-                        pv = PropValue(key=key, value=decoded, code=0, ts=pv.ts, source=pv.source)
-                    else:
-                        pv = dataclasses.replace(pv, value=decoded)
-                    val = decoded
-        self._state[key] = pv
+            pv, val = _decode_pv_with_spec(spec, key, pv, val)
+        state[key] = pv
         if is_push:
-            prev_p = self._push_ts.get(key)
-            if prev_p is None or pv.ts > prev_p:
-                self._push_ts[key] = pv.ts
-        dmap = self._did_values.get(key.did)
+            self._push_ts[key] = ts
+        did_values = self._did_values
+        dmap = did_values.get(key.did)
         if dmap is None:
-            self._did_values[key.did] = {(key.siid, key.piid): val}
+            did_values[key.did] = {(key.siid, key.piid): val}
         elif cur is None or type(val) is not type(cur.value) or val != cur.value:
             dmap[(key.siid, key.piid)] = val
         return True
@@ -637,7 +669,7 @@ class Hub:
             return None
         self.spec_errors.pop(did, None)
         if not info.urn:
-            info.urn = spec.type
+            info.urn = sys.intern(spec.type) if type(spec.type) is str else spec.type
         self._dev_specs[did] = spec
         self._replay_virtual_props(did)
         self._emit_spec(did, spec)
@@ -665,6 +697,9 @@ class Hub:
             spec = await self.ensure_spec(did)
             if spec is None:
                 return []
+        from unihome.core.customizes.store import _shipped as _shipped_customizes
+        from unihome.core.entities import build_entities
+
         rec = self._devices.get(did)
         if self.overrides is None and _shipped_customizes.cache_info().currsize == 0:
             await asyncio.to_thread(_shipped_customizes)
@@ -692,11 +727,15 @@ class Hub:
                     need.append(k)
         if need:
             if self.validate:
+                dev_specs = self._dev_specs
                 specs_by_did: dict[str, DeviceSpec | None] = {}
                 for k in need:
-                    if k.did not in specs_by_did:
-                        specs_by_did[k.did] = await self.ensure_spec(k.did)
-                    spec = specs_by_did[k.did]
+                    did = k.did
+                    spec = dev_specs.get(did)
+                    if spec is None:
+                        if did not in specs_by_did:
+                            specs_by_did[did] = await self.ensure_spec(did)
+                        spec = specs_by_did[did]
                     p = spec.prop(k.siid, k.piid) if spec else None
                     if p is not None:
                         check_readable(p)
@@ -721,11 +760,17 @@ class Hub:
     ) -> list[PropValue]:
         """Set ``{(siid, piid): value}`` on one device after spec validation."""
         spec = await self.ensure_spec(did) if self.validate else None
+        dev = self.device(did)
+        is_mgl03_gw = bool(dev and str(dev.model or "").lower().startswith("lumi.gateway.mgl03"))
         out: list[PropValue] = []
         for (siid, piid), v in values.items():
             if spec is not None:
                 p = spec.prop(siid, piid)
                 if p is None:
+                    # Synthetic lumi keys (>= 0x10000) and rooted mgl03 buzzer/LED controls bypass spec checks.
+                    if siid >= 0x10000 or (is_mgl03_gw and (siid, piid) in ((3, 22), (6, 6))):
+                        out.append(PropValue(key=PropKey(did, siid, piid), value=v))
+                        continue
                     raise SpecValueError(f"{did}: no property {siid}.{piid} in spec")
                 check_writable(p)
                 v = coerce_value(p, v, clamp=clamp)
@@ -795,10 +840,13 @@ class Hub:
                 size = max(1, int(batch_size(did, concurrency_keys)))
             except Exception:
                 size = concurrency_keys
-        batches = [keys[i:i + size] for i in range(0, len(keys), size)]
+        if not keys:
+            return []
+        if len(keys) <= size:
+            return await self.get_props(keys)
         out: list[PropValue] = []
-        for b in batches:
-            out.extend(await self.get_props(b))
+        for i in range(0, len(keys), size):
+            out.extend(await self.get_props(keys[i:i + size]))
         return out
 
 

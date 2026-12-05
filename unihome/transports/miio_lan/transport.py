@@ -26,7 +26,7 @@ from unihome.core.types import (
 )
 from unihome.net.backoff import capped_doubling
 from unihome.net.engine import cancel_tasks, finish_cleanup
-from unihome.net.jsonwire import dumps_bytes
+from unihome.net.jsonwire import dumps_bytes, dumps_compact
 from unihome.transports._common import normalize_excluded
 from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
 
@@ -77,7 +77,7 @@ class _MiioNotSupported(NotSupported, MiioError):
         self.code = code
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class _Dev:
     info: DeviceInfo
     codec: Codec
@@ -113,12 +113,17 @@ class _Dev:
     ka_task: Any = None
     map_task: Any = None
     seen_ev: asyncio.Event = field(default_factory=asyncio.Event)
+    did_json: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.did_json:
+            self.did_json = dumps_compact(self.info.did)
 
     def stamp(self, now: float) -> int:
         return self.dev_stamp + int(now - self.stamp_base) + 1
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class _ChildDev:
     info: DeviceInfo
     parent_did: str
@@ -130,6 +135,7 @@ class _ChildDev:
     batch_size: int = BATCH
 
 
+_U64_AT_4 = struct.Struct(">Q")
 _CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.router.")
 _CHILD_UNSUPPORTED_CODES = frozenset((*METHOD_NOT_FOUND, -4001, -4004))
 
@@ -163,6 +169,8 @@ def _legacy_map(info: DeviceInfo) -> dict[tuple[int, int], str]:
 
 
 class _Proto(asyncio.DatagramProtocol):
+    __slots__ = ("owner",)
+
     def __init__(self, owner: MiioLanTransport) -> None:
         self.owner = owner
 
@@ -227,6 +235,7 @@ class MiioLanTransport(Transport):
         self._last_uplink_prune: float = 0.0
         self._last_rediscover: float = 0.0
         self._tasks: set[asyncio.Task] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def supports_push(self) -> bool:
@@ -251,6 +260,7 @@ class MiioLanTransport(Transport):
         ):
             await asyncio.to_thread(miio2miot._data)
         loop = asyncio.get_running_loop()
+        self._loop = loop
         self._udp, _ = await loop.create_datagram_endpoint(
             lambda: _Proto(self), local_addr=(self.bind_host, 0))
         for info in self._configured:
@@ -293,6 +303,7 @@ class MiioLanTransport(Transport):
         self._ip_missing.clear()
         self._seen_uplink.clear()
         self._last_uplink_prune = 0.0
+        self._loop = None
         self.health.connected = False
         self.health.state = "idle"
 
@@ -617,11 +628,12 @@ class MiioLanTransport(Transport):
         return None
 
     def _on_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
-        if len(data) == HEADER_LEN:
+        dlen = len(data)
+        if dlen == HEADER_LEN:
             reply = parse_hello_reply(data)
             if reply is None:
                 return
-            now = _loop_time()
+            now = self._loop.time() if self._loop is not None else _loop_time()
             dev: _Dev | None = None
             if reply.did in self._ip_missing and _norm_ip(addr[0]) is not None:
                 pending_info = self._ip_missing.pop(reply.did)
@@ -661,25 +673,30 @@ class MiioLanTransport(Transport):
             if self.subscribe and dev is not None:
                 self._on_probe_reply(dev, data, reply)
             return
-        if len(data) < HEADER_LEN:
+        if dlen < HEADER_LEN:
             return
-        hdr_did = struct.unpack_from(">Q", data, 4)[0]
-        dev = self._match_dev(addr, hdr_did)
-        if dev is None:
+        devs = self._by_addr.get(addr)
+        if not devs:
             return
+        if len(devs) == 1:
+            dev = devs[0]
+        else:
+            dev = self._match_dev(addr, _U64_AT_4.unpack_from(data, 4)[0])
+            if dev is None:
+                return
         try:
             _did, _stamp, plain = dev.codec.unpack(data)
             msg = decode_json(plain)
         except FrameError as exc:
             _LOG.debug("miio %s: dropped frame (%s)", dev.info.did, exc)
             return
-        mid = msg.get("id") if isinstance(msg, dict) else None
-        if not isinstance(mid, int) or isinstance(mid, bool):
+        mid = msg.get("id")
+        if type(mid) is not int:
             return  # ids are ints we chose; anything else is noise or spoofed
         if self.subscribe and PU.is_uplink(msg):
             self._on_uplink(dev, mid, msg)
             return
-        dev.last_seen = _loop_time()
+        dev.last_seen = self._loop.time() if self._loop is not None else _loop_time()
         dev.seen_ev.set()
         fut = self._pending.get((addr, mid))
         if fut is not None and not fut.done():
@@ -834,9 +851,10 @@ class MiioLanTransport(Transport):
                 interval = min(300.0, max(PU.KA_MIN, interval * 2)) if was_offline else PU.KA_MIN
                 await asyncio.sleep(interval)
 
-    async def _hello(self, dev: _Dev, timeout: float) -> None:
+    async def _hello(self, dev: _Dev, timeout: float, *, loop: asyncio.AbstractEventLoop | None = None) -> None:
         async with dev.hello_lock:
-            loop = asyncio.get_running_loop()
+            if loop is None:
+                loop = self._loop or asyncio.get_running_loop()
             if dev.last_hello is not None and loop.time() - dev.last_hello < HELLO_MAX_AGE:
                 return
             key = (dev.addr, dev.info.did)
@@ -894,11 +912,12 @@ class MiioLanTransport(Transport):
             raise NotSupported(f"miio: unknown device {did}")
         return await self._request(dev, method, [] if params is None else params)
 
-    async def _request(self, dev: _Dev, method: str, params: Any, *, retry: bool = True, count_error: bool = True) -> Any:
+    async def _request(self, dev: _Dev, method: str, params: Any, *, retry: bool = True, count_error: bool = True,
+                       get_keys: list[PropKey] | None = None) -> Any:
         """Send one RPC. With ``retry=False`` (non-idempotent calls such as
         actions) the RPC itself is sent at most once; only the handshake that
         precedes it may be retried, because nothing reached the device then."""
-        loop = asyncio.get_running_loop()
+        loop = self._loop or asyncio.get_running_loop()
         timeout = self.timeout
         last = "timeout"
         quiet_probe = False
@@ -913,10 +932,18 @@ class MiioLanTransport(Transport):
                     await asyncio.sleep(capped_doubling(self.retry_delay, float("inf"), attempt - 1))
                     dev.last_hello = None  # device may have rebooted: resync stamp
                 try:
-                    await self._hello(dev, timeout)
+                    now = loop.time()
+                    if dev.last_hello is None or (now - dev.last_hello) >= HELLO_MAX_AGE:
+                        await self._hello(dev, timeout, loop=loop)
+                        now = loop.time()
                     mid = next(dev.ids) % 2_000_000_000 or 1
-                    pkt = dev.codec.pack(dev.hdr_did, dev.stamp(loop.time()),
-                                         encode_request(mid, method, params))
+                    if get_keys is not None:
+                        did_q = dev.did_json
+                        p_json = ",".join(f'{{"did":{did_q},"siid":{k.siid},"piid":{k.piid}}}' for k in get_keys)
+                        plain = f'{{"id":{mid},"method":"get_properties","params":[{p_json}]}}'.encode()
+                    else:
+                        plain = encode_request(mid, method, params)
+                    pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), plain)
                     key = (dev.addr, mid)
                     fut = loop.create_future()
                     self._pending[key] = fut
@@ -958,9 +985,11 @@ class MiioLanTransport(Transport):
                     self._mark(dev, True)
                 err = msg.get("error")
                 if err:
-                    if isinstance(err, dict):
+                    if type(err) is dict:
                         raw_code = err.get("code")
-                        if isinstance(raw_code, bool):
+                        if type(raw_code) is int:
+                            err_code = raw_code
+                        elif isinstance(raw_code, bool):
                             err_code = -1
                         else:
                             try:
@@ -1024,6 +1053,26 @@ class MiioLanTransport(Transport):
 
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
         keys = list(keys)
+        if not keys:
+            return []
+        first_did = keys[0].did
+        if len(keys) == 1:
+            dev, child = self._resolve_target(first_did)
+            if child is None:
+                return await self._get_dev_list(dev, keys)
+            found = await self._get_child(dev, child, keys)
+            return [found[keys[0]]]
+        single_did = True
+        for k in keys:
+            if k.did != first_did:
+                single_did = False
+                break
+        if single_did:
+            dev, child = self._resolve_target(first_did)
+            if child is None:
+                return await self._get_dev_list(dev, keys)
+            found = await self._get_child(dev, child, keys)
+            return [found[k] for k in keys]
         targets = {d: self._resolve_target(d) for d in {k.did for k in keys}}
         by_dev: dict[str, list[PropKey]] = {}
         for k in keys:
@@ -1033,7 +1082,7 @@ class MiioLanTransport(Transport):
              if targets[d][1] is not None else self._get_dev(targets[d][0], ks))
             for d, ks in by_dev.items()
         ))
-        found: dict[PropKey, PropValue] = {}
+        found = {}
         for part in parts:
             found.update(part)
         return [found[k] for k in keys]
@@ -1083,31 +1132,48 @@ class MiioLanTransport(Transport):
         return out
 
     async def _get_dev(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
-        """Batched ``get_properties``, 10 props per packet.
-
-        Packets of one call are sent together (perf H5), as many in flight as the
-        device's ``max_inflight`` allows; with the default of 1 they go one after
-        another as before. The first packet to a device of unknown kind goes alone,
-        so a legacy device is detected before more requests reach it. If a parallel
-        call fails without an answer (a device that drops packets under load), the
-        device is switched to one packet at a time and the call is repeated once.
-        """
-        await self._ensure_legacy_map(dev)
-        uniq = list(dict.fromkeys(keys))
+        """Batched ``get_properties``, 10 props per packet."""
+        if dev.map_task is not None:
+            await self._ensure_legacy_map(dev)
+        uniq = keys if len(keys) <= 1 else list(dict.fromkeys(keys))
         if dev.legacy:
             if dev.is_roborock:
                 return await self._get_roborock(dev, uniq)
             return await self._get_legacy(dev, uniq)
+        vals = await self._get_dev_miot_list(dev, uniq)
+        if vals is None:
+            return await (self._get_roborock(dev, uniq) if dev.is_roborock else self._get_legacy(dev, uniq))
+        return dict(zip(uniq, vals))
+
+    async def _get_dev_list(self, dev: _Dev, keys: list[PropKey]) -> list[PropValue]:
+        if dev.map_task is not None:
+            await self._ensure_legacy_map(dev)
+        uniq = keys if len(keys) <= 1 else list(dict.fromkeys(keys))
+        if dev.legacy:
+            found = await (self._get_roborock(dev, uniq) if dev.is_roborock else self._get_legacy(dev, uniq))
+            return [found[k] for k in keys]
+        vals = await self._get_dev_miot_list(dev, uniq)
+        if vals is None:
+            found = await (self._get_roborock(dev, uniq) if dev.is_roborock else self._get_legacy(dev, uniq))
+            return [found[k] for k in keys]
+        if len(uniq) == len(keys):
+            return vals
+        by_k = dict(zip(uniq, vals))
+        return [by_k[k] for k in keys]
+
+    async def _get_dev_miot_list(self, dev: _Dev, uniq: list[PropKey]) -> list[PropValue] | None:
+        """Batched ``get_properties``, 10 props per packet; None means device is legacy."""
         step = max(1, dev.batch_size)
-        chunks = [uniq[i:i + step] for i in range(0, len(uniq), step)]
-        out: dict[PropKey, PropValue] = {}
+        chunks = [uniq] if len(uniq) <= step else [uniq[i:i + step] for i in range(0, len(uniq), step)]
+        out: list[PropValue] = []
         downsize_retried = False
         tried_step_1 = False
         parallel = len(chunks) > 1 and self.max_inflight > 1 and dev.parallel_ok
-        while chunks:
-            if parallel and dev.legacy is not None and len(chunks) > 1 and not downsize_retried:
+        ci = 0
+        while ci < len(chunks):
+            if parallel and dev.legacy is not None and len(chunks) - ci > 1 and not downsize_retried:
                 try:
-                    parts = await asyncio.gather(*(self._get_chunk(dev, c) for c in chunks))
+                    parts = await asyncio.gather(*(self._get_chunk_list(dev, c) for c in chunks[ci:]))
                 except (MiioError, NotSupported):
                     raise
                 except TransportError:
@@ -1117,12 +1183,12 @@ class MiioLanTransport(Transport):
                     continue
                 for part in parts:
                     if part is None:
-                        return await (self._get_roborock(dev, uniq) if dev.is_roborock else self._get_legacy(dev, uniq))
-                    out.update(part)
+                        return None
+                    out.extend(part)
                 return out
-            chunk = chunks.pop(0)
+            chunk = chunks[ci]
             try:
-                part = await self._get_chunk(dev, chunk)
+                part = await self._get_chunk_list(dev, chunk)
             except (MiioError, NotSupported):
                 raise
             except TransportError:
@@ -1135,23 +1201,24 @@ class MiioLanTransport(Transport):
                     else:
                         new_step = 1
                         tried_step_1 = True
-                    pending_keys = [k for c in (chunk, *chunks) for k in c]
+                    pending_keys = [k for c in chunks[ci:] for k in c]
                     chunks = [pending_keys[i:i + new_step] for i in range(0, len(pending_keys), new_step)]
+                    ci = 0
                     continue
                 raise
             if part is None:
-                return await (self._get_roborock(dev, uniq) if dev.is_roborock else self._get_legacy(dev, uniq))
+                return None
             if tried_step_1:
                 dev.batch_size = 1
-            out.update(part)
+            out.extend(part)
+            ci += 1
         return out
 
-    async def _get_chunk(self, dev: _Dev, chunk: list[PropKey]) -> dict[PropKey, PropValue] | None:
+    async def _get_chunk_list(self, dev: _Dev, chunk: list[PropKey]) -> list[PropValue] | None:
         """One ``get_properties`` packet; None means the device turned out to be legacy."""
-        params = [{"did": dev.info.did, "siid": k.siid, "piid": k.piid} for k in chunk]
         legacy_probe = dev.legacy is None and (bool(dev.legacy_map) or dev.is_roborock)
         try:
-            result = await self._request(dev, "get_properties", params, count_error=not legacy_probe)
+            result = await self._request(dev, "get_properties", None, count_error=not legacy_probe, get_keys=chunk)
         except MiioError as exc:
             if exc.code in METHOD_NOT_FOUND:
                 if legacy_probe:
@@ -1168,10 +1235,45 @@ class MiioLanTransport(Transport):
         if legacy_probe:
             self._mark(dev, True)
         dev.legacy = False
-        return self._match(dev, chunk, result, with_value=True)
+        return self._match_list(dev, chunk, result, with_value=True)
 
-    def _match(self, dev: _Dev, chunk: list[PropKey], result: Any,
-               *, with_value: bool, target_did: str | None = None) -> dict[PropKey, PropValue]:
+    async def _get_chunk(self, dev: _Dev, chunk: list[PropKey]) -> dict[PropKey, PropValue] | None:
+        parts = await self._get_chunk_list(dev, chunk)
+        return None if parts is None else dict(zip(chunk, parts))
+
+    def _match_list(self, dev: _Dev, chunk: list[PropKey], result: Any,
+                    *, with_value: bool, target_did: str | None = None) -> list[PropValue]:
+        now = time.monotonic()
+        kind = self.kind
+        if type(result) is list and len(result) == len(chunk) and target_did is None:
+            out: list[PropValue] = []
+            in_order = True
+            for k, item in zip(chunk, result):
+                if type(item) is not dict:
+                    in_order = False
+                    break
+                raw_s = item.get("siid")
+                raw_p = item.get("piid")
+                if type(raw_s) is not int or type(raw_p) is not int or raw_s != k.siid or raw_p != k.piid:
+                    in_order = False
+                    break
+                raw_code = item.get("code", 0)
+                if raw_code is None:
+                    code = 0
+                elif type(raw_code) is int:
+                    code = raw_code
+                elif isinstance(raw_code, bool):
+                    code = -1
+                else:
+                    try:
+                        code = int(raw_code)
+                    except (TypeError, ValueError, OverflowError):
+                        code = -1
+                out.append(PropValue(key=k, value=item.get("value") if with_value else None,
+                                     code=code, ts=now, source=kind))
+            if in_order:
+                return out
+
         idx: dict[tuple[int, int], dict] = {}
         fallback_code: int | None = None
         if isinstance(result, dict):
@@ -1196,16 +1298,18 @@ class MiioLanTransport(Transport):
                     code = item.get("code")
                     if isinstance(code, int) and not isinstance(code, bool) and code != 0:
                         fallback_code = code
-        out = {}
+        out = []
         for k in chunk:
             item = idx.get((k.siid, k.piid))
             if item is None:
                 code = fallback_code if fallback_code is not None else CODE_MISSING
-                out[k] = PropValue(key=k, value=None, code=code, source=self.kind)
+                out.append(PropValue(key=k, value=None, code=code, ts=now, source=kind))
             else:
                 raw_code = item.get("code", 0)
                 if raw_code is None:
                     code = 0
+                elif type(raw_code) is int:
+                    code = raw_code
                 elif isinstance(raw_code, bool):
                     code = -1
                 else:
@@ -1213,9 +1317,13 @@ class MiioLanTransport(Transport):
                         code = int(raw_code)
                     except (TypeError, ValueError, OverflowError):
                         code = -1
-                out[k] = PropValue(key=k, value=item.get("value") if with_value else None,
-                                   code=code, source=self.kind)
+                out.append(PropValue(key=k, value=item.get("value") if with_value else None,
+                                     code=code, ts=now, source=kind))
         return out
+
+    def _match(self, dev: _Dev, chunk: list[PropKey], result: Any,
+               *, with_value: bool, target_did: str | None = None) -> dict[PropKey, PropValue]:
+        return dict(zip(chunk, self._match_list(dev, chunk, result, with_value=with_value, target_did=target_did)))
 
     async def _get_legacy(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
         out: dict[PropKey, PropValue] = {}
@@ -1297,7 +1405,8 @@ class MiioLanTransport(Transport):
                                              code=0 if is_write_ok(pv.code) else pv.code,
                                              source=self.kind))
                 return res
-            await self._ensure_legacy_map(dev)
+            if dev.map_task is not None:
+                await self._ensure_legacy_map(dev)
             if dev.legacy:
                 if dev.is_roborock:
                     return await self._set_roborock(dev, vals)

@@ -11,6 +11,8 @@ Nothing here touches a real device unless a caller explicitly runs it; see
 """
 from __future__ import annotations
 
+from typing import Any
+
 from .mqtt_bridge import GatewayRootConfig, GatewayRootTransport, MqttBridge
 from .root import RootManager, RootPlan, RootResult, RootStep
 from .shell import ShellResult, ShellRunner, SshShell, TelnetShell
@@ -31,6 +33,34 @@ __all__ = [
 
 
 _SKIP = {"devices"}
+_MESH_KIND_CACHE: dict[str, str] = {}
+
+
+def _is_mesh_or_ble_device(d: Any) -> bool:
+    did = str(getattr(d, "did", "") or "")
+    if did.startswith("blt."):
+        return True
+    proto = str(getattr(d, "protocol", "") or "").strip().lower()
+    if proto in ("ble", "ble_mesh", "mesh"):
+        return True
+    urn = str(getattr(d, "urn", "") or "").strip().lower()
+    if len(urn) >= 9 and urn[-9:-2] == ":0000c8" and all(c in "0123456789abcdef" for c in urn[-2:]):
+        return True
+    model = str(getattr(d, "model", "") or "").strip().lower()
+    if model:
+        kind = _MESH_KIND_CACHE.get(model)
+        if kind is None:
+            try:
+                from .converters import catalog as _cat
+
+                conv = _cat.lookup(model)
+                kind = conv.kind if conv is not None else ""
+            except Exception:
+                kind = ""
+            _MESH_KIND_CACHE[model] = kind
+        if kind in ("mesh", "ble"):
+            return True
+    return False
 
 
 def _norm_mac(mac: str | None) -> str:
@@ -78,13 +108,18 @@ def _resolve_gateway_seed(o: dict, providers) -> tuple[str | None, list]:
         if gw_dev is not None:
             gw_did = gw_dev.did
             by_did.setdefault(gw_dev.did, gw_dev)
+            gw_extra = getattr(gw_dev, "extra", None) or {}
+            gw_home = str(gw_extra.get("home_id") or "").strip() if hasattr(gw_extra, "get") else ""
             gw_count = sum(1 for d in cloud_devs if ".gateway." in (d.model or "").lower())
             for d in cloud_devs:
-                if d.parent_did == gw_dev.did:
+                d_extra = getattr(d, "extra", None) or {}
+                d_home = str(d_extra.get("home_id") or "").strip() if hasattr(d_extra, "get") else ""
+                if gw_home and d_home and d_home != gw_home:
+                    continue
+                if d.parent_did == gw_dev.did or _is_mesh_or_ble_device(d):
                     by_did.setdefault(d.did, d)
                 elif gw_count <= 1 and d.parent_did in (None, "", "0") and (
-                    d.did.startswith(("lumi.", "blt."))
-                    or (d.protocol or "").lower() in ("zigbee", "ble", "ble_mesh", "mesh")
+                    d.did.startswith("lumi.") or (d.protocol or "").lower() == "zigbee"
                 ):
                     by_did.setdefault(d.did, d)
     return gw_did, list(by_did.values())

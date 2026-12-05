@@ -32,10 +32,11 @@ import string
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-import aiohttp
+if TYPE_CHECKING:
+    import aiohttp
 
 _LOG = logging.getLogger(__name__)
 
@@ -171,6 +172,8 @@ class PassTokenExchange:
             return self._token
 
     async def _mint(self, acc: AccountSession) -> MinaToken:
+        import aiohttp
+
         cookies = {"userId": acc.user_id, "passToken": acc.pass_token,
                    "deviceId": acc.device_id or self._device_id, "sdkVersion": "3.9"}
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S)
@@ -225,6 +228,8 @@ class MinaClient:
     async def _request(self, method: str, url: str, *, params: dict[str, str] | None = None,
                        data: dict[str, str] | None = None,
                        cookies: dict[str, str] | None = None) -> dict[str, Any]:
+        import aiohttp
+
         for attempt in (0, 1):
             tok = await self.tokens.token(refresh=attempt == 1)
             jar = {"userId": tok.user_id, "serviceToken": tok.service_token, **(cookies or {})}

@@ -530,10 +530,10 @@ try {
   assert.equal(el._pathLabel("gateway_root:10.0.0.20"), "多模网关本地 · 10.0.0.20");
   assert.equal(el._pathLabel("miio_lan#2"), "局域网直连 #2");
   assert.equal(el._pathLabel("cloud_mqtt"), "米家云端推送");
-  assert.match(el._p_paths(), />直连<\/button>/);
+  assert.match(el._p_paths(), />中枢直连<\/button>/);
   el._s.langPref = "en";
   assert.equal(el._pathLabel("miio_lan"), "miio LAN");
-  assert.match(el._p_paths(), />SSH<\/button>/);
+  assert.match(el._p_paths(), />Hub SSH<\/button>/);
 
   // scenes chip bar + favorites section + modal topbar fav toggle
   hass.states["scene.demo_home"] = { entity_id: "scene.demo_home", state: "scening", attributes: { friendly_name: "回家模式" } };

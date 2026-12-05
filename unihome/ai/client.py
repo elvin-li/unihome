@@ -16,8 +16,6 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-import aiohttp
-
 _LOG = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 45.0
@@ -103,7 +101,7 @@ def normalize_base_url(url: Any) -> str:
     return u
 
 
-_FENCE = re.compile(r"```[a-zA-Z0-9_-]*\s*\n?(.*?)```", re.DOTALL)
+_FENCE: re.Pattern[str] | None = None
 
 
 def extract_json(text: Any) -> dict[str, Any]:
@@ -113,7 +111,13 @@ def extract_json(text: Any) -> dict[str, Any]:
     if len(text) > MAX_TEXT_CHARS:
         raise AiReplyError("reply is too long")
     dec = json.JSONDecoder()
-    chunks = [m.group(1) for m in _FENCE.finditer(text)] + [text]
+    if "```" in text:
+        global _FENCE
+        if _FENCE is None:
+            _FENCE = re.compile(r"```[a-zA-Z0-9_-]*\s*\n?(.*?)```", re.DOTALL)
+        chunks = [m.group(1) for m in _FENCE.finditer(text)] + [text]
+    else:
+        chunks = [text]
     for chunk in chunks:
         s = chunk.strip()
         tries = 0
@@ -133,9 +137,11 @@ def extract_json(text: Any) -> dict[str, Any]:
 class ChatClient:
     """One configured endpoint. ``session`` is owned by the caller (HA's shared session)."""
 
+    __slots__ = ("_session", "base_url", "_key", "model", "timeout", "retry_delay", "max_reply_bytes")
+
     def __init__(
         self,
-        session: aiohttp.ClientSession,
+        session: Any,
         base_url: str,
         *,
         api_key: str = "",
@@ -183,6 +189,8 @@ class ChatClient:
         raise last
 
     async def _once(self, method: str, url: str, body: dict[str, Any] | None, timeout: float) -> Any:
+        import aiohttp
+
         try:
             async with asyncio.timeout(timeout):
                 async with self._session.request(
@@ -239,7 +247,7 @@ class ChatClient:
 
 
 async def detect_endpoint(
-    session: aiohttp.ClientSession,
+    session: Any,
     candidates: Iterable[str] = DETECT_CANDIDATES,
     *,
     timeout: float = 3.0,

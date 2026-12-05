@@ -4,10 +4,12 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from .const import LIVE_KEYS, merged_options
+
+_MISSING = object()
 
 
 def accepts_kw(fn: Any, name: str) -> bool:
@@ -56,3 +58,52 @@ def update_entry_options(hass: Any, entry: Any, **updates: Any) -> dict[str, Any
     new_opts = {**dict(getattr(entry, "options", None) or {}), **updates}
     hass.config_entries.async_update_entry(entry, options=new_opts)
     return new_opts
+
+
+def iter_device_entries(dev_reg: Any) -> Iterator[Any]:
+    """Yield DeviceEntry objects without using deprecated mapping methods on ``dev_reg.devices``."""
+    devices = getattr(dev_reg, "devices", None)
+    if devices is None:
+        return
+    get_dev = getattr(dev_reg, "async_get", None)
+    for item in devices:
+        if isinstance(item, str):
+            dev = get_dev(item) if callable(get_dev) else (devices.get(item) if isinstance(devices, Mapping) else None)
+            if dev is not None:
+                yield dev
+        else:
+            yield item
+
+
+def iter_entity_entries(ent_reg: Any) -> Iterator[Any]:
+    """Yield RegistryEntry objects without using deprecated mapping methods on ``ent_reg.entities``."""
+    entities = getattr(ent_reg, "entities", None)
+    if entities is None:
+        return
+    get_ent = getattr(ent_reg, "async_get", None)
+    for item in entities:
+        if isinstance(item, str):
+            ent = get_ent(item) if callable(get_ent) else (entities.get(item) if isinstance(entities, Mapping) else None)
+            if ent is not None:
+                yield ent
+        else:
+            yield item
+
+
+def get_entity_entry(ent_reg: Any, entity_id: str) -> Any | None:
+    """Resolve an EntityRegistry entry via ``async_get`` before touching ``entities``."""
+    if ent_reg is None or not entity_id:
+        return None
+    get_ent = getattr(ent_reg, "async_get", None)
+    if callable(get_ent):
+        return get_ent(entity_id)
+    entities = getattr(ent_reg, "entities", None)
+    return entities.get(entity_id) if isinstance(entities, Mapping) else None
+
+
+def device_config_entry_ids(dev: Any) -> list[str]:
+    """Return config entry IDs for a DeviceEntry using ``config_entry_id`` before ``config_entries``."""
+    ceid = getattr(dev, "config_entry_id", _MISSING)
+    if ceid is not _MISSING:
+        return [str(ceid)] if ceid else []
+    return [str(x) for x in (getattr(dev, "config_entries", None) or ()) if x]

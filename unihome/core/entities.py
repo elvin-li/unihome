@@ -376,6 +376,11 @@ def _merge(ovs: Iterable[Mapping[str, Any]]) -> _Merged:
 
 
 class _Builder:
+    __slots__ = (
+        "spec", "ov", "hide_non_standard", "used_props",
+        "used_actions", "entities", "_name_count",
+    )
+
     def __init__(self, spec: DeviceSpec, ov: _Merged, hide_non_standard: bool = True) -> None:
         self.spec = spec
         self.ov = ov
