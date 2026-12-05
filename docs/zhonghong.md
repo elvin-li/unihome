@@ -39,8 +39,9 @@ for TCP). Raw `options["platforms"]["zhonghong"]` overrides the panel section.
   after 8 s the unit's actual reported state wins.
 * **Availability**: bus-list online byte `0x01` marks units online and `0x02` marks VRF-bus
   offline units unavailable. Short link drops keep availability inside a 30 s grace window.
-* **Path Health**: `miio_lan#zhonghong:<host>:<port>`, connected/error state, last error
-  type, and RTT EWMA from probes and write echoes.
+* **Path Health**: instance `zhonghong:<host>:<port>` (panel `label="zhonghong"`, shown as
+  **中弘空调网关**), with connected/error state, last error type, and RTT EWMA from probes
+  and write echoes.
 
 ## Protocol facts (clean room + hardware verified)
 
@@ -65,6 +66,24 @@ under `third_party/`.
   `0x03` Medium High, `0x01` High.
 * 2-byte TCP keepalive frames (`0x12 0x34`) and reflected `query_all`/`query_bus` requests
   are stripped cleanly without counting as `dropped_bytes`.
+
+## B17 firmware and LCD backlight
+
+On 2026-12-04, the Toshiba B17 product information page reported firmware
+`41.03.00.00.002`. Read-only queries over UDP 43708 returned six indoor units, all online.
+The gateway's Web settings exposed no LCD or backlight setting. The LAN protocol above
+controls indoor units. No command for the gateway's own LCD has been verified.
+
+The [B17 upgrade FAQ](https://zhonghongtech.cn/faq-detail.php?id=174) describes submitting
+the upgrade through WeChat and then power-cycling the gateway. The
+[upgrade form](https://admin.zhonghongtech.cn/weixin/upgradeGw) selects a device and firmware
+options. It exposes no direct package link. The local product page's download action
+returned HTML, and no firmware image was obtained.
+
+ZhongHong also publishes a separate
+[Modbus TCP-server protocol](https://www.zhonghongtech.cn/ueditor/php/upload/file/20220103/1641174594164110.pdf).
+The read-only check used the existing UDP protocol. Modbus availability on this firmware
+and the Toshiba equipment-bus commands were not verified.
 
 ## Tests
 
