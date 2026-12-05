@@ -404,6 +404,12 @@ class MqttBridge:
             and dev.urn
             and (model or "").startswith(("lumi.sensor_magnet", "lumi.magnet."))
         )
+        rev_miot: dict[tuple[int, int], list[tuple[int, int, str]]] = {}
+        if dev is not None and dev.urn:
+            for (m_siid, m_piid), (res_name, mode) in zigbee_conv.lumi_miot_prop_map(model).items():
+                lk = _cat.lumi_key(res_name)
+                if lk is not None:
+                    rev_miot.setdefault(lk, []).append((m_siid, m_piid, mode))
         for pv in zigbee_conv.decode_report(decoded, res_map=self.config.res_map, model=model):
             if pv.key.did in self._excluded:
                 continue
@@ -422,6 +428,13 @@ class MqttBridge:
                 # Legacy lumi 3.1.85: 1/True = open, 0/False = closed.
                 # MIoT magnet-sensor 2.1 (contact-state): True = closed, False = open.
                 self._emit_prop(PropValue(PropKey(pv.key.did, 2, 1), not bool(pv.value), source=pv.source))
+            if rev_miot and pv.value is not None:
+                for m_siid, m_piid, mode in rev_miot.get((pv.key.siid, pv.key.piid), ()):
+                    self._emit_prop(PropValue(
+                        PropKey(pv.key.did, m_siid, m_piid),
+                        zigbee_conv.decode_miot_lumi_val(mode, pv.value),
+                        source=pv.source,
+                    ))
         switch_lumi = _cat.lumi_key("13.1.85")
         is_single_switch = (model or "").startswith(("lumi.sensor_switch", "lumi.remote.b1"))
         _btn_eiid = {"single": 1, "double": 2, "hold": 3}
@@ -771,6 +784,27 @@ class GatewayRootTransport(Transport):
                 "params": {"did": call.did, "siid": call.siid, "aiid": call.aiid, "in": list(call.params)},
             })
         else:
+            dev = self.bridge.devices.get(call.did)
+            miot_map = zigbee_conv.lumi_miot_prop_map((dev.model or None) if dev is not None else None)
+            mapped = miot_map.get((call.siid, 1)) if call.aiid == 1 else None
+            if mapped is not None and mapped[0] in ("4.1.85", "4.2.85", "4.3.85") and mapped[1] == "bool":
+                from .converters import catalog as _cat
+
+                pv = self.bridge.cache.get((call.did, call.siid, 1))
+                if pv is None:
+                    lk = _cat.lumi_key(mapped[0])
+                    if lk is not None:
+                        pv = self.bridge.cache.get((call.did, lk[0], lk[1]))
+                cur_val = pv.value if pv is not None else None
+                if cur_val is None:
+                    got = await self.get_props([PropKey(call.did, call.siid, 1)])
+                    if got and got[0].code == 0:
+                        cur_val = got[0].value
+                target = not (cur_val is True or cur_val == 1)
+                res = await self.set_props([PropValue(PropKey(call.did, call.siid, 1), target)])
+                if not res or res[0].code != 0:
+                    raise TransportError(f"gateway_root zigbee toggle failed: {res[0].code if res else -1}")
+                return {"code": 0, "did": call.did, "siid": call.siid, "aiid": call.aiid}
             topic = self.config.zigbee_send_topic
             payload = zigbee_conv.encode_action(call)
         try:
@@ -864,8 +898,14 @@ class GatewayRootTransport(Transport):
             by_did.setdefault(k.did, []).append(k)
         # Never block 3s waiting for a reply that cannot come
         want = {(k.did, k.siid, k.piid) for ks in by_did.values() for k in ks}
+
+        def _encode_zigbee_get(did: str, items: list[PropKey]) -> bytes:
+            dev = self.bridge.devices.get(did)
+            model = (dev.model or None) if dev is not None else None
+            return zigbee_conv.encode_get(did, items, model=model)
+
         return await self._publish_and_collect(want, timeout, by_did,
-                                               mgl03_conv.encode_miio_get, zigbee_conv.encode_get)
+                                               mgl03_conv.encode_miio_get, _encode_zigbee_get)
 
     async def _publish_and_collect(
         self, want: set[tuple[str, int, int]], timeout: float, by_did: dict[str, list[Any]],

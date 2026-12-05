@@ -5,6 +5,15 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.34] - 2026-12-05
+
+### Fixed
+
+* **Legacy Lumi Zigbee outlet/switch local control on rooted `mgl03` gateways (Hassbian `#126` follow-up)**:
+  - Added bidirectional MIoT-Spec-V2 ↔ legacy Lumi resource bridging in `unihome/transports/gateway_root/converters/zigbee.py` (`lumi_miot_prop_map()`, `decode_miot_lumi_val()`, `encode_set()`, `encode_get()`) and `MqttBridge._handle_zigbee_item` (`mqtt_bridge.py`) covering `lumi.plug*`, `lumi.ctrl_86plug*`, `lumi.ctrl_neutral*`, `lumi.ctrl_ln*`, `lumi.switch.b1*/b2*/l3*/n3*`, `lumi.relay.c2acn01`, and `lumi.light.*`: writes/reads to MIoT keys such as `(2, 1)` switch, `(2, 3)` default power-on state, `(3, 1)` indicator LED / channel 2, and detached switch modes translate cleanly to `zigbee/recv` `params` (`4.1.85`, `8.0.2030`, `8.0.2032`, `4.10.85`, etc.), while inbound `zigbee/send` reports (`0.12.85` W, `4.1.85`, `8.0.2030`) update MIoT props directly.
+  - Added local `GatewayRootTransport.call_action` `toggle` handling (`aiid=1`) for bridged `zigbee_lumi` outlets/switches so `开关状态切换` works locally over `gateway_root` instead of timing out.
+  - Backfilled resolved `spec.type` URNs from `Hub.on_spec` onto `GatewayRootTransport.bridge.devices` in `unihome/stack.py` (`_on_hub_spec`), ensuring legacy devices whose `/home/device_list` entry lacked a `urn` (such as `lumi.sensor_magnet.*` and `lumi.plug.v1`) always activate local MIoT ↔ Lumi bridging.
+
 ## [0.1.33] - 2026-12-05
 
 ### Fixed

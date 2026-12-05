@@ -213,19 +213,92 @@ def decode_event(payload: bytes | str | dict, *, res_map: ResMap | None = None,
     return out
 
 
+def lumi_miot_prop_map(model: str | None) -> dict[tuple[int, int], tuple[str, str]]:
+    """Map MIoT-Spec-V2 ``(siid, piid)`` -> ``(lumi_res_name, codec_mode)`` for ``zigbee_lumi`` devices."""
+    prof = _catalog.profile(model) if model else None
+    if prof is None or prof.section != "zigbee_lumi":
+        return {}
+    res_set = {_sem.effective_mi(c) for c in prof.spec if isinstance(_sem.effective_mi(c), str)}
+    m = (model or "").strip().lower()
+    out: dict[tuple[int, int], tuple[str, str]] = {}
+    if "4.1.85" in res_set:
+        out[(2, 1)] = ("4.1.85", "bool")
+    if "4.2.85" in res_set:
+        out[(3, 1)] = ("4.2.85", "bool")
+    if "4.3.85" in res_set:
+        out[(4, 1)] = ("4.3.85", "bool")
+    if "8.0.2030" in res_set and not m.startswith("lumi.plug.mmeu01"):
+        out[(2, 4 if m.startswith("lumi.ctrl_ln2") else 3)] = ("8.0.2030", "u8_power_on")
+    if "8.0.2032" in res_set and m.startswith("lumi.ctrl_86plug"):
+        out[(3, 1)] = ("8.0.2032", "bool")
+    mode_piid = 3 if m.startswith(("lumi.ctrl_neutral2", "lumi.ctrl_ln2")) else 2
+    if "4.10.85" in res_set:
+        out[(2, mode_piid)] = ("4.10.85", "u8_bool")
+    if "4.11.85" in res_set:
+        out[(3, mode_piid)] = ("4.11.85", "u8_bool")
+    if "4.12.85" in res_set:
+        out[(4, mode_piid)] = ("4.12.85", "u8_bool")
+    if "0.12.85" in res_set and not m.startswith("lumi.relay.c2acn01"):
+        pwr_siid = 5 if "4.3.85" in res_set else (4 if "4.2.85" in res_set else 3)
+        out[(pwr_siid, 2)] = ("0.12.85", "float")
+    if "0.13.85" in res_set and m.startswith("lumi.relay.c2acn01"):
+        out[(4, 1)] = ("0.13.85", "float")
+    if "14.1.85" in res_set and m.startswith(("lumi.light.", "ikea.light.")):
+        out[(2, 2)] = ("14.1.85", "u8_1_100")
+    return out
+
+
+def _encode_miot_lumi_val(mode: str, val: Any) -> Any:
+    if mode in ("bool", "u8_bool"):
+        return int(bool(val))
+    if mode == "u8_power_on":
+        if isinstance(val, str):
+            return 1 if val.strip().lower() in ("1", "previous", "default", "on") else 0
+        return 1 if int(val) else 0
+    if mode == "u8_1_100":
+        return max(1, min(100, int(round(float(val)))))
+    return val
+
+
+def decode_miot_lumi_val(mode: str, val: Any) -> Any:
+    """Decode a catalog-converted ``zigbee_lumi`` value into its MIoT-Spec-V2 equivalent."""
+    if mode == "bool":
+        return bool(val)
+    if mode == "u8_bool":
+        return int(bool(val))
+    if mode == "u8_power_on":
+        if isinstance(val, str):
+            return 1 if val.strip().lower() in ("1", "previous", "default", "on") else 0
+        return 1 if int(val) else 0
+    if mode == "u8_1_100":
+        return max(1, min(100, int(round(float(val) * 100.0 / 255.0))))
+    return val
+
+
 def encode_set(did: str, values: Iterable[PropValue], *, model: str | None = None) -> bytes:
     """Build a ``zigbee/send`` write command for one or more properties.
 
     Synthetic lumi keys (see :func:`.catalog.lumi_key`) are written as ``res_name`` params,
     with the value encoded back through the model's catalog converter when ``model`` is known.
+    For legacy ``zigbee_lumi`` devices using cloud MIoT-Spec-V2 keys, write properties are
+    translated to their native ``res_name`` params automatically.
     """
     prof = _catalog.profile(model) if model else None
+    miot_map = lumi_miot_prop_map(model) if model else {}
     mi_spec: list[dict[str, Any]] = []
     params: list[dict[str, Any]] = []
     for v in values:
         res_name = _catalog.lumi_res_name(v.key.siid, v.key.piid)
         if res_name is None:
-            mi_spec.append({"siid": v.key.siid, "piid": v.key.piid, "value": v.value})
+            mapped = miot_map.get((v.key.siid, v.key.piid))
+            if mapped is not None and mapped[1] != "float":
+                params.append({"res_name": mapped[0], "value": _encode_miot_lumi_val(mapped[1], v.value)})
+                continue
+            val_out = v.value
+            if prof is not None and isinstance(val_out, bool):
+                if any(c.conv == "BoolConv" for c in prof.by_mi(f"{v.key.siid}.p.{v.key.piid}")):
+                    val_out = int(val_out)
+            mi_spec.append({"siid": v.key.siid, "piid": v.key.piid, "value": val_out})
             continue
         value = v.value
         convs = _lumi_convs(prof, res_name) if prof is not None else []
@@ -252,14 +325,19 @@ def encode_action(call: ActionCall) -> bytes:
     return _dump(body)
 
 
-def encode_get(did: str, keys: Iterable[PropKey]) -> bytes:
+def encode_get(did: str, keys: Iterable[PropKey], *, model: str | None = None) -> bytes:
     """Build a ``zigbee/send`` read command."""
+    miot_map = lumi_miot_prop_map(model) if model else {}
     mi_spec: list[dict[str, Any]] = []
     params: list[dict[str, Any]] = []
     for k in keys:
         res_name = _catalog.lumi_res_name(k.siid, k.piid)
         if res_name is None:
-            mi_spec.append({"siid": k.siid, "piid": k.piid})
+            mapped = miot_map.get((k.siid, k.piid))
+            if mapped is not None:
+                params.append({"res_name": mapped[0]})
+            else:
+                mi_spec.append({"siid": k.siid, "piid": k.piid})
         else:
             params.append({"res_name": res_name})
     body: dict[str, Any] = {"cmd": "read", "did": did}

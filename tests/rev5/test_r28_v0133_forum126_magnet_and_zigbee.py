@@ -208,3 +208,148 @@ async def test_gateway_root_magnet_bridge_cache_and_cloud_fallthrough_preserves_
         assert [r.code for r in miss] == [CODE_NO_VALUE, CODE_NO_VALUE]
     finally:
         await gw_tr.stop()
+
+
+@pytest.mark.asyncio
+async def test_lumi_plug_v1_and_wall_switches_local_miot_bridge() -> None:
+    """Hassbian #126 follow-up: lumi.plug.v1, ctrl_86plug, ctrl_neutral2 & Stack URN backfill."""
+    from unihome.core.spec import DeviceSpec, Urn
+    from unihome.core.types import ActionCall
+    from unihome.stack import Stack
+
+    bus = EventBus()
+    props: list[PropValue] = []
+    bus.subscribe(PROP, props.append)
+
+    gw = DeviceInfo(did="gw1", model="lumi.gateway.mgl03", protocol="wifi")
+    plug_v1 = DeviceInfo(
+        did="lumi.158d000plug1",
+        model="lumi.plug.v1",
+        protocol="zigbee",
+        parent_did="gw1",
+        urn="",  # Initially empty as in legacy /home/device_list
+    )
+    wall_86 = DeviceInfo(
+        did="lumi.158d00086p",
+        model="lumi.ctrl_86plug.aq1",
+        protocol="zigbee",
+        parent_did="gw1",
+        urn="urn:miot-spec-v2:device:outlet:0000A002:lumi-ctrl-86plug-aq1:1",
+    )
+    sw2 = DeviceInfo(
+        did="lumi.158d000sw2",
+        model="lumi.ctrl_neutral2.v1",
+        protocol="zigbee",
+        parent_did="gw1",
+        urn="urn:miot-spec-v2:device:switch:0000A003:lumi-ctrl-neutral2-v1:1",
+    )
+
+    mqtt = _DummyMqtt()
+    cfg = GatewayRootConfig(
+        host="10.0.0.10",
+        gateway_did="gw1",
+        devices=[gw, plug_v1, wall_86, sw2],
+        get_timeout=0.5,
+        set_timeout=0.5,
+    )
+    bridge = MqttBridge(bus, mqtt, cfg)
+    gw_tr = GatewayRootTransport(bus, cfg, bridge=bridge)
+    await gw_tr.start()
+    try:
+        # 1. Stack._on_hub_spec backfills empty URN onto gateway_root device
+        stack = Stack.__new__(Stack)
+        stack.transports = [gw_tr]
+        stack._on_hub_spec(
+            plug_v1.did,
+            DeviceSpec(urn=Urn.parse("urn:miot-spec-v2:device:outlet:0000A002:lumi-v1:1")),
+        )
+        assert bridge.devices[plug_v1.did].urn.endswith(":lumi-v1:1")
+
+        # 2. Inbound zigbee/send report updates both synthetic & MIoT keys
+        bridge._handle_zigbee(
+            json.dumps({
+                "cmd": "report",
+                "did": plug_v1.did,
+                "params": [
+                    {"res_name": "4.1.85", "value": 0},
+                    {"res_name": "0.12.85", "value": 42.5},
+                    {"res_name": "8.0.2030", "value": 1},
+                ],
+            }).encode()
+        )
+        assert bridge.cache[(plug_v1.did, 2, 1)].value is False
+        assert bridge.cache[(plug_v1.did, 3, 2)].value == pytest.approx(42.5)
+        assert bridge.cache[(plug_v1.did, 2, 3)].value == 1
+
+        # 3. set_props (2, 1)=True translates to zigbee/recv params 4.1.85=1 & resolves on report echo
+        async def _echo_write() -> None:
+            for _ in range(40):
+                if mqtt.published:
+                    break
+                await __import__("asyncio").sleep(0.01)
+            bridge._handle_zigbee(
+                json.dumps({"cmd": "report", "did": plug_v1.did, "params": [{"res_name": "4.1.85", "value": 1}]}).encode()
+            )
+
+        echo_task = __import__("asyncio").create_task(_echo_write())
+        res_on = await gw_tr.set_props([PropValue(PropKey(plug_v1.did, 2, 1), True)])
+        await echo_task
+        assert res_on[0].code == 0 and res_on[0].value is True
+        sent_on = json.loads(mqtt.published[-1][1])
+        assert mqtt.published[-1][0] == "zigbee/recv"
+        assert sent_on == {"cmd": "write", "did": plug_v1.did, "params": [{"res_name": "4.1.85", "value": 1}]}
+
+        # 4. Default power-on state (2, 3) -> 8.0.2030 & dual-channel + LED writes
+        mqtt.published.clear()
+        bridge._handle_zigbee(
+            json.dumps({"cmd": "report", "did": plug_v1.did, "params": [{"res_name": "8.0.2030", "value": 0}]}).encode()
+        )
+        assert bridge.cache[(plug_v1.did, 2, 3)].value == 0
+        # Test encode_set directly for power-on state, 86plug LED, and ctrl_neutral2 ch2
+        from unihome.transports.gateway_root.converters import zigbee as zconv
+
+        w_pon = json.loads(zconv.encode_set(plug_v1.did, [PropValue(PropKey(plug_v1.did, 2, 3), 0)], model="lumi.plug.v1"))
+        assert w_pon == {"cmd": "write", "did": plug_v1.did, "params": [{"res_name": "8.0.2030", "value": 0}]}
+
+        w_led = json.loads(zconv.encode_set(wall_86.did, [PropValue(PropKey(wall_86.did, 3, 1), False)], model="lumi.ctrl_86plug.aq1"))
+        assert w_led == {"cmd": "write", "did": wall_86.did, "params": [{"res_name": "8.0.2032", "value": 0}]}
+
+        w_sw2 = json.loads(zconv.encode_set(sw2.did, [PropValue(PropKey(sw2.did, 3, 1), True)], model="lumi.ctrl_neutral2.v1"))
+        assert w_sw2 == {"cmd": "write", "did": sw2.did, "params": [{"res_name": "4.2.85", "value": 1}]}
+
+        # 5. call_action toggle on (2, 1) flips cached True -> writes 4.1.85=0
+        async def _echo_toggle() -> None:
+            for _ in range(40):
+                if mqtt.published:
+                    break
+                await __import__("asyncio").sleep(0.01)
+            bridge._handle_zigbee(
+                json.dumps({"cmd": "report", "did": plug_v1.did, "params": [{"res_name": "4.1.85", "value": 0}]}).encode()
+            )
+
+        t_task = __import__("asyncio").create_task(_echo_toggle())
+        act_res = await gw_tr.call_action(ActionCall(did=plug_v1.did, siid=2, aiid=1, params=[]))
+        await t_task
+        assert act_res["code"] == 0
+        assert json.loads(mqtt.published[-1][1]) == {"cmd": "write", "did": plug_v1.did, "params": [{"res_name": "4.1.85", "value": 0}]}
+
+        # 6. Active get_props on cold lumi.plug.v1 (2, 1) sends res_name read 4.1.85
+        mqtt.published.clear()
+        bridge.cache.pop((plug_v1.did, 2, 1), None)
+
+        async def _echo_read() -> None:
+            for _ in range(40):
+                if mqtt.published:
+                    break
+                await __import__("asyncio").sleep(0.01)
+            bridge._handle_zigbee(
+                json.dumps({"cmd": "read_rsp", "did": plug_v1.did, "params": [{"res_name": "4.1.85", "value": 1}]}).encode()
+            )
+
+        r_task = __import__("asyncio").create_task(_echo_read())
+        got = await gw_tr.get_props([PropKey(plug_v1.did, 2, 1)])
+        await r_task
+        assert got[0].code == 0 and got[0].value is True
+        assert json.loads(mqtt.published[0][1]) == {"cmd": "read", "did": plug_v1.did, "params": [{"res_name": "4.1.85"}]}
+    finally:
+        await gw_tr.stop()

@@ -506,6 +506,19 @@ class Stack:
         self.instance_priority: dict[int, int] = {}   # id(transport) -> priority, per instance
         self.platforms: list[dict[str, Any]] = []      # transports built from options["platforms"]
         self._lock = asyncio.Lock()
+        self._spec_unsub: Callable[[], None] | None = None
+
+    def _on_hub_spec(self, did: str, spec: Any) -> None:
+        """Backfill resolved MIoT URNs onto seeded ``gateway_root`` devices missing one."""
+        urn = getattr(spec, "type", "")
+        if not urn:
+            return
+        for t in self.transports:
+            if t.kind is TransportKind.GATEWAY_ROOT:
+                bridge = getattr(t, "bridge", None)
+                dev = bridge.devices.get(did) if bridge is not None else None
+                if dev is not None and not dev.urn:
+                    dev.urn = urn
 
     # -- detection --------------------------------------------------------
     async def _probe(self, host: str, port: int) -> bool:
@@ -789,6 +802,9 @@ class Stack:
             self.started = True
             if self.hub is not None:
                 await _maybe_await(self.hub.start())     # subscribe before transports publish devices
+                on_spec = getattr(self.hub, "on_spec", None)
+                if callable(on_spec) and self._spec_unsub is None:
+                    self._spec_unsub = on_spec(self._on_hub_spec)
                 self._seed_devices()
             if self.router is not None:
                 await _maybe_await(self.router.start())
@@ -821,6 +837,12 @@ class Stack:
             if not self.started:
                 return
             self.started = False
+            if self._spec_unsub is not None:
+                try:
+                    self._spec_unsub()
+                except Exception:
+                    pass
+                self._spec_unsub = None
             for name, obj in (("ble_source", self.ble_source), ("router", self.router), ("hub", self.hub)):
                 if obj is None:
                     continue
