@@ -5,6 +5,14 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.37] - 2026-12-06
+
+### Fixed
+
+* **ESPHome Seamless Entity ID Takeover (`custom_components/unihome/esphome_bridge.py`)**:
+  - Deferred UniHome ESPHome entity creation until a newly disabled official `esphome` ConfigEntry finishes unloading (`loaded` / `unload_in_progress` -> `not_loaded` in `ConfigEntries.async_set_disabled_by`) instead of colliding synchronously mid-unload and creating `*_2` entities (Hassbian `#131`).
+  - Recognized inactive official `esphome` entities whose `config_entry_id` is disabled even before `entity_registry` propagates `disabled_by = CONFIG_ENTRY`, added separator-free node name matching (e.g. `"Noritz Controller"` -> `noritzcontroller`), `device_info` slug / direct `object_id` & `update` firmware entity adoption, and post-add `async_added_to_hass()` / async retry reclamation for any transient `*_2` suffix collisions.
+
 ## [0.1.36] - 2026-12-06
 
 ### Fixed & Improved (Multi-Lane Simulated Hardware & Protocol Audit)

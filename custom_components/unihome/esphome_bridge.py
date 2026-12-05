@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
 from collections.abc import Callable, Mapping
+from types import SimpleNamespace
 from typing import Any
 
 from homeassistant.components import button as ha_button
@@ -51,7 +53,9 @@ _HOST_SUFFIX_RE = re.compile(r"\.(?:local|lan)\.?$", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _NON_HEX_RE = re.compile(r"[^0-9a-f]")
 _SPACE_SEP_RE = re.compile(r"[\s_\-]+")
+_COMPACT_ALNUM_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
 _LEGACY_SUBDEV_TAIL_RE = re.compile(r"@\d+$")
+_UNLOADING_ENTRY_STATES = frozenset({"loaded", "unload_in_progress", "setup_in_progress"})
 
 __all__ = [
     "EspHomeHaBridge",
@@ -208,6 +212,12 @@ class _UniHomeEspEntity(Entity):
     def notify_state(self) -> None:
         if self.hass is not None:
             self.async_write_ha_state()
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        eid = str(getattr(self, "entity_id", "") or "")
+        if _ESP_SUFFIX_RE.match(eid):
+            self._bridge.schedule_reclaim_suffixed()
 
 
 class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
@@ -535,6 +545,12 @@ class UniHomeEspUpdate(UpdateEntity):
         self._last_snap = snap
         self.async_write_ha_state()
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        eid = str(getattr(self, "entity_id", "") or "")
+        if _ESP_SUFFIX_RE.match(eid):
+            self._bridge.schedule_reclaim_suffixed(domain="update")
+
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         spec = self._bridge.manager.get_spec(self._node_id)
         if spec is None or not spec.yaml_path:
@@ -593,7 +609,87 @@ def _entry_name_variants(*raws: Any) -> set[str]:
             norm = _SPACE_SEP_RE.sub("_", cand.lower()).strip("_")
             if norm:
                 out.add(norm)
+            compact = _COMPACT_ALNUM_RE.sub("", cand.lower())
+            if compact:
+                out.add(compact)
     return out
+
+
+def _entry_state_str(entry: Any) -> str:
+    raw = getattr(entry, "state", None)
+    val = getattr(raw, "value", raw)
+    return str(val or "").strip().lower()
+
+
+def _has_running_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+def _schedule_hass_task(hass: Any, coro_factory: Callable[[], Any]) -> Any:
+    create_task = getattr(hass, "async_create_task", None)
+    if not callable(create_task) or not _has_running_loop():
+        return None
+    coro = coro_factory()
+    try:
+        return create_task(coro)
+    except Exception:
+        close = getattr(coro, "close", None)
+        if callable(close):
+            close()
+        return None
+
+
+def _get_config_entry(hass: Any, entry_id: Any) -> Any:
+    if not entry_id or hass is None:
+        return None
+    ce = getattr(hass, "config_entries", None)
+    if ce is None:
+        return None
+    get_fn = getattr(ce, "async_get_entry", None)
+    if callable(get_fn):
+        entry = get_fn(entry_id)
+        if entry is not None:
+            return entry
+    entries_fn = getattr(ce, "async_entries", None)
+    if callable(entries_fn):
+        try:
+            for cand in entries_fn("esphome") or ():
+                if getattr(cand, "entry_id", None) == entry_id:
+                    return cand
+        except Exception:
+            pass
+    return None
+
+
+def _is_official_entry_unloading(hass: Any, entry_id: Any) -> bool:
+    entry = _get_config_entry(hass, entry_id)
+    if entry is None:
+        return False
+    return _entry_state_str(entry) in _UNLOADING_ENTRY_STATES
+
+
+def _is_inactive_official_esphome_entity(ent: Any, active_official_cids: set[Any]) -> bool:
+    if getattr(ent, "platform", None) != "esphome":
+        return False
+    if getattr(ent, "disabled_by", None) is not None:
+        return True
+    return getattr(ent, "config_entry_id", None) not in active_official_cids
+
+
+def _can_park_official_esphome_entity(hass: Any, ent: Any, active_official_cids: set[Any]) -> bool:
+    if not _is_inactive_official_esphome_entity(ent, active_official_cids):
+        return False
+    if getattr(ent, "disabled_by", None) is None:
+        if _is_official_entry_unloading(hass, getattr(ent, "config_entry_id", None)):
+            return False
+        eid = str(getattr(ent, "entity_id", "") or "")
+        if eid and not _is_eid_available(hass, eid):
+            return False
+    return True
 
 
 def _target_eid_for_backup(eid: str) -> str:
@@ -737,20 +833,24 @@ def _next_esphome_backup_id(ent_reg: Any, eid: str) -> str:
 
 
 def _collect_official_esphome_entries(
-    hass: Any, ent_reg: Any, mac: str, spec: Any, *, disabled_only: bool
+    hass: Any,
+    ent_reg: Any,
+    mac: str,
+    spec: Any,
+    *,
+    disabled_only: bool,
+    extra_names: tuple[Any, ...] = (),
 ) -> list[Any]:
     ha_entry_id = str(getattr(spec, "ha_entry_id", "") or "").strip() if spec is not None else ""
     spec_host = _norm_host(getattr(spec, "host", "")) if spec is not None else ""
-    spec_names = (
-        _entry_name_variants(
-            getattr(spec, "node_id", ""),
-            getattr(spec, "name", ""),
-            getattr(spec, "friendly_name", ""),
-        )
-        if spec is not None
-        else set()
+    spec_names = _entry_name_variants(
+        getattr(spec, "node_id", "") if spec is not None else "",
+        getattr(spec, "name", "") if spec is not None else "",
+        getattr(spec, "friendly_name", "") if spec is not None else "",
+        *extra_names,
     )
     hex_mac = _clean_hex_mac(mac)
+    active_official_cids = _active_official_esphome_cids(hass) if disabled_only else set()
     matched_entry_ids: set[str] = {ha_entry_id} if ha_entry_id else set()
     ce = getattr(hass, "config_entries", None)
     entries_fn = getattr(ce, "async_entries", None)
@@ -804,7 +904,7 @@ def _collect_official_esphome_entries(
     for ent in _util.iter_entity_entries(ent_reg):
         if getattr(ent, "platform", None) != "esphome":
             continue
-        if disabled_only and getattr(ent, "disabled_by", None) is None:
+        if disabled_only and not _is_inactive_official_esphome_entity(ent, active_official_cids):
             continue
         match_entry = bool(matched_entry_ids and getattr(ent, "config_entry_id", None) in matched_entry_ids)
         match_dev = bool(dev_ids and getattr(ent, "device_id", None) in dev_ids)
@@ -826,6 +926,9 @@ class EspHomeHaBridge:
         self._update_entities: dict[str, UniHomeEspUpdate] = {}
         self._cleaned_dup_nodes: set[str] = set()
         self._latest_cli_version: str = ""
+        self._reclaim_task: Any = None
+        self._reclaim_dirty: bool = False
+        self._handover_tasks: dict[str, Any] = {}
         self._unsub_state = self._manager.add_state_listener(self._on_state_frame)
         self._unsub_node = self._manager.add_node_listener(self._on_node_state)
         self._unsub_entry_changed = self._subscribe_entry_changed()
@@ -890,6 +993,10 @@ class EspHomeHaBridge:
                     spec.ha_entry_id = eid
                 self._cleaned_dup_nodes.discard(node_id)
                 if not self._owned_by_active_official_esphome(spec):
+                    if _entry_state_str(entry) in _UNLOADING_ENTRY_STATES and self._schedule_disable_handover(
+                        entry, node_id
+                    ):
+                        continue
                     self.sync_node_entities(node_id)
                     hass = getattr(self._rt, "hass", None)
                     create_task = getattr(hass, "async_create_task", None) if hass is not None else None
@@ -902,8 +1009,184 @@ class EspHomeHaBridge:
                     ):
                         create_task(start_p())
                 else:
+                    self._cancel_disable_handover(node_id)
                     self._cleanup_stale_duplicate_entities(node_id, spec)
         if is_disabled_or_removed and not any_matched:
+            self.reclaim_suffixed_entities()
+            if _entry_state_str(entry) in _UNLOADING_ENTRY_STATES:
+                self.schedule_reclaim_suffixed()
+
+    def _cancel_disable_handover(self, node_id: str) -> None:
+        task = self._handover_tasks.pop(node_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _schedule_disable_handover(self, entry: Any, node_id: str) -> bool:
+        hass = getattr(self._rt, "hass", None)
+        existing = self._handover_tasks.get(node_id)
+        if existing is not None and not existing.done():
+            return True
+        task = _schedule_hass_task(hass, lambda: self._async_disable_handover(entry, node_id))
+        if task is None:
+            return False
+        self._handover_tasks[node_id] = task
+
+        def _done(_t: Any) -> None:
+            if self._handover_tasks.get(node_id) is task:
+                self._handover_tasks.pop(node_id, None)
+
+        add_done = getattr(task, "add_done_callback", None)
+        if callable(add_done):
+            add_done(_done)
+        return True
+
+    async def _async_disable_handover(self, entry: Any, node_id: str) -> None:
+        await asyncio.sleep(0)
+        for _ in range(200):
+            if _entry_state_str(entry) not in _UNLOADING_ENTRY_STATES:
+                break
+            await asyncio.sleep(0.025)
+        await asyncio.sleep(0)
+        spec = self._manager.get_spec(node_id)
+        if spec is None or self._owned_by_active_official_esphome(spec):
+            return
+        self.sync_node_entities(node_id, _defer_unloading=False)
+        self.reclaim_suffixed_entities()
+        hass = getattr(self._rt, "hass", None)
+        create_task = getattr(hass, "async_create_task", None) if hass is not None else None
+        start_p = getattr(self._manager, "start_persistent", None)
+        if (
+            not self.is_node_connected(node_id)
+            and getattr(self._manager, "persistent", False)
+            and callable(create_task)
+            and callable(start_p)
+        ):
+            create_task(start_p())
+
+    def _find_matching_official_entry(self, spec: Any, dinfo: Mapping[str, Any] | None = None) -> Any:
+        hass = getattr(self._rt, "hass", None)
+        if hass is None or spec is None:
+            return None
+        ha_entry_id = str(getattr(spec, "ha_entry_id", "") or "").strip()
+        if ha_entry_id:
+            ent = _get_config_entry(hass, ha_entry_id)
+            if ent is not None:
+                return ent
+        ce = getattr(hass, "config_entries", None)
+        entries_fn = getattr(ce, "async_entries", None) if ce is not None else None
+        if not callable(entries_fn):
+            return None
+        spec_host = _norm_host(getattr(spec, "host", ""))
+        spec_hex = _clean_hex_mac(
+            (getattr(spec, "mac", "") or "") or str((dinfo or {}).get("mac_address") or "")
+        )
+        spec_names = _entry_name_variants(
+            getattr(spec, "node_id", ""),
+            getattr(spec, "name", ""),
+            getattr(spec, "friendly_name", ""),
+            (dinfo or {}).get("name", ""),
+            (dinfo or {}).get("friendly_name", ""),
+        )
+        try:
+            esp_entries = entries_fn("esphome") or ()
+        except Exception:
+            return None
+        for entry in esp_entries:
+            edata = getattr(entry, "data", None) or {}
+            ehost = _norm_host(edata.get("host") if isinstance(edata, Mapping) else "")
+            euid_hex = _clean_hex_mac(str(getattr(entry, "unique_id", "") or ""))
+            ename_variants = _entry_name_variants(
+                edata.get("device_name") if isinstance(edata, Mapping) else "",
+                getattr(entry, "title", ""),
+            )
+            if (
+                (spec_host and ehost and spec_host == ehost)
+                or (spec_hex and euid_hex and euid_hex == spec_hex)
+                or bool(spec_names and ename_variants and (spec_names & ename_variants))
+            ):
+                return entry
+        return None
+
+    def _has_unloading_disabled_official_entry(
+        self, node_id: str, spec: Any, dinfo: Mapping[str, Any] | None = None
+    ) -> bool:
+        entry = self._find_matching_official_entry(spec, dinfo)
+        if entry is None:
+            return False
+        if getattr(entry, "disabled_by", None) is None and getattr(entry, "source", None) != "ignore":
+            return False
+        if _entry_state_str(entry) not in _UNLOADING_ENTRY_STATES:
+            return False
+        return self._schedule_disable_handover(entry, node_id)
+
+    def _has_pending_suffix_reclaim(self, domain: str | None = None) -> bool:
+        hass = getattr(self._rt, "hass", None)
+        if hass is None:
+            return False
+        try:
+            from homeassistant.helpers import entity_registry as er
+
+            ent_reg = er.async_get(hass)
+        except Exception:
+            return False
+        active_official_cids = _active_official_esphome_cids(hass)
+        dom_prefix = f"{domain}." if domain else None
+        for ent_entry in _util.iter_entity_entries(ent_reg):
+            if getattr(ent_entry, "platform", None) != DOMAIN:
+                continue
+            uid = str(getattr(ent_entry, "unique_id", "") or "")
+            if not uid.startswith("esphome:"):
+                continue
+            eid = str(getattr(ent_entry, "entity_id", "") or "")
+            if dom_prefix and not eid.startswith(dom_prefix):
+                continue
+            m_num = _ESP_SUFFIX_RE.match(eid)
+            if not m_num:
+                continue
+            base_eid = m_num.group(1)
+            uid_name = uid.split(":", 3)[-1] if uid.count(":") >= 3 else ""
+            if not _looks_like_collision_suffix(
+                eid, base_eid, m_num.group(2), uid_name, getattr(ent_entry, "original_name", None)
+            ):
+                continue
+            holder = _util.get_entity_entry(ent_reg, base_eid)
+            if holder is None:
+                if _is_eid_available(hass, base_eid):
+                    return True
+            elif _is_inactive_official_esphome_entity(holder, active_official_cids):
+                return True
+        return False
+
+    def schedule_reclaim_suffixed(self, domain: str | None = None) -> None:
+        hass = getattr(self._rt, "hass", None)
+        if hass is None:
+            return
+        self._reclaim_dirty = True
+        existing = self._reclaim_task
+        if existing is not None and not existing.done():
+            return
+        task = _schedule_hass_task(hass, lambda: self._async_reclaim_suffixed())
+        if task is None:
+            return
+        self._reclaim_task = task
+
+        def _done(_t: Any) -> None:
+            if self._reclaim_task is task:
+                self._reclaim_task = None
+
+        add_done = getattr(task, "add_done_callback", None)
+        if callable(add_done):
+            add_done(_done)
+
+    async def _async_reclaim_suffixed(self) -> None:
+        await asyncio.sleep(0)
+        self._reclaim_dirty = False
+        self.reclaim_suffixed_entities()
+        for _ in range(25):
+            if not self._reclaim_dirty and not self._has_pending_suffix_reclaim():
+                break
+            await asyncio.sleep(0.05)
+            self._reclaim_dirty = False
             self.reclaim_suffixed_entities()
 
     @property
@@ -1101,11 +1384,7 @@ class EspHomeHaBridge:
             if holder is None:
                 if not _is_eid_available(hass, base_eid):
                     continue
-            elif (
-                getattr(holder, "platform", None) == "esphome"
-                and getattr(holder, "disabled_by", None) is not None
-                and getattr(holder, "config_entry_id", None) not in active_official_cids
-            ):
+            elif _can_park_official_esphome_entity(hass, holder, active_official_cids):
                 parked_id = _next_esphome_backup_id(ent_reg, base_eid)
                 try:
                     upd_fn(base_eid, new_entity_id=parked_id)
@@ -1124,11 +1403,7 @@ class EspHomeHaBridge:
             meta_src = holder
             if meta_src is None:
                 bak = _util.get_entity_entry(ent_reg, f"{base_eid}_esphome_backup")
-                if (
-                    bak is not None
-                    and getattr(bak, "platform", None) == "esphome"
-                    and getattr(bak, "disabled_by", None) is not None
-                ):
+                if bak is not None and _is_inactive_official_esphome_entity(bak, active_official_cids):
                     meta_src = bak
             if meta_src is not None:
                 cur_entry = _util.get_entity_entry(ent_reg, base_eid) or ent_entry
@@ -1147,6 +1422,7 @@ class EspHomeHaBridge:
         mac: str,
         spec: Any,
         pending: list[tuple[str, str, Any, Entity | None]],
+        dinfo: Mapping[str, Any] | None = None,
     ) -> int:
         """Park disabled official ``esphome`` entity IDs and inherit them onto UniHome entities."""
         hass = getattr(self._rt, "hass", None)
@@ -1163,7 +1439,13 @@ class EspHomeHaBridge:
         get_eid = getattr(ent_reg, "async_get_entity_id", None)
         if not (callable(get_or_create) and callable(upd_fn)):
             return 0
-        disabled = _collect_official_esphome_entries(hass, ent_reg, mac, spec, disabled_only=True)
+        extra_names = (
+            (dinfo or {}).get("name", ""),
+            (dinfo or {}).get("friendly_name", ""),
+        )
+        disabled = _collect_official_esphome_entries(
+            hass, ent_reg, mac, spec, disabled_only=True, extra_names=extra_names
+        )
         active_official_cids = _active_official_esphome_cids(hass)
 
         by_target_eid: dict[str, Any] = {}
@@ -1182,7 +1464,17 @@ class EspHomeHaBridge:
             uid = str(getattr(old, "unique_id", "") or "")
             if uid:
                 by_uid[(dom, uid.lower())] = old
-            for kind_guess in ("sensor", "binary_sensor", "switch", "number", "button", "light", "select", "text_sensor"):
+            for kind_guess in (
+                "sensor",
+                "binary_sensor",
+                "switch",
+                "number",
+                "button",
+                "light",
+                "select",
+                "text_sensor",
+                "update",
+            ):
                 for tail in _official_esphome_tail_variants(uid, kind_guess):
                     by_tail.setdefault((dom, kind_guess, tail), []).append(old)
             oname = _norm_esp_name(str(getattr(old, "original_name", "") or ""))
@@ -1192,8 +1484,18 @@ class EspHomeHaBridge:
         hex_mac = _clean_hex_mac(mac)
         colon_mac = ":".join(hex_mac[i : i + 2] for i in range(0, 12, 2)) if len(hex_mac) == 12 else ""
         mac_variants = [m for m in dict.fromkeys((hex_mac, colon_mac, str(mac or "").strip().lower())) if m]
-        node_slug = _norm_esp_token(
-            str(getattr(spec, "name", "") or getattr(spec, "friendly_name", "") or node_id)
+        node_slugs = list(
+            dict.fromkeys(
+                s
+                for s in (
+                    _norm_esp_token(str((dinfo or {}).get("friendly_name") or "")),
+                    _norm_esp_token(str((dinfo or {}).get("name") or "")),
+                    _norm_esp_token(str(getattr(spec, "friendly_name", "") or "")),
+                    _norm_esp_token(str(getattr(spec, "name", "") or "")),
+                    _norm_esp_token(str(node_id or "")),
+                )
+                if s
+            )
         )
         claimed: set[str] = set()
         adopted = 0
@@ -1202,11 +1504,12 @@ class EspHomeHaBridge:
         for domain, esp_kind, info, ent in pending:
             info_name = str(getattr(info, "name", "") or "")
             info_obj = str(getattr(info, "object_id", "") or "")
+            info_key = int(getattr(info, "key", 0) or 0)
             sub_dev_id = getattr(info, "device_id", 0) or 0
             uid = (
                 getattr(ent, "unique_id", None)
                 if ent is not None
-                else esphome_unique_id(mac, esp_kind, info_name or f"{esp_kind}_{int(getattr(info, 'key', 0) or 0)}")
+                else esphome_unique_id(mac, esp_kind, info_name or f"{esp_kind}_{info_key}")
             )
             if not uid:
                 continue
@@ -1228,6 +1531,7 @@ class EspHomeHaBridge:
                         f"{m_fmt}/{sub_dev_id}/{esp_kind}/{info_obj}".lower() if info_obj else "",
                         f"{m_fmt}-{esp_kind}-{info_name}".lower() if info_name else "",
                         f"{m_fmt}-{esp_kind}-{info_obj}".lower() if info_obj else "",
+                        f"{m_fmt}-{info_key}".lower() if info_key else "",
                     ):
                         if cand_uid:
                             hit = by_uid.get((domain, cand_uid))
@@ -1245,6 +1549,20 @@ class EspHomeHaBridge:
                             break
                     if cand is not None:
                         break
+            if cand is None:
+                direct_toks = [k for k in dict.fromkeys((obj_tok, name_ascii)) if k]
+                for tok in direct_toks:
+                    for ns in node_slugs:
+                        hit = by_target_eid.get(f"{domain}.{ns}_{tok}")
+                        if hit is not None and hit.entity_id not in claimed:
+                            cand = hit
+                            break
+                    if cand is not None:
+                        break
+                    hit = by_target_eid.get(f"{domain}.{tok}")
+                    if hit is not None and hit.entity_id not in claimed:
+                        cand = hit
+                        break
             if cand is None and obj_tok:
                 cands = []
                 for old in disabled:
@@ -1254,7 +1572,7 @@ class EspHomeHaBridge:
                     if not t_eid.startswith(f"{domain}."):
                         continue
                     t_obj = t_eid.split(".", 1)[1]
-                    if t_obj == obj_tok or (node_slug and t_obj == f"{node_slug}_{obj_tok}"):
+                    if t_obj == obj_tok or any(t_obj == f"{ns}_{obj_tok}" for ns in node_slugs):
                         cands.append(old)
                 if len(cands) == 1:
                     cand = cands[0]
@@ -1274,11 +1592,7 @@ class EspHomeHaBridge:
                 if already_parked:
                     occupant = _util.get_entity_entry(ent_reg, target_eid)
                     if occupant is not None and str(getattr(occupant, "entity_id", "")) != str(existing_eid or ""):
-                        if (
-                            getattr(occupant, "platform", None) == "esphome"
-                            and getattr(occupant, "disabled_by", None) is not None
-                            and getattr(occupant, "config_entry_id", None) not in active_official_cids
-                        ):
+                        if _can_park_official_esphome_entity(hass, occupant, active_official_cids):
                             occ_eid = str(occupant.entity_id)
                             parked_occ = _next_esphome_backup_id(ent_reg, occ_eid)
                             try:
@@ -1289,6 +1603,8 @@ class EspHomeHaBridge:
                         else:
                             continue
                 else:
+                    if not _can_park_official_esphome_entity(hass, cand, active_official_cids):
+                        continue
                     parked_id = _next_esphome_backup_id(ent_reg, target_eid)
                     try:
                         upd_fn(raw_old_eid, new_entity_id=parked_id)
@@ -1336,11 +1652,7 @@ class EspHomeHaBridge:
                 if holder is None:
                     if not _is_eid_available(hass, base_eid):
                         continue
-                elif (
-                    getattr(holder, "platform", None) == "esphome"
-                    and getattr(holder, "disabled_by", None) is not None
-                    and getattr(holder, "config_entry_id", None) not in active_official_cids
-                ):
+                elif _can_park_official_esphome_entity(hass, holder, active_official_cids):
                     parked_id = _next_esphome_backup_id(ent_reg, base_eid)
                     try:
                         upd_fn(base_eid, new_entity_id=parked_id)
@@ -1362,11 +1674,7 @@ class EspHomeHaBridge:
                 meta_src = holder
                 if meta_src is None:
                     bak = _util.get_entity_entry(ent_reg, f"{base_eid}_esphome_backup")
-                    if (
-                        bak is not None
-                        and getattr(bak, "platform", None) == "esphome"
-                        and getattr(bak, "disabled_by", None) is not None
-                    ):
+                    if bak is not None and _is_inactive_official_esphome_entity(bak, active_official_cids):
                         meta_src = bak
                 if meta_src is not None:
                     _copy_missing_metadata(upd_fn, base_eid, meta_src, existing_entry, include_sets=True)
@@ -1375,13 +1683,21 @@ class EspHomeHaBridge:
                 adopted += 1
         return adopted
 
-    def sync_node_entities(self, node_id: str, *, only_domain: str | None = None) -> int:
+    def sync_node_entities(
+        self,
+        node_id: str,
+        *,
+        only_domain: str | None = None,
+        _defer_unloading: bool = True,
+    ) -> int:
         """Create and register any newly discovered HA entities for *node_id*."""
         spec = self._manager.get_spec(node_id)
         if self._owned_by_active_official_esphome(spec):
             self._cleanup_stale_duplicate_entities(node_id, spec)
             return 0
         dinfo = self._manager.device_info(node_id)
+        if _defer_unloading and self._has_unloading_disabled_official_entry(node_id, spec, dinfo):
+            return 0
         mac = (
             (spec.mac if spec else "")
             or str(dinfo.get("mac_address") or "")
@@ -1398,13 +1714,19 @@ class EspHomeHaBridge:
             snap = {}
         has_mac = bool(snap.get("mac")) if "mac" in snap else True
 
-        if has_mac and only_domain in (None, "update") and "update" in self._adders and node_id not in self._update_entities:
-            upd = UniHomeEspUpdate(self, node_id, mac)
-            if upd.unique_id not in self._added_uids:
-                self._added_uids.add(upd.unique_id)
-                self._update_entities[node_id] = upd
-                self._entities_by_node.setdefault(node_id, []).append(upd)
-                to_add.setdefault("update", []).append(upd)
+        upd_info = SimpleNamespace(name="Firmware", object_id="firmware", device_id=0, key=0)
+        if has_mac and only_domain in (None, "update") and "update" in self._adders:
+            existing_upd = self._update_entities.get(node_id)
+            if existing_upd is None:
+                upd = UniHomeEspUpdate(self, node_id, mac)
+                if upd.unique_id not in self._added_uids:
+                    self._added_uids.add(upd.unique_id)
+                    self._update_entities[node_id] = upd
+                    self._entities_by_node.setdefault(node_id, []).append(upd)
+                    to_add.setdefault("update", []).append(upd)
+                    pending_adopt.append(("update", "update", upd_info, upd))
+            else:
+                pending_adopt.append(("update", "update", upd_info, existing_upd))
 
         raw_infos = self._manager.raw_infos(node_id)
         for key, info in raw_infos.items():
@@ -1435,7 +1757,7 @@ class EspHomeHaBridge:
             pending_adopt[-1] = (domain, esp_kind, info, ent)
 
         if pending_adopt:
-            self._adopt_disabled_official_esphome_entities(node_id, mac, spec, pending_adopt)
+            self._adopt_disabled_official_esphome_entities(node_id, mac, spec, pending_adopt, dinfo=dinfo)
         self.reclaim_suffixed_entities(domain=only_domain)
 
         added_total = 0
@@ -1444,6 +1766,8 @@ class EspHomeHaBridge:
             if adder is not None and ents:
                 adder(ents)
                 added_total += len(ents)
+        if added_total > 0:
+            self.schedule_reclaim_suffixed(domain=only_domain)
         return added_total
 
     def _on_state_frame(self, node_id: str, key: int, _state: Any) -> None:
@@ -1465,6 +1789,15 @@ class EspHomeHaBridge:
         self._unsub_entry_changed = None
         if callable(unsub_ce):
             unsub_ce()
+        rtask = getattr(self, "_reclaim_task", None)
+        self._reclaim_task = None
+        if rtask is not None and not rtask.done():
+            rtask.cancel()
+        for task in list(getattr(self, "_handover_tasks", {}).values()):
+            if task is not None and not task.done():
+                task.cancel()
+        if hasattr(self, "_handover_tasks"):
+            self._handover_tasks.clear()
         self._adders.clear()
         self._added_uids.clear()
         self._entities_by_key.clear()

@@ -1,6 +1,6 @@
 name: UniHome
-# Synced with UniHome HA integration release v0.1.36
-version: "0.1.36"
+# Synced with UniHome HA integration release v0.1.37
+version: "0.1.37"
 slug: unihome
 description: Local-first MIoT control with MQTT discovery for Home Assistant
 url: https://github.com/elvin-li/unihome
