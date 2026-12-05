@@ -277,6 +277,11 @@ def _preload_sync_resources() -> None:
     except Exception:
         pass
     try:
+        from unihome.core.customizes.product_names import load_product_names
+        load_product_names()
+    except Exception:
+        pass
+    try:
         from unihome.transports.gateway_root.converters.catalog import load as load_xg3_catalog
         load_xg3_catalog()
     except Exception:

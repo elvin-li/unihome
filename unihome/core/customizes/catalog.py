@@ -54,12 +54,9 @@ load_market_index.cache_clear = _load_market_index_cached.cache_clear  # type: i
 
 def clear_market_index_cache() -> None:
     """Release the cached bundled market index to reclaim memory when idle."""
-    from .product_names import clear_product_names_cache
-
     with _INDEX_LOCK:
         _load_market_index_cached.cache_clear()
         _market_search_rows.cache_clear()
-    clear_product_names_cache()
 
 
 @lru_cache(maxsize=1)

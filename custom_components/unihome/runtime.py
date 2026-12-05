@@ -185,6 +185,7 @@ class UniHomeRuntime:
         self._product_names: dict[str, str] = {}
         self._product_names_loaded: bool = False
         self._product_names_warming: bool = False
+        self._product_names_preload_task: asyncio.Task[Any] | None = None
         self._stopped = False
         self._initial_sync_done = False
         self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
@@ -240,6 +241,7 @@ class UniHomeRuntime:
     _product_names: dict[str, str] | None = None
     _product_names_loaded: bool = False
     _product_names_warming: bool = False
+    _product_names_preload_task: asyncio.Task[Any] | None = None
 
     def option(self, key: str, default: Any = None) -> Any:
         """``self.options.get(key, default)`` from the cached merged view. Containers come back
@@ -343,17 +345,59 @@ class UniHomeRuntime:
     def _ui_lang(self) -> str:
         return str(getattr(getattr(self.hass, "config", None), "language", "") or "zh")
 
+    def _allow_product_names_io(self) -> bool:
+        """Never open ``product_names.json.gz`` synchronously on HA's event loop."""
+        from unihome.core.customizes.product_names import is_product_names_cached, load_product_names
+
+        if is_product_names_cached():
+            return True
+        hass = getattr(self, "hass", None)
+        if hass is not None and callable(getattr(hass, "async_add_executor_job", None)):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return True
+            task = getattr(self, "_product_names_preload_task", None)
+            create_task = getattr(hass, "async_create_task", None)
+            if (task is None or task.done()) and not getattr(self, "_stopped", False) and callable(create_task):
+                async def _preload() -> None:
+                    try:
+                        await _util.run_blocking(hass, load_product_names)
+                    finally:
+                        self._product_names_preload_task = None
+
+                t = create_task(_preload())
+                self._product_names_preload_task = t
+                tasks = getattr(self, "_tasks", None)
+                if isinstance(tasks, set):
+                    tasks.add(t)
+                    add_done = getattr(t, "add_done_callback", None)
+                    if callable(add_done):
+                        add_done(tasks.discard)
+            return False
+        return True
+
     def product_name(self, model: str | None, *, lang: str | None = None) -> str:
         if not model:
             return ""
         from unihome.core.customizes.product_names import product_name as _pname
 
-        return _pname(model, lang=lang or self._ui_lang(), extra=getattr(self, "_product_names", None))
+        return _pname(
+            model,
+            lang=lang or self._ui_lang(),
+            extra=getattr(self, "_product_names", None),
+            allow_io=self._allow_product_names_io(),
+        )
 
     def model_names_map(self, models: Iterable[str], *, lang: str | None = None) -> dict[str, str]:
         from unihome.core.customizes.product_names import disambiguate_model_names
 
-        return disambiguate_model_names(models, lang=lang or self._ui_lang(), extra=getattr(self, "_product_names", None))
+        return disambiguate_model_names(
+            models,
+            lang=lang or self._ui_lang(),
+            extra=getattr(self, "_product_names", None),
+            allow_io=self._allow_product_names_io(),
+        )
 
     async def _async_warm_product_names(self) -> None:
         if self.account is None or getattr(self, "_stopped", False) or getattr(self, "hass", None) is None:
@@ -1634,7 +1678,8 @@ class UniHomeRuntime:
             from unihome.core.customizes.product_names import is_queryable_miot_model, load_product_names
 
             m_str = str(info.model).strip()
-            if is_queryable_miot_model(m_str) and m_str not in load_product_names()[0]:
+            allow_io = self._allow_product_names_io()
+            if is_queryable_miot_model(m_str) and m_str not in load_product_names(allow_io=allow_io)[0]:
                 self._spawn(self._async_warm_product_names())
         self._notify(info.did, "device", None)
 

@@ -67,10 +67,20 @@ def _load_product_names_cached() -> tuple[dict[str, str], dict[str, str]]:
     return zh, en
 
 
-def load_product_names() -> tuple[dict[str, str], dict[str, str]]:
+def load_product_names(*, allow_io: bool = True) -> tuple[dict[str, str], dict[str, str]]:
     """Thread-safe cached loader returning ``(zh_map, en_map)``."""
     with _LOCK:
+        if not allow_io and _load_product_names_cached.cache_info().currsize == 0:
+            return (
+                {m: pair[0] for m, pair in BUILTIN_NAMES.items() if pair[0]},
+                {m: pair[1] for m, pair in BUILTIN_NAMES.items() if pair[1]},
+            )
         return _load_product_names_cached()
+
+
+def is_product_names_cached() -> bool:
+    """Return True if the compressed bundled product-name table is already in RAM."""
+    return _load_product_names_cached.cache_info().currsize > 0
 
 
 load_product_names.cache_info = _load_product_names_cached.cache_info  # type: ignore[attr-defined]
@@ -88,6 +98,7 @@ def product_name(
     *,
     lang: str = "zh",
     extra: Mapping[str, str] | None = None,
+    allow_io: bool = True,
 ) -> str:
     """Resolve human-readable product name for *model*, or ``""`` when unknown."""
     m = (model or "").strip()
@@ -99,7 +110,7 @@ def product_name(
             ev_s = ev.strip()
             if ev_s:
                 return ev_s
-    zh_map, en_map = load_product_names()
+    zh_map, en_map = load_product_names(allow_io=allow_io)
     if str(lang or "zh").strip().lower().startswith("zh"):
         return zh_map.get(m) or en_map.get(m) or ""
     return en_map.get(m) or zh_map.get(m) or ""
@@ -110,13 +121,14 @@ def disambiguate_model_names(
     *,
     lang: str = "zh",
     extra: Mapping[str, str] | None = None,
+    allow_io: bool = True,
 ) -> dict[str, str]:
     """Return ``{model: display_name}`` with short suffixes when 2+ models share a name."""
     distinct = sorted({str(m).strip() for m in models if isinstance(m, str) and m.strip()})
     resolved: dict[str, str] = {}
     counts: dict[str, int] = {}
     for m in distinct:
-        nm = product_name(m, lang=lang, extra=extra)
+        nm = product_name(m, lang=lang, extra=extra, allow_io=allow_io)
         if not nm:
             continue
         resolved[m] = nm

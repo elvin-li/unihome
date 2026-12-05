@@ -5,6 +5,14 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.38] - 2026-12-06
+
+### Fixed
+
+* **Non-blocking Bundled Product-Name Cache (`catalog.py`, `product_names.py`, `runtime.py`, `__init__.py`, `stack_adapter.py`)**:
+  - Kept bundled product names loaded across idle `_trim_all_caches()` / `clear_market_index_cache()` cycles instead of calling `clear_product_names_cache()` and forcing subsequent synchronous `@callback` WebSocket handlers (`unihome/devices`, `unihome/filters_get`) to re-open `product_names.json.gz` on Home Assistant's event loop (`Detected blocking call to open ... product_names.json.gz`, Hassbian `#133`).
+  - Added `allow_io` / `is_product_names_cached()` guards and background executor preload fallback in `UniHomeRuntime` and `async_setup_entry` (`_util.run_blocking`) so compressed product-name I/O never executes on the event loop thread.
+
 ## [0.1.37] - 2026-12-06
 
 ### Fixed
