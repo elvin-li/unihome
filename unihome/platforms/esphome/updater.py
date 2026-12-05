@@ -17,7 +17,7 @@ from .manager import is_fake_ip
 
 _LOG = logging.getLogger(__name__)
 
-_VERSION_CACHE_TTL_S = 60.0
+_VERSION_CACHE_TTL_S = 1800.0
 _version_cache: dict[str, Any] = {}
 _version_cache_ts: float = 0.0
 

@@ -5,6 +5,24 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.31] - 2026-12-05
+
+### Fixed
+
+* **ESPHome disabled / parked `*_esphome_backup` `entity_id` reclaim (Hassbian `#118`)**:
+  - Added startup/pre-connect `EspHomeHaBridge.reclaim_suffixed_entities()` plus safe `_2` fallback reclaim when the base `entity_id` is either free or held by a disabled/already-parked official `esphome` entry, while protecting distinct multi-node UniHome entities sharing a base name.
+  - Fixed `_clean_hex_mac()` returning partial non-MAC hex substrings (such as `"noritzcontroller"` -> `"ce"`), added `.local`/`.lan` host stripping and `Name (slug)` entry title matching across `eco_payload.py` / `esphome_bridge.py`, and decoupled `new_entity_id` renames from metadata validation errors.
+* **BLE Mesh (`linp.sensor_occupy.hb01`) `gateway_root` `3,000 ms` latency & Keys UX (Hassbian `#118`)**:
+  - Wired `xg3_devices` converter catalog lookup into `GatewayRootTransport._is_mesh_subdevice()`, `_is_ble()`, and `gateway_root/__init__.py:_is_mesh_or_ble_device()` so Mesh subdevices missing `:0000C8xx` URNs still take the sub-ms push-cache path without waiting on `miio/command` timeouts.
+  - Added `infer_device_protocol()` in `cloud/api.py` and re-inferred empty `protocol` fields in `CloudAccountManager.devices()` for saved cloud snapshots, automatically stripping stale `gateway_root >= 2500 ms` timeout seeds in `latency_store.py`.
+  - Clarified in `Advanced → Keys` (`i18n.js` / `unihome-panel.js`) that gateway-paired BLE Mesh devices are decrypted automatically by the gateway and only passive direct BLE broadcast sensors require manual/cloud `bindkey`s.
+
+### Performance & Resource Optimizations
+
+* **Frontend incremental card & section reuse (`unihome-panel.js`, `mdi-icons.js`)**: Memoized per-device card leaves, room grouping, scene discovery, and untouched room `<section>` subtrees; dropped 500-device single-push and HA state-change repaints from `500` cards to `1` card (`0.77 ms` push / `0.22 ms` HA state), stripped oversized `choices`/`vrange` caches from `localStorage` persistence, and trimmed core gzip-9 bundle size to `52,265 B`.
+* **HA setup, ecosystems & runtime (`runtime.py`, `entity.py`, `cloud.py`, `eco_collect.py`, `updater.py`)**: Deferred ESPHome CLI version checks off the blocking startup path (`async_setup_entry`), increased ESPHome version cache TTL to `1800 s`, added static `EntityManager._row_tpl_cache`, fused `eco_collect` device registry scans into a single pass, and avoided loading `ble.adapter` during `KeyProvider` creation.
+* **Core, router, daemon & transports (`hub.py`, `router.py`, `apply.py`, `catalog.py`, `daemon/app.py`, `daemon/bridge.py`, `mqtt.py`, `ble/__init__.py`)**: Added O(1) `Hub.children()` index, cached router `pop_op_rtt_ms` and stats-quad lookups, unhedged closure-free `_route()` fast path, PEP 562 lazy imports across `unihome.ble`, `gateway_root`, and `unihome.daemon.app`, precomputed daemon MQTT state topics, zero MQTT keepalive wakeups when `keepalive <= 0`, and bitmask ranking in market catalog search.
+
 ## [0.1.30] - 2026-12-05
 
 ### Fixed

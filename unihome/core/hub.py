@@ -193,6 +193,7 @@ class Hub:
         self._devices: dict[str, DeviceRecord] = {}
         self._device_infos: dict[str, DeviceInfo] = {}
         self._devices_view: Mapping[str, DeviceInfo] | None = None
+        self._children_idx: dict[str, list[DeviceInfo]] | None = None
         self._state: dict[PropKey, PropValue] = {}
         self._did_values: dict[str, dict[tuple[int, int], Any]] = {}
         self._write_ts: dict[PropKey, float] = {}
@@ -282,7 +283,15 @@ class Hub:
         return set(r.sources) if r else set()
 
     def children(self, parent_did: str) -> list[DeviceInfo]:
-        return [r.info for r in self._devices.values() if r.info.parent_did == parent_did]
+        idx = self._children_idx
+        if idx is None:
+            idx = {}
+            for r in self._devices.values():
+                p = r.info.parent_did
+                if p:
+                    idx.setdefault(p, []).append(r.info)
+            self._children_idx = idx
+        return list(idx.get(parent_did, ()))
 
     def merge_devices(
         self, source: TransportKind | None, infos: Iterable[DeviceInfo], *, origin: Any = None
@@ -319,6 +328,7 @@ class Hub:
             self._devices[did] = rec
             self._device_infos[did] = info
             self._devices_view = None
+            self._children_idx = None
             is_new, changed = True, True
         else:
             is_new, changed = False, False
@@ -350,6 +360,7 @@ class Hub:
             if info.parent_did is None or cur_rank is None or rank <= cur_rank:
                 if info.parent_did != v_par:
                     info.parent_did = v_par
+                    self._children_idx = None
                     changed = True
                 fr["parent_did"] = rank
 

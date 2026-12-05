@@ -703,7 +703,7 @@ class MqttBridge:
         self._specs: dict[str, list[EntitySpec | _RichEntity]] = {}  # did -> entities
         self._devices: dict[str, DeviceInfo] = {}
         self._cmd_routes: dict[str, _Route] = {}
-        self._state_routes: dict[tuple[str, int, int], list[tuple[EntitySpec | _RichEntity, str]]] = {}
+        self._state_routes: dict[tuple[str, int, int], list[tuple[EntitySpec | _RichEntity, str, str]]] = {}
         self._rich_keys: set[tuple[str, int, int]] = set()
         self._prop_cache: dict[tuple[str, int, int], Any] = {}
         self._avail_src: dict[str, dict[TransportKind | None, bool]] = {}
@@ -890,15 +890,18 @@ class MqttBridge:
             if isinstance(s, _RichEntity):
                 for role, (siid, piid) in s.props.items():
                     k3 = (did, siid, piid)
-                    self._state_routes.setdefault(k3, []).append((s, role))
+                    self._state_routes.setdefault(k3, []).append((s, role, base))
                     self._rich_keys.add(k3)
                 self._index_rich(did, base, s)
                 continue
-            roles = [("main", s.state_key(did)), ("brightness", s.bright_key(did)),
-                     ("color_temp", s.ct_key(did))]
-            for role, key in roles:
+            roles = (
+                ("main", s.state_key(did), f"{base}/state"),
+                ("brightness", s.bright_key(did), f"{base}/brightness"),
+                ("color_temp", s.ct_key(did), f"{base}/color_temp"),
+            )
+            for role, key, topic in roles:
                 if key is not None:
-                    self._state_routes.setdefault((did, key.siid, key.piid), []).append((s, role))
+                    self._state_routes.setdefault((did, key.siid, key.piid), []).append((s, role, topic))
             if s.component == "button":
                 self._cmd_routes[f"{base}/press"] = _Route(did, s, "press")
             elif s.component in ("switch", "light", "number", "select"):
@@ -1227,29 +1230,27 @@ class MqttBridge:
 
     def _on_prop(self, pv: Any) -> None:
         """Bus handler: only encodes and queues, O(routes) work, no task per prop."""
-        if not isinstance(pv, PropValue) or pv.code != 0:
+        if (type(pv) is not PropValue and not isinstance(pv, PropValue)) or pv.code != 0:
             return
-        k3 = (pv.key.did, pv.key.siid, pv.key.piid)
+        key = pv.key
+        k3 = (key.did, key.siid, key.piid)
         routes = self._state_routes.get(k3)
         if not routes:
             return
-        if k3 in self._rich_keys:
+        if self._rich_keys and k3 in self._rich_keys:
             self._prop_cache[k3] = pv.value
         try:
-            for spec, role in routes:
-                if isinstance(spec, _RichEntity):
-                    for topic, payload in self._rich_updates(pv.key.did, spec, role):
-                        self._queue_state(topic, payload)
+            for spec, role, topic in routes:
+                if type(spec) is _RichEntity:
+                    for rich_topic, payload in self._rich_updates(key.did, spec, role):
+                        self._queue_state(rich_topic, payload)
                     continue
-                base = self._t(pv.key.did, spec.object_id)
                 if role == "main":
-                    self._queue_state(f"{base}/state", _encode_main_state(spec, pv.value))
-                elif role == "brightness":
-                    self._queue_state(f"{base}/brightness", encode_plain(pv.value))
+                    self._queue_state(topic, _encode_main_state(spec, pv.value))
                 else:
-                    self._queue_state(f"{base}/color_temp", encode_plain(pv.value))
+                    self._queue_state(topic, encode_plain(pv.value))
         except Exception:
-            _LOG.exception("encoding state for %s failed", pv.key.did)
+            _LOG.exception("encoding state for %s failed", key.did)
 
     def _prop_val(self, did: str, spec: _RichEntity, role: str) -> Any:
         ref = spec.props.get(role)

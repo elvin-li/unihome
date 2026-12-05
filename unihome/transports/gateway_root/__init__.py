@@ -11,11 +11,13 @@ Nothing here touches a real device unless a caller explicitly runs it; see
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .mqtt_bridge import GatewayRootConfig, GatewayRootTransport, MqttBridge
-from .root import RootManager, RootPlan, RootResult, RootStep
-from .shell import ShellResult, ShellRunner, SshShell, TelnetShell
+
+if TYPE_CHECKING:
+    from .root import RootManager, RootPlan, RootResult, RootStep
+    from .shell import ShellResult, ShellRunner, SshShell, TelnetShell
 
 __all__ = [
     "GatewayRootConfig",
@@ -30,6 +32,35 @@ __all__ = [
     "SshShell",
     "TelnetShell",
 ]
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "RootManager": (".root", "RootManager"),
+    "RootPlan": (".root", "RootPlan"),
+    "RootResult": (".root", "RootResult"),
+    "RootStep": (".root", "RootStep"),
+    "ShellResult": (".shell", "ShellResult"),
+    "ShellRunner": (".shell", "ShellRunner"),
+    "SshShell": (".shell", "SshShell"),
+    "TelnetShell": (".shell", "TelnetShell"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    if mod_name == ".root":
+        from . import root as mod
+    else:
+        from . import shell as mod
+    val = getattr(mod, attr_name)
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
 
 
 _SKIP = {"devices"}
@@ -53,8 +84,9 @@ def _is_mesh_or_ble_device(d: Any) -> bool:
             try:
                 from .converters import catalog as _cat
 
-                conv = _cat.lookup(model)
-                kind = conv.kind if conv is not None else ""
+                cat = _cat.load()
+                hit = cat.lookup(model) or cat.lookup(model.lower())
+                kind = hit[1].kind if hit is not None else ""
             except Exception:
                 kind = ""
             _MESH_KIND_CACHE[model] = kind

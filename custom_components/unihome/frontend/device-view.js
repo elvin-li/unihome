@@ -1453,6 +1453,7 @@ export async function handleAction({ fn, ds, panel }) {
         if (newName) dev.name = newName;
         dev.room = newRoom || null;
         if (panel._dcC) panel._dcC.delete(dev);
+        if (panel._leafC) panel._leafC.delete(dev);
         if (panel._invalidateDevs) panel._invalidateDevs();
         const rooms = new Set();
         for (const x of panel._devs || []) if (x.room) rooms.add(x.room);

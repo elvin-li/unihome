@@ -86,20 +86,82 @@ def _opt_str(v: Any) -> str | None:
     return str(v)
 
 
-def _infer_protocol(did: str, urn: str, raw: dict[str, Any]) -> str:
-    explicit = str(raw.get("protocol") or "").strip().lower()
-    if explicit:
-        return explicit
-    if did.startswith("blt."):
+_MODEL_KIND_CACHE: dict[str, str] = {}
+
+
+def _catalog_model_kind(model: str) -> str:
+    key = model.strip()
+    if not key:
+        return ""
+    cached = _MODEL_KIND_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        from unihome.transports.gateway_root.converters import catalog as _cat
+
+        cat = _cat.load()
+        hit = cat.lookup(key) or cat.lookup(key.lower())
+        kind = hit[1].kind if hit is not None else ""
+    except Exception:
+        kind = ""
+    _MODEL_KIND_CACHE[key] = kind
+    return kind
+
+
+def infer_device_protocol(
+    did: str,
+    urn: str = "",
+    model: str = "",
+    explicit: str = "",
+    *,
+    ip: str | None = None,
+    pid: Any = None,
+) -> str:
+    explicit_s = str(explicit or "").strip().lower()
+    if explicit_s:
+        return explicit_s
+    did_s = str(did or "")
+    if did_s.startswith("blt."):
         return "ble"
-    if urn and _MESH_URN_RE.search(urn):
+    urn_s = str(urn or "")
+    if urn_s and _MESH_URN_RE.search(urn_s):
         return "mesh"
-    pid = raw.get("pid")
     if pid is not None:
-        mapped = _PID_PROTOCOLS.get(str(pid).strip())
+        pid_s = str(pid).strip()
+        if pid_s == "8":
+            return "wifi" if ip else "mesh"
+        mapped = _PID_PROTOCOLS.get(pid_s)
         if mapped:
             return mapped
+    if did_s.startswith("lumi.") and not ip:
+        return "zigbee"
+    model_s = str(model or "").strip()
+    if model_s and not ip:
+        kind = _catalog_model_kind(model_s)
+        if kind in ("mesh", "ble", "zigbee"):
+            return kind
+        model_low = model_s.lower()
+        if model_low.startswith(("linp.sensor_occupy.", "lemesh.", "yeelink.light.mbulb")):
+            return "mesh"
+        if (
+            model_low.startswith(("linp.sensor_ht.", "linp.magnet.", "hhcc.", "miaomiaoce.", "cleargrass."))
+            and did_s.startswith("blt.")
+        ):
+            return "ble"
+    if ip:
+        return "wifi"
     return ""
+
+
+def _infer_protocol(did: str, urn: str, raw: dict[str, Any]) -> str:
+    return infer_device_protocol(
+        did,
+        urn,
+        str(raw.get("model") or ""),
+        str(raw.get("protocol") or ""),
+        ip=_opt_str(raw.get("localip") or raw.get("local_ip")),
+        pid=raw.get("pid"),
+    )
 
 
 def parse_device(d: dict[str, Any]) -> DeviceInfo | None:

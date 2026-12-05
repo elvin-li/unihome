@@ -225,7 +225,6 @@ def _collect_ha_ecosystem_data(
             if not eid:
                 continue
             if dev_id:
-                dev_key = dev_id if isinstance(dev_id, str) else str(dev_id)
                 er_cams_by_dev.setdefault(dev_key, []).append(ent)
             else:
                 deviceless_cams.append(ent)
@@ -243,15 +242,77 @@ def _collect_ha_ecosystem_data(
     z2m_topic = str((cfg.get("zigbee") or {}).get("mqtt_topic") or "zigbee2mqtt")
     hk_include_bridges = bool((cfg.get("homekit") or {}).get("include_bridges", True))
 
-    all_devs = list(iter_device_entries(dev_reg)) if dev_reg is not None else []
+    need_children = bool(er_cams_by_dev or not has_er_index)
     children_by_parent: dict[str, list[Any]] = {}
-    if er_cams_by_dev or not has_er_index:
-        for dev in all_devs:
+    matched_devs: list[tuple[Any, list[str], str, str, str, str, str, str, bool, str]] = []
+
+    if dev_reg is not None:
+        for dev in iter_device_entries(dev_reg):
             if getattr(dev, "disabled_by", None) is not None:
                 continue
-            parent_id = getattr(dev, "via_device_id", None)
-            if parent_id:
-                children_by_parent.setdefault(parent_id if isinstance(parent_id, str) else str(parent_id), []).append(dev)
+            if need_children:
+                parent_id = getattr(dev, "via_device_id", None)
+                if parent_id:
+                    children_by_parent.setdefault(
+                        parent_id if isinstance(parent_id, str) else str(parent_id), []
+                    ).append(dev)
+
+            domains: list[str] = []
+            for eid in device_config_entry_ids(dev):
+                d_dom = entry_domain.get(eid)
+                if d_dom:
+                    domains.append(d_dom)
+
+            # 1) Legacy ECOSYSTEM_DOMAINS classification
+            matched_cat = ""
+            matched_dom = ""
+            matched_label = ""
+            is_uh_esp = False
+            uh_esp_mac = ""
+            idents = getattr(dev, "identifiers", None)
+            if idents:
+                for item in idents:
+                    if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == "unihome":
+                        val = item[1]
+                        val_s = val if isinstance(val, str) else str(val)
+                        if val_s.startswith("esphome:"):
+                            is_uh_esp = True
+                            uh_esp_mac = val_s.split(":", 1)[1].strip().upper()
+                            break
+            if is_uh_esp:
+                matched_cat, matched_label, matched_dom = "esphome", "ESPHome", "esphome"
+            else:
+                for dom in domains:
+                    if dom in ECOSYSTEM_DOMAINS:
+                        matched_cat, matched_label = ECOSYSTEM_DOMAINS[dom]
+                        matched_dom = dom
+                        break
+
+            # 2) Unified Protocol Hub classification (only if protocol is enabled)
+            proto_pid = ""
+            proto_dom = ""
+            proto_label = ""
+            for dom in domains:
+                cand = PROTOCOL_ENTRY_DOMAINS.get(dom)
+                if not cand:
+                    continue
+                if dom == "mqtt" and _is_z2m_device(dev, z2m_topic):
+                    cand = "zigbee"
+                    label = "Zigbee2MQTT"
+                elif cand == "homekit" and dom == "homekit" and not hk_include_bridges:
+                    continue
+                else:
+                    label = _DOMAIN_LABELS.get(dom, dom)
+                if _proto_enabled(cand):
+                    proto_pid, proto_dom, proto_label = cand, dom, label
+                    break
+
+            has_er_cam = dev.id in er_cams_by_dev
+            if matched_cat or proto_pid or has_er_cam:
+                matched_devs.append((
+                    dev, domains, matched_cat, matched_dom, matched_label,
+                    proto_pid, proto_dom, proto_label, has_er_cam, uh_esp_mac,
+                ))
 
     ents_by_dev: dict[str, list[dict[str, Any]]] = {}
     seen_cam_eids: set[str] = set(disabled_cam_eids)
@@ -269,65 +330,15 @@ def _collect_ha_ecosystem_data(
         ents_by_dev[dev_id] = out_ents
         return out_ents
 
-    for dev in all_devs:
-        if getattr(dev, "disabled_by", None) is not None:
-            continue
-        domains: list[str] = []
-        for eid in device_config_entry_ids(dev):
-            d_dom = entry_domain.get(eid)
-            if d_dom:
-                domains.append(d_dom)
-
-        # 1) Legacy ECOSYSTEM_DOMAINS classification
-        matched_cat = ""
-        matched_dom = ""
-        matched_label = ""
-        is_uh_esp = False
-        idents = getattr(dev, "identifiers", None)
-        if idents:
-            for item in idents:
-                if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == "unihome":
-                    val = item[1]
-                    if (val if isinstance(val, str) else str(val)).startswith("esphome:"):
-                        is_uh_esp = True
-                        break
-        if is_uh_esp:
-            matched_cat, matched_label, matched_dom = "esphome", "ESPHome", "esphome"
-        else:
-            for dom in domains:
-                if dom in ECOSYSTEM_DOMAINS:
-                    matched_cat, matched_label = ECOSYSTEM_DOMAINS[dom]
-                    matched_dom = dom
-                    break
-
-        # 2) Unified Protocol Hub classification (only if protocol is enabled)
-        proto_pid = ""
-        proto_dom = ""
-        proto_label = ""
-        for dom in domains:
-            cand = PROTOCOL_ENTRY_DOMAINS.get(dom)
-            if not cand:
-                continue
-            if dom == "mqtt" and _is_z2m_device(dev, z2m_topic):
-                cand = "zigbee"
-                label = "Zigbee2MQTT"
-            elif cand == "homekit" and dom == "homekit" and not hk_include_bridges:
-                continue
-            else:
-                label = _DOMAIN_LABELS.get(dom, dom)
-            if _proto_enabled(cand):
-                proto_pid, proto_dom, proto_label = cand, dom, label
-                break
-
-        has_er_cam = dev.id in er_cams_by_dev
-        if not matched_cat and not proto_pid and not has_er_cam:
-            continue
-
+    for (
+        dev, domains, matched_cat, matched_dom, matched_label,
+        proto_pid, proto_dom, proto_label, has_er_cam, uh_esp_mac,
+    ) in matched_devs:
         # Fetch entity summary AT MOST ONCE per matched device.
         ents = _get_dev_ents(dev.id)
-        dev_mac = _dev_mac(dev)
+        dev_mac = uh_esp_mac or _dev_mac(dev)
 
-        cam_ents = [e for e in ents if e.get("domain") == "camera"]
+        cam_ents = [e for e in ents if e.get("domain") == "camera"] if (has_er_cam or not has_er_index) else []
         if cam_ents:
             first_er_cam = er_cams_by_dev.get(dev.id, [None])[0]
             cam_dom = (

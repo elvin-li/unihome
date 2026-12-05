@@ -41,8 +41,27 @@ async def async_load_seeds(hass: Any, router: Any) -> int:
     seeds = data.get("seeds") if isinstance(data, Mapping) else None
     if not isinstance(seeds, Mapping) or not seeds:
         return 0
+    filtered: dict[str, dict[str, Any]] = {}
+    for did, by_path in seeds.items():
+        if not isinstance(by_path, Mapping):
+            continue
+        kept: dict[str, Any] = {}
+        for sname, ms_val in by_path.items():
+            if (
+                isinstance(sname, str)
+                and sname.startswith("gateway_root")
+                and not isinstance(ms_val, bool)
+                and isinstance(ms_val, (int, float))
+                and float(ms_val) >= 2500.0
+            ):
+                continue
+            kept[sname] = ms_val
+        if kept:
+            filtered[did] = kept
+    if not filtered:
+        return 0
     try:
-        count = int(seed_fn(seeds))
+        count = int(seed_fn(filtered))
     except Exception as err:
         _LOG.debug("latency seed apply failed: %s", type(err).__name__)
         return 0

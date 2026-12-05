@@ -6,23 +6,56 @@ import contextlib
 import logging
 import signal
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .bridge import MqttBridge
 from .config import Config
-from .http_api import HttpApi
 from .interfaces import HubLike, StackFactory, health_rows
 from .metrics import Metrics
-from .mqtt import MqttClient
+
+if TYPE_CHECKING:
+    from .bridge import MqttBridge
+    from .http_api import HttpApi
+    from .mqtt import MqttClient
 
 _LOG = logging.getLogger(__name__)
 
-MqttFactory = Callable[[Config, MqttBridge], MqttClient]
+_LAZY_IMPORTS = {
+    "MqttBridge": (".bridge", "MqttBridge"),
+    "HttpApi": (".http_api", "HttpApi"),
+    "MqttClient": (".mqtt", "MqttClient"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is not None:
+        mod_name, attr = spec
+        if mod_name == ".bridge":
+            from . import bridge as mod
+        elif mod_name == ".http_api":
+            from . import http_api as mod
+        else:
+            from . import mqtt as mod
+        val = getattr(mod, attr)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _resolve_lazy(name: str) -> Any:
+    val = globals().get(name)
+    if val is not None:
+        return val
+    return __getattr__(name)
+
+
+MqttFactory = Callable[[Config, "MqttBridge"], "MqttClient"]
 
 
 def default_mqtt_factory(cfg: Config, bridge: MqttBridge) -> MqttClient:
     m = cfg.mqtt
-    return MqttClient(
+    mqtt_cls = _resolve_lazy("MqttClient")
+    return mqtt_cls(
         m.host, m.port,
         client_id=m.client_id or f"unihome-{cfg.node_id}",
         username=m.username, password=m.password, keepalive=m.keepalive,
@@ -65,10 +98,12 @@ class Daemon:
         try:
             self._register_gauges()
             if cfg.http.enabled:
-                self.http = HttpApi(cfg.http, hub, self.metrics, self._health)
+                http_cls = _resolve_lazy("HttpApi")
+                self.http = http_cls(cfg.http, hub, self.metrics, self._health)
                 await self.http.start()
             if cfg.mqtt.enabled or (cfg.mqtt.enabled is None and cfg.mqtt.host):
-                self.bridge = MqttBridge(cfg, bus, hub, metrics=self.metrics)
+                bridge_cls = _resolve_lazy("MqttBridge")
+                self.bridge = bridge_cls(cfg, bus, hub, metrics=self.metrics)
                 self.mqtt = self._mqtt_factory(cfg, self.bridge)
                 self.bridge.bind(self.mqtt)
                 self.bridge.attach()

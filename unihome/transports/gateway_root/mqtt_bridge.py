@@ -56,6 +56,26 @@ DEFAULT_ZIGBEE_SEND = "zigbee/recv"
 DEFAULT_MIIO_SEND = "miio/command"
 CODE_TIMEOUT = -704001  # no confirmation from the gateway in time (local code)
 CODE_NO_VALUE = -4001   # push-only device with no cached value yet
+_CATALOG_KIND_CACHE: dict[str, str] = {}
+
+
+def _catalog_kind(model: str | None) -> str:
+    key = (model or "").strip()
+    if not key:
+        return ""
+    cached = _CATALOG_KIND_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        from .converters import catalog as _cat
+
+        cat = _cat.load()
+        hit = cat.lookup(key) or cat.lookup(key.lower())
+        kind = hit[1].kind if hit is not None else ""
+    except Exception:
+        kind = ""
+    _CATALOG_KIND_CACHE[key] = kind
+    return kind
 
 
 @dataclass(slots=True)
@@ -741,7 +761,14 @@ class GatewayRootTransport(Transport):
 
     def _is_ble(self, did: str) -> bool:
         dev = self.bridge.devices.get(did)
-        return bool(dev and (dev.protocol == "ble" or did.startswith("blt.")))
+        if dev is None:
+            return False
+        proto = (dev.protocol or "").strip().lower()
+        if proto in ("ble", "bt") or did.startswith("blt."):
+            return True
+        if proto in ("mesh", "ble_mesh"):
+            return False
+        return _catalog_kind(dev.model) == "ble"
 
     def _is_mesh_subdevice(self, did: str) -> bool:
         dev = self.bridge.devices.get(did)
@@ -750,7 +777,9 @@ class GatewayRootTransport(Transport):
         if (dev.protocol or "").strip().lower() in ("mesh", "ble_mesh"):
             return True
         urn = (dev.urn or "").strip().lower()
-        return len(urn) >= 9 and urn[-9:-2] == ":0000c8" and all(c in "0123456789abcdef" for c in urn[-2:])
+        if len(urn) >= 9 and urn[-9:-2] == ":0000c8" and all(c in "0123456789abcdef" for c in urn[-2:]):
+            return True
+        return _catalog_kind(dev.model) == "mesh"
 
     def _is_sleepy_zigbee(self, did: str) -> bool:
         dev = self.bridge.devices.get(did)

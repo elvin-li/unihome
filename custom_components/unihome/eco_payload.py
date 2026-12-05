@@ -22,6 +22,34 @@ from .eco_collect import _collect_ha_ecosystem_data, _dev_mac
 
 
 _HEX_RE = re.compile(r"[^0-9a-f]")
+_HOST_SUFFIX_RE = re.compile(r"\.(?:local|lan)\.?$", re.IGNORECASE)
+_PAREN_SLUG_RE = re.compile(r"^(.*?)\s*\(([^()]+)\)\s*$")
+_NAME_SEP_RE = re.compile(r"[\s_\-]+")
+
+
+def _norm_host(raw: Any) -> str:
+    h = str(raw or "").strip().lower().rstrip(".")
+    return _HOST_SUFFIX_RE.sub("", h)
+
+
+def _name_variants(*raws: Any) -> set[str]:
+    out: set[str] = set()
+    for raw in raws:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        cands = [text]
+        m = _PAREN_SLUG_RE.match(text)
+        if m:
+            if m.group(1).strip():
+                cands.append(m.group(1).strip())
+            if m.group(2).strip():
+                cands.append(m.group(2).strip())
+        for cand in cands:
+            norm = _NAME_SEP_RE.sub("-", cand.lower()).strip("-")
+            if norm:
+                out.add(norm)
+    return out
 
 
 def _norm_mac_colon(raw: str) -> str:
@@ -80,13 +108,17 @@ def sync_esphome_specs(
             port = int(data.get("port") or 6053)
             noise_psk = data.get("noise_psk") or None
             password = str(data.get("password") or "")
-            raw_name = str(data.get("device_name") or getattr(entry, "title", "") or "")
+            entry_title = str(getattr(entry, "title", "") or "")
+            raw_name = str(data.get("device_name") or entry_title or "")
             entry_id = str(getattr(entry, "entry_id", "") or "")
             entry_mac = (
                 _norm_mac_colon(str(getattr(entry, "unique_id", "") or data.get("mac") or ""))
                 or entry_dev_mac.get(entry_id, "")
             )
-            node_id = _match_spec_id(by_id, raw_name, host, entry_mac) or (raw_name or entry_id)
+            node_id = (
+                _match_spec_id(by_id, raw_name, host, entry_mac, entry_title=entry_title)
+                or (raw_name or entry_id)
+            )
             existing = by_id.get(node_id)
             if existing is not None:
                 if host:
@@ -117,18 +149,31 @@ def sync_esphome_specs(
     return specs
 
 
-def _match_spec_id(by_id: dict[str, EspHomeNodeSpec], title: str, host: str, mac: str = "") -> str | None:
-    norm_title = title.strip().lower().replace("_", "-")
+def _match_spec_id(
+    by_id: dict[str, EspHomeNodeSpec],
+    title: str,
+    host: str,
+    mac: str = "",
+    *,
+    entry_title: str = "",
+) -> str | None:
+    want_names = _name_variants(title, entry_title)
+    want_host = _norm_host(host)
     want_mac = _norm_mac_colon(mac)
     for node_id, spec in by_id.items():
-        if node_id.lower().replace("_", "-") == norm_title:
+        if _name_variants(node_id, getattr(spec, "name", "")) & want_names:
             return node_id
-        if spec.friendly_name and spec.friendly_name == title:
+    for node_id, spec in by_id.items():
+        if _name_variants(getattr(spec, "friendly_name", "")) & want_names:
             return node_id
-        if host and spec.host == host:
-            return node_id
-        if want_mac and _norm_mac_colon(getattr(spec, "mac", "")) == want_mac:
-            return node_id
+    if want_host:
+        for node_id, spec in by_id.items():
+            if _norm_host(getattr(spec, "host", "")) == want_host:
+                return node_id
+    if want_mac:
+        for node_id, spec in by_id.items():
+            if _norm_mac_colon(getattr(spec, "mac", "")) == want_mac:
+                return node_id
     return None
 
 

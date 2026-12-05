@@ -466,19 +466,26 @@ def _clone_desc(d: EntityDesc) -> EntityDesc:
     """An own copy of ``d``: containers are copied (nested ones too), refs and scalars are shared
     (they are immutable)."""
     opts = d.options
+    if opts:
+        opts_copy = dict(opts)
+        for k, x in opts_copy.items():
+            if type(x) is dict or type(x) is list or isinstance(x, (dict, list)):
+                opts_copy[k] = _clone(x)
+    else:
+        opts_copy = {}
     return EntityDesc(
-        platform=d.platform,
-        key=d.key,
-        name=d.name,
-        siid=d.siid,
-        props=dict(d.props) if d.props else {},
-        actions=dict(d.actions) if d.actions else {},
-        events=dict(d.events) if d.events else {},
-        device_class=d.device_class,
-        unit=d.unit,
-        options={k: _clone(x) if isinstance(x, (dict, list)) else x for k, x in opts.items()} if opts else {},
-        primary=d.primary,
-        disabled=d.disabled,
+        d.platform,
+        d.key,
+        d.name,
+        d.siid,
+        dict(d.props) if d.props else {},
+        dict(d.actions) if d.actions else {},
+        dict(d.events) if d.events else {},
+        d.device_class,
+        d.unit,
+        opts_copy,
+        d.primary,
+        d.disabled,
     )
 
 

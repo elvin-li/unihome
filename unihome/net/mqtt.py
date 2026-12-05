@@ -401,7 +401,10 @@ class MqttSession:
         self.clean, self.will = clean, will
         self.on_message, self.on_close = on_message, on_close
         self.ack_timeout, self.max_packet = ack_timeout, max_packet
-        self.ping_tick = ping_tick if ping_tick is not None else max(1.0, keepalive / 2)
+        self.ping_tick = (
+            ping_tick if ping_tick is not None
+            else (max(1.0, keepalive / 2) if keepalive > 0 else 0.0)
+        )
         self.ping_idle, self.dead_after = ping_idle, dead_after
         self.name = name
         self._pid_alloc = pid_alloc
@@ -504,7 +507,7 @@ class MqttSession:
         self._closed = False
         self.close_reason = None
         self._rx_task = asyncio.create_task(self._rx_loop(), name=f"{self.name}-rx")
-        if self.keepalive:
+        if self.keepalive > 0 and self.ping_tick > 0:
             self._ping_task = asyncio.create_task(self._ping_loop(), name=f"{self.name}-ping")
 
     async def close(self, *, send_disconnect: bool = True) -> None:
@@ -735,6 +738,8 @@ class MqttSession:
         self._ping_busy = 0.0
 
     async def _ping_loop(self) -> None:
+        if self.keepalive <= 0 or self.ping_tick <= 0:
+            return
         loop = asyncio.get_running_loop()
         try:
             while not self._closed:

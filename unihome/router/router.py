@@ -188,6 +188,7 @@ class TransportRouter:
         self._idx: dict[int, int] = {}
         self._cloud: dict[int, bool] = {}
         self._prio: dict[int, int] = {}       # per-instance priority (add_transport(priority=))
+        self._pop_rtt_fns: dict[int, Callable[[str], float | None] | None] = {}
         self._topo_gen: int = 0
         self._stats_create_gen: int = 0
         self._did_gen: dict[str, int] = {}
@@ -202,6 +203,7 @@ class TransportRouter:
         self._name_stats: dict[str, PathStats] = {}
         self._op_stats: dict[tuple[str, str, str], PathStats] = {}    # (name, did, op)
         self._nop_stats: dict[tuple[str, str], PathStats] = {}        # (name, op)
+        self._all_stats_c: dict[tuple[int, str, str, str], tuple[PathStats, PathStats, PathStats, PathStats]] = {}
         self._reads: dict[tuple[str, tuple[PropKey, ...]], asyncio.Task] = {}
         self._open_batch: dict[str, _WriteBatch] = {}   # accepting writes
         self._last_batch: dict[str, _WriteBatch] = {}   # tail of the per-did chain
@@ -253,6 +255,8 @@ class TransportRouter:
         self._names[tid] = base if n == 0 else f"{base}#{n + 1}"
         self._idx[tid] = len(self._transports)
         self._cloud[tid] = is_cloud(t.kind)
+        pop_fn = getattr(t, "pop_op_rtt_ms", None)
+        self._pop_rtt_fns[tid] = pop_fn if callable(pop_fn) else None
         self._transports.append(t)
         if priority is not None:
             self._prio[tid] = int(priority)
@@ -384,6 +388,8 @@ class TransportRouter:
             del self._path_stats[k]
         for k in [k for k in self._op_stats if k[1] == did]:
             del self._op_stats[k]
+        for k in [k for k in self._all_stats_c if k[1] == did]:
+            del self._all_stats_c[k]
         for kind in _ALL_KINDS:
             self._push.pop((kind, did), None)
         for k in [k for k in self._recent_events if k[0] == did]:
@@ -484,6 +490,8 @@ class TransportRouter:
             del self._path_stats[k]
         for k in [k for k in self._op_stats if k[1] in evict]:
             del self._op_stats[k]
+        for k in [k for k in self._all_stats_c if k[1] in evict]:
+            del self._all_stats_c[k]
         for did in evict:
             for kind in _ALL_KINDS:
                 self._push.pop((kind, did), None)
@@ -517,6 +525,7 @@ class TransportRouter:
                     break
         if deleted:
             self._stats_create_gen += 1
+            self._all_stats_c.clear()
 
     def _breaker(self, t: Transport, did: str) -> CircuitBreaker:
         k = (self.name_of(t), did)
@@ -573,7 +582,15 @@ class TransportRouter:
         n = name or self.stats_name(t)
         if op is None:
             return self._stats(n, did), self._nstats(n)
-        return self._stats(n, did), self._nstats(n), self._ostats(n, did, op), self._nostats(n, op)
+        ck = (id(t), did, op, n)
+        cached = self._all_stats_c.get(ck)
+        if cached is not None:
+            return cached
+        res = (self._stats(n, did), self._nstats(n), self._ostats(n, did, op), self._nostats(n, op))
+        if len(self._all_stats_c) >= 4096:
+            self._all_stats_c.clear()
+        self._all_stats_c[ck] = res
+        return res
 
     def _bump(self, t: Transport, did: str, counter: str, n: int = 1, op: str | None = None) -> None:
         for s in self._all_stats(t, did, op):
@@ -1581,8 +1598,8 @@ class TransportRouter:
                             self._inflight_min_deadline = _INF
         now = self._clock()
         ms = (now - t0) * 1000.0
-        pop_rtt = getattr(t, "pop_op_rtt_ms", None)
-        if callable(pop_rtt):
+        pop_rtt = self._pop_rtt_fns.get(id(t))
+        if pop_rtt is not None:
             wire_ms = pop_rtt(did)
             if wire_ms is not None:
                 ms = wire_ms
@@ -1611,7 +1628,11 @@ class TransportRouter:
                             self._guard_seen(pv, seen_at=t0)
                 self._end_guard(g)                 # the cut path answers again
         sname = self._end_name(t, sname)
-        s_path, s_name, s_op, s_nop = self._all_stats(t, did, op, sname)
+        cached_stats = self._all_stats_c.get((id(t), did, op, sname))
+        if cached_stats is not None:
+            s_path, s_name, s_op, s_nop = cached_stats
+        else:
+            s_path, s_name, s_op, s_nop = self._all_stats(t, did, op, sname)
         s_path.ok += 1
         s_path.add_latency(ms)
         s_name.ok += 1
@@ -1672,6 +1693,63 @@ class TransportRouter:
         if kind_op == "read" and len(cands) > 1 and self.config.explore_every > 0:
             cands = self._explore(did, list(cands))
         n_cands = len(cands)
+        if n_cands <= 1 or not timeout_failover:
+            hedge = False
+        if hedge and (
+            not any(
+                self._may_hedge(t) and self._breaker(t, did).state is not BreakerState.OPEN
+                for t in cands[1:]
+            )
+            or not self._has_tail(cands[0], did)
+        ):
+            hedge = False                    # nothing to hedge into / no tail: cheap path
+        if not hedge:
+            # perf H3: without hedging only one attempt runs at a time, so await it inline
+            # instead of paying for a task and asyncio.wait per attempt (and avoid closure allocs)
+            use_snames = cands is cands_t
+            qi = 0
+            skipped = 0
+            errors_fast: list[tuple[Transport, BaseException]] | None = None
+            while qi < n_cands:
+                idx_used = qi
+                t = cands[qi]
+                qi += 1
+                if not self._breaker(t, did).acquire():
+                    skipped += 1
+                    self._bump(t, did, "skipped_open", op=kind_op)
+                    continue
+                sname = snames_t[idx_used] if use_snames else self.stats_name(t)
+                try:
+                    adaptive = self._adaptive(t, did, kind_op, sname)
+                    if adaptive is None:
+                        to = self.config.timeout_for(t.kind)
+                        th = None
+                    else:
+                        cap = self.config.timeout_for(t.kind)
+                        th = adaptive if cap is None else min(adaptive, cap)
+                        has_next = False
+                        for j in range(qi, n_cands):
+                            if self._breaker(cands[j], did).state is not BreakerState.OPEN:
+                                has_next = True
+                                break
+                        to = th if has_next else cap
+                    return await self._attempt(t, did, fn, kind_op, to, _sname=sname, _th=th), t
+                except asyncio.CancelledError:
+                    self._bump(t, did, "cancelled", op=kind_op)
+                    raise
+                except NotSupported:
+                    continue
+                except Exception as exc:
+                    if errors_fast is None:
+                        errors_fast = []
+                    errors_fast.append((t, exc))
+                    _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
+                    if cuts is not None and _is_timeout(exc):
+                        cuts.append((t, self._clock()))
+                    if not timeout_failover and (_is_timeout(exc) or _is_ambiguous(exc)):
+                        break
+            return self._route_failed(op, did, errors_fast or [], skipped, timeout_failover=timeout_failover)
+
         qi = 0
         errors: list[tuple[Transport, BaseException]] = []
         unsupported = 0
@@ -1693,44 +1771,6 @@ class TransportRouter:
                 if self._breaker(cands[j], did).state is not BreakerState.OPEN:
                     return True
             return False
-
-        if not timeout_failover:
-            hedge = False
-        if hedge and (
-            not any(
-                self._may_hedge(t) and self._breaker(t, did).state is not BreakerState.OPEN
-                for t in cands[1:]
-            )
-            or not self._has_tail(cands[0], did)
-        ):
-            hedge = False                    # nothing to hedge into / no tail: cheap path
-        if not hedge:
-            # perf H3: without hedging only one attempt runs at a time, so await it inline
-            # instead of paying for a task and asyncio.wait per attempt
-            use_snames = cands is cands_t
-            while True:
-                idx_used = qi
-                t = next_path()
-                if t is None:
-                    break
-                sname = snames_t[qi - 1] if use_snames and idx_used == qi - 1 else self.stats_name(t)
-                try:
-                    to, th = self._timeout_and_th(t, did, kind_op, has_usable_next(), sname)
-                    return await self._attempt(t, did, fn, kind_op, to, _sname=sname, _th=th), t
-                except asyncio.CancelledError:
-                    self._bump(t, did, "cancelled", op=kind_op)
-                    raise
-                except NotSupported:
-                    unsupported += 1
-                    continue
-                except Exception as exc:
-                    errors.append((t, exc))
-                    _LOG.debug("%s %s via %s failed: %s", op, did, self.name_of(t), type(exc).__name__)
-                    if cuts is not None and _is_timeout(exc):
-                        cuts.append((t, self._clock()))
-                    if not timeout_failover and (_is_timeout(exc) or _is_ambiguous(exc)):
-                        break
-            return self._route_failed(op, did, errors, skipped, timeout_failover=timeout_failover)
 
         running: dict[asyncio.Task, tuple[Transport, bool, list[bool]]] = {}
 

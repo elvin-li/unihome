@@ -222,6 +222,28 @@ def cloud_fw_version(extra: Any) -> str:
     return ""
 
 
+def _infer_protocol_fallback(
+    *,
+    did: str,
+    urn: str = "",
+    explicit: str = "",
+    pid: Any = None,
+) -> str:
+    """Fallback protocol inference when older ``unihome`` lacks ``infer_device_protocol``."""
+    exp = explicit.strip().lower()
+    if exp:
+        return exp
+    if did.startswith("blt."):
+        return "ble"
+    if urn and re.search(r":0000[cC]8[0-9a-fA-F]{2}$", urn):
+        return "mesh"
+    if pid is not None:
+        mapped = {"6": "ble", "16": "mesh", "17": "mesh", "3": "zigbee", "0": "wifi"}.get(str(pid).strip())
+        if mapped:
+            return mapped
+    return ""
+
+
 _WEBHOOK_ID_RE: re.Pattern[str] | None = None
 
 
@@ -598,6 +620,11 @@ class CloudAccountManager:
         from unihome.core.types import DeviceInfo
         from unihome.transports.cloud.api import fold_split_devices
 
+        try:
+            from unihome.transports.cloud.api import infer_device_protocol
+        except ImportError:
+            infer_device_protocol = None  # type: ignore[assignment]
+
         out = []
         for row in self.data.get("devices") or ():
             if not row.get("did"):
@@ -614,11 +641,35 @@ class CloudAccountManager:
                 }
                 if splits:
                     extra["split_names"] = splits
+            did_s = str(row["did"])
+            urn_s = str(row.get("urn") or "")
+            model_s = str(row.get("model") or "")
+            ip_val = row.get("ip") or None
+            protocol = str(row.get("protocol") or "")
+            if not protocol:
+                raw_extra = row.get("extra")
+                pid = raw_extra.get("pid") if isinstance(raw_extra, Mapping) else None
+                if infer_device_protocol is not None:
+                    protocol = infer_device_protocol(
+                        did=did_s,
+                        urn=urn_s,
+                        model=model_s,
+                        explicit=protocol,
+                        ip=ip_val,
+                        pid=pid,
+                    )
+                else:
+                    protocol = _infer_protocol_fallback(
+                        did=did_s,
+                        urn=urn_s,
+                        explicit=protocol,
+                        pid=pid,
+                    )
             out.append(DeviceInfo(
-                did=str(row["did"]), model=str(row.get("model") or ""), name=str(row.get("name") or ""),
-                urn=str(row.get("urn") or ""), token=row.get("token") or None, ip=row.get("ip") or None,
+                did=did_s, model=model_s, name=str(row.get("name") or ""),
+                urn=urn_s, token=row.get("token") or None, ip=ip_val,
                 mac=row.get("mac") or None, parent_did=row.get("parent_did") or None,
-                protocol=str(row.get("protocol") or ""), extra=extra))
+                protocol=protocol, extra=extra))
         return fold_split_devices(out)
 
     def cloud(self) -> Mapping[str, Any] | None:
@@ -713,7 +764,7 @@ class CloudAccountManager:
         return self._renewer.report_auth_failure()
 
     def key_entries(self) -> list[Any]:
-        from unihome.ble import BleKeyInfo
+        from unihome.ble.adapter import BleKeyInfo
         from unihome.transports.cloud.api import is_ghost_cloud_did
 
         entries: dict[str, Any] = {}
@@ -746,7 +797,7 @@ class CloudAccountManager:
 
     def key_provider(self) -> Any:
         if self._keys is None:
-            from unihome.ble import CachedKeyProvider
+            from unihome.ble.adapter import CachedKeyProvider
 
             self._keys = CachedKeyProvider(self.key_entries())
         return self._keys

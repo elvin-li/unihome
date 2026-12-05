@@ -352,11 +352,13 @@ class UniHomeRuntime:
                 yaml_dir=str(esp_opt.get("yaml_dir") or ""),
                 options=self.options,
             )
-            for nid in self.esphome.node_ids():
+            nids = self.esphome.node_ids()
+            for nid in nids:
                 self.esphome_bridge.sync_node_entities(nid, only_domain="update")
             if self.esphome.persistent:
                 await self.esphome.start_persistent()
-            await self.esphome_bridge.async_refresh_versions()
+            if nids:
+                self._spawn(self.esphome_bridge.async_refresh_versions())
         except Exception as err:
             _LOG.warning("ESPHome startup failed: %s", err)
 
@@ -2182,7 +2184,7 @@ class UniHomeRuntime:
             return {}
 
     def _bindkey(self, info: Any, _manual_keys: set[str] | None = None) -> tuple[str, str | None] | None:
-        if info.protocol not in ("ble", "mesh") and not info.mac:
+        if info.protocol not in ("ble", "mesh", "ble_mesh") and not info.mac:
             return None
         manual = (
             _manual_keys
@@ -2195,7 +2197,7 @@ class UniHomeRuntime:
             self.account, "bindkey_source") else None
         if src:
             return "set", src
-        if info.protocol in ("ble", "mesh"):
+        if info.protocol in ("ble", "mesh", "ble_mesh"):
             return "missing", None
         return None
 

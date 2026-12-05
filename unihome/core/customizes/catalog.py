@@ -118,13 +118,16 @@ def search_market_models(
     q_low = q.lower()
     tokens = q_low.split()
     capped = max(1, min(int(limit), 200))
+    single_tok = tokens[0] if len(tokens) == 1 else None
+    has_q = bool(q_low)
+    get_loaded = loaded_map.get if loaded_map else None
 
     extra_rows = ((m, m.lower(), "", "", m.lower()) for m in extras)
     candidates: list[
-        tuple[tuple[int, int, int, int, int, str], str, str, str, bool, bool, int, str]
+        tuple[int, str, str, str, str, bool, bool, int, str]
     ] = []
     for model, m_low, urn, cat, hay_base in itertools.chain(_market_search_rows(), extra_rows):
-        loc = loaded_map.get(model) if loaded_map else None
+        loc = get_loaded(model) if get_loaded is not None else None
         if loc:
             loaded_count = int(loc.get("count") or 0)
             loaded_name = str(loc.get("name") or "")
@@ -134,20 +137,28 @@ def search_market_models(
 
         if tokens:
             hay = f"{hay_base} {loaded_name.lower()}" if loaded_name else hay_base
-            if not all(tok in hay for tok in tokens):
-                continue
+            if single_tok is not None:
+                if single_tok not in hay:
+                    continue
+            else:
+                matched = True
+                for tok in tokens:
+                    if tok not in hay:
+                        matched = False
+                        break
+                if not matched:
+                    continue
 
         has_user = model in user_set
         has_shipped = model in shipped_set
-        rank = (
-            0 if q_low and m_low == q_low else 1,
-            0 if q_low and m_low.startswith(q_low) else 1,
-            0 if loaded_count > 0 else 1,
-            0 if has_user else 1,
-            0 if has_shipped else 1,
-            m_low,
+        priority = (
+            (0 if has_q and m_low == q_low else 16)
+            | (0 if has_q and m_low.startswith(q_low) else 8)
+            | (0 if loaded_count > 0 else 4)
+            | (0 if has_user else 2)
+            | (0 if has_shipped else 1)
         )
-        candidates.append((rank, model, urn, cat, has_shipped, has_user, loaded_count, loaded_name))
+        candidates.append((priority, m_low, model, urn, cat, has_shipped, has_user, loaded_count, loaded_name))
 
     total = len(candidates)
     top = heapq.nsmallest(capped, candidates)
@@ -167,6 +178,6 @@ def search_market_models(
                 "count": loaded_count,
                 "name": loaded_name,
             }
-            for _, model, urn, cat, has_shipped, has_user, loaded_count, loaded_name in top
+            for _, _, model, urn, cat, has_shipped, has_user, loaded_count, loaded_name in top
         ],
     }
