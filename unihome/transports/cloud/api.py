@@ -230,6 +230,18 @@ def fold_split_devices(devs: list[DeviceInfo]) -> list[DeviceInfo]:
     return out
 
 
+_LUMI_MOTION_MODEL_PREFIXES: tuple[str, ...] = ("lumi.sensor_motion", "lumi.motion.")
+_LUMI_PRESENCE_MODELS: frozenset[str] = frozenset({"lumi.motion.ac01"})
+
+
+def is_lumi_motion_model(model: str | None) -> bool:
+    """True for Xiaomi/Aqara Zigbee PIR motion sensors affected by stuck-True MIoT 2.1 (ha_xiaomi_home #1167)."""
+    m = (model or "").strip().lower()
+    if not m or m in _LUMI_PRESENCE_MODELS:
+        return False
+    return m.startswith(_LUMI_MOTION_MODEL_PREFIXES)
+
+
 class CloudApi(abc.ABC):
     """Paths are relative to the API base (which ends in ``/app``)."""
 
@@ -238,6 +250,18 @@ class CloudApi(abc.ABC):
     path_prop_set: str
     path_action: str
     max_batch: int = 100
+
+    def register_device_models(self, devices: Iterable[DeviceInfo]) -> None:
+        """Cache ``did -> model`` so ``prop_get`` scopes model-specific workarounds cleanly."""
+        models: dict[str, str] | None = getattr(self, "_did_models", None)
+        if models is None:
+            models = {}
+            self._did_models = models
+        for d in devices:
+            did = getattr(d, "did", None)
+            model = getattr(d, "model", None)
+            if did and model:
+                models[str(did)] = str(model)
 
     @abc.abstractmethod
     async def _call(self, path: str, payload: dict[str, Any]) -> Any: ...
@@ -281,6 +305,7 @@ class CloudApi(abc.ABC):
                     continue
             seen_ut: dict[tuple[str, int, int], float] = getattr(self, "_motion_ut", None) or {}
             self._motion_ut = seen_ut
+            did_models: dict[str, str] = getattr(self, "_did_models", None) or {}
             for k in chunk:
                 got = by_key.get((k.did, k.siid, k.piid))
                 if got is None:
@@ -289,7 +314,16 @@ class CloudApi(abc.ABC):
                     val, code, ut = got
                     # Upstream MIoT-Spec-V2 bug on lumi.sensor_motion.* (ha_xiaomi_home #1167):
                     # siid=2, piid=1 stays stuck at True forever with a stale updateTime.
-                    if k.did.startswith("lumi.") and k.siid == 2 and k.piid == 1 and val is True and ut is not None:
+                    # Strictly scope to PIR motion models so door/window sensors (True == closed),
+                    # leak/smoke/gas sensors, mmWave presence, and switches/plugs are never flipped.
+                    if (
+                        k.did.startswith("lumi.")
+                        and k.siid == 2
+                        and k.piid == 1
+                        and val is True
+                        and ut is not None
+                        and is_lumi_motion_model(did_models.get(k.did))
+                    ):
                         prev_ut = seen_ut.get((k.did, 2, 1))
                         seen_ut[(k.did, 2, 1)] = ut
                         if (now_wall - ut) > 90.0 or (prev_ut is not None and ut <= prev_ut and (now_wall - ut) > 5.0):

@@ -492,7 +492,11 @@ function cleanEntName(e, isZh) {
   return raw;
 }
 function fmtState(val, isZh) {
-  const s = String(val ?? "");
+  let s = String(val ?? "");
+  const n = Number(s);
+  if (!isNaN(n) && s !== "" && s.includes(".") && Math.abs(n) >= 0.01 && Math.abs(n - Math.round(n * 1000) / 1000) < 2e-5) {
+    s = String(Math.round(n * 1000) / 1000);
+  }
   if (!isZh || !s) return s;
   const low = s.trim().toLowerCase();
   if (STATE_ZH[low]) return STATE_ZH[low];

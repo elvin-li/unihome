@@ -42,6 +42,9 @@ class CloudHttpTransport(Transport):
         self._devices: dict[str, DeviceInfo] = {
             d.did: d for d in initial_devices if getattr(d, "did", None)
         }
+        reg = getattr(api, "register_device_models", None)
+        if callable(reg) and self._devices:
+            reg(self._devices.values())
         self._excluded: set[str] = set()
 
     async def start(self) -> None:
@@ -112,6 +115,9 @@ class CloudHttpTransport(Transport):
     async def list_devices(self) -> list[DeviceInfo]:
         devs = await self._timed(self.api.device_list(), "device list")
         self._devices = {d.did: d for d in devs}
+        reg = getattr(self.api, "register_device_models", None)
+        if callable(reg):
+            reg(devs)
         self.bus.publish(topics.DEVICES, (self.kind, list(devs)))
         for d in devs:
             if d.online is not None:
@@ -129,6 +135,20 @@ class CloudHttpTransport(Transport):
         keys = list(keys)
         if not keys:
             return []
+        reg = getattr(self.api, "register_device_models", None)
+        if callable(reg) and self._devices:
+            known = getattr(self.api, "_did_models", None)
+            missing = [
+                self._devices[k.did]
+                for k in keys
+                if k.did.startswith("lumi.")
+                and k.siid == 2
+                and k.piid == 1
+                and k.did in self._devices
+                and (not known or k.did not in known)
+            ]
+            if missing:
+                reg(missing)
         return await self._timed(self.api.prop_get(keys, self.kind), f"read of {len(keys)} props")
 
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:

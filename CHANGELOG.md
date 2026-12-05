@@ -5,6 +5,19 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.33] - 2026-12-05
+
+### Fixed
+
+* **Zigbee door/window sensors falsely flipping to "open" after ~5 minutes (Hassbian `#126`)**:
+  - **Cloud `prop_get` PIR workaround scoping (`cloud/{api,http_transport,legacy,oauth}.py`)**: Added `is_lumi_motion_model()` and `CloudApi.register_device_models()` so the `ha_xiaomi_home #1167` stuck-True `siid=2, piid=1` `updateTime > 90s` reset only targets actual PIR motion sensors (`lumi.sensor_motion*` / `lumi.motion.*`, excluding mmWave presence `lumi.motion.ac01`). Previously it matched every `lumi.*` DID, so when `v0.1.30`'s `gateway_root` `-4001` cloud fallthrough read a closed door/window sensor (`contact-state = True`) during the 5-minute silence check, it was flipped to `False` (Open) — and likewise risked corrupting `siid=2, piid=1` on Zigbee switches, plugs, leak, smoke, and gas sensors.
+  - **Local `gateway_root` gating & push bridging (`mqtt_bridge.py`)**: Tracked in-flight UniHome `miio/command` request IDs in `MqttBridge.pending_miio_ids` so foreign `miio/command_ack` internal `basic_app` poll replies (`result: [{"value": 0}]`) for sleepy `lumi.*` Zigbee devices are ignored; ignored non-`properties_changed` RPC `result` payloads for `lumi.*` on `miio/report`; bridged legacy `lumi.sensor_magnet*` / `lumi.magnet.*` `zigbee/send` `3.1.85` reports (`0` closed / `1` open) to MIoT `(2, 1)` (`True` closed / `False` open) when a MIoT URN is present; expanded `_is_sleepy_zigbee()` (`lumi.sen_ill.*`, `lumi.flood.*`, `lumi.airmonitor.*`, `lumi.lock.*`, `lumi.smoke.*`, `lumi.natgas.*`, `lumi.cube.*`); and added `DEBUG` `gateway_root rx [topic] ...` packet logging.
+* **IEEE-754 float32 sensor noise (`24.700001 °C` -> `24.7 °C`)**:
+  - Added `_clean_sensor_float()` in `sensor.py` (covering both live updates and restored states) and float32 display cleanup (`fmtF` / `fmtState`) in `unihome-panel.js` & `device-view.js`, while preserving small cumulative energy increments (`kWh`).
+* **Xiaomi router entity cleanup & UI placement (`xiaomi.router.*`)**:
+  - Skipped `virtual-service` and verbose `connected-device-list` / `connect-device-ids` / `device-inactive-config` properties in `unihome/core/entities.py`, defaulted router indicator lights & noisy roam events to disabled and diagnostic stats to `diagnostic`, and pruned removed legacy entities (and disabled legacy indicator/event entries) in `EntityManager` (`entity.py`).
+  - Reclassified router models as `category: "gateway"` (`runtime.py`), moved routers out of room device grids into a collapsible `网络与路由` / `Routers` group on the Devices tab (`unihome-panel.js`), and added a `路由器节点` card under `Advanced → Hubs`.
+
 ## [0.1.32] - 2026-12-05
 
 ### Fixed

@@ -2286,7 +2286,11 @@ class UniHomeRuntime:
             else:
                 grp_counts["control"] += 1
         primary = next((er for er in ent_rows if er.get("primary")), ent_rows[0] if ent_rows else None)
-        dev_cat = (primary.get("platform") if primary else None) or ("gateway" if "gateway" in (info.model or "") else "other")
+        m_low = (info.model or "").lower()
+        if ".router." in m_low or "minet" in m_low or "gateway" in m_low or ".hub." in m_low:
+            dev_cat = "gateway"
+        else:
+            dev_cat = (primary.get("platform") if primary else None) or "other"
         dev_name, dev_room = self._reg_name_and_room(did, info, _dev_reg=_dev_reg, _area_reg=_area_reg)
         extra = getattr(info, "extra", None) or {}
         dev_home = str(extra.get("home") or extra.get("home_name") or "").strip() if isinstance(extra, Mapping) else ""

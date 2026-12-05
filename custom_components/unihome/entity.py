@@ -1054,6 +1054,33 @@ class EntityManager:
             descs = [spec_missing_desc()]
         if self.rt.option("link_stats"):
             descs = list(descs) + link_descs(info)
+        if descs and self.rt.hub.spec_for(did) is not None and (".router." in (info.model or "").lower() or "minet" in (info.model or "").lower()):
+            try:
+                from homeassistant.helpers import entity_registry as er
+
+                ent_reg = er.async_get(self.rt.hass)
+                valid_uids = {f"{did}_{d.key}": d for d in descs}
+                prefix = f"{did}_"
+                router_entries = [
+                    reg_e for reg_e in list(ent_reg.entities.values())
+                    if getattr(reg_e, "platform", "") == DOMAIN
+                    and str(getattr(reg_e, "unique_id", "") or "").startswith(prefix)
+                ]
+                removed_legacy = False
+                for reg_e in router_entries:
+                    ruid = str(getattr(reg_e, "unique_id", "") or "")
+                    if ruid not in valid_uids:
+                        ent_reg.async_remove(reg_e.entity_id)
+                        removed_legacy = True
+                if removed_legacy:
+                    dis = getattr(er.RegistryEntryDisabler, "INTEGRATION", "integration")
+                    for reg_e in router_entries:
+                        ruid = str(getattr(reg_e, "unique_id", "") or "")
+                        d_match = valid_uids.get(ruid)
+                        if d_match is not None and d_match.disabled and getattr(reg_e, "disabled_by", None) is None:
+                            ent_reg.async_update_entity(reg_e.entity_id, disabled_by=dis)
+            except Exception:
+                _LOG.debug("router entity cleanup skipped for %s", did, exc_info=True)
         by_platform: dict[str, list[Entity]] = {}
         primary_done = False
         added = 0

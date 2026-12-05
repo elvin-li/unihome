@@ -296,4 +296,6 @@ class LegacyApi(CloudApi):
         payload = {"getVirtualModel": True, "getHuamiDevices": 1, "get_split_device": True,
                    "support_smart_home": True}
         res = _result(await self._call(self.path_devices, payload), "device_list")
-        return fold_split_devices([d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d])
+        devs = fold_split_devices([d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d])
+        self.register_device_models(devs)
+        return devs

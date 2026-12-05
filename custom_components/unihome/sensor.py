@@ -1,6 +1,7 @@
 """Sensor platform."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
@@ -66,10 +67,22 @@ def _normalize_ha_sensor_unit(dc: str | None, unit: str | None) -> tuple[str | N
     return dc, unit
 
 
+def _clean_sensor_float(v: Any, prec: int | None, dc: str | None) -> Any:
+    """Round declared step precision and snap IEEE-754 float32 noise (e.g. 24.700001 -> 24.7)."""
+    if isinstance(v, float) and not isinstance(v, bool) and math.isfinite(v):
+        if prec is not None:
+            return int(round(v)) if prec == 0 else round(v, prec)
+        if dc != "energy" and abs(v) >= 0.01 and abs(v - round(v, 3)) < 2e-5:
+            return round(v, 3)
+    return v
+
+
 class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     _restored: Any = None
     _enum: bool = False
     _ratio: float | None = None
+    _prec: int | None = None
+    _dc_name: str | None = None
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
@@ -95,7 +108,10 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
             self._attr_device_class = ha_dc
             self._attr_native_unit_of_measurement = unit
             prec = self.desc_opts.get("precision")
-            if isinstance(prec, int) and not isinstance(prec, bool) and 0 <= prec <= 6:
+            valid_prec = isinstance(prec, int) and not isinstance(prec, bool) and 0 <= prec <= 6
+            self._prec = prec if valid_prec else None
+            self._dc_name = dc
+            if valid_prec:
                 self._attr_suggested_display_precision = prec    # Backlog P1-6: from the spec step
             if dc in ("date", "timestamp"):
                 self._attr_state_class = None
@@ -110,6 +126,7 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
             if getattr(self, "_attr_state_class", None) is not None:
                 try:
                     val = float(val) if "." in val else int(val)
+                    val = _clean_sensor_float(val, self._prec, self._dc_name)
                 except ValueError:
                     val = None
             self._restored = val
@@ -150,6 +167,7 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
             from unihome.core.customizes.converters import apply_value_ratio
 
             v = apply_value_ratio(v, self._ratio)
+        v = _clean_sensor_float(v, self._prec, self._dc_name)
         if isinstance(v, str) and len(v) > 255:
             return v[:252] + "..."
         return v

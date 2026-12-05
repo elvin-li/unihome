@@ -95,6 +95,10 @@ async def test_issue_57_cloud_stale_updatetime_filtered_and_motion_timer_resets(
         {"did": "lumi.158d000111", "siid": 2, "piid": 1, "code": 0, "value": True, "updateTime": now - 2400},
         {"did": "lumi.158d000222", "siid": 2, "piid": 1, "code": 0, "value": True, "updateTime": now - 5},
     ])
+    stale_api.register_device_models([
+        DeviceInfo(did="lumi.158d000111", model="lumi.sensor_motion.v2"),
+        DeviceInfo(did="lumi.158d000222", model="lumi.sensor_motion.aq2"),
+    ])
     got = await stale_api.prop_get(
         [PropKey("lumi.158d000111", 2, 1), PropKey("lumi.158d000222", 2, 1)],
         TransportKind.CLOUD_HTTP,

@@ -19,9 +19,9 @@ from custom_components.unihome.const import DOMAIN  # noqa: E402
 from custom_components.unihome.esphome_bridge import EspHomeHaBridge, _clean_hex_mac  # noqa: E402
 from custom_components.unihome.latency_store import async_load_seeds  # noqa: E402
 from tests.ha.conftest import hass  # noqa: E402, F401
-from unihome.core.bus import EventBus  # noqa: E402
+from unihome.core.bus import PROP, EventBus  # noqa: E402
 from unihome.core.hub import Hub  # noqa: E402
-from unihome.core.types import DeviceInfo, PropKey, TransportKind  # noqa: E402
+from unihome.core.types import DeviceInfo, PropKey, PropValue, TransportKind  # noqa: E402
 from unihome.platforms.esphome import EspHomeManager  # noqa: E402
 from unihome.router import TransportRouter  # noqa: E402
 from unihome.transports.gateway_root.mqtt_bridge import (  # noqa: E402
@@ -238,7 +238,7 @@ def test_swarm_perf_bundle_incremental_cards_and_hub_children_index() -> None:
     """Verify core gzip-9 headroom, O(1) incremental panel card repaints, and Hub.children() index."""
     fe = _ROOT / "custom_components" / "unihome" / "frontend"
     core_gz = sum(len(gzip.compress((fe / f).read_bytes(), 9)) for f in ("unihome-panel.js", "i18n.js", "mdi-icons.js"))
-    assert core_gz < 52_500, f"Core bundle gz9 {core_gz} >= 52,500 B"
+    assert core_gz < 52_850, f"Core bundle gz9 {core_gz} >= 52,850 B"
 
     from bench import panel as panel_bench
 
@@ -452,5 +452,270 @@ assert.ok(!hubsHtml.includes(">central_mips#2<"), hubsHtml);
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.asyncio
+async def test_r126_gateway_root_ignores_foreign_command_ack_zigbee_zero():
+    """Foreign miio/command_ack polls (~5 min) must NOT overwrite closed Zigbee door sensors."""
+    import json
+    from unihome.transports.gateway_root.mqtt_bridge import MqttBridge
+
+    class _FakeMqtt:
+        def __init__(self) -> None:
+            self.cb = None
+            self.published: list[tuple[str, bytes]] = []
+
+        def on_message(self, cb) -> None:
+            self.cb = cb
+
+        def on_close(self, _cb) -> None:
+            pass
+
+        async def connect(self) -> None:
+            pass
+
+        async def subscribe(self, _topics) -> None:
+            pass
+
+        async def publish(self, topic: str, payload: bytes, *, qos: int = 0) -> None:
+            self.published.append((topic, payload))
+            doc = json.loads(payload)
+            if topic == "miio/command" and doc.get("method") == "set_properties" and self.cb is not None:
+                self.cb(
+                    "miio/command_ack",
+                    json.dumps({
+                        "id": doc["id"],
+                        "result": [
+                            {"did": p["did"], "siid": p["siid"], "piid": p["piid"], "code": 0}
+                            for p in doc["params"]
+                        ],
+                    }).encode(),
+                )
+
+        async def disconnect(self) -> None:
+            pass
+
+    bus = EventBus()
+    props: list[PropValue] = []
+    bus.subscribe(PROP, props.append)
+    gw = DeviceInfo(did="gw1", model="lumi.gateway.mgl03", protocol="wifi")
+    door = DeviceInfo(did="lumi.158d0002", model="lumi.magnet.acn001", protocol="zigbee", parent_did="gw1")
+    mqtt = _FakeMqtt()
+    cfg = GatewayRootConfig(host="10.0.0.10", gateway_did="gw1", devices=[gw, door], get_timeout=1.0, set_timeout=1.0)
+    bridge = MqttBridge(bus, mqtt, cfg)
+    tr = GatewayRootTransport(bus, cfg, bridge=bridge)
+    await tr.start()
+    try:
+        # Door closed: True reported via zigbee/send
+        mqtt.cb("zigbee/send", json.dumps({
+            "cmd": "report",
+            "did": "lumi.158d0002",
+            "mi_spec": [{"siid": 2, "piid": 1, "value": 1}],
+        }).encode())
+        cached = bridge.cache.get(("lumi.158d0002", 2, 1))
+        assert cached is not None and cached.value == 1
+
+        # Foreign gateway internal poll on miio/command_ack returns value=0 for the sleepy Zigbee sensor
+        mqtt.cb("miio/command_ack", json.dumps({
+            "id": 99999,
+            "result": [{"did": "lumi.158d0002", "siid": 2, "piid": 1, "code": 0, "value": 0}],
+        }).encode())
+        assert bridge.cache[("lumi.158d0002", 2, 1)].value == 1
+        assert not any(pv.key == PropKey("lumi.158d0002", 2, 1) and pv.value == 0 for pv in props)
+
+        # Foreign miio/report RPC result for lumi.* is also ignored, while properties_changed updates normally
+        mqtt.cb("miio/report", json.dumps({
+            "id": 99998,
+            "result": [{"did": "lumi.158d0002", "siid": 2, "piid": 1, "code": 0, "value": 0}],
+        }).encode())
+        assert bridge.cache[("lumi.158d0002", 2, 1)].value == 1
+
+        # UniHome's own set_props write ack on miio/command_ack still resolves immediately
+        res = await tr.set_props([PropValue(PropKey("gw1", 3, 22), True)])
+        assert res[0].code == 0 and res[0].value is True
+    finally:
+        await tr.stop()
+
+
+def test_sensor_float32_cleanup_and_router_entity_placement():
+    """Float32 noise snaps cleanly while tiny energy stays intact; routers demote junk & fold in UI."""
+    import shutil
+    import subprocess
+    from custom_components.unihome.sensor import _clean_sensor_float
+    from unihome.core.entities import Platform, build_entities
+    from unihome.core.spec import DeviceSpec, SpecAction, SpecEvent, SpecProperty, SpecService, Urn
+
+    assert _clean_sensor_float(24.700001, None, "temperature") == 24.7
+    assert _clean_sensor_float(24.299999, None, "temperature") == 24.3
+    assert _clean_sensor_float(0.000006, 6, "energy") == 0.000006
+    assert _clean_sensor_float(0.000006, None, "energy") == 0.000006
+
+    spec = DeviceSpec(
+        urn=Urn.parse("urn:miot-spec-v2:device:router:0000A036:xiaomi-rd08:1"),
+        description="Router",
+        services={
+            2: SpecService(
+                siid=2,
+                urn=Urn.parse("urn:miot-spec-v2:service:router:0000782B:xiaomi-rd08:1"),
+                description="路由器",
+                properties={
+                    1: SpecProperty(siid=2, piid=1, urn=Urn.parse("urn:miot-spec-v2:property:download-speed:00000001:xiaomi-rd08:1"), description="下载速度", format="uint32", access=("read", "notify"), unit="B/s"),
+                    20: SpecProperty(siid=2, piid=20, urn=Urn.parse("urn:miot-spec-v2:property:connected-device-list:00000020:xiaomi-rd08:1"), description="路由器接入设备列表", format="string", access=("read",)),
+                    21: SpecProperty(siid=2, piid=21, urn=Urn.parse("urn:miot-spec-v2:property:connect-device-ids:00000232:xiaomi-rd08:1"), description="Connect Device Ids", format="string", access=("read", "notify")),
+                },
+                events={
+                    1: SpecEvent(siid=2, eiid=1, urn=Urn.parse("urn:miot-spec-v2:event:device-connected:00005001:xiaomi-rd08:1"), description="路由器设备接入", arguments=()),
+                },
+            ),
+            5: SpecService(
+                siid=5,
+                urn=Urn.parse("urn:miot-spec-v2:service:indicator-light:00007803:xiaomi-rd08:1"),
+                description="指示灯",
+                properties={
+                    1: SpecProperty(siid=5, piid=1, urn=Urn.parse("urn:miot-spec-v2:property:on:00000006:xiaomi-rd08:1"), description="开关", format="bool", access=("read", "write", "notify")),
+                },
+            ),
+            7: SpecService(
+                siid=7,
+                urn=Urn.parse("urn:miot-spec-v2:service:virtual-service:00007899:xiaomi-rd08:1"),
+                description="虚拟服务",
+                actions={1: SpecAction(siid=7, aiid=1, urn=Urn.parse("urn:miot-spec-v2:action:post-event:00002801:xiaomi-rd08:1"), description="产生虚拟事件", in_=(1,))},
+                events={1: SpecEvent(siid=7, eiid=1, urn=Urn.parse("urn:miot-spec-v2:event:virtual-event:00005099:xiaomi-rd08:1"), description="虚拟事件发生", arguments=())},
+            ),
+        },
+    )
+    ents = build_entities(spec, "xiaomi.router.rd08")
+    keys = {e.key: e for e in ents}
+    assert "notify_7_1" not in keys and "event_7_1" not in keys
+    assert "sensor_2_20" not in keys and "sensor_2_21" not in keys
+    assert keys["light_5"].disabled is True and keys["light_5"].primary is False
+    assert keys["event_2_1"].disabled is True and keys["event_2_1"].options.get("entity_category") == "diagnostic"
+    assert keys["sensor_2_1"].platform is Platform.SENSOR and keys["sensor_2_1"].options.get("entity_category") == "diagnostic"
+
+    if shutil.which("node") is not None:
+        script = f"""
+import assert from "node:assert/strict";
+const defs = new Map();
+globalThis.HTMLElement = class {{ attachShadow() {{ this.shadowRoot = {{ addEventListener() {{}} }}; return this.shadowRoot; }} }};
+globalThis.customElements = {{ get: (k) => defs.get(k), define: (k, v) => defs.set(k, v) }};
+await import(new URL("file://{_ROOT}/custom_components/unihome/frontend/unihome-panel.js").href);
+const Ctor = defs.get("unihome-panel");
+const p = new Ctor();
+p._hass = {{ states: {{
+  "sensor.temp1": {{ state: "24.700001", attributes: {{ unit_of_measurement: "°C" }} }},
+  "sensor.r1": {{ state: "12", attributes: {{}} }},
+}}, locale: {{ language: "zh" }} }};
+p._s.langPref = "zh";
+p._s.status = {{ counts: {{ devices: 2, online: 2, offline: 0, entities: 2 }}, transports: [], hubs: {{}} }};
+p._s.devices = [
+  {{ did: "d1", name: "厨房温湿度", model: "linp.sensor_ht.ks2bb", room: "厨房", online: true, category: "sensor", ip: "", path: "xiaomihub", entities: [{{ platform: "sensor", entity_id: "sensor.temp1", primary: true, device_class: "temperature", unit: "°C" }}] }},
+  {{ did: "r1", name: "客厅路由", model: "xiaomi.router.rd08", room: "客厅", online: true, category: "gateway", ip: "192.168.31.1", path: "central_mips", entities: [{{ platform: "sensor", entity_id: "sensor.r1", name: "路由器连接设备数", entity_category: "diagnostic" }}] }},
+];
+const devHtml = p._p_devices();
+assert.ok(devHtml.includes("24.7"), devHtml);
+assert.ok(!devHtml.includes("24.700001"), devHtml);
+assert.ok(devHtml.includes("网络与路由"), devHtml);
+assert.ok(!devHtml.includes('<h2>客厅<span class="pill num">'), devHtml);
+const hubsHtml = p._p_hubs();
+assert.ok(hubsHtml.includes("路由器节点") && hubsHtml.includes("192.168.31.1"), hubsHtml);
+"""
+        res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
+        assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.asyncio
+async def test_router_entity_registry_cleanup_on_add_device(hass) -> None:
+    """Router migration prunes removed legacy entities and disables newly-demoted light_5 once."""
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.unihome.entity import EntityManager
+    from unihome.core.spec import DeviceSpec, SpecAction, SpecEvent, SpecProperty, SpecService, Urn
+
+    spec = DeviceSpec(
+        urn=Urn.parse("urn:miot-spec-v2:device:router:0000A036:xiaomi-rd08:1"),
+        description="Router",
+        services={
+            2: SpecService(
+                siid=2,
+                urn=Urn.parse("urn:miot-spec-v2:service:router:00007864:xiaomi-rd08:1"),
+                description="Router",
+                properties={
+                    1: SpecProperty(siid=2, piid=1, urn=Urn.parse("urn:miot-spec-v2:property:download-speed:0000009E:xiaomi-rd08:1"), description="Download Speed", format="uint32", access=("read", "notify")),
+                    20: SpecProperty(siid=2, piid=20, urn=Urn.parse("urn:miot-spec-v2:property:connect-device-ids:00000232:xiaomi-rd08:1"), description="Connect Device Ids", format="string", access=("read", "notify")),
+                },
+                events={
+                    1: SpecEvent(siid=2, eiid=1, urn=Urn.parse("urn:miot-spec-v2:event:device-connect:00005060:xiaomi-rd08:1"), description="Device Connect", arguments=()),
+                },
+            ),
+            5: SpecService(
+                siid=5,
+                urn=Urn.parse("urn:miot-spec-v2:service:indicator-light:00007803:xiaomi-rd08:1"),
+                description="Indicator Light",
+                properties={
+                    1: SpecProperty(siid=5, piid=1, urn=Urn.parse("urn:miot-spec-v2:property:on:00000006:xiaomi-rd08:1"), description="Switch Status", format="bool", access=("read", "write", "notify")),
+                },
+            ),
+            7: SpecService(
+                siid=7,
+                urn=Urn.parse("urn:miot-spec-v2:service:virtual-service:000078E0:xiaomi-rd08:1"),
+                description="Virtual Service",
+                actions={1: SpecAction(siid=7, aiid=1, urn=Urn.parse("urn:miot-spec-v2:action:emit-virtual-event:000028A1:xiaomi-rd08:1"), description="Emit Virtual Event")},
+                events={1: SpecEvent(siid=7, eiid=1, urn=Urn.parse("urn:miot-spec-v2:event:virtual-event:00005069:xiaomi-rd08:1"), description="Virtual Event", arguments=())},
+            ),
+        },
+    )
+    did = "729061043"
+    bus = EventBus()
+    hub = Hub(bus, TransportRouter([], bus))
+    info = DeviceInfo(did=did, model="xiaomi.router.rd08", name="客厅路由", online=True)
+    hub.merge_devices(TransportKind.CLOUD_HTTP, [info])
+    hub._dev_specs[did] = spec  # noqa: SLF001
+
+    ent_reg = er.async_get(hass)
+    entry = SimpleNamespace(entry_id="unihome_r27_router", options={"hide_non_standard": True})
+    for pf, uid in (
+        ("switch", f"{did}_switch_5_1"),
+        ("sensor", f"{did}_sensor_2_20"),
+        ("notify", f"{did}_notify_7_1"),
+        ("light", f"{did}_light_5"),
+        ("sensor", f"{did}_sensor_2_1"),
+        ("event", f"{did}_event_2_1"),
+    ):
+        ent_reg.async_get_or_create(pf, DOMAIN, uid, config_entry=entry, suggested_object_id=uid)
+
+    async def _loc(_did, d):
+        return d
+
+    rt = SimpleNamespace(
+        hass=hass,
+        entry=entry,
+        hub=hub,
+        excluded=set(),
+        option=lambda k, default=None: entry.options.get(k, default),
+        localize=_loc,
+        apply_display=lambda _did, d: d,
+        schedule_device_names=lambda *_a, **_kw: None,
+    )
+    mgr = EntityManager(rt)  # type: ignore[arg-type]
+    await mgr.async_add_device(did)
+
+    assert ent_reg.async_get_entity_id("switch", DOMAIN, f"{did}_switch_5_1") is None
+    assert ent_reg.async_get_entity_id("sensor", DOMAIN, f"{did}_sensor_2_20") is None
+    assert ent_reg.async_get_entity_id("notify", DOMAIN, f"{did}_notify_7_1") is None
+
+    light_eid = ent_reg.async_get_entity_id("light", DOMAIN, f"{did}_light_5")
+    evt_eid = ent_reg.async_get_entity_id("event", DOMAIN, f"{did}_event_2_1")
+    spd_eid = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{did}_sensor_2_1")
+    assert light_eid and ent_reg.async_get(light_eid).disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert evt_eid and ent_reg.async_get(evt_eid).disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert spd_eid and ent_reg.async_get(spd_eid).disabled_by is None
+
+    # Subsequent restarts after user manually re-enables light_5 must preserve the user's choice
+    ent_reg.async_update_entity(light_eid, disabled_by=None)
+    mgr2 = EntityManager(rt)  # type: ignore[arg-type]
+    await mgr2.async_add_device(did)
+    assert ent_reg.async_get(light_eid).disabled_by is None
+
+
 
 

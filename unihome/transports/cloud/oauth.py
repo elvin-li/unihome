@@ -317,7 +317,9 @@ class OAuthApi(CloudApi):
         return out
 
     async def device_list(self) -> list[DeviceInfo]:
-        return fold_split_devices(await self._device_list_pages())
+        devs = fold_split_devices(await self._device_list_pages())
+        self.register_device_models(devs)
+        return devs
 
     async def devices_by_dids(self, dids: list[str]) -> list[DeviceInfo]:
         wanted = [str(d) for d in dict.fromkeys(dids) if d]
@@ -327,4 +329,6 @@ class OAuthApi(CloudApi):
         for i in range(0, len(wanted), 150):
             chunk = wanted[i : i + 150]
             out.extend(await self._device_list_pages({"dids": chunk}))
-        return fold_split_devices(out)
+        devs = fold_split_devices(out)
+        self.register_device_models(devs)
+        return devs

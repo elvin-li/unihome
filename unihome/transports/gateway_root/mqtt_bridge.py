@@ -119,6 +119,7 @@ class MqttBridge:
         self._bg_tasks: set[asyncio.Task] = set()
         self._recent_events: dict[tuple[str, int, int], tuple[float, str]] = {}
         self.heard: set[str] = set()
+        self.pending_miio_ids: set[int] = set()
         self._write_ack_cbs: list[Callable[[str, int, int, int], None]] = []
         self.reconnects = 0
         self.instance_id = f"{self.config.host}:{self.config.port}"
@@ -298,6 +299,8 @@ class MqttBridge:
     # -- inbound -----------------------------------------------------------
     def _on_message(self, topic: str, payload: bytes) -> None:
         try:
+            if _LOG.isEnabledFor(logging.DEBUG):
+                _LOG.debug("gateway_root rx [%s] %s", topic, payload[:512].decode("utf-8", "replace"))
             if (
                 topic in (self.config.zigbee_recv_topic, "zigbee/send", "zigbee/recv")
                 or topic.endswith(("zigbee/send", "zigbee/recv"))
@@ -305,7 +308,7 @@ class MqttBridge:
             ):
                 self._handle_zigbee(payload)
             elif topic.endswith("miio/report") or "miio" in topic:
-                self._handle_miio(payload)
+                self._handle_miio(payload, topic=topic)
         except Exception:  # a bad frame must never kill the reader loop
             _LOG.exception("bridge failed to handle message on %s", topic)
 
@@ -396,6 +399,11 @@ class MqttBridge:
                 )
             )
         )
+        is_miot_magnet = bool(
+            dev is not None
+            and dev.urn
+            and (model or "").startswith(("lumi.sensor_magnet", "lumi.magnet."))
+        )
         for pv in zigbee_conv.decode_report(decoded, res_map=self.config.res_map, model=model):
             if pv.key.did in self._excluded:
                 continue
@@ -410,6 +418,10 @@ class MqttBridge:
                     self._emit_prop(PropValue(PropKey(pv.key.did, 2, 2), pv.value, source=pv.source))
                 elif tup == batt_lumi:
                     self._emit_prop(PropValue(PropKey(pv.key.did, 3, 1), pv.value, source=pv.source))
+            elif is_miot_magnet and pv.value is not None and (pv.key.siid, pv.key.piid) == motion_lumi:
+                # Legacy lumi 3.1.85: 1/True = open, 0/False = closed.
+                # MIoT magnet-sensor 2.1 (contact-state): True = closed, False = open.
+                self._emit_prop(PropValue(PropKey(pv.key.did, 2, 1), not bool(pv.value), source=pv.source))
         switch_lumi = _cat.lumi_key("13.1.85")
         is_single_switch = (model or "").startswith(("lumi.sensor_switch", "lumi.remote.b1"))
         _btn_eiid = {"single": 1, "double": 2, "hold": 3}
@@ -450,7 +462,35 @@ class MqttBridge:
         self.bus.publish(EVENT, ev)
         return True
 
-    def _handle_miio(self, payload: bytes) -> None:
+    def _handle_miio(self, payload: bytes, *, topic: str = "miio/report") -> None:
+        gw_did = self.config.gateway_did or next(
+            (d.did for d in self.devices.values() if mgl03_conv.is_mgl03(d.model)), None
+        )
+        if topic.endswith("command_ack"):
+            from unihome.net.jsonwire import loads_object
+
+            data = loads_object(payload)
+            req_id = data.get("id") if isinstance(data, dict) else None
+            # Only handle miio/command_ack frames matching UniHome's own in-flight miio/command id;
+            # gateway internal basic_app polls to sleepy Zigbee devices return default values on ack.
+            if not (isinstance(req_id, int) and not isinstance(req_id, bool) and req_id in self.pending_miio_ids):
+                return
+            for pv in mgl03_conv.decode_miio_props(data, default_did=gw_did):
+                if pv.key.did in self._excluded or pv.key.did.startswith("lumi."):
+                    continue
+                self._emit_prop(pv)
+            for did, siid, piid, code in mgl03_conv.decode_miio_write_acks(data, default_did=gw_did):
+                if did in self._excluded:
+                    continue
+                if code == 0:
+                    self._touch(did)
+                for cb in tuple(self._write_ack_cbs):
+                    try:
+                        cb(did, siid, piid, code)
+                    except Exception:
+                        pass
+            return
+
         ble_did, _ = ble_conv._frame(payload)
         ble_dev = self.devices.get(ble_did) if ble_did else None
         ble_model = (ble_dev.model or None) if ble_dev is not None else None
@@ -461,24 +501,23 @@ class MqttBridge:
             self._emit_prop(pv)
         for ev in events:
             self._emit_event(ev, channel="miio")
-        gw_did = self.config.gateway_did or next(
-            (d.did for d in self.devices.values() if mgl03_conv.is_mgl03(d.model)), None
+
+        from unihome.net.jsonwire import loads_object
+
+        raw_obj = loads_object(payload)
+        is_rpc_result = (
+            isinstance(raw_obj, dict)
+            and "result" in raw_obj
+            and raw_obj.get("method") != "properties_changed"
         )
-        for pv in mgl03_conv.decode_miio_props(payload, default_did=gw_did):
+        src_obj: Any = raw_obj if isinstance(raw_obj, dict) else payload
+        for pv in mgl03_conv.decode_miio_props(src_obj, default_did=gw_did):
             if pv.key.did in self._excluded:
                 continue
-            self._emit_prop(pv)
-        for did, siid, piid, code in mgl03_conv.decode_miio_write_acks(payload, default_did=gw_did):
-            if did in self._excluded:
+            if is_rpc_result and pv.key.did.startswith("lumi."):
                 continue
-            if code == 0:
-                self._touch(did)
-            for cb in tuple(self._write_ack_cbs):
-                try:
-                    cb(did, siid, piid, code)
-                except Exception:
-                    pass
-        for ev in mgl03_conv.decode_miio_events(payload, default_did=gw_did, known_dids=self.devices):
+            self._emit_prop(pv)
+        for ev in mgl03_conv.decode_miio_events(src_obj, default_did=gw_did, known_dids=self.devices):
             self._emit_event(ev, channel="miio")
 
     def _mark_offline(self, did: str) -> None:
@@ -793,6 +832,13 @@ class GatewayRootTransport(Transport):
             "lumi.motion.",
             "lumi.vibration.",
             "lumi.remote.",
+            "lumi.sen_ill.",
+            "lumi.flood.",
+            "lumi.airmonitor.",
+            "lumi.lock.",
+            "lumi.smoke.",
+            "lumi.natgas.",
+            "lumi.cube.",
         ))
 
     def _is_push_only_read(self, did: str) -> bool:
@@ -829,16 +875,22 @@ class GatewayRootTransport(Transport):
         """Listen for ``want`` first (so no reply is missed), publish one request per device
         (miio topic for the gateway itself, zigbee topic otherwise), return what came back."""
         collector, unsub = self._start_collect(want, timeout, write_values=write_values)
+        sent_ids: list[int] = []
         try:
             for did, items in by_did.items():
                 if self._is_gateway_miio(did):
                     self._miio_req_id = (self._miio_req_id + 1) % 2_000_000_000 or 1
+                    rid = self._miio_req_id
+                    sent_ids.append(rid)
+                    self.bridge.pending_miio_ids.add(rid)
                     await self.bridge.publish(
-                        self.config.miio_send_topic, miio_encode(did, items, req_id=self._miio_req_id))
+                        self.config.miio_send_topic, miio_encode(did, items, req_id=rid))
                 else:
                     await self.bridge.publish(self.config.zigbee_send_topic, zigbee_encode(did, items))
             return await collector
         finally:
+            for rid in sent_ids:
+                self.bridge.pending_miio_ids.discard(rid)
             unsub()
             if not collector.done():
                 collector.cancel()

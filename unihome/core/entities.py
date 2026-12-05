@@ -142,7 +142,7 @@ _PRIMARY_SERVICES: dict[str, Platform] = {
 }
 
 # services whose content is never exposed
-_SKIP_SERVICES = {"device-information"}
+_SKIP_SERVICES = {"device-information", "virtual-service"}
 
 # sensor device classes by property name
 _SENSOR_CLASS: dict[str, str] = {
@@ -845,6 +845,7 @@ class _Builder:
         )
 
     def build(self) -> list[EntityDesc]:
+        is_router_dev = getattr(self.spec.urn, "name", "") == "router"
         services = [s for s in self.spec.services.values() if not self.excluded_service(s)]
         for svc in services:
             pf = self.primary_platform(svc)
@@ -866,6 +867,8 @@ class _Builder:
                 if not self.ok_prop(p):
                     continue
                 if (p.siid, p.piid) in action_inputs and not p.readable:
+                    continue
+                if is_router_dev and p.name in ("connected-device-list", "connect-device-ids", "device-inactive-config"):
                     continue
                 self.generic_prop(svc, p)
             vendor_svc = not is_standard(svc.urn)
@@ -939,6 +942,25 @@ def ir_remote_desc(name: str = "IR Remote") -> EntityDesc:
     )
 
 
+def _apply_router_defaults(spec: DeviceSpec, model: str, ents: list[EntityDesc]) -> list[EntityDesc]:
+    """Demote router indicator lights, noisy events, and diagnostic stats consistently after customizes."""
+    ml = (model or "").lower()
+    if getattr(spec.urn, "name", "") != "router" and ".router." not in ml and "minet" not in ml:
+        return ents
+    for ent in ents:
+        svc = spec.services.get(ent.siid)
+        is_indicator = bool(svc and svc.name == "indicator-light") or ent.options.get("entity_category") == "config"
+        if ent.platform is Platform.LIGHT and is_indicator:
+            ent.primary = False
+            ent.disabled = True
+        elif ent.platform is Platform.EVENT:
+            ent.disabled = True
+            ent.options.setdefault("entity_category", "diagnostic")
+        elif ent.platform is Platform.SENSOR:
+            ent.options.setdefault("entity_category", "diagnostic")
+    return ents
+
+
 def build_entities(
     spec: DeviceSpec,
     model: str = "",
@@ -966,10 +988,12 @@ def build_entities(
                 if not hide_non_standard:
                     for e in ents:
                         e.disabled = False
-                return ents
-        return _Builder(spec, _merge(hand), hide_non_standard).build()
+                return _apply_router_defaults(spec, model, ents)
+        ents = _Builder(spec, _merge(hand), hide_non_standard).build()
+        return _apply_router_defaults(spec, model, ents)
     ovs = _matching_overrides(model, overrides) if model else []
-    return _Builder(spec, _merge(ovs), hide_non_standard).build()
+    ents = _Builder(spec, _merge(ovs), hide_non_standard).build()
+    return _apply_router_defaults(spec, model, ents)
 
 
 def _with_customizes(spec: DeviceSpec, model: str) -> list[EntityDesc] | None:
