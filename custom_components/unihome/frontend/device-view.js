@@ -673,6 +673,8 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px)
 .bento-lbl{font-size:12px;color:var(--uh-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 .bento-val{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .route-flow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-radius:14px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px;font-variant-numeric:tabular-nums}
+.route-flow>span:first-child,.route-flow>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:34%}
+.route-flow .pill{max-width:56%;overflow:hidden;text-overflow:ellipsis}
 .route-flow .line{flex:1;height:2px;background:color-mix(in oklab,var(--uh-ok) 55%,var(--uh-div));position:relative}
 .dev-fold{border:1px solid color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06));border-radius:16px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));overflow:hidden}
 .dev-fold summary{list-style:none;cursor:pointer;padding:12px 16px;font-size:13px;font-weight:500;display:flex;align-items:center;gap:8px}
@@ -692,6 +694,9 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px)
   .dlg-grab{display:block}
   .mi-scenes{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bento-grid,.raw-grid{grid-template-columns:1fr}
+  .route-flow{flex-wrap:wrap;gap:6px}
+  .route-flow .line{min-width:12px}
+  .ios-row-top .spark{display:none}
 }
 @media (pointer:coarse){.mi-seg-btn{min-height:38px;padding:7px 14px}}
 @media (prefers-reduced-motion:reduce){dialog.dev-dlg[open],.mi-lamp-orb,.mi-curt-l,.mi-curt-r{transition:none !important;animation:none !important}}

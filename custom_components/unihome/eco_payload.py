@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+import re
 from typing import Any
 
 from unihome.platforms.esphome import (
@@ -12,11 +13,22 @@ from unihome.platforms.esphome import (
     scan_yaml_dir,
 )
 
+from ._util import device_config_entry_ids, iter_device_entries
 from .aqara import hub_rows
 from .eco_config import (
     _MAX_PROTO_DEVICES, is_protocol_enabled, normalize_ecosystems_config, PROTOCOL_IDS,
 )
-from .eco_collect import _collect_ha_ecosystem_data
+from .eco_collect import _collect_ha_ecosystem_data, _dev_mac
+
+
+_HEX_RE = re.compile(r"[^0-9a-f]")
+
+
+def _norm_mac_colon(raw: str) -> str:
+    h = _HEX_RE.sub("", str(raw or "").lower())
+    if len(h) != 12:
+        return ""
+    return ":".join(h[i : i + 2] for i in range(0, 12, 2))
 
 
 def sync_esphome_specs(
@@ -42,6 +54,20 @@ def sync_esphome_specs(
     by_id: dict[str, EspHomeNodeSpec] = {s.node_id: s for s in merged_list}
 
     if hass is not None:
+        entry_dev_mac: dict[str, str] = {}
+        try:
+            from homeassistant.helpers import device_registry as dr
+
+            dev_reg = dr.async_get(hass)
+            for dev in iter_device_entries(dev_reg):
+                mac_s = _norm_mac_colon(_dev_mac(dev))
+                if not mac_s:
+                    continue
+                for eid in device_config_entry_ids(dev):
+                    if eid and eid not in entry_dev_mac:
+                        entry_dev_mac[eid] = mac_s
+        except Exception:
+            pass
         try:
             entries = hass.config_entries.async_entries("esphome")
         except Exception:
@@ -55,7 +81,12 @@ def sync_esphome_specs(
             noise_psk = data.get("noise_psk") or None
             password = str(data.get("password") or "")
             raw_name = str(data.get("device_name") or getattr(entry, "title", "") or "")
-            node_id = _match_spec_id(by_id, raw_name, host) or (raw_name or getattr(entry, "entry_id", ""))
+            entry_id = str(getattr(entry, "entry_id", "") or "")
+            entry_mac = (
+                _norm_mac_colon(str(getattr(entry, "unique_id", "") or data.get("mac") or ""))
+                or entry_dev_mac.get(entry_id, "")
+            )
+            node_id = _match_spec_id(by_id, raw_name, host, entry_mac) or (raw_name or entry_id)
             existing = by_id.get(node_id)
             if existing is not None:
                 if host:
@@ -65,7 +96,9 @@ def sync_esphome_specs(
                     existing.noise_psk = str(noise_psk)
                 if password:
                     existing.password = password
-                existing.ha_entry_id = str(getattr(entry, "entry_id", "") or "")
+                if entry_mac and not existing.mac:
+                    existing.mac = entry_mac
+                existing.ha_entry_id = entry_id
             elif node_id and host:
                 by_id[node_id] = EspHomeNodeSpec(
                     node_id=node_id,
@@ -73,9 +106,10 @@ def sync_esphome_specs(
                     friendly_name=str(getattr(entry, "title", "") or node_id),
                     host=host,
                     port=port,
+                    mac=entry_mac,
                     noise_psk=str(noise_psk) if noise_psk else None,
                     password=password,
-                    ha_entry_id=str(getattr(entry, "entry_id", "") or ""),
+                    ha_entry_id=entry_id,
                 )
 
     specs = sorted(by_id.values(), key=lambda s: s.friendly_name or s.node_id)
@@ -83,14 +117,17 @@ def sync_esphome_specs(
     return specs
 
 
-def _match_spec_id(by_id: dict[str, EspHomeNodeSpec], title: str, host: str) -> str | None:
+def _match_spec_id(by_id: dict[str, EspHomeNodeSpec], title: str, host: str, mac: str = "") -> str | None:
     norm_title = title.strip().lower().replace("_", "-")
+    want_mac = _norm_mac_colon(mac)
     for node_id, spec in by_id.items():
         if node_id.lower().replace("_", "-") == norm_title:
             return node_id
         if spec.friendly_name and spec.friendly_name == title:
             return node_id
         if host and spec.host == host:
+            return node_id
+        if want_mac and _norm_mac_colon(getattr(spec, "mac", "")) == want_mac:
             return node_id
     return None
 

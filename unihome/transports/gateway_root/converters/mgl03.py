@@ -87,10 +87,12 @@ def decode_miio_props(payload: bytes | str | dict[str, Any], *, default_did: str
         return []
 
     rows: list[Any] = []
+    is_result = False
     if data.get("method") == "properties_changed" and isinstance(data.get("params"), list):
         rows = data["params"]
     elif isinstance(data.get("result"), list):
         rows = data["result"]
+        is_result = True
     else:
         return []
 
@@ -107,12 +109,39 @@ def decode_miio_props(payload: bytes | str | dict[str, Any], *, default_did: str
             code = int(item.get("code", 0) or 0)
         except _BAD_INT:
             continue
+        # ``set_properties`` acks in ``result`` carry code without value; decode_miio_write_acks handles them.
+        if is_result and "value" not in item and code == 0:
+            continue
         out.append(PropValue(
             key=PropKey(did=did, siid=siid, piid=piid),
             value=item.get("value"),
             code=code,
             source=TransportKind.GATEWAY_ROOT,
         ))
+    return out
+
+
+def decode_miio_write_acks(
+    payload: bytes | str | dict[str, Any], *, default_did: str | None = None
+) -> list[tuple[str, int, int, int]]:
+    """Decode ``miio/command_ack`` ``set_properties`` acks ``(did, siid, piid, code)``."""
+    data = payload if isinstance(payload, dict) else loads_object(payload)
+    if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+        return []
+    out: list[tuple[str, int, int, int]] = []
+    for item in data["result"]:
+        if not isinstance(item, dict) or "siid" not in item or "piid" not in item or "value" in item:
+            continue
+        did = str(item.get("did") or default_did or "").strip()
+        if not did:
+            continue
+        try:
+            siid = int(item["siid"])
+            piid = int(item["piid"])
+            code = int(item.get("code", 0) or 0)
+        except _BAD_INT:
+            continue
+        out.append((did, siid, piid, code))
     return out
 
 

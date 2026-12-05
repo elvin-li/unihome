@@ -5,6 +5,22 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.30] - 2026-12-05
+
+### Fixed
+
+* **ESPHome disabled `entity_id` inheritance (HA 2026.12 v3 unique IDs & Unicode names)**:
+  - `sync_esphome_specs()` now extracts node MAC addresses from official `esphome` config entries (`unique_id` / `device_registry`), and `EspHomeHaBridge` matches HA 2026.12 slash-separated v3 `unique_id` (`{mac}/{device_id}/{kind}/{name}`), v1/v2 dash IDs, and UTF-8 / Chinese entity names (`_norm_esp_name`).
+  - When UniHome entities already existed under a suffixed `_2` `entity_id` before disabling the official `esphome` entry (including live entry-disable events), UniHome now parks the disabled official entity onto `*_esphome_backup` and renames the UniHome entity in-place back to the original `entity_id`.
+* **Rooted multimode gateway (`gateway_root`) 3,000 ms latency & cross-hub Mesh claim**:
+  - `MqttBridge` now subscribes to `miio/command_ack` so `mgl03` `set_properties` acknowledgements resolve immediately without leaking `None` values onto `PROP`.
+  - Push-only `ble`, `ble_mesh` subdevices, and sleepy Zigbee sensors on `gateway_root` are served directly from the local push cache (`0.2 ms` `pop_op_rtt_ms`, returning `-4001` on miss so `TransportRouter` falls through cleanly instead of blocking `get_timeout = 3.0 s` and recording a 3,001 ms local read).
+  - Cross-parent BLE Mesh devices (`parent_did != gateway_did`) are no longer claimed by `gateway_root.can_reach()` until the rooted gateway actually receives an MQTT report for them.
+* **Mobile webview layout (`unihome-panel.js` & `device-view.js`)**:
+  - **Advanced → BLE / Mesh Keys**: Bindkey input + Save button now wrap onto a clean full-width row beneath device metadata on narrow viewports with zero text overlap.
+  - **Advanced → Paths (`每台设备的链路`)**: Expanded/collapsed device rows now keep full-width device names on line 1 and wrap the active path pill + local/cloud badge neatly onto line 2 without crushing names to 1 character.
+  - Hid inline sparklines on `< 640px` / `< 600px` mobile rows (`链路健康` and device detail `通用与网络` path rows) while keeping the core frontend bundle gzip-9 well below 52.9 KB.
+
 ## [0.1.29] - 2026-12-05
 
 ### Fixed

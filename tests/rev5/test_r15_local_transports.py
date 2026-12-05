@@ -258,7 +258,7 @@ async def test_central_ssh_bridge_stop_offloads_remove_askpass(monkeypatch):
 
 
 async def test_gateway_root_topics_heartbeat_offline_mesh_routing_and_config():
-    assert DEFAULT_SUB_TOPICS == ("zigbee/send", "miio/report")
+    assert DEFAULT_SUB_TOPICS == ("zigbee/send", "miio/report", "miio/command_ack")
     assert DEFAULT_ZIGBEE_SEND == "zigbee/recv"
     assert ZIGBEE_TOPIC == "zigbee/recv"
     assert gw_plan("pair", "192.0.2.1").steps[0].target == "zigbee/recv"
