@@ -55,6 +55,14 @@ async def async_load_seeds(hass: Any, router: Any) -> int:
                 and float(ms_val) >= 2500.0
             ):
                 continue
+            if (
+                isinstance(did, str)
+                and did.startswith("haier:")
+                and not isinstance(ms_val, bool)
+                and isinstance(ms_val, (int, float))
+                and float(ms_val) >= 500.0
+            ):
+                continue
             kept[sname] = ms_val
         if kept:
             filtered[did] = kept

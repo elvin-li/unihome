@@ -89,6 +89,9 @@ class ZhongHongTransport(Transport):
     def supports_push(self) -> bool:
         return True
 
+    def has_push(self, did: str) -> bool:
+        return bool(self._started and self.client.connected and did in self._by_did)
+
     async def start(self) -> None:
         if self._started:
             return

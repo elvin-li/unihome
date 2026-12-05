@@ -603,7 +603,7 @@ class UniHomeRuntime:
             await self.async_poll_once()
 
     async def async_poll_once(self) -> int:
-        push: set[str] = set()
+        wide_push: list[Any] = []
         per_device: dict[str, list[Any]] = {}  # kind -> transports with per-device push (miio LAN sub)
         local_transports: list[Any] = []
         for t in self.stack.transports:
@@ -618,7 +618,19 @@ class UniHomeRuntime:
             if callable(getattr(t, "has_push", None)):
                 per_device.setdefault(kind, []).append(t)
             else:
-                push.add(kind)
+                wide_push.append(t)
+
+        def _wide_push_covers(did: str, srcs: set[str]) -> bool:
+            for t in wide_push:
+                can_reach = getattr(t, "can_reach", None)
+                if callable(can_reach):
+                    with contextlib.suppress(Exception):
+                        if can_reach(did):
+                            return True
+                elif sa.kind_str(t.kind) in srcs:
+                    return True
+            return False
+
         fresh = getattr(getattr(self.stack, "router", None), "push_sources", None)
         poll_backoff = getattr(self, "_poll_backoff", None)
         if poll_backoff is None:
@@ -641,7 +653,7 @@ class UniHomeRuntime:
         meter_dids: list[str] = []
         for did in list(self.hub.devices):
             srcs = {sa.kind_str(s) for s in self.hub.sources(did)}
-            if not srcs or srcs & push or did in self.excluded:
+            if not srcs or did in self.excluded or _wide_push_covers(did, srcs):
                 continue      # transport-wide push covers every prop of the device
             backoff = poll_backoff.get(did)
             backed_off = backoff is not None and now < backoff[1]

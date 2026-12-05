@@ -13,16 +13,27 @@ from unihome.transports.base import Transport
 from .profiles import HAIER_PROFILES, profile_descriptors, profile_for, profile_spec_doc
 from .protocol import UHOME_PORT
 from .transport import HaierLanClient, HaierLanConfig, HaierLanTransport, _prime_spec, probe_haier_lan
-from .uss import LocalKeyRotatedError, UDiscoveryInfo, async_udiscovery_query, fetch_china_local_key
+from .uss import (
+    INFO_HEARTBEAT,
+    INFO_HEARTBEAT_RESP,
+    HaierUssSession,
+    LocalKeyRotatedError,
+    UDiscoveryInfo,
+    async_udiscovery_query,
+    fetch_china_local_key,
+)
 
 __all__ = [
-    "LocalKeyRotatedError",
-    "UDiscoveryInfo",
-    "UHOME_PORT",
+    "INFO_HEARTBEAT",
+    "INFO_HEARTBEAT_RESP",
     "HaierLanClient",
     "HaierLanConfig",
     "HaierLanTransport",
     "HaierPlatform",
+    "HaierUssSession",
+    "LocalKeyRotatedError",
+    "UDiscoveryInfo",
+    "UHOME_PORT",
     "async_udiscovery_query",
     "fetch_china_local_key",
     "platform",

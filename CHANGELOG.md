@@ -5,6 +5,15 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.42] - 2026-12-06
+
+### Fixed
+
+* **Haier uSS v2 Persistent Connection & Push-First Routing (`uss.py`, `transport.py`, `zhonghong/transport.py`, `aqara/lan.py`, `runtime.py`, `latency_store.py`)**:
+  - Added `HaierUssSession` maintaining a persistent TCP `56800` socket (`TCP_NODELAY=1`) with immediate post-handshake `0x06 6D01` push subscriptions, periodic `4D01` keepalive (`12s`, beating the device's `17s` `INFO_BIZ` idle watchdog), and lightweight `INFO_HEARTBEAT` (`0xEA64` / `0xEA65`) LAN RTT probes.
+  - Upgraded `HaierLanTransport` to push-first (`supports_push=True` / `has_push()`, cached sub-millisecond reads, single-hop persistent writes with optimistic confirmation/refusal rollback) and removed double TCP sessions on fallback `uss` writes.
+  - Fixed `UniHomeRuntime.async_poll_once()` so push-capable `MIIO_LAN` transports (ZhongHong/Aqara) no longer mask sibling non-push `MIIO_LAN` devices, added `has_push()` to ZhongHong and Aqara LAN transports, and pruned stale `>= 500ms` persisted Haier latency seeds on startup.
+
 ## [0.1.41] - 2026-12-06
 
 ### Fixed & Updated

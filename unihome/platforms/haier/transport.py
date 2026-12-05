@@ -33,6 +33,7 @@ from .protocol import (
     unpack_frame,
 )
 from .uss import (
+    HaierUssSession,
     LocalKeyRotatedError,
     async_udiscovery_query,
     uss_read_status,
@@ -66,6 +67,18 @@ class _HaierDev:
     online: bool | None = None
     resolved_proto: str = ""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    session: HaierUssSession | None = None
+    pending: dict[str, tuple[Any, float]] = field(default_factory=dict)
+    timer: asyncio.TimerHandle | None = None
+
+
+def _should_use_persistent_uss(cfg: HaierLanConfig) -> bool:
+    mode = (cfg.protocol or "auto").strip().lower()
+    if mode == "uss":
+        return True
+    if mode != "auto" or not (cfg.key or "").strip():
+        return False
+    return not (cfg.host.strip().lower() in _LOOPBACK_HOSTS and int(cfg.port) != UHOME_PORT)
 
 
 def _prime_spec(loader: Any, prof: HaierProfile) -> None:
@@ -353,7 +366,6 @@ class HaierLanTransport(Transport):
     """UniHome local LAN transport for Haier appliances on TCP 56800."""
 
     kind = TransportKind.MIIO_LAN
-    supports_push = False
     read_batch = 64
 
     def __init__(
@@ -362,10 +374,14 @@ class HaierLanTransport(Transport):
         configs: Iterable[HaierLanConfig] = (),
         *,
         spec_loader: Any = None,
+        confirm_window: float = 8.0,
+        keepalive_s: float = 12.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(bus)
         self._spec_loader = spec_loader
+        self._confirm_window = float(confirm_window)
+        self._keepalive_s = float(keepalive_s)
         self._clock = clock
         self._devs: dict[str, _HaierDev] = {}
         first_cfg: HaierLanConfig | None = None
@@ -389,12 +405,119 @@ class HaierLanTransport(Transport):
             self.health.instance_id = f"haier:{first_cfg.host}:{first_cfg.port}"
         self._started = False
 
+    @property
+    def supports_push(self) -> bool:
+        return any(d.session is not None for d in self._devs.values())
+
+    def has_push(self, did: str) -> bool:
+        dev = self._devs.get(did)
+        return bool(
+            self._started
+            and dev is not None
+            and dev.session is not None
+            and dev.session.connected
+        )
+
+    def _publish_attr(self, dev: _HaierDev, attr: str, value: Any) -> None:
+        prof = profile_for(dev.cfg.model)
+        for idx, spec in enumerate(prof.attrs, 1):
+            if spec.key == attr:
+                self.bus.publish(
+                    PROP,
+                    PropValue(key=PropKey(dev.info.did, 2, idx), value=value, code=0, source=self.kind),
+                )
+                return
+
+    def _expire(self, dev: _HaierDev) -> None:
+        dev.timer = None
+        now = self._clock()
+        expired = [k for k, (_, until) in dev.pending.items() if now >= until]
+        for k in expired:
+            pending_val, _ = dev.pending.pop(k)
+            if k in dev.attrs and dev.attrs[k] != pending_val:
+                self._publish_attr(dev, k, dev.attrs[k])
+        self._arm(dev)
+
+    def _arm(self, dev: _HaierDev) -> None:
+        if dev.timer is not None or not dev.pending:
+            return
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            soonest = min(until for _, until in dev.pending.values())
+            delay = max(0.0, soonest - self._clock())
+            dev.timer = loop.call_at(loop.time() + delay, self._expire, dev)
+
+    def _on_session_status(self, dev: _HaierDev, attrs: dict[str, Any], _ft: int) -> None:
+        now = self._clock()
+        self.health.last_ok = now
+        self.health.connected = True
+        self.health.state = "connected"
+        if dev.online is not True:
+            dev.online = True
+            self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
+        for attr, val in attrs.items():
+            p = dev.pending.get(attr)
+            old_shown = p[0] if p is not None else dev.attrs.get(attr)
+            dev.attrs[attr] = val
+            if p is not None:
+                if p[0] == val or now >= p[1]:
+                    del dev.pending[attr]
+                else:
+                    continue
+            if val != old_shown or old_shown is None:
+                self._publish_attr(dev, attr, val)
+        if not dev.pending and dev.timer is not None:
+            dev.timer.cancel()
+            dev.timer = None
+
+    def _on_session_state(self, dev: _HaierDev, up: bool, err: Exception | None) -> None:
+        if up:
+            self.health.connected = True
+            self.health.state = "connected"
+            if dev.online is not True:
+                dev.online = True
+                self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
+            return
+        if dev.online is not False and err is not None:
+            dev.online = False
+            self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, False, self.kind, origin=self))
+        if err is not None:
+            self._record_error(err)
+        if not self._started:
+            return
+        any_up = any(
+            (d.session.connected if d.session is not None else True)
+            for d in self._devs.values()
+        )
+        self.health.connected = any_up
+        self.health.state = "connected" if any_up else "reconnecting"
+
+    def _on_session_rtt(self, rtt_ms: float) -> None:
+        self._record_rtt(rtt_ms, alpha=0.3, preserve_existing=False, clock=self._clock)
+
     async def start(self) -> None:
         self._started = True
+        has_sessions = False
         for dev in self._devs.values():
             _prime_spec(self._spec_loader, profile_for(dev.cfg.model))
-        self.health.state = "connected" if self._devs else "idle"
-        self.health.connected = bool(self._devs)
+            if _should_use_persistent_uss(dev.cfg):
+                has_sessions = True
+                if dev.session is None:
+                    dev.session = HaierUssSession(
+                        dev.cfg.host,
+                        dev.cfg.mac,
+                        dev.cfg.key,
+                        port=dev.cfg.port,
+                        timeout=dev.cfg.timeout,
+                        keepalive_s=self._keepalive_s,
+                        on_status=lambda attrs, ft, d=dev: self._on_session_status(d, attrs, ft),
+                        on_state=lambda up, err, d=dev: self._on_session_state(d, up, err),
+                        on_rtt=self._on_session_rtt,
+                        clock=self._clock,
+                    )
+                dev.session.start()
+        self.health.state = "connecting" if has_sessions else ("connected" if self._devs else "idle")
+        self.health.connected = bool(self._devs) and not has_sessions
         if self._devs:
             self.bus.publish(
                 DEVICES,
@@ -403,8 +526,31 @@ class HaierLanTransport(Transport):
 
     async def stop(self) -> None:
         self._started = False
+        for dev in self._devs.values():
+            if dev.timer is not None:
+                dev.timer.cancel()
+                dev.timer = None
+            dev.pending.clear()
+            if dev.session is not None:
+                await dev.session.stop()
+                dev.session = None
         self.health.state = "disabled"
         self.health.connected = False
+
+    async def ping(self, did: str | None = None) -> float:
+        if not self._started:
+            raise TransportError("haier LAN transport not started")
+        if did is not None and did not in self._devs:
+            raise NotSupported(f"haier: unknown device {did}")
+        devs = [self._devs[did]] if did is not None else list(self._devs.values())
+        for dev in devs:
+            if dev.session is not None and dev.session.connected:
+                rtt = await dev.session.probe_heartbeat(timeout_s=min(dev.cfg.timeout, 1.5))
+                if rtt is not None:
+                    return float(rtt)
+                if dev.session.last_rtt_ms is not None:
+                    return float(dev.session.last_rtt_ms)
+        return float(self.health.rtt_ms_ewma or 0.0)
 
     async def list_devices(self) -> list[DeviceInfo]:
         return [d.info for d in self._devs.values()]
@@ -417,10 +563,28 @@ class HaierLanTransport(Transport):
             raise TransportError("haier LAN transport not started")
         keys_list = list(keys)
         by_did: dict[str, dict[str, Any]] = {}
+        now = self._clock()
         for did in {k.did for k in keys_list}:
             dev = self._devs.get(did)
             if dev is None:
                 raise NotSupported(f"haier: unknown device {did}")
+            if dev.session is not None:
+                if not dev.attrs or not dev.session.connected:
+                    try:
+                        await dev.session.wait_ready(timeout=dev.cfg.timeout)
+                    except Exception as err:
+                        self._record_error(err)
+                        raise TransportError(str(err) or type(err).__name__) from err
+                if not dev.session.connected:
+                    raise TransportError("haier uSS session not connected")
+                merged = dict(dev.attrs)
+                for attr, (val, until) in list(dev.pending.items()):
+                    if now < until:
+                        merged[attr] = val
+                    else:
+                        dev.pending.pop(attr, None)
+                by_did[did] = merged
+                continue
             async with dev.lock:
                 cfg = HaierLanConfig(
                     host=dev.cfg.host,
@@ -486,7 +650,17 @@ class HaierLanTransport(Transport):
             idx = key.piid - 1
             if key.siid not in (1, 2) or not (0 <= idx < len(prof.attrs)):
                 raise NotSupported(f"haier: invalid property index {key.siid}.{key.piid}")
-            parsed.append((key, value, dev, prof.attrs[idx].key))
+            spec = prof.attrs[idx]
+            if not spec.writable:
+                raise NotSupported(f"haier attribute not writable: {spec.key}")
+            if not isinstance(value, bool) and isinstance(value, (int, float)):
+                fval = float(value)
+                if spec.min_value is not None:
+                    fval = max(spec.min_value, fval)
+                if spec.max_value is not None:
+                    fval = min(spec.max_value, fval)
+                value = fval
+            parsed.append((key, value, dev, spec.key))
 
         by_did: dict[str, list[tuple[PropKey, Any, _HaierDev, str]]] = {}
         for entry in parsed:
@@ -495,7 +669,87 @@ class HaierLanTransport(Transport):
         results: dict[PropKey, PropValue] = {}
         for did, items in by_did.items():
             dev = self._devs[did]
+            if dev.session is not None:
+                async with dev.lock:
+                    for key, value, _, attr_name in items:
+                        if (
+                            attr_name == "power"
+                            and dev.session.connected
+                            and attr_name not in dev.pending
+                            and attr_name in dev.attrs
+                            and bool(dev.attrs[attr_name]) == bool(value)
+                        ):
+                            results[key] = PropValue(
+                                key=key, value=bool(value), code=0, source=self.kind
+                            )
+                            continue
+                        dev.pending[attr_name] = (value, self._clock() + self._confirm_window)
+                        opt_pv = PropValue(key=key, value=value, code=0, source=self.kind)
+                        self.bus.publish(PROP, opt_pv)
+                        self._arm(dev)
+                        try:
+                            attrs = await dev.session.send_command(
+                                attr_name, value, timeout=dev.cfg.timeout
+                            )
+                            dev.attrs.update(attrs)
+                            final_val = dev.attrs.get(attr_name, value)
+                            if final_val == value:
+                                dev.pending.pop(attr_name, None)
+                            res_pv = PropValue(key=key, value=final_val, code=0, source=self.kind)
+                            if final_val != value:
+                                self.bus.publish(PROP, res_pv)
+                            results[key] = res_pv
+                        except NotSupported:
+                            dev.pending.pop(attr_name, None)
+                            raise
+                        except Exception as err:
+                            dev.pending.pop(attr_name, None)
+                            if attr_name in dev.attrs:
+                                self.bus.publish(
+                                    PROP,
+                                    PropValue(
+                                        key=key, value=dev.attrs[attr_name], code=0, source=self.kind
+                                    ),
+                                )
+                            self._record_error(err)
+                            raise TransportError(str(err)) from err
+                continue
+
             async with dev.lock:
+                eff_proto = (dev.resolved_proto or dev.cfg.protocol).strip().lower()
+                if eff_proto == "uss":
+                    try:
+                        for key, value, _, attr_name in items:
+                            attrs, _kv = await uss_set_property(
+                                dev.cfg.host,
+                                dev.cfg.mac,
+                                dev.cfg.key,
+                                attr_name,
+                                value,
+                                port=dev.cfg.port,
+                                timeout=dev.cfg.timeout,
+                            )
+                            dev.attrs.update(attrs)
+                            pv = PropValue(
+                                key=key,
+                                value=dev.attrs.get(attr_name, value),
+                                code=0,
+                                source=self.kind,
+                            )
+                            self.bus.publish(PROP, pv)
+                            results[key] = pv
+                    except NotSupported:
+                        raise
+                    except Exception as err:
+                        if dev.online is not False:
+                            dev.online = False
+                            self.bus.publish(
+                                AVAILABILITY, AvailEvent(did, False, self.kind, origin=self)
+                            )
+                        self._record_error(err)
+                        raise TransportError(str(err)) from err
+                    continue
+
                 cfg = HaierLanConfig(
                     host=dev.cfg.host,
                     port=dev.cfg.port,

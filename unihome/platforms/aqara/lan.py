@@ -295,6 +295,9 @@ class AqaraLanTransport(Transport):
     def supports_push(self) -> bool:
         return True
 
+    def has_push(self, did: str) -> bool:
+        return bool(self._started and self.can_reach(did))
+
     # -- internals ---------------------------------------------------------
     def _require(self) -> None:
         if not self._started:

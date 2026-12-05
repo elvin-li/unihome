@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass
 import functools
@@ -12,6 +13,7 @@ import json
 import logging
 import random
 import secrets
+import socket
 import ssl
 import struct
 import time
@@ -33,6 +35,8 @@ INFO_HELLO = 0
 INFO_HELLO_RESP = 1
 INFO_HELLO_DONE = 2
 INFO_HELLO_DONE_RESP = 3
+INFO_HEARTBEAT = 4
+INFO_HEARTBEAT_RESP = 5
 INFO_BIZ = 0x64
 
 USS_CODE_BASE = 0xEA60
@@ -538,6 +542,13 @@ async def _read_uss_until(
             raise HaierProtocolError("uSS receive buffer exceeded limit")
 
 
+def _enable_tcp_nodelay(writer: asyncio.StreamWriter) -> None:
+    sock = writer.get_extra_info("socket")
+    if sock is not None:
+        with contextlib.suppress(OSError, AttributeError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
 async def _uss_session(
     host: str,
     device_id: str,
@@ -561,6 +572,7 @@ async def _uss_session(
         raise HaierProtocolError("haier uSS requires localKey")
 
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+    _enable_tcp_nodelay(writer)
     buf = bytearray()
     try:
         writer.write(hello_frame(resolved_did, sn=1))
@@ -715,6 +727,391 @@ async def uss_set_property(
     if not attrs:
         attrs = {attr: value}
     return attrs, kv
+
+
+class HaierUssSession:
+    """Persistent Haier uSS v2 TCP 56800 session with passive push, 4D01 keepalive, and 0xEA64 RTT probe."""
+
+    def __init__(
+        self,
+        host: str,
+        device_id: str,
+        local_key: str,
+        *,
+        port: int = USS_PORT,
+        timeout: float = 4.0,
+        keepalive_s: float = 12.0,
+        expected_version: int | None = None,
+        on_status: Callable[[dict[str, Any], int], None] | None = None,
+        on_state: Callable[[bool, Exception | None], None] | None = None,
+        on_rtt: Callable[[float], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.host = host.strip()
+        self.port = int(port)
+        self.local_key = local_key
+        self.timeout = max(0.3, float(timeout))
+        self.keepalive_s = max(0.2, float(keepalive_s))
+        self.expected_version = expected_version
+        self._on_status = on_status
+        self._on_state = on_state
+        self._on_rtt = on_rtt
+        self._clock = clock
+
+        self._resolved_did = device_id.replace(":", "").replace("-", "").strip().upper()
+        self._stopped = False
+        self._connected = False
+        self._attrs: dict[str, Any] = {}
+        self._localkey_version = 0
+        self._last_rtt_ms: float | None = None
+        self._last_error: Exception | None = None
+
+        self._writer: asyncio.StreamWriter | None = None
+        self._reader: asyncio.StreamReader | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._ka_task: asyncio.Task[None] | None = None
+        self._ready_ev = asyncio.Event()
+        self._send_lock = asyncio.Lock()
+        self._cmd_lock = asyncio.Lock()
+        self._cmd_fut: asyncio.Future[dict[str, Any]] | None = None
+        self._hb_fut: asyncio.Future[float] | None = None
+        self._biz_waiters: list[asyncio.Future[None]] = []
+
+        self._session_id = 0
+        self._speak = TYPE_BYTE_V2
+        self._biz_sn = 0
+        self._op_counter = 1
+        self._hb_sn = 3
+        self._last_rx_at = 0.0
+
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    @property
+    def attrs(self) -> dict[str, Any]:
+        return dict(self._attrs)
+
+    @property
+    def localkey_version(self) -> int:
+        return self._localkey_version
+
+    @property
+    def resolved_device_id(self) -> str:
+        return self._resolved_did
+
+    @property
+    def last_rtt_ms(self) -> float | None:
+        return self._last_rtt_ms
+
+    def start(self) -> None:
+        """Start background uSS v2 session supervisor without blocking."""
+        self._stopped = False
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._supervisor(), name=f"haier_uss:{self.host}")
+
+    async def stop(self) -> None:
+        """Close the persistent session and stop background reconnects."""
+        self._stopped = True
+        tasks = [t for t in (self._ka_task, self._task) if t is not None and not t.done()]
+        for task in tasks:
+            task.cancel()
+        self._fail_waiters(HaierProtocolError("haier uSS session closed"))
+        await self._close_writer()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        self._ka_task = None
+        self._task = None
+        if self._connected:
+            self._connected = False
+            self._emit_state(False, None)
+
+    async def wait_ready(self, timeout: float = 3.0) -> dict[str, Any]:
+        """Wait for initial appliance status frame on this persistent session."""
+        if self._attrs:
+            return dict(self._attrs)
+        try:
+            await asyncio.wait_for(self._ready_ev.wait(), timeout=max(0.1, float(timeout)))
+        except TimeoutError as err:
+            if self._last_error is not None:
+                raise self._last_error from err
+            raise
+        return dict(self._attrs)
+
+    def _emit_state(self, up: bool, err: Exception | None) -> None:
+        if self._on_state is not None:
+            with contextlib.suppress(Exception):
+                self._on_state(up, err)
+
+    def _notify_biz_waiters(self) -> None:
+        for fut in self._biz_waiters:
+            if not fut.done():
+                fut.set_result(None)
+        self._biz_waiters.clear()
+
+    def _fail_waiters(self, err: Exception) -> None:
+        if self._cmd_fut is not None and not self._cmd_fut.done():
+            self._cmd_fut.set_exception(err)
+        if self._hb_fut is not None and not self._hb_fut.done():
+            self._hb_fut.set_exception(err)
+        self._notify_biz_waiters()
+
+    async def _close_writer(self) -> None:
+        writer, self._writer = self._writer, None
+        self._reader = None
+        if writer is not None:
+            writer.close()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+
+    async def _send_raw(self, frame: bytes) -> None:
+        async with self._send_lock:
+            writer = self._writer
+            if writer is None:
+                raise HaierProtocolError("haier uSS session not connected")
+            writer.write(frame)
+            await asyncio.wait_for(writer.drain(), timeout=self.timeout)
+
+    async def _send_biz_epp(self, epp_frame: bytes) -> None:
+        async with self._send_lock:
+            writer = self._writer
+            if writer is None:
+                raise HaierProtocolError("haier uSS session not connected")
+            cae = build_cae_op_request(epp_frame, self._resolved_did, counter=self._op_counter)
+            self._op_counter += 1
+            ct = biz_encrypt(self._biz_sn, cae, self.local_key)
+            self._biz_sn += 1
+            frame = encode_uss(
+                INFO_BIZ,
+                0,
+                ct,
+                type_byte=self._speak,
+                flag=FLAG_BIZ_ENCRYPTED,
+                session=self._session_id,
+            )
+            writer.write(frame)
+            await asyncio.wait_for(writer.drain(), timeout=self.timeout)
+
+    async def probe_heartbeat(self, *, timeout_s: float = 1.5) -> float | None:
+        if self._stopped or self._writer is None:
+            return None
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[float] = loop.create_future()
+        self._hb_fut = fut
+        try:
+            async with self._send_lock:
+                writer = self._writer
+                if writer is None:
+                    return None
+                sn = self._hb_sn
+                self._hb_sn += 1
+                t0 = self._clock()
+                writer.write(encode_uss(INFO_HEARTBEAT, sn, b"", type_byte=self._speak, session=self._session_id))
+                await asyncio.wait_for(writer.drain(), timeout=min(self.timeout, timeout_s))
+            t1 = await asyncio.wait_for(fut, timeout=timeout_s)
+            rtt_ms = max(0.05, (t1 - t0) * 1000.0)
+            self._last_rtt_ms = rtt_ms
+            if self._on_rtt is not None:
+                with contextlib.suppress(Exception):
+                    self._on_rtt(rtt_ms)
+            return rtt_ms
+        except Exception:
+            return None
+        finally:
+            if self._hb_fut is fut:
+                self._hb_fut = None
+
+    async def send_command(self, attr: str, value: Any, *, timeout: float | None = None) -> dict[str, Any]:
+        """Send an EPP control write over the live TCP session, falling back if disconnected."""
+        epp = encode_lhpa200_command(attr, value)
+        op_timeout = max(0.3, float(self.timeout if timeout is None else timeout))
+        async with self._cmd_lock:
+            if not self._connected or self._writer is None:
+                attrs, kv = await uss_set_property(
+                    self.host,
+                    self._resolved_did,
+                    self.local_key,
+                    attr,
+                    value,
+                    port=self.port,
+                    timeout=op_timeout,
+                    expected_version=self.expected_version,
+                )
+                self._localkey_version = kv
+                self._attrs.update(attrs)
+                return dict(attrs)
+
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+            self._cmd_fut = fut
+            try:
+                await self._send_biz_epp(epp)
+                attrs = await asyncio.wait_for(fut, timeout=op_timeout)
+                return attrs or {attr: value}
+            finally:
+                if self._cmd_fut is fut:
+                    self._cmd_fut = None
+
+    async def _query_4d01(self) -> bool:
+        fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._biz_waiters.append(fut)
+        try:
+            await self._send_biz_epp(build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL))
+            await asyncio.wait_for(fut, timeout=min(self.timeout, 4.0))
+            return True
+        except TimeoutError:
+            return False
+        finally:
+            if fut in self._biz_waiters:
+                self._biz_waiters.remove(fut)
+
+    async def _keepalive_loop(self, initial_ev: asyncio.Event) -> None:
+        try:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(initial_ev.wait(), timeout=0.5)
+            if not initial_ev.is_set() and not self._stopped and self._writer is not None:
+                await self._query_4d01()
+            await self.probe_heartbeat(timeout_s=min(self.timeout, 1.5))
+
+            while not self._stopped and self._writer is not None:
+                await asyncio.sleep(self.keepalive_s)
+                if self._stopped or self._writer is None:
+                    break
+                # 4D01 refreshes all attributes and resets the module's 17s INFO_BIZ watchdog.
+                await self._query_4d01()
+                if self._clock() - self._last_rx_at > self.keepalive_s + max(self.timeout, 6.0):
+                    await self._close_writer()
+                    break
+                await self.probe_heartbeat(timeout_s=min(self.timeout, 1.5))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await self._close_writer()
+
+    async def _read_loop(self, reader: asyncio.StreamReader, buf: bytearray, initial_ev: asyncio.Event) -> None:
+        while not self._stopped:
+            while buf:
+                try:
+                    msg, consumed = decode_uss(bytes(buf))
+                except HaierProtocolError as err:
+                    if "incomplete" in str(err):
+                        break
+                    raise
+                del buf[:consumed]
+                self._last_rx_at = self._clock()
+                if msg.info_type == INFO_HEARTBEAT_RESP:
+                    if self._hb_fut is not None and not self._hb_fut.done():
+                        self._hb_fut.set_result(self._last_rx_at)
+                    continue
+                if msg.info_type != INFO_BIZ or len(msg.payload) < 48:
+                    continue
+                _, body = biz_decrypt(msg.payload, self.local_key)
+                self._notify_biz_waiters()
+                parts = _epp_frame_parts(body)
+                if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
+                    if self._cmd_fut is not None and not self._cmd_fut.done():
+                        self._cmd_fut.set_exception(
+                            HaierProtocolError("haier appliance refused outbound command")
+                        )
+                    continue
+                decoded = decode_lhpa200_status(body)
+                if decoded is not None:
+                    ft = parts[0] if parts is not None else 0
+                    self._attrs.update(decoded)
+                    self._ready_ev.set()
+                    initial_ev.set()
+                    if self._on_status is not None:
+                        with contextlib.suppress(Exception):
+                            self._on_status(dict(decoded), ft)
+                    if self._cmd_fut is not None and not self._cmd_fut.done() and (ft == 0x02 or ft != 0x06):
+                        self._cmd_fut.set_result(dict(decoded))
+
+            chunk = await reader.read(4096)
+            if not chunk:
+                raise HaierProtocolError("haier uSS peer closed connection")
+            buf.extend(chunk)
+            if len(buf) > _MAX_USS_BUF:
+                raise HaierProtocolError("uSS receive buffer exceeded limit")
+
+    async def _supervisor(self) -> None:
+        backoff = 1.0
+        try:
+            while not self._stopped:
+                err_out: Exception | None = None
+                try:
+                    if not self._resolved_did:
+                        uinfo = await async_udiscovery_query(self.host, timeout=min(self.timeout, 2.0))
+                        if uinfo is not None and uinfo.device_id:
+                            self._resolved_did = uinfo.device_id.replace(":", "").strip().upper()
+                    if not self._resolved_did:
+                        raise HaierProtocolError("haier uSS requires mac/device_id (UDISCOVERY returned none)")
+                    if not self.local_key or not self.local_key.strip():
+                        raise HaierProtocolError("haier uSS requires localKey")
+
+                    reader, writer = await asyncio.wait_for(
+                        asyncio.open_connection(self.host, self.port), timeout=self.timeout
+                    )
+                    _enable_tcp_nodelay(writer)
+                    buf = bytearray()
+                    self._writer = writer
+                    self._reader = reader
+
+                    await self._send_raw(hello_frame(self._resolved_did, sn=1))
+                    resp = await _read_uss_until(reader, buf, self.timeout, expect_type=INFO_HELLO_RESP)
+                    session, kv = parse_hello_resp(resp, expected_version=self.expected_version)
+                    speak = resp.type_byte or TYPE_BYTE_V2
+
+                    await self._send_raw(encode_uss(INFO_HELLO_DONE, 2, b"", type_byte=speak, session=session))
+                    done = await _read_uss_until(reader, buf, self.timeout, expect_type=INFO_HELLO_DONE_RESP)
+                    _, done_body = biz_decrypt(done.payload, self.local_key)
+                    if len(done_body) < 4:
+                        raise HaierProtocolError("uSS HELLO_DONE_RESP missing session sequence base")
+                    (biz_sn,) = struct.unpack_from(">I", done_body, 0)
+
+                    self._session_id = session
+                    self._speak = speak
+                    self._biz_sn = biz_sn
+                    self._op_counter = 1
+                    self._hb_sn = 3
+                    self._localkey_version = kv
+                    self._last_rx_at = self._clock()
+                    self._last_error = None
+                    backoff = 1.0
+                    self._connected = True
+                    self._emit_state(True, None)
+
+                    initial_ev = asyncio.Event()
+                    self._ka_task = asyncio.create_task(
+                        self._keepalive_loop(initial_ev), name=f"haier_uss_ka:{self.host}"
+                    )
+                    await self._read_loop(reader, buf, initial_ev)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    err_out = err
+                    self._last_error = err
+                finally:
+                    if self._ka_task is not None and not self._ka_task.done():
+                        self._ka_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await self._ka_task
+                    self._ka_task = None
+                    self._fail_waiters(err_out or HaierProtocolError("haier uSS session disconnected"))
+                    await self._close_writer()
+                    was_up = self._connected
+                    self._connected = False
+                    if was_up or err_out is not None:
+                        self._emit_state(False, err_out)
+
+                if self._stopped:
+                    break
+                msg = str(err_out or "")
+                delay = 30.0 if isinstance(err_out, LocalKeyRotatedError) or "localKey" in msg or "rejected handshake" in msg else backoff
+                backoff = min(30.0, max(1.0, backoff * 2.0))
+                await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            raise
 
 
 def _mqtt_field(text: str) -> bytes:
@@ -886,10 +1283,13 @@ __all__ = [
     "EPP_RPT_STATUS",
     "FLAG_BIZ_ENCRYPTED",
     "INFO_BIZ",
+    "INFO_HEARTBEAT",
+    "INFO_HEARTBEAT_RESP",
     "INFO_HELLO",
     "INFO_HELLO_DONE",
     "INFO_HELLO_DONE_RESP",
     "INFO_HELLO_RESP",
+    "HaierUssSession",
     "LocalKeyRotatedError",
     "MODE_EPP_TO_NAME",
     "MODE_NAME_TO_EPP",
