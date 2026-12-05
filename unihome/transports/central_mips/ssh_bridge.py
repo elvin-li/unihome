@@ -246,13 +246,15 @@ def _pick_free_loopback_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _make_askpass(password: str) -> tuple[str, dict[str, str]]:
+def _make_askpass(password: str, holder: list[str] | None = None) -> tuple[str, dict[str, str]]:
     """Create an ephemeral SSH_ASKPASS script that reads the password from a 0600 file.
 
     The password is never in ``ssh``'s environment (readable through ``/proc/<pid>/environ``
     by the same uid for the whole tunnel lifetime). It sits in ``<script>.pw`` (mode 0600), which
     ``_remove_askpass`` deletes as soon as authentication is over."""
     fd, path = tempfile.mkstemp(prefix="uh-askpass-")
+    if holder is not None:
+        holder.append(path)
     pw_path = path + ".pw"
     try:
         try:
@@ -361,12 +363,12 @@ async def probe_central_ssh(
         else False
     )
     argv = _base_ssh_argv(cfg) + [f"{cfg.user}@{cfg.host}", _PROBE_CMD]
-    askpass_path: str | None = None
+    askpass_holder: list[str] = []
     env: dict[str, str] | None = None
     legacy = False
     try:
         if cfg.password:
-            askpass_path, env = await asyncio.to_thread(_make_askpass, cfg.password)
+            _, env = await asyncio.to_thread(_make_askpass, cfg.password, askpass_holder)
         rc, out, err = await runner(argv, env, cfg.connect_timeout + 4.0)
         if rc != 0 and needs_legacy_rsa(err):
             # Old dropbear hub: retry once with ssh-rsa re-enabled.
@@ -398,8 +400,8 @@ async def probe_central_ssh(
             )
         return CentralSshProbe(reachable=False, host=cfg.host, error=f"SSH error: {type(exc).__name__}")
     finally:
-        if askpass_path:
-            await asyncio.to_thread(_remove_askpass, askpass_path)
+        if askpass_holder:
+            await asyncio.to_thread(_remove_askpass, askpass_holder[0])
     if rc != 0:
         if lan_open:
             return CentralSshProbe(
@@ -533,10 +535,12 @@ class CentralSshBridge:
             )
 
         local_port = _pick_free_loopback_port() if mode != "lan_direct" else 0
+        askpass_holder: list[str] = []
         env: dict[str, str] | None = None
-        if cfg.password:
-            self._askpass, env = await asyncio.to_thread(_make_askpass, cfg.password)
         try:
+            if cfg.password:
+                _, env = await asyncio.to_thread(_make_askpass, cfg.password, askpass_holder)
+                self._askpass = askpass_holder[0]
             legacy = self._legacy_rsa
             while True:
                 argv, target_host, target_port = build_argv(legacy)
@@ -551,12 +555,15 @@ class CentralSshBridge:
                     self._legacy_rsa = True
                     await self._kill_proc()
         except BaseException:
+            if askpass_holder and not self._askpass:
+                self._askpass = askpass_holder[0]
             await self.stop()
             raise
         finally:
-            if self._askpass:
-                await asyncio.to_thread(_remove_askpass, self._askpass)
-                self._askpass = None
+            ap = self._askpass or (askpass_holder[0] if askpass_holder else None)
+            self._askpass = None
+            if ap:
+                await asyncio.to_thread(_remove_askpass, ap)
         self.endpoint = (target_host, target_port)
         _LOG.info(
             "central_ssh fast-link ready (%s -> %s:%d, tls=%s)",

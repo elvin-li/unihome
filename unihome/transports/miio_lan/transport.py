@@ -94,6 +94,7 @@ class _Dev:
     legacy: bool | None = None   # None = unknown, True = use get_prop
     legacy_map: dict[tuple[int, int], str] = field(default_factory=dict)
     legacy_rules: dict[tuple[int, int], Any] = field(default_factory=dict)   # miio2miot (PARITY P1-8)
+    action_rules: dict[tuple[int, int], Any] = field(default_factory=dict)   # miio2miot action.* rules
     parallel_ok: bool = True     # False after a parallel batched get timed out (perf H5)
     # LAN push (P1-4)
     subscribed: bool = False
@@ -356,7 +357,7 @@ class MiioLanTransport(Transport):
                 explicit_map = _legacy_map(info)
                 if explicit_map:
                     existing.legacy_map = explicit_map
-                elif not existing.legacy_map and not existing.is_roborock and info.model:
+                if (not existing.legacy_map or not existing.action_rules) and info.model:
                     self._populate_legacy_map(existing)
                 if self.subscribe and info.did not in self._excluded and (
                     existing.ka_task is None or existing.ka_task.done()
@@ -373,7 +374,7 @@ class MiioLanTransport(Transport):
                    legacy=True if info.extra.get("miio_legacy") else None,
                    legacy_map=_legacy_map(info),
                    is_roborock=is_roborock_miio(info.model))
-        if not dev.legacy_map and not dev.is_roborock and info.model:
+        if (not dev.legacy_map or not dev.action_rules) and info.model:
             self._populate_legacy_map(dev)
         self._devs[info.did] = dev
         self._by_addr.setdefault(addr, []).append(dev)
@@ -422,16 +423,22 @@ class MiioLanTransport(Transport):
         if miio2miot._data.cache_info().currsize > 0:
             mm = miio2miot.for_model(dev.info.model)
             if mm is not None:
-                dev.legacy_rules = dict(mm.rules)
-                dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+                if not dev.legacy_map and not dev.is_roborock and mm.rules:
+                    dev.legacy_rules = dict(mm.rules)
+                    dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+                if not dev.action_rules and mm.actions:
+                    dev.action_rules = dict(mm.actions)
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             mm = miio2miot.for_model(dev.info.model)
             if mm is not None:
-                dev.legacy_rules = dict(mm.rules)
-                dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+                if not dev.legacy_map and not dev.is_roborock and mm.rules:
+                    dev.legacy_rules = dict(mm.rules)
+                    dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+                if not dev.action_rules and mm.actions:
+                    dev.action_rules = dict(mm.actions)
             return
         if dev.map_task is None or dev.map_task.done():
             dev.map_task = loop.create_task(self._apply_miio2miot(dev))
@@ -441,9 +448,12 @@ class MiioLanTransport(Transport):
 
         try:
             mm = await asyncio.to_thread(miio2miot.for_model, dev.info.model)
-            if mm is not None and not dev.legacy_map and not dev.is_roborock:
-                dev.legacy_rules = dict(mm.rules)
-                dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+            if mm is not None:
+                if not dev.legacy_map and not dev.is_roborock and mm.rules:
+                    dev.legacy_rules = dict(mm.rules)
+                    dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
+                if not dev.action_rules and mm.actions:
+                    dev.action_rules = dict(mm.actions)
         finally:
             dev.map_task = None
 
@@ -1214,6 +1224,20 @@ class MiioLanTransport(Transport):
             ci += 1
         return out
 
+    @staticmethod
+    def _looks_legacy_unsupported_result(result: Any) -> bool:
+        if result is None:
+            return True
+        if isinstance(result, dict):
+            code = result.get("code")
+            return type(code) is int and code in METHOD_NOT_FOUND
+        if isinstance(result, list) and result:
+            if all(isinstance(x, dict) and type(x.get("code")) is int and x.get("code") in METHOD_NOT_FOUND for x in result):
+                return True
+            if result == ["unknown_method"]:
+                return True
+        return False
+
     async def _get_chunk_list(self, dev: _Dev, chunk: list[PropKey]) -> list[PropValue] | None:
         """One ``get_properties`` packet; None means the device turned out to be legacy."""
         legacy_probe = dev.legacy is None and (bool(dev.legacy_map) or dev.is_roborock)
@@ -1224,7 +1248,7 @@ class MiioLanTransport(Transport):
                 if legacy_probe:
                     dev.legacy = True
                     return None
-                if exc.code == -32601 and not dev.legacy_map and not dev.is_roborock:
+                if not dev.legacy_map and not dev.is_roborock:
                     raise _MiioNotSupported(exc.code, str(exc)) from exc
             raise
         except TransportError:
@@ -1232,6 +1256,9 @@ class MiioLanTransport(Transport):
                 dev.legacy = True
                 return None
             raise
+        if legacy_probe and self._looks_legacy_unsupported_result(result):
+            dev.legacy = True
+            return None
         if legacy_probe:
             self._mark(dev, True)
         dev.legacy = False
@@ -1370,7 +1397,13 @@ class MiioLanTransport(Transport):
                 res.append(PropValue(key=v.key, value=v.value, code=getattr(exc, "code", None) or -1,
                                      source=self.kind))
                 continue
-            ok = result == "ok" or (isinstance(result, list) and result[:1] == ["ok"]) or result == 0
+            ok = (
+                result == "ok"
+                or (isinstance(result, list) and result[:1] in (["ok"], [0]))
+                or (type(result) is int and result == 0)
+                or result is True
+                or (isinstance(result, dict) and type(result.get("code")) is int and is_write_ok(result["code"]))
+            )
             res.append(PropValue(key=v.key, value=v.value, code=0 if ok else -1, source=self.kind))
         return res
 
@@ -1424,9 +1457,12 @@ class MiioLanTransport(Transport):
                         if dev.legacy is None and (dev.legacy_rules or dev.is_roborock):
                             dev.legacy = True          # first contact was a write: learn it here
                             return await (self._set_roborock(dev, vals) if dev.is_roborock else self._set_legacy(dev, vals))
-                        if exc.code == -32601 and not dev.legacy_map and not dev.is_roborock:
+                        if not dev.legacy_map and not dev.is_roborock:
                             raise _MiioNotSupported(exc.code, str(exc)) from exc
                     raise
+                if i == 0 and dev.legacy is None and (dev.legacy_rules or dev.is_roborock) and self._looks_legacy_unsupported_result(result):
+                    dev.legacy = True
+                    return await (self._set_roborock(dev, vals) if dev.is_roborock else self._set_legacy(dev, vals))
                 got = self._match(dev, [v.key for v in chunk], result, with_value=False)
                 for v in chunk:
                     pv = got[v.key]
@@ -1452,7 +1488,22 @@ class MiioLanTransport(Transport):
     async def _call_roborock_action(self, dev: _Dev, call: ActionCall) -> dict:
         plan = encode_roborock_action(call)
         if plan is None:
+            rule = dev.action_rules.get((call.siid, call.aiid))
+            plan = rule.encode(call.params) if rule is not None else None
+        if plan is None:
             raise NotSupported(f"miio {call.did}: unsupported roborock action {call.siid}.{call.aiid}")
+        method, params = plan
+        try:
+            result = await self._request(dev, method, params, retry=False)
+        except MiioError as exc:
+            _raise_mapped_action_error(call.did, exc)
+        return _normalize_action_result(call.did, result)
+
+    async def _call_legacy_action(self, dev: _Dev, call: ActionCall) -> dict:
+        rule = dev.action_rules.get((call.siid, call.aiid))
+        plan = rule.encode(call.params) if rule is not None else None
+        if plan is None:
+            raise NotSupported(f"miio {call.did}: unsupported legacy action {call.siid}.{call.aiid}")
         method, params = plan
         try:
             result = await self._request(dev, method, params, retry=False)
@@ -1462,23 +1513,35 @@ class MiioLanTransport(Transport):
 
     async def call_action(self, call: ActionCall) -> dict:
         dev, child = self._resolve_target(call.did)
-        if child is None and dev.is_roborock and dev.legacy:
-            return await self._call_roborock_action(dev, call)
+        if child is None and dev.map_task is not None:
+            await self._ensure_legacy_map(dev)
+        if child is None and dev.legacy:
+            if dev.is_roborock:
+                return await self._call_roborock_action(dev, call)
+            return await self._call_legacy_action(dev, call)
         params = {"did": call.did, "siid": call.siid, "aiid": call.aiid, "in": list(call.params)}
         try:
             result = await self._request(dev, "action", params, retry=False)
         except MiioError as exc:
-            if child is None and exc.code in METHOD_NOT_FOUND and dev.is_roborock and dev.legacy is None:
-                dev.legacy = True
-                return await self._call_roborock_action(dev, call)
+            if child is None and exc.code in METHOD_NOT_FOUND and dev.legacy is None:
+                if dev.is_roborock:
+                    dev.legacy = True
+                    return await self._call_roborock_action(dev, call)
+                if dev.action_rules or dev.legacy_rules:
+                    dev.legacy = True
+                    return await self._call_legacy_action(dev, call)
+            if child is None and exc.code in METHOD_NOT_FOUND and not dev.legacy_map and not dev.is_roborock:
+                raise NotSupported(f"miio {call.did}: action unsupported ({exc.code})") from exc
             if child is not None and exc.code in _CHILD_UNSUPPORTED_CODES:
                 raise self._park_child_unsupported(child, dev, str(exc)) from exc
             _raise_mapped_action_error(call.did, exc)
-        if isinstance(result, dict):
-            code = result.get("code")
-            if child is None and code in METHOD_NOT_FOUND and dev.is_roborock and dev.legacy is None:
+        if child is None and dev.legacy is None and self._looks_legacy_unsupported_result(result):
+            if dev.is_roborock:
                 dev.legacy = True
                 return await self._call_roborock_action(dev, call)
+            if dev.action_rules or dev.legacy_rules:
+                dev.legacy = True
+                return await self._call_legacy_action(dev, call)
         return _normalize_action_result(call.did, result)
 
 

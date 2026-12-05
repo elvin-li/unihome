@@ -304,7 +304,30 @@ class MinaClient:
             "message": json.dumps(message, ensure_ascii=False),
             "requestId": "app_ios_" + _rand_id(30)})
         inner = body.get("data")
-        return not isinstance(inner, dict) or inner.get("code", 0) == 0
+        if isinstance(inner, str):
+            try:
+                parsed = json.loads(inner)
+                if isinstance(parsed, dict):
+                    inner = parsed
+            except ValueError:
+                pass
+        if isinstance(inner, dict):
+            code = inner.get("code", 0)
+            if isinstance(code, bool) or code != 0:
+                return False
+            info = inner.get("info")
+            if isinstance(info, str):
+                try:
+                    parsed_info = json.loads(info)
+                    if isinstance(parsed_info, dict):
+                        info = parsed_info
+                except ValueError:
+                    info = None
+            if isinstance(info, dict):
+                icode = info.get("code", 0)
+                if isinstance(icode, bool) or icode != 0:
+                    return False
+        return True
 
     async def pause(self, dev: MinaDevice) -> bool:
         return await self.ubus(dev, "player_play_operation", "mediaplayer",

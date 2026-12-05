@@ -23,6 +23,11 @@ from unihome.core.types import Event, PropKey, PropValue, TransportKind
 from unihome.net.jsonwire import dumps_bytes, loads_object
 
 MGL03_MODELS: tuple[str, ...] = ("lumi.gateway.mgl03",)
+GATEWAY_MODEL_PREFIXES: tuple[str, ...] = (
+    "lumi.gateway.",
+    "xiaomi.gateway.",
+    "aqara.hub.",
+)
 
 ALARM_MODES: dict[int, str] = {
     0: "disarmed",
@@ -42,6 +47,14 @@ def is_mgl03(model: str | None) -> bool:
     """True when ``model`` is the Xiaomi Multimode Gateway 1 (``lumi.gateway.mgl03``)."""
     m = (model or "").strip().lower()
     return any(m == prefix or m.startswith(prefix + ".") for prefix in MGL03_MODELS)
+
+
+def is_gateway_model(model: str | None) -> bool:
+    """True for rooted Xiaomi/Aqara gateway models speaking local miIO/central MQTT."""
+    m = (model or "").strip().lower()
+    if not m:
+        return False
+    return is_mgl03(m) or m == "lumi.gateway" or m.startswith(GATEWAY_MODEL_PREFIXES)
 
 
 def mgl03_entities() -> list[EntityDesc]:

@@ -46,7 +46,10 @@ def _to_number(prop: SpecProperty, v: Any) -> float:
     if isinstance(v, bool):
         return float(v)
     if isinstance(v, (int, float)):
-        f = float(v)
+        try:
+            f = float(v)
+        except OverflowError:
+            raise SpecValueError(f"{_where(prop)}: overflow: {v!r}") from None
     elif isinstance(v, str):
         try:
             f = float(v.strip())
@@ -86,7 +89,7 @@ def _from_list(prop: SpecProperty, v: Any) -> Any:
             raise SpecValueError(f"{_where(prop)}: not an integer: {v!r}")
         cand: Any = int(f)
     else:
-        cand = v
+        cand = v if (prop.format != "string" or isinstance(v, str)) else str(v)
     if cand not in values:
         raise SpecValueError(f"{_where(prop)}: {v!r} not in value-list {values}")
     return cand
@@ -136,7 +139,7 @@ def coerce_value(prop: SpecProperty, value: Any, *, clamp: bool = False) -> Any:
                         f"{_where(prop)}: {value!r} outside [{rng.min:g}, {rng.max:g}]"
                     )
                 f = min(max(f, rng.min), rng.max)
-            if rng.step:
+            if rng.step and rng.step > 0:
                 n = (f - rng.min) / rng.step
                 if abs(n - round(n)) > 1e-6:
                     if not clamp and fmt != "float":
@@ -202,6 +205,51 @@ def decode_value(prop: SpecProperty, value: Any) -> Any:
 
         return apply_transform(t, out)
     return out
+
+
+def safe_float(v: Any) -> float | None:
+    """Convert *v* to a finite float, returning ``None`` for bools or invalid values."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        try:
+            f = float(v)
+        except OverflowError:
+            return None
+        return f if math.isfinite(f) else None
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        try:
+            f = float(s)
+        except ValueError:
+            return None
+        return f if math.isfinite(f) else None
+    return None
+
+
+def safe_bool(v: Any) -> bool | None:
+    """Convert *v* to a bool, handling numeric 0/1 and common on/off/true/false strings."""
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        try:
+            f = float(v)
+        except OverflowError:
+            return None
+        if not math.isfinite(f):
+            return None
+        return f != 0.0
+    if isinstance(v, str):
+        low = v.strip().lower()
+        if low in _TRUE:
+            return True
+        if low in _FALSE or low in ("", "disabled", "disable"):
+            return False
+    return bool(v)
 
 
 def _decode(prop: SpecProperty, value: Any) -> Any:

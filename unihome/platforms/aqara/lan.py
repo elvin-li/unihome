@@ -259,7 +259,10 @@ class AqaraLanTransport(Transport):
         for did, vs in by_did.items():
             dev = self.devices.get(did)
             msg = self.converter.encode_set(did, vs, device=dev)
-            key = lan_key(self.config.password, self.token)
+            try:
+                key = lan_key(self.config.password, self.token)
+            except ValueError as exc:
+                raise NotSupported(f"aqara lan: {exc}") from exc
             if self.config.proto == "2":
                 frame = {"cmd": "write", "sid": msg["sid"], "key": key, "params": msg["params"]}
             else:
@@ -272,12 +275,18 @@ class AqaraLanTransport(Transport):
             reply = await self._request(frame, ack_cmd, msg["sid"])
             attrs = lan_attrs(reply)
             err = attrs.get("error") or reply.get("error")
+            decoded_props, _ = self.converter.decode(reply, device=dev) if not err else ([], [])
+            decoded_by_key = {(p.key.did, p.key.siid, p.key.piid): p for p in decoded_props}
             for v in vs:
                 tup = (v.key.did, v.key.siid, v.key.piid)
                 if err:
                     out[tup] = PropValue(key=v.key, value=v.value, code=-1, source=self.kind)
                 else:
-                    out[tup] = self.cache.get(tup) or PropValue(key=v.key, value=v.value, source=self.kind)
+                    pv = decoded_by_key.get(tup)
+                    if pv is None:
+                        pv = PropValue(key=v.key, value=v.value, code=0, source=self.kind)
+                        self.cache[tup] = pv
+                    out[tup] = pv
         return [out[(v.key.did, v.key.siid, v.key.piid)] for v in values]
 
     async def call_action(self, call: ActionCall) -> dict:

@@ -78,6 +78,40 @@ def _catalog_kind(model: str | None) -> str:
     return kind
 
 
+def _wireless_switch_siid_map(model_low: str, has_urn: bool) -> dict[tuple[int, int], int]:
+    """Map legacy lumi button ``(siid, eiid)`` keys to MIoT-Spec-V2 ``switch-sensor`` siids."""
+    from .converters import catalog as _cat
+
+    out: dict[tuple[int, int], int] = {}
+    if model_low.startswith(("lumi.sensor_switch", "lumi.remote.b1")) or (
+        has_urn and model_low.startswith("lumi.sensor_86sw1")
+    ):
+        k = _cat.lumi_key("13.1.85")
+        if k is not None:
+            out[k] = 2
+        return out
+    if not has_urn:
+        return out
+    if model_low.startswith(("lumi.sensor_86sw2", "lumi.remote.b286acn")):
+        pairs: tuple[tuple[str, int], ...] = (("13.1.85", 2), ("13.2.85", 3), ("13.5.85", 4))
+    elif model_low.startswith("lumi.remote.b286opcn01"):
+        pairs = (("13.1.85", 2), ("13.2.85", 3))
+    elif model_low.startswith("lumi.remote.b486opcn01"):
+        pairs = (("13.1.85", 2), ("13.2.85", 3), ("13.3.85", 4), ("13.4.85", 5))
+    elif model_low.startswith("lumi.remote.b686opcn01"):
+        pairs = (
+            ("13.1.85", 2), ("13.2.85", 3), ("13.3.85", 4),
+            ("13.4.85", 5), ("13.6.85", 6), ("13.7.85", 7),
+        )
+    else:
+        return out
+    for res_name, siid in pairs:
+        k = _cat.lumi_key(res_name)
+        if k is not None:
+            out[k] = siid
+    return out
+
+
 @dataclass(slots=True)
 class GatewayRootConfig:
     host: str = "127.0.0.1"
@@ -190,7 +224,10 @@ class MqttBridge:
     async def _open(self) -> None:
         await self.client.connect()
         try:
-            await self.client.subscribe(list(self.config.subscribe_topics))
+            topics = list(self.config.subscribe_topics)
+            if self.config.subscribe_topics == DEFAULT_SUB_TOPICS and "central/report" not in topics:
+                topics.append("central/report")
+            await self.client.subscribe(topics)
         except BaseException:
             try:
                 await self.client.disconnect()
@@ -307,7 +344,11 @@ class MqttBridge:
                 or topic.startswith("zigbee")
             ):
                 self._handle_zigbee(payload)
-            elif topic.endswith("miio/report") or "miio" in topic:
+            elif (
+                topic.endswith(("miio/report", "central/report"))
+                or "miio" in topic
+                or topic.startswith("central/")
+            ):
                 self._handle_miio(payload, topic=topic)
         except Exception:  # a bad frame must never kill the reader loop
             _LOG.exception("bridge failed to handle message on %s", topic)
@@ -386,24 +427,29 @@ class MqttBridge:
                             self._touch(raw_did)
         dev = self.devices.get(raw_did) if isinstance(raw_did, str) else None
         model = (dev.model or None) if dev is not None else None
+        m_low = (model or "").strip().lower()
         motion_lumi = _cat.lumi_key("3.1.85")
         illum_lumi = _cat.lumi_key("0.3.85")
         batt_lumi = _cat.lumi_key("8.0.2008")
+        switch_lumi = _cat.lumi_key("13.1.85")
         is_miot_motion = bool(
             dev is not None
             and (
-                (model or "") == "lumi.sensor_motion.v2"
+                m_low == "lumi.sensor_motion.v2"
                 or (
                     dev.urn
-                    and (model or "").startswith(("lumi.sensor_motion", "lumi.motion."))
+                    and m_low.startswith(("lumi.sensor_motion", "lumi.motion."))
                 )
             )
         )
         is_miot_magnet = bool(
             dev is not None
             and dev.urn
-            and (model or "").startswith(("lumi.sensor_magnet", "lumi.magnet."))
+            and m_low.startswith(("lumi.sensor_magnet", "lumi.magnet."))
         )
+        is_miot_wleak = bool(dev is not None and dev.urn and m_low.startswith("lumi.sensor_wleak"))
+        is_miot_smoke = bool(dev is not None and dev.urn and m_low.startswith("lumi.sensor_smoke"))
+        cmd = raw.get("cmd") if isinstance(raw, dict) else None
         rev_miot: dict[tuple[int, int], list[tuple[int, int, str]]] = {}
         if dev is not None and dev.urn:
             for (m_siid, m_piid), (res_name, mode) in zigbee_conv.lumi_miot_prop_map(model).items():
@@ -413,6 +459,7 @@ class MqttBridge:
         for pv in zigbee_conv.decode_report(decoded, res_map=self.config.res_map, model=model):
             if pv.key.did in self._excluded:
                 continue
+            prev_wleak = self.cache.get((pv.key.did, 2, 1)) if is_miot_wleak else None
             self._emit_prop(pv)
             if is_miot_motion:
                 tup = (pv.key.siid, pv.key.piid)
@@ -439,21 +486,33 @@ class MqttBridge:
                         zigbee_conv.decode_miot_lumi_val(mode, pv.value),
                         source=pv.source,
                     ))
-        switch_lumi = _cat.lumi_key("13.1.85")
-        is_single_switch = (model or "").startswith(("lumi.sensor_switch", "lumi.remote.b1"))
+            if is_miot_wleak and motion_lumi is not None and (pv.key.siid, pv.key.piid) == motion_lumi and pv.value is not None:
+                if pv.value:
+                    self._emit_event(Event(did=pv.key.did, siid=2, eiid=1, source=pv.source), channel="zigbee")
+                elif cmd != "heartbeat" or prev_wleak is None or bool(prev_wleak.value):
+                    self._emit_event(Event(did=pv.key.did, siid=2, eiid=2, source=pv.source), channel="zigbee")
+            elif is_miot_smoke and switch_lumi is not None and (pv.key.siid, pv.key.piid) == switch_lumi and pv.value:
+                self._emit_event(Event(did=pv.key.did, siid=2, eiid=1, source=pv.source), channel="zigbee")
+        switch_siid_map = _wireless_switch_siid_map(m_low, bool(dev is not None and dev.urn))
         _btn_eiid = {"single": 1, "double": 2, "hold": 3}
         for ev in zigbee_conv.decode_event(decoded, res_map=self.config.res_map, model=model):
             self._emit_event(ev, channel="zigbee")
-            if is_single_switch and switch_lumi is not None and (ev.siid, ev.eiid) == switch_lumi:
+            target_siid = switch_siid_map.get((ev.siid, ev.eiid))
+            if target_siid is not None:
                 a0 = ev.args[0] if ev.args and isinstance(ev.args[0], dict) else {}
                 act = a0.get("action")
-                if act in _btn_eiid:
+                act_short = (
+                    act
+                    if act in _btn_eiid
+                    else next((s for s in _btn_eiid if isinstance(act, str) and act.endswith("_" + s)), None)
+                )
+                if act_short is not None:
                     self._emit_event(
                         Event(
                             did=ev.did,
-                            siid=2,
-                            eiid=_btn_eiid[act],
-                            args=[{"value": a0.get("value"), "button_action": act}],
+                            siid=target_siid,
+                            eiid=_btn_eiid[act_short],
+                            args=[{"value": a0.get("value"), "button_action": act_short}],
                             source=ev.source,
                         ),
                         channel="zigbee",
@@ -479,13 +538,53 @@ class MqttBridge:
         self.bus.publish(EVENT, ev)
         return True
 
+    def _handle_miio_sync(self, data: dict[str, Any]) -> bool:
+        """Handle ``_sync.ble_mesh_keep_alive``, ``_sync.ble_keep_alive``, and ``_sync.ble_mesh_offline``."""
+        method = data.get("method")
+        if method not in ("_sync.ble_mesh_keep_alive", "_sync.ble_keep_alive", "_sync.ble_mesh_offline"):
+            return False
+        raw_params = data.get("params")
+        if isinstance(raw_params, list):
+            items: list[Any] = raw_params
+        elif isinstance(raw_params, dict):
+            nested = raw_params.get("list")
+            items = nested if isinstance(nested, list) else ([raw_params] if "did" in raw_params else [])
+        else:
+            items = []
+        is_offline = method == "_sync.ble_mesh_offline"
+        for entry in items:
+            if isinstance(entry, dict):
+                did = entry.get("did")
+                rssi = entry.get("rssi")
+            elif isinstance(entry, str):
+                did = entry
+                rssi = None
+            else:
+                continue
+            if not isinstance(did, str) or not did or did in self._excluded:
+                continue
+            if is_offline:
+                self._mark_offline(did)
+                continue
+            self._touch(did)
+            if isinstance(rssi, (int, float)) and not isinstance(rssi, bool):
+                dev = self.devices.get(did)
+                if dev is not None:
+                    dev.extra["rssi"] = rssi
+        return True
+
     def _handle_miio(self, payload: bytes, *, topic: str = "miio/report") -> None:
+        from unihome.net.jsonwire import loads_object
+
         gw_did = self.config.gateway_did or next(
-            (d.did for d in self.devices.values() if mgl03_conv.is_mgl03(d.model)), None
+            (
+                d.did
+                for d in self.devices.values()
+                if mgl03_conv.is_gateway_model(d.model) or _catalog_kind(d.model) == "gateway"
+            ),
+            None,
         )
         if topic.endswith("command_ack"):
-            from unihome.net.jsonwire import loads_object
-
             data = loads_object(payload)
             req_id = data.get("id") if isinstance(data, dict) else None
             # Only handle miio/command_ack frames matching UniHome's own in-flight miio/command id;
@@ -508,10 +607,15 @@ class MqttBridge:
                         pass
             return
 
-        ble_did, _ = ble_conv._frame(payload)
+        raw_obj = loads_object(payload)
+        if isinstance(raw_obj, dict) and self._handle_miio_sync(raw_obj):
+            return
+
+        src_obj: Any = raw_obj if isinstance(raw_obj, dict) else payload
+        ble_did, _ = ble_conv._frame(src_obj)
         ble_dev = self.devices.get(ble_did) if ble_did else None
         ble_model = (ble_dev.model or None) if ble_dev is not None else None
-        props, events = ble_conv.decode_ble_event(payload, model=ble_model)
+        props, events = ble_conv.decode_ble_event(src_obj, model=ble_model)
         for pv in props:
             if pv.key.did in self._excluded:
                 continue
@@ -519,15 +623,11 @@ class MqttBridge:
         for ev in events:
             self._emit_event(ev, channel="miio")
 
-        from unihome.net.jsonwire import loads_object
-
-        raw_obj = loads_object(payload)
         is_rpc_result = (
             isinstance(raw_obj, dict)
             and "result" in raw_obj
             and raw_obj.get("method") != "properties_changed"
         )
-        src_obj: Any = raw_obj if isinstance(raw_obj, dict) else payload
         for pv in mgl03_conv.decode_miio_props(src_obj, default_did=gw_did):
             if pv.key.did in self._excluded:
                 continue
@@ -540,6 +640,7 @@ class MqttBridge:
     def _mark_offline(self, did: str) -> None:
         if did in self._excluded:
             return
+        self.heard.discard(did)
         dev = self.devices.get(did)
         if dev is None:
             if len(self.devices) >= 4096:
@@ -629,7 +730,11 @@ class GatewayRootTransport(Transport):
             self.health.connected = False
             self.health.state = "connecting"
         gw_did = self.config.gateway_did or next(
-            (d.did for d in self.bridge.devices.values() if mgl03_conv.is_mgl03(d.model)),
+            (
+                d.did
+                for d in self.bridge.devices.values()
+                if mgl03_conv.is_gateway_model(d.model) or _catalog_kind(d.model) == "gateway"
+            ),
             None,
         )
         if gw_did:
@@ -652,7 +757,11 @@ class GatewayRootTransport(Transport):
         """Pair / force pair / parent scan / stop / remove / reboot; a plan unless confirmed."""
         from . import control as ctl
 
-        children = [d for d in self.bridge.devices if d.startswith("lumi.") and d != ctl.GATEWAY_DID]
+        children = [
+            d
+            for d in self.bridge.devices
+            if d.startswith("lumi.") and d != ctl.GATEWAY_DID and d != self.config.gateway_did
+        ]
         p = ctl.plan(action, self.config.host, did=did, seconds=seconds,
                      zigbee_send_topic=self.config.zigbee_send_topic, children=children)
         publish = self.bridge.publish if self.bridge.connected else None
@@ -849,7 +958,7 @@ class GatewayRootTransport(Transport):
 
     def _is_mesh_subdevice(self, did: str) -> bool:
         dev = self.bridge.devices.get(did)
-        if dev is None or mgl03_conv.is_mgl03(dev.model):
+        if dev is None or mgl03_conv.is_gateway_model(dev.model) or _catalog_kind(dev.model) == "gateway":
             return False
         if (dev.protocol or "").strip().lower() in ("mesh", "ble_mesh"):
             return True
@@ -863,7 +972,7 @@ class GatewayRootTransport(Transport):
         if dev is None:
             return False
         m = (dev.model or "").strip().lower()
-        return m.startswith((
+        return m == "lumi.weather" or m.startswith((
             "lumi.sensor_",
             "lumi.weather.",
             "lumi.magnet.",
@@ -886,7 +995,7 @@ class GatewayRootTransport(Transport):
         dev = self.bridge.devices.get(did)
         if dev is None:
             return False
-        if mgl03_conv.is_mgl03(dev.model):
+        if mgl03_conv.is_gateway_model(dev.model) or _catalog_kind(dev.model) == "gateway":
             return True
         if self._is_mesh_subdevice(did):
             return True

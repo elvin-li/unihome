@@ -13,11 +13,12 @@ from homeassistant.components.light import (
     LightEntityFeature,
 )
 
+from unihome.core.values import safe_bool, safe_float
+
 from ._platform_helpers import (
     const_role_method,
     linear_scale,
     make_platform_setup,
-    role_bool_prop,
     role_describe_prop,
     role_vlist_prop,
 )
@@ -25,7 +26,10 @@ from .entity import UniHomeEntity, role_ref
 
 
 def to_ha_brightness(v: Any, lo: float, hi: float) -> int | None:
-    scaled = linear_scale(v, lo, hi, 1.0, 255.0, degenerate=255.0)
+    fv = safe_float(v)
+    if fv is None:
+        return None
+    scaled = linear_scale(fv, lo, hi, 1.0, 255.0, degenerate=255.0)
     return None if scaled is None else round(scaled)
 
 
@@ -38,16 +42,36 @@ def from_ha_brightness(b: int, lo: float, hi: float) -> int:
 
 
 def int_to_rgb(v: Any) -> tuple[int, int, int] | None:
-    if isinstance(v, (tuple, list)) and len(v) == 3:
-        try:
-            r, g, b = (max(0, min(255, int(c))) for c in v)
-            return r, g, b
-        except (TypeError, ValueError):
-            return None
-    try:
-        n = int(v)
-    except (TypeError, ValueError):
+    if isinstance(v, bool) or v is None:
         return None
+    if isinstance(v, (tuple, list)) and len(v) == 3:
+        out = []
+        for c in v:
+            fc = safe_float(c)
+            if fc is None:
+                return None
+            out.append(max(0, min(255, round(fc))))
+        return out[0], out[1], out[2]
+    if isinstance(v, str):
+        s = v.strip()
+        if s.startswith("#") and len(s) == 7:
+            try:
+                n = int(s[1:], 16)
+            except ValueError:
+                return None
+            return (n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF
+        if s.lower().startswith("0x"):
+            try:
+                n = int(s, 16)
+            except ValueError:
+                return None
+            if n < 0:
+                return None
+            return (n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF
+    fn = safe_float(v)
+    if fn is None or fn < 0:
+        return None
+    n = int(fn)
     return (n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF
 
 
@@ -60,11 +84,12 @@ class UniHomeLight(UniHomeEntity, LightEntity):
     _b_range: tuple[float, float] = (1.0, 100.0)
     _last_mode: ColorMode = ColorMode.ONOFF
     _ct_mired: bool = False
+    _ct_percent: bool = False
     _ct_mired_range: tuple[int, int] = (153, 500)
+    _ct_raw_range: tuple[float, float] = (0.0, 100.0)
     _attr_min_color_temp_kelvin: int = 2700
     _attr_max_color_temp_kelvin: int = 6500
 
-    is_on = role_bool_prop("on")
     effect_list = role_vlist_prop("mode")
     effect = role_describe_prop("mode")
     async_turn_off = const_role_method("on", False)
@@ -73,6 +98,8 @@ class UniHomeLight(UniHomeEntity, LightEntity):
         super().__init__(rt, info, desc, use_device_name)
         o = self.desc_opts
         self._b_range = tuple(o.get("brightness_range") or (1, 100))
+        self._ct_mired = False
+        self._ct_percent = False
         modes: set[ColorMode] = set()
         if self.has("color"):
             modes.add(ColorMode.RGB)
@@ -86,8 +113,15 @@ class UniHomeLight(UniHomeEntity, LightEntity):
                 spec = spec_for(self.did) if callable(spec_for) else None
                 prop = spec.prop(*ref) if (spec is not None and ref is not None) else None
                 unit = str(getattr(prop, "unit", "") or "").strip().lower()
-            lo, hi = int(ct[0]), int(ct[1])
-            if unit in ("mired", "mireds") or hi <= 1000:
+            lo_f = safe_float(ct[0])
+            hi_f = safe_float(ct[1])
+            lo, hi = (int(round(lo_f)), int(round(hi_f))) if lo_f is not None and hi_f is not None else (2700, 6500)
+            if unit in ("percentage", "%") or (unit not in ("mired", "mireds") and lo < 50 and hi <= 200):
+                self._ct_percent = True
+                self._ct_raw_range = (float(lo), float(max(lo + 1, hi)))
+                self._attr_min_color_temp_kelvin = 2700
+                self._attr_max_color_temp_kelvin = 6500
+            elif unit in ("mired", "mireds") or hi <= 1000:
                 self._ct_mired = True
                 lo = max(1, lo)
                 hi = max(lo, hi)
@@ -95,9 +129,8 @@ class UniHomeLight(UniHomeEntity, LightEntity):
                 self._attr_min_color_temp_kelvin = round(1_000_000 / hi)
                 self._attr_max_color_temp_kelvin = round(1_000_000 / lo)
             else:
-                self._ct_mired = False
                 self._attr_min_color_temp_kelvin = lo
-                self._attr_max_color_temp_kelvin = hi
+                self._attr_max_color_temp_kelvin = max(lo, hi)
         if not modes:
             modes.add(ColorMode.BRIGHTNESS if self.has("brightness") else ColorMode.ONOFF)
         self._attr_supported_color_modes = modes
@@ -106,14 +139,24 @@ class UniHomeLight(UniHomeEntity, LightEntity):
             self._attr_supported_features = LightEntityFeature.EFFECT
 
     @property
+    def is_on(self) -> bool | None:
+        return safe_bool(self.pv("on"))
+
+    @property
     def color_temp_kelvin(self) -> int | None:
-        v = self.pv("color_temp")
-        if v is None:
+        fv = safe_float(self.pv("color_temp"))
+        if fv is None:
             return None
-        try:
-            n = int(v)
-        except (TypeError, ValueError):
-            return None
+        if self._ct_percent:
+            scaled = linear_scale(
+                fv,
+                self._ct_raw_range[0],
+                self._ct_raw_range[1],
+                float(self._attr_min_color_temp_kelvin),
+                float(self._attr_max_color_temp_kelvin),
+            )
+            return None if scaled is None else round(scaled)
+        n = round(fv)
         if self._ct_mired:
             return round(1_000_000 / n) if n > 0 else None
         return n
@@ -135,18 +178,32 @@ class UniHomeLight(UniHomeEntity, LightEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         values: dict[str, Any] = {"on": True}
         if ATTR_BRIGHTNESS in kwargs and self.has("brightness"):
-            values["brightness"] = from_ha_brightness(kwargs[ATTR_BRIGHTNESS], *self._b_range)
+            bf = safe_float(kwargs[ATTR_BRIGHTNESS])
+            if bf is not None:
+                values["brightness"] = from_ha_brightness(round(bf), *self._b_range)
         if ATTR_COLOR_TEMP_KELVIN in kwargs and self.has("color_temp"):
-            k = max(
-                self._attr_min_color_temp_kelvin,
-                min(self._attr_max_color_temp_kelvin, int(kwargs[ATTR_COLOR_TEMP_KELVIN])),
-            )
-            if self._ct_mired and k > 0:
-                lo_m, hi_m = self._ct_mired_range
-                values["color_temp"] = max(lo_m, min(hi_m, round(1_000_000 / k)))
-            else:
-                values["color_temp"] = k
-            self._last_mode = ColorMode.COLOR_TEMP
+            kf = safe_float(kwargs[ATTR_COLOR_TEMP_KELVIN])
+            if kf is not None:
+                k = max(
+                    self._attr_min_color_temp_kelvin,
+                    min(self._attr_max_color_temp_kelvin, round(kf)),
+                )
+                if self._ct_percent:
+                    scaled = linear_scale(
+                        k,
+                        float(self._attr_min_color_temp_kelvin),
+                        float(self._attr_max_color_temp_kelvin),
+                        self._ct_raw_range[0],
+                        self._ct_raw_range[1],
+                    )
+                    if scaled is not None:
+                        values["color_temp"] = round(scaled)
+                elif self._ct_mired and k > 0:
+                    lo_m, hi_m = self._ct_mired_range
+                    values["color_temp"] = max(lo_m, min(hi_m, round(1_000_000 / k)))
+                else:
+                    values["color_temp"] = k
+                self._last_mode = ColorMode.COLOR_TEMP
         if ATTR_RGB_COLOR in kwargs and self.has("color"):
             values["color"] = rgb_to_int(kwargs[ATTR_RGB_COLOR])
             self._last_mode = ColorMode.RGB

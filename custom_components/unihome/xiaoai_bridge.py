@@ -199,13 +199,15 @@ class XiaoAiManager:
         if self._closed:
             return
         self._closed = True
-        await self.bridge.async_stop()
-        if self._own_session and self._session is not None and not getattr(self._session, "closed", False):
-            close = getattr(self._session, "close", None)
-            if callable(close):
-                res = close()
-                if inspect.isawaitable(res):
-                    await res
+        try:
+            await self.bridge.async_stop()
+        finally:
+            if self._own_session and self._session is not None and not getattr(self._session, "closed", False):
+                close = getattr(self._session, "close", None)
+                if callable(close):
+                    res = close()
+                    if inspect.isawaitable(res):
+                        await res
 
     async def _save(self, s: BridgeSettings) -> None:
         await self._store.async_save(s.to_store())
@@ -269,7 +271,11 @@ class XiaoAiManager:
 
                 await hub.ensure_spec(did)
                 siid, aiid, params = speaker_call(hub.spec_for(did), text, "play", False)
-                await self.rt.async_action(did, siid, aiid, tuple(params))
+                res = await self.rt.async_action(did, siid, aiid, tuple(params))
+                if isinstance(res, dict):
+                    rc = res.get("code", 0)
+                    if isinstance(rc, bool) or rc != 0:
+                        raise RuntimeError(f"play-text rejected: {rc}")
                 return
             except Exception as e:
                 _LOG.debug("xiaoai: play-text failed (%s), using Mina tts", type(e).__name__)

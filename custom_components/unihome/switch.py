@@ -7,6 +7,8 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import STATE_ON
 from homeassistant.helpers.restore_state import RestoreEntity
 
+from unihome.core.values import safe_bool
+
 from .entity import UniHomeEntity, async_setup_platform_entities
 
 
@@ -25,7 +27,7 @@ class UniHomeSwitch(UniHomeEntity, RestoreEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        v = self.pv_bool(self._role)
+        v = safe_bool(self.pv(self._role))
         if v is None:
             return getattr(self, "_restored", None)
         self._restored = None

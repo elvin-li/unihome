@@ -227,8 +227,8 @@ class XiaomiHubTransport(Transport):
             await client.closed.wait()
             reason = client.close_reason
             self._client = None
-            await client.close()
             self._on_disconnected()
+            await client.close()
             if reason is not None and not self._stopping:
                 self._note_error(type(reason).__name__)
             await asyncio.sleep(after_session(backoff, time.monotonic() - connected_at, stable_s=stable_s,

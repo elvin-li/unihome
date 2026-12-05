@@ -408,6 +408,8 @@ class XiaoAiBridge:
         finally:
             if quiet is not None:
                 quiet.cancel()
+                with contextlib.suppress(BaseException):
+                    await asyncio.gather(quiet, return_exceptions=True)
 
     async def _say(self, did: str, dev: MinaDevice, text: str) -> None:
         if self._speak is not None:

@@ -21,6 +21,7 @@ from typing import Any, ClassVar
 from unihome.core.customizes.names import fmt
 from unihome.core.entities import ActionRef, EntityDesc, Platform, PropRef
 from unihome.core.spec import DeviceSpec, SpecProperty, _norm
+from unihome.core.values import safe_bool, safe_float
 
 Ref = tuple[int, int]
 Values = Mapping[Ref, Any]
@@ -151,7 +152,7 @@ class Converter:
 # ------------------------------------------------------------------- climate
 
 _HVAC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("off", re.compile(r"^(off|power ?off|shut ?down|关闭|关机|关)$")),
+    ("off", re.compile(r"^(off|power ?off|shut ?down|idle|stop|关闭|关机|关|待机|空闲|停止)$")),
     ("heat_cool", re.compile(r"heat[ _-]?cool")),
     ("dry", re.compile(r"dry|dehumid|除湿|干燥")),
     ("fan_only", re.compile(r"fan|wind|blow|ventilat|送风|通风|吹风")),
@@ -214,14 +215,24 @@ class ClimateConverter(Converter):
     def decode(self, values: Values) -> dict[str, Any]:
         on = self.raw(values, "on")
         mode_raw = self.raw(values, "mode")
-        if on is False or on == 0 and on is not None and not isinstance(on, bool) and self.ref("on"):
+        on_b = safe_bool(on) if self.ref("on") else None
+        hvac = None
+        if on_b is False:
             hvac = "off"
-        elif mode_raw is not None and mode_raw in self.value_to_mode:
-            hvac = self.value_to_mode[mode_raw]
-        elif self.ref("mode") is None and on:
+        elif mode_raw is not None:
+            try:
+                hit = mode_raw in self.value_to_mode
+            except TypeError:
+                hit = False
+            if hit:
+                hvac = self.value_to_mode[mode_raw]
+            else:
+                for k, m in self.value_to_mode.items():
+                    if not isinstance(k, bool) and not isinstance(mode_raw, bool) and str(k) == str(mode_raw):
+                        hvac = m
+                        break
+        if hvac is None and self.ref("mode") is None and on_b:
             hvac = self.default_mode
-        else:
-            hvac = None
         fan_prop = self.prop("fan_level")
         swing_raw = self.raw(values, "swing")
         swing = None
@@ -315,29 +326,37 @@ class FanConverter(Converter):
     def speed_count(self) -> int:
         if self._speed_range is not None:
             lo, hi = self._speed_range
-            step = (self.prop("speed").value_range.step or 1) if self.prop("speed") else 1  # type: ignore[union-attr]
-            return int((hi - lo) / step) + 1
+            if hi < lo:
+                return 1
+            raw_step = (self.prop("speed").value_range.step or 1) if self.prop("speed") else 1  # type: ignore[union-attr]
+            step = raw_step if raw_step > 0 else 1
+            return max(1, int((hi - lo) / step) + 1)
         return len(self._levels)
 
     def decode(self, values: Values) -> dict[str, Any]:
         on = self.raw(values, "on")
+        on_b = safe_bool(on)
         pct: int | None = None
-        speed = self.raw(values, "speed")
-        if self._speed_range is not None and isinstance(speed, (int, float)) and not isinstance(speed, bool):
+        speed = safe_float(self.raw(values, "speed"))
+        if self._speed_range is not None and speed is not None:
             lo, hi = self._speed_range
-            if lo > 0:
-                pct = max(1, min(100, round(100 * (speed - lo + 1) / (hi - lo + 1))))
-            elif speed <= 0:
-                pct = 0
-            else:
-                pct = max(0, min(100, round(scale(speed, (lo, hi), (0, 100)))))
+            if hi >= lo:
+                if lo > 0:
+                    pct = max(1, min(100, round(100 * (speed - lo + 1) / (hi - lo + 1))))
+                elif speed <= 0:
+                    pct = 0
+                else:
+                    pct = max(0, min(100, round(scale(speed, (lo, hi), (0, 100)))))
         elif self._levels:
             lv = self.raw(values, "fan_level")
             for idx, item in enumerate(self._levels):
-                if item.value == lv:
+                if item.value == lv or (
+                    lv is not None and not isinstance(lv, bool) and not isinstance(item.value, bool)
+                    and str(item.value) == str(lv)
+                ):
                     pct = round(100 * (idx + 1) / len(self._levels))
                     break
-        if on is False:
+        if on_b is False:
             pct = 0
         preset = None
         if self.prop("mode") is not None:
@@ -346,10 +365,10 @@ class FanConverter(Converter):
             preset = describe(self.prop("fan_level"), self.raw(values, "fan_level"))
         swing = self.raw(values, "swing")
         return {
-            "is_on": None if on is None else bool(on),
+            "is_on": on_b,
             "percentage": pct,
             "preset_mode": preset,
-            "oscillating": None if swing is None else bool(swing),
+            "oscillating": safe_bool(swing),
         }
 
     def turn_on(self) -> list[Command]:
@@ -409,12 +428,18 @@ class CoverConverter(Converter):
         o = ent.options
         self.motor_reverse = bool(o.get("motor_reverse"))
         self.position_reverse = bool(o.get("position_reverse"))
-        self.open_texts = [str(x).lower() for x in (o.get("open_texts") or ["open", "up"])]
-        self.close_texts = [str(x).lower() for x in (o.get("close_texts") or ["close", "down"])]
+        self.open_texts = [str(x).lower() for x in (o.get("open_texts") or ["open", "up", "rise"])]
+        self.close_texts = [str(x).lower() for x in (o.get("close_texts") or ["close", "down", "lower", "drop"])]
         if self.motor_reverse:
             self.open_texts, self.close_texts = self.close_texts, self.open_texts
         mapping = o.get("cover_position_mapping") or {}
-        self.position_mapping = {int(k): v for k, v in mapping.items()} if isinstance(mapping, dict) else {}
+        pos_map: dict[int, Any] = {}
+        if isinstance(mapping, dict):
+            for k, v in mapping.items():
+                kf = safe_float(k)
+                if kf is not None and kf.is_integer():
+                    pos_map[int(kf)] = v
+        self.position_mapping = pos_map
         dev = o.get("deviated_position")
         self.deviated = 2 if dev is None else int(dev)
         rng = o.get("position_range") or (0, 100)
@@ -461,7 +486,7 @@ class CoverConverter(Converter):
             elif "rising" in desc:
                 closing = self.position_reverse or None
                 opening = (not self.position_reverse) or None
-            elif "falling" in desc or "dropping" in desc:
+            elif any(w in desc for w in ("falling", "dropping", "declining", "lowering")) or desc == "down":
                 opening = self.position_reverse or None
                 closing = (not self.position_reverse) or None
             elif any(w in desc for w in ("lower limit", "lowest", "floor")):
@@ -469,18 +494,19 @@ class CoverConverter(Converter):
             elif any(w in desc for w in ("upper limit", "highest", "ceiling")):
                 closed = self.position_reverse
         pos: int | None = None
-        cur = self.raw(values, "position")
+        cur = safe_float(self.raw(values, "position"))
         if cur is not None and not self.target2current:
-            pos = int(cur)
-            pos = self.position_mapping.get(pos, pos)
+            pos = round(cur)
+            if cur.is_integer() and int(cur) in self.position_mapping:
+                pos = round(float(self.position_mapping[int(cur)]))
             if self.position_reverse:
-                pos = self.current_range[1] - pos
-        tgt_raw = self.raw(values, "target_position")
+                pos = round(self.current_range[1]) - pos
+        tgt_raw = safe_float(self.raw(values, "target_position"))
         target: int | None = None
         if tgt_raw is not None:
-            target = int(tgt_raw)
+            target = round(tgt_raw)
             if self.position_reverse:
-                target = self.target_range[1] - target
+                target = round(self.target_range[1]) - target
         if self.target2current:
             pos = target
         if pos is not None:
@@ -535,11 +561,11 @@ class CoverConverter(Converter):
 
 _VACUUM_STATES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("error", re.compile(r"error|fault|stuck|trapped|abnormal|故障|异常")),
-    ("returning", re.compile(r"return|go ?charg|back|回充|返回")),
+    ("returning", re.compile(r"return|go ?charg|find ?charg|go ?home|\bgo ?back\b|^\s*back\s*$|回充|返回")),
     ("paused", re.compile(r"pause|暂停")),
     ("docked", re.compile(r"charg|dock|dust collect|wash|drying|充电|基站")),
     ("cleaning", re.compile(r"sweep|clean|mop|work|zone|spot|room|clear|扫|拖|清洁|工作")),
-    ("idle", re.compile(r"idle|standby|sleep|stop|待机|休眠|空闲|停止")),
+    ("idle", re.compile(r"idle|standby|sleep|dormant|shutdown|stop|^off$|待机|休眠|空闲|停止")),
 )
 
 
@@ -610,12 +636,12 @@ class MediaPlayerConverter(Converter):
                 if pat.search(t):
                     state = name
                     break
-        vol = self.raw(values, "volume")
+        vol = safe_float(self.raw(values, "volume"))
         level = None
-        if isinstance(vol, (int, float)) and not isinstance(vol, bool):
+        if vol is not None:
             level = round(scale(vol, self.volume_range, (0.0, 1.0)), 4)
         mute = self.raw(values, "mute")
-        return {"state": state, "volume_level": level, "is_muted": None if mute is None else bool(mute)}
+        return {"state": state, "volume_level": level, "is_muted": safe_bool(mute)}
 
     def set_volume(self, level: float) -> list[Command]:
         level = min(1.0, max(0.0, float(level)))
@@ -666,12 +692,12 @@ class HumidifierConverter(Converter):
         self.modes = [i.description for i in mode.value_list] if mode and mode.value_list else []
 
     def decode(self, values: Values) -> dict[str, Any]:
-        tgt = self.raw(values, "target_humidity")
+        tgt = safe_float(self.raw(values, "target_humidity"))
         on = self.raw(values, "on")
         return {
-            "is_on": None if on is None else bool(on),
-            "target_humidity": round(tgt * self.ratio) if isinstance(tgt, (int, float)) else None,
-            "current_humidity": self.raw(values, "current_humidity"),
+            "is_on": safe_bool(on),
+            "target_humidity": round(tgt * self.ratio) if tgt is not None else None,
+            "current_humidity": safe_float(self.raw(values, "current_humidity")),
             "mode": describe(self.prop("mode"), self.raw(values, "mode")),
         }
 

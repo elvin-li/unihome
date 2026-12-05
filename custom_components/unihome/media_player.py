@@ -8,11 +8,12 @@ from homeassistant.components.media_player import (
     MediaPlayerState,
 )
 
+from unihome.core.values import safe_bool, safe_float
+
 from ._platform_helpers import (
     action_feature_flags,
     linear_scale,
     make_platform_setup,
-    role_bool_prop,
     run_action_method,
     set_role_arg_method,
 )
@@ -22,7 +23,6 @@ F = MediaPlayerEntityFeature
 
 
 class UniHomeMediaPlayer(UniHomeEntity, MediaPlayerEntity):
-    is_volume_muted = role_bool_prop("mute")
     async_mute_volume = set_role_arg_method("mute", "mute", bool)
     async_media_play = run_action_method("play")
     async_media_pause = run_action_method("pause")
@@ -30,6 +30,10 @@ class UniHomeMediaPlayer(UniHomeEntity, MediaPlayerEntity):
     async_media_previous_track = run_action_method("previous")
     async_turn_on = run_action_method("power_on")
     async_turn_off = run_action_method("power_off")
+
+    @property
+    def is_volume_muted(self) -> bool | None:
+        return safe_bool(self.pv("mute"))
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
@@ -74,10 +78,16 @@ class UniHomeMediaPlayer(UniHomeEntity, MediaPlayerEntity):
 
     @property
     def volume_level(self) -> float | None:
-        return linear_scale(self.pv("volume"), *self._vol_range(), 0.0, 1.0)
+        fv = safe_float(self.pv("volume"))
+        if fv is None:
+            return None
+        return linear_scale(fv, *self._vol_range(), 0.0, 1.0)
 
     async def async_set_volume_level(self, volume: float) -> None:
-        scaled = linear_scale(volume, 0.0, 1.0, *self._vol_range())
+        fv = safe_float(volume)
+        if fv is None:
+            return
+        scaled = linear_scale(fv, 0.0, 1.0, *self._vol_range())
         assert scaled is not None
         await self.async_set_roles({"volume": round(scaled)})
 

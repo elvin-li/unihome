@@ -365,7 +365,10 @@ class LinkedXiaomiHubTransport(Transport):
     def _fb_avail(self, payload: Any) -> None:
         if self._active != "mqtt":
             return
-        did, online, _src = payload
+        try:
+            did, online, _src = payload
+        except (TypeError, ValueError):
+            return
         if self._is_excluded(did):
             return
         if online:

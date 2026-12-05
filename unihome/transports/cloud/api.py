@@ -6,9 +6,10 @@ returning the decoded body). Everything MIoT-specific lives here once.
 from __future__ import annotations
 
 import abc
+import math
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
@@ -60,6 +61,51 @@ def _result(body: Any, what: str) -> Any:
 
 # what int() raises on a JSON value: missing key, null/list/dict, "abc"/NaN, +-Infinity
 _BAD_ROW = (KeyError, TypeError, ValueError, OverflowError)
+
+
+def _int_field(v: Any) -> int:
+    """Parse an integer ID/code while rejecting booleans and non-finite floats."""
+    if isinstance(v, bool):
+        raise TypeError("bool is not an integer field")
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            raise OverflowError("non-finite float")
+        return int(v)
+    if isinstance(v, str):
+        return int(v.strip())
+    raise TypeError(f"bad integer field {type(v).__name__}")
+
+
+def _did_field(v: Any) -> str:
+    """Parse a DID from JSON, rejecting null/bool/containers."""
+    if v is None or isinstance(v, (bool, list, dict)):
+        raise TypeError("invalid did")
+    s = str(v)
+    if not s:
+        raise ValueError("empty did")
+    return s
+
+
+def _parse_update_time(raw_ut: Any) -> float | None:
+    """Parse cloud updateTime (seconds or ms, int/float/str) into epoch seconds."""
+    if raw_ut is None or isinstance(raw_ut, bool):
+        return None
+    if isinstance(raw_ut, str):
+        try:
+            val = float(raw_ut.strip())
+        except ValueError:
+            return None
+    elif isinstance(raw_ut, (int, float)):
+        val = float(raw_ut)
+    else:
+        return None
+    if not math.isfinite(val):
+        return None
+    if val > 1_000_000_000_000:
+        val /= 1000.0
+    return val if val > 1_000_000_000 else None
 
 
 def _rows(res: Any) -> list[dict[str, Any]]:
@@ -219,8 +265,17 @@ def fold_split_devices(devs: list[DeviceInfo]) -> list[DeviceInfo]:
             out.append(d)
             continue
         extra = dict(d.extra)
-        merged_names = dict(extra.get("split_names") or {})
-        merged_names.update(names)
+        raw_sn = extra.get("split_names")
+        merged_names: dict[int, str] = {}
+        if isinstance(raw_sn, Mapping):
+            for k_siid, v_name in raw_sn.items():
+                try:
+                    merged_names[int(k_siid)] = str(v_name)
+                except (TypeError, ValueError):
+                    continue
+        for siid, split_name in names.items():
+            if split_name or siid not in merged_names:
+                merged_names[siid] = split_name
         extra["split_names"] = merged_names
         out.append(DeviceInfo(
             did=d.did, model=d.model, name=d.name, urn=d.urn, token=d.token,
@@ -293,14 +348,11 @@ class CloudApi(abc.ABC):
             now_wall = time.time()
             for r in _rows(res):
                 try:
-                    raw_ut = r.get("updateTime", r.get("update_time"))
-                    ut = (
-                        float(raw_ut)
-                        if isinstance(raw_ut, (int, float)) and not isinstance(raw_ut, bool) and raw_ut > 1_000_000_000
-                        else None
-                    )
-                    by_key[(str(r["did"]), int(r["siid"]), int(r["piid"]))] = (
-                        r.get("value"), int(r.get("code", 0) or 0), ut)
+                    ut = _parse_update_time(r.get("updateTime", r.get("update_time")))
+                    raw_code = r.get("code", 0)
+                    code = 0 if raw_code in (None, "") else _int_field(raw_code)
+                    by_key[(_did_field(r["did"]), _int_field(r["siid"]), _int_field(r["piid"]))] = (
+                        r.get("value"), code, ut)
                 except _BAD_ROW:
                     continue
             seen_ut: dict[tuple[str, int, int], float] = getattr(self, "_motion_ut", None) or {}
@@ -347,7 +399,9 @@ class CloudApi(abc.ABC):
             codes = {}
             for r in _rows(res):
                 try:
-                    codes[(str(r["did"]), int(r["siid"]), int(r["piid"]))] = int(r.get("code", 0) or 0)
+                    raw_code = r.get("code", 0)
+                    code = 0 if raw_code in (None, "") else _int_field(raw_code)
+                    codes[(_did_field(r["did"]), _int_field(r["siid"]), _int_field(r["piid"]))] = code
                 except _BAD_ROW:
                     continue
             for v in chunk:
@@ -500,4 +554,21 @@ class CloudApi(abc.ABC):
         payload = {"params": {"did": call.did, "siid": call.siid, "aiid": call.aiid,
                               "in": list(call.params)}}
         res = _result(await self._call(self.path_action, payload), "action")
-        return res if isinstance(res, dict) else {"result": res}
+        if isinstance(res, dict):
+            return res
+        if isinstance(res, list):
+            dicts = [item for item in res if isinstance(item, dict)]
+            for item in dicts:
+                item_did = item.get("did")
+                if item_did is not None and str(item_did) != call.did:
+                    continue
+                try:
+                    item_siid = _int_field(item["siid"]) if "siid" in item and item["siid"] is not None else call.siid
+                    item_aiid = _int_field(item["aiid"]) if "aiid" in item and item["aiid"] is not None else call.aiid
+                except _BAD_ROW:
+                    continue
+                if item_siid == call.siid and item_aiid == call.aiid:
+                    return dict(item)
+            if len(dicts) == 1 and len(res) == 1:
+                return dict(dicts[0])
+        return {"result": res}

@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 import logging
+import math
 from typing import Any
 from urllib.parse import urlsplit
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 
-from ._platform_helpers import const_role_method, make_platform_setup, role_bool_prop
+from ._platform_helpers import const_role_method, make_platform_setup
 from .entity import UniHomeEntity
 
 _LOG = logging.getLogger(__name__)
@@ -62,9 +63,12 @@ def _coerce_bool_state(val: Any) -> bool | None:
 class UniHomeCamera(UniHomeEntity, Camera):
     """Home Assistant ``camera`` entity backed by MIoT ``camera-control`` / ``video-doorbell``."""
 
-    is_on = role_bool_prop("on")
     async_turn_on = const_role_method("on", True)
     async_turn_off = const_role_method("on", False)
+
+    @property
+    def is_on(self) -> bool | None:
+        return _coerce_bool_state(self.pv("on"))
 
     def __init__(self, rt: Any, info: Any, desc: Any, use_device_name: bool = False) -> None:
         cam_init = getattr(Camera, "__init__", None)
@@ -114,7 +118,7 @@ class UniHomeCamera(UniHomeEntity, Camera):
         if desc:
             return not any(word in desc for word in _INACTIVE_RECORDING_WORDS)
         if isinstance(v, (int, float)):
-            return v != 0
+            return math.isfinite(v) and v != 0
         if isinstance(v, str):
             return v.strip().lower() not in ("", "0", "false", "off", "none", "disabled", "stop")
         return bool(v)

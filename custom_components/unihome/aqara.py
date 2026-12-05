@@ -35,7 +35,11 @@ def hub_from_zeroconf(service_type: str, name: str, host: str, port: int | None,
     """One stored ``aqara_hubs`` row from a zeroconf record, or None when it is not Aqara."""
     if not host or service_type not in AQARA_SERVICES:
         return None
-    props = {str(k): str(v) for k, v in (properties or {}).items() if v is not None}
+    props = {
+        str(k): (v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v))
+        for k, v in (properties or {}).items()
+        if v is not None
+    }
     model = props.get("model") or props.get("md") or ""
     entry = _catalog().get(model) if model else None
     return {"host": str(host), "port": int(port) if port else None,
@@ -93,6 +97,16 @@ def known_hubs(options: Mapping[str, Any]) -> list[dict[str, Any]]:
     return list(rows.values())
 
 
+def _haier_port(raw: Any) -> int:
+    if isinstance(raw, bool) or raw in (None, ""):
+        return 56800
+    try:
+        p = int(raw)
+        return p if 1 <= p <= 65535 else 56800
+    except (TypeError, ValueError):
+        return 56800
+
+
 def platform_options(options: Mapping[str, Any]) -> dict[str, Any]:
     """The stack's ``platforms`` option: raw plugin options plus Aqara, Haier & ZhongHong settings."""
     raw = options.get("platforms")
@@ -116,7 +130,7 @@ def platform_options(options: Mapping[str, Any]) -> dict[str, Any]:
             devs = [
                 {
                     "host": str(d.get("host") or ""),
-                    "port": int(d.get("port") or 56800),
+                    "port": _haier_port(d.get("port")),
                     "mac": str(d.get("mac") or ""),
                     "key": str(d.get("key") or ""),
                     "model": str(d.get("model") or "LHPA200-1.0HU1"),

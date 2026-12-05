@@ -25,6 +25,7 @@ Events (service id, event id; args are ``{"piid": n, "value": v}``)::
 """
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -126,22 +127,28 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         out.append(_prop("temperature", round(t / 10.0, 1)))
         out.append(_prop("humidity", round(h / 10.0, 1)))
     elif eid == 0x4C01 and n == 4:
-        v = round(_f32(d), 1)
-        if -60.0 <= v <= 125.0:
-            out.append(_prop("temperature", v))
+        v = _f32(d)
+        if math.isfinite(v):
+            v = round(v, 1)
+            if -60.0 <= v <= 125.0:
+                out.append(_prop("temperature", v))
     elif eid == 0x4C02 and n in (1, 4):
-        v = float(d[0]) if n == 1 else round(_f32(d), 1)
-        if 0.0 <= v <= 100.0:
-            out.append(_prop("humidity", v))
+        v = float(d[0]) if n == 1 else _f32(d)
+        if math.isfinite(v):
+            v = round(v, 1) if n == 4 else v
+            if 0.0 <= v <= 100.0:
+                out.append(_prop("humidity", v))
     elif eid == 0x1005 and n >= 2:  # power on/off + temperature
         out.append(_prop("switch", bool(d[0])))
         out.append(_prop("temperature", float(d[1])))
     elif eid == 0x1007 and n == 3:
         out.append(_prop("illuminance", int.from_bytes(d, "little")))
     elif eid == 0x4807 and n == 4:
-        v = round(_f32(d), 1)
-        if 0.0 <= v <= 200000.0:
-            out.append(_prop("illuminance", v))
+        v = _f32(d)
+        if math.isfinite(v):
+            v = round(v, 1)
+            if 0.0 <= v <= 200000.0:
+                out.append(_prop("illuminance", v))
     elif eid == 0x1008 and n == 1:
         out.append(_prop("soil_moisture", d[0]))
     elif eid == 0x1009 and n == 2:
@@ -215,6 +222,8 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     elif eid in (0x4E01, 0x4E02):
         out.append(_event("button", button=d[0] if n else 0, value=0,
                           press="single" if eid == 0x4E01 else "double"))
+    elif eid in (0x0010, 0x3003) and n >= 2:
+        out.append(_event("action", action="start" if d[0] == 0 else "finish"))
     elif eid in (0x4E0C, 0x4E0D, 0x4E0E, 0x4A0C, 0x4A0D, 0x4A0E):
         press = {0xC: "single", 0xD: "double", 0xE: "long"}[eid & 0xF]
         out.append(_event("button", button=d[0] if n else 0, value=0, press=press))

@@ -378,7 +378,7 @@ class CentralMipsTransport(Transport):
                 host, port = await bridge.start()
                 use_tls = bridge.use_tls
                 channel = bridge.active_mode or "ssh_tunnel"
-            except (CentralSshError, ValueError, OSError) as exc:
+            except (CentralSshError, TimeoutError, ValueError, OSError) as exc:
                 ssh_err = str(exc) or type(exc).__name__
                 if not self._ssh_warned:
                     self._ssh_warned = True
@@ -717,6 +717,8 @@ class CentralMipsTransport(Transport):
                 elif self._devlist_timeouts >= 2:
                     self.health.last_error = "proxy/getDevList timeout (idle hub or needs SSH fast-link)"
             raise
+        if isinstance(result, dict) and "devList" not in result and isinstance(result.get("result"), dict):
+            result = result["result"]
         if not isinstance(result, dict) or "devList" not in result:
             raise TransportError("getDevList: reply has no devList")
         self._devlist_timeouts = 0
@@ -735,6 +737,8 @@ class CentralMipsTransport(Transport):
     async def _refresh_changed(self, dids: list[str]) -> None:
         """Re-read only the devices a devListChange push named."""
         result = await self._request(P.M_DEVLIST, P.devlist_payload(dids))
+        if isinstance(result, dict) and "devList" not in result and isinstance(result.get("result"), dict):
+            result = result["result"]
         if not isinstance(result, dict) or "devList" not in result:
             raise TransportError("getDevList: reply has no devList")
         fresh = {d.did: d for d in _parse_devlist(result)}
@@ -783,7 +787,7 @@ class CentralMipsTransport(Transport):
         # push only for non-excluded devices the hub says it can push for
         want = {
             did for did, d in self._devices.items()
-            if did not in self._excluded and d.extra.get("pushAvailable") is not False
+            if did not in self._excluded and _flag_enabled(d.extra.get("pushAvailable"))
         }
         new = [did for did in want if did not in self._subscribed]
         for chunk in chunked(new, max(1, _SUB_CHUNK // 2)):
@@ -835,7 +839,7 @@ class CentralMipsTransport(Transport):
         dev = self._devices.get(did)
         # the hub controls a device only when it is online and spec-v2 capable
         return (dev is not None and dev.online is not False
-                and dev.extra.get("specV2Access") is not False)
+                and _flag_enabled(dev.extra.get("specV2Access")))
 
     # ------------------------------------------------------------------ control
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
@@ -865,10 +869,15 @@ class CentralMipsTransport(Transport):
             finally:
                 if self._devlist_known and k.did not in self._devices and not lock.locked():
                     self._did_locks.pop(k.did, None)
-            code = P.result_code(res)
+            if not isinstance(res, dict):
+                return PropValue(key=k, value=None, code=CODE_NO_RESULT, source=self.kind)
+            item = _unwrap_get_item(res, k)
+            code = P.result_code(item) if item is not res else 0
+            if code == 0:
+                code = P.result_code(res)
             if code == 0 and rtt_box:
                 rtt_by_did.setdefault(k.did, []).append(rtt_box[0])
-            value = res.get("value") if isinstance(res, dict) else None
+            value = item.get("value") if code == 0 and isinstance(item, dict) else None
             return PropValue(key=k, value=value, code=code, source=self.kind)
 
         results = await asyncio.gather(*(one(k) for k in keys))
@@ -971,17 +980,20 @@ class CentralMipsTransport(Transport):
             if dids:
                 self._schedule_refresh(dids)
             return
-        n = P.parse_notify(self.client_id, topic, payload, local_bus=self._local_bus)
-        if n is None or n.did in self._excluded:
-            return
-        if n.kind == "property":
-            self.bus.publish(B.PROP, PropValue(key=PropKey(n.did, n.siid, n.iid),
-                                               value=n.body["value"], source=self.kind))
-        else:
-            args = n.body.get("arguments", [])
-            self.bus.publish(B.EVENT, Event(did=n.did, siid=n.siid, eiid=n.iid,
-                                            args=args if isinstance(args, list) else [],
-                                            source=self.kind))
+        for n in P.parse_notifies(self.client_id, topic, payload, local_bus=self._local_bus):
+            if n.did in self._excluded:
+                continue
+            if n.kind == "property":
+                raw_code = n.body.get("code")
+                if isinstance(raw_code, int) and not isinstance(raw_code, bool) and raw_code != 0:
+                    continue
+                self.bus.publish(B.PROP, PropValue(key=PropKey(n.did, n.siid, n.iid),
+                                                   value=n.body["value"], source=self.kind))
+            else:
+                args = n.body.get("arguments", [])
+                self.bus.publish(B.EVENT, Event(did=n.did, siid=n.siid, eiid=n.iid,
+                                                args=args if isinstance(args, list) else [],
+                                                source=self.kind))
 
     def _schedule_refresh(self, dids: list[str]) -> None:
         self._changed.update(dids)
@@ -1025,19 +1037,69 @@ def _fallback_client_id() -> str:
     return _FALLBACK_ID
 
 
+def _flag_enabled(v: Any) -> bool:
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return v.strip().lower() not in ("false", "0", "no")
+    return bool(v)
+
+
+def _unwrap_get_item(res: dict[str, Any], k: PropKey) -> dict[str, Any]:
+    if "value" in res or "result" not in res:
+        return res
+    inner = res["result"]
+    if isinstance(inner, dict):
+        return inner
+    if isinstance(inner, list):
+        dicts = [x for x in inner if isinstance(x, dict)]
+        for item in dicts:
+            if item.get("siid") == k.siid and item.get("piid") == k.piid:
+                if item.get("did") in (None, "", k.did) or str(item.get("did")) == k.did:
+                    return item
+        if len(dicts) == 1:
+            return dicts[0]
+    return res
+
+
+def _int_code(v: Any) -> int | None:
+    if isinstance(v, int) and not isinstance(v, bool):
+        return v
+    return None
+
+
 def _set_code(res: Any, did: str) -> int:
     """Code of a single set_properties rpc reply."""
     if isinstance(res, dict):
         items = res.get("result")
-        if (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
-                and str(items[0].get("did")) == did and isinstance(items[0].get("code"), int)):
-            code = items[0]["code"]
-            return 0 if is_write_ok(code) else code
+        if isinstance(items, list):
+            matched: dict[str, Any] | None = None
+            dicts = [it for it in items if isinstance(it, dict)]
+            for it in dicts:
+                item_did = it.get("did")
+                if item_did not in (None, "") and str(item_did) == did:
+                    matched = it
+                    break
+            if matched is None and len(dicts) == 1 and dicts[0].get("did") in (None, ""):
+                matched = dicts[0]
+            if matched is not None:
+                code = _int_code(matched.get("code"))
+                if code is not None:
+                    return 0 if is_write_ok(code) else code
+            if items in (["ok"], [0]):
+                return 0
+        elif isinstance(items, dict):
+            code = _int_code(items.get("code"))
+            if code is not None:
+                return 0 if is_write_ok(code) else code
+        elif items == "ok" or (isinstance(items, int) and not isinstance(items, bool) and items == 0):
+            return 0
         if isinstance(res.get("error"), dict):
-            code = res["error"].get("code")
-            return code if isinstance(code, int) and code else CODE_NO_RESULT
-        if isinstance(res.get("code"), int) and res["code"]:
-            return 0 if is_write_ok(res["code"]) else res["code"]
+            code = _int_code(res["error"].get("code"))
+            return code if code is not None and code != 0 else CODE_NO_RESULT
+        top_code = _int_code(res.get("code"))
+        if top_code is not None:
+            return 0 if is_write_ok(top_code) else top_code
     return CODE_NO_RESULT
 
 

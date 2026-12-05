@@ -484,11 +484,14 @@ class _Builder:
         ct = self.take(svc, ent, "color_temp", "color-temperature")
         if ct and ct.value_range:
             ent.options["color_temp_kelvin"] = (ct.value_range.min, ct.value_range.max)
+        if ct and ct.unit:
+            ent.options["color_temp_unit"] = ct.unit
         if self.take(svc, ent, "color", "color"):
             ent.options["color_mode_rgb"] = True
-        m = self.take(svc, ent, "mode", "mode")
-        if m and m.value_list:
-            ent.options["effects"] = [i.description for i in m.value_list]
+        m_prop = svc.prop("mode")
+        if m_prop and self.ok_prop(m_prop) and m_prop.value_list:
+            self.take(svc, ent, "mode", "mode")
+            ent.options["effects"] = [i.description for i in m_prop.value_list]
         return True
 
     def _p_climate(self, svc: SpecService, ent: EntityDesc) -> bool:
@@ -515,6 +518,11 @@ class _Builder:
             fl = self.spec.prop(r.siid, r.piid)
         if fl and fl.value_list:
             ent.options["fan_modes"] = [i.description for i in fl.value_list]
+        elif fl is not None:
+            # Release numeric/listless fan-level so it can expose a generic number entity
+            r = ent.props.pop("fan_level", None)
+            if r is not None:
+                self.used_props.discard((r.siid, r.piid))
         if not self.take(svc, ent, "swing", "vertical-swing", "horizontal-swing"):
             self.take_sibling(ent, "swing", ("fan-control",), "vertical-swing", "horizontal-swing")
         return True
@@ -522,10 +530,13 @@ class _Builder:
     def _p_fan(self, svc: SpecService, ent: EntityDesc) -> bool:
         if not self.take(svc, ent, "on", "on"):
             return False
+        sp = self.take(svc, ent, "speed", "speed-level", "stepless-fan-level")
         fl = self.take(svc, ent, "fan_level", "fan-level")
         if fl and fl.value_list:
             ent.options["preset_modes"] = [i.description for i in fl.value_list]
-        sp = self.take(svc, ent, "speed", "speed-level", "stepless-fan-level")
+        elif fl and fl.value_range and sp is None and fl.writable:
+            ent.props["speed"] = ent.props.pop("fan_level")
+            sp = fl
         if sp and sp.value_range:
             ent.options["speed_range"] = (sp.value_range.min, sp.value_range.max)
         m = self.take(svc, ent, "mode", "mode")
@@ -537,22 +548,38 @@ class _Builder:
     def _p_cover(self, svc: SpecService, ent: EntityDesc) -> bool:
         motor = self.take(svc, ent, "motor", "motor-control")
         pos = self.take(svc, ent, "target_position", "target-position")
-        self.take(svc, ent, "position", "current-position")
+        cur = self.take(svc, ent, "position", "current-position")
         if not (motor or pos):
             return False
+        cmds: dict[str, Any] = {}
         if motor and motor.value_list:
-            cmds: dict[str, Any] = {}
+            exact = (
+                ("open", ("open", "up", "rise")),
+                ("close", ("close", "down", "lower", "drop", "fall")),
+                ("stop", ("pause", "stop")),
+            )
             for item in motor.value_list:
-                d = item.description.lower()
+                d = item.description.strip().lower()
+                for role, words in exact:
+                    if d in words:
+                        cmds.setdefault(role, item.value)
+            for item in motor.value_list:
+                d = item.description.strip().lower()
+                if "jog" in d:
+                    continue
                 if any(w in d for w in ("open", "up", "rise")):
                     cmds.setdefault("open", item.value)
-                elif any(w in d for w in ("close", "down", "lower")):
+                elif any(w in d for w in ("close", "down", "lower", "drop", "fall")):
                     cmds.setdefault("close", item.value)
                 elif any(w in d for w in ("pause", "stop")):
                     cmds.setdefault("stop", item.value)
             ent.options["motor_values"] = cmds
+        if svc.name == "motor-controller" and not cmds and not pos:
+            return False
         if pos and pos.value_range:
             ent.options["position_range"] = (pos.value_range.min, pos.value_range.max)
+        elif cur and cur.value_range:
+            ent.options["position_range"] = (cur.value_range.min, cur.value_range.max)
         self.take(svc, ent, "status", "status")
         ent.device_class = {"curtain": "curtain", "window-opener": "window", "airer": "shade"}.get(svc.name)
         return True
@@ -573,17 +600,31 @@ class _Builder:
         return True
 
     def _p_vacuum(self, svc: SpecService, ent: EntityDesc) -> bool:
-        self.take(svc, ent, "status", "status")
-        start = self.take_action(svc, ent, "start", "start-sweep", "start-clean", "start-sweep-mop")
-        if not start:
+        st = self.take(svc, ent, "status", "status")
+        start = self.take_action(
+            svc, ent, "start",
+            "start-sweep", "start-clean", "start-sweep-mop", "start-only-sweep", "start-mop",
+        )
+        if not start and not (st and st.writable):
             return False
-        self.take_action(svc, ent, "stop", "stop-sweeping", "stop-clean", "stop-sweep")
+        self.take_action(svc, ent, "stop", "stop-sweeping", "stop-clean", "stop-sweep", "stop-working")
         self.take_action(svc, ent, "pause", "pause-sweeping", "pause", "pause-clean")
-        self.take_action(svc, ent, "dock", "start-charge")
+        self.take_action(svc, ent, "dock", "start-charge", "stop-and-gocharge")
         if "dock" not in ent.actions:
             for b in self.spec.services_named("battery"):
                 self.take_action(b, ent, "dock", "start-charge")
         fl = self.take(svc, ent, "fan_level", "fan-level", "suction-level")
+        if not fl:
+            self.take_sibling(ent, "fan_level", ("sweep",), "suction-level", "suction-state", "fan-level")
+            if "fan_level" in ent.props:
+                r = ent.props["fan_level"]
+                fl = self.spec.prop(r.siid, r.piid)
+        if not fl:
+            m_prop = svc.prop("mode")
+            if m_prop and self.ok_prop(m_prop) and m_prop.writable and m_prop.value_list:
+                descs = " ".join(i.description.lower() for i in m_prop.value_list)
+                if any(k in descs for k in ("silent", "slient", "quiet", "basic", "strong", "turbo", "full speed", "gentle")):
+                    fl = self.take(svc, ent, "fan_level", "mode")
         if fl and fl.value_list:
             ent.options["fan_speeds"] = [i.description for i in fl.value_list]
         self.take(svc, ent, "mode", "mode", "sweep-type")

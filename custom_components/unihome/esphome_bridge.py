@@ -1418,6 +1418,8 @@ class EspHomeHaBridge:
             uid = esphome_unique_id(mac, esp_kind, name)
             existing_ent = self._entities_by_key.get((node_id, int(key)))
             pending_adopt.append((domain, esp_kind, info, existing_ent))
+            if existing_ent is not None:
+                continue
             if domain not in self._adders:
                 continue
             cls = _ENTITY_CLASS_MAP.get(domain)

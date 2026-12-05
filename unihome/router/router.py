@@ -2998,16 +2998,22 @@ def _same_val(a: Any, b: Any) -> bool:
 
 
 def _action_error_code(res: dict[str, Any]) -> int | None:
-    """Return non-OK MIoT error code from a direct or wrapped action dict, else None."""
+    """Return non-OK MIoT error code from a direct or wrapped action dict/list, else None."""
     code = res.get("code")
-    if isinstance(code, int) and not isinstance(code, bool):
-        return None if is_write_ok(code) else code
+    if isinstance(code, int) and not isinstance(code, bool) and not is_write_ok(code):
+        return code
     for wrapper in ("error", "result"):
         sub = res.get(wrapper)
         if isinstance(sub, dict):
             sub_code = sub.get("code")
-            if isinstance(sub_code, int) and not isinstance(sub_code, bool):
-                return None if is_write_ok(sub_code) else sub_code
+            if isinstance(sub_code, int) and not isinstance(sub_code, bool) and not is_write_ok(sub_code):
+                return sub_code
+        elif isinstance(sub, list):
+            for item in sub:
+                if isinstance(item, dict):
+                    item_code = item.get("code")
+                    if isinstance(item_code, int) and not isinstance(item_code, bool) and not is_write_ok(item_code):
+                        return item_code
     return None
 
 

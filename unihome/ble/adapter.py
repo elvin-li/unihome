@@ -245,10 +245,12 @@ class BleAdapter:
             now = time.monotonic()
             if dev.max_cnt is not None and cnt <= dev.max_cnt:
                 reset_ok = False
-                if cnt < dev.max_cnt:
-                    if dev.last_seen > 0.0 and (now - dev.last_seen) >= _REBOOT_SILENCE_S:
-                        reset_ok = True
-                    elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
+                if dev.last_seen > 0.0 and (now - dev.last_seen) >= _REBOOT_SILENCE_S and (
+                    cnt < dev.max_cnt or cnt in (0, 1)
+                ):
+                    reset_ok = True
+                elif cnt < dev.max_cnt:
+                    if dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
                         dev.reboot_hits += 1
                         dev.reboot_cnt = cnt
                         if dev.reboot_hits >= 2:
@@ -256,6 +258,11 @@ class BleAdapter:
                     else:
                         dev.reboot_cnt = cnt
                         dev.reboot_hits = 1
+                elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
+                    dev.reboot_hits += 1
+                    dev.reboot_cnt = cnt
+                    if dev.reboot_hits >= 2:
+                        reset_ok = True
                 if not reset_ok:
                     self.stats["duplicate"] += 1
                     return 0

@@ -118,10 +118,16 @@ class LanWhoisDiscovery:
             short = str(msg.get("model") or "")
             full = short if short.startswith("lumi.") else f"lumi.{short}" if short else ""
             entry = self.catalog.get(full) or self.catalog.get(short)
-            try:
-                port = int(msg.get("port") or 9898)
-            except (TypeError, ValueError):
+            raw_port = msg.get("port")
+            if isinstance(raw_port, bool):
                 port = 9898
+            else:
+                try:
+                    port = int(raw_port or 9898)
+                except (TypeError, ValueError):
+                    port = 9898
+                if not 1 <= port <= 65535:
+                    port = 9898
             found[ip] = DiscoveredHub(
                 platform=PLATFORM, host=ip, port=port,
                 model=entry.model if entry else full,

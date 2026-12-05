@@ -8,6 +8,8 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.core import callback
 from homeassistant.helpers.restore_state import RestoreEntity
 
+from unihome.core.values import safe_bool
+
 from .entity import UniHomeEntity, async_setup_platform_entities, coerce_device_class
 from .sgcc_sensor import async_setup_sgcc_sensors
 
@@ -167,6 +169,8 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
             from unihome.core.customizes.converters import apply_value_ratio
 
             v = apply_value_ratio(v, self._ratio)
+        if isinstance(v, float) and not math.isfinite(v):
+            return None
         v = _clean_sensor_float(v, self._prec, self._dc_name)
         if isinstance(v, str) and len(v) > 255:
             return v[:252] + "..."
@@ -200,10 +204,10 @@ class UniHomeBinaryText(UniHomeEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
-        v = self.pv()
-        if v is None:
+        b = safe_bool(self.pv())
+        if b is None:
             return None
-        on = (not bool(v)) if self._invert else bool(v)
+        on = (not b) if self._invert else b
         return self._on if on else self._off
 
 

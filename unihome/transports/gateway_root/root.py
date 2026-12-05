@@ -214,7 +214,8 @@ def _key_step(dest_dir: str, pubkey: str | None) -> RootStep:
 # DeviceInfo.model so firmware suffixes do not matter.
 _MODEL_CLASSES: dict[str, str] = {
     "gateway.mgl03": "multimode_gw1",     # Multimode Gateway (CN/EU) v1
-    "gateway.mcn001": "multimode_gw2",    # Multimode Gateway 2
+    "gateway.mcn001": "multimode_gw2",    # Multimode Gateway 2 CN
+    "gateway.mgl001": "multimode_gw2",    # Multimode Gateway 2 EU
     "gateway.aqcn02": "aqara_hub",        # Aqara Hub E1 etc.
     "gateway.aqcn03": "aqara_hub",
     "aqara.hub": "aqara_hub",

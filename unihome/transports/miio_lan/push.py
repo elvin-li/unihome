@@ -124,28 +124,50 @@ def is_uplink(msg: dict) -> bool:
     return isinstance(msg.get("method"), str) and "params" in msg
 
 
+def _strict_int(v: Any) -> int | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return int(v) if v.is_integer() else None
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def parse_uplink(did: str, msg: dict, kind: TransportKind) -> tuple[list[PropValue], list[Event]]:
     """Props and events carried by one uplink message from ``did``."""
     method, params = msg.get("method"), msg.get("params")
     props: list[PropValue] = []
     events: list[Event] = []
-    if method == M_PROPS and isinstance(params, list):
-        for p in params:
+    if method == M_PROPS and isinstance(params, (list, dict)):
+        items = [params] if isinstance(params, dict) else params
+        for p in items:
             if not isinstance(p, dict) or "siid" not in p or "piid" not in p or "value" not in p:
                 continue
-            item_did = str(p.get("did") or did)
-            try:
-                key = PropKey(item_did, int(p["siid"]), int(p["piid"]))
-            except (TypeError, ValueError, OverflowError):   # JSON allows Infinity
+            siid = _strict_int(p["siid"])
+            piid = _strict_int(p["piid"])
+            if siid is None or piid is None:
                 continue
-            props.append(PropValue(key=key, value=p["value"], source=kind))
-    elif method in _EVENT_ALIASES and isinstance(params, dict):
-        try:
-            siid, eiid = int(params["siid"]), int(params["eiid"])
-        except (KeyError, TypeError, ValueError, OverflowError):
+            raw_code = p.get("code")
+            p_code = _strict_int(raw_code) if raw_code is not None else 0
+            if p_code is None:
+                p_code = -1
+            item_did = str(p.get("did") or did)
+            key = PropKey(item_did, siid, piid)
+            props.append(PropValue(key=key, value=p["value"], code=p_code, source=kind))
+    elif method in _EVENT_ALIASES:
+        ev_obj = params[0] if isinstance(params, list) and len(params) == 1 else params
+        if not isinstance(ev_obj, dict):
             return props, events
-        ev_did = str(params.get("did") or did)
-        args = params.get("arguments")
+        siid = _strict_int(ev_obj.get("siid"))
+        eiid = _strict_int(ev_obj.get("eiid"))
+        if siid is None or eiid is None:
+            return props, events
+        ev_did = str(ev_obj.get("did") or did)
+        args = ev_obj.get("arguments")
         events.append(Event(did=ev_did, siid=siid, eiid=eiid,
                             args=args if isinstance(args, list) else [], source=kind))
     return props, events

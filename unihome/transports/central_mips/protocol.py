@@ -249,7 +249,11 @@ class Notify:
     body: dict[str, Any]
 
 
-def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = False) -> Notify | None:
+_PROP_KINDS = ("property", "properties_changed")
+_EVENT_KINDS = ("event", "event_occured", "event_occurred")
+
+
+def _notify_topic_parts(client_id: str, topic: str, *, local_bus: bool) -> tuple[str, str, str | None] | None:
     prefixes = (f"{client_id}/{NOTIFY}/", f"{LOCAL_PREFIX}{NOTIFY}/") if local_bus else (f"{client_id}/{NOTIFY}/",)
     rest: str | None = None
     for pfx in prefixes:
@@ -259,21 +263,22 @@ def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = Fa
     if rest is None:
         return None
     parts = rest.split("/")
-    if len(parts) != 3 or parts[1] not in ("property", "event"):
+    if len(parts) not in (2, 3):
         return None
-    did, kind, ids = parts
-    a, _, b = ids.partition(".")
-    try:
-        siid, iid = int(a), int(b)
-    except ValueError:
+    raw_kind = parts[1]
+    if raw_kind in _PROP_KINDS:
+        kind = "property"
+    elif raw_kind in _EVENT_KINDS:
+        kind = "event"
+    else:
         return None
-    fr = unpack_frame(raw)
-    if fr is None or not fr.payload:
-        return None
-    obj = loads_object(fr.payload)
-    if obj is None:
-        return None
-    # The body repeats did/siid/piid|eiid; trust it over the topic when present and non-null.
+    did = parts[0]
+    ids = parts[2] if len(parts) == 3 else None
+    return did, kind, ids
+
+
+def _coerce_notify_item(did: str, kind: str, topic_siid: int | None, topic_iid: int | None,
+                        obj: dict[str, Any]) -> Notify | None:
     raw_did = obj.get("did")
     raw_siid = obj.get("siid")
     raw_iid = obj.get("piid" if kind == "property" else "eiid")
@@ -282,11 +287,11 @@ def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = Fa
     try:
         if raw_did not in (None, ""):
             did = str(raw_did)
-        if raw_siid is not None:
-            siid = int(raw_siid)
-        if raw_iid is not None:
-            iid = int(raw_iid)
+        siid = int(raw_siid) if raw_siid is not None else topic_siid
+        iid = int(raw_iid) if raw_iid is not None else topic_iid
     except (TypeError, ValueError, OverflowError):   # OverflowError: JSON Infinity
+        return None
+    if not did or siid is None or iid is None:
         return None
     if kind == "property" and "value" not in obj:
         return None
@@ -295,15 +300,83 @@ def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = Fa
     return Notify(kind, did, siid, iid, obj)
 
 
+def parse_notify(client_id: str, topic: str, raw: bytes, *, local_bus: bool = False) -> Notify | None:
+    parsed = _notify_topic_parts(client_id, topic, local_bus=local_bus)
+    if parsed is None:
+        return None
+    did, kind, ids = parsed
+    topic_siid: int | None = None
+    topic_iid: int | None = None
+    if ids is not None:
+        a, _, b = ids.partition(".")
+        try:
+            topic_siid, topic_iid = int(a), int(b)
+        except ValueError:
+            return None
+    fr = unpack_frame(raw)
+    if fr is None or not fr.payload:
+        return None
+    obj = loads_object(fr.payload)
+    if obj is None:
+        return None
+    method = obj.get("method")
+    if isinstance(method, str) and isinstance(obj.get("params"), dict):
+        if (kind == "event" and method in _EVENT_KINDS) or (kind == "property" and method in _PROP_KINDS):
+            obj = obj["params"]
+    return _coerce_notify_item(did, kind, topic_siid, topic_iid, obj)
+
+
+def parse_notifies(client_id: str, topic: str, raw: bytes, *, local_bus: bool = False) -> list[Notify]:
+    """Like :func:`parse_notify`, also expanding ``properties_changed`` batch lists."""
+    parsed = _notify_topic_parts(client_id, topic, local_bus=local_bus)
+    if parsed is None:
+        return []
+    did, kind, ids = parsed
+    topic_siid: int | None = None
+    topic_iid: int | None = None
+    if ids is not None:
+        a, _, b = ids.partition(".")
+        try:
+            topic_siid, topic_iid = int(a), int(b)
+        except ValueError:
+            return []
+    fr = unpack_frame(raw)
+    if fr is None or not fr.payload:
+        return []
+    obj = loads_object(fr.payload)
+    if obj is None:
+        return []
+    method = obj.get("method")
+    params = obj.get("params")
+    if kind == "property" and method in _PROP_KINDS and isinstance(params, list):
+        out: list[Notify] = []
+        for item in params:
+            if isinstance(item, dict):
+                n = _coerce_notify_item(did, kind, topic_siid, topic_iid, item)
+                if n is not None:
+                    out.append(n)
+        return out
+    if isinstance(method, str) and isinstance(params, dict):
+        if (kind == "event" and method in _EVENT_KINDS) or (kind == "property" and method in _PROP_KINDS):
+            obj = params
+    n = _coerce_notify_item(did, kind, topic_siid, topic_iid, obj)
+    return [n] if n is not None else []
+
+
 def result_code(obj: Any) -> int:
     if isinstance(obj, dict):
         for k in ("code", "error_code"):
             v = obj.get(k)
-            if isinstance(v, int) and not isinstance(v, bool):
+            if isinstance(v, int) and not isinstance(v, bool) and v != 0:
                 return v
         err = obj.get("error")
         if isinstance(err, dict):
             ev = err.get("code")
-            if isinstance(ev, int) and not isinstance(ev, bool):
+            if isinstance(ev, int) and not isinstance(ev, bool) and ev != 0:
                 return ev
+        res = obj.get("result")
+        if isinstance(res, dict):
+            return result_code(res)
+        if isinstance(res, list) and len(res) == 1 and isinstance(res[0], dict):
+            return result_code(res[0])
     return 0

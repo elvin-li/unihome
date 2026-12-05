@@ -213,6 +213,16 @@ def decode_event(payload: bytes | str | dict, *, res_map: ResMap | None = None,
     return out
 
 
+_READ_ONLY_MIOT_MODES = frozenset({
+    "float",
+    "hpa_to_pa",
+    "curtain_status",
+    "smoke_status",
+    "bool_ro",
+    "u8_0_100_ro",
+})
+
+
 def lumi_miot_prop_map(model: str | None) -> dict[tuple[int, int], tuple[str, str]]:
     """Map MIoT-Spec-V2 ``(siid, piid)`` -> ``(lumi_res_name, codec_mode)`` for ``zigbee_lumi`` devices."""
     prof = _catalog.profile(model) if model else None
@@ -245,6 +255,38 @@ def lumi_miot_prop_map(model: str | None) -> dict[tuple[int, int], tuple[str, st
         out[(4, 1)] = ("0.13.85", "float")
     if "14.1.85" in res_set and m.startswith(("lumi.light.", "ikea.light.")):
         out[(2, 2)] = ("14.1.85", "u8_1_100")
+    if m == "lumi.sensor_ht" or m.startswith(("lumi.sensor_ht.", "lumi.weather.")) or m == "lumi.weather":
+        if "0.1.85" in res_set:
+            out[(2, 1)] = ("0.1.85", "float")
+        if "0.2.85" in res_set:
+            out[(2, 2)] = ("0.2.85", "float")
+        if "0.3.85" in res_set:
+            out[(2, 3)] = ("0.3.85", "hpa_to_pa")
+        if "8.0.2008" in res_set:
+            out[(3, 1)] = ("8.0.2008", "u8_0_100_ro")
+    if m.startswith("lumi.sensor_wleak"):
+        if "3.1.85" in res_set:
+            out[(2, 1)] = ("3.1.85", "bool_ro")
+        if "8.0.2008" in res_set:
+            out[(3, 1)] = ("8.0.2008", "u8_0_100_ro")
+    if m.startswith(("lumi.sensor_smoke", "lumi.sensor_natgas")):
+        if "0.1.85" in res_set:
+            out[(2, 1)] = ("0.1.85", "float")
+        if "13.1.85" in res_set:
+            out[(2, 2)] = ("13.1.85", "smoke_status")
+        if "8.0.2008" in res_set:
+            out[(3, 1)] = ("8.0.2008", "u8_0_100_ro")
+    if m == "lumi.curtain" or m.startswith("lumi.curtain."):
+        motor_piid, status_piid = (1, 2) if m in ("lumi.curtain", "lumi.curtain.v1") else (2, 1)
+        if "14.2.85" in res_set:
+            out[(2, motor_piid)] = ("14.2.85", "curtain_motor")
+        if "14.4.85" in res_set:
+            out[(2, status_piid)] = ("14.4.85", "curtain_status")
+        if "1.1.85" in res_set:
+            out[(2, 3)] = ("1.1.85", "u8_0_100_ro")
+            out[(2, 4)] = ("1.1.85", "u8_0_100")
+        if "8.0.2001" in res_set:
+            out[(3, 1)] = ("8.0.2001", "u8_0_100_ro")
     return out
 
 
@@ -257,12 +299,19 @@ def _encode_miot_lumi_val(mode: str, val: Any) -> Any:
         return 1 if int(val) else 0
     if mode == "u8_1_100":
         return max(1, min(100, int(round(float(val)))))
+    if mode == "u8_0_100":
+        return max(0, min(100, int(round(float(val)))))
+    if mode == "curtain_motor":
+        if isinstance(val, str):
+            return {"close": 0, "open": 1, "pause": 2, "stop": 2}.get(val.strip().lower(), 2)
+        iv = int(val)
+        return {0: 2, 1: 1, 2: 0}.get(iv, iv)
     return val
 
 
 def decode_miot_lumi_val(mode: str, val: Any) -> Any:
     """Decode a catalog-converted ``zigbee_lumi`` value into its MIoT-Spec-V2 equivalent."""
-    if mode == "bool":
+    if mode in ("bool", "bool_ro"):
         return bool(val)
     if mode == "u8_bool":
         return int(bool(val))
@@ -272,6 +321,21 @@ def decode_miot_lumi_val(mode: str, val: Any) -> Any:
         return 1 if int(val) else 0
     if mode == "u8_1_100":
         return max(1, min(100, int(round(float(val) * 100.0 / 255.0))))
+    if mode in ("u8_0_100", "u8_0_100_ro"):
+        return max(0, min(100, int(round(float(val)))))
+    if mode == "hpa_to_pa":
+        return round(float(val) * 100.0, 2)
+    if mode == "smoke_status":
+        return 2 if bool(val) else 1
+    if mode == "curtain_motor":
+        if isinstance(val, str):
+            return {"pause": 0, "stop": 0, "open": 1, "close": 2}.get(val.strip().lower(), val)
+        iv = int(val)
+        return {0: 2, 1: 1, 2: 0}.get(iv, iv)
+    if mode == "curtain_status":
+        if isinstance(val, str):
+            return {"opening": 1, "closing": 2, "stop": 4}.get(val.strip().lower(), 4)
+        return {1: 1, 0: 2, 2: 4}.get(int(val), 4)
     return val
 
 
@@ -291,7 +355,7 @@ def encode_set(did: str, values: Iterable[PropValue], *, model: str | None = Non
         res_name = _catalog.lumi_res_name(v.key.siid, v.key.piid)
         if res_name is None:
             mapped = miot_map.get((v.key.siid, v.key.piid))
-            if mapped is not None and mapped[1] != "float":
+            if mapped is not None and mapped[1] not in _READ_ONLY_MIOT_MODES:
                 params.append({"res_name": mapped[0], "value": _encode_miot_lumi_val(mapped[1], v.value)})
                 continue
             val_out = v.value
@@ -330,16 +394,21 @@ def encode_get(did: str, keys: Iterable[PropKey], *, model: str | None = None) -
     miot_map = lumi_miot_prop_map(model) if model else {}
     mi_spec: list[dict[str, Any]] = []
     params: list[dict[str, Any]] = []
+    seen_res: set[str] = set()
     for k in keys:
         res_name = _catalog.lumi_res_name(k.siid, k.piid)
         if res_name is None:
             mapped = miot_map.get((k.siid, k.piid))
             if mapped is not None:
-                params.append({"res_name": mapped[0]})
+                if mapped[0] not in seen_res:
+                    seen_res.add(mapped[0])
+                    params.append({"res_name": mapped[0]})
             else:
                 mi_spec.append({"siid": k.siid, "piid": k.piid})
         else:
-            params.append({"res_name": res_name})
+            if res_name not in seen_res:
+                seen_res.add(res_name)
+                params.append({"res_name": res_name})
     body: dict[str, Any] = {"cmd": "read", "did": did}
     if mi_spec or not params:
         body["mi_spec"] = mi_spec

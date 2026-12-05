@@ -1,6 +1,7 @@
 """Alarm control panel: gateway arming mode (disarmed / home / away / night)."""
 from __future__ import annotations
 
+from collections.abc import Hashable
 from enum import StrEnum
 from typing import Any
 
@@ -28,6 +29,8 @@ except ImportError:
         ARMED_VACATION = "armed_vacation"
         ARMED_CUSTOM_BYPASS = "armed_custom_bypass"
 
+from unihome.core.values import safe_bool
+
 from .entity import UniHomeEntity, _map_get, async_setup_platform_entities
 
 F = AlarmControlPanelEntityFeature
@@ -50,10 +53,10 @@ class UniHomeAlarm(UniHomeEntity, AlarmControlPanelEntity):
 
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:
-        if self.has("trigger") and bool(self.pv("trigger")):
+        if self.has("trigger") and safe_bool(self.pv("trigger")):
             return AlarmControlPanelState.TRIGGERED
         v = self.pv("mode")
-        st = _map_get(self._states, v) if v is not None else None
+        st = _map_get(self._states, v) if isinstance(v, Hashable) and v is not None else None
         return AlarmControlPanelState(st) if st else None
 
     if not _HAS_ALARM_CONTROL_PANEL_STATE or not hasattr(AlarmControlPanelEntity, "alarm_state"):

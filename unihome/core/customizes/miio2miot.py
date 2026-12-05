@@ -19,6 +19,7 @@ import json
 import math
 import re
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +28,7 @@ from typing import Any
 DATA = Path(__file__).parent / "data" / "miio2miot.json"
 _DATA_LOCK = threading.RLock()
 _PROP_KEY = re.compile(r"^prop\.(\d+)\.(\d+)$")
+_ACTION_KEY = re.compile(r"^action\.(\d+)\.(\d+)$")
 _DIV_TEMPLATE = re.compile(r"^\{\{\s*value(?:\|default\(0(?:,\s*true)?\))?\s*/\s*([0-9.]+)\s*\}\}$")
 
 
@@ -78,11 +80,15 @@ class MiioRule:
                     return v
         return v
 
-    def encode(self, value: Any) -> tuple[str, list[Any]] | None:
+    def encode(self, value: Any) -> tuple[str, Any] | None:
         """``(method, params)`` for a write, or None when this shape is not supported."""
         if not self.setter:
             return None
         if self.set_template:
+            norm = _norm_tpl(self.set_template)
+            mfn = _SET_METHOD_SHAPES.get(norm)
+            if mfn is not None:
+                return mfn(value)
             params = _set_shape(self.set_template, value)
             return (self.setter, params) if params is not None else None
         if self.mapping is not None:
@@ -107,6 +113,28 @@ class MiioRule:
         return self.setter, [value]
 
 
+@dataclass(slots=True)
+class MiioActionRule:
+    setter: str
+    set_template: str | None = None
+
+    def encode(self, params: Iterable[Any] = ()) -> tuple[str, Any] | None:
+        """``(method, params)`` for an action call, or None when unsupported."""
+        if not self.setter:
+            return None
+        plist = list(params)
+        if self.set_template:
+            norm = _norm_tpl(self.set_template)
+            mfn = _SET_METHOD_SHAPES.get(norm)
+            if mfn is not None:
+                return mfn(plist[0] if plist else None)
+            if "app_segment_clean" in self.setter or "params[0]" in norm:
+                return self.setter, _segment_params(plist)
+            out = _set_shape(self.set_template, plist[0] if plist else None)
+            return (self.setter, out) if out is not None else None
+        return self.setter, plist
+
+
 def _raw_key(k: str) -> Any:
     try:
         return int(k)
@@ -121,21 +149,86 @@ def _int(v: Any, default: int) -> int:
         return default
 
 
+def _norm_tpl(tpl: str) -> str:
+    return re.sub(r"\s+", " ", tpl.strip())
+
+
+def _segment_params(plist: list[Any]) -> list[Any]:
+    if not plist:
+        return []
+    first = plist[0]
+    if isinstance(first, list):
+        return list(first)
+    if isinstance(first, str):
+        s = first.strip()
+        if s.startswith("["):
+            try:
+                arr = json.loads(s)
+                if isinstance(arr, list):
+                    return arr
+            except ValueError:
+                pass
+        return [p for p in s.split(",") if p] if s else []
+    return list(plist)
+
+
 _SET_SHAPES: dict[str, Any] = {
     "{{ [value] }}": lambda v: [v],
     "{{ [value|int] }}": lambda v: [_int(v, 0)],
     "{{ [value|int(0)] }}": lambda v: [_int(v, 0)],
     "{{ [value|int(1)] }}": lambda v: [_int(v, 1)],
     "{{ [value|int - 1] }}": lambda v: [_int(v, 0) - 1],
+    "{{ [value - 1] }}": lambda v: [_int(v, 0) - 1],
+    "{{ [value|int + 100] }}": lambda v: [_int(v, 0) + 100],
+    "{{ [101 - value|int(0)] }}": lambda v: [101 - _int(v, 0)],
+    "{{ [value|int(0) * 25] }}": lambda v: [_int(v, 0) * 25],
+    "{{ [value|int(0) * 60] }}": lambda v: [_int(v, 0) * 60],
     "{{ [value,\"smooth\",500] }}": lambda v: [v, "smooth", 500],
     "{{ [100 if value else 0] }}": lambda v: [100 if v else 0],
-    "{{ [value|int(0) * 25] }}": lambda v: [_int(v, 0) * 25],
+    "{{ [1 if value else 0] }}": lambda v: [1 if v else 0],
+    "{{ [2 if value else 0] }}": lambda v: [2 if v else 0],
+    "{{ [5 if value else 0] }}": lambda v: [5 if v else 0],
     "{{ [\"on\" if value else \"off\"] }}": lambda v: ["on" if v else "off"],
+    "{{ [\"on\" if value else \"off\",\"smooth\",500] }}": lambda v: ["on" if v else "off", "smooth", 500],
+    "{{ [\"nightlight\",\"on\" if value == 2 else \"off\"] }}": lambda v: ["nightlight", "on" if v == 2 else "off"],
+    "{{ [\"nightlight\",\"on\" if value == 1 else \"off\"] }}": lambda v: ["nightlight", "on" if v == 1 else "off"],
+    "{{ [\"coolwind\" if value else \"bh_off\"] }}": lambda v: ["coolwind" if v else "bh_off"],
+    "{{ [\"swing\" if value else \"stop\"] }}": lambda v: ["swing" if v else "stop"],
+    "{{ [\"heat_control\",value|int] }}": lambda v: ["heat_control", _int(v, 0)],
+    "{{ [\"heat_delayoff\",value] }}": lambda v: ["heat_delayoff", v],
+    "{{ [\"bh_off\", 0] }}": lambda _v: ["bh_off", 0],
+    "{{ [\"end030307\"] }}": lambda _v: ["end030307"],
+    "{{ [\"050201\"] }}": lambda _v: ["050201"],
+    "{{ [\"heatwind\"] }}": lambda _v: ["heatwind"],
+    "{{ [\"hipclean\"] }}": lambda _v: ["hipclean"],
+    "{{ [\"womanclean\"] }}": lambda _v: ["womanclean"],
+    "{{ [0] }}": lambda _v: [0],
+    "{{ [1] }}": lambda _v: [1],
+    "{{ [2] }}": lambda _v: [2],
+    "{{ [3] }}": lambda _v: [3],
+    "{{ [4] }}": lambda _v: [4],
+    "{{ [0,1,0] }}": lambda _v: [0, 1, 0],
+    "{{ [1,1,0] }}": lambda _v: [1, 1, 0],
+    "{{ [3,1,0] }}": lambda _v: [3, 1, 0],
+    "{{ [0,3,0] }}": lambda _v: [0, 3, 0],
+}
+
+_SET_METHOD_SHAPES: dict[str, Any] = {
+    "{{ {\"method\": \"set_on\" if value else \"set_off\"} }}": lambda v: ("set_on" if v else "set_off", []),
+    "{{ {\"method\": \"set_usb_on\" if value else \"set_usb_off\"} }}": lambda v: ("set_usb_on" if v else "set_usb_off", []),
+    "{{ {\"method\": \"go_night\"} if value == 1 else {\"method\": \"apply_fixed_scene\",\"params\": [5]} }}": (
+        lambda v: ("go_night", []) if v == 1 else ("apply_fixed_scene", [5])
+    ),
+    "{{ {\"method\":\"set_ps\",\"params\":\"on\" if value == 2 else \"off\",} }}": (
+        lambda v: ("set_ps", ["on" if v == 2 else "off"])
+    ),
+    "{{ {\"method\": \"set_wash_action\",\"params\": 1,} }}": lambda _v: ("set_wash_action", 1),
+    "{{ {\"method\": \"set_wash_action\",\"params\": 0,} }}": lambda _v: ("set_wash_action", 0),
 }
 
 
 def _set_shape(tpl: str, value: Any) -> list[Any] | None:
-    fn = _SET_SHAPES.get(re.sub(r"\s+", " ", tpl.strip()))
+    fn = _SET_SHAPES.get(_norm_tpl(tpl))
     return fn(value) if fn else None
 
 
@@ -143,6 +236,7 @@ def _set_shape(tpl: str, value: Any) -> list[Any] | None:
 class MiioModelMap:
     model: str
     rules: dict[tuple[int, int], MiioRule] = field(default_factory=dict)
+    actions: dict[tuple[int, int], MiioActionRule] = field(default_factory=dict)
 
     def legacy_map(self) -> dict[str, str]:
         """``{"siid.piid": miio name}``: the shape ``miio_lan`` reads from ``extra``."""
@@ -224,8 +318,21 @@ def for_model(model: str | None) -> MiioModelMap | None:
         return None
     out = MiioModelMap(model=model)
     for key, spec in specs.items():
-        m = _PROP_KEY.match(str(key))
-        if not m or not isinstance(spec, dict) or not isinstance(spec.get("prop"), str):
+        if not isinstance(spec, dict):
+            continue
+        kstr = str(key)
+        am = _ACTION_KEY.match(kstr)
+        if am:
+            raw_setter = spec.get("setter")
+            setter = raw_setter if isinstance(raw_setter, str) else ("set" if raw_setter is True else None)
+            if setter:
+                out.actions[(int(am.group(1)), int(am.group(2)))] = MiioActionRule(
+                    setter=setter,
+                    set_template=spec.get("set_template") if isinstance(spec.get("set_template"), str) else None,
+                )
+            continue
+        m = _PROP_KEY.match(kstr)
+        if not m or not isinstance(spec.get("prop"), str):
             continue
         setter = spec.get("setter")
         if setter is True:
@@ -249,4 +356,4 @@ def for_model(model: str | None) -> MiioModelMap | None:
             mapping={str(k): v for k, v in mapping.items()} if isinstance(mapping, dict) else None,
             fmt=spec.get("format") if isinstance(spec.get("format"), str) else None,
             ratio=ratio)
-    return out if out.rules else None
+    return out if (out.rules or out.actions) else None

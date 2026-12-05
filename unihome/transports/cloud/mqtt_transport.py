@@ -296,6 +296,20 @@ class CloudMqttTransport(Transport):
         return frozenset(self._watched)
 
     # ---- push decode ----
+    @staticmethod
+    def _parse_int(v: Any) -> int:
+        if isinstance(v, bool) or v is None:
+            raise TypeError("invalid int")
+        if isinstance(v, int):
+            return v
+        if isinstance(v, float):
+            if not v.is_integer():
+                raise ValueError("non-integer float")
+            return int(v)
+        if isinstance(v, str):
+            return int(v.strip())
+        raise TypeError("invalid int")
+
     def _on_message(self, topic: str, payload: bytes, qos: int, retain: bool) -> None:
         parts = topic.split("/")
         if len(parts) < 3 or parts[0] != "device":
@@ -312,34 +326,70 @@ class CloudMqttTransport(Transport):
             return
         params = msg.get("params", msg)
         try:
-            if parts[2] == "up" and len(parts) >= 6 and parts[3] == "properties_changed":
-                self._prop(did, int(parts[4]), int(parts[5]), params)
-            elif parts[2] == "up" and len(parts) >= 6 and parts[3] == "event_occured":
-                self._event(did, int(parts[4]), int(parts[5]), params)
+            if parts[2] == "up" and len(parts) >= 4 and parts[3] == "properties_changed":
+                siid = self._parse_int(parts[4]) if len(parts) >= 5 else None
+                piid = self._parse_int(parts[5]) if len(parts) >= 6 else None
+                self._prop(did, siid, piid, params)
+            elif parts[2] == "up" and len(parts) >= 4 and parts[3] == "event_occured":
+                siid = self._parse_int(parts[4]) if len(parts) >= 5 else None
+                eiid = self._parse_int(parts[5]) if len(parts) >= 6 else None
+                self._event(did, siid, eiid, params)
             elif parts[2] == "state":
                 self._state(did, msg)
         except (TypeError, ValueError, KeyError, OverflowError):   # OverflowError: ids of Infinity
             _LOG.debug("cloud mqtt: bad message on %s", topic)
 
-    def _prop(self, did: str, siid: int, piid: int, params: Any) -> None:
+    def _prop(self, did: str, siid: int | None, piid: int | None, params: Any) -> None:
         items = params if isinstance(params, list) else [params]
         for item in items:
             if not isinstance(item, dict) or "value" not in item:
                 continue
+            try:
+                raw_did = item.get("did")
+                if raw_did is None or raw_did == "":
+                    item_did = did
+                elif isinstance(raw_did, (bool, list, dict)):
+                    continue
+                else:
+                    item_did = str(raw_did)
+                if item_did in self._excluded:
+                    continue
+                raw_siid = item.get("siid")
+                raw_piid = item.get("piid")
+                item_siid = self._parse_int(siid if raw_siid is None else raw_siid)
+                item_piid = self._parse_int(piid if raw_piid is None else raw_piid)
+            except (TypeError, ValueError, KeyError, OverflowError):
+                continue
             self.bus.publish(topics.PROP, PropValue(
-                PropKey(str(item.get("did", did)), int(item.get("siid", siid)),
-                        int(item.get("piid", piid))),
+                PropKey(item_did, item_siid, item_piid),
                 item["value"], source=self.kind))
 
-    def _event(self, did: str, siid: int, eiid: int, params: Any) -> None:
-        if not isinstance(params, dict):
-            params = {}
-        args = params.get("arguments", params.get("args", []))
-        self.bus.publish(topics.EVENT, Event(
-            did=str(params.get("did", did)), siid=int(params.get("siid", siid)),
-            eiid=int(params.get("eiid", eiid)),
-            args=[a for a in args if isinstance(a, dict)] if isinstance(args, list) else [],
-            source=self.kind))
+    def _event(self, did: str, siid: int | None, eiid: int | None, params: Any) -> None:
+        items = params if isinstance(params, list) else [params]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                raw_did = item.get("did")
+                if raw_did is None or raw_did == "":
+                    ev_did = did
+                elif isinstance(raw_did, (bool, list, dict)):
+                    continue
+                else:
+                    ev_did = str(raw_did)
+                if ev_did in self._excluded:
+                    continue
+                raw_siid = item.get("siid")
+                raw_eiid = item.get("eiid")
+                ev_siid = self._parse_int(siid if raw_siid is None else raw_siid)
+                ev_eiid = self._parse_int(eiid if raw_eiid is None else raw_eiid)
+            except (TypeError, ValueError, KeyError, OverflowError):
+                continue
+            args = item.get("arguments", item.get("args", []))
+            self.bus.publish(topics.EVENT, Event(
+                did=ev_did, siid=ev_siid, eiid=ev_eiid,
+                args=[a for a in args if isinstance(a, dict)] if isinstance(args, list) else [],
+                source=self.kind))
 
     def _state(self, did: str, msg: dict[str, Any]) -> None:
         ev = str(msg.get("event", "")).lower()

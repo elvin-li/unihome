@@ -6,6 +6,8 @@ from typing import Any
 from homeassistant.components import number as ha_number
 from homeassistant.components.number import NumberEntity, NumberMode
 
+from unihome.core.values import safe_float
+
 from ._platform_helpers import make_platform_setup
 from .entity import UniHomeEntity, coerce_device_class
 
@@ -22,16 +24,16 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
         o = self.desc_opts
         if NumberDeviceClass is not None:
             self._attr_device_class = coerce_device_class(NumberDeviceClass, desc.device_class)
-        raw_ratio = o.get("value_ratio")
-        ratio = (
-            float(raw_ratio)
-            if isinstance(raw_ratio, (int, float)) and not isinstance(raw_ratio, bool) and raw_ratio != 0
-            else None
-        )
+        raw_ratio = safe_float(o.get("value_ratio"))
+        ratio = raw_ratio if raw_ratio is not None and raw_ratio != 0 else None
         self._ratio = ratio
-        lo = float(o.get("min", 0))
-        hi = float(o.get("max", 100))
-        step = float(o.get("step") or 1)
+        lo = safe_float(o.get("min"))
+        hi = safe_float(o.get("max"))
+        lo = 0.0 if lo is None else lo
+        hi = 100.0 if hi is None else hi
+        lo, hi = min(lo, hi), max(lo, hi)
+        raw_step = safe_float(o.get("step"))
+        step = raw_step if raw_step is not None and raw_step > 0 else 1.0
         self._int = step.is_integer() and lo.is_integer()
         if ratio is not None and ratio != 1.0:
             from unihome.core.customizes.converters import apply_value_ratio
@@ -47,17 +49,19 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
 
     @property
     def native_value(self) -> float | None:
-        v = self.pv()
-        if v is None:
+        fv = safe_float(self.pv())
+        if fv is None:
             return None
         if self._ratio is not None:
             from unihome.core.customizes.converters import apply_value_ratio
 
-            v = apply_value_ratio(v, self._ratio)
-        return float(v)
+            fv = float(apply_value_ratio(fv, self._ratio))
+        return fv
 
     async def async_set_native_value(self, value: float) -> None:
-        val = float(value)
+        val = safe_float(value)
+        if val is None:
+            return
         if self._ratio is not None:
             from unihome.core.customizes.converters import invert_value_ratio
 

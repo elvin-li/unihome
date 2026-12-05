@@ -6,10 +6,11 @@ from typing import Any
 
 from homeassistant.components.fan import FanEntity, FanEntityFeature
 
+from unihome.core.values import safe_bool, safe_float
+
 from ._platform_helpers import (
     const_role_method,
     make_platform_setup,
-    role_bool_prop,
     set_role_arg_method,
 )
 from .entity import UniHomeEntity
@@ -17,13 +18,14 @@ from .entity import UniHomeEntity
 
 def pct_from_speed(v: Any, lo: int, hi: int, step: int = 1) -> int | None:
     # floor here and ceil in speed_from_pct, so a percentage read back maps to the same speed
-    if v is None:
+    fv = safe_float(v)
+    if fv is None or hi < lo:
         return None
+    iv = round(fv)
     step = max(1, int(step))
     if step == 1:
         n = hi - lo + 1
-        return max(0, min(100, (int(v) - lo + 1) * 100 // n))
-    iv = int(v)
+        return max(0, min(100, (iv - lo + 1) * 100 // n))
     if iv < lo:
         return 0
     steps = max(1, (hi - lo) // step + 1)
@@ -31,13 +33,17 @@ def pct_from_speed(v: Any, lo: int, hi: int, step: int = 1) -> int | None:
     return max(0, min(100, (idx + 1) * 100 // steps))
 
 
-def speed_from_pct(pct: int, lo: int, hi: int, step: int = 1) -> int:
+def speed_from_pct(pct: Any, lo: int, hi: int, step: int = 1) -> int:
+    if hi <= lo:
+        return lo
+    fp = safe_float(pct)
+    p = 0.0 if fp is None else fp
     step = max(1, int(step))
     if step == 1:
         n = hi - lo + 1
-        return max(lo, min(hi, lo - 1 + math.ceil(pct * n / 100)))
+        return max(lo, min(hi, lo - 1 + math.ceil(p * n / 100)))
     steps = max(1, (hi - lo) // step + 1)
-    idx = max(0, min(steps - 1, math.ceil(pct * steps / 100) - 1))
+    idx = max(0, min(steps - 1, math.ceil(p * steps / 100) - 1))
     return max(lo, min(hi, lo + idx * step))
 
 
@@ -47,8 +53,6 @@ class UniHomeFan(UniHomeEntity, FanEntity):
     _speed_step: int = 1
     _preset_role: str | None = None
 
-    is_on = role_bool_prop("on")
-    oscillating = role_bool_prop("swing")
     async_turn_off = const_role_method("on", False)
     async_oscillate = set_role_arg_method("swing", "oscillating")
 
@@ -58,9 +62,10 @@ class UniHomeFan(UniHomeEntity, FanEntity):
         if sr and self.has("speed"):
             pr = self.prange("speed")
             raw_step = sr[2] if len(sr) > 2 and sr[2] else (pr[2] if pr and pr[2] else 1)
-            step = max(1, int(round(float(raw_step))))
+            sf = safe_float(raw_step)
+            step = max(1, int(round(sf))) if sf is not None and sf > 0 else 1
             lo, hi = int(sr[0]), int(sr[1])
-            self._speed = (lo, hi)
+            self._speed = (lo, hi) if hi >= lo else None
             self._speed_step = step
         else:
             self._speed = None
@@ -82,10 +87,18 @@ class UniHomeFan(UniHomeEntity, FanEntity):
         self._attr_supported_features = f
 
     @property
+    def is_on(self) -> bool | None:
+        return safe_bool(self.pv("on"))
+
+    @property
+    def oscillating(self) -> bool | None:
+        return safe_bool(self.pv("swing"))
+
+    @property
     def percentage(self) -> int | None:
         if not self._speed:
             return None
-        if self.pv("on") is False:
+        if safe_bool(self.pv("on")) is False:
             return 0
         return pct_from_speed(self.pv("speed"), *self._speed, self._speed_step)
 

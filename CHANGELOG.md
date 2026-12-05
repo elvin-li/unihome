@@ -5,6 +5,26 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.36] - 2026-12-06
+
+### Fixed & Improved (Multi-Lane Simulated Hardware & Protocol Audit)
+
+* **GatewayRoot, Zigbee & Multimode Gateway 2 (`unihome/transports/gateway_root/`)**:
+  - Added decoding for `_sync.ble_mesh_keep_alive`, `_sync.ble_keep_alive`, and `_sync.ble_mesh_offline` on `miio/report` & `central/report` (`mqtt_bridge.py`) so idle BLE Mesh subdevices enter `bridge.heard` at startup for local `can_reach(did)` routing and update `rssi`, while offline devices discard `heard`.
+  - Added `central/report` subscription/routing and broader gateway model recognition (`is_gateway_model()` in `converters/mgl03.py` for `lumi.gateway.*`, `xiaomi.gateway.*`, `aqara.hub.*`, plus `gateway.mgl001` -> `multimode_gw2` in `root.py`).
+  - Expanded bidirectional `zigbee_lumi` <-> MIoT-Spec-V2 bridging (`converters/zigbee.py`, `mqtt_bridge.py`) verified against `miot-spec.org` specs: `lumi.sensor_ht*` / `lumi.weather*` (including `0.3.85` hPa -> Pa scaling and exact `"lumi.weather"` sleepy classification), `lumi.sensor_wleak*` (`3.1.85` + dry-deduped events), `lumi.sensor_smoke*` / `lumi.sensor_natgas*`, multi-button/Opple wireless switches (`_wireless_switch_siid_map`), and legacy curtains (`lumi.curtain*` `1.1.85` position + `14.2.85` motor polarity + `14.4.85` status).
+* **LAN Hubs & Legacy Protocols (`miio_lan`, `miio2miot`, `central_mips`, `aqara`, `haier`, `xiaoai`)**:
+  - Completed `miio2miot.py` `set_template` and `action.<siid>.<aiid>` mappings (`MiioActionRule`) for legacy Yeelight, Zhimi, Philips, Chuangmi, Viomi, Chunmi, and Roborock models; updated `miio_lan/transport.py` to detect `-32601`/`-9999`/`-10000` and missing/nested error `result` responses so legacy devices fall back reliably to `get_prop`/legacy setters/actions over LAN; hardened `push.py` strict ints and `polling.py` unwatch races.
+  - Updated standalone `xiaomi.gateway.hub1` / `central_mips` (`protocol.py`, `transport.py`, `ssh_bridge.py`) to accept both `event_occured` and `event_occurred`, 2-segment topics, JSON-RPC wrapped `result`/`devList`, nested error codes, SSH timeout -> mTLS fallback, and `uh-askpass-*` temp-file cleanup on cancellation.
+  - Fixed Aqara LAN stale pre-write cache echoes & invalid password handling (`lan.py`, `discovery.py`, `custom_components/unihome/aqara.py`), Haier LAN coalesced `_recv_buf` frame parsing & write error checks (`haier/transport.py`), and XiaoAI/Mina `ubus` bool/string JSON error checking & session cleanup (`voice/mina.py`, `voice/xiaoai_bridge.py`, `custom_components/unihome/xiaoai_bridge.py`).
+* **MIoT Entity Builder & 18 HA Entity Platforms (`core/{entities,values}.py`, `converters.py`, `custom_components/unihome/*.py`)**:
+  - Hardened `values.py` (`OverflowError` on huge ints, `step > 0` check, `safe_float()`, `safe_bool()`), and fixed real-spec bugs across `cover` (exact `motor-control`, `*Jog` exclusion, fan head exclusion, read-only `current-position`), `climate` (bath heater `Idle`/`Off`/`Stop` HVAC off synthesis & numeric `fan-level` release), `fan` (numeric `fan-level` speed promotion & `step=0`/float string safety), `light` (percentage color-temp vs Kelvin/mireds & `#RRGGBB`/`bool` RGB guards), `vacuum` (`Back Sweeping` vs standalone `Back`, `Off`/`Go Home`, writable `status`, mode suction speed), `humidifier`, `water_heater`, `lock`, `media_player`, `camera`, `number`, `switch`, `sensor`, and `alarm_control_panel`.
+* **Router, Cloud, BLE & ESPHome (`router/`, `transports/cloud/`, `ble/`, `platforms/esphome/`, `transports/xiaomihub/`)**:
+  - Updated `TransportRouter._action_error_code()` (`router.py`) to inspect inner dict/list error codes (like `-10006`) even when outer `code` is `0`/`1`.
+  - Hardened `CloudApi` / `CloudMqttTransport` (`action()` list unwrap, stringified/ms IDs & `updateTime`, suffix-less `properties_changed` & list events, `fold_split_devices` key normalization).
+  - Fixed `cgllc.motion.cgpr1` (`2691`) hex battery parsing & `BLEMathConv` rounding (`ble/catalog.py`), `0x0010`/`0x3003` toothbrush actions & finite float checks (`ble/objects.py`), and battery-swap `frmCnt=0/1` recovery (`ble/adapter.py`).
+  - Fixed `EspHomeManager` late `set_ble_adv_callback`, missing RSSI/address fields, and reconnect unsubscribe leaks, `EspHomeHaBridge` duplicate entity prevention, and `XiaomiHubTransport._run()` / `LinkedXiaomiHubTransport._fb_avail()` disconnects.
+
 ## [0.1.35] - 2026-12-05
 
 ### Added

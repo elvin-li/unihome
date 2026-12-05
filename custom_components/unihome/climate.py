@@ -1,7 +1,7 @@
 """Climate platform: air conditioners, heaters, thermostats."""
 from __future__ import annotations
 
-import math
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -9,16 +9,16 @@ from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import callback
 
+from unihome.core.values import safe_bool, safe_float
+
 from ._platform_helpers import (
     alias_legacy_temperature_props,
-    const_role_method,
     lookup_role_method,
     make_platform_setup,
     role_describe_prop,
-    role_float_prop,
     role_vlist_prop,
 )
-from .entity import UniHomeEntity, first_keyword
+from .entity import UniHomeEntity, _value_matches, first_keyword
 
 _CELSIUS_UNITS = frozenset({str(UnitOfTemperature.CELSIUS), "°C", "℃", "C"})
 _FAHRENHEIT_UNITS = frozenset({str(UnitOfTemperature.FAHRENHEIT), "°F", "℉", "F"})
@@ -31,9 +31,12 @@ _KEYWORDS: tuple[tuple[tuple[str, ...], HVACMode], ...] = (
     (("fan", "wind", "ventilat"), HVACMode.FAN_ONLY),
 )
 SWING_ON, SWING_OFF = "on", "off"
+_OFF_RE = re.compile(r"^(?:off|idle|stop|power ?off|shut ?down|关闭|关机|关|待机|空闲|停止)$")
 
 
 def hvac_for(description: str) -> HVACMode | None:
+    if _OFF_RE.match(description.strip().lower()):
+        return HVACMode.OFF
     return first_keyword(description, _KEYWORDS)
 
 
@@ -43,13 +46,9 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     _attr_hvac_modes: list[HVACMode] = []
     _swing_vlist: bool = False
 
-    native_target_temperature = role_float_prop("target_temperature")
-    current_humidity = role_float_prop("current_humidity")
     fan_modes = role_vlist_prop("fan_level")
     fan_mode = role_describe_prop("fan_level")
     async_set_fan_mode = lookup_role_method("fan_level", "fan_mode")
-    async_turn_on = const_role_method("on", True)
-    async_turn_off = const_role_method("on", False)
 
     _UNSET_TEMP = object()
 
@@ -59,6 +58,16 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         self._last_bound_temp: Any = self._UNSET_TEMP
         super().__init__(rt, info, desc, use_device_name)
         self.init_temperature_range(ClimateEntity, desc, with_step=True)
+        # HVAC mode -> MIoT mode value (first match wins)
+        self._mode_map = {}
+        for v, d in self.vlist("mode"):
+            m = hvac_for(d)
+            if m is not None and m not in self._mode_map:
+                self._mode_map[m] = v
+        has_off = self.has("on") or HVACMode.OFF in self._mode_map
+        modes = [HVACMode.OFF] if has_off else []
+        modes += [m for m in self._mode_map if m != HVACMode.OFF] or [HVACMode.AUTO]
+        self._attr_hvac_modes = modes
         f = ClimateEntityFeature(0)
         if self.has("target_temperature"):
             f |= ClimateEntityFeature.TARGET_TEMPERATURE
@@ -70,18 +79,9 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             self._attr_swing_modes = (
                 self.vlist_descriptions("swing") if self._swing_vlist else [SWING_ON, SWING_OFF]
             )
-        if self.has("on"):
+        if has_off:
             f |= ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
         self._attr_supported_features = f
-        # HVAC mode -> MIoT mode value (first match wins)
-        self._mode_map = {}
-        for v, d in self.vlist("mode"):
-            m = hvac_for(d)
-            if m is not None and m not in self._mode_map:
-                self._mode_map[m] = v
-        modes = [HVACMode.OFF] if self.has("on") else []
-        modes += list(self._mode_map) or [HVACMode.AUTO]
-        self._attr_hvac_modes = modes
 
     def _bound_temp_sensor(self) -> str:
         rt = getattr(self, "rt", None)
@@ -99,6 +99,14 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         return str(unit or UnitOfTemperature.CELSIUS)
 
     @property
+    def native_target_temperature(self) -> float | None:
+        return safe_float(self.pv("target_temperature"))
+
+    @property
+    def current_humidity(self) -> float | None:
+        return safe_float(self.pv("current_humidity"))
+
+    @property
     def native_current_temperature(self) -> float | None:
         bound = self._bound_temp_sensor()
         hass = getattr(self, "hass", None)
@@ -107,11 +115,8 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             st = states.get(bound)
             raw = getattr(st, "state", None) if st is not None else None
             if raw not in (None, "", "unknown", "unavailable"):
-                try:
-                    val = float(raw)
-                except (TypeError, ValueError):
-                    val = math.nan
-                if math.isfinite(val):
+                val = safe_float(raw)
+                if val is not None:
                     attrs = getattr(st, "attributes", None) or {}
                     src_unit = str(attrs.get("unit_of_measurement") or "").strip()
                     dst_unit = self._native_unit()
@@ -120,7 +125,7 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
                     elif src_unit in _CELSIUS_UNITS and dst_unit in _FAHRENHEIT_UNITS:
                         val = round(val * 9.0 / 5.0 + 32.0, 2)
                     return val
-        return self.pv_float("current_temperature")
+        return safe_float(self.pv("current_temperature"))
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -176,14 +181,15 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode | None:
-        if self.has("on") and self.pv("on") is False:
+        on_b = safe_bool(self.pv("on")) if self.has("on") else None
+        if on_b is False:
             return HVACMode.OFF
         v = self.pv("mode")
         if v is not None:
             for m, mv in self._mode_map.items():
-                if mv == v:
+                if _value_matches(mv, v):
                     return m
-        if self.has("on") and self.pv("on") is None:
+        if self.has("on") and on_b is None:
             return None
         if not self._attr_hvac_modes:
             return None
@@ -193,14 +199,29 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     def swing_mode(self) -> str | None:
         if self._swing_vlist:
             return self.pv_describe("swing")
-        v = self.pv("swing")
-        return None if v is None else (SWING_ON if v else SWING_OFF)
+        b = safe_bool(self.pv("swing"))
+        return None if b is None else (SWING_ON if b else SWING_OFF)
+
+    async def async_turn_on(self) -> None:
+        if self.has("on"):
+            await self.async_set_roles({"on": True})
+            return
+        for m, mv in self._mode_map.items():
+            if m != HVACMode.OFF:
+                await self.async_set_roles({"mode": mv})
+                return
+
+    async def async_turn_off(self) -> None:
+        await self.async_set_hvac_mode(HVACMode.OFF)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
-            await self.async_set_roles({"on": False})
+            if self.has("on"):
+                await self.async_set_roles({"on": False})
+            elif HVACMode.OFF in self._mode_map:
+                await self.async_set_roles({"mode": self._mode_map[HVACMode.OFF]})
             return
-        values: dict[str, Any] = {"on": True}
+        values: dict[str, Any] = {"on": True} if self.has("on") else {}
         if hvac_mode in self._mode_map:
             values["mode"] = self._mode_map[hvac_mode]
         await self.async_set_roles(values)

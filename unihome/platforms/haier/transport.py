@@ -149,6 +149,23 @@ class HaierLanClient:
 
         deadline = time.monotonic() + max(0.05, float(self.cfg.timeout))
         while True:
+            if self._recv_buf:
+                try:
+                    frame, consumed = unpack_frame(bytes(self._recv_buf), aes_key=self._aes_key)
+                except HaierProtocolError as err:
+                    if "incomplete" not in str(err) and "truncated" not in str(err):
+                        self._recv_buf.clear()
+                        raise TransportError(str(err)) from err
+                else:
+                    del self._recv_buf[:consumed]
+                    if frame.msg_type != expect:
+                        raise TransportError(f"unexpected haier reply type 0x{frame.msg_type:02x}")
+                    if frame.seq not in (0, seq):
+                        continue
+                    try:
+                        return decode_json_payload(frame)
+                    except HaierProtocolError as err:
+                        raise TransportError(str(err)) from err
             rem = deadline - time.monotonic()
             if rem <= 0:
                 raise TimeoutError("haier response timed out")
@@ -159,20 +176,6 @@ class HaierLanClient:
             if len(self._recv_buf) > MAX_RECV_BUF:
                 self._recv_buf.clear()
                 raise TransportError("haier receive buffer exceeded limit")
-            try:
-                frame, consumed = unpack_frame(bytes(self._recv_buf), aes_key=self._aes_key)
-            except HaierProtocolError as err:
-                if "incomplete" in str(err) or "truncated" in str(err):
-                    continue
-                self._recv_buf.clear()
-                raise TransportError(str(err)) from err
-            del self._recv_buf[:consumed]
-            if frame.msg_type != expect:
-                raise TransportError(f"unexpected haier reply type 0x{frame.msg_type:02x}")
-            try:
-                return decode_json_payload(frame)
-            except HaierProtocolError as err:
-                raise TransportError(str(err)) from err
 
 
 async def probe_haier_lan(
@@ -273,6 +276,8 @@ class HaierLanTransport(Transport):
         return self._started and did in self._devs
 
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+        if not self._started:
+            raise TransportError("haier LAN transport not started")
         keys_list = list(keys)
         by_did: dict[str, dict[str, Any]] = {}
         for did in {k.did for k in keys_list}:
@@ -297,6 +302,9 @@ class HaierLanTransport(Transport):
                         dev.online = True
                         self.bus.publish(AVAILABILITY, AvailEvent(did, True, self.kind, origin=self))
                 except Exception as err:
+                    if dev.online is not False:
+                        dev.online = False
+                        self.bus.publish(AVAILABILITY, AvailEvent(did, False, self.kind, origin=self))
                     self._record_error(err)
                     raise TransportError(str(err)) from err
                 finally:
@@ -315,6 +323,8 @@ class HaierLanTransport(Transport):
         return out
 
     async def set_props(self, values: Iterable[PropValue | tuple[PropKey, Any]]) -> list[PropValue]:
+        if not self._started:
+            raise TransportError("haier LAN transport not started")
         parsed: list[tuple[PropKey, Any, _HaierDev, str]] = []
         for item in values:
             key, value = (item.key, item.value) if isinstance(item, PropValue) else item
@@ -339,7 +349,17 @@ class HaierLanTransport(Transport):
                 try:
                     await client.connect()
                     for key, value, _, attr_name in items:
-                        await client.set_property(attr_name, value)
+                        rsp = await client.set_property(attr_name, value)
+                        if isinstance(rsp, dict):
+                            rc = rsp.get("code")
+                            if (
+                                rsp.get("ok") is False
+                                or (isinstance(rc, int) and not isinstance(rc, bool) and rc != 0)
+                                or rsp.get("error")
+                            ):
+                                raise TransportError(
+                                    f"haier set rejected: {rsp.get('error') or rc or 'ok=False'}"
+                                )
                         dev.attrs[attr_name] = value
                         pv = PropValue(key=key, value=value, code=0, source=self.kind)
                         self.bus.publish(PROP, pv)
@@ -347,6 +367,9 @@ class HaierLanTransport(Transport):
                 except NotSupported:
                     raise
                 except Exception as err:
+                    if dev.online is not False:
+                        dev.online = False
+                        self.bus.publish(AVAILABILITY, AvailEvent(did, False, self.kind, origin=self))
                     self._record_error(err)
                     raise TransportError(str(err)) from err
                 finally:

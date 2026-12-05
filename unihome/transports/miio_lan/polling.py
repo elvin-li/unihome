@@ -82,6 +82,8 @@ class AdaptivePoller:
         self._interval.pop(did, None)
         self._wake.pop(did, None)
         self._forced.discard(did)
+        for k in [k for k in self._last if k.did == did]:
+            del self._last[k]
 
     def poke(self, did: str) -> None:
         """Poll soon, e.g. right after a set; resets the interval."""
@@ -99,6 +101,8 @@ class AdaptivePoller:
         changed = False
         async with self._sem:
             pvs = await self.transport.get_props(keys)
+        if did not in self._keys:
+            return False
         for pv in pvs:
             if pv.code != 0:
                 continue

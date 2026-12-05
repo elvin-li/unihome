@@ -180,6 +180,7 @@ class _NodeRuntime:
     last_error: str = ""
     reconnect_logic: Any = None
     unsubs: list[Callable[[], Any]] = field(default_factory=list)
+    ble_unsub: Callable[[], Any] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     connected_event: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -289,6 +290,10 @@ class EspHomeManager:
     def set_ble_adv_callback(self, cb: Callable[[Any], Any] | None) -> None:
         """Set optional callback receiving parsed BLE ``Advertisement`` frames from proxies."""
         self._ble_adv_callback = cb
+        if cb is not None:
+            for node_id, rt in list(self._nodes.items()):
+                if rt.connected and rt.client is not None and rt.ble_unsub is None:
+                    self._subscribe_ble_proxy(node_id, rt, rt.client)
 
     def add_state_listener(self, cb: Callable[[str, int, Any], Any]) -> Callable[[], None]:
         """Register callback(node_id, key, raw_state) invoked on incoming ESPHome frames."""
@@ -327,6 +332,12 @@ class EspHomeManager:
             except Exception:
                 pass
         rt.unsubs.clear()
+        ble_unsub, rt.ble_unsub = rt.ble_unsub, None
+        if callable(ble_unsub):
+            try:
+                ble_unsub()
+            except Exception:
+                pass
 
     def _emit_state(self, node_id: str, key: int, state: Any) -> None:
         for cb in list(self._state_listeners):
@@ -474,35 +485,76 @@ class EspHomeManager:
         except Exception as err:
             _LOG.debug("subscribe_states failed for %s: %s", node_id, err)
 
+        self._subscribe_ble_proxy(node_id, rt, client)
+
+    def _subscribe_ble_proxy(self, node_id: str, rt: _NodeRuntime, client: Any) -> None:
+        if self._ble_adv_callback is None or rt.ble_unsub is not None:
+            return
         proxy_flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
-        sub_ble = getattr(client, "subscribe_bluetooth_le_raw_advertisements", None)
-        if self._ble_adv_callback is not None and proxy_flags > 0 and callable(sub_ble):
-            from unihome.ble.ad import mac_from_int, parse_ad_structures
+        if proxy_flags <= 0:
+            return
+        from unihome.ble.ad import Advertisement, mac_from_int, parse_ad_structures
 
-            cb_ble = self._ble_adv_callback
-
-            def _on_ble_raw(resp: Any) -> None:
-                advs = getattr(resp, "advertisements", None) or (resp if isinstance(resp, (list, tuple)) else [resp])
-                for item in advs:
-                    addr = getattr(item, "address", None)
-                    raw_data = getattr(item, "data", None)
-                    if addr is None or raw_data is None:
-                        continue
-                    try:
-                        mac = addr if isinstance(addr, str) else mac_from_int(int(addr))
-                        rssi = int(getattr(item, "rssi", -75))
-                        atype = int(getattr(item, "address_type", 0))
-                        adv = parse_ad_structures(mac, rssi, bytes(raw_data), address_type=atype)
-                        cb_ble(adv)
-                    except Exception:
-                        continue
-
+        def _safe_int(val: Any, default: int) -> int:
+            if val is None or isinstance(val, bool):
+                return default
             try:
-                unsub_ble = sub_ble(_on_ble_raw)
+                return int(val)
+            except (TypeError, ValueError):
+                return default
+
+        def _on_ble_raw(resp: Any) -> None:
+            cb_ble = self._ble_adv_callback
+            if cb_ble is None:
+                return
+            raw_advs = getattr(resp, "advertisements", None)
+            advs = raw_advs if raw_advs is not None else (resp if isinstance(resp, (list, tuple)) else [resp])
+            for item in advs:
+                addr = getattr(item, "address", None)
+                if addr is None:
+                    continue
+                raw_data = getattr(item, "data", None)
+                try:
+                    mac = addr if isinstance(addr, str) else mac_from_int(int(addr))
+                    rssi = _safe_int(getattr(item, "rssi", -75), -75)
+                    atype = _safe_int(getattr(item, "address_type", 0), 0)
+                    if raw_data is not None:
+                        adv = parse_ad_structures(mac, rssi, bytes(raw_data), address_type=atype)
+                    else:
+                        raw_sdata = getattr(item, "service_data", None) or {}
+                        sdata: dict[int, bytes] = {}
+                        for k, v in raw_sdata.items():
+                            if isinstance(k, int) and not isinstance(k, bool):
+                                sdata[k] = bytes(v)
+                            elif isinstance(k, str):
+                                ks = k.lower().strip()
+                                if len(ks) == 4:
+                                    sdata[int(ks, 16)] = bytes(v)
+                                elif len(ks) == 36 and ks.startswith("0000") and ks.endswith("-0000-1000-8000-00805f9b34fb"):
+                                    sdata[int(ks[4:8], 16)] = bytes(v)
+                        name = str(getattr(item, "name", "") or "")
+                        adv = Advertisement(mac=mac.upper(), rssi=rssi, address_type=atype, name=name, service_data=sdata)
+                    cb_ble(adv)
+                except Exception:
+                    continue
+
+        sub_raw = getattr(client, "subscribe_bluetooth_le_raw_advertisements", None)
+        if callable(sub_raw):
+            try:
+                unsub_ble = sub_raw(_on_ble_raw)
                 if callable(unsub_ble):
-                    rt.unsubs.append(unsub_ble)
+                    rt.ble_unsub = unsub_ble
+                    return
             except Exception as err:
                 _LOG.debug("subscribe_bluetooth_le_raw_advertisements failed for %s: %s", node_id, err)
+        sub_legacy = getattr(client, "subscribe_bluetooth_le_advertisements", None)
+        if callable(sub_legacy):
+            try:
+                unsub_ble = sub_legacy(_on_ble_raw)
+                if callable(unsub_ble):
+                    rt.ble_unsub = unsub_ble
+            except Exception as err:
+                _LOG.debug("subscribe_bluetooth_le_advertisements failed for %s: %s", node_id, err)
 
     async def start_persistent(self) -> list[str]:
         """Start persistent ReconnectLogic tasks for all configured non-fake nodes."""
@@ -536,11 +588,13 @@ class EspHomeManager:
                 self._emit_node(_nid, True)
 
             async def _on_disconnect(_expected: bool, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
+                self._clear_unsubs(_rt)
                 _rt.connected = False
                 _rt.connected_event.clear()
                 self._emit_node(_nid, False)
 
             async def _on_connect_error(err: Exception, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
+                self._clear_unsubs(_rt)
                 _rt.last_error = str(err)
                 _rt.connected = False
                 _rt.connected_event.clear()

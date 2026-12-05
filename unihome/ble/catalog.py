@@ -115,6 +115,16 @@ def decode_for_model(model: str | int | None, eid: int, data: bytes) -> list[Rea
     seen: set[str] = set()
     hexdata = data.hex()
     for conv in convs:
+        if conv.conv == "BLEBattery2691":
+            if len(hexdata) >= 2:
+                try:
+                    bat = int(hexdata[:2], 16)
+                except ValueError:
+                    continue
+                if 0 <= bat <= 100 and "battery" not in seen:
+                    seen.add("battery")
+                    out.append(Reading("battery", bat, "prop"))
+            continue
         attrs = _sem.decode(conv, hexdata)
         action = attrs.pop("action", None)
         if action is not None:
@@ -129,6 +139,10 @@ def decode_for_model(model: str | int | None, eid: int, data: bytes) -> list[Rea
                 value = not value
             if key in BINARY_KEYS and not isinstance(value, bool):
                 continue
+            if conv.conv == "BLEMathConv" and isinstance(value, float) and conv.params.get("round") is None:
+                value = round(value, 6)
+            if key in ("battery", "consumable") and isinstance(value, int) and not isinstance(value, bool):
+                value = min(100, max(0, value))
             seen.add(key)
             out.append(Reading(key, value, "prop"))
             if key == "no_motion_seconds" and isinstance(value, (int, float)) and value > 0 \
