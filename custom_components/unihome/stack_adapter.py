@@ -145,6 +145,7 @@ class DiscoveredCentralHubs:
     def __init__(self, hosts: list[Mapping[str, Any]], *, hass: Any = None) -> None:
         self._hosts = [dict(h) for h in hosts if h.get("host")]
         self._hass = hass
+        self._standby_hosts: set[str] = set()
 
     async def browse(self, service_type: str, timeout: float = 3.0) -> list[Any]:
         from unihome.stack import CENTRAL_SERVICE, ServiceRecord
@@ -159,6 +160,8 @@ class DiscoveredCentralHubs:
             host = str(h["host"]).strip()
             if not host:
                 continue
+            if not h.get("manual") and host in self._standby_hosts:
+                continue
             port = int(h.get("port") or 18883)
             if port == 18883 and host in mdns_hosts:
                 continue
@@ -169,6 +172,7 @@ class DiscoveredCentralHubs:
         return out
 
     async def _from_ha_zeroconf(self, service_type: str, timeout: float) -> list[Any]:
+        self._standby_hosts = set()
         if self._hass is None:
             return []
         try:
@@ -207,27 +211,33 @@ class DiscoveredCentralHubs:
             from unihome.transports.central_mips.mdns import decode_profile
 
             records: list[Any] = []
+            standby: set[str] = set()
             for name in names:
                 info = AsyncServiceInfo(stype, name)
                 if not info.load_from_cache(zc):
                     await info.async_request(zc, 1000)
                 props = info.properties or {}
                 raw_prof = props.get(b"profile") or props.get("profile")
+                addrs = [socket.inet_ntoa(a) for a in (info.addresses or ()) if len(a) == 4]
                 if raw_prof is not None:
                     prof_s = raw_prof.decode("utf-8", "ignore") if isinstance(raw_prof, (bytes, bytearray)) else str(raw_prof)
                     prof = decode_profile(prof_s)
                     if prof is not None and not prof.usable:
+                        for ip in addrs:
+                            if not ip.startswith("127."):
+                                standby.add(ip)
                         continue  # skip secondary/standby hubs when a primary is present
                 port = int(info.port or 8883)
-                addrs = [socket.inet_ntoa(a) for a in (info.addresses or ()) if len(a) == 4]
                 for ip in addrs:
                     if ip.startswith("127."):
                         continue
                     label = name.removesuffix(f".{stype}").removesuffix(f".{service_type}")
                     records.append(ServiceRecord(name=label or ip, host=ip, port=port))
                     break
+            self._standby_hosts = standby
             return records
         except Exception as exc:
+            self._standby_hosts = set()
             _LOG.debug("HA zeroconf cache lookup for %s failed: %s", service_type, type(exc).__name__)
             return []
 

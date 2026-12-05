@@ -36,7 +36,26 @@ def _mode_schema(default: str = MODE_CLOUD) -> vol.Schema:
     })
 
 
+def _is_standby_central_discovery(info: Any) -> bool:
+    props = getattr(info, "properties", None) or {}
+    if not isinstance(props, dict):
+        return False
+    raw_prof = props.get("profile") or props.get(b"profile")
+    if not raw_prof:
+        return False
+    try:
+        from unihome.transports.central_mips.mdns import decode_profile
+
+        prof_s = raw_prof.decode("utf-8", "ignore") if isinstance(raw_prof, (bytes, bytearray)) else str(raw_prof)
+        prof = decode_profile(prof_s)
+        return bool(prof is not None and not prof.usable)
+    except Exception:
+        return False
+
+
 def _central_from_discovery(info: Any) -> dict[str, Any] | None:
+    if _is_standby_central_discovery(info):
+        return None
     host = getattr(info, "host", None) or str(getattr(info, "ip_address", "") or "")
     port = getattr(info, "port", None) or 8883
     if not host:
@@ -131,6 +150,20 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
         Browse only: we never advertise or contact the host."""
         if str(getattr(discovery_info, "type", "") or "") in AQARA_SERVICES:
             return await self._aqara_discovered(discovery_info)
+        if _is_standby_central_discovery(discovery_info):
+            host = str(getattr(discovery_info, "host", None) or getattr(discovery_info, "ip_address", "") or "").strip()
+            entries = self._async_current_entries()
+            if host:
+                for entry in entries:
+                    hosts = list(entry.options.get("central_hosts") or [])
+                    filtered = [
+                        h for h in hosts
+                        if not (isinstance(h, dict) and not h.get("manual") and str(h.get("host") or "").strip() == host)
+                    ]
+                    if len(filtered) != len(hosts):
+                        self.hass.config_entries.async_update_entry(
+                            entry, options={**entry.options, "central_hosts": filtered})
+            return self.async_abort(reason="already_configured" if entries else "no_host")
         central = _central_from_discovery(discovery_info)
         if central is None:
             return self.async_abort(reason="no_host")

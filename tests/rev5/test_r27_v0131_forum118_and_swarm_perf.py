@@ -328,3 +328,129 @@ def test_mdi_icons_svg_arc_flags_uncorrupted():
             elif cmd == "m":
                 cmd = "l"
 
+
+def test_r119_standby_central_discovery_skipped():
+    """Backup/standby _miot-central._tcp profiles are ignored during discovery."""
+    import base64
+    from custom_components.unihome.config_flow import _central_from_discovery
+
+    def _mk_prof(role_byte: int, suite_byte: int) -> str:
+        raw = bytearray(23)
+        raw[1:9] = (123456789).to_bytes(8, "big")
+        raw[9:17] = bytes.fromhex("0102030405060708")
+        raw[20] = role_byte
+        raw[22] = suite_byte
+        return base64.b64encode(bytes(raw)).decode("ascii")
+
+    backup = SimpleNamespace(
+        host="192.168.31.222",
+        port=18883,
+        properties={"profile": _mk_prof(0x04, 0x02)},
+    )
+    primary = SimpleNamespace(
+        host="192.168.31.1",
+        port=18883,
+        properties={"profile": _mk_prof(0x14, 0x02)},
+    )
+    assert _central_from_discovery(backup) is None
+    assert _central_from_discovery(primary) == {"host": "192.168.31.1", "port": 18883}
+
+
+def test_r119_runtime_standby_secondary_central_rows():
+    """Secondary idle 0-device central_mips becomes standby when primary is connected."""
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.core.types import TransportKind
+
+    rt = UniHomeRuntime.__new__(UniHomeRuntime)
+    rt.excluded = set()
+    rt.hub = SimpleNamespace(devices={})
+    rt.entry = SimpleNamespace(options={})
+    t1 = SimpleNamespace(
+        kind=TransportKind.CENTRAL_MIPS,
+        health=SimpleNamespace(connected=True, state="connected", rtt_ms_ewma=1.5, errors=0, last_error="", last_error_type=""),
+        supports_push=True,
+        channel="mtls",
+        host="192.168.31.1",
+        can_reach=lambda did: False,
+        watched=[f"d{i}" for i in range(27)],
+    )
+    t2 = SimpleNamespace(
+        kind=TransportKind.CENTRAL_MIPS,
+        health=SimpleNamespace(
+            connected=False,
+            state="idle",
+            rtt_ms_ewma=None,
+            errors=6,
+            last_error="connect failed: ConnectionRefusedError",
+            last_error_type="ConnectionRefusedError",
+        ),
+        supports_push=True,
+        channel="mtls",
+        host="192.168.31.222",
+        can_reach=lambda did: False,
+        watched=[],
+    )
+    rt.stack = SimpleNamespace(
+        transports=[t1, t2],
+        status={},
+        router=SimpleNamespace(name_of=lambda t: "central_mips" if t is t1 else "central_mips#2"),
+        ble=None,
+    )
+    rows = rt.transport_rows()
+    by_name = {r["name"]: r for r in rows}
+    assert by_name["central_mips"]["state"] == "connected"
+    assert by_name["central_mips#2"]["state"] == "standby"
+    assert by_name["central_mips#2"]["errors"] == 0
+    assert by_name["central_mips#2"]["last_error"] == ""
+
+    # If NO primary central_mips is connected, preserve the real error so outages are visible.
+    t1.health.connected = False
+    t1.health.state = "idle"
+    rows_down = rt.transport_rows()
+    by_name_down = {r["name"]: r for r in rows_down}
+    assert by_name_down["central_mips#2"]["state"] == "idle"
+    assert by_name_down["central_mips#2"]["errors"] == 6
+
+
+def test_r119_panel_renders_standby_without_red_error_or_raw_name():
+    """Panel renders standby badge (no red error) and shows IP instead of central_mips#2."""
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+    script = f"""
+import assert from "node:assert/strict";
+const defs = new Map();
+globalThis.HTMLElement = class {{ attachShadow() {{ this.shadowRoot = {{ addEventListener() {{}} }}; return this.shadowRoot; }} }};
+globalThis.customElements = {{ get: (k) => defs.get(k), define: (k, v) => defs.set(k, v) }};
+await import(new URL("file://{_ROOT}/custom_components/unihome/frontend/unihome-panel.js").href);
+const Ctor = defs.get("unihome-panel");
+const p = new Ctor();
+p._hass = {{ states: {{}}, locale: {{ language: "zh-Hant" }} }};
+p._s.langPref = "zh";
+p._s.devices = [];
+p._s.status = {{
+  counts: {{ devices: 27, online: 27, offline: 0, entities: 100 }},
+  transports: [
+    {{ name: "central_mips", kind: "central_mips", state: "connected", connected: true, rtt_ms: 1.5, errors: 0, devices: 27 }},
+    {{ name: "central_mips#2", kind: "central_mips", state: "standby", connected: false, rtt_ms: null, errors: 6, last_error: "ConnectionRefusedError", devices: 0 }},
+  ],
+  hubs: {{
+    central: [
+      {{ name: "192.168.31.1", host: "192.168.31.1", state: "connected", channel: "mtls", rtt_ms: 2.2, devices: 27 }},
+      {{ name: "central_mips#2", host: "192.168.31.222", state: "standby", channel: "mtls", rtt_ms: null, devices: 0 }},
+    ],
+  }},
+}};
+const pathsHtml = p._p_paths();
+assert.ok(pathsHtml.includes("备机待命"), pathsHtml);
+assert.ok(!pathsHtml.includes("ConnectionRefusedError"), pathsHtml);
+const hubsHtml = p._p_hubs();
+assert.ok(hubsHtml.includes("192.168.31.222"), hubsHtml);
+assert.ok(!hubsHtml.includes(">central_mips#2<"), hubsHtml);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+

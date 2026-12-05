@@ -5,6 +5,15 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.32] - 2026-12-05
+
+### Fixed
+
+* **Standby secondary Xiaomi central hub router red error noise (Hassbian `#119`)**:
+  - `config_flow.py` (`_is_standby_central_discovery`, `_central_from_discovery`, `async_step_zeroconf`) and `stack_adapter.py` (`DiscoveredCentralHubs`) now skip secondary/standby `_miot-central._tcp` router announcements (`ROLE_BACKUP` / `not prof.usable`) and prune stale non-manual standby hosts so secondary mesh routers (such as dual BE6500 Pro AP nodes) no longer accumulate failed `:18883` connections.
+  - `runtime.py:transport_rows()` classifies an idle `0`-device secondary `central_mips` link as `"standby"` (clearing transient `ConnectionRefusedError` red error counters) whenever another `central_mips` primary hub is actively connected, while keeping real errors visible if no primary hub is up.
+  - `unihome-panel.js` renders `"standby"` badges cleanly (`备机待命` / `備機待命` / `Standby`) without red error text, hides raw internal `central_mips#2` labels in favour of the hub IP, and syncs `i18n-zh-Hant.js` `keys_hint` for gateway-decrypted BLE Mesh devices.
+
 ## [0.1.31] - 2026-12-05
 
 ### Fixed

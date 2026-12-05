@@ -40,7 +40,7 @@ export default {
  cloud_expired: "QR Code 已過期，請重新取得。", cloud_open_link: "無法掃描？在新視窗開啟登入頁",
  cloud_fills: "登入一次即可自動填入：裝置清單、房間（HA 區域）、miio token、藍牙金鑰與中樞憑證，無需手動輸入 token。",
  cloud_oauth_hint: "已在新視窗開啟授權頁，完成後請回到此處。",
- keys_title: "藍牙 / Mesh 裝置金鑰", keys_hint: "金鑰由雲端帳號自動取得，絕不於頁面明文顯示。缺少時可手動填入 32 位十六進位 bindkey。",
+ keys_title: "藍牙 / Mesh 裝置金鑰", keys_hint: "藍牙 Mesh 裝置由閘道自動解密，無需填寫 bindkey；僅藍牙直連裝置需 32 位十六進位 bindkey（米家雲掃碼自動同步，也可手動補充）。",
  key_set: "已有金鑰", key_missing: "缺少金鑰", key_source_cloud: "來自雲端", key_source_manual: "手動填入",
  key_input: "輸入 bindkey", key_invalid: "bindkey 必須是 32 位十六進位", no_ble: "沒有藍牙或 Mesh 裝置",
  mac: "MAC",

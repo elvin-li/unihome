@@ -1845,6 +1845,19 @@ class UniHomeRuntime:
                         "devices": ble_devs, "push": True, "host": "", "channel": "passive",
                         "enabled": True, "source": "auto", "reason": "passive BLE / ESPHome proxy", "built": True,
                     })
+        if any(r.get("kind") == "central_mips" and r.get("connected") for r in rows):
+            for r in rows:
+                if (
+                    r.get("kind") == "central_mips"
+                    and r.get("built")
+                    and not r.get("connected")
+                    and not r.get("devices")
+                    and r.get("state") == "idle"
+                ):
+                    r["state"] = "standby"
+                    r["errors"] = 0
+                    r["last_error"] = ""
+                    r["last_error_type"] = ""
         return rows
 
     def cloud_payload(self) -> dict[str, Any]:
