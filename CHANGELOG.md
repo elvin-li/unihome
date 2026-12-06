@@ -5,6 +5,20 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.46] - 2026-12-06
+
+### Fixed
+- **Gateway Root (`gateway_root`) 3000 ms Latency Spike (`mqtt.py`, `mqtt_bridge.py`)**:
+  - Wired local MQTT broker `PINGREQ/PINGRESP` RTT (`on_ping` / `ping()`) into `GatewayRootTransport.health.rtt_ms_ewma`, replacing initial op-seeded estimates so slow Zigbee reads no longer drag healthy broker link latency to 3s.
+  - Fixed `pending_miio_targets` for `PropKey` reads and resolved `miio/command_ack` partial/error replies immediately instead of blocking for the full `get_timeout` (`3.0s`).
+  - Added bounded `partial_grace` (`0.25s`) after first arrival on multi-key Zigbee reads, recorded true first-reply arrival RTT (`hit_ts - t0`) rather than timeout elapsed time, and expanded sleepy Zigbee detection (`lumi.remote`, `lumi.sen_ill`, `lumi.vibration`, `lumi.ctrl_86sw*`, `lumi.86sw*`, `lumi.button.*`, `lumi.knob.*`, `lumi.airrtc.*`).
+- **Panel Card Polish & Switch Knob Alignment (`unihome-panel.js`)**:
+  - Moved `.dev-more` in-flow inside `.dev .t .sub` so hover quick-settings buttons never overlap toggle switches or card controls, and added `@media (hover: none)` touch visibility.
+  - Eliminated hover and background-update card jitter by using compositor-only `transform: scaleY(...)` on `.dev-edge-trk`, unifying `.dev` / `.dev.has-edge` padding, caching primitive path labels in `_devLeaf`, and updating `.badge.title` in-place via `ptKy` + `l.apply`.
+  - Extended `box-sizing: border-box` to `::before`/`::after` and centered `.tog::after` and `.sw::before` switch knobs via `top: 50%; transform: translateY(-50%)`, and clamped active dimmable light readouts to `>= 1%`.
+- **Energy View & Docs (`energy-view.js`, `docs/ui/`)**:
+  - Restored normal display of utility account tails, provider names, and statistic IDs in the Energy page (removing the default-ON in-app privacy mask while retaining flat card styles), and hardened opaque redactions in README documentation screenshots.
+
 ## [0.1.45] - 2026-12-06
 
 ### Added
