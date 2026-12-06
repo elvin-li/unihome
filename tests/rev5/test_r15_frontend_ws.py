@@ -61,8 +61,8 @@ async def test_ws_central_host_save_auto_probes_8883_18883(harness, ws) -> None:
 
 
 def test_xiaoai_commands_wired_in_lockstep() -> None:
-    from custom_components.unihome.websocket import COMMANDS
-    from custom_components.unihome.ws_xiaoai import XIAOAI_COMMANDS
+    from custom_components.unihome.ws import COMMANDS
+    from custom_components.unihome.ws.xiaoai import XIAOAI_COMMANDS
     from tests.panel.test_panel import WS_COMMANDS
 
     expected = {c._ws_command for c in XIAOAI_COMMANDS}
@@ -85,7 +85,7 @@ def test_xiaoai_commands_wired_in_lockstep() -> None:
 
 
 def test_activate_cloud_after_login_prefers_account_region() -> None:
-    from custom_components.unihome.ws_common import _activate_cloud_after_login
+    from custom_components.unihome.ws.common import _activate_cloud_after_login
 
     updates: list[dict] = []
 

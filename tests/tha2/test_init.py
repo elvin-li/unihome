@@ -6,7 +6,7 @@ import logging
 import pytest
 
 import custom_components.unihome as integ
-from custom_components.unihome import stack_adapter as sa
+from custom_components.unihome.core import stack_adapter as sa
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.exceptions import ConfigEntryNotReady
 from tests.ha.conftest import DOMAIN, light_info
@@ -80,7 +80,7 @@ async def test_stack_start_failure_stops_runtime(hass, harness, monkeypatch):
 # ---------------------------------------------------------------- tolerated failures
 
 async def test_migration_failure_is_logged_not_fatal(hass, harness, monkeypatch, caplog):
-    import custom_components.unihome.migrate as migrate
+    import custom_components.unihome.migration.legacy as migrate
 
     async def broken(hass, entry):
         raise KeyError("registry")
@@ -98,7 +98,7 @@ async def test_account_with_client_id_and_no_cert_renewal(hass, harness):
     made = []
 
     def factory(hass_, entry_):
-        from custom_components.unihome.cloud import CloudAccountManager
+        from custom_components.unihome.core.cloud import CloudAccountManager
         from tests.ha.conftest import MemStore
 
         acc = CloudAccountManager(hass_, store_factory=lambda k: MemStore({}, k), client_id="kept")

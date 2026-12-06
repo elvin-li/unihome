@@ -1,8 +1,11 @@
 # UniHome
 
 [![Version](https://img.shields.io/github/v/release/elvin-li/unihome?style=flat-square&label=Release)](https://github.com/elvin-li/unihome/releases)
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.7%2B-41BDF5?style=flat-square&logo=home-assistant)](https://www.home-assistant.io/)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.9%2B-41BDF5?style=flat-square&logo=home-assistant)](https://www.home-assistant.io/)
 [![License](https://img.shields.io/badge/License-Personal%20Non--Commercial-orange?style=flat-square)](LICENSE)
+
+[![Open Marketplace Repository on My Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=elvin-li&repository=unihome&category=integration)
+[![Add Integration to My Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=unihome)
 
 [中文](#中文) | [English](#english)
 
@@ -46,17 +49,17 @@
 
 ### 安装与一次扫码
 
-#### HACS 安装（推荐）
+#### Marketplace / HACS 安装（推荐）
 
-已安装 HACS 时，可点击按钮快速打开仓库：
-[![在 HACS 中打开 UniHome 仓库](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=elvin-li&repository=unihome&category=integration)
+已安装 **HACS** 或使用 **Home Assistant 2026.11+ 内置市场（Marketplace）** 时，可直接点击下方按钮一键跳转添加仓库：
 
-1. 打开 Home Assistant 中的 **HACS** -> 右上角菜单 -> **自定义存储库**，添加 `https://github.com/elvin-li/unihome`，类别选择 **集成 (Integration)**。
-2. 在 HACS 中搜索 **UniHome** 并下载，重启 Home Assistant。
-3. 进入 **设置 -> 设备与服务 -> 添加集成 -> UniHome**（需要 Home Assistant 2024.7.0 或更高版本）。
+[![Open Marketplace Repository on My Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=elvin-li&repository=unihome&category=integration)
 
-或者点击按钮直接添加集成：
-[![添加 UniHome 集成](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=unihome)
+1. 打开 Home Assistant 中的 **设置 -> 市场（Marketplace）** 或 **HACS** -> 右上角菜单 -> **自定义存储库**，添加 `https://github.com/elvin-li/unihome`，类别选择 **集成 (Integration)**。
+2. 搜索 **UniHome** 并下载，重启 Home Assistant。
+3. 进入 **设置 -> 设备与服务 -> 添加集成 -> 搜索 `UniHome`**（需要 Home Assistant 2026.9.0 或更高版本），或者直接点击下方按钮添加：
+
+[![Add Integration to My Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=unihome)
 
 > 手动安装：从 [GitHub Releases](https://github.com/elvin-li/unihome/releases) 下载 `unihome.zip`，解压至 `config/custom_components/unihome/` 后重启即可。
 
@@ -198,17 +201,17 @@ Local-first, sub-5ms Home Assistant integration for **Xiaomi / MIoT** and multi-
 
 ### Installation & One-QR Setup
 
-#### Via HACS (Recommended)
+#### Via Marketplace / HACS (Recommended)
 
-If HACS is installed, open the repository with one click:
-[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=elvin-li&repository=unihome&category=integration)
+With **HACS** or **Home Assistant 2026.11+ Marketplace**, open the repository with one click:
 
-1. In Home Assistant **HACS** -> top-right menu -> **Custom repositories**, add `https://github.com/elvin-li/unihome` as **Integration**.
-2. Search **UniHome**, download it, and restart Home Assistant (Home Assistant 2024.7.0 or newer required).
-3. Go to **Settings -> Devices & services -> Add integration -> UniHome**.
+[![Open Marketplace Repository on My Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=elvin-li&repository=unihome&category=integration)
 
-Or add the integration directly:
-[![Add integration to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=unihome)
+1. In Home Assistant **Settings -> Marketplace** or **HACS** -> top-right menu -> **Custom repositories**, add `https://github.com/elvin-li/unihome` as **Integration**.
+2. Search **UniHome**, download it, and restart Home Assistant (Home Assistant 2026.9.0 or newer required).
+3. Go to **Settings -> Devices & services -> Add integration -> UniHome**, or click the quick-add button below:
+
+[![Add Integration to My Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=unihome)
 
 > Manual install: extract `unihome.zip` from [GitHub Releases](https://github.com/elvin-li/unihome/releases) into `config/custom_components/unihome/` and restart HA.
 

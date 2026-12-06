@@ -496,3 +496,108 @@ Object.assign(AI_STR.pt, { p_warn: "Verifique as definições de voz em Definiç
 Object.assign(AI_STR["pt-BR"], { p_warn: "Confira as configurações de voz em Configurações → Assistentes de voz:" });
 Object.assign(AI_STR.ru, { p_warn: "Проверьте настройки речи в «Настройки → Голосовые помощники»:" });
 Object.assign(AI_STR.tr, { p_warn: "Konuşma ayarlarını Ayarlar → Ses asistanları bölümünden kontrol edin:" });
+
+Object.assign(AI_STR.zh, {
+  preset: "提供商预设", preset_pick: "选择预设服务商快速填入地址…", protocol: "通信协议",
+  sp_title: "语音识别 / 合成与 AI 任务", sp_hint: "开启后按需注册 Home Assistant 原生 STT、TTS 与 AI 任务实体；地址或密钥留空则复用上方主服务配置。",
+  sp_stt: "启用语音识别 (STT)", sp_tts: "启用语音合成 (TTS)", sp_task: "启用 AI 任务 (AI Task)",
+  sp_base: "独立服务地址（可选）", sp_key: "独立 API 密钥（可选）", sp_lang: "识别语言（可选，如 zh）",
+  sp_voice: "音色", sp_fmt: "音频格式", sp_speed: "语速 (0.25–4.0)", sp_img_model: "生图模型（可选）",
+  sp_save: "保存语音与任务设置", sp_saved: "语音与任务设置已保存",
+});
+Object.assign(AI_STR.en, {
+  preset: "Provider preset", preset_pick: "Pick a preset endpoint…", protocol: "Protocol",
+  sp_title: "Speech (STT / TTS) & AI Task", sp_hint: "Registers native Home Assistant STT, TTS, and AI Task entities on demand; empty endpoint or key reuses the main AI config above.",
+  sp_stt: "Enable Speech-to-Text (STT)", sp_tts: "Enable Text-to-Speech (TTS)", sp_task: "Enable AI Task entity",
+  sp_base: "Endpoint override (optional)", sp_key: "API key override (optional)", sp_lang: "Language (optional, e.g. zh)",
+  sp_voice: "Voice", sp_fmt: "Audio format", sp_speed: "Speed (0.25–4.0)", sp_img_model: "Image model (optional)",
+  sp_save: "Save speech & task settings", sp_saved: "Speech & task settings saved",
+});
+Object.assign(AI_STR["zh-Hant"], {
+  preset: "服務商預設", preset_pick: "選擇預設服務商快速填入位址…", protocol: "通訊協定",
+  sp_title: "語音辨識 / 合成與 AI 任務", sp_hint: "開啟後按需註冊 Home Assistant 原生 STT、TTS 與 AI 任務實體；位址或金鑰留空則沿用上方主服務設定。",
+  sp_stt: "啟用語音辨識 (STT)", sp_tts: "啟用語音合成 (TTS)", sp_task: "啟用 AI 任務 (AI Task)",
+  sp_base: "獨立服務位址（可選）", sp_key: "獨立 API 金鑰（可選）", sp_lang: "辨識語言（可選，如 zh）",
+  sp_voice: "音色", sp_fmt: "音訊格式", sp_speed: "語速 (0.25–4.0)", sp_img_model: "生圖模型（可選）",
+  sp_save: "儲存語音與任務設定", sp_saved: "語音與任務設定已儲存",
+});
+Object.assign(AI_STR.de, {
+  preset: "Anbieter-Vorlage", preset_pick: "Vorlage für Endpunkt wählen…", protocol: "Protokoll",
+  sp_title: "Sprache (STT / TTS) & KI-Aufgabe", sp_hint: "Stellt native Home-Assistant-Entitäten für STT, TTS und KI-Aufgaben bei Bedarf bereit; leere Felder nutzen die Hauptkonfiguration oben.",
+  sp_stt: "Spracherkennung aktivieren (STT)", sp_tts: "Sprachausgabe aktivieren (TTS)", sp_task: "KI-Aufgaben-Entität aktivieren",
+  sp_base: "Abweichende Adresse (optional)", sp_key: "Abweichender API-Schlüssel (optional)", sp_lang: "Sprache (optional, z. B. de)",
+  sp_voice: "Stimme", sp_fmt: "Audioformat", sp_speed: "Tempo (0.25–4.0)", sp_img_model: "Bildmodell (optional)",
+  sp_save: "Sprach- & Aufgabendaten speichern", sp_saved: "Sprach- & Aufgabendaten gespeichert",
+});
+Object.assign(AI_STR.es, {
+  preset: "Preajuste de proveedor", preset_pick: "Elegir un proveedor preconfigurado…", protocol: "Protocolo",
+  sp_title: "Voz (STT / TTS) y Tareas IA", sp_hint: "Registra entidades nativas de STT, TTS y Tareas IA bajo demanda; si dejas dirección o clave vacías reutiliza la configuración principal.",
+  sp_stt: "Activar reconocimiento de voz (STT)", sp_tts: "Activar síntesis de voz (TTS)", sp_task: "Activar entidad AI Task",
+  sp_base: "URL alternativa (opcional)", sp_key: "Clave API alternativa (opcional)", sp_lang: "Idioma (opcional, ej. es)",
+  sp_voice: "Voz", sp_fmt: "Formato de audio", sp_speed: "Velocidad (0.25–4.0)", sp_img_model: "Modelo de imagen (opcional)",
+  sp_save: "Guardar ajustes de voz y tareas", sp_saved: "Ajustes de voz y tareas guardados",
+});
+Object.assign(AI_STR.fr, {
+  preset: "Préréglage fournisseur", preset_pick: "Choisir un fournisseur prédéfini…", protocol: "Protocole",
+  sp_title: "Parole (STT / TTS) et Tâches IA", sp_hint: "Enregistre les entités natives STT, TTS et Tâche IA à la demande ; les champs vides réutilisent la configuration principale.",
+  sp_stt: "Activer la reconnaissance vocale (STT)", sp_tts: "Activer la synthèse vocale (TTS)", sp_task: "Activer l'entité AI Task",
+  sp_base: "Adresse dédiée (optionnel)", sp_key: "Clé API dédiée (optionnel)", sp_lang: "Langue (optionnel, ex. fr)",
+  sp_voice: "Voix", sp_fmt: "Format audio", sp_speed: "Vitesse (0.25–4.0)", sp_img_model: "Modèle d'image (optionnel)",
+  sp_save: "Enregistrer parole et tâches", sp_saved: "Réglages parole et tâches enregistrés",
+});
+Object.assign(AI_STR.it, {
+  preset: "Preimpostazione provider", preset_pick: "Scegli un provider predefinito…", protocol: "Protocollo",
+  sp_title: "Voce (STT / TTS) e Attività IA", sp_hint: "Registra entità native STT, TTS e Attività IA su richiesta; campi vuoti riutilizzano la configurazione principale.",
+  sp_stt: "Attiva riconoscimento vocale (STT)", sp_tts: "Attiva sintesi vocale (TTS)", sp_task: "Attiva entità AI Task",
+  sp_base: "Indirizzo dedicato (opzionale)", sp_key: "Chiave API dedicata (opzionale)", sp_lang: "Lingua (opzionale, es. it)",
+  sp_voice: "Voce", sp_fmt: "Formato audio", sp_speed: "Velocità (0.25–4.0)", sp_img_model: "Modello immagine (opzionale)",
+  sp_save: "Salva impostazioni voce e attività", sp_saved: "Impostazioni voce e attività salvate",
+});
+Object.assign(AI_STR.ja, {
+  preset: "プロバイダープリセット", preset_pick: "プリセットからサービスを選択…", protocol: "通信プロトコル",
+  sp_title: "音声認識 / 音声合成・AI タスク", sp_hint: "有効にすると Home Assistant ネイティブの STT・TTS・AI タスクエンティティを提供します。空欄は上の主設定を再利用します。",
+  sp_stt: "音声認識 (STT) を有効にする", sp_tts: "音声合成 (TTS) を有効にする", sp_task: "AI タスクエンティティを有効にする",
+  sp_base: "個別エンドポイント（任意）", sp_key: "個別 API キー（任意）", sp_lang: "言語コード（任意、例 ja）",
+  sp_voice: "音声 / Voice", sp_fmt: "音声形式", sp_speed: "速度 (0.25–4.0)", sp_img_model: "画像生成モデル（任意）",
+  sp_save: "音声・タスク設定を保存", sp_saved: "音声・タスク設定を保存しました",
+});
+Object.assign(AI_STR.nl, {
+  preset: "Provider-voorinstelling", preset_pick: "Kies een vooraf ingestelde dienst…", protocol: "Protocol",
+  sp_title: "Spraak (STT / TTS) & AI-taak", sp_hint: "Voegt op verzoek eigen STT-, TTS- en AI-taakentiteiten toe in Home Assistant; lege velden hergebruiken de hoofdconfiguratie.",
+  sp_stt: "Spraakherkenning (STT) inschakelen", sp_tts: "Spraaksynthese (TTS) inschakelen", sp_task: "AI-taakentiteit inschakelen",
+  sp_base: "Apart eindpunt (optioneel)", sp_key: "Aparte API-sleutel (optioneel)", sp_lang: "Taal (optioneel, bijv. nl)",
+  sp_voice: "Stem", sp_fmt: "Audioformaat", sp_speed: "Snelheid (0.25–4.0)", sp_img_model: "Afbeeldingsmodel (optioneel)",
+  sp_save: "Spraak- en taakinstellingen opslaan", sp_saved: "Spraak- en taakinstellingen opgeslagen",
+});
+Object.assign(AI_STR.pt, {
+  preset: "Predefinição de fornecedor", preset_pick: "Escolher um fornecedor predefinido…", protocol: "Protocolo",
+  sp_title: "Voz (STT / TTS) e Tarefas IA", sp_hint: "Regista entidades nativas de STT, TTS e Tarefas IA conforme necessário; campos vazios reutilizam a configuração principal.",
+  sp_stt: "Ativar reconhecimento de voz (STT)", sp_tts: "Ativar síntese de voz (TTS)", sp_task: "Ativar entidade AI Task",
+  sp_base: "Endereço alternativo (opcional)", sp_key: "Chave API alternativa (opcional)", sp_lang: "Idioma (opcional, ex. pt)",
+  sp_voice: "Voz", sp_fmt: "Formato de áudio", sp_speed: "Velocidade (0.25–4.0)", sp_img_model: "Modelo de imagem (opcional)",
+  sp_save: "Guardar definições de voz e tarefas", sp_saved: "Definições de voz e tarefas guardadas",
+});
+Object.assign(AI_STR["pt-BR"], {
+  preset: "Predefinição de provedor", preset_pick: "Escolher um provedor predefinido…", protocol: "Protocolo",
+  sp_title: "Voz (STT / TTS) e Tarefas IA", sp_hint: "Registra entidades nativas de STT, TTS e Tarefas IA sob demanda; campos vazios reutilizam a configuração principal.",
+  sp_stt: "Ativar reconhecimento de voz (STT)", sp_tts: "Ativar síntese de voz (TTS)", sp_task: "Ativar entidade AI Task",
+  sp_base: "Endereço alternativo (opcional)", sp_key: "Chave API alternativa (opcional)", sp_lang: "Idioma (opcional, ex. pt)",
+  sp_voice: "Voz", sp_fmt: "Formato de áudio", sp_speed: "Velocidade (0.25–4.0)", sp_img_model: "Modelo de imagem (opcional)",
+  sp_save: "Salvar ajustes de voz e tarefas", sp_saved: "Ajustes de voz e tarefas salvos",
+});
+Object.assign(AI_STR.ru, {
+  preset: "Профиль провайдера", preset_pick: "Выберите готовый сервис…", protocol: "Протокол",
+  sp_title: "Речь (STT / TTS) и Задачи ИИ", sp_hint: "При включении регистрирует встроенные сущности STT, TTS и AI Task; пустой адрес или ключ использует основную настройку выше.",
+  sp_stt: "Включить распознавание речи (STT)", sp_tts: "Включить синтез речи (TTS)", sp_task: "Включить сущность AI Task",
+  sp_base: "Отдельный адрес (необязательно)", sp_key: "Отдельный API-ключ (необязательно)", sp_lang: "Язык (необязательно, напр. ru)",
+  sp_voice: "Голос", sp_fmt: "Формат аудио", sp_speed: "Скорость (0.25–4.0)", sp_img_model: "Модель изображений (необязательно)",
+  sp_save: "Сохранить настройки речи и задач", sp_saved: "Настройки речи и задач сохранены",
+});
+Object.assign(AI_STR.tr, {
+  preset: "Sağlayıcı şablonu", preset_pick: "Hazır bir sağlayıcı seçin…", protocol: "Protokol",
+  sp_title: "Konuşma (STT / TTS) ve Yapay Zekâ Görevi", sp_hint: "Etkinleştirildiğinde isteğe bağlı olarak yerel STT, TTS ve Yapay Zekâ Görevi varlıkları ekler; boş bırakılan alanlar ana ayarı kullanır.",
+  sp_stt: "Konuşmayı Metne Çevirmeyi Aç (STT)", sp_tts: "Metni Konuşmaya Çevirmeyi Aç (TTS)", sp_task: "Yapay Zekâ Görev Varlığını Aç",
+  sp_base: "Özel adres (isteğe bağlı)", sp_key: "Özel API anahtarı (isteğe bağlı)", sp_lang: "Dil (isteğe bağlı, örn. tr)",
+  sp_voice: "Ses", sp_fmt: "Ses biçimi", sp_speed: "Hız (0.25–4.0)", sp_img_model: "Görsel modeli (isteğe bağlı)",
+  sp_save: "Konuşma ve görev ayarlarını kaydet", sp_saved: "Konuşma ve görev ayarları kaydedildi",
+});

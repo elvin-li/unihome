@@ -18,8 +18,8 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
         sys.path.insert(0, _p)
 
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.eco_payload import sync_esphome_specs  # noqa: E402
-from custom_components.unihome.esphome_bridge import EspHomeHaBridge  # noqa: E402
+from custom_components.unihome.ecosystems.payload import sync_esphome_specs  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge  # noqa: E402
 from tests.ha.conftest import hass  # noqa: E402, F401
 from tests.router.fakes import FakeTransport  # noqa: E402
 from unihome.core.bus import PROP, EventBus  # noqa: E402

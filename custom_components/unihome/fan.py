@@ -13,7 +13,11 @@ from ._platform_helpers import (
     make_platform_setup,
     set_role_arg_method,
 )
-from .entity import UniHomeEntity
+from .entity import UniHomeEntity, role_ref
+
+_FORWARD_WORDS = ("forward", "fwd", "normal", "clockwise", "cw", "正转", "顺时针")
+_REVERSE_WORDS = ("reverse", "rev", "counter", "anticlockwise", "ccw", "backward", "back", "反转", "逆时针")
+_INT_FORMATS = frozenset({"uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64"})
 
 
 def pct_from_speed(v: Any, lo: int, hi: int, step: int = 1) -> int | None:
@@ -22,7 +26,8 @@ def pct_from_speed(v: Any, lo: int, hi: int, step: int = 1) -> int | None:
     if fv is None or hi < lo:
         return None
     iv = round(fv)
-    step = max(1, int(step))
+    step_f = safe_float(step)
+    step = max(1, int(round(step_f))) if step_f is not None else 1
     if step == 1:
         n = hi - lo + 1
         return max(0, min(100, (iv - lo + 1) * 100 // n))
@@ -64,18 +69,20 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             raw_step = sr[2] if len(sr) > 2 and sr[2] else (pr[2] if pr and pr[2] else 1)
             sf = safe_float(raw_step)
             step = max(1, int(round(sf))) if sf is not None and sf > 0 else 1
-            lo, hi = int(sr[0]), int(sr[1])
-            self._speed = (lo, hi) if hi >= lo else None
-            self._speed_step = step
+            lo_f = safe_float(sr[0]) if len(sr) >= 2 else None
+            hi_f = safe_float(sr[1]) if len(sr) >= 2 else None
+            if lo_f is not None and hi_f is not None and hi_f >= lo_f:
+                self._speed = (int(round(lo_f)), int(round(hi_f)))
+                self._speed_step = step
+            else:
+                self._speed = None
+                self._speed_step = 1
         else:
             self._speed = None
             self._speed_step = 1
         # presets: fan level list, else working mode list
         self._preset_role = "fan_level" if self.vlist("fan_level") else ("mode" if self.vlist("mode") else None)
-        # TURN_ON / TURN_OFF exist from HA 2024.8; the floor is 2024.7, where turn_on/off need no flag.
-        f = FanEntityFeature(0)
-        for flag in ("TURN_ON", "TURN_OFF"):
-            f |= getattr(FanEntityFeature, flag, FanEntityFeature(0))
+        f = FanEntityFeature.TURN_ON | FanEntityFeature.TURN_OFF
         if self._speed:
             f |= FanEntityFeature.SET_SPEED
             steps = max(1, (self._speed[1] - self._speed[0]) // self._speed_step + 1)
@@ -84,6 +91,8 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             f |= FanEntityFeature.PRESET_MODE
         if self.has("swing"):
             f |= FanEntityFeature.OSCILLATE
+        if self.has("direction"):
+            f |= FanEntityFeature.DIRECTION
         self._attr_supported_features = f
 
     @property
@@ -103,12 +112,84 @@ class UniHomeFan(UniHomeEntity, FanEntity):
         return pct_from_speed(self.pv("speed"), *self._speed, self._speed_step)
 
     @property
+    def current_direction(self) -> str | None:
+        if not self.has("direction"):
+            return None
+        v = self.pv("direction")
+        if v is None:
+            return None
+        if self.vlist("direction"):
+            desc = self.describe("direction", v)
+            if isinstance(desc, str) and desc.strip():
+                low = desc.strip().lower()
+                if any(w in low for w in _REVERSE_WORDS):
+                    return "reverse"
+                if any(w in low for w in _FORWARD_WORDS):
+                    return "forward"
+            return None
+        if isinstance(v, bool):
+            return "reverse" if v else "forward"
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if v == 0:
+                return "forward"
+            if v == 1:
+                return "reverse"
+            return None
+        if isinstance(v, str):
+            low = v.strip().lower()
+            if low in ("reverse", "rev", "ccw", "backward", "1", "true"):
+                return "reverse"
+            if low in ("forward", "fwd", "cw", "normal", "0", "false"):
+                return "forward"
+        return None
+
+    @property
     def preset_modes(self) -> list[str] | None:
         return self.vlist_descriptions(self._preset_role) if self._preset_role else None
 
     @property
     def preset_mode(self) -> str | None:
-        return self.pv_describe(self._preset_role) if self._preset_role else None
+        if not self._preset_role:
+            return None
+        try:
+            return self.pv_describe(self._preset_role)
+        except (ValueError, TypeError):
+            return None
+
+    async def async_set_direction(self, direction: str) -> None:
+        if not self.has("direction"):
+            return
+        want = str(direction).strip().lower()
+        vlist = self.vlist("direction")
+        if vlist:
+            for val, desc in vlist:
+                if desc.strip().lower() == want:
+                    await self.async_set_roles({"direction": val})
+                    return
+            if want in ("forward", "reverse"):
+                words = _REVERSE_WORDS if want == "reverse" else _FORWARD_WORDS
+                for val, desc in vlist:
+                    d_low = desc.strip().lower()
+                    if any(w in d_low for w in words) and (
+                        want == "reverse" or not any(rw in d_low for rw in _REVERSE_WORDS)
+                    ):
+                        await self.async_set_roles({"direction": val})
+                        return
+            raise ValueError(f"{direction!r} is not a valid direction")
+        if want not in ("forward", "reverse"):
+            raise ValueError(f"{direction!r} is not a valid direction")
+        spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
+        spec = spec_for(self.did) if callable(spec_for) else None
+        ref = role_ref(self.desc, "direction")
+        prop = spec.prop(*ref) if (spec is not None and ref is not None) else None
+        fmt = getattr(prop, "format", None)
+        if fmt == "string":
+            out: Any = want
+        elif fmt in _INT_FORMATS:
+            out = 1 if want == "reverse" else 0
+        else:
+            out = want == "reverse"
+        await self.async_set_roles({"direction": out})
 
     async def async_turn_on(self, percentage: int | None = None, preset_mode: str | None = None,
                             **kwargs: Any) -> None:

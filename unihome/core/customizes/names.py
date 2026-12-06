@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from functools import lru_cache
 
 from unihome.core.spec import DeviceSpec, SpecAction, SpecProperty, SpecService
@@ -42,7 +42,6 @@ def clear_caches() -> None:
     _service_names.cache_clear()
     _element_names.cache_clear()
     _compile.cache_clear()
-    _compile_any.cache_clear()
     _match_plan.cache_clear()
     _hit_cached.cache_clear()
 
@@ -110,13 +109,6 @@ def action_names(svc: SpecService, act: SpecAction) -> set[str]:
 @lru_cache(maxsize=512)
 def _compile(pattern: str) -> re.Pattern[str]:
     return re.compile(fnmatch.translate(pattern.strip().lower()))
-
-
-@lru_cache(maxsize=2048)
-def _compile_any(patterns: tuple[str, ...]) -> re.Pattern[str] | None:
-    """One regex matching a name when any of the globs does (``None``: no usable glob)."""
-    parts = [_compile(p).pattern for p in patterns if p and p.strip()]
-    return re.compile("|".join(f"(?:{x})" for x in parts)) if parts else None
 
 
 @lru_cache(maxsize=512)
@@ -190,19 +182,15 @@ def _hit(names: Iterable[str], patterns: Iterable[str]) -> bool:
     return _plan_matches(names, _match_plan(pats))
 
 
-def _only_exclude(prop: SpecProperty, only: Iterable[str] | None, exclude: Iterable[str] | None) -> bool:
+def _only_exclude(prop: SpecProperty, only_s: set[str] | None, excl_s: set[str] | None) -> bool:
     kinds = {prop.format}
     if prop.value_list:
         kinds.add("list")
     elif prop.value_range:
         kinds.add("range")
-    if only and not (set(only) & kinds):
+    if only_s and not (only_s & kinds):
         return False
-    return not (exclude and set(exclude) & kinds)
-
-
-def iter_services(spec: DeviceSpec) -> Iterator[SpecService]:
-    yield from spec.services.values()
+    return not (excl_s and excl_s & kinds)
 
 
 def match_services(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecService]:
@@ -220,10 +208,12 @@ def match_props(
 ) -> list[SpecProperty]:
     """All properties whose name matches any pattern (spec order)."""
     plan = _match_plan(patterns if isinstance(patterns, tuple) else tuple(patterns))
+    only_s = set(only_format) if only_format else None
+    excl_s = set(exclude_format) if exclude_format else None
     out: list[SpecProperty] = []
     for svc in (spec.services.values() if services is None else services):
         for p in svc.properties.values():
-            if _plan_matches(_prop_key(svc, p), plan) and _only_exclude(p, only_format, exclude_format):
+            if _plan_matches(_prop_key(svc, p), plan) and _only_exclude(p, only_s, excl_s):
                 out.append(p)
     return out
 
@@ -231,9 +221,11 @@ def match_props(
 def first_prop(spec: DeviceSpec, *patterns: str) -> SpecProperty | None:
     """First match, trying the patterns in the given order (like upstream ``get_property``)."""
     for pat in patterns:
-        hits = match_props(spec, (pat,))
-        if hits:
-            return hits[0]
+        plan = _match_plan((pat,))
+        for svc in spec.services.values():
+            for p in svc.properties.values():
+                if _plan_matches(_prop_key(svc, p), plan):
+                    return p
     return None
 
 

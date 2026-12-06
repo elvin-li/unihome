@@ -18,9 +18,9 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
 from homeassistant.helpers import device_registry as dr  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 
-from custom_components.unihome.cloud import CloudAccountManager, snapshot_to_dict  # noqa: E402
+from custom_components.unihome.core.cloud import CloudAccountManager, snapshot_to_dict  # noqa: E402
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.migrate import async_prune_ghost_registry_entries  # noqa: E402
+from custom_components.unihome.migration.legacy import async_prune_ghost_registry_entries  # noqa: E402
 from tests.central.fakes import Pki  # noqa: E402
 from tests.ha.conftest import harness, hass, spec_loader  # noqa: E402,F401
 from unihome.account_providers import MIJIA_ROOT_DER_SHA256  # noqa: E402

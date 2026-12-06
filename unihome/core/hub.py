@@ -302,12 +302,6 @@ class Hub:
                     except Exception:
                         _LOG.exception("device listener failed")
 
-    def _merge_one(
-        self, source: TransportKind | None, new: DeviceInfo, *, origin: Any = None
-    ) -> tuple[bool, bool]:
-        is_new, changed, _ = self._merge_one_rec(source, new, origin=origin, now=time.monotonic())
-        return is_new, changed
-
     def _merge_one_rec(
         self, source: TransportKind | None, new: DeviceInfo, *, origin: Any = None, now: float
     ) -> tuple[bool, bool, DeviceInfo]:

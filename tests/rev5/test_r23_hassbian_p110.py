@@ -15,7 +15,7 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
         sys.path.insert(0, _p)
 
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.esphome_bridge import EspHomeHaBridge, UniHomeEspSensor  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge, UniHomeEspSensor  # noqa: E402
 from custom_components.unihome.runtime import UniHomeRuntime  # noqa: E402
 from tests.ha.conftest import harness, hass, spec_loader  # noqa: E402, F401
 from unihome.ble import BleAdapter, BleKeyInfo, BleSettings, CachedKeyProvider, HaBluetoothSource  # noqa: E402

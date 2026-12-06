@@ -195,14 +195,9 @@ def _unix_socket_present(path: str) -> bool:
 
 async def tcp_probe(host: str, port: int, timeout: float) -> bool:
     """Plain TCP connect, no payload. Used only for loopback or an explicitly configured host."""
-    try:
-        _r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
-    except (TimeoutError, OSError):
-        return False
-    w.close()
-    with contextlib.suppress(Exception):
-        await w.wait_closed()
-    return True
+    from unihome.net.engine import tcp_probe as _engine_tcp_probe
+
+    return (await _engine_tcp_probe(host, port, timeout=timeout)) is not None
 
 
 @dataclass(slots=True)
@@ -223,6 +218,8 @@ class Providers:
     persist: Callable[[str, Any], Any] | None = None
     tls_fetch: Any | None = None         # central TOFU certificate fetch (tests)
     root_ca_paths: tuple[str, ...] = ()  # local files that may hold the Mijia Root CA
+    haier_key: Any | None = None         # (device_id) -> (key, version) | None | key str
+    haier_cloud: Any | None = None       # async () -> (HaierCloudClient, HaierCredentials) | None
 
     @classmethod
     def from_account(cls, account: Any, **kw: Any) -> Providers:

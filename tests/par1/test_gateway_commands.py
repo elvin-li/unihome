@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from custom_components.unihome.websocket import ws_gateway_control
+from custom_components.unihome.ws import ws_gateway_control
 from unihome.core.bus import EventBus
 from unihome.core.types import DeviceInfo
 from unihome.transports.gateway_root import control as ctl

@@ -20,7 +20,8 @@ DIAG = {"token": "t", "password": "", "nested": {"ssecurity": "s", "list": [{"bi
 
 
 def _cases():
-    from custom_components.unihome import cloud, diagnostics, runtime, services, settings
+    from custom_components.unihome.core import cloud, settings
+    from custom_components.unihome import diagnostics, runtime, services
 
     return {
         "scrub": [runtime.scrub(t) for t in TEXTS],

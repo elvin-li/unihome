@@ -10,7 +10,7 @@ import random
 import socket
 import struct
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -27,7 +27,7 @@ from unihome.core.types import (
 from unihome.net.backoff import capped_doubling
 from unihome.net.engine import cancel_tasks, finish_cleanup
 from unihome.net.jsonwire import dumps_bytes, dumps_compact
-from unihome.transports._common import normalize_excluded
+from unihome.transports._common import normalize_excluded, parse_devices_bus_payload
 from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
 
 from .protocol import (
@@ -236,6 +236,7 @@ class MiioLanTransport(Transport):
         self._last_rediscover: float = 0.0
         self._tasks: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._unsub_devices: Callable[[], None] | None = None
 
     @property
     def supports_push(self) -> bool:
@@ -263,6 +264,8 @@ class MiioLanTransport(Transport):
         self._loop = loop
         self._udp, _ = await loop.create_datagram_endpoint(
             lambda: _Proto(self), local_addr=(self.bind_host, 0))
+        if self._unsub_devices is None:
+            self._unsub_devices = self.bus.subscribe(DEVICES, self._on_bus_devices)
         for info in self._configured:
             self.add_device(info)
         self._configured.clear()
@@ -281,6 +284,9 @@ class MiioLanTransport(Transport):
         await finish_cleanup(self._stop())
 
     async def _stop(self) -> None:
+        if self._unsub_devices is not None:
+            self._unsub_devices()
+            self._unsub_devices = None
         tasks = [t for t in self._tasks if not t.done()]
         for dev in self._devs.values():
             if dev.ka_task is not None:
@@ -346,9 +352,15 @@ class MiioLanTransport(Transport):
             if info.did.isdigit():
                 self._ip_missing.pop(int(info.did), None)
             if existing.codec._token == codec._token:
-                if existing.last_seen == 0.0 and addr != existing.addr:
+                if addr != existing.addr and (
+                    existing.last_seen == 0.0
+                    or existing.online is False
+                    or existing.fails > 0
+                    or existing.rpc_fails > 0
+                    or existing.dead_until > 0.0
+                ):
                     self._rehome_dev(existing, addr)
-                keep_ip = existing.addr[0] if existing.last_seen > 0.0 else ip
+                keep_ip = existing.addr[0]
                 existing.info = replace(info, ip=keep_ip)
                 if info.extra.get("miio_legacy"):
                     existing.legacy = True
@@ -515,6 +527,12 @@ class MiioLanTransport(Transport):
             self._hello_wait.setdefault((new_addr, dev.info.did), hfut)
         dev.addr = new_addr
         dev.info.ip = new_addr[0]
+        dev.last_hello = None
+        dev.dev_stamp = 0
+        dev.stamp_base = 0.0
+        dev.subscribed = False
+        dev.sub_ts = 0
+        dev.sub_unsupported = False
         dev.dead_until = 0.0
         dev.fails = 0
         dev.rpc_unsupported = False
@@ -523,6 +541,42 @@ class MiioLanTransport(Transport):
         dev.rpc_backoff_until = 0.0
         self._by_addr.setdefault(new_addr, []).append(dev)
         _LOG.info("miio %s (%s): re-homed LAN IP %s -> %s", dev.info.did, dev.info.model, old_addr[0], new_addr[0])
+
+    def _on_bus_devices(self, payload: Any) -> None:
+        parsed = parse_devices_bus_payload(payload)
+        if parsed is None:
+            return
+        src, infos = parsed
+        if src is self.kind:
+            return
+        for info in infos:
+            did = getattr(info, "did", None)
+            ip = _norm_ip(getattr(info, "ip", None))
+            if not did or ip is None:
+                continue
+            if did.isdigit() and int(did) in self._ip_missing:
+                pending_info = self._ip_missing[int(did)]
+                tok = getattr(info, "token", None) or pending_info.token
+                self.add_device(replace(pending_info, ip=ip, token=tok))
+                continue
+            existing = self._devs.get(did)
+            if existing is None:
+                continue
+            extra = getattr(info, "extra", None) or {}
+            port = int(extra.get("miio_port", existing.addr[1]))
+            new_addr = (ip, port)
+            if new_addr != existing.addr and (
+                existing.last_seen == 0.0
+                or existing.online is False
+                or existing.fails > 0
+                or existing.rpc_fails > 0
+                or existing.dead_until > 0.0
+            ):
+                self._rehome_dev(existing, new_addr)
+                if self.subscribe and did not in self._excluded and (
+                    existing.ka_task is None or existing.ka_task.done()
+                ):
+                    self._start_keepalive(existing)
 
     def _broadcast_targets(self, extra_addr: str = "255.255.255.255") -> list[str]:
         """Subnet ``/24`` broadcast addresses for known private IPv4 devices, then ``extra_addr``."""
@@ -1241,6 +1295,20 @@ class MiioLanTransport(Transport):
 
     @staticmethod
     def _parse_item_code(item: dict[str, Any]) -> int:
+        err = item.get("error")
+        if err:
+            if isinstance(err, dict):
+                raw_err = err.get("code")
+                if type(raw_err) is int and raw_err != 0:
+                    return raw_err
+                if isinstance(raw_err, (str, float)) and not isinstance(raw_err, bool):
+                    try:
+                        val = int(raw_err)
+                        if val != 0:
+                            return val
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            return -1
         raw_code = item.get("code", 0)
         if raw_code is None:
             return 0
@@ -1277,10 +1345,24 @@ class MiioLanTransport(Transport):
         idx: dict[tuple[int, int], dict] = {}
         fallback_code: int | None = None
         if isinstance(result, dict):
-            code = result.get("code")
-            if isinstance(code, int) and not isinstance(code, bool) and code != 0:
-                fallback_code = code
+            if "siid" in result and "piid" in result:
+                raw_s, raw_p = result["siid"], result["piid"]
+                if not isinstance(raw_s, bool) and not isinstance(raw_p, bool):
+                    try:
+                        idx[(int(raw_s), int(raw_p))] = result
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            if result.get("error"):
+                fallback_code = self._parse_item_code(result)
+            elif "code" in result and result["code"] is not None:
+                parsed = self._parse_item_code(result)
+                if parsed != 0 or (not with_value and not ("siid" in result and "piid" in result)):
+                    fallback_code = parsed
+            elif not with_value and not ("siid" in result and "piid" in result):
+                fallback_code = 0
         elif isinstance(result, list):
+            if not with_value and result in (["ok"], [0]):
+                fallback_code = 0
             for item in result:
                 if not isinstance(item, dict):
                     continue
@@ -1295,9 +1377,16 @@ class MiioLanTransport(Transport):
                     except (TypeError, ValueError, OverflowError):
                         continue
                 elif fallback_code is None:
-                    code = item.get("code")
-                    if isinstance(code, int) and not isinstance(code, bool) and code != 0:
-                        fallback_code = code
+                    if item.get("error"):
+                        fallback_code = self._parse_item_code(item)
+                    elif "code" in item and item["code"] is not None:
+                        parsed = self._parse_item_code(item)
+                        if parsed != 0 or not with_value:
+                            fallback_code = parsed
+                    elif not with_value:
+                        fallback_code = 0
+        elif not with_value and (result == "ok" or (type(result) is int and result == 0) or result is True):
+            fallback_code = 0
         out = []
         for k in chunk:
             item = idx.get((k.siid, k.piid))
@@ -1363,7 +1452,14 @@ class MiioLanTransport(Transport):
                 or (isinstance(result, list) and result[:1] in (["ok"], [0]))
                 or (type(result) is int and result == 0)
                 or result is True
-                or (isinstance(result, dict) and type(result.get("code")) is int and is_write_ok(result["code"]))
+                or (
+                    isinstance(result, dict)
+                    and not result.get("error")
+                    and (
+                        result.get("code") is None
+                        or (type(result.get("code")) is int and is_write_ok(result["code"]))
+                    )
+                )
             )
             res.append(PropValue(key=v.key, value=v.value, code=0 if ok else -1, source=self.kind))
         return res

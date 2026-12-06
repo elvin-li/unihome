@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.unihome import display as disp
+from custom_components.unihome.core import display as disp
 from unihome.core.spec import SpecLoader
 from unihome.core.types import DeviceInfo, TransportKind
 

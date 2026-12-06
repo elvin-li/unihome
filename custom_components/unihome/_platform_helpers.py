@@ -26,11 +26,25 @@ def make_platform_setup(
     return async_setup_entry
 
 
+def set_temperature_unit(entity: Any, base_cls: type[Any], unit: Any) -> None:
+    """Assign HA temperature unit attribute matching the installed HA entity base class."""
+    if hasattr(base_cls, "_attr_native_temperature_unit") or hasattr(base_cls, "native_temperature_unit"):
+        entity._attr_native_temperature_unit = unit
+    else:
+        entity._attr_temperature_unit = unit
+
+
 def alias_legacy_temperature_props(entity_cls: type[Any], base_cls: type[Any]) -> None:
-    """Expose ``target_temperature`` / ``current_temperature`` on older HA releases."""
+    """Expose legacy temperature properties on HA releases without ``native_*``."""
     if not hasattr(base_cls, "native_current_temperature"):
         entity_cls.target_temperature = entity_cls.native_target_temperature  # type: ignore[attr-defined]
         entity_cls.current_temperature = entity_cls.native_current_temperature  # type: ignore[attr-defined]
+        for legacy_attr, native_attr in (
+            ("target_temperature_low", "native_target_temperature_low"),
+            ("target_temperature_high", "native_target_temperature_high"),
+        ):
+            if hasattr(entity_cls, native_attr):
+                setattr(entity_cls, legacy_attr, getattr(entity_cls, native_attr))
 
 
 def action_feature_flags(entity: Any, base: _F, pairs: Iterable[tuple[str, _F]]) -> _F:

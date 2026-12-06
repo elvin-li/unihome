@@ -6,9 +6,7 @@ import importlib
 import importlib.util
 import re
 import sys
-import types
 import zipfile
-from enum import StrEnum
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,64 +30,33 @@ def _ensure_ha_stubs() -> None:
         sys.path.insert(0, stubs)
 
 
-# ------------------------------------------------------------------ Row #2: HA 2024.7 Alarm compat
+# ------------------------------------------------------------------ Row #2: HA 2026.9+ AlarmControlPanelState
 
 
-def test_alarm_control_panel_ha_2024_7_compat(monkeypatch) -> None:
-    """AlarmControlPanelState absent (< 2024.11) uses StrEnum fallback + state property."""
+def test_alarm_control_panel_uses_native_state_enum() -> None:
+    """UniHomeAlarm returns AlarmControlPanelState directly from alarm_state."""
     _ensure_ha_stubs()
-    import homeassistant.components.alarm_control_panel as acp_stub
+    from custom_components.unihome import alarm_control_panel as mod
 
-    # Simulate HA 2024.7: AlarmControlPanelState does not exist and base Entity has no alarm_state/state
-    fake_mod = types.ModuleType("homeassistant.components.alarm_control_panel")
-    fake_mod.AlarmControlPanelEntity = acp_stub.AlarmControlPanelEntity
-    fake_mod.AlarmControlPanelEntityFeature = acp_stub.AlarmControlPanelEntityFeature
-    monkeypatch.setitem(sys.modules, "homeassistant.components.alarm_control_panel", fake_mod)
+    desc = SimpleNamespace(
+        key="alarm_3",
+        name="Alarm",
+        platform="alarm_control_panel",
+        options={"arm_states": {0: "disarmed", 1: "armed_home", 2: "armed_away"}},
+        props={"mode": SimpleNamespace(siid=3, piid=1)},
+    )
+    mode_val = [2]
+    rt = SimpleNamespace(
+        device_info=lambda _info: {"identifiers": {("unihome", "3003")}},
+        value=lambda _did, _s, _p: mode_val[0],
+    )
+    info = SimpleNamespace(did="3003", model="fake.gw.v1", name="Gateway")
+    panel = mod.UniHomeAlarm(rt, info, desc)
+    assert panel.alarm_state == mod.AlarmControlPanelState.ARMED_AWAY
+    assert panel.alarm_state.value == "armed_away"
 
-    sys.modules.pop("custom_components.unihome.alarm_control_panel", None)
-    try:
-        mod = importlib.import_module("custom_components.unihome.alarm_control_panel")
-        expected_states = {
-            "DISARMED": "disarmed",
-            "ARMED_HOME": "armed_home",
-            "ARMED_AWAY": "armed_away",
-            "ARMED_NIGHT": "armed_night",
-            "TRIGGERED": "triggered",
-            "ARMING": "arming",
-            "DISARMING": "disarming",
-            "PENDING": "pending",
-            "ARMED_VACATION": "armed_vacation",
-            "ARMED_CUSTOM_BYPASS": "armed_custom_bypass",
-        }
-        assert issubclass(mod.AlarmControlPanelState, StrEnum)
-        for member, value in expected_states.items():
-            assert getattr(mod.AlarmControlPanelState, member) == value
-
-        desc = SimpleNamespace(
-            key="alarm_3",
-            name="Alarm",
-            platform="alarm_control_panel",
-            options={"arm_states": {0: "disarmed", 1: "armed_home", 2: "armed_away"}},
-            props={"mode": SimpleNamespace(siid=3, piid=1)},
-        )
-        mode_val = [2]
-        rt = SimpleNamespace(
-            device_info=lambda _info: {"identifiers": {("unihome", "3003")}},
-            value=lambda _did, _s, _p: mode_val[0],
-        )
-        info = SimpleNamespace(did="3003", model="fake.gw.v1", name="Gateway")
-        panel = mod.UniHomeAlarm(rt, info, desc)
-        assert panel.alarm_state == mod.AlarmControlPanelState.ARMED_AWAY
-        assert panel.state == "armed_away"
-        assert isinstance(panel.state, str)
-
-        mode_val[0] = 999
-        assert panel.alarm_state is None
-        assert panel.state is None
-    finally:
-        monkeypatch.undo()
-        sys.modules.pop("custom_components.unihome.alarm_control_panel", None)
-        importlib.import_module("custom_components.unihome.alarm_control_panel")
+    mode_val[0] = 999
+    assert panel.alarm_state is None
 
 
 # ------------------------------------------------------------------ Row #6: MQTT reconnect & requeue

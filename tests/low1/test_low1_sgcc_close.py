@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from custom_components.unihome.sgcc_hub import SgccHub
+from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
 from unihome.platforms.sgcc import ApiError
 
 CFG = {"enabled": True, "account": "13800009999", "password": "pw", "daily_budget": 5, "fresh_hours": 2}

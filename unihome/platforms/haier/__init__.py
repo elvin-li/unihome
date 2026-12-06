@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import inspect
 from typing import Any
 
 from unihome.core.bus import EventBus
@@ -20,6 +21,7 @@ from .uss import (
     LocalKeyRotatedError,
     UDiscoveryInfo,
     async_udiscovery_query,
+    async_udiscovery_sweep,
     fetch_china_local_key,
 )
 
@@ -35,6 +37,7 @@ __all__ = [
     "UDiscoveryInfo",
     "UHOME_PORT",
     "async_udiscovery_query",
+    "async_udiscovery_sweep",
     "fetch_china_local_key",
     "platform",
     "probe_haier_lan",
@@ -80,13 +83,19 @@ class HaierPlatform(Platform):
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         host = str(opts["host"])
         key = str(opts.get("key") or "")
-        if not key and providers is not None:
-            getter = getattr(providers, "haier_key", None)
-            if callable(getter):
-                key = str(getter(host) or "")
+        getter = getattr(providers, "haier_key", None) if providers is not None else None
+        if not key and callable(getter) and not inspect.iscoroutinefunction(getter):
+            raw_key = getter(host)
+            if isinstance(raw_key, tuple) and raw_key:
+                key = str(raw_key[0] or "")
+            elif isinstance(raw_key, str):
+                key = raw_key
         loader = getattr(providers, "spec_loader", None) if providers is not None else None
         if loader is None and isinstance(providers, Mapping):
             loader = providers.get("spec_loader")
+        key_refresher = getter if callable(getter) else None
+        cloud_bridge = getattr(providers, "haier_cloud", None) if providers is not None else None
+        raw_vers = opts.get("localkey_version")
         cfg = HaierLanConfig(
             host=host,
             port=int(opts.get("port", UHOME_PORT)),
@@ -96,9 +105,16 @@ class HaierPlatform(Platform):
             name=str(opts.get("name") or ""),
             timeout=float(opts.get("timeout", 3.0)),
             protocol=str(opts.get("protocol") or "auto"),
+            localkey_version=int(raw_vers) if raw_vers not in (None, "") else None,
         )
         _prime_spec(loader, profile_for(cfg.model))
-        return HaierLanTransport(bus, [cfg], spec_loader=loader)
+        return HaierLanTransport(
+            bus,
+            [cfg],
+            spec_loader=loader,
+            key_refresher=key_refresher,
+            cloud_bridge=cloud_bridge,
+        )
 
 
 platform = HaierPlatform()

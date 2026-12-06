@@ -555,7 +555,7 @@ async def test_zhonghong_tcp_gw0_fallback_signed_temp_empty_query_and_row() -> N
         )
 
         # zhonghong_hub_row ignores non-zhonghong transports with .snapshot()
-        from custom_components.unihome.aqara import zhonghong_hub_row
+        from custom_components.unihome.ecosystems.aqara import zhonghong_hub_row
 
         other = SimpleNamespace(
             health=SimpleNamespace(instance_id="xiaomihub:127.0.0.1:1883"),
@@ -598,7 +598,7 @@ async def test_aqara_republishes_devices_when_sleepy_child_learns_model() -> Non
 
 
 async def test_esphome_bridge_defers_update_until_mac_and_manager_awaits_event() -> None:
-    from custom_components.unihome.esphome_bridge import EspHomeHaBridge
+    from custom_components.unihome.bridges.esphome import EspHomeHaBridge
 
     class _Client:
         def __init__(self, spec: EspHomeNodeSpec) -> None:
@@ -646,7 +646,7 @@ async def test_esphome_bridge_defers_update_until_mac_and_manager_awaits_event()
 
 
 def test_sgcc_hub_uses_statistic_id_helpers_with_value_error_fallback(tmp_path: Path) -> None:
-    from custom_components.unihome.sgcc_hub import SgccHub
+    from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
 
     hub = SgccHub(SimpleNamespace(config=None), SimpleNamespace(option=lambda k: {"enabled": True, "account": "13800001111"} if k == "sgcc" else {}), data_dir=tmp_path)
     hub._store.upsert_account("u_12345", meta={"org_name": "SGCC"}, balance={}, months=[], daily=[], synced_at=1.0)
@@ -655,15 +655,15 @@ def test_sgcc_hub_uses_statistic_id_helpers_with_value_error_fallback(tmp_path: 
     assert row["statistic_usage_id"] == "sgcc:electricity_usage_12345"
     assert row["statistic_cost_id"] == "sgcc:electricity_cost_12345"
 
-    with patch("custom_components.unihome.sgcc_hub.usage_statistic_id", side_effect=ValueError("no digits")), \
-         patch("custom_components.unihome.sgcc_hub.cost_statistic_id", side_effect=ValueError("no digits")):
+    with patch("custom_components.unihome.ecosystems.sgcc_hub.usage_statistic_id", side_effect=ValueError("no digits")), \
+         patch("custom_components.unihome.ecosystems.sgcc_hub.cost_statistic_id", side_effect=ValueError("no digits")):
         payload2 = hub.status_payload()
         assert payload2["accounts"][0]["statistic_usage_id"] == "sgcc:electricity_usage_u_12345"
         assert payload2["accounts"][0]["statistic_cost_id"] == "sgcc:electricity_cost_u_12345"
 
 
 async def test_ai_rules_deferred_at_boot_reindex_on_spec_and_steward_ensure_ready() -> None:
-    from custom_components.unihome.ai_control import AiManager
+    from custom_components.unihome.ai.control import AiManager
 
     bus = EventBus()
     spec = parse_spec({

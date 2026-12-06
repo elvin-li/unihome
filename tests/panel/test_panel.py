@@ -17,7 +17,7 @@ BRAND = CC / "brand"
 HERE = Path(__file__).resolve().parent
 
 PANEL_FILES = ["unihome-panel.js", "i18n.js", "mdi-icons.js"]
-LAZY_FILES = ["device-view.js", "ecosystems-view.js", "energy-view.js", "customizes-view.js", "migration-view.js",
+LAZY_FILES = ["view-utils.js", "device-view.js", "ecosystems-view.js", "energy-view.js", "customizes-view.js", "migration-view.js",
               "root-view.js", "ai-view.js", "ai-i18n.js"]
 # zh and en are inside i18n.js; every other UI language is fetched when it is chosen (perf4)
 LANG_FILES = [f"i18n-{c}.js" for c in ("de", "es", "fr", "it", "ja", "nl", "pt", "pt-BR", "ru", "tr", "zh-Hant")]

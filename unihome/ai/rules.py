@@ -478,12 +478,6 @@ class RuleEngine:
             if triggered:
                 self._start(w.rid, f"{w.prop} changed")
 
-    def _edge(self, cat: Catalog, t: dict[str, Any], old: Any, new: Any) -> bool:
-        if t["op"] == "changed":
-            return old is not None and old != new
-        want = self._spec_value(cat, t)
-        return _cmp(t["op"], new, want) and old is not None and not _cmp(t["op"], old, want)
-
     def _spec_value(self, cat: Catalog, ref: dict[str, Any]) -> Any:
         hit = cat.resolve(ref.get("device"))
         p = hit[1].prop(ref.get("prop")) if hit else None

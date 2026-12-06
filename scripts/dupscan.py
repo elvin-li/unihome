@@ -47,6 +47,13 @@ _DEDUP2_CC = {
     "websocket.py", "websocket_ai.py", "services.py", "migration.py", "ecosystems.py",
     "import_xh.py", "sgcc_hub.py", "esphome_bridge.py", "diagnostics.py", "settings.py",
     "config_flow.py", "update.py",
+    "ws/__init__.py", "ws/ai.py", "ws/panel.py", "ws/common.py", "ws/cloud.py", "ws/gateway.py",
+    "ws/ecosystems.py", "ws/migration.py", "ws/xiaoai.py",
+    "migration/__init__.py", "migration/legacy.py", "migration/import_xh.py",
+    "ecosystems/__init__.py", "ecosystems/collect.py", "ecosystems/config.py",
+    "ecosystems/payload.py", "ecosystems/aqara.py", "ecosystems/haier_cloud.py",
+    "ecosystems/matter_bridge.py", "ecosystems/sgcc_hub.py", "ecosystems/sgcc_sensor.py",
+    "bridges/esphome.py", "core/settings.py", "core/settings_labels.py",
 }
 _PERF5_CC = {
     "runtime.py", "entity.py", "alarm_control_panel.py", "binary_sensor.py", "button.py",
@@ -55,7 +62,7 @@ _PERF5_CC = {
     "remote.py", "scene.py", "select.py", "sensor.py", "siren.py", "switch.py", "text.py",
     "vacuum.py", "valve.py", "water_heater.py",
 }
-_STAB1_CC = {"__init__.py", "stack_adapter.py"}
+_STAB1_CC = {"__init__.py", "stack_adapter.py", "core/stack_adapter.py"}
 
 
 def owner_of(rel: str) -> str:
@@ -74,8 +81,8 @@ def owner_of(rel: str) -> str:
         return "perf5"
     if rel.startswith(_CC):
         name = rel[len(_CC):]
-        # modules split out of an owned file in R10 (ws_*, eco_*) keep its owner
-        if name in _DEDUP2_CC or name.startswith(("ws_", "eco_")):
+        # modules split out of an owned file in R10 (ws_*, eco_*, ws/*, ecosystems/*, migration/*) keep its owner
+        if name in _DEDUP2_CC or name.startswith(("ws_", "eco_", "ws/", "ecosystems/", "migration/")):
             return "dedup2"
         if name in _PERF5_CC:
             return "perf5"

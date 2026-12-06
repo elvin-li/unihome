@@ -2,32 +2,18 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
-import os
-import tempfile
+import os  # noqa: F401
 import threading
 from pathlib import Path
 from typing import Any
 
+from unihome.core._io import atomic_write_json as _atomic_write_json
+
 
 def atomic_write_json(path: Path, data: Any, *, indent: int | None = 2) -> None:
     """Atomically write *data* as JSON with 0o600 permissions, cleaning temp files on error."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, ensure_ascii=False, indent=indent)
-    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}-", suffix=".tmp", dir=target.parent)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, target)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    _atomic_write_json(path, data, mode=0o600, indent=indent, trailing_newline=False)
 
 
 class SgccStore:

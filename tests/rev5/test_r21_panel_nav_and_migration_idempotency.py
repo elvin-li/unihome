@@ -23,14 +23,14 @@ from custom_components.unihome.migration import (  # noqa: E402
     async_scan_migration,
     list_backups,
 )
-from custom_components.unihome.settings import (  # noqa: E402
+from custom_components.unihome.core.settings import (  # noqa: E402
     SCHEMA,
     apply_flat,
     flat_options,
     hidden_tabs_from_options,
 )
-from custom_components.unihome.ws_migration import ws_migration_apply  # noqa: E402
-from custom_components.unihome.ws_panel import ws_settings_set  # noqa: E402
+from custom_components.unihome.ws.migration import ws_migration_apply  # noqa: E402
+from custom_components.unihome.ws.panel import ws_settings_set  # noqa: E402
 from homeassistant.config_entries import ConfigEntry  # noqa: E402
 from homeassistant.helpers import device_registry as dr  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402

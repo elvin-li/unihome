@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from custom_components.unihome.const import CONF_CENTRAL_CLIENT_ID, CONF_MODE, DOMAIN, MODE_CLOUD
-from custom_components.unihome.login_flow import CloudLoginSteps, _flow_account
+from custom_components.unihome.core.login_flow import CloudLoginSteps, _flow_account
 
 
 class FakeAccount:
@@ -80,7 +80,7 @@ def test_flow_account_default_path_builds_cloud_account_manager(monkeypatch):
     fake_aiohttp.async_get_clientsession = lambda hass: ("session", hass)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "homeassistant.helpers.aiohttp_client", fake_aiohttp)
 
-    import custom_components.unihome.cloud as cloud_mod
+    import custom_components.unihome.core.cloud as cloud_mod
 
     class StubManager:
         def __init__(self, hass, *, fetch_qr):

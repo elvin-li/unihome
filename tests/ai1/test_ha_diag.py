@@ -25,7 +25,7 @@ async def test_diagnostics_redact_key_and_keep_no_prompts(harness, session, fake
 def test_redact_api_key_anywhere():
     from custom_components.unihome.diagnostics import redact
 
-    from custom_components.unihome.redact import REDACTED
+    from custom_components.unihome.core.redact import REDACTED
 
     plain = "sk-fakeABCDEF0123"            # no secret-looking word inside the value itself
     out = redact({"entry": {"options": {"ai": {"api_key": plain, "base_url": "x"}}},

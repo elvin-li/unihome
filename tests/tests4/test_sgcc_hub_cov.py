@@ -1,4 +1,4 @@
-"""Coverage for custom_components.unihome.sgcc_hub (loop, start/stop, sync, statistics)."""
+"""Coverage for custom_components.unihome.ecosystems.sgcc_hub (loop, start/stop, sync, statistics)."""
 from __future__ import annotations
 
 import asyncio
@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-from custom_components.unihome import sgcc_hub
-from custom_components.unihome.sgcc_hub import SgccHub
+from custom_components.unihome.ecosystems import sgcc_hub
+from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
 from unihome.platforms.sgcc import ApiError, ApiRateLimited, SGCCApi
 
 CFG = {

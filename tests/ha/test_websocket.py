@@ -488,7 +488,7 @@ async def test_root_rejects_bad_host(hass, loaded, ws, host):
 
 
 async def test_commands_when_not_loaded(hass, ws, harness):
-    from custom_components.unihome.websocket import async_register_commands
+    from custom_components.unihome.ws import async_register_commands
 
     async_register_commands(hass)
     _, _, err = await ws("unihome/status")
@@ -499,8 +499,8 @@ def test_command_set_matches_panel():
     import re
     from pathlib import Path
 
-    from custom_components.unihome.websocket import COMMANDS
-    from custom_components.unihome.websocket_ai import AI_COMMANDS
+    from custom_components.unihome.ws import COMMANDS
+    from custom_components.unihome.ws.ai import AI_COMMANDS
 
     js = (Path(__file__).parents[2] / "custom_components/unihome/frontend/unihome-panel.js").read_text()
     panel = set(re.findall(r'"(unihome/[a-z_]+)"', js))
@@ -510,7 +510,7 @@ def test_command_set_matches_panel():
 
 
 async def test_cloud_login_poll_concurrent_sync_returns_pending_not_expired(hass):
-    from custom_components.unihome.cloud import CloudAccountManager
+    from custom_components.unihome.core.cloud import CloudAccountManager
     from tests.ha.conftest import MemStore
 
     gate = asyncio.Event()

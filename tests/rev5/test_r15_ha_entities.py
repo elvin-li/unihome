@@ -22,13 +22,14 @@ from homeassistant.config_entries import ConfigEntry  # noqa: E402
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError  # noqa: E402
 
 import custom_components.unihome as integ  # noqa: E402
-from custom_components.unihome import device_trigger, runtime as rt_mod, xiaoai_bridge  # noqa: E402
+from custom_components.unihome import device_trigger, runtime as rt_mod  # noqa: E402
+from custom_components.unihome.bridges import xiaoai as xiaoai_bridge  # noqa: E402
 from custom_components.unihome.alarm_control_panel import UniHomeAlarm  # noqa: E402
 from custom_components.unihome.binary_sensor import UniHomeBinarySensor, _motion_timeout_for  # noqa: E402
 from custom_components.unihome.button import UniHomeButton  # noqa: E402
 from custom_components.unihome.climate import UniHomeClimate  # noqa: E402
 from custom_components.unihome.cover import UniHomeCover  # noqa: E402
-from custom_components.unihome.device_notices import DeviceNotices  # noqa: E402
+from custom_components.unihome.core.device_notices import DeviceNotices  # noqa: E402
 from custom_components.unihome.entity import UniHomeEntity  # noqa: E402
 from custom_components.unihome.fan import UniHomeFan, pct_from_speed, speed_from_pct  # noqa: E402
 from custom_components.unihome.light import UniHomeLight, int_to_rgb  # noqa: E402
@@ -55,11 +56,11 @@ from unihome.core.types import DeviceInfo, Event, PropValue, TransportKind  # no
 
 
 # ---------------------------------------------------------------------------
-# 1. via_device_id HA < 2026.8 compatibility & out-of-order child linking
+# 1. via_device_id & out-of-order child linking
 # ---------------------------------------------------------------------------
 
 
-async def test_via_device_id_legacy_ha_compat_and_out_of_order_children(hass, harness):
+async def test_via_device_id_and_out_of_order_children(hass, harness):
     from homeassistant.helpers import device_registry as dr
 
     gw = plug_info(did="900", name="Gateway")
@@ -81,35 +82,9 @@ async def test_via_device_id_legacy_ha_compat_and_out_of_order_children(hass, ha
     assert d_child.via_device_id == d_gw.id
     assert "901" not in rt.manager._dinfo
 
-    # Simulate HA 2024.7-2026.7 DeviceRegistry (accepts via_device, not via_device_id)
-    orig_get_or_create = reg.async_get_or_create
-
-    def legacy_get_or_create(
-        *,
-        identifiers,
-        config_entry_id=None,
-        name=None,
-        model=None,
-        manufacturer=None,
-        sw_version=None,
-        configuration_url=None,
-        via_device=None,
-    ):
-        return orig_get_or_create(
-            identifiers=identifiers,
-            config_entry_id=config_entry_id,
-            name=name,
-            model=model,
-            manufacturer=manufacturer,
-            sw_version=sw_version,
-            configuration_url=configuration_url,
-            via_device=via_device,
-        )
-
-    reg.async_get_or_create = legacy_get_or_create  # type: ignore[method-assign]
     cinfo = rt.device_info(rt.hub.device("901"))
-    assert cinfo.get("via_device") == (DOMAIN, "900")
-    assert "via_device_id" not in cinfo
+    assert cinfo.get("via_device_id") == d_gw.id
+    assert "via_device" not in cinfo
 
 
 # ---------------------------------------------------------------------------

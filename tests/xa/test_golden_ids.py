@@ -13,7 +13,7 @@ from pathlib import Path
 
 from unihome.core.types import DeviceInfo, TransportKind
 
-from custom_components.unihome.migrate import async_migrate_unique_ids, renamed_unique_id
+from custom_components.unihome.migration.legacy import async_migrate_unique_ids, renamed_unique_id
 from .conftest import DOMAIN
 from .specs import GOLDEN
 

@@ -20,8 +20,8 @@ from .vclock import open_fds, run
 FAST_ROUTER = {"attempt_timeout": 0.3, "breaker_cooldown": 0.2, "breaker_max_cooldown": 0.4,
                "latency_window": 16}
 #: containers that may still be filling up after the warm-up; each has its own cap in the code
-CAPPED = {"rt.supervisor.events._recent": "custom_components.unihome.supervisor:EVENT_KEEP",
-          "rt.supervisor.events._seen": "custom_components.unihome.supervisor:EVENT_KEEP"}
+CAPPED = {"rt.supervisor.events._recent": "custom_components.unihome.core.supervisor:EVENT_KEEP",
+          "rt.supervisor.events._seen": "custom_components.unihome.core.supervisor:EVENT_KEEP"}
 LOCAL = ["xiaomihub", "gateway_root", "gateway_root#2", "central_mips", "miio_lan", "miio_lan#2",
          "cloud_http", "cloud_mqtt"]
 

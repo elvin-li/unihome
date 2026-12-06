@@ -204,6 +204,54 @@ def parse_udiscovery_reply(data: bytes) -> UDiscoveryInfo | None:
     )
 
 
+async def async_udiscovery_sweep(
+    *,
+    port: int = UDISCOVERY_PORT,
+    timeout: float = 2.0,
+    broadcast_addr: str = "255.255.255.255",
+) -> list[UDiscoveryInfo]:
+    """Broadcast a single UDP ``UDISCOVERY_UWT`` query and collect all responding LAN appliances."""
+    found: dict[str, UDiscoveryInfo] = {}
+
+    class _SweepProto(asyncio.DatagramProtocol):
+        def datagram_received(self, data: bytes, addr: Any) -> None:
+            info = parse_udiscovery_reply(data)
+            if info is None:
+                return
+            peer_host = str(addr[0]) if isinstance(addr, tuple) and addr else ""
+            eff_host = info.host or peer_host
+            eff_port = info.port or USS_PORT
+            rec = UDiscoveryInfo(
+                device_id=info.device_id,
+                host=eff_host,
+                uplus_id=info.uplus_id,
+                port=eff_port,
+                sdk_version=info.sdk_version,
+                firmware=info.firmware,
+                protocol_tag=info.protocol_tag,
+                cloud_state=info.cloud_state,
+            )
+            key = (rec.device_id or rec.host).upper()
+            if key:
+                found[key] = rec
+
+        def error_received(self, _exc: Exception) -> None:
+            pass
+
+    loop = asyncio.get_running_loop()
+    transport, _ = await loop.create_datagram_endpoint(
+        _SweepProto,
+        local_addr=("0.0.0.0", 0),
+        allow_broadcast=True,
+    )
+    try:
+        transport.sendto(build_udiscovery_query(), (broadcast_addr, int(port)))
+        await asyncio.sleep(max(0.1, float(timeout)))
+    finally:
+        transport.close()
+    return list(found.values())
+
+
 async def async_udiscovery_query(host: str, *, timeout: float = 2.0) -> UDiscoveryInfo | None:
     """Send a read-only UDISCOVERY_UWT unicast query on UDP 7083."""
 
@@ -745,6 +793,7 @@ class HaierUssSession:
         on_status: Callable[[dict[str, Any], int], None] | None = None,
         on_state: Callable[[bool, Exception | None], None] | None = None,
         on_rtt: Callable[[float], None] | None = None,
+        on_key_refresh: Callable[[str], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.host = host.strip()
@@ -756,6 +805,8 @@ class HaierUssSession:
         self._on_status = on_status
         self._on_state = on_state
         self._on_rtt = on_rtt
+        self._on_key_refresh = on_key_refresh
+        self._last_key_refresh_at = -1e9
         self._clock = clock
 
         self._resolved_did = device_id.replace(":", "").replace("-", "").strip().upper()
@@ -826,6 +877,10 @@ class HaierUssSession:
         if self._connected:
             self._connected = False
             self._emit_state(False, None)
+
+    async def request_reconnect(self) -> None:
+        """Close the active socket so the supervisor reconnects immediately with updated key."""
+        await self._close_writer()
 
     async def wait_ready(self, timeout: float = 3.0) -> dict[str, Any]:
         """Wait for initial appliance status frame on this persistent session."""
@@ -1046,6 +1101,22 @@ class HaierUssSession:
                             self._resolved_did = uinfo.device_id.replace(":", "").strip().upper()
                     if not self._resolved_did:
                         raise HaierProtocolError("haier uSS requires mac/device_id (UDISCOVERY returned none)")
+                    if (not self.local_key or not self.local_key.strip()) and self._on_key_refresh is not None:
+                        now = self._clock()
+                        if now - self._last_key_refresh_at >= 120.0:
+                            self._last_key_refresh_at = now
+                            with contextlib.suppress(Exception):
+                                res = self._on_key_refresh(self._resolved_did)
+                                if asyncio.iscoroutine(res):
+                                    res = await res
+                                if (
+                                    isinstance(res, tuple)
+                                    and len(res) == 2
+                                    and isinstance(res[0], str)
+                                    and res[0].strip()
+                                ):
+                                    self.local_key = res[0].strip()
+                                    self.expected_version = res[1]
                     if not self.local_key or not self.local_key.strip():
                         raise HaierProtocolError("haier uSS requires localKey")
 
@@ -1107,8 +1178,35 @@ class HaierUssSession:
                 if self._stopped:
                     break
                 msg = str(err_out or "")
-                delay = 30.0 if isinstance(err_out, LocalKeyRotatedError) or "localKey" in msg or "rejected handshake" in msg else backoff
-                backoff = min(30.0, max(1.0, backoff * 2.0))
+                key_err = (
+                    isinstance(err_out, LocalKeyRotatedError)
+                    or "localKey" in msg
+                    or "rejected handshake" in msg
+                )
+                refreshed = False
+                if key_err and self._on_key_refresh is not None:
+                    now = self._clock()
+                    if now - self._last_key_refresh_at >= 120.0:
+                        self._last_key_refresh_at = now
+                        with contextlib.suppress(Exception):
+                            res = self._on_key_refresh(self._resolved_did)
+                            if asyncio.iscoroutine(res):
+                                res = await res
+                            if (
+                                isinstance(res, tuple)
+                                and len(res) == 2
+                                and isinstance(res[0], str)
+                                and res[0].strip()
+                            ):
+                                new_key, new_vers = res[0].strip(), res[1]
+                                if new_key != self.local_key or new_vers != self.expected_version:
+                                    self.local_key = new_key
+                                    self.expected_version = new_vers
+                                    backoff = 1.0
+                                    refreshed = True
+                delay = 0.2 if refreshed else (30.0 if key_err else backoff)
+                if not refreshed:
+                    backoff = min(30.0, max(1.0, backoff * 2.0))
                 await asyncio.sleep(delay)
         except asyncio.CancelledError:
             raise
@@ -1175,12 +1273,37 @@ def parse_localkey_response(payload: bytes | str) -> tuple[str | None, int | Non
 
 def _china_gateway_ssl_context() -> ssl.SSLContext:
     ctx = ssl.create_default_context(cadata=_CHINA_GW_CA_PEM)
-    ctx.check_hostname = True
+    # Keep pinned CA verification while handling CN-only legacy certs via _verify_gateway_peer_hostname.
+    ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
     with contextlib.suppress(ssl.SSLError):
         ctx.set_ciphers("DEFAULT@SECLEVEL=0")
     return ctx
+
+
+def _verify_gateway_peer_hostname(writer: asyncio.StreamWriter, expected_host: str) -> None:
+    """Verify gateway peer certificate SAN DNS or subject CN matches *expected_host*."""
+    ssl_obj = writer.get_extra_info("ssl_object")
+    if ssl_obj is None:
+        return
+    cert = ssl_obj.getpeercert()
+    if not isinstance(cert, dict):
+        raise HaierProtocolError("gateway certificate details unavailable")
+    want = str(expected_host or "").strip().lower()
+    if not want:
+        return
+    sans = cert.get("subjectAltName") or ()
+    if sans:
+        for kind, val in sans:
+            if kind == "DNS" and str(val).strip().lower() == want:
+                return
+        raise HaierProtocolError("gateway certificate hostname mismatch")
+    for rdn in cert.get("subject") or ():
+        for k, v in rdn:
+            if k == "commonName" and str(v).strip().lower() == want:
+                return
+    raise HaierProtocolError("gateway certificate hostname mismatch")
 
 
 async def fetch_china_local_key(
@@ -1204,6 +1327,13 @@ async def fetch_china_local_key(
         asyncio.open_connection(host, port, ssl=ssl_ctx, server_hostname=sni),
         timeout=timeout,
     )
+    try:
+        _verify_gateway_peer_hostname(writer, sni)
+    except Exception:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+        raise
     buf = bytearray()
     try:
         vh = b"\x00\x04MQTT\x04\xc2\x00\x3c"
@@ -1300,6 +1430,7 @@ __all__ = [
     "USS_PORT",
     "UssMessage",
     "async_udiscovery_query",
+    "async_udiscovery_sweep",
     "biz_decrypt",
     "biz_encrypt",
     "build_cae_op_request",

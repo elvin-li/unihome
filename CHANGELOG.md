@@ -5,6 +5,22 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.44] - 2026-12-06
+
+### Fixed
+- **Issue #70 — Water Heater Controls & Registry-Enabled Entity Sync**:
+  - Added first-class `water_heater` device cards and detail hero controls (target temperature slider, step `-`/`+`, quick `40/45/50/55/60°C` presets, localized operation mode pills/selectors) with inline `renderControlRow` controls on primary views (no secondary-menu fallback).
+  - Updated `EntityManager` (`entity.py`) and `runtime.py` so entities enabled in the HA entity registry (`disabled_by is None`) override spec `disabled` defaults, immediately trigger property polling/refresh on enablement (`entity_registry_updated`), and display localized `Unknown`/`未知` instead of `0` when a `number` entity's state is `unknown`.
+- **Haier uSS v2 Digital Model & Transport Resilience**:
+  - Added full 31-attribute `LHPA200_PROFILE` support plus `stop_alarm` action mapping for Haier electric water heaters.
+  - Added `HaierCloudWsSession` and LAN-first / WSS-fallback routing, immediate reconnect on `hot_update_key` refresh, cleared stale error counters upon `up=True`, and replaced legacy `aiohttp` WS timeout kwargs causing `ClientWSTimeout` warnings.
+- **Home Assistant `2026.9+` Compliance & Transport/Entity Reliability**:
+  - Resolved blocking `import_module` inside the event loop, `mqtt` transport descriptor cleanup (`fileno` guard), MIoT spec/customize edge cases, platform entity edge cases, and diagnostic redaction coverage.
+
+### Changed
+- Raised minimum supported Home Assistant version to **`2026.9.0`** across `hacs.json` and `README.md`, adopted `2026.9+` native APIs directly, and removed pre-`2026.9` compatibility shims.
+- Reorganized internal integration modules into cohesive subpackages (`ai`, `bridges`, `core`, `ecosystems`, `migration`, `ws`) and moved logs UI styles/rendering into `root-view.js` to keep core frontend bundle size well below budget.
+
 ## [0.1.43] - 2026-12-06
 
 ### Fixed & Added

@@ -261,16 +261,44 @@ _data.cache_info = _data_cached.cache_info  # type: ignore[attr-defined]
 _data.cache_clear = _data_cached.cache_clear  # type: ignore[attr-defined]
 
 
+_LOWER_CACHE: tuple[dict[str, Any], int, dict[str, str]] | None = None
+
+
 def clear_cache() -> None:
     """Release the cached miio2miot mapping table."""
+    global _LOWER_CACHE
     with _DATA_LOCK:
+        _LOWER_CACHE = None
         _data_cached.cache_clear()
+
+
+def _lookup_raw(model: str) -> Any:
+    """Look up ``model`` in the mapping table, prioritizing exact match then case-insensitive."""
+    global _LOWER_CACHE
+    data = _data()
+    if model in data:
+        return data[model]
+    low = model.lower()
+    if low in data:
+        return data[low]
+    with _DATA_LOCK:
+        got = _LOWER_CACHE
+        if got is not None and got[0] is data and got[1] == len(data):
+            lower_map = got[2]
+        else:
+            lower_map = {}
+            for k in data:
+                if isinstance(k, str):
+                    lower_map.setdefault(k.lower(), k)
+            _LOWER_CACHE = (data, len(data), lower_map)
+    actual = lower_map.get(low)
+    return data.get(actual) if actual is not None else None
 
 
 def _entry(model: str, depth: int = 0) -> dict[str, Any] | None:
     if depth > 6:
         return None
-    raw = _data().get(model)
+    raw = _lookup_raw(model)
     if isinstance(raw, str):
         return _entry(raw, depth + 1)
     if not isinstance(raw, dict):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.unihome.ai_voice import SPEAK_SOURCES
+from custom_components.unihome.ai.voice import SPEAK_SOURCES
 from tests.ha.conftest import FakeConnection
 from tests.voice2.conftest import (  # noqa: F401  (fixtures)
     DOMAIN,
@@ -275,7 +275,7 @@ async def test_ws_voice_is_admin_only_and_needs_ai(harness, session, fake_ai, me
         _c, _i, err = await ws(t, admin=False, **kw)
         assert err[0] == "unauthorized"
     conn = FakeConnection()
-    from custom_components.unihome.websocket_ai import ws_ai_voice_get
+    from custom_components.unihome.ws.ai import ws_ai_voice_get
 
     harness.hass.config_entries.entries.clear()
     ws_ai_voice_get(harness.hass, conn, {"id": 1, "type": "unihome/ai_voice_get"})

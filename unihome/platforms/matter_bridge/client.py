@@ -1,0 +1,456 @@
+"""Async HTTP client and loopback detector for external Matter bridge daemons."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+import json
+import time
+from typing import Any
+from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
+
+from .commissioning import compute_manual_pairing_code, format_manual_code, render_qr_svg
+
+DEFAULT_HAMH_URL = "http://127.0.0.1:8482"
+DEFAULT_MATTERBRIDGE_URL = "http://127.0.0.1:8283"
+
+_SENSITIVE_FIELDS = frozenset({"auth_token", "token", "password", "secret", "passcode", "pin"})
+
+
+class MatterBridgeClientError(RuntimeError):
+    """Raised when a bridge API request fails or returns invalid data."""
+
+    def __init__(self, message: str, *, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def normalize_bridge_url(url: str) -> str:
+    """Validate and normalize an ``http://`` or ``https://`` bridge base URL."""
+    raw = str(url or "").strip()
+    if not raw:
+        raise MatterBridgeClientError("bridge url is required")
+    parts = urlsplit(raw)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise MatterBridgeClientError(f"invalid bridge url: {raw!r}")
+    path = parts.path.rstrip("/")
+    return f"{parts.scheme}://{parts.netloc}{path}"
+
+
+@dataclass(slots=True)
+class BridgeEndpointProbe:
+    """Result of probing a candidate Matter bridge HTTP endpoint."""
+
+    url: str
+    reachable: bool
+    backend: str = ""
+    version: str = ""
+    bridge_count: int = 0
+    latency_ms: float = 0.0
+    error: str = ""
+    bridges: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "reachable": self.reachable,
+            "backend": self.backend,
+            "version": self.version,
+            "bridge_count": self.bridge_count,
+            "latency_ms": round(self.latency_ms, 1),
+            "error": self.error,
+            "bridges": list(self.bridges),
+        }
+
+
+def _normalize_bridge_record(raw: dict[str, Any], backend: str) -> dict[str, Any]:
+    comm = raw.get("commissioning") if isinstance(raw.get("commissioning"), dict) else {}
+    qr_code = str(
+        comm.get("qrPairingCode")
+        or comm.get("qr_pairing_code")
+        or raw.get("qrPairingCode")
+        or raw.get("qr_pairing_code")
+        or ""
+    ).strip()
+    manual = str(
+        comm.get("manualPairingCode")
+        or comm.get("manual_pairing_code")
+        or raw.get("manualPairingCode")
+        or raw.get("manual_pairing_code")
+        or ""
+    ).strip()
+    passcode = comm.get("passcode") or comm.get("pin") or raw.get("passcode") or raw.get("pin")
+    discriminator = comm.get("discriminator") or raw.get("discriminator")
+    if not manual and isinstance(passcode, int) and isinstance(discriminator, int):
+        try:
+            manual = compute_manual_pairing_code(passcode, discriminator)
+        except ValueError:
+            manual = ""
+    qr_svg = ""
+    if qr_code:
+        try:
+            qr_svg = render_qr_svg(qr_code)
+        except ValueError:
+            qr_svg = ""
+
+    status_obj = raw.get("status") if isinstance(raw.get("status"), dict) else {}
+    state = (
+        status_obj.get("code")
+        or status_obj.get("state")
+        or raw.get("status")
+        or ("running" if raw.get("running", True) else "stopped")
+    )
+    return {
+        "id": str(raw.get("id") or raw.get("bridgeId") or raw.get("name") or "default"),
+        "name": str(raw.get("name") or raw.get("id") or "Matter Bridge"),
+        "backend": backend,
+        "port": raw.get("port") or 5540,
+        "status": str(state).lower() if not isinstance(state, dict) else "running",
+        "device_count": raw.get("deviceCount") or raw.get("device_count") or len(raw.get("devices") or ()),
+        "commissioned": bool(comm.get("isCommissioned") or comm.get("commissioned") or raw.get("commissioned")),
+        "fabric_count": len(comm.get("fabrics") or ()) if isinstance(comm.get("fabrics"), list) else int(raw.get("fabric_count") or 0),
+        "commissioning": {
+            "passcode": passcode,
+            "discriminator": discriminator,
+            "qr_payload": qr_code,
+            "manual_code": manual,
+            "manual_code_formatted": format_manual_code(manual) if manual else "",
+            "qr_svg": qr_svg,
+        },
+        "filter": raw.get("filter") if isinstance(raw.get("filter"), dict) else {},
+        "raw": {k: v for k, v in raw.items() if str(k).lower() not in _SENSITIVE_FIELDS},
+    }
+
+
+def _flatten_devices(node: Any, out: list[dict[str, Any]], *, depth: int = 0) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _flatten_devices(item, out, depth=depth)
+        return
+    if not isinstance(node, dict):
+        return
+    eid = node.get("entityId") or node.get("entity_id")
+    endpoints = node.get("endpoints")
+    if eid or (node.get("id") and not isinstance(endpoints, list)):
+        out.append(
+            {
+                "id": str(node.get("id") or eid or ""),
+                "entity_id": str(eid or ""),
+                "name": str(node.get("name") or node.get("label") or eid or ""),
+                "device_type": str(node.get("deviceType") or node.get("device_type") or ""),
+                "endpoint": node.get("endpoint") or node.get("number"),
+            }
+        )
+    if isinstance(endpoints, list) and depth < 4:
+        for child in endpoints:
+            _flatten_devices(child, out, depth=depth + 1)
+
+
+class MatterBridgeClient:
+    """Async client supporting Home Assistant Matter Hub (HAMH) and Matterbridge APIs."""
+
+    def __init__(
+        self,
+        base_url: str = DEFAULT_HAMH_URL,
+        *,
+        backend: str = "auto",
+        auth_token: str = "",
+        timeout_s: float = 5.0,
+        session: Any = None,
+    ) -> None:
+        self.base_url = normalize_bridge_url(base_url)
+        kind = str(backend or "auto").strip().lower()
+        self.backend = kind if kind in ("auto", "hamh", "matterbridge") else "auto"
+        self._auth_token = str(auth_token or "").strip()
+        self.timeout_s = max(0.5, float(timeout_s))
+        self._session = session
+
+    def _headers(self, *, has_body: bool = False) -> dict[str, str]:
+        hdrs: dict[str, str] = {"Accept": "application/json"}
+        if has_body:
+            hdrs["Content-Type"] = "application/json"
+        if self._auth_token:
+            hdrs["Authorization"] = f"Bearer {self._auth_token}"
+        return hdrs
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        payload: Any = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> tuple[int, Any]:
+        url = self.base_url + path
+        to = float(timeout_s or self.timeout_s)
+        hdrs = self._headers(has_body=payload is not None)
+        body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else None
+
+        if self._session is not None:
+            try:
+                import aiohttp
+
+                client_to = aiohttp.ClientTimeout(total=to)
+                async with self._session.request(
+                    method, url, data=body_bytes, headers=hdrs, timeout=client_to
+                ) as resp:
+                    text = await resp.text()
+                    data = json.loads(text) if text.strip() else None
+                    return int(resp.status), data
+            except json.JSONDecodeError:
+                return int(resp.status), text
+            except Exception as exc:
+                raise MatterBridgeClientError(str(exc)) from exc
+
+        try:
+            import aiohttp
+
+            client_to = aiohttp.ClientTimeout(total=to)
+            async with aiohttp.ClientSession(timeout=client_to) as sess:
+                async with sess.request(
+                    method, url, data=body_bytes, headers=hdrs
+                ) as resp:
+                    text = await resp.text()
+                    try:
+                        data = json.loads(text) if text.strip() else None
+                    except json.JSONDecodeError:
+                        data = text
+                    return int(resp.status), data
+        except ImportError:
+            pass
+        except Exception as exc:
+            raise MatterBridgeClientError(str(exc)) from exc
+
+        def _sync_req() -> tuple[int, Any]:
+            req = Request(url, data=body_bytes, headers=hdrs, method=method.upper())
+            try:
+                with urlopen(req, timeout=to) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    try:
+                        return int(resp.status), json.loads(raw) if raw.strip() else None
+                    except json.JSONDecodeError:
+                        return int(resp.status), raw
+            except Exception as exc:
+                code = getattr(exc, "code", 0)
+                if code:
+                    raw = ""
+                    try:
+                        raw = exc.read().decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+                    try:
+                        return int(code), json.loads(raw) if raw.strip() else raw
+                    except Exception:
+                        return int(code), raw
+                raise MatterBridgeClientError(str(exc)) from exc
+
+        return await asyncio.to_thread(_sync_req)
+
+    async def _req_json(self, method: str, path: str, payload: Any = None) -> Any:
+        status, data = await self._request(method, path, payload)
+        if status >= 400:
+            detail = (
+                data.get("message") or data.get("error")
+                if isinstance(data, dict)
+                else str(data or "")
+            )
+            raise MatterBridgeClientError(detail or f"HTTP {status}", status=status)
+        return data
+
+    async def detect_backend(self) -> str:
+        """Detect whether the remote server exposes HAMH or Matterbridge routes."""
+        if self.backend in ("hamh", "matterbridge"):
+            return self.backend
+        try:
+            st, data = await self._request("GET", "/api/health", timeout_s=min(2.0, self.timeout_s))
+            if st < 400 and isinstance(data, dict):
+                if "matter" in json.dumps(data).lower() or "bridges" in data or "version" in data:
+                    st2, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=1.5)
+                    if st2 < 400 and isinstance(bdata, (list, dict)):
+                        self.backend = "hamh"
+                        return "hamh"
+        except MatterBridgeClientError:
+            pass
+        try:
+            st, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=min(2.0, self.timeout_s))
+            if st < 400 and isinstance(bdata, (list, dict)):
+                self.backend = "hamh"
+                return "hamh"
+        except MatterBridgeClientError:
+            pass
+        try:
+            st, sdata = await self._request("GET", "/api/settings", timeout_s=min(2.0, self.timeout_s))
+            if st < 400 and isinstance(sdata, dict):
+                self.backend = "matterbridge"
+                return "matterbridge"
+        except MatterBridgeClientError:
+            pass
+        return "hamh"
+
+    async def probe_health(self) -> BridgeEndpointProbe:
+        """Probe daemon health, version, and existing bridges without raising."""
+        t0 = time.monotonic()
+        try:
+            kind = await self.detect_backend()
+            version = ""
+            bridges: list[dict[str, Any]] = []
+            if kind == "hamh":
+                st_h, hdata = await self._request("GET", "/api/health")
+                if isinstance(hdata, dict):
+                    version = str(hdata.get("version") or hdata.get("appVersion") or "")
+                bridges = await self.list_bridges()
+            else:
+                st_s, sdata = await self._request("GET", "/api/settings")
+                if st_s >= 400:
+                    raise MatterBridgeClientError(f"HTTP {st_s}", status=st_s)
+                if isinstance(sdata, dict):
+                    version = str(sdata.get("matterbridgeVersion") or sdata.get("version") or "")
+                    info = sdata.get("matterbridgeInformation") or {}
+                    if isinstance(info, dict):
+                        version = version or str(info.get("matterbridgeVersion") or "")
+                        bridges = [_normalize_bridge_record(info, "matterbridge")]
+            return BridgeEndpointProbe(
+                url=self.base_url,
+                reachable=True,
+                backend=kind,
+                version=version,
+                bridge_count=len(bridges),
+                latency_ms=(time.monotonic() - t0) * 1000.0,
+                bridges=bridges,
+            )
+        except Exception as exc:
+            return BridgeEndpointProbe(
+                url=self.base_url,
+                reachable=False,
+                backend=self.backend if self.backend != "auto" else "",
+                latency_ms=(time.monotonic() - t0) * 1000.0,
+                error=str(exc),
+            )
+
+    async def list_bridges(self) -> list[dict[str, Any]]:
+        """List all bridges registered on the target daemon."""
+        kind = await self.detect_backend()
+        if kind == "matterbridge":
+            data = await self._req_json("GET", "/api/settings")
+            if isinstance(data, dict):
+                info = data.get("matterbridgeInformation")
+                if isinstance(info, dict):
+                    return [_normalize_bridge_record(info, "matterbridge")]
+                return [_normalize_bridge_record(data, "matterbridge")]
+            return []
+        data = await self._req_json("GET", "/api/matter/bridges")
+        items = data.get("bridges") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return []
+        return [_normalize_bridge_record(item, "hamh") for item in items if isinstance(item, dict)]
+
+    async def get_bridge(self, bridge_id: str) -> dict[str, Any]:
+        """Fetch detailed state and commissioning metadata for *bridge_id*."""
+        kind = await self.detect_backend()
+        if kind == "matterbridge":
+            bridges = await self.list_bridges()
+            return bridges[0] if bridges else {}
+        data = await self._req_json("GET", f"/api/matter/bridges/{quote(str(bridge_id), safe='')}")
+        if not isinstance(data, dict):
+            return {}
+        return _normalize_bridge_record(data, "hamh")
+
+    async def create_bridge(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Create a new Matter bridge instance on HAMH."""
+        kind = await self.detect_backend()
+        if kind != "hamh":
+            raise MatterBridgeClientError("create_bridge requires HAMH backend")
+        data = await self._req_json("POST", "/api/matter/bridges", payload)
+        return _normalize_bridge_record(data, "hamh") if isinstance(data, dict) else {"raw": data}
+
+    async def update_bridge(self, bridge_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Update filter/settings of an existing HAMH bridge."""
+        kind = await self.detect_backend()
+        if kind != "hamh":
+            raise MatterBridgeClientError("update_bridge requires HAMH backend")
+        bid = quote(str(bridge_id), safe="")
+        data = await self._req_json("PATCH", f"/api/matter/bridges/{bid}", payload)
+        return _normalize_bridge_record(data, "hamh") if isinstance(data, dict) else {"raw": data}
+
+    async def delete_bridge(self, bridge_id: str) -> bool:
+        """Delete an existing HAMH bridge."""
+        kind = await self.detect_backend()
+        if kind != "hamh":
+            raise MatterBridgeClientError("delete_bridge requires HAMH backend")
+        bid = quote(str(bridge_id), safe="")
+        await self._req_json("DELETE", f"/api/matter/bridges/{bid}")
+        return True
+
+    async def control_bridge(self, bridge_id: str, action: str) -> dict[str, Any]:
+        """Start, stop, or restart a bridge daemon."""
+        act = str(action or "").strip().lower()
+        if act not in ("start", "stop", "restart"):
+            raise MatterBridgeClientError(f"unsupported bridge action: {action}")
+        kind = await self.detect_backend()
+        if kind == "matterbridge":
+            if act == "restart":
+                return await self._req_json("POST", "/api/restart", {}) or {"ok": True}
+            raise MatterBridgeClientError(f"Matterbridge only supports restart via API (got {act})")
+        bid = quote(str(bridge_id), safe="")
+        data = await self._req_json("POST", f"/api/matter/bridges/{bid}/actions/{act}", {})
+        return _normalize_bridge_record(data, "hamh") if isinstance(data, dict) else {"ok": True, "action": act}
+
+    async def get_bridge_devices(self, bridge_id: str) -> list[dict[str, Any]]:
+        """List bridged endpoints/devices for *bridge_id*."""
+        kind = await self.detect_backend()
+        if kind == "matterbridge":
+            data = await self._req_json("GET", "/api/devices")
+            out: list[dict[str, Any]] = []
+            _flatten_devices(data, out)
+            return out
+        bid = quote(str(bridge_id), safe="")
+        data = await self._req_json("GET", f"/api/matter/bridges/{bid}/devices")
+        out = []
+        _flatten_devices(data, out)
+        return out
+
+    async def preview_filter(self, filter_payload: dict[str, Any]) -> Any:
+        """Invoke HAMH server-side ``/api/matter/filter-preview`` when available."""
+        kind = await self.detect_backend()
+        if kind != "hamh":
+            raise MatterBridgeClientError("server filter-preview requires HAMH backend")
+        return await self._req_json("POST", "/api/matter/filter-preview", {"filter": filter_payload})
+
+
+async def detect_local_bridge_servers(
+    candidates: tuple[str, ...] | list[str] = (DEFAULT_HAMH_URL, DEFAULT_MATTERBRIDGE_URL),
+    *,
+    timeout_s: float = 1.5,
+    session: Any = None,
+) -> list[BridgeEndpointProbe]:
+    """Probe local/Supervisor bridge endpoints concurrently without raising."""
+    urls: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        try:
+            norm = normalize_bridge_url(raw)
+        except MatterBridgeClientError:
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            urls.append(norm)
+
+    async def _probe_one(url: str) -> BridgeEndpointProbe:
+        client = MatterBridgeClient(url, timeout_s=timeout_s, session=session)
+        return await client.probe_health()
+
+    if not urls:
+        return []
+    return list(await asyncio.gather(*(_probe_one(u) for u in urls)))
+
+
+__all__ = [
+    "BridgeEndpointProbe",
+    "DEFAULT_HAMH_URL",
+    "DEFAULT_MATTERBRIDGE_URL",
+    "MatterBridgeClient",
+    "MatterBridgeClientError",
+    "detect_local_bridge_servers",
+    "normalize_bridge_url",
+]

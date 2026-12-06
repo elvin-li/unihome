@@ -14,10 +14,10 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from custom_components.unihome.cloud import CloudAccountManager  # noqa: E402
+from custom_components.unihome.core.cloud import CloudAccountManager  # noqa: E402
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.esphome_bridge import EspHomeHaBridge, _clean_hex_mac  # noqa: E402
-from custom_components.unihome.latency_store import async_load_seeds  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge, _clean_hex_mac  # noqa: E402
+from custom_components.unihome.core.latency_store import async_load_seeds  # noqa: E402
 from tests.ha.conftest import hass  # noqa: E402, F401
 from unihome.core.bus import PROP, EventBus  # noqa: E402
 from unihome.core.hub import Hub  # noqa: E402
@@ -188,7 +188,7 @@ async def test_gateway_root_linp_hb01_mesh_protocol_and_latency_seed_cleanup(has
     tr = GatewayRootTransport(
         bus,
         GatewayRootConfig(
-            host="192.168.1.50",
+            host="192.0.2.50",
             gateway_did="gw1",
             devices=[gw, hb01],
             get_timeout=3.0,

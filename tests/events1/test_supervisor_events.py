@@ -10,7 +10,7 @@ import heapq
 import itertools
 from types import SimpleNamespace
 
-from custom_components.unihome import supervisor as S
+from custom_components.unihome.core import supervisor as S
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
 from unihome.transports.base import Transport

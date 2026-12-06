@@ -41,8 +41,16 @@ def _pick_source(pipes: list[Mapping[str, Any]], preferred: str | None, agent_id
     return usable[0] if usable else None
 
 
-def plan_pipeline(pipes: list[Mapping[str, Any]], *, agent_id: str, preferred: str | None = None,
-                  ha_language: str | None = None) -> dict[str, Any]:
+def plan_pipeline(
+    pipes: list[Mapping[str, Any]],
+    *,
+    agent_id: str,
+    preferred: str | None = None,
+    ha_language: str | None = None,
+    stt_entity: str | None = None,
+    tts_entity: str | None = None,
+    tts_voice: str | None = None,
+) -> dict[str, Any]:
     """What to do: ``{"action": "create"|"update", "id", "settings", "warnings", "source"}``.
 
     ``pipes`` are the existing pipelines as plain dicts (with ``id``).
@@ -59,6 +67,14 @@ def plan_pipeline(pipes: list[Mapping[str, Any]], *, agent_id: str, preferred: s
         "prefer_local_intents": True,
         **{k: (src.get(k) if src else None) for k in _ENGINE_KEYS},
     }
+    if not settings["stt_engine"] and isinstance(stt_entity, str) and stt_entity.startswith("stt."):
+        settings["stt_engine"] = stt_entity
+        settings["stt_language"] = lang
+    if not settings["tts_engine"] and isinstance(tts_entity, str) and tts_entity.startswith("tts."):
+        settings["tts_engine"] = tts_entity
+        settings["tts_language"] = lang
+        if tts_voice:
+            settings["tts_voice"] = tts_voice
     warnings: list[str] = []
     if not settings["stt_engine"]:
         warnings.append(W_NO_STT)

@@ -6,6 +6,8 @@ returning the decoded body). Everything MIoT-specific lives here once.
 from __future__ import annotations
 
 import abc
+import asyncio
+import logging
 import math
 import re
 import time
@@ -14,6 +16,8 @@ from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.transports.base import DEVICE_OFFLINE_CODES, DeviceOffline, TransportError
+
+_LOG = logging.getLogger(__name__)
 
 # MIoT code used when the cloud answers but leaves a requested prop out.
 CODE_NO_RESULT = -1
@@ -132,26 +136,10 @@ def _opt_str(v: Any) -> str | None:
     return str(v)
 
 
-_MODEL_KIND_CACHE: dict[str, str] = {}
-
-
 def _catalog_model_kind(model: str) -> str:
-    key = model.strip()
-    if not key:
-        return ""
-    cached = _MODEL_KIND_CACHE.get(key)
-    if cached is not None:
-        return cached
-    try:
-        from unihome.transports.gateway_root.converters import catalog as _cat
+    from unihome.transports.gateway_root.converters.catalog import model_kind
 
-        cat = _cat.load()
-        hit = cat.lookup(key) or cat.lookup(key.lower())
-        kind = hit[1].kind if hit is not None else ""
-    except Exception:
-        kind = ""
-    _MODEL_KIND_CACHE[key] = kind
-    return kind
+    return model_kind(model)
 
 
 def infer_device_protocol(
@@ -341,6 +329,8 @@ class CloudApi(abc.ABC):
                 status, body = await post(next_tok)
                 if status != 200:
                     raise AuthError(f"{path}: {rejected_msg}", status=status)
+        except asyncio.CancelledError:
+            raise
         except aiohttp.ClientError as e:
             raise CloudError(f"{path}: {type(e).__name__}") from e
         except TimeoutError as e:
@@ -356,6 +346,24 @@ class CloudApi(abc.ABC):
     @abc.abstractmethod
     async def device_list(self) -> list[DeviceInfo]: ...
 
+    @staticmethod
+    def _parse_prop_rows(res: Any) -> dict[tuple[str, int, int], tuple[Any, int, float | None]]:
+        """Index valid property rows from a ``prop/get`` result while preserving falsy values."""
+        by_key: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
+        for r in _rows(res):
+            try:
+                ut = _parse_update_time(r.get("updateTime", r.get("update_time")))
+                raw_code = r.get("code", 0)
+                code = 0 if raw_code in (None, "") else _int_field(raw_code)
+                by_key[(_did_field(r["did"]), _int_field(r["siid"]), _int_field(r["piid"]))] = (
+                    r.get("value"),
+                    code,
+                    ut,
+                )
+            except _BAD_ROW:
+                continue
+        return by_key
+
     async def prop_get(self, keys: Iterable[PropKey], source: TransportKind) -> list[PropValue]:
         keys = list(keys)
         out: list[PropValue] = []
@@ -365,22 +373,43 @@ class CloudApi(abc.ABC):
             try:
                 res = _result(await self._call(self.path_prop_get, {"datasource": 1, "params": params}),
                               "prop/get")
+            except asyncio.CancelledError:
+                raise
             except DeviceOffline as e:
                 # the cloud reached us and says the device is offline: a per-prop answer
                 out.extend(PropValue(k, None, code=e.code or CODE_NO_RESULT, source=source)
                            for k in chunk)
                 continue
-            by_key: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
-            now_wall = time.time()
-            for r in _rows(res):
+            by_key = self._parse_prop_rows(res)
+            retry_keys = (
+                [
+                    k
+                    for k in chunk
+                    if (got := by_key.get((k.did, k.siid, k.piid))) is None
+                    or (got[1] != 0 and got[1] not in DEVICE_OFFLINE_CODES)
+                ]
+                if by_key
+                else []
+            )
+            if retry_keys:
+                retry_params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in retry_keys]
                 try:
-                    ut = _parse_update_time(r.get("updateTime", r.get("update_time")))
-                    raw_code = r.get("code", 0)
-                    code = 0 if raw_code in (None, "") else _int_field(raw_code)
-                    by_key[(_did_field(r["did"]), _int_field(r["siid"]), _int_field(r["piid"]))] = (
-                        r.get("value"), code, ut)
-                except _BAD_ROW:
-                    continue
+                    res2 = _result(
+                        await self._call(self.path_prop_get, {"datasource": 2, "params": retry_params}),
+                        "prop/get",
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except (DeviceOffline, CloudError, TransportError) as exc:
+                    _LOG.debug("cloud prop/get datasource=2 fallback failed: %s", type(exc).__name__)
+                else:
+                    by_key2 = self._parse_prop_rows(res2)
+                    for k in retry_keys:
+                        key_tuple = (k.did, k.siid, k.piid)
+                        got2 = by_key2.get(key_tuple)
+                        if got2 is not None and (got2[1] == 0 or by_key.get(key_tuple) is None):
+                            by_key[key_tuple] = got2
+            now_wall = time.time()
             seen_ut: dict[tuple[str, int, int], float] = getattr(self, "_motion_ut", None) or {}
             self._motion_ut = seen_ut
             did_models: dict[str, str] = getattr(self, "_did_models", None) or {}

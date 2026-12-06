@@ -5,6 +5,7 @@
     "switch": "mdi:toggle-switch",
     "plug": "mdi:power-socket-eu",
     "climate": "mdi:air-conditioner",
+    "water_heater": "mdi:water-boiler",
     "fan": "mdi:fan",
     "cover": "mdi:curtains",
     "sensor": "mdi:thermometer",

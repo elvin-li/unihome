@@ -13,7 +13,7 @@ from homeassistant.helpers.entity import Entity
 
 from . import _util
 from .const import DOMAIN, PLATFORMS
-from .stack_adapter import kind_str
+from .core.stack_adapter import kind_str
 
 if TYPE_CHECKING:
     from .runtime import UniHomeRuntime
@@ -452,11 +452,10 @@ class UniHomeEntity(Entity):
         """Configure HA temperature unit and optional min/max/step from *desc*."""
         from homeassistant.const import UnitOfTemperature
 
+        from ._platform_helpers import set_temperature_unit
+
         unit = UnitOfTemperature.FAHRENHEIT if desc.unit == "°F" else UnitOfTemperature.CELSIUS
-        if hasattr(entity_cls, "_attr_native_temperature_unit") or hasattr(entity_cls, "native_temperature_unit"):
-            self._attr_native_temperature_unit = unit
-        else:
-            self._attr_temperature_unit = unit
+        set_temperature_unit(self, entity_cls, unit)
         tr = self.desc_opts.get("temp_range")
         if tr:
             self._attr_min_temp, self._attr_max_temp = float(tr[0]), float(tr[1])
@@ -567,9 +566,10 @@ class UniHomeEntity(Entity):
         finally:
             # success: the cache has the written value now; failure: back to what the
             # device has (the error still reaches the caller)
-            self._end_optimistic(token)
+            if token is not None:
+                self._end_optimistic(token)
 
-    def _shown(self, ref: tuple[int, int], value: Any) -> Any:
+    def _shown(self, ref: tuple[int, int], value: Any, *, coerced: bool = False) -> Any:
         """``value`` as the cache would hold it after the write (same type and units)."""
         spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
         spec = spec_for(self.did) if callable(spec_for) else None
@@ -579,16 +579,23 @@ class UniHomeEntity(Entity):
         try:
             from unihome.core.values import decode_value
 
-            return decode_value(p, self._coerce_for_role_write(ref, value))
+            val = value if coerced else self._coerce_for_role_write(ref, value)
+            return decode_value(p, val)
         except Exception:
             return value
 
-    def _show_optimistic(self, out: Mapping[tuple[int, int], Any]) -> object:
+    def _show_optimistic(self, out: Mapping[tuple[int, int], Any]) -> object | None:
+        shown = {
+            ref: self._shown(ref, v, coerced=True)
+            for ref, v in out.items()
+            if ref in self._refs
+        }
+        if not shown:
+            return None
         token = object()
         opt = dict(self._optimistic or {})
-        for ref, v in out.items():
-            if ref in self._refs:
-                opt[ref] = (self._shown(ref, v), token)
+        for ref, v in shown.items():
+            opt[ref] = (v, token)
         self._optimistic = opt
         self._write_now()
         return token
@@ -680,6 +687,29 @@ class EntityManager:
             else:
                 self._pending.pop(platform, None)
         return ents
+
+    def resolved_entity_state(
+        self, did: str, desc: Any, platform: str, reg: Any = None
+    ) -> tuple[str | None, bool]:
+        """Resolve ``(entity_id, disabled)`` preferring live HA registry state over defaults."""
+        uid = f"{did}_{desc.key}"
+        ent = self.objects.get(uid)
+        eid = getattr(ent, "entity_id", None) if ent is not None else None
+        disabled = bool(getattr(desc, "disabled", False))
+        if reg is not None and (
+            callable(getattr(reg, "async_get_entity_id", None))
+            or callable(getattr(reg, "async_get", None))
+        ):
+            try:
+                reg_eid = eid or reg.async_get_entity_id(platform, DOMAIN, uid)
+                if reg_eid:
+                    eid = reg_eid
+                    reg_entry = reg.async_get(reg_eid)
+                    if reg_entry is not None:
+                        disabled = getattr(reg_entry, "disabled_by", None) is not None
+            except Exception:
+                pass
+        return eid, disabled
 
     def entity_rows(self, did: str, *, _ent_reg: Any = None) -> list[dict[str, Any]]:
         """Panel rows: the core description plus HA ``entity_id`` and safe MIoT metadata."""
@@ -796,23 +826,11 @@ class EntityManager:
                 self._row_tpl_cache[did] = (descs, spec, False, entries)
 
         out = []
-        objects_get = self.objects.get
         display_row_fn = self.rt.display_row
         value_fn = self.rt.value
-        for d, uid, platform, is_disabled_default, has_value_ref, siid, piid, static_tpl in entries:
-            ent = objects_get(uid)
-            eid = getattr(ent, "entity_id", None) if ent is not None else None
-            disabled = is_disabled_default
-            if use_reg:
-                try:
-                    reg_eid = eid or reg.async_get_entity_id(platform, DOMAIN, uid)
-                    if reg_eid:
-                        eid = reg_eid
-                        reg_entry = reg.async_get(reg_eid)
-                        if reg_entry is not None and getattr(reg_entry, "disabled_by", None) is not None:
-                            disabled = True
-                except Exception:
-                    pass
+        reg_arg = reg if use_reg else None
+        for d, _uid, platform, _is_disabled_default, has_value_ref, siid, piid, static_tpl in entries:
+            eid, disabled = self.resolved_entity_state(did, d, platform, reg_arg)
             row = dict(static_tpl)
             if "choices" in static_tpl:
                 row["choices"] = list(static_tpl["choices"])
@@ -1114,6 +1132,6 @@ async def async_setup_platform_entities(hass: Any, entry: Any, async_add_entitie
     rt: UniHomeRuntime = entry.runtime_data
     rt.manager.register(platform, async_add_entities, factory)
     if esphome:
-        from .esphome_bridge import async_setup_esphome_entities
+        from .bridges.esphome import async_setup_esphome_entities
 
         await async_setup_esphome_entities(hass, entry, async_add_entities, platform)

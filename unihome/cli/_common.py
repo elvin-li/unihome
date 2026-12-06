@@ -1,13 +1,12 @@
 """Shared CLI formatting, JSON output, collection, and safe JSON file I/O helpers."""
 from __future__ import annotations
 
-import contextlib
 import json
-import os
-import secrets
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
+
+from unihome.core._io import atomic_write_json as _atomic_write_json
 
 _T = TypeVar("_T")
 
@@ -61,22 +60,7 @@ def str_pairs(items: Any) -> list[tuple[str, str]]:
 
 def atomic_write_json(path: Path, data: Any, *, indent: int = 2, mode: int = 0o600) -> None:
     """Atomically write *data* as UTF-8 JSON, fsyncing and cleaning up temp files on error."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
-    raw = json.dumps(data, indent=indent, ensure_ascii=False).encode("utf-8")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    try:
-        with contextlib.suppress(OSError):
-            os.fchmod(fd, mode)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(raw)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    _atomic_write_json(path, data, mode=mode, indent=indent, trailing_newline=False)
 
 
 def read_json_file(path: Path, *, error_cls: type[Exception] = ValueError, label: str = "JSON") -> Any:

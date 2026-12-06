@@ -158,6 +158,7 @@ class CentralMipsTransport(Transport):
         self._consec_fails: int = 0
         self.idle_hub: bool = False
         self.endpoint: tuple[str, int] | None = None
+        self._last_good_endpoint: tuple[str, int] | None = None
         if self._host:
             self.health.instance_id = f"{self._host}:{self._port or 18883}"
         elif cfg.ssh and cfg.ssh.get("host"):
@@ -214,7 +215,7 @@ class CentralMipsTransport(Transport):
         try:
             await self._connect_once()
             self._on_connect_success()
-        except TransportError as exc:
+        except (TransportError, MqttError, TimeoutError, OSError) as exc:
             self._on_connect_failure("first connect failed", exc)
         self._supervisor = asyncio.create_task(self._supervise(), name="central-mips-supervisor")
 
@@ -241,7 +242,7 @@ class CentralMipsTransport(Transport):
                     try:
                         await self._connect_once()
                         self._on_connect_success()
-                    except TransportError as exc:
+                    except (TransportError, MqttError, TimeoutError, OSError) as exc:
                         self._on_connect_failure("reconnect with renewed cert failed", exc)
                     continue
                 backoff.reset()
@@ -265,7 +266,7 @@ class CentralMipsTransport(Transport):
                 await self._connect_once()
                 backoff.reset()
                 self._on_connect_success()
-            except TransportError as exc:
+            except (TransportError, MqttError, TimeoutError, OSError) as exc:
                 self._on_connect_failure("reconnect failed", exc)
                 backoff.failed()
 
@@ -326,6 +327,13 @@ class CentralMipsTransport(Transport):
             raise TransportError(f"mDNS browse failed: {type(exc).__name__}") from exc
         hub = mdns.pick_hub(services, uid_mid=self._home_mid, group_id=self.config.group_id)
         if hub is None:
+            if self._ever_connected and self._last_good_endpoint is not None:
+                _LOG.debug(
+                    "central_mips: mDNS returned no hub; keeping last known endpoint %s:%d",
+                    self._last_good_endpoint[0],
+                    self._last_good_endpoint[1],
+                )
+                return self._last_good_endpoint
             self.state = "no_hub"
             raise TransportError("no _miot-central._tcp hub found")
         return hub.address, self._port or hub.port
@@ -471,6 +479,8 @@ class CentralMipsTransport(Transport):
                 if exc.auth and use_tls:
                     break
         if client is None:
+            if self._last_good_endpoint == (host, port):
+                self._last_good_endpoint = None
             exc = last_exc or MqttError("connect failed")
             if bridge is not None:
                 await bridge.stop()
@@ -494,6 +504,7 @@ class CentralMipsTransport(Transport):
                 peer_common_name(client.peer_cert) or peer_common_name_der(client.peer_cert_der)
             )
             if want_uid and peer_uid and peer_uid != want_uid:
+                self._last_good_endpoint = None
                 await client.disconnect()
                 if bridge is not None:
                     await bridge.stop()
@@ -524,11 +535,17 @@ class CentralMipsTransport(Transport):
             try:
                 try:
                     await self.list_devices()
-                except TransportError:
+                except TransportError as exc:
                     if bridge is not None and not use_tls:
                         self._local_bus = not self._local_bus
                         await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id, local_bus=self._local_bus)])
                         await self.list_devices()
+                    elif self._ever_connected and self._devices and "timed out" in str(exc):
+                        _LOG.info(
+                            "central_mips: getDevList timed out on reconnect; keeping %d cached devices",
+                            len(self._devices),
+                        )
+                        await self._sync_subscriptions()
                     else:
                         raise
             finally:
@@ -548,6 +565,7 @@ class CentralMipsTransport(Transport):
         self.state = "connected"
         record_connected(self.health, state="connected")
         self._ever_connected = True
+        self._last_good_endpoint = (host, port)
         self.idle_hub = False
         deferred, self._deferred_devices = self._deferred_devices, None
         if deferred is not None:
@@ -619,19 +637,37 @@ class CentralMipsTransport(Transport):
         self._record_rtt(rtt_ms)
 
     # ------------------------------------------------------------------ requests
+    def _drain_stale_pending(self, rids: Iterable[int] | None = None) -> None:
+        """Drop already-finished entries and cancel any remaining pending futures in *rids*."""
+        for done_rid in [k for k, f in self._pending.items() if f.done()]:
+            self._pending.pop(done_rid, None)
+        if rids is not None:
+            for rid in rids:
+                fut = self._pending.pop(rid, None)
+                if fut is not None and not fut.done():
+                    fut.cancel()
+
     async def _request(self, method: str, payload: dict[str, Any],
                        timeout: float | None = None, *, count_error: bool = True,
-                       rtt_out: list[float] | None = None) -> Any:
+                       rtt_out: list[float] | None = None,
+                       rid_sink: set[int] | None = None) -> Any:
         client = self._mqtt
         if client is None or not client.connected:
             raise TransportError("central_mips not connected")
+        if self._pending:
+            self._drain_stale_pending()
         rid = self._next_rpc_id()
         sent = False
         try:
             async with self._inflight:
                 t_wire = time.monotonic()
                 fut = asyncio.get_running_loop().create_future()
+                prev_fut = self._pending.pop(rid, None)
+                if prev_fut is not None and not prev_fut.done():
+                    prev_fut.cancel()
                 self._pending[rid] = fut
+                if rid_sink is not None:
+                    rid_sink.add(rid)
                 try:
                     await client.publish(
                         P.request_topic(method, local_bus=self._local_bus),
@@ -644,7 +680,9 @@ class CentralMipsTransport(Transport):
                     if rtt_out is not None:
                         rtt_out.append(wire_ms)
                 finally:
-                    self._pending.pop(rid, None)
+                    stale = self._pending.pop(rid, None)
+                    if stale is not None and not stale.done():
+                        stale.cancel()
         except TimeoutError as exc:
             if count_error:
                 self._note_error(f"{method} timeout")
@@ -837,6 +875,7 @@ class CentralMipsTransport(Transport):
             self._check(k.did)
 
         rtt_by_did: dict[str, list[float]] = {}
+        batch_rids: set[int] = set()
 
         async def one(k: PropKey) -> PropValue | BaseException:
             # Hub protocol fact (docs/central-protocol.md): reads are serialised per device
@@ -851,6 +890,7 @@ class CentralMipsTransport(Transport):
                     res = await self._request(
                         P.M_GET, P.get_payload(k.did, k.siid, k.piid, local_bus=self._local_bus),
                         timeout=to, count_error=not is_ble_passive, rtt_out=rtt_box,
+                        rid_sink=batch_rids,
                     )
             except TransportError as exc:
                 return exc
@@ -868,7 +908,10 @@ class CentralMipsTransport(Transport):
             value = item.get("value") if code == 0 and isinstance(item, dict) else None
             return PropValue(key=k, value=value, code=code, source=self.kind)
 
-        results = await asyncio.gather(*(one(k) for k in keys))
+        try:
+            results = await asyncio.gather(*(one(k) for k in keys))
+        finally:
+            self._drain_stale_pending(batch_rids)
         for did, samples in rtt_by_did.items():
             self._last_op_rtt_ms[did] = statistics.median(samples)
         if keys and all(isinstance(r, BaseException) for r in results):
@@ -996,7 +1039,7 @@ class CentralMipsTransport(Transport):
                 try:
                     await self._refresh_changed(batch)
                     fails = 0
-                except (TransportError, MqttError) as exc:
+                except (TransportError, MqttError, TimeoutError, OSError) as exc:
                     if not self.connected:
                         # the reconnect reads the whole list (and subscribes) anyway
                         self._changed.clear()

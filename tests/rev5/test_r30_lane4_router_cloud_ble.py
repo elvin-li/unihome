@@ -16,7 +16,7 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from custom_components.unihome.esphome_bridge import EspHomeHaBridge  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge  # noqa: E402
 from unihome.ble import adapter as adapter_mod  # noqa: E402
 from unihome.ble.adapter import BleAdapter, BleKeyInfo, CachedKeyProvider  # noqa: E402
 from unihome.ble.bthome import BTHOME_V2_UUID16, parse_bthome  # noqa: E402

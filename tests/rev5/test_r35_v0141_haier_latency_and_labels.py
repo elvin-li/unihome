@@ -206,7 +206,7 @@ def test_haier_instance_id_and_runtime_transport_labels() -> None:
         _router_transports=lambda: [("miio_lan", miio_t), ("miio_lan#2", haier_t), ("miio_lan#3", zh_t)],
     )
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("custom_components.unihome.stack_adapter.health_rows", lambda _st: [])
+        mp.setattr("custom_components.unihome.core.stack_adapter.health_rows", lambda _st: [])
         rows = UniHomeRuntime.transport_rows(fake_rt)  # type: ignore[arg-type]
 
     by_name = {r["name"]: r for r in rows}

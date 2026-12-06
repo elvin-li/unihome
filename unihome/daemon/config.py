@@ -6,7 +6,6 @@ variables override file values at load time and are never written back.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -15,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from unihome.core._io import atomic_write_json
 from unihome.core.types import DEFAULT_PRIORITY, TransportKind
 
 DEFAULT_PATH = "/config/unihome.json"
@@ -307,18 +307,27 @@ def default_path(env: Mapping[str, str] | None = None) -> Path:
     return Path(DEFAULT_PATH) if Path(DEFAULT_PATH).parent.is_dir() else Path("unihome.json")
 
 
+def _clone_json(value: Any) -> Any:
+    """Clone nested JSON containers (dict/Mapping/list) without ``copy.deepcopy`` overhead."""
+    if isinstance(value, Mapping):
+        return {k: _clone_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_json(v) for v in value]
+    return value
+
+
 def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
     """Merge ``patch`` into a copy of ``base``. ``None`` deletes a key. Lists replace."""
-    import copy
-
-    out = copy.deepcopy(base)
+    out: dict[str, Any] = {}
+    for k, v in base.items():
+        if k not in patch:
+            out[k] = _clone_json(v)
+        elif patch[k] is not None:
+            pv = patch[k]
+            out[k] = _deep_merge(v, pv) if isinstance(pv, Mapping) and isinstance(v, dict) else _clone_json(pv)
     for k, v in patch.items():
-        if v is None:
-            out.pop(k, None)
-        elif isinstance(v, Mapping) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = copy.deepcopy(v)
+        if k not in base and v is not None:
+            out[k] = _clone_json(v)
     return out
 
 
@@ -374,14 +383,12 @@ def _strip_masked(patch: Any, base: Any = None) -> Any:
         b = base if isinstance(base, Mapping) else {}
         return {k: _strip_masked(v, b.get(k)) for k, v in patch.items() if v != SECRET_MASK}
     if isinstance(patch, list):
-        import copy
-
         b = base if isinstance(base, list) else []
         out = []
         for i, item in enumerate(patch):
             if item == SECRET_MASK:
                 if i < len(b) and b[i] != SECRET_MASK:
-                    out.append(copy.deepcopy(b[i]))
+                    out.append(_clone_json(b[i]))
                 continue
             if isinstance(item, Mapping):
                 src = _match_item(item, b, i)
@@ -394,14 +401,12 @@ def _strip_masked(patch: Any, base: Any = None) -> Any:
 
 def _restore(item: Mapping[str, Any], src: Any) -> dict[str, Any]:
     """Like _strip_masked for a list element, but put back stored secrets."""
-    import copy
-
     srcm = src if isinstance(src, Mapping) else {}
     out: dict[str, Any] = {}
     for k, v in item.items():
         if v == SECRET_MASK:
             if k in srcm and srcm[k] != SECRET_MASK:
-                out[k] = copy.deepcopy(srcm[k])
+                out[k] = _clone_json(srcm[k])
             continue
         if isinstance(v, Mapping):
             out[k] = _restore(v, srcm.get(k))
@@ -449,31 +454,23 @@ class ConfigStore:
     def _write(self, data: Mapping[str, Any]) -> None:
         if self.path is None:
             return
-        import tempfile
-
-        text = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(prefix=".unihome-", suffix=".tmp", dir=self.path.parent)
-            try:
-                os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(text)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, self.path)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp)
-                raise
+            atomic_write_json(
+                self.path,
+                data if isinstance(data, dict) else dict(data),
+                mode=0o600,
+                indent=2,
+                ensure_ascii=False,
+                sort_keys=True,
+                trailing_newline=True,
+                fsync=True,
+            )
         except OSError as exc:
             raise ConfigError(f"cannot write config {self.path}: {exc.strerror}") from None
 
     def public(self) -> dict[str, Any]:
         """The file contents with secrets masked, for the settings page."""
-        import copy
-
-        return _mask(copy.deepcopy(self.raw))
+        return _mask(self.raw)
 
 
 def load_config(path: str | os.PathLike[str] | None, env: Mapping[str, str] | None = None) -> Config:

@@ -64,7 +64,6 @@ def __dir__() -> list[str]:
 
 
 _SKIP = {"devices"}
-_MESH_KIND_CACHE: dict[str, str] = {}
 
 
 def _is_mesh_or_ble_device(d: Any) -> bool:
@@ -79,18 +78,9 @@ def _is_mesh_or_ble_device(d: Any) -> bool:
         return True
     model = str(getattr(d, "model", "") or "").strip().lower()
     if model:
-        kind = _MESH_KIND_CACHE.get(model)
-        if kind is None:
-            try:
-                from .converters import catalog as _cat
+        from .converters.catalog import model_kind
 
-                cat = _cat.load()
-                hit = cat.lookup(model) or cat.lookup(model.lower())
-                kind = hit[1].kind if hit is not None else ""
-            except Exception:
-                kind = ""
-            _MESH_KIND_CACHE[model] = kind
-        if kind in ("mesh", "ble"):
+        if model_kind(model) in ("mesh", "ble"):
             return True
     return False
 

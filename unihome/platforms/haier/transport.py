@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 import contextlib
 from dataclasses import dataclass, field
 import logging
@@ -14,7 +14,14 @@ from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEve
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.transports.base import NotSupported, Transport, TransportError
 
-from .profiles import HaierProfile, profile_for, profile_spec_doc
+from .cloud import HaierCloudWsSession
+from .profiles import (
+    HaierProfile,
+    decode_cloud_value,
+    encode_cloud_value,
+    profile_for,
+    profile_spec_doc,
+)
 from .protocol import (
     MSG_HELLO,
     MSG_HELLO_ACK,
@@ -43,6 +50,23 @@ from .uss import (
 _LOG = logging.getLogger(__name__)
 MAX_RECV_BUF = 65536
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_USS_WRITABLE_ATTRS = frozenset({"power", "target_temp", "mode", "dual_heater"})
+_USS_NATIVE_ATTRS = frozenset(
+    {
+        "power",
+        "mode",
+        "target_temp",
+        "current_temp",
+        "ambient_temp",
+        "heating",
+        "work_status",
+        "defrost",
+        "power_w",
+        "energy_kwh",
+        "dual_heater",
+        "odd_hot_water",
+    }
+)
 
 
 @dataclass(slots=True)
@@ -57,6 +81,7 @@ class HaierLanConfig:
     name: str = ""
     timeout: float = 3.0
     protocol: str = "auto"
+    localkey_version: int | None = None
 
 
 @dataclass(slots=True)
@@ -72,11 +97,11 @@ class _HaierDev:
     timer: asyncio.TimerHandle | None = None
 
 
-def _should_use_persistent_uss(cfg: HaierLanConfig) -> bool:
+def _should_use_persistent_uss(cfg: HaierLanConfig, *, has_refresher: bool = False) -> bool:
     mode = (cfg.protocol or "auto").strip().lower()
     if mode == "uss":
         return True
-    if mode != "auto" or not (cfg.key or "").strip():
+    if mode != "auto" or (not (cfg.key or "").strip() and not has_refresher):
         return False
     return not (cfg.host.strip().lower() in _LOOPBACK_HOSTS and int(cfg.port) != UHOME_PORT)
 
@@ -376,12 +401,18 @@ class HaierLanTransport(Transport):
         spec_loader: Any = None,
         confirm_window: float = 8.0,
         keepalive_s: float = 12.0,
+        key_refresher: Callable[[str], Any] | None = None,
+        cloud_bridge: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(bus)
         self._spec_loader = spec_loader
         self._confirm_window = float(confirm_window)
         self._keepalive_s = float(keepalive_s)
+        self._key_refresher = key_refresher
+        self._cloud_bridge = cloud_bridge
+        self._cloud_ws: HaierCloudWsSession | None = None
+        self._cloud_online: dict[str, bool] = {}
         self._clock = clock
         self._devs: dict[str, _HaierDev] = {}
         first_cfg: HaierLanConfig | None = None
@@ -407,15 +438,17 @@ class HaierLanTransport(Transport):
 
     @property
     def supports_push(self) -> bool:
-        return any(d.session is not None for d in self._devs.values())
+        return any(d.session is not None for d in self._devs.values()) or (
+            self._cloud_ws is not None and self._cloud_ws.connected
+        )
 
     def has_push(self, did: str) -> bool:
         dev = self._devs.get(did)
+        if not self._started or dev is None:
+            return False
         return bool(
-            self._started
-            and dev is not None
-            and dev.session is not None
-            and dev.session.connected
+            (dev.session is not None and dev.session.connected)
+            or (self._cloud_ws is not None and self._cloud_ws.connected)
         )
 
     def _publish_attr(self, dev: _HaierDev, attr: str, value: Any) -> None:
@@ -447,14 +480,7 @@ class HaierLanTransport(Transport):
             delay = max(0.0, soonest - self._clock())
             dev.timer = loop.call_at(loop.time() + delay, self._expire, dev)
 
-    def _on_session_status(self, dev: _HaierDev, attrs: dict[str, Any], _ft: int) -> None:
-        now = self._clock()
-        self.health.last_ok = now
-        self.health.connected = True
-        self.health.state = "connected"
-        if dev.online is not True:
-            dev.online = True
-            self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
+    def _apply_attr_updates(self, dev: _HaierDev, attrs: Mapping[str, Any], *, now: float) -> None:
         for attr, val in attrs.items():
             p = dev.pending.get(attr)
             old_shown = p[0] if p is not None else dev.attrs.get(attr)
@@ -470,10 +496,24 @@ class HaierLanTransport(Transport):
             dev.timer.cancel()
             dev.timer = None
 
+    def _on_session_status(self, dev: _HaierDev, attrs: dict[str, Any], _ft: int) -> None:
+        now = self._clock()
+        self.health.last_ok = now
+        self.health.connected = True
+        self.health.state = "connected"
+        self.health.last_error = ""
+        self.health.last_error_type = ""
+        if dev.online is not True:
+            dev.online = True
+            self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
+        self._apply_attr_updates(dev, attrs, now=now)
+
     def _on_session_state(self, dev: _HaierDev, up: bool, err: Exception | None) -> None:
         if up:
             self.health.connected = True
             self.health.state = "connected"
+            self.health.last_error = ""
+            self.health.last_error_type = ""
             if dev.online is not True:
                 dev.online = True
                 self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
@@ -488,19 +528,112 @@ class HaierLanTransport(Transport):
         any_up = any(
             (d.session.connected if d.session is not None else True)
             for d in self._devs.values()
-        )
+        ) or (self._cloud_ws is not None and self._cloud_ws.connected)
         self.health.connected = any_up
         self.health.state = "connected" if any_up else "reconnecting"
 
+    def _dev_for_cloud_id(self, cloud_did: str) -> _HaierDev | None:
+        want = cloud_did.replace(":", "").replace("-", "").strip().upper()
+        for dev in self._devs.values():
+            mac_u = (dev.cfg.mac or "").replace(":", "").replace("-", "").strip().upper()
+            raw_did = dev.info.did.removeprefix("haier:").replace(":", "").replace("-", "").strip().upper()
+            if want in (mac_u, raw_did):
+                return dev
+        return None
+
+    def _on_cloud_attrs(self, cloud_did: str, raw_attrs: Mapping[str, Any]) -> None:
+        dev = self._dev_for_cloud_id(cloud_did)
+        if dev is None:
+            return
+        now = self._clock()
+        self.health.last_ok = now
+        if not self.health.connected:
+            self.health.connected = True
+            self.health.state = "connected"
+        lan_up = dev.session is not None and dev.session.connected
+        prof = profile_for(dev.cfg.model)
+        by_cloud = {a.cloud_key: a for a in prof.attrs if a.cloud_key}
+        mapped: dict[str, Any] = {}
+        for ckey, raw_val in raw_attrs.items():
+            spec = by_cloud.get(ckey)
+            if spec is None:
+                continue
+            if lan_up and spec.key in _USS_NATIVE_ATTRS and spec.key in dev.attrs:
+                continue
+            val = decode_cloud_value(spec, raw_val)
+            if val is not None:
+                mapped[spec.key] = val
+        if mapped:
+            self._apply_attr_updates(dev, mapped, now=now)
+
+    def _on_cloud_online(self, cloud_did: str, online: bool) -> None:
+        dev = self._dev_for_cloud_id(cloud_did)
+        if dev is None:
+            return
+        self._cloud_online[dev.info.did] = online
+        if dev.session is None or not dev.session.connected:
+            if online and not self.health.connected:
+                self.health.connected = True
+                self.health.state = "connected"
+            if dev.online is not online:
+                dev.online = online
+                self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, online, self.kind, origin=self))
+
     def _on_session_rtt(self, rtt_ms: float) -> None:
         self._record_rtt(rtt_ms, alpha=0.3, preserve_existing=False, clock=self._clock)
+
+    async def _refresh_key_for(self, dev: _HaierDev, device_id: str) -> tuple[str, int | None] | None:
+        refresher = self._key_refresher
+        if refresher is None:
+            return None
+        res = refresher(device_id or dev.cfg.mac or dev.cfg.host)
+        if asyncio.iscoroutine(res):
+            res = await res
+        if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], str) and res[0].strip():
+            dev.cfg.key = res[0].strip()
+            dev.cfg.localkey_version = res[1]
+            return dev.cfg.key, dev.cfg.localkey_version
+        return None
+
+    def hot_update_key(self, device_id_or_host: str, key: str, version: int | None = None) -> bool:
+        """Apply a fresh ``localKey`` to a matching live Haier device session immediately."""
+        want = str(device_id_or_host or "").replace(":", "").replace("-", "").strip().upper()
+        for dev in self._devs.values():
+            mac_u = (dev.cfg.mac or "").replace(":", "").replace("-", "").strip().upper()
+            if want in (mac_u, dev.cfg.host.strip().upper(), dev.info.did.upper()):
+                dev.cfg.key = key
+                dev.cfg.localkey_version = version
+                if dev.session is not None:
+                    key_changed = key != dev.session.local_key or version != dev.session.expected_version
+                    dev.session.local_key = key
+                    dev.session.expected_version = version
+                    if key_changed and dev.session.connected:
+                        with contextlib.suppress(RuntimeError):
+                            asyncio.create_task(dev.session.request_reconnect())
+                return True
+        return False
+
+    async def send_raw_attrs(self, did: str, attrs: Mapping[str, Any]) -> list[PropValue]:
+        """Map raw Haier attribute key/value writes onto the device profile."""
+        dev = self._devs.get(did)
+        if dev is None:
+            raise NotSupported(f"haier: unknown device {did}")
+        prof = profile_for(dev.cfg.model)
+        by_key = {a.key: idx for idx, a in enumerate(prof.attrs, 1)}
+        pairs: list[tuple[PropKey, Any]] = []
+        for k, v in attrs.items():
+            idx = by_key.get(str(k))
+            if idx is None:
+                raise NotSupported(f"haier attribute not mapped: {k}")
+            pairs.append((PropKey(did, 2, idx), v))
+        return await self.set_props(pairs)
 
     async def start(self) -> None:
         self._started = True
         has_sessions = False
         for dev in self._devs.values():
             _prime_spec(self._spec_loader, profile_for(dev.cfg.model))
-            if _should_use_persistent_uss(dev.cfg):
+            if _should_use_persistent_uss(dev.cfg, has_refresher=self._key_refresher is not None):
                 has_sessions = True
                 if dev.session is None:
                     dev.session = HaierUssSession(
@@ -510,12 +643,28 @@ class HaierLanTransport(Transport):
                         port=dev.cfg.port,
                         timeout=dev.cfg.timeout,
                         keepalive_s=self._keepalive_s,
+                        expected_version=dev.cfg.localkey_version,
                         on_status=lambda attrs, ft, d=dev: self._on_session_status(d, attrs, ft),
                         on_state=lambda up, err, d=dev: self._on_session_state(d, up, err),
                         on_rtt=self._on_session_rtt,
+                        on_key_refresh=lambda did, d=dev: self._refresh_key_for(d, did),
                         clock=self._clock,
                     )
                 dev.session.start()
+        if self._cloud_bridge is not None and self._devs and self._cloud_ws is None:
+            cloud_dids = [
+                (d.cfg.mac or d.info.did.removeprefix("haier:"))
+                for d in self._devs.values()
+                if d.cfg.mac or d.info.did.startswith("haier:")
+            ]
+            if cloud_dids:
+                self._cloud_ws = HaierCloudWsSession(
+                    self._cloud_bridge,
+                    cloud_dids,
+                    on_attrs=self._on_cloud_attrs,
+                    on_online=self._on_cloud_online,
+                )
+                self._cloud_ws.start()
         self.health.state = "connecting" if has_sessions else ("connected" if self._devs else "idle")
         self.health.connected = bool(self._devs) and not has_sessions
         if self._devs:
@@ -526,6 +675,10 @@ class HaierLanTransport(Transport):
 
     async def stop(self) -> None:
         self._started = False
+        cws, self._cloud_ws = self._cloud_ws, None
+        if cws is not None:
+            await cws.stop()
+        self._cloud_online.clear()
         for dev in self._devs.values():
             if dev.timer is not None:
                 dev.timer.cancel()
@@ -569,13 +722,13 @@ class HaierLanTransport(Transport):
             if dev is None:
                 raise NotSupported(f"haier: unknown device {did}")
             if dev.session is not None:
-                if not dev.attrs or not dev.session.connected:
+                if not dev.attrs and not dev.session.connected and not self._cloud_online.get(did):
                     try:
                         await dev.session.wait_ready(timeout=dev.cfg.timeout)
                     except Exception as err:
                         self._record_error(err)
                         raise TransportError(str(err) or type(err).__name__) from err
-                if not dev.session.connected:
+                if not dev.session.connected and not dev.attrs:
                     raise TransportError("haier uSS session not connected")
                 merged = dict(dev.attrs)
                 for attr, (val, until) in list(dev.pending.items()):
@@ -640,7 +793,7 @@ class HaierLanTransport(Transport):
     async def set_props(self, values: Iterable[PropValue | tuple[PropKey, Any]]) -> list[PropValue]:
         if not self._started:
             raise TransportError("haier LAN transport not started")
-        parsed: list[tuple[PropKey, Any, _HaierDev, str]] = []
+        parsed: list[tuple[PropKey, Any, _HaierDev, Any]] = []
         for item in values:
             key, value = (item.key, item.value) if isinstance(item, PropValue) else item
             dev = self._devs.get(key.did)
@@ -660,18 +813,20 @@ class HaierLanTransport(Transport):
                 if spec.max_value is not None:
                     fval = min(spec.max_value, fval)
                 value = fval
-            parsed.append((key, value, dev, spec.key))
+            parsed.append((key, value, dev, spec))
 
-        by_did: dict[str, list[tuple[PropKey, Any, _HaierDev, str]]] = {}
+        by_did: dict[str, list[tuple[PropKey, Any, _HaierDev, Any]]] = {}
         for entry in parsed:
             by_did.setdefault(entry[0].did, []).append(entry)
 
         results: dict[PropKey, PropValue] = {}
         for did, items in by_did.items():
             dev = self._devs[did]
+            cloud_id = dev.cfg.mac or did.removeprefix("haier:")
             if dev.session is not None:
                 async with dev.lock:
-                    for key, value, _, attr_name in items:
+                    for key, value, _, spec in items:
+                        attr_name = spec.key
                         if (
                             attr_name == "power"
                             and dev.session.connected
@@ -687,6 +842,23 @@ class HaierLanTransport(Transport):
                         opt_pv = PropValue(key=key, value=value, code=0, source=self.kind)
                         self.bus.publish(PROP, opt_pv)
                         self._arm(dev)
+                        if attr_name not in _USS_WRITABLE_ATTRS:
+                            if not spec.cloud_key or self._cloud_ws is None or not self._cloud_ws.connected:
+                                dev.pending.pop(attr_name, None)
+                                raise TransportError("haier cloud session not connected for digital-model control")
+                            try:
+                                ok = await self._cloud_ws.send_command(
+                                    cloud_id, {spec.cloud_key: encode_cloud_value(spec, value)}
+                                )
+                                if not ok:
+                                    raise TransportError("haier cloud command failed")
+                                dev.attrs[attr_name] = value
+                                results[key] = opt_pv
+                            except Exception as err:
+                                dev.pending.pop(attr_name, None)
+                                self._record_error(err)
+                                raise TransportError(str(err)) from err
+                            continue
                         try:
                             attrs = await dev.session.send_command(
                                 attr_name, value, timeout=dev.cfg.timeout
@@ -703,6 +875,14 @@ class HaierLanTransport(Transport):
                             dev.pending.pop(attr_name, None)
                             raise
                         except Exception as err:
+                            if spec.cloud_key and self._cloud_ws is not None and self._cloud_ws.connected:
+                                with contextlib.suppress(Exception):
+                                    if await self._cloud_ws.send_command(
+                                        cloud_id, {spec.cloud_key: encode_cloud_value(spec, value)}
+                                    ):
+                                        dev.attrs[attr_name] = value
+                                        results[key] = opt_pv
+                                        continue
                             dev.pending.pop(attr_name, None)
                             if attr_name in dev.attrs:
                                 self.bus.publish(
@@ -719,7 +899,8 @@ class HaierLanTransport(Transport):
                 eff_proto = (dev.resolved_proto or dev.cfg.protocol).strip().lower()
                 if eff_proto == "uss":
                     try:
-                        for key, value, _, attr_name in items:
+                        for key, value, _, spec in items:
+                            attr_name = spec.key
                             attrs, _kv = await uss_set_property(
                                 dev.cfg.host,
                                 dev.cfg.mac,
@@ -750,6 +931,26 @@ class HaierLanTransport(Transport):
                         raise TransportError(str(err)) from err
                     continue
 
+                lan_items = []
+                for key, value, _, spec in items:
+                    attr_name = spec.key
+                    if attr_name not in _USS_WRITABLE_ATTRS:
+                        if spec.cloud_key and self._cloud_ws is not None and self._cloud_ws.connected:
+                            ok = await self._cloud_ws.send_command(
+                                cloud_id, {spec.cloud_key: encode_cloud_value(spec, value)}
+                            )
+                            if not ok:
+                                raise TransportError("haier cloud command failed")
+                            dev.attrs[attr_name] = value
+                            pv = PropValue(key=key, value=value, code=0, source=self.kind)
+                            self.bus.publish(PROP, pv)
+                            results[key] = pv
+                            continue
+                        raise TransportError("haier cloud session not connected for digital-model control")
+                    lan_items.append((key, value, attr_name))
+                if not lan_items:
+                    continue
+
                 cfg = HaierLanConfig(
                     host=dev.cfg.host,
                     port=dev.cfg.port,
@@ -767,7 +968,7 @@ class HaierLanTransport(Transport):
                         dev.resolved_proto = client._proto
                     if client._resolved_mac and not dev.cfg.mac:
                         dev.cfg.mac = client._resolved_mac
-                    for key, value, _, attr_name in items:
+                    for key, value, attr_name in lan_items:
                         rsp = await client.set_property(attr_name, value)
                         if isinstance(rsp, dict):
                             rc = rsp.get("code")
@@ -798,4 +999,17 @@ class HaierLanTransport(Transport):
         return [results[key] for key, _, _, _ in parsed]
 
     async def call_action(self, call: ActionCall) -> Any:
+        dev = self._devs.get(call.did)
+        if dev is None:
+            raise NotSupported(f"haier: unknown device {call.did}")
+        if call.siid == 2:
+            prof = profile_for(dev.cfg.model)
+            idx = call.aiid - 1
+            if 0 <= idx < len(prof.actions):
+                _akey, _aname, ckey = prof.actions[idx]
+                if self._cloud_ws is not None and self._cloud_ws.connected:
+                    cloud_id = dev.cfg.mac or call.did.removeprefix("haier:")
+                    if await self._cloud_ws.send_command(cloud_id, {ckey: ckey}):
+                        return {"ok": True}
+                raise TransportError(f"haier cloud session not connected for action {ckey}")
         raise NotSupported(f"haier: action {call.siid}.{call.aiid} not supported")

@@ -69,7 +69,7 @@ async def test_ai_is_off_by_default(harness, session, fake_ai):
     assert out["answer"] == "AI 控制未开启。"
     assert fake_ai.requests == [] and rt.ai._tick_handle is None
     # the default flat settings
-    from custom_components.unihome.settings import flat_options
+    from custom_components.unihome.core.settings import flat_options
 
     o = flat_options(dict(entry.options))
     assert o["ai_enabled"] is False and o["ai_steward"] is False and o["ai_actions_enabled"]

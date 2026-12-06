@@ -308,7 +308,7 @@ class Harness:
         return (host, port) in self.probe_open
 
     def install(self) -> None:
-        from custom_components.unihome.cloud import CloudAccountManager
+        from custom_components.unihome.core.cloud import CloudAccountManager
 
         parts = StackParts(factories={k: self._factory(k) for k in TransportKind},
                            ble_source_factory=lambda adapter: None)

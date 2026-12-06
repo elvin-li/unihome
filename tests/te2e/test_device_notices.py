@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.unihome import device_notices as dn
+from custom_components.unihome.core import device_notices as dn
 
 from .helpers import until
 from .home import Home, device

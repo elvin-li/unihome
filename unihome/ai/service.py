@@ -7,19 +7,20 @@
 * an :class:`~unihome.ai.executor.Executor`.
 
 Risky steps are never run from a command; they wait as a pending plan the panel can confirm
-(``confirm(plan_id)``), for at most ``pending_ttl`` seconds. Prompts and replies are not kept.
+(``confirm(plan_id)``), for at most ``pending_ttl`` seconds. Prompts and replies are not logged or
+persisted; an optional bounded in-memory :class:`ConversationMemory` keeps recent Assist turns.
 """
 from __future__ import annotations
 
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from .catalog import Catalog, clean_text
-from .client import AiError, ChatClient
+from .client import AiError, ChatClient, strip_emoji
 from .executor import Executor
 from .fast import FastPlan, fast_plan
 from .plan import Plan, PlanError, Step, validate_plan
@@ -27,6 +28,10 @@ from .plan import Plan, PlanError, Step, validate_plan
 TEXT_LEN = 500
 PENDING_TTL = 600.0
 MAX_PENDING = 20
+DEFAULT_HISTORY_TURNS = 6
+MAX_MEMORY_SESSIONS = 32
+MEMORY_TTL_S = 600.0
+MEMORY_MSG_LEN = 200
 
 SYSTEM_PROMPT = """You turn a request into smart home actions for UniHome.
 Answer with exactly ONE JSON object and nothing else:
@@ -55,11 +60,93 @@ def lang_line(lang: str | None) -> str:
     return _LANG["zh"] if is_zh(lang) else _LANG["en"]
 
 
-def build_messages(text: str, cat: Catalog, lang: str | None,
-                   system: str = SYSTEM_PROMPT) -> list[dict[str, str]]:
-    sys = system.replace("{lang}", lang_line(lang)).replace("{devices}", cat.text)
-    return [{"role": "system", "content": sys},
-            {"role": "user", "content": clean_text(text, TEXT_LEN)}]
+def build_messages(
+    text: str,
+    cat: Catalog,
+    lang: str | None,
+    system: str = SYSTEM_PROMPT,
+    *,
+    history: Sequence[Mapping[str, str]] = (),
+    context_note: str = "",
+) -> list[dict[str, str]]:
+    """Build chat messages, preserving ``DEVICES: `` at the tail of the system prompt."""
+    sys_msg = system.replace("{lang}", lang_line(lang))
+    note = clean_text(context_note, 240) if context_note else ""
+    if note:
+        ctx_line = f"CONTEXT: {note}\n"
+        if "DEVICES: {devices}" in sys_msg:
+            sys_msg = sys_msg.replace("DEVICES: {devices}", f"{ctx_line}DEVICES: {{devices}}", 1)
+        else:
+            sys_msg = f"{sys_msg}\n{ctx_line.rstrip()}"
+    sys_msg = sys_msg.replace("{devices}", cat.text)
+    msgs: list[dict[str, str]] = [{"role": "system", "content": sys_msg}]
+    for item in history:
+        role = item.get("role")
+        content = item.get("content")
+        if role in ("user", "assistant") and isinstance(content, str) and content:
+            msgs.append({"role": role, "content": clean_text(content, MEMORY_MSG_LEN)})
+    msgs.append({"role": "user", "content": clean_text(text, TEXT_LEN)})
+    return msgs
+
+
+class ConversationMemory:
+    """Bounded volatile memory of recent conversation turns keyed by ``conversation_id``."""
+
+    __slots__ = ("clock", "ttl_s", "max_sessions", "max_turns", "_sessions")
+
+    def __init__(
+        self,
+        *,
+        max_turns: int = DEFAULT_HISTORY_TURNS,
+        max_sessions: int = MAX_MEMORY_SESSIONS,
+        ttl_s: float = MEMORY_TTL_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.clock = clock
+        self.ttl_s = float(ttl_s)
+        self.max_sessions = int(max_sessions)
+        self.max_turns = max(0, int(max_turns))
+        self._sessions: OrderedDict[str, tuple[float, list[dict[str, str]]]] = OrderedDict()
+
+    def _prune(self, now: float) -> None:
+        expired = [cid for cid, (exp, _turns) in self._sessions.items() if exp <= now]
+        for cid in expired:
+            del self._sessions[cid]
+
+    def get(self, conversation_id: str | None) -> list[dict[str, str]]:
+        if not conversation_id or self.max_turns <= 0:
+            return []
+        now = self.clock()
+        self._prune(now)
+        hit = self._sessions.get(conversation_id)
+        if hit is None:
+            return []
+        self._sessions.move_to_end(conversation_id)
+        limit = self.max_turns * 2
+        return [dict(m) for m in hit[1][-limit:]]
+
+    def append(self, conversation_id: str | None, user_text: str, assistant_text: str) -> None:
+        if not conversation_id or self.max_turns <= 0:
+            return
+        u = clean_text(user_text, MEMORY_MSG_LEN)
+        a = clean_text(assistant_text, MEMORY_MSG_LEN)
+        if not u or not a:
+            return
+        now = self.clock()
+        self._prune(now)
+        existing = self._sessions.pop(conversation_id, None)
+        msgs = list(existing[1]) if existing is not None else []
+        msgs.append({"role": "user", "content": u})
+        msgs.append({"role": "assistant", "content": a})
+        limit = self.max_turns * 2
+        if len(msgs) > limit:
+            msgs = msgs[-limit:]
+        self._sessions[conversation_id] = (now + self.ttl_s, msgs)
+        while len(self._sessions) > self.max_sessions:
+            self._sessions.popitem(last=False)
+
+    def clear(self) -> None:
+        self._sessions.clear()
 
 
 class AiDisabled(AiError):
@@ -118,7 +205,17 @@ def compose_answer(lang: str | None, *, done: list[dict], pending: list[dict],
 
 
 class AiService:
-    __slots__ = ("_client", "_catalog", "executor", "clock", "pending_ttl", "_pending", "fast_enabled")
+    __slots__ = (
+        "_client",
+        "_catalog",
+        "executor",
+        "clock",
+        "pending_ttl",
+        "_pending",
+        "fast_enabled",
+        "memory",
+        "strip_emoji",
+    )
 
     def __init__(
         self,
@@ -128,6 +225,8 @@ class AiService:
         executor: Executor,
         clock: Callable[[], float] = time.monotonic,
         pending_ttl: float = PENDING_TTL,
+        history_turns: int = DEFAULT_HISTORY_TURNS,
+        strip_emoji_flag: bool = False,
     ) -> None:
         self._client = client
         self._catalog = catalog
@@ -136,6 +235,8 @@ class AiService:
         self.pending_ttl = float(pending_ttl)
         self._pending: OrderedDict[str, _Pending] = OrderedDict()
         self.fast_enabled = True
+        self.memory = ConversationMemory(max_turns=history_turns, clock=clock)
+        self.strip_emoji = bool(strip_emoji_flag)
 
     def client(self) -> ChatClient:
         c = self._client()
@@ -143,12 +244,21 @@ class AiService:
             raise AiDisabled("AI control is off")
         return c
 
-    async def ask(self, text: str, lang: str | None, *, system: str = SYSTEM_PROMPT
-                  ) -> tuple[dict[str, Any], Catalog]:
+    async def ask(
+        self,
+        text: str,
+        lang: str | None,
+        *,
+        system: str = SYSTEM_PROMPT,
+        history: Sequence[Mapping[str, str]] = (),
+        context_note: str = "",
+    ) -> tuple[dict[str, Any], Catalog]:
         """One model call over the current catalog; returns the raw JSON object."""
         client = self.client()
         cat = self._catalog()
-        obj = await client.chat_json(build_messages(text, cat, lang, system))
+        obj = await client.chat_json(
+            build_messages(text, cat, lang, system, history=history, context_note=context_note)
+        )
         return obj, cat
 
     async def plan(self, text: str, lang: str | None = "en") -> Plan:
@@ -185,19 +295,38 @@ class AiService:
                  "expires_in": round(p.expires - now)}
                 for k, p in self._pending.items() if p.expires > now]
 
-    async def command(self, text: str, *, lang: str | None, source: str,
-                      dry_run: bool = False, system: str = SYSTEM_PROMPT,
-                      max_steps: int | None = None) -> dict[str, Any]:
+    async def command(
+        self,
+        text: str,
+        *,
+        lang: str | None,
+        source: str,
+        dry_run: bool = False,
+        system: str = SYSTEM_PROMPT,
+        max_steps: int | None = None,
+        conversation_id: str | None = None,
+        context_note: str = "",
+    ) -> dict[str, Any]:
         """Plan ``text``; unless ``dry_run``, run the safe steps and park the risky ones."""
         out: dict[str, Any] = {"plan_id": None, "plan": None, "done": [], "skipped": [],
                                "pending_confirm": [], "batch": None, "error": None, "fast": False}
+        use_mem = (
+            bool(conversation_id)
+            and not dry_run
+            and source != "steward"
+            and system == SYSTEM_PROMPT
+            and self.memory.max_turns > 0
+        )
+        history = self.memory.get(conversation_id) if use_mem else ()
         fast = self.try_fast(text, system=system, source=source)
         try:
             if fast is not None:
                 plan = fast.plan
                 out["fast"] = True
             else:
-                obj, cat = await self.ask(text, lang, system=system)
+                obj, cat = await self.ask(
+                    text, lang, system=system, history=history, context_note=context_note
+                )
                 plan = validate_plan(obj, cat)
         except (AiError, PlanError) as e:
             code = getattr(e, "code", "ai_bad_plan")
@@ -216,7 +345,7 @@ class AiService:
             if plan.steps:
                 out["plan_id"] = self._store(plan.steps, reason)
             out["pending_confirm"] = [s.to_dict() for s in plan.steps]
-            out["answer"] = plan.reply
+            out["answer"] = strip_emoji(plan.reply) if self.strip_emoji else plan.reply
             return out
         if plan.confirm_steps:
             out["plan_id"] = self._store(plan.confirm_steps, reason)
@@ -226,11 +355,16 @@ class AiService:
                                           cooldown=fast is None)
             out["done"], out["skipped"], out["batch"] = res.done, res.skipped, res.batch
         if fast is not None and out["done"] and not out["skipped"] and not out["pending_confirm"]:
-            out["answer"] = plan.reply                    # said in plain words, and it all ran
+            ans = plan.reply                    # said in plain words, and it all ran
         else:
-            out["answer"] = compose_answer(lang, done=out["done"], pending=out["pending_confirm"],
-                                           skipped=out["skipped"], reply=plan.reply,
-                                           rejected=len(plan.rejected))
+            ans = compose_answer(lang, done=out["done"], pending=out["pending_confirm"],
+                                 skipped=out["skipped"], reply=plan.reply,
+                                 rejected=len(plan.rejected))
+        if self.strip_emoji and ans:
+            ans = strip_emoji(ans)
+        out["answer"] = ans
+        if use_mem and ans:
+            self.memory.append(conversation_id, text, ans)
         return out
 
     async def confirm(self, plan_id: str, *, indices: list[int] | None = None) -> dict[str, Any]:
@@ -249,5 +383,13 @@ class AiService:
         return self._pending.pop(plan_id, None) is not None
 
 
-__all__ = ["AiDisabled", "AiService", "SYSTEM_PROMPT", "build_messages", "compose_answer",
-           "is_zh"]
+__all__ = [
+    "AiDisabled",
+    "AiService",
+    "ConversationMemory",
+    "DEFAULT_HISTORY_TURNS",
+    "SYSTEM_PROMPT",
+    "build_messages",
+    "compose_answer",
+    "is_zh",
+]

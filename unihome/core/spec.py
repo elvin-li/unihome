@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
+from unihome.core._io import atomic_write_json
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -135,7 +137,7 @@ class SpecProperty:
     value_range: ValueRange | None = None
     value_list: tuple[ValueListItem, ...] = ()
     service_name: str = ""
-    transform: dict[str, Any] | None = None     # read-side value fix from a spec patch (P1-3)
+    transform: dict[str, Any] | None = None     # read-side value fix from a spec patch
     icon: str | None = None
 
     @property
@@ -324,6 +326,63 @@ def _seq(v: Any, what: str) -> Sequence[Any]:
     return v
 
 
+_EMPTY_DESCRIPTIONS = frozenset({"", "na", "n/a"})
+
+
+def _norm_desc(raw: Any, fallback: str = "") -> str:
+    """Return ``raw`` text unless empty or an ``NA``/``N/A`` placeholder, else ``fallback``."""
+    text = str(raw or "")
+    if text.strip().lower() in _EMPTY_DESCRIPTIONS:
+        return fallback
+    return text
+
+
+def _resolve_doc_urn(doc: dict[str, Any], *, urn: str | None = None, model: str | None = None) -> str:
+    """Resolve a device URN from ``type``, ``spec_type``, an explicit ``urn``, or ``model``."""
+    for key in ("type", "spec_type"):
+        raw = doc.get(key)
+        s = raw.strip() if isinstance(raw, str) else str(raw or "").strip()
+        if s:
+            return s
+    if isinstance(urn, str) and urn.strip():
+        return urn.strip()
+    raw_model = doc.get("model")
+    m = raw_model.strip() if isinstance(raw_model, str) else ""
+    if not m and isinstance(model, str):
+        m = model.strip()
+    if m:
+        try:
+            from unihome.core.customizes.catalog import bundled_model_urn
+        except ImportError:
+            return ""
+        hit = bundled_model_urn(m) or bundled_model_urn(m.lower())
+        if hit:
+            return hit
+    return ""
+
+
+def normalize_spec_descriptions(spec: DeviceSpec) -> DeviceSpec:
+    """Normalize empty and ``NA``/``N/A`` descriptions across a parsed or restored ``DeviceSpec``."""
+    spec.description = _norm_desc(spec.description, spec.urn.name)
+    for svc in spec.services.values():
+        svc.description = _norm_desc(svc.description, svc.urn.name)
+        for p in svc.properties.values():
+            p.description = _norm_desc(p.description, p.urn.name)
+            if p.value_list:
+                p.value_list = tuple(
+                    ValueListItem(
+                        item.value,
+                        _norm_desc(item.description, "" if item.value is None else str(item.value)),
+                    )
+                    for item in p.value_list
+                )
+        for a in svc.actions.values():
+            a.description = _norm_desc(a.description, a.urn.name)
+        for e in svc.events.values():
+            e.description = _norm_desc(e.description, e.urn.name)
+    return spec
+
+
 def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
     d = _obj(d, "property")
     piid = _int(d.get("iid"), "piid")
@@ -344,7 +403,13 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
     raw_vl = _seq(d.get("value-list"), "value-list")
     vl = (
         tuple(
-            ValueListItem(item.get("value"), str(item.get("description") or ""))
+            ValueListItem(
+                item.get("value"),
+                _norm_desc(
+                    item.get("description"),
+                    "" if item.get("value") is None else str(item.get("value")),
+                ),
+            )
             for item in raw_vl
             if isinstance(item, dict) and (item.get("value") is None or isinstance(item.get("value"), _SCALAR))
         )
@@ -362,11 +427,12 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
         else ()
     )
     raw_transform = d.get("x-unihome-transform")
+    urn = Urn.parse(str(d.get("type") or ""))
     return SpecProperty(
         siid=siid,
         piid=piid,
-        urn=Urn.parse(str(d.get("type") or "")),
-        description=str(d.get("description") or ""),
+        urn=urn,
+        description=_norm_desc(d.get("description"), urn.name),
         format=fmt,
         access=access,
         unit=unit,
@@ -382,17 +448,19 @@ def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
     """Parse one miot-spec instance document."""
     if not isinstance(doc, dict) or not isinstance(doc.get("services"), list):
         raise SpecError("spec document has no services list")
+    dev_urn = Urn.parse(_resolve_doc_urn(doc))
     spec = DeviceSpec(
-        urn=Urn.parse(str(doc.get("type") or "")),
-        description=str(doc.get("description") or ""),
+        urn=dev_urn,
+        description=_norm_desc(doc.get("description"), dev_urn.name),
     )
     for sd in doc["services"]:
         sd = _obj(sd, "service")
         siid = _int(sd.get("iid"), "siid")
+        svc_urn = Urn.parse(str(sd.get("type") or ""))
         svc = SpecService(
             siid=siid,
-            urn=Urn.parse(str(sd.get("type") or "")),
-            description=str(sd.get("description") or ""),
+            urn=svc_urn,
+            description=_norm_desc(sd.get("description"), svc_urn.name),
         )
         sname = svc.name
         for pd in _seq(sd.get("properties"), "properties"):
@@ -403,11 +471,12 @@ def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
             aiid = _int(ad.get("iid"), "aiid")
             raw_in = _seq(ad.get("in"), "action in")
             raw_out = _seq(ad.get("out"), "action out")
+            act_urn = Urn.parse(str(ad.get("type") or ""))
             svc.actions[aiid] = SpecAction(
                 siid=siid,
                 aiid=aiid,
-                urn=Urn.parse(str(ad.get("type") or "")),
-                description=str(ad.get("description") or ""),
+                urn=act_urn,
+                description=_norm_desc(ad.get("description"), act_urn.name),
                 in_=tuple(_int(x, "action in") for x in raw_in) if raw_in else (),
                 out=tuple(_int(x, "action out") for x in raw_out) if raw_out else (),
                 service_name=sname,
@@ -416,11 +485,12 @@ def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
             ed = _obj(ed, "event")
             eiid = _int(ed.get("iid"), "eiid")
             raw_args = _seq(ed.get("arguments"), "event arguments")
+            evt_urn = Urn.parse(str(ed.get("type") or ""))
             svc.events[eiid] = SpecEvent(
                 siid=siid,
                 eiid=eiid,
-                urn=Urn.parse(str(ed.get("type") or "")),
-                description=str(ed.get("description") or ""),
+                urn=evt_urn,
+                description=_norm_desc(ed.get("description"), evt_urn.name),
                 arguments=tuple(_int(x, "event argument") for x in raw_args) if raw_args else (),
                 service_name=sname,
             )
@@ -498,7 +568,11 @@ class SpecLoader:
 
     def add(self, doc_or_spec: dict[str, Any] | DeviceSpec, model: str | None = None) -> DeviceSpec:
         """Register a spec directly (tests, bundled specs)."""
-        spec = doc_or_spec if isinstance(doc_or_spec, DeviceSpec) else self._parse(doc_or_spec)
+        spec = (
+            normalize_spec_descriptions(doc_or_spec)
+            if isinstance(doc_or_spec, DeviceSpec)
+            else self._parse(doc_or_spec, model=model)
+        )
         self._specs[spec.type] = spec
         if model:
             self._model_urn[model] = spec.type
@@ -510,13 +584,28 @@ class SpecLoader:
         if spec is None:
             if not doc.get("type"):
                 doc = {**doc, "type": urn}
-            spec = self._parse(doc)
+            spec = self._parse(doc, urn=urn, model=model)
             self._specs[urn] = spec
         if model:
             self._model_urn.setdefault(model, urn)
         return spec
 
-    def _parse(self, doc: dict[str, Any]) -> DeviceSpec:
+    def _parse(
+        self,
+        doc: dict[str, Any],
+        *,
+        urn: str | None = None,
+        model: str | None = None,
+    ) -> DeviceSpec:
+        if isinstance(doc, dict) and not str(doc.get("type") or "").strip():
+            raw_model = doc.get("model")
+            m = raw_model.strip() if isinstance(raw_model, str) else ""
+            if not m and isinstance(model, str):
+                m = model.strip()
+            known_urn = self._model_urn.get(m) if m else None
+            resolved = _resolve_doc_urn(doc, urn=urn or known_urn, model=m or None)
+            if resolved:
+                doc = {**doc, "type": resolved}
         if self.patches is not None:
             try:
                 doc = self.patches.apply(doc)
@@ -746,7 +835,7 @@ class SpecLoader:
             raise
         except Exception as e:
             raise SpecError(f"fetch {urn!r} failed: {e}") from e
-        spec = self._parse(doc)
+        spec = self._parse(doc, urn=urn)
         path = self._instance_path(urn)
         if path is not None:
             await asyncio.to_thread(_write_json, path, doc)
@@ -769,7 +858,7 @@ class SpecLoader:
             doc = await asyncio.to_thread(_read_json, path)
             if doc is not None:
                 try:
-                    return self._parse(doc)
+                    return self._parse(doc, urn=urn)
                 except SpecError:
                     _LOG.warning("ignoring corrupt spec cache for %s", urn)
         if self._fetcher is None:
@@ -780,7 +869,7 @@ class SpecLoader:
             raise
         except Exception as e:
             raise SpecError(f"fetch {urn!r} failed: {e}") from e
-        spec = self._parse(doc)
+        spec = self._parse(doc, urn=urn)
         if path is not None:
             await asyncio.to_thread(_write_json, path, doc)
         return spec
@@ -877,15 +966,16 @@ def _unlink(path: Path) -> None:
 
 
 def _write_json(path: Path, doc: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{id(doc):x}.tmp")   # unique per writer
-    try:
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, path)
-    except BaseException:
-        _unlink(tmp)
-        raise
+    atomic_write_json(
+        path,
+        doc,
+        mode=0o644,
+        indent=None,
+        ensure_ascii=False,
+        trailing_newline=False,
+        fsync=False,
+        separators=(",", ":"),
+    )
 
 
 class HttpSpecFetcher:

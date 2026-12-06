@@ -15,8 +15,8 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
         sys.path.insert(0, _p)
 
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.eco_collect import _collect_ha_ecosystem_data  # noqa: E402
-from custom_components.unihome.migrate import async_prune_ghost_registry_entries  # noqa: E402
+from custom_components.unihome.ecosystems.collect import _collect_ha_ecosystem_data  # noqa: E402
+from custom_components.unihome.migration.legacy import async_prune_ghost_registry_entries  # noqa: E402
 from custom_components.unihome.migration import (  # noqa: E402
     async_apply_migration,
     async_restore_backup,

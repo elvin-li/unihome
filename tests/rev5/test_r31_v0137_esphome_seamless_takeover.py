@@ -15,7 +15,7 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
         sys.path.insert(0, _p)
 
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.esphome_bridge import EspHomeHaBridge, _entry_name_variants  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge, _entry_name_variants  # noqa: E402
 from tests.ha.conftest import hass  # noqa: E402, F401
 from unihome.platforms.esphome import EspHomeManager, EspHomeNodeSpec  # noqa: E402
 

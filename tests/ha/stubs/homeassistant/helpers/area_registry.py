@@ -8,11 +8,15 @@ from typing import Any
 class AreaEntry:
     id: str
     name: str
+    floor_id: str | None = None
 
 
 @dataclass
 class AreaRegistry:
     areas: dict = field(default_factory=dict)
+
+    def async_get_area(self, area_id: str) -> AreaEntry | None:
+        return self.areas.get(area_id)
 
     def async_get_or_create(self, name: str) -> AreaEntry:
         for a in self.areas.values():

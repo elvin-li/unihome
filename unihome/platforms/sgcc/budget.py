@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import time
 from typing import Any
+
+from unihome.core._io import atomic_write_json
 
 DEFAULT_BUDGET = 2
 
@@ -44,12 +45,7 @@ def load_state(path: Path) -> object:
 
 def save_state(state: dict[str, Any], path: Path) -> None:
     """Atomically write budget state."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(state, ensure_ascii=False)
-    tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    os.replace(tmp, target)
+    atomic_write_json(path, state, indent=None, trailing_newline=False)
 
 
 def try_consume(path: Path, now: float | None = None, budget: int = DEFAULT_BUDGET) -> tuple[bool, int, int]:

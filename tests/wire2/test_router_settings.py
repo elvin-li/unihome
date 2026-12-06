@@ -7,8 +7,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from custom_components.unihome import settings as S
-from custom_components.unihome.stack_adapter import to_stack_options
+from custom_components.unihome.core import settings as S
+from custom_components.unihome.core.stack_adapter import to_stack_options
 from unihome.core.types import TransportKind
 from unihome.router.config import RouterConfig
 

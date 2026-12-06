@@ -5,7 +5,7 @@ import sys
 import types
 import pytest
 
-from custom_components.unihome.ai_pipeline import HaPipelines, PipelineError
+from custom_components.unihome.ai.pipeline import HaPipelines, PipelineError
 from tests.voice2.conftest import (  # noqa: F401  (fixtures)
     DOMAIN,
     ai_on,

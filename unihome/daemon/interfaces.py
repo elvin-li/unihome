@@ -33,8 +33,6 @@ class HubLike(Protocol):
 #   latency() -> dict[str, dict]                                  (per transport rtt stats)
 #   root_plan(host, model) -> list[str]                           (dry-run plan lines)
 
-HubExtras = {"entities_for", "health", "latency"}
-
 #: Builds (bus, hub) from a Config. Called once by the daemon.
 StackFactory = Callable[[Config], Awaitable[tuple[EventBus, HubLike]]]
 

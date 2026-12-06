@@ -1,36 +1,48 @@
-"""OpenAI-compatible chat client (``POST {base}/chat/completions``, ``GET {base}/models``).
+"""Multi-protocol AI chat client (OpenAI, Anthropic, and Ollama).
 
-* aiohttp, no streaming, 45 s timeout per request, one retry on a 5xx answer or a timeout.
-* Tolerant JSON extraction: code fences and prose around the object are fine.
+* Uses HA's shared aiohttp session, non-streaming, 45 s timeout, one retry on 5xx or timeout.
+* Strips reasoning blocks and emojis cleanly, and extracts JSON with tolerance for fences/prose.
 * Typed errors (:class:`AiError` and subclasses).
-* Never logs the API key, the prompt or the reply text; replies above a size cap are refused.
+* Never logs the API key, custom headers, prompts, or reply text; replies above size caps fail.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
 import ipaddress
 import json
 import logging
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
+
+from .presets import AI_PROTOCOLS, REASONING_EFFORTS, resolve_protocol
 
 _LOG = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 45.0
-MAX_REPLY_BYTES = 64_000          # whole HTTP body
-MAX_TEXT_CHARS = 32_000           # model text we try to read JSON from
+MAX_REPLY_BYTES = 64_000          # whole HTTP body for text/JSON
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_TEXT_CHARS = 32_000           # model text scanned by extract_json
 MAX_JSON_TRIES = 64               # opening braces tried by extract_json
 MAX_MODELS = 200
+MAX_EXTRA_HEADERS = 8
 RETRY_DELAY = 0.5
+ANTHROPIC_VERSION = "2023-06-01"
 
-# loopback endpoints browsed by auto-detect, in order (perplexity2api, Ollama-style, LM Studio)
+# Loopback endpoints browsed by auto-detect, in order.
 DETECT_CANDIDATES: tuple[str, ...] = (
     "http://127.0.0.1:8092/v1",
     "http://127.0.0.1:11434/v1",
     "http://127.0.0.1:1234/v1",
 )
+
+_HEADER_NAME_RE: re.Pattern[str] | None = None
+_THINK_PAIRED_RE: re.Pattern[str] | None = None
+_THINK_UNCLOSED_RE: re.Pattern[str] | None = None
+_EMOJI_RE: re.Pattern[str] | None = None
+_DATA_URI_RE: re.Pattern[str] | None = None
 
 
 class AiError(Exception):
@@ -69,6 +81,40 @@ class AiReplyError(AiError):
     code = "ai_bad_reply"
 
 
+def strip_thinking(text: Any) -> str:
+    """Remove ``<think>`` / ``<thought>`` / ``<reasoning>`` blocks (including unclosed tails)."""
+    if not isinstance(text, str):
+        return ""
+    if "<" not in text:
+        return text.strip()
+    global _THINK_PAIRED_RE, _THINK_UNCLOSED_RE
+    if _THINK_PAIRED_RE is None:
+        _THINK_PAIRED_RE = re.compile(r"(?is)<(?:think|thought|reasoning)>.*?</(?:think|thought|reasoning)>")
+    if _THINK_UNCLOSED_RE is None:
+        _THINK_UNCLOSED_RE = re.compile(r"(?is)<(?:think|thought|reasoning)>.*\Z")
+    cleaned = _THINK_PAIRED_RE.sub("", text)
+    cleaned = _THINK_UNCLOSED_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def strip_emoji(text: Any) -> str:
+    """Remove pictographic emojis and joiners while keeping punctuation and line layout tidy."""
+    if not isinstance(text, str):
+        return ""
+    global _EMOJI_RE
+    if _EMOJI_RE is None:
+        _EMOJI_RE = re.compile(
+            "["
+            "\U0001F300-\U0001FAFF"
+            "\U00002600-\U000027BF"
+            "\U0001F000-\U0001F02F"
+            "\u200d\ufe0f"
+            "]+"
+        )
+    cleaned = _EMOJI_RE.sub(" ", text)
+    return " ".join(cleaned.split())
+
+
 def is_loopback_url(url: str) -> bool:
     try:
         host = urlsplit(url).hostname or ""
@@ -101,15 +147,28 @@ def normalize_base_url(url: Any) -> str:
     return u
 
 
+def _validate_extra_headers(raw: Mapping[str, str] | None) -> tuple[tuple[str, str], ...]:
+    if not raw:
+        return ()
+    if not isinstance(raw, Mapping) or len(raw) > MAX_EXTRA_HEADERS:
+        raise AiConfigError(f"extra_headers may hold at most {MAX_EXTRA_HEADERS} items")
+    global _HEADER_NAME_RE
+    if _HEADER_NAME_RE is None:
+        _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+    items: list[tuple[str, str]] = []
+    for k, v in raw.items():
+        if not isinstance(k, str) or not _HEADER_NAME_RE.match(k) or len(k) > 64:
+            raise AiConfigError("invalid HTTP header name")
+        if not isinstance(v, str) or len(v) > 512 or any(c in v for c in ("\r", "\n", "\0")):
+            raise AiConfigError("invalid HTTP header value")
+        items.append((k, v))
+    return tuple(items)
+
+
 _FENCE: re.Pattern[str] | None = None
 
 
-def extract_json(text: Any) -> dict[str, Any]:
-    """The first JSON object in ``text``: plain, inside a code fence, or with prose around it."""
-    if not isinstance(text, str):
-        raise AiReplyError("reply has no text")
-    if len(text) > MAX_TEXT_CHARS:
-        raise AiReplyError("reply is too long")
+def _scan_json_object(text: str) -> dict[str, Any] | None:
     dec = json.JSONDecoder()
     if "```" in text:
         global _FENCE
@@ -131,13 +190,116 @@ def extract_json(text: Any) -> dict[str, Any]:
             if isinstance(obj, dict):
                 return obj
             pos = s.find("{", pos + 1)
+    return None
+
+
+def extract_json(text: Any) -> dict[str, Any]:
+    """The first JSON object in ``text`` outside reasoning tags, in a fence, or with prose."""
+    if not isinstance(text, str):
+        raise AiReplyError("reply has no text")
+    if len(text) > MAX_TEXT_CHARS:
+        raise AiReplyError("reply is too long")
+    cleaned = strip_thinking(text)
+    target = cleaned if cleaned else text
+    obj = _scan_json_object(target)
+    if obj is not None:
+        return obj
     raise AiReplyError("reply has no JSON object")
 
 
-class ChatClient:
-    """One configured endpoint. ``session`` is owned by the caller (HA's shared session)."""
+def _split_data_uri(url: str) -> tuple[str, str] | None:
+    global _DATA_URI_RE
+    if _DATA_URI_RE is None:
+        _DATA_URI_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.DOTALL)
+    m = _DATA_URI_RE.match(url.strip())
+    if not m:
+        return None
+    return m.group(1).strip().lower(), m.group(2).strip()
 
-    __slots__ = ("_session", "base_url", "_key", "model", "timeout", "retry_delay", "max_reply_bytes")
+
+def _to_anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    sys_parts: list[str] = []
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        role = str(msg.get("role") or "user")
+        content = msg.get("content")
+        if role == "system":
+            if isinstance(content, str) and content:
+                sys_parts.append(content)
+            continue
+        a_role = "assistant" if role == "assistant" else "user"
+        if isinstance(content, str):
+            out.append({"role": a_role, "content": content})
+            continue
+        if isinstance(content, list):
+            blocks: list[dict[str, Any]] = []
+            for part in content:
+                if not isinstance(part, Mapping):
+                    continue
+                ptype = part.get("type")
+                if ptype == "text" and isinstance(part.get("text"), str):
+                    blocks.append({"type": "text", "text": part["text"]})
+                elif ptype == "image_url":
+                    img = part.get("image_url")
+                    url = img.get("url") if isinstance(img, Mapping) else ""
+                    parsed = _split_data_uri(str(url or ""))
+                    if parsed is not None:
+                        blocks.append({
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": parsed[0], "data": parsed[1]},
+                        })
+            if blocks:
+                out.append({"role": a_role, "content": blocks})
+    return "\n\n".join(sys_parts), out
+
+
+def _to_ollama_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        role = str(msg.get("role") or "user")
+        content = msg.get("content")
+        if isinstance(content, str):
+            out.append({"role": role, "content": content})
+            continue
+        if isinstance(content, list):
+            texts: list[str] = []
+            images: list[str] = []
+            for part in content:
+                if not isinstance(part, Mapping):
+                    continue
+                ptype = part.get("type")
+                if ptype == "text" and isinstance(part.get("text"), str):
+                    texts.append(part["text"])
+                elif ptype == "image_url":
+                    img = part.get("image_url")
+                    url = img.get("url") if isinstance(img, Mapping) else ""
+                    parsed = _split_data_uri(str(url or ""))
+                    if parsed is not None:
+                        images.append(parsed[1])
+            row: dict[str, Any] = {"role": role, "content": "\n".join(texts)}
+            if images:
+                row["images"] = images
+            out.append(row)
+    return out
+
+
+class ChatClient:
+    """One configured AI endpoint. ``session`` is owned by the caller (HA's shared session)."""
+
+    __slots__ = (
+        "_session",
+        "base_url",
+        "_key",
+        "model",
+        "protocol",
+        "temperature",
+        "max_tokens",
+        "reasoning_effort",
+        "_extra_headers",
+        "timeout",
+        "retry_delay",
+        "max_reply_bytes",
+    )
 
     def __init__(
         self,
@@ -146,30 +308,83 @@ class ChatClient:
         *,
         api_key: str = "",
         model: str = "",
+        protocol: str = "auto",
+        temperature: float | None = None,
+        max_tokens: int = 0,
+        reasoning_effort: str = "",
+        extra_headers: Mapping[str, str] | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         retry_delay: float = RETRY_DELAY,
         max_reply_bytes: int = MAX_REPLY_BYTES,
     ) -> None:
         self._session = session
         self.base_url = normalize_base_url(base_url)
+        proto = str(protocol or "auto").strip().lower()
+        if proto not in AI_PROTOCOLS:
+            raise AiConfigError(f"unsupported AI protocol: {proto}")
+        self.protocol = resolve_protocol(proto, self.base_url)
+        if temperature is not None:
+            if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0.0 <= float(temperature) <= 2.0:
+                raise AiConfigError("temperature must be between 0.0 and 2.0")
+            self.temperature: float | None = float(temperature)
+        else:
+            self.temperature = None
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 0 <= max_tokens <= 65536:
+            raise AiConfigError("max_tokens must be 0..65536")
+        self.max_tokens = max_tokens
+        effort = str(reasoning_effort or "").strip().lower()
+        if effort not in REASONING_EFFORTS:
+            raise AiConfigError("unsupported reasoning_effort")
+        self.reasoning_effort = effort
+        self._extra_headers = _validate_extra_headers(extra_headers)
         self._key = str(api_key or "")
         self.model = str(model or "")
         self.timeout = float(timeout)
         self.retry_delay = float(retry_delay)
         self.max_reply_bytes = int(max_reply_bytes)
 
-    def __repr__(self) -> str:    # never shows the key
-        return f"ChatClient({self.base_url!r}, model={self.model!r}, key={'set' if self._key else 'none'})"
+    def __repr__(self) -> str:    # never shows the key or custom headers
+        return (
+            f"ChatClient({self.base_url!r}, protocol={self.protocol!r}, "
+            f"model={self.model!r}, key={'set' if self._key else 'none'})"
+        )
 
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json", "Accept": "application/json"}
-        if self._key:
+        if self.protocol == "anthropic":
+            h["anthropic-version"] = ANTHROPIC_VERSION
+            if self._key:
+                h["x-api-key"] = self._key
+        elif self._key:
             h["Authorization"] = f"Bearer {self._key}"
+        for k, v in self._extra_headers:
+            h[k] = v
         return h
+
+    def _anthropic_root(self) -> str:
+        u = self.base_url
+        for suffix in ("/v1/messages", "/messages", "/v1"):
+            if u.endswith(suffix):
+                return u[: -len(suffix)]
+        return u
+
+    def _ollama_root(self) -> str:
+        u = self.base_url
+        for suffix in ("/api/chat", "/api/tags", "/api", "/v1"):
+            if u.endswith(suffix):
+                return u[: -len(suffix)]
+        return u
+
+    def _url_for(self, path: str) -> str:
+        if self.protocol == "anthropic":
+            return f"{self._anthropic_root()}{path}"
+        if self.protocol == "ollama":
+            return f"{self._ollama_root()}{path}"
+        return f"{self.base_url}{path}"
 
     async def _request(self, method: str, path: str, body: dict[str, Any] | None,
                        timeout: float | None = None) -> Any:
-        url = f"{self.base_url}{path}"
+        url = self._url_for(path)
         attempts = 2
         last: AiError | None = None
         for attempt in range(attempts):
@@ -188,17 +403,21 @@ class ChatClient:
         assert last is not None
         raise last
 
-    async def _once(self, method: str, url: str, body: dict[str, Any] | None, timeout: float) -> Any:
+    async def _once_bytes(self, method: str, url: str, body: dict[str, Any] | None,
+                          timeout: float, max_bytes: int, headers: dict[str, str] | None = None
+                          ) -> tuple[bytes, str]:
         import aiohttp
 
+        req_headers = headers if headers is not None else self._headers()
         try:
             async with asyncio.timeout(timeout):
                 async with self._session.request(
-                    method, url, json=body, headers=self._headers(), allow_redirects=False,
+                    method, url, json=body, headers=req_headers, allow_redirects=False,
                     timeout=aiohttp.ClientTimeout(total=timeout),
                 ) as resp:
-                    raw = await resp.content.read(self.max_reply_bytes + 1)
+                    raw = await resp.content.read(max_bytes + 1)
                     status = resp.status
+                    ctype = str(resp.headers.get("Content-Type") or "")
         except TimeoutError:
             raise AiTimeout("AI service did not answer in time") from None
         except aiohttp.ClientError as e:
@@ -209,30 +428,122 @@ class ChatClient:
             raise AiRateLimited(status, "AI service is rate limiting")
         if status >= 400:
             raise AiHttpError(status)
-        if len(raw) > self.max_reply_bytes:
+        if len(raw) > max_bytes:
             raise AiReplyError("AI reply is too big")
+        return raw, ctype
+
+    async def _once(self, method: str, url: str, body: dict[str, Any] | None, timeout: float) -> Any:
+        raw, _ctype = await self._once_bytes(method, url, body, timeout, self.max_reply_bytes)
         try:
             return json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError:
             raise AiReplyError("AI service did not answer JSON") from None
 
     async def models(self, timeout: float | None = None) -> list[str]:
-        data = await self._request("GET", "/models", None, timeout)
+        if self.protocol == "ollama":
+            data = await self._request("GET", "/api/tags", None, timeout)
+            items = data.get("models") if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                raise AiReplyError("model list has no models")
+            out: list[str] = []
+            for it in items[:MAX_MODELS]:
+                mid = (it.get("name") or it.get("model")) if isinstance(it, dict) else None
+                if isinstance(mid, str) and 0 < len(mid) <= 128 and mid not in out:
+                    out.append(mid)
+            return out
+        if self.protocol == "anthropic":
+            try:
+                data = await self._request("GET", "/v1/models", None, timeout)
+            except AiHttpError as e:
+                if e.status == 404:
+                    return []
+                raise
+        else:
+            data = await self._request("GET", "/models", None, timeout)
         items = data.get("data") if isinstance(data, dict) else None
         if not isinstance(items, list):
             raise AiReplyError("model list has no data")
-        out: list[str] = []
+        out = []
         for it in items[:MAX_MODELS]:
             mid = it.get("id") if isinstance(it, dict) else None
             if isinstance(mid, str) and 0 < len(mid) <= 128 and mid not in out:
                 out.append(mid)
         return out
 
-    async def chat(self, messages: Sequence[dict[str, str]], *, temperature: float = 0.0) -> str:
+    async def chat(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        response_format: dict[str, Any] | None = None,
+    ) -> str:
         if not self.model:
             raise AiConfigError("no AI model selected")
-        body = {"model": self.model, "messages": list(messages), "stream": False,
-                "temperature": temperature}
+        eff_temp = (self.temperature if self.temperature is not None else 0.0) if temperature is None else float(temperature)
+        eff_max = self.max_tokens if max_tokens is None else int(max_tokens)
+
+        if self.protocol == "anthropic":
+            system_text, conv = _to_anthropic_messages(messages)
+            body: dict[str, Any] = {
+                "model": self.model,
+                "messages": conv,
+                "max_tokens": eff_max if eff_max > 0 else 1024,
+                "temperature": eff_temp,
+                "stream": False,
+            }
+            if system_text:
+                body["system"] = system_text
+            data = await self._request("POST", "/v1/messages", body)
+            blocks = data.get("content") if isinstance(data, dict) else None
+            if not isinstance(blocks, list):
+                raise AiReplyError("AI reply has no message")
+            texts = [
+                b.get("text")
+                for b in blocks
+                if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+            ]
+            if not texts:
+                raise AiReplyError("AI reply has no text")
+            return "\n".join(texts)
+
+        if self.protocol == "ollama":
+            opts: dict[str, Any] = {"temperature": eff_temp}
+            if eff_max > 0:
+                opts["num_predict"] = eff_max
+            body = {
+                "model": self.model,
+                "messages": _to_ollama_messages(messages),
+                "stream": False,
+                "options": opts,
+            }
+            if isinstance(response_format, Mapping):
+                js = response_format.get("json_schema")
+                if isinstance(js, Mapping) and isinstance(js.get("schema"), Mapping):
+                    body["format"] = js["schema"]
+                elif response_format.get("type") == "json_object":
+                    body["format"] = "json"
+            data = await self._request("POST", "/api/chat", body)
+            try:
+                content = data["message"]["content"]
+            except (KeyError, TypeError):
+                raise AiReplyError("AI reply has no message") from None
+            if not isinstance(content, str):
+                raise AiReplyError("AI reply has no text")
+            return content
+
+        body = {
+            "model": self.model,
+            "messages": list(messages),
+            "stream": False,
+            "temperature": eff_temp,
+        }
+        if eff_max > 0:
+            body["max_tokens"] = eff_max
+        if self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
+        if response_format is not None:
+            body["response_format"] = response_format
         data = await self._request("POST", "/chat/completions", body)
         try:
             content = data["choices"][0]["message"]["content"]
@@ -242,8 +553,77 @@ class ChatClient:
             raise AiReplyError("AI reply has no text")
         return content
 
-    async def chat_json(self, messages: Sequence[dict[str, str]]) -> dict[str, Any]:
-        return extract_json(await self.chat(messages))
+    async def chat_json(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        response_format: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return extract_json(
+            await self.chat(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=response_format,
+            )
+        )
+
+    async def generate_image(
+        self,
+        prompt: str,
+        *,
+        model: str = "",
+        size: str = "1024x1024",
+        timeout: float | None = None,
+    ) -> tuple[bytes, str, str]:
+        """Generate one image via ``POST {base}/images/generations``.
+
+        Returns ``(image_bytes, mime_type, revised_prompt)``.
+        """
+        eff_model = str(model or self.model or "").strip()
+        if not eff_model:
+            raise AiConfigError("no image model selected")
+        text = str(prompt or "").strip()
+        if not text:
+            raise AiConfigError("image prompt cannot be empty")
+        url = f"{self.base_url}/images/generations"
+        body = {
+            "model": eff_model,
+            "prompt": text[:4000],
+            "n": 1,
+            "size": size,
+            "response_format": "b64_json",
+        }
+        data = await self._once("POST", url, body, timeout or self.timeout)
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            raise AiReplyError("image reply has no data")
+        first = items[0]
+        revised = str(first.get("revised_prompt") or "")
+        b64 = first.get("b64_json")
+        if isinstance(b64, str) and b64:
+            try:
+                raw = base64.b64decode(b64, validate=True)
+            except Exception:
+                raise AiReplyError("invalid image base64 payload") from None
+            if len(raw) > MAX_IMAGE_BYTES or not raw:
+                raise AiReplyError("generated image size out of bounds")
+            return raw, "image/png", revised
+        img_url = first.get("url")
+        if isinstance(img_url, str) and img_url:
+            parts = urlsplit(img_url)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise AiReplyError("invalid generated image URL")
+            raw, ctype = await self._once_bytes(
+                "GET", img_url, None, timeout or self.timeout, MAX_IMAGE_BYTES, headers={}
+            )
+            mime = ctype.split(";", 1)[0].strip().lower() or "image/png"
+            if not mime.startswith("image/"):
+                mime = "image/png"
+            return raw, mime, revised
+        raise AiReplyError("image reply has neither b64_json nor url")
 
 
 async def detect_endpoint(
@@ -274,7 +654,21 @@ async def detect_endpoint(
 
 
 __all__ = [
-    "AiAuthError", "AiConfigError", "AiError", "AiHttpError", "AiRateLimited", "AiReplyError",
-    "AiTimeout", "ChatClient", "DETECT_CANDIDATES", "detect_endpoint", "extract_json",
-    "is_loopback_url", "normalize_base_url",
+    "ANTHROPIC_VERSION",
+    "AiAuthError",
+    "AiConfigError",
+    "AiError",
+    "AiHttpError",
+    "AiRateLimited",
+    "AiReplyError",
+    "AiTimeout",
+    "ChatClient",
+    "DETECT_CANDIDATES",
+    "MAX_IMAGE_BYTES",
+    "detect_endpoint",
+    "extract_json",
+    "is_loopback_url",
+    "normalize_base_url",
+    "strip_emoji",
+    "strip_thinking",
 ]

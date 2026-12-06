@@ -5,7 +5,7 @@ import logging
 import time
 from types import SimpleNamespace
 
-from custom_components.unihome import latency_store
+from custom_components.unihome.core import latency_store
 from custom_components.unihome import runtime as rt_mod
 from custom_components.unihome.const import DOMAIN
 from custom_components.unihome.runtime import HEAVY_PROP_TTL_S, UniHomeRuntime
@@ -33,7 +33,7 @@ async def test_latency_store_round_trip_across_runtime_restart_and_trim(hass, sp
     h1.add(TransportKind.XIAOMIHUB, [dev], state={("1001", 2, 1): True})
     h1.add(TransportKind.MIIO_LAN, [dev], state={("1001", 2, 1): True})
 
-    caplog.set_level(logging.INFO, logger="custom_components.unihome.latency_store")
+    caplog.set_level(logging.INFO, logger="custom_components.unihome.core.latency_store")
     entry1 = await h1.setup(options=opts)
     rt1: UniHomeRuntime = entry1.runtime_data
     router1 = rt1.stack.router

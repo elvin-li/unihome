@@ -10,12 +10,12 @@ from typing import Any
 
 import pytest
 
-from custom_components.unihome.cloud import SNAPSHOT_KEY, TOKEN_KEY, CloudAccountManager
-from custom_components.unihome.import_xh import (
+from custom_components.unihome.core.cloud import SNAPSHOT_KEY, TOKEN_KEY, CloudAccountManager
+from custom_components.unihome.migration.import_xh import (
     DEFAULT_HA_OAUTH_CLIENT_ID,
     discover_xiaomi_home_storage,
 )
-from custom_components.unihome.login_flow import CloudLoginSteps
+from custom_components.unihome.core.login_flow import CloudLoginSteps
 from unihome.core.types import DeviceInfo
 from unihome.transports.cloud import AccountSnapshot, CloudApi, CloudError, OAuthApi, sync_account
 from unihome.transports.cloud.account import default_central_cn
@@ -269,7 +269,7 @@ async def test_import_alongside_active_xiaomi_home_issues_independent_client_id(
         )
 
     # Even if mihome_ca parsing is skipped for fake PEM, stub mijia_root_from clean
-    import custom_components.unihome.import_xh as ixh
+    import custom_components.unihome.migration.import_xh as ixh
     orig_ca = ixh.mijia_root_from
     ixh.mijia_root_from = lambda raw: raw
     try:

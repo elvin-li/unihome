@@ -5,7 +5,6 @@ import asyncio
 import collections
 import contextlib
 import copy
-import dataclasses
 import inspect
 import logging
 import math
@@ -19,16 +18,15 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
 from . import _util
-from . import badge as bdg
-from . import display as disp
-from . import filters as flt
-from . import stack_adapter as sa
-from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, fast_copy, merged_options
+from .core import badge as bdg
+from .core import display as disp
+from .core import filters as flt
+from .core import stack_adapter as sa
+from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, fast_copy, hidden_tabs_from_options, merged_options
 from .entity import EntityManager, UniHomeEntity
-from .latency_store import async_load_seeds, async_save_seeds
-from .redact import scrub
-from .settings import hidden_tabs_from_options
-from .supervisor import ISSUE_LOGIN, Supervisor
+from .core.latency_store import async_load_seeds, async_save_seeds
+from .core.redact import scrub
+from .core.supervisor import ISSUE_LOGIN, Supervisor
 
 HISTORY = 60                 # latency samples kept per path (panel sparkline)
 SAMPLE_S = 10.0              # how often a latency sample is taken while the panel is open
@@ -71,7 +69,7 @@ class _DidUnsub:
 class _EntUnsub:
     __slots__ = ("_listeners", "_ent")
 
-    def __init__(self, listeners: dict[str, list[Any]], ent: Any) -> None:
+    def __init__(self, listeners: dict[str, tuple[Any, ...]], ent: Any) -> None:
         self._listeners = listeners
         self._ent = ent
 
@@ -81,10 +79,13 @@ class _EntUnsub:
         if not cur:
             return
         try:
-            cur.remove(self._ent)
+            idx = cur.index(self._ent)
         except ValueError:
             return
-        if not cur:
+        nxt = cur[:idx] + cur[idx + 1:]
+        if nxt:
+            self._listeners[did] = nxt
+        else:
             self._listeners.pop(did, None)
 
 class LogBuffer(logging.Handler):
@@ -138,7 +139,7 @@ class UniHomeRuntime:
         self.hub.refresh_filter = self._active_refresh_keys
         self.account = account
         if wizard is None:
-            from .wizard import RootWizard
+            from .core.wizard import RootWizard
 
             wizard = RootWizard(lambda: list(self.hub.devices.values()))
         self.wizard = wizard
@@ -161,6 +162,7 @@ class UniHomeRuntime:
         self.started = time.time()
         self._listeners: dict[str, tuple[DeviceCb, ...]] = {}
         self._ent_listeners: dict[str, list[Any]] = {}
+        self._enable_refresh_handles: dict[str, asyncio.TimerHandle] = {}
         self._pending_props: dict[str, Any] = {}
         self._prop_notify_scheduled = False
         self._unsubs: list[Callable[[], None]] = []
@@ -201,22 +203,37 @@ class UniHomeRuntime:
         set_ble_cb = getattr(self.esphome, "set_ble_adv_callback", None)
         if callable(ingest) and callable(set_ble_cb):
             set_ble_cb(ingest)
-        from .esphome_bridge import EspHomeHaBridge
-
-        self.esphome_bridge = EspHomeHaBridge(self)
-        from .sgcc_hub import SgccHub
+        self._esphome_bridge: Any = None
+        from .ecosystems.sgcc_hub import SgccHub
 
         self.sgcc = SgccHub(hass, self)
         from unihome.core.customizes.store import set_user_customizes
 
         set_user_customizes(self.option("customizes") or {})
-        from .device_notices import DeviceNotices
+        from .core.device_notices import DeviceNotices
 
         self.notices = DeviceNotices(self)        # device added / removed notices
 
     @property
+    def esphome_bridge(self) -> Any:
+        if self._esphome_bridge is None:
+            from .bridges.esphome import EspHomeHaBridge
+
+            self._esphome_bridge = EspHomeHaBridge(self)
+        return self._esphome_bridge
+
+    @esphome_bridge.setter
+    def esphome_bridge(self, value: Any) -> None:
+        self._esphome_bridge = value
+
+    @property
     def options(self) -> dict[str, Any]:
-        return merged_options(dict(self.entry.options))
+        raw = self.entry.options
+        if self._opt_merged is None or self._opt_raw is None or raw != self._opt_raw:
+            self._opt_src = raw
+            self._opt_raw = fast_copy(dict(raw))
+            self._opt_merged = merged_options(self._opt_raw)
+        return fast_copy(self._opt_merged)
 
     # ``merged_options`` copies defaults; ``option()`` caches one merged view and
     # avoids full-dict equality when the underlying options mapping object hasn't changed,
@@ -232,7 +249,7 @@ class UniHomeRuntime:
     _reg_idx_src: Any = None
     _reg_idx_fp: tuple[int, Any] = (-1, None)
     _did_to_dev_id: dict[str, str] | None = None
-    _ent_listeners: dict[str, list[Any]] | None = None
+    _ent_listeners: dict[str, tuple[Any, ...]] | None = None
     _cloud_stat_handle: asyncio.TimerHandle | None = None
     _cloud_stats: dict[str, dict[str, Any]] | None = None
     _cloud_stat_specs: dict[str, tuple[str, str, float]] | None = None
@@ -289,6 +306,7 @@ class UniHomeRuntime:
         if callable(listen):
             self._unsubs.append(listen("device_registry_updated", self._on_ha_reg_updated))
             self._unsubs.append(listen("area_registry_updated", self._on_ha_reg_updated))
+            self._unsubs.append(listen("entity_registry_updated", self._on_entity_reg_updated))
         for name in ("unihome", "custom_components.unihome"):
             logging.getLogger(name).addHandler(self.logs)
         if self.account is not None:
@@ -825,6 +843,11 @@ class UniHomeRuntime:
         if getattr(self, "_cloud_stat_handle", None) is not None:
             self._cloud_stat_handle.cancel()
             self._cloud_stat_handle = None
+        er_handles = getattr(self, "_enable_refresh_handles", None)
+        if er_handles:
+            for handle in er_handles.values():
+                handle.cancel()
+            er_handles.clear()
         poll_task, self._poll_task = self._poll_task, None
         if poll_task is not None and not poll_task.done():
             poll_task.cancel()
@@ -848,7 +871,8 @@ class UniHomeRuntime:
         except Exception:
             _LOG.debug("device notices did not stop cleanly")
         try:
-            self.esphome_bridge.close()
+            if self._esphome_bridge is not None:
+                self._esphome_bridge.close()
         except Exception:
             _LOG.debug("esphome bridge did not close cleanly")
         try:
@@ -1463,28 +1487,32 @@ class UniHomeRuntime:
         diag_text_props: set[tuple[int, int]] = set()
         if descs:
             reg = self._ent_reg_lookup()
+            resolve_state = getattr(mgr, "resolved_entity_state", None)
             wanted: set[tuple[int, int]] = set()
             for d in descs:
                 props = getattr(d, "props", None)
                 if not props:
                     continue
                 is_diag_text = self._is_diagnostic_text_desc(d)
-                is_disabled = bool(getattr(d, "disabled", False))
-                if not is_diag_text and is_disabled:
-                    continue
                 d_refs = [(int(ref.siid), int(ref.piid)) for ref in props.values()]
                 if is_diag_text:
                     diag_text_props.update(d_refs)
+                opts = getattr(d, "options", None) or {}
+                platform = "sensor" if opts.get("binary_text") else sa.kind_str(d.platform)
+                if callable(resolve_state):
+                    _eid, is_disabled = resolve_state(did, d, platform, reg)
+                else:
+                    is_disabled = bool(getattr(d, "disabled", False))
+                    if reg is not None:
+                        try:
+                            eid = reg.async_get_entity_id(platform, DOMAIN, f"{did}_{d.key}")
+                            re_entry = reg.async_get(eid) if eid else None
+                            if re_entry is not None:
+                                is_disabled = getattr(re_entry, "disabled_by", None) is not None
+                        except Exception:
+                            pass
                 if is_disabled:
                     continue
-                if reg is not None:
-                    try:
-                        eid = reg.async_get_entity_id(sa.kind_str(d.platform), DOMAIN, f"{did}_{d.key}")
-                        re_entry = reg.async_get(eid) if eid else None
-                        if re_entry is not None and getattr(re_entry, "disabled_by", None) is not None:
-                            continue
-                    except Exception:
-                        pass
                 wanted.update(d_refs)
             filtered = [k for k in keys if (k.siid, k.piid) in wanted] or list(keys)
         else:
@@ -1691,11 +1719,7 @@ class UniHomeRuntime:
         if ent_listeners is None:
             ent_listeners = self._ent_listeners = {}
         did = ent.did
-        bucket = ent_listeners.get(did)
-        if bucket is None:
-            ent_listeners[did] = [ent]
-        else:
-            bucket.append(ent)
+        ent_listeners[did] = (*ent_listeners.get(did, ()), ent)
         return _EntUnsub(ent_listeners, ent)
 
     def _notify(self, did: str, kind: str, payload: Any) -> None:
@@ -1714,7 +1738,7 @@ class UniHomeRuntime:
                         except Exception:
                             _LOG.exception("entity update failed for %s", did)
                 elif is_prop:
-                    for ent in tuple(ecbs):
+                    for ent in ecbs:
                         if type(ent)._on_push is _BASE_ENTITY_ON_PUSH and payload not in ent._refs:
                             continue
                         try:
@@ -1722,7 +1746,7 @@ class UniHomeRuntime:
                         except Exception:
                             _LOG.exception("entity update failed for %s", did)
                 else:
-                    for ent in tuple(ecbs):
+                    for ent in ecbs:
                         try:
                             ent._on_push(kind, payload)
                         except Exception:
@@ -2112,7 +2136,7 @@ class UniHomeRuntime:
             gateways.append({"host": g_host, "name": g.get("model_class") or g_host,
                              "model": model, "rooted": True, "state": r.get("state") or "idle",
                              "devices": r.get("devices")})
-        from . import aqara as aqara_mod
+        from .ecosystems import aqara as aqara_mod
 
         platforms = list(getattr(self.stack, "platforms", None) or [])
         aqara = aqara_mod.hub_rows(opts, platforms)
@@ -2194,6 +2218,81 @@ class UniHomeRuntime:
     @callback
     def _on_ha_reg_updated(self, _ev: Any = None) -> None:
         self._did_to_dev_id = None
+
+    def _resolve_did_for_reg_entry(self, reg_entry: Any) -> str | None:
+        uid = str(getattr(reg_entry, "unique_id", "") or "")
+        mgr = getattr(self, "manager", None)
+        if uid and mgr is not None:
+            ent = (getattr(mgr, "objects", None) or {}).get(uid)
+            ent_did = getattr(ent, "did", None)
+            if isinstance(ent_did, str) and ent_did:
+                return ent_did
+            descs = getattr(mgr, "descs", None) or {}
+            best_did: str | None = None
+            for cand in descs:
+                if uid.startswith(f"{cand}_") and (best_did is None or len(cand) > len(best_did)):
+                    best_did = cand
+            if best_did is not None:
+                return best_did
+        dev_id = getattr(reg_entry, "device_id", None)
+        if dev_id:
+            dev_reg, _ = self._reg_lookups()
+            if dev_reg is not None and callable(getattr(dev_reg, "async_get", None)):
+                ha_dev = dev_reg.async_get(dev_id)
+                for ident in getattr(ha_dev, "identifiers", ()) or ():
+                    if isinstance(ident, tuple) and len(ident) == 2 and ident[0] == DOMAIN:
+                        return str(ident[1])
+        return None
+
+    async def _async_refresh_enabled_device(self, did: str) -> None:
+        if getattr(self, "_stopped", False) or did in self.excluded:
+            return
+        try:
+            await self.hub.refresh(did)
+        except Exception as err:
+            _LOG.debug("post-enable refresh of %s failed: %s", did, type(err).__name__)
+        else:
+            self._notify(did, "prop", None)
+
+    @callback
+    def _on_entity_reg_updated(self, ev: Any = None) -> None:
+        if getattr(self, "_stopped", False):
+            return
+        data = getattr(ev, "data", None)
+        if not isinstance(data, Mapping) or data.get("action") != "update":
+            return
+        changes = data.get("changes")
+        if not isinstance(changes, Mapping) or "disabled_by" not in changes:
+            return
+        entity_id = data.get("entity_id")
+        if not entity_id:
+            return
+        reg = self._ent_reg_lookup()
+        reg_entry = reg.async_get(entity_id) if reg is not None else None
+        if reg_entry is None or getattr(reg_entry, "platform", None) != DOMAIN:
+            return
+        did = self._resolve_did_for_reg_entry(reg_entry)
+        if not did or did in self.excluded:
+            return
+        loop = getattr(getattr(self, "hass", None), "loop", None)
+        if getattr(self, "_panel_subs", None) and loop is not None:
+            self._dirty.add(did)
+            if self._flush_handle is None:
+                self._flush_handle = loop.call_later(PUSH_COALESCE_S, self._flush_panel)
+        if getattr(reg_entry, "disabled_by", None) is None:
+            handles = getattr(self, "_enable_refresh_handles", None)
+            if handles is None:
+                handles = self._enable_refresh_handles = {}
+            prev = handles.pop(did, None)
+            if prev is not None:
+                prev.cancel()
+            if loop is not None and callable(getattr(loop, "call_later", None)):
+                def _fire() -> None:
+                    handles.pop(did, None)
+                    self._spawn(self._async_refresh_enabled_device(did))
+                handles[did] = loop.call_later(0.5, _fire)
+            else:
+                self._spawn(self._async_refresh_enabled_device(did))
 
     def _invalidate_reg_cache(self) -> None:
         self._did_to_dev_id = None
@@ -2695,31 +2794,8 @@ class UniHomeRuntime:
                     parent_entry = self.async_register_device(parent, _seen=seen)
         return getattr(parent_entry, "id", None)
 
-    @staticmethod
-    def _supports_via_device_id(dr_mod: Any, dev_reg: Any = None) -> bool:
-        """True when HA's DeviceRegistry/DeviceInfo supports ``via_device_id`` (>= 2026.8)."""
-        if dev_reg is not None:
-            get_or_create = getattr(dev_reg, "async_get_or_create", None)
-            if callable(get_or_create) and not _util.accepts_kw(get_or_create, "via_device_id"):
-                return False
-        dinfo = getattr(dr_mod, "DeviceInfo", None)
-        if dinfo is not None and dataclasses.is_dataclass(dinfo):
-            return any(f.name == "via_device_id" for f in dataclasses.fields(dinfo))
-        keys = getattr(dr_mod, "DEVICE_INFO_KEYS", None)
-        if keys is not None:
-            return "via_device_id" in keys
-        if dinfo is None:
-            return True
-        opt_keys = getattr(dinfo, "__optional_keys__", None)
-        req_keys = getattr(dinfo, "__required_keys__", None)
-        if opt_keys is not None or req_keys is not None:
-            return "via_device_id" in ((opt_keys or frozenset()) | (req_keys or frozenset()))
-        return _util.accepts_kw(dinfo, "via_device_id")
-
     def _device_info_kwargs(self, info: Any, _seen: set[str] | None = None) -> dict[str, Any]:
         """Build kwargs for HA's ``DeviceInfo`` and ``async_get_or_create``."""
-        from homeassistant.helpers import device_registry as dr
-
         raw_mfg = (getattr(info, "extra", None) or {}).get("manufacturer")
         mfg = str(raw_mfg).strip() if raw_mfg and str(raw_mfg).strip() else manufacturer(info.model)
         pname = self.product_name(info.model)
@@ -2739,11 +2815,7 @@ class UniHomeRuntime:
             kw["suggested_area"] = room
         via_id = self._parent_device_id(info, _seen=_seen)
         if via_id:
-            dev_reg = dr.async_get(self.hass) if getattr(self, "hass", None) is not None else None
-            if self._supports_via_device_id(dr, dev_reg):
-                kw["via_device_id"] = via_id
-            elif getattr(info, "parent_did", None):
-                kw["via_device"] = (DOMAIN, info.parent_did)
+            kw["via_device_id"] = via_id
         return kw
 
     def device_info(self, info: Any, _seen: set[str] | None = None) -> Any:
@@ -2854,9 +2926,6 @@ class UniHomeRuntime:
                     if isinstance(dev_info_cache, dict):
                         dev_info_cache.pop(child.did, None)
         return dev
-
-    async def async_sync_area(self, info: Any) -> None:
-        self.async_register_device(info)
 
 
 def _host_of(t: Any) -> str:

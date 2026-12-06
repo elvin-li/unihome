@@ -111,7 +111,9 @@ def test_is_cloud_watchable_did_accepts_real_xiaomi_dids(did: str) -> None:
         "1001+",
         "+",
         "#",
-        "1001#sub",
+        "#bad",
+        "1001#",
+        "1001##sub",
     ],
 )
 def test_is_cloud_watchable_did_rejects_synthetic_and_invalid_dids(did: str) -> None:
@@ -132,7 +134,7 @@ async def test_initial_dids_and_watch_skip_synthetic_dids() -> None:
             "haier:ac1",
             "1001/bad",
             "1001+bad",
-            "1001#bad",
+            "1001##bad",
             "   ",
             "blt.3.xyz",
             "1001",
@@ -152,7 +154,7 @@ async def test_initial_dids_and_watch_skip_synthetic_dids() -> None:
         "haier:999",
         "bad/did",
         "bad+did",
-        "bad#did",
+        "bad#",
         " bad ",
         "",
     ])

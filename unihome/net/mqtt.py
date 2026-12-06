@@ -103,6 +103,8 @@ def is_auth_tls_error(exc: BaseException) -> bool:
 def encode_remaining_length(n: int) -> bytes:
     if n < 0 or n > MAX_REMAINING:
         raise MqttEncodeError("remaining length out of range")
+    if n < 128:
+        return bytes((n,))
     out = bytearray()
     while True:
         byte, n = n % 128, n // 128
@@ -197,12 +199,15 @@ def build_ack(kind: int, packet_id: int) -> bytes:
 
 
 def build_subscribe(packet_id: int, filters: list[tuple[str, int]], version: int = 4) -> bytes:
-    body = struct.pack(">H", packet_id) + (NO_PROPS if version == 5 else b"")
+    parts = [struct.pack(">H", packet_id)]
+    if version == 5:
+        parts.append(NO_PROPS)
     for tf, qos in filters:
         if not tf:
             raise ValueError("empty topic filter")
-        body += mqtt_string(tf) + bytes((qos,))
-    return packet(SUBSCRIBE | 0x02, body)
+        parts.append(mqtt_string(tf))
+        parts.append(bytes((qos,)))
+    return packet(SUBSCRIBE | 0x02, b"".join(parts))
 
 
 def build_unsubscribe(packet_id: int, filters: list[str], version: int = 4) -> bytes:
@@ -373,6 +378,39 @@ async def call_maybe_async(
 MessageHandler = Callable[[Publish], Any]
 
 
+def _cleanup_transport_fds(writer: asyncio.StreamWriter | None) -> None:
+    """Detach registered reader/writer FDs if both socket FD and event loop are still open."""
+    if writer is None:
+        return
+    sock = None
+    with contextlib.suppress(Exception):
+        sock = writer.get_extra_info("socket")
+    if sock is None:
+        return
+    fileno_fn = getattr(sock, "fileno", None)
+    if not callable(fileno_fn):
+        return
+    try:
+        fd = fileno_fn()
+    except (OSError, ValueError, AttributeError):
+        return
+    if not isinstance(fd, int) or fd < 0:
+        return
+    loop = getattr(writer, "_loop", None)
+    if loop is None:
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+    if loop is None:
+        return
+    try:
+        if loop.is_closed():
+            return
+        loop.remove_reader(fd)
+        loop.remove_writer(fd)
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
 class MqttSession:
     """One MQTT link.
 
@@ -530,7 +568,14 @@ class MqttSession:
         self._fail_pending(None)
         self._rx_qos2.clear()
         w, self.writer, self.reader = self.writer, None, None
-        await safe_close_writer(w, timeout=1.0)
+        if w is not None:
+            loop = getattr(w, "_loop", None)
+            if loop is not None and getattr(loop, "is_closed", lambda: False)():
+                with contextlib.suppress(Exception):
+                    w.close()
+                return
+            await safe_close_writer(w, timeout=1.0)
+            _cleanup_transport_fds(w)
 
     def _lost(self, exc: BaseException | None) -> None:
         """The link died under us: fail waiters, stop pinging, tell the owner once."""
@@ -547,6 +592,7 @@ class MqttSession:
         if w is not None:
             with contextlib.suppress(Exception):  # pragma: no cover - transport already gone
                 w.close()
+            _cleanup_transport_fds(w)
         if self.on_close is not None:
             try:
                 self.on_close(exc)
@@ -808,6 +854,7 @@ class MqttClient:
         self._connected = asyncio.Event()
         self._stopping = False
         self._run_task: asyncio.Task | None = None
+        self._connect_task: asyncio.Task[None] | None = None
         self._pid = 0
         self._acks: dict[int, asyncio.Future] = {}        # QoS 1 publishes awaiting PUBACK
         self._inflight: dict[int, tuple[str, bytes, bool]] = {}
@@ -853,9 +900,9 @@ class MqttClient:
         if s is not None:
             await s.close(send_disconnect=self.connected)
         self._connected.clear()
-        if self._run_task:
-            await cancel_tasks((self._run_task,), exclude_current=False)
-            self._run_task = None
+        await cancel_tasks((self._connect_task, self._run_task), exclude_current=False)
+        self._connect_task = None
+        self._run_task = None
         for fut in self._acks.values():
             if not fut.done():
                 fut.set_exception(MqttError("client stopped"))
@@ -975,11 +1022,34 @@ class MqttClient:
         return self._username, self._password
 
     async def _connect_once(self) -> None:
+        """Open a single MQTT session, coalescing concurrent connect/reconnect attempts."""
+        if self._connect_task is not None and not self._connect_task.done():
+            await asyncio.shield(self._connect_task)
+            return
+        task = asyncio.create_task(self._do_connect_once(), name=f"{self.name}-connect")
+        self._connect_task = task
+        try:
+            await task
+        finally:
+            if self._connect_task is task:
+                self._connect_task = None
+
+    async def _do_connect_once(self) -> None:
+        if self._stopping:
+            raise MqttError("client stopping")
+        if self.session is not None:
+            if self.session.connected:
+                return
+            await self.session.close(send_disconnect=False)
+            self.session = None
         user, pw = await self._creds()
         s = self._new_session()
         await s.open(self.host, self.port, ssl=self._ssl,
                      server_hostname=self._server_hostname or self.host,
                      timeout=self.connect_timeout, username=user, password=pw)
+        if self._stopping:
+            await s.close(send_disconnect=False)
+            raise MqttError("client stopping")
         self.session = s
 
     async def _after_connect(self) -> None:

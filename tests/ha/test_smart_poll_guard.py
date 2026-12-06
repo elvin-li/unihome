@@ -8,7 +8,7 @@ import pytest
 
 from custom_components.unihome import const as C
 from custom_components.unihome import runtime as rt_mod
-from custom_components.unihome import settings as S
+from custom_components.unihome.core import settings as S
 from custom_components.unihome.runtime import LOCAL_KINDS, UniHomeRuntime
 from unihome.core.types import TransportKind
 

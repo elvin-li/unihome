@@ -255,7 +255,7 @@ async def test_local_exec_runner_native_miio_udp_loopback(mgr, monkeypatch):
 
 
 async def test_wizard_detect_and_attach_existing_rooted_gateway():
-    from custom_components.unihome.wizard import RootWizard, WizardError
+    from custom_components.unihome.core.wizard import RootWizard, WizardError
 
     wiz_ok = RootWizard(
         lambda: [DeviceInfo(did="gw1", model="lumi.gateway.mgl03", ip="10.0.0.20")],

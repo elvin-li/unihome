@@ -53,7 +53,7 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from custom_components.unihome import stack_adapter  # noqa: E402
+from custom_components.unihome.core import stack_adapter  # noqa: E402
 from tests.gwroot.conftest import FakeMqttClient  # noqa: E402
 from tests.miio.fake_device import FAKE_TOKEN, FakeDevice  # noqa: E402
 

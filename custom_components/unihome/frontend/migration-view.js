@@ -1,5 +1,5 @@
 // Lazy-loaded migration and rollback assistant view.
-import { esc as _esc } from "./i18n.js";
+import { busyCall, esc as _esc, isZhLang, lazyDraft, swRow } from "./view-utils.js";
 
 const SOURCES = [
   "xiaomi_home",
@@ -25,9 +25,6 @@ const L = {
     cross: "跨域变更提示",
     unmatched: "未匹配实体",
     refs: "自动化/脚本/看板引用",
-    refs_ok: "保留原实体 ID 无需修改",
-    refs_warn: "需手动检查",
-    opts_title: "迁移选项",
     opt_backup: "迁移前自动创建 SHA-256 校验备份",
     opt_rename: "原样保留原实体 ID（推荐）",
     opt_meta: "复制自定义名称、图标、区域、别名、标签与选项",
@@ -54,7 +51,6 @@ const L = {
     valid: "校验通过",
     invalid: "校验失败",
     preserved: "已保留",
-    warning: "需核对",
     needs_manual: "需手动更新",
     unscanned: "未扫描文件",
     conflicts_title: "命名冲突（第三方实体保持未动）",
@@ -75,9 +71,6 @@ const L = {
     cross: "Cross-domain",
     unmatched: "Unmatched",
     refs: "Automation / Dashboard refs",
-    refs_ok: "preserved cleanly",
-    refs_warn: "needs review",
-    opts_title: "Migration Options",
     opt_backup: "Create SHA-256 verified backup first",
     opt_rename: "Preserve original entity_ids (recommended)",
     opt_meta: "Copy custom names, icons, areas, aliases, labels & options",
@@ -102,7 +95,6 @@ const L = {
     valid: "SHA-256 OK",
     invalid: "Checksum invalid",
     preserved: "Preserved",
-    warning: "Review",
     needs_manual: "Manual update",
     unscanned: "Unscanned files",
     conflicts_title: "Entity conflicts (third-party entities untouched)",
@@ -114,7 +106,7 @@ const L = {
 };
 
 function loc(lang) {
-  return lang && lang.startsWith("zh") ? L.zh : L.en;
+  return isZhLang(lang) ? L.zh : L.en;
 }
 
 function boolOpt(draft, key, fallback) {
@@ -360,7 +352,7 @@ function renderBackups(backups, d, busy, s, icon, esc) {
 
 export function render({ data, busy, esc = _esc, icon, lang, draft }) {
   const s = loc(lang);
-  const isZh = !!(lang && lang.startsWith("zh"));
+  const isZh = isZhLang(lang);
   const st = data || {};
   const d = draft || {};
   const plan = st.plan || null;
@@ -402,7 +394,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
       ["copy_metadata", optMeta, s.opt_meta],
       ["disable_source_entities", optDisEnt, s.opt_disable_ent],
       ["disable_source_entries", optDisEntry, s.opt_disable_entry],
-    ].map(([k, on, lbl]) => `<label class="tog-row"><input type="checkbox" class="sw" data-bind="lazy.migration.${k}" ${on ? "checked" : ""}><span>${esc(lbl)}</span></label>`).join("")}
+    ].map(([k, on, lbl]) => swRow(`data-bind="lazy.migration.${k}"`, on, lbl, esc)).join("")}
   </div>
   <div class="form-grid" style="margin-bottom:12px">
     <label class="field span2"><span>${esc(s.tag)}</span><input data-bind="lazy.migration.tag" value="${esc(d.tag || "")}" placeholder="${esc(s.tag_ph)}"></label>
@@ -436,7 +428,7 @@ function downloadJson(filename, obj) {
 
 export async function handleAction({ fn, ds, panel, WS }) {
   const s = panel._s;
-  const d = ((s.lazyDraft = s.lazyDraft || {}).migration = s.lazyDraft.migration || {});
+  const d = lazyDraft(panel, "migration");
   const cur = (s.migration = s.migration || {});
   const sources = Array.isArray(d.sources) && d.sources.length ? d.sources : null;
 
@@ -473,24 +465,15 @@ export async function handleAction({ fn, ds, panel, WS }) {
   };
 
   if (fn === "scan") {
-    if (panel._busy.has("migration_scan")) return;
-    panel._busy.add("migration_scan");
-    panel._render();
-    try {
+    return busyCall(panel, "migration_scan", async () => {
       cur.plan = await panel._ws(wsCmd(WS, "MIGRATION_SCAN", "unihome/migration_scan"), { sources });
       cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
       cur.dry_run = null;
-    } finally {
-      panel._busy.delete("migration_scan");
-    }
-    return panel._render();
+    });
   }
 
   if (fn === "backup") {
-    if (panel._busy.has("migration_apply")) return;
-    panel._busy.add("migration_apply");
-    panel._render();
-    try {
+    return busyCall(panel, "migration_apply", async () => {
       await panel._ws(wsCmd(WS, "MIGRATION_BACKUP", "unihome/migration_backup"), {
         plan: activePlan,
         tag: optionsPayload.tag,
@@ -498,17 +481,11 @@ export async function handleAction({ fn, ds, panel, WS }) {
       });
       cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
       panel._toast(panel.t ? panel.t.saved : "Saved");
-    } finally {
-      panel._busy.delete("migration_apply");
-    }
-    return panel._render();
+    });
   }
 
   if (fn === "dry_run" || fn === "apply") {
-    if (panel._busy.has("migration_apply")) return;
-    panel._busy.add("migration_apply");
-    panel._render();
-    try {
+    return busyCall(panel, "migration_apply", async () => {
       const res = await panel._ws(wsCmd(WS, "MIGRATION_APPLY", "unihome/migration_apply"), {
         ...optionsPayload,
         plan: activePlan,
@@ -523,60 +500,49 @@ export async function handleAction({ fn, ds, panel, WS }) {
         cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
         panel._toast(panel.t ? panel.t.saved : "Applied");
       }
-    } finally {
-      panel._busy.delete("migration_apply");
-    }
-    return panel._render();
+    });
   }
 
   if (fn === "restore") {
     const id = ds.id;
-    if (!id || panel._busy.has("migration_restore")) return;
-    panel._busy.add("migration_restore");
-    panel._render();
-    try {
+    if (!id) return;
+    return busyCall(panel, "migration_restore", async () => {
       cur.last_restore = await panel._ws(wsCmd(WS, "MIGRATION_RESTORE", "unihome/migration_restore"), { backup_id: id });
       cur.dry_run = null;
       cur.plan = await panel._ws(wsCmd(WS, "MIGRATION_SCAN", "unihome/migration_scan"), { sources });
       cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
       panel._toast(panel.t ? panel.t.saved : "Restored");
-    } finally {
-      panel._busy.delete("migration_restore");
-    }
-    return panel._render();
+    });
   }
 
   if (fn === "export") {
     const id = ds.id;
     if (!id) return;
-    const payload = await panel._ws(wsCmd(WS, "MIGRATION_EXPORT", "unihome/migration_export"), { backup_id: id });
-    if (payload) downloadJson(`${id}.json`, payload);
-    return;
+    return busyCall(panel, "migration_export", async () => {
+      const payload = await panel._ws(wsCmd(WS, "MIGRATION_EXPORT", "unihome/migration_export"), { backup_id: id });
+      if (payload) downloadJson(`${id}.json`, payload);
+    });
   }
 
   if (fn === "delete") {
     const id = ds.id;
     if (!id) return;
-    const s = loc(panel._effLang ? panel._effLang() : panel.lang);
-    if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(s.delete_confirm)) return;
-    await panel._ws(wsCmd(WS, "MIGRATION_DELETE", "unihome/migration_delete"), { backup_id: id });
-    cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
-    return panel._render();
+    const locStr = loc(panel._effLang ? panel._effLang() : panel.lang);
+    if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(locStr.delete_confirm)) return;
+    return busyCall(panel, "migration_delete", async () => {
+      await panel._ws(wsCmd(WS, "MIGRATION_DELETE", "unihome/migration_delete"), { backup_id: id });
+      cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
+    });
   }
 
   if (fn === "import") {
     const raw = (d.import_json || "").trim();
     if (!raw) return;
-    panel._busy.add("migration_import");
-    panel._render();
-    try {
+    return busyCall(panel, "migration_import", async () => {
       await panel._ws(wsCmd(WS, "MIGRATION_IMPORT", "unihome/migration_import"), { data: raw });
       delete d.import_json;
       cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
       panel._toast(panel.t ? panel.t.saved : "Imported");
-    } finally {
-      panel._busy.delete("migration_import");
-    }
-    return panel._render();
+    });
   }
 }

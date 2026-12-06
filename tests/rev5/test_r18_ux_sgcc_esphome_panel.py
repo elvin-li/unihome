@@ -20,10 +20,9 @@ from homeassistant.helpers import device_registry as dr  # noqa: E402
 
 from custom_components.unihome import scene as scene_mod  # noqa: E402
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.esphome_bridge import EspHomeHaBridge  # noqa: E402
-from custom_components.unihome.runtime import UniHomeRuntime  # noqa: E402
-from custom_components.unihome.sgcc_hub import SgccHub  # noqa: E402
-from custom_components.unihome.sgcc_sensor import async_setup_sgcc_sensors  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge  # noqa: E402
+from custom_components.unihome.ecosystems.sgcc_hub import SgccHub  # noqa: E402
+from custom_components.unihome.ecosystems.sgcc_sensor import async_setup_sgcc_sensors  # noqa: E402
 from tests.ha.conftest import harness, hass, light_info, spec_loader  # noqa: E402,F401
 from unihome.core.types import DeviceInfo, TransportKind  # noqa: E402
 
@@ -273,7 +272,6 @@ async def test_issue61_strict_dataclass_device_info_never_uses_dict_access(hass,
     monkeypatch.setattr(dr, "DeviceInfo", _StrictDeviceInfo)
     monkeypatch.setattr(scene_mod, "DeviceInfo", _StrictDeviceInfo)
     monkeypatch.delattr(dr, "DEVICE_INFO_KEYS", raising=False)
-    assert UniHomeRuntime._supports_via_device_id(dr) is True
 
     parent = DeviceInfo(did="gw1", model="lumi.gateway.v1", name="Gateway", protocol="zigbee")
     child = DeviceInfo(did="child1", model="fake.light.v1", name="Child", parent_did="gw1", protocol="zigbee")

@@ -1,5 +1,6 @@
-from custom_components.unihome import cloud, services
-from custom_components.unihome.redact import MASK, REDACTED, mask_middle, scrub
+from custom_components.unihome.core import cloud
+from custom_components.unihome import services
+from custom_components.unihome.core.redact import MASK, REDACTED, mask_middle, scrub
 
 
 def test_scrub_and_masks_keep_their_output():

@@ -16,8 +16,8 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from custom_components.unihome import aqara as aqara_glue  # noqa: E402
-from custom_components.unihome import xiaoai_bridge as xiaoai_glue  # noqa: E402
+from custom_components.unihome.ecosystems import aqara as aqara_glue  # noqa: E402
+from custom_components.unihome.bridges import xiaoai as xiaoai_glue  # noqa: E402
 from tests.central.dnsbuild import FakeBrowser, profile, response  # noqa: E402
 from tests.central.fakes import FakeHub, Pki  # noqa: E402
 from tests.miio.fake_device import FAKE_TOKEN, FakeDevice  # noqa: E402

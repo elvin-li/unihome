@@ -17,9 +17,9 @@ for _p in (str(ROOT / "tests" / "ha" / "stubs"), str(ROOT)):
         sys.path.insert(0, _p)
 
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.eco_config import PROTOCOL_IDS  # noqa: E402
-from custom_components.unihome.eco_payload import build_ecosystems_payload  # noqa: E402
-from custom_components.unihome.esphome_bridge import EspHomeHaBridge  # noqa: E402
+from custom_components.unihome.ecosystems.config import PROTOCOL_IDS  # noqa: E402
+from custom_components.unihome.ecosystems.payload import build_ecosystems_payload  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge  # noqa: E402
 from homeassistant.helpers import device_registry as dr  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from tests.ha.conftest import hass  # noqa: E402,F401
@@ -96,7 +96,7 @@ def test_build_ecosystems_payload_prefers_available_ha_then_live_entities(monkey
         "cameras": [],
     }
     monkeypatch.setattr(
-        "custom_components.unihome.eco_payload._collect_ha_ecosystem_data",
+        "custom_components.unihome.ecosystems.payload._collect_ha_ecosystem_data",
         lambda _h, _c: {
             "groups": fake_groups,
             "ha_entries": {p: [] for p in PROTOCOL_IDS},

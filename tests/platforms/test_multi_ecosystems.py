@@ -9,7 +9,7 @@ import pytest
 
 from custom_components.unihome import ecosystems as eco_mod
 from custom_components.unihome.const import DEFAULT_OPTIONS, DOMAIN, LIVE_KEYS
-from custom_components.unihome.websocket import ws_ecosystem_action
+from custom_components.unihome.ws import ws_ecosystem_action
 from unihome.platforms.esphome import EspHomeManager
 
 

@@ -12,7 +12,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 
-from custom_components.unihome import aqara as aqara_mod
+from custom_components.unihome.ecosystems import aqara as aqara_mod
 from custom_components.unihome.const import DOMAIN
 from tests.ha.conftest import light_info, plug_info
 from tests.helpers import add_numbered_lights_plugs, light_plug_harness
@@ -353,7 +353,7 @@ async def test_hub_cached_value_and_entity_unchanged_push_short_circuit(tmp_path
     assert explain_calls == 0
     for row in dp["devices"]:
         full_ex = orig_rt_explain(row["did"])
-        from custom_components.unihome import badge as bdg
+        from custom_components.unihome.core import badge as bdg
 
         assert row["badge"] == bdg.route_badge(row, full_ex, lang=rt.language)
 

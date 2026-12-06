@@ -1,5 +1,5 @@
 // Lazy-loaded State Grid (95598), CSG, and Energy integration view.
-import { esc as _esc } from "./i18n.js";
+import { busyCall, esc as _esc, fmtTs, hasValState, isZhLang, lazyDraft, loadingMarkup, openMoreInfo, opt, swRow } from "./view-utils.js";
 
 const L = {
   zh: {
@@ -67,7 +67,6 @@ const L = {
     pwd_saved: "已存",
     acct_more: "电价与实体详情",
     cfg_more: "账号与电价设置",
-    org_tariff: "供电与方案",
   },
   en: {
     title: "Utility Grid & Energy",
@@ -134,7 +133,6 @@ const L = {
     pwd_saved: "Saved",
     acct_more: "Tariff & Entities",
     cfg_more: "Account & Tariff Settings",
-    org_tariff: "Utility & Tariff",
   },
 };
 
@@ -161,7 +159,7 @@ const ENG_CSS = `
 .eng-fold>summary::before{content:"▾";display:inline-block;font-size:11px;line-height:1;transform:rotate(-90deg)}
 .eng-fold[open]>summary::before{transform:rotate(0deg)}
 .eng-fold-body{padding-top:6px;display:grid;gap:6px;min-inline-size:0}
-.eng-page .stat-foot{margin-top:2px;padding-top:6px;font-size:11px;color:var(--uh-sec);overflow-wrap:anywhere;word-break:break-all;line-height:1.45}
+.eng-page .stat-foot{margin-top:2px;padding-top:6px;border-top:1px solid var(--uh-div);font-size:11px;color:var(--uh-sec);overflow-wrap:anywhere;word-break:break-all;line-height:1.45}
 .ha-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;padding-top:8px;border-top:1px solid var(--uh-div)}
 .ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-bdr);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
 .ha-chip:hover{border-color:var(--uh-pri);color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,transparent)}
@@ -203,13 +201,7 @@ const TIER_ZH = {
 };
 
 function loc(lang) {
-  return lang && lang.startsWith("zh") ? L.zh : L.en;
-}
-
-function fmtTs(ts, neverLabel = "–") {
-  if (!ts) return neverLabel;
-  const d = new Date(ts * 1000);
-  return isNaN(d) ? neverLabel : d.toLocaleString(undefined, { hour12: false });
+  return isZhLang(lang) ? L.zh : L.en;
 }
 
 export function fmtTariff(v, isZh) {
@@ -256,10 +248,10 @@ const SGCC_TARIFFS = [
   ["fj_resident_tou", "t_res"], ["fj_ev_tou", "t_ev"], ["gd_resident_summer", "t_gd_s"], ["gd_resident_winter", "t_gd_w"],
 ];
 
-function findSgccSensors(haStates, a, singleAcct) {
+function findSgccSensors(haStates, a, singleAcct, eids) {
   if (!haStates || typeof haStates !== "object") return [];
   const tokens = acctTokens(a);
-  const eids = Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort();
+  const sensorEids = eids || Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort();
   const body = (eid) => eid.slice(7).toLowerCase();
   const isSgccLike = (eid, st) => {
     const fn = String(st?.attributes?.friendly_name || "").toLowerCase();
@@ -267,13 +259,13 @@ function findSgccSensors(haStates, a, singleAcct) {
   };
   const matched = [];
   for (const [key, rx, lblKey] of SGCC_SENSORS) {
-    const hitToken = tokens.length ? eids.find((eid) => {
+    const hitToken = tokens.length ? sensorEids.find((eid) => {
       if (!rx.test(body(eid))) return false;
       const hay = `${eid} ${haStates[eid]?.attributes?.friendly_name || ""}`.toLowerCase();
       return tokens.some((tk) => hay.includes(tk));
     }) : null;
     const hitFallback = !hitToken && (singleAcct || !tokens.length)
-      ? eids.find((eid) => rx.test(body(eid)) && isSgccLike(eid, haStates[eid]))
+      ? sensorEids.find((eid) => rx.test(body(eid)) && isSgccLike(eid, haStates[eid]))
       : null;
     const eid = hitToken || hitFallback;
     if (eid) matched.push({ key, eid, lblKey, st: haStates[eid] });
@@ -283,8 +275,8 @@ function findSgccSensors(haStates, a, singleAcct) {
 
 export function render({ data, busy, esc = _esc, icon, lang, draft, states, panel }) {
   const s = loc(lang);
-  const isZh = !!(lang && lang.startsWith("zh"));
-  if (!data) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${esc(s.loading)}</p></div>`;
+  const isZh = isZhLang(lang);
+  if (!data) return loadingMarkup(icon, s.loading, esc);
   const haStates = states || (panel && panel._hass && panel._hass.states) || {};
   const d = draft || {};
   const prov = d.provider !== undefined ? d.provider : (data.provider || "sgcc");
@@ -305,6 +297,9 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   const isFresh = !!(data.last_sync_at && (Date.now() / 1000 - Number(data.last_sync_at)) < (parseInt(fresh, 10) || 8) * 3600);
 
   const acctsList = data.accounts || [];
+  const sensorEids = acctsList.length && haStates && typeof haStates === "object"
+    ? Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort()
+    : [];
   const accts = acctsList.length
     ? `<div class="grid gd">${acctsList.map((a) => {
       const m = a.month || {};
@@ -315,12 +310,11 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
       const tariffTxt = fmtTariff(m.tariff, isZh);
       const meta = [a.org_name || "95598", tariffTxt].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("");
       const statIds = [a.statistic_usage_id, a.statistic_cost_id].filter(Boolean).map((id) => `<code>${esc(id)}</code>`).join(", ");
-      const chips = findSgccSensors(haStates, a, acctsList.length === 1);
+      const chips = findSgccSensors(haStates, a, acctsList.length === 1, sensorEids);
       const chipHtml = chips.length
         ? `<div class="ha-chips" aria-label="${esc(s.ha_sensors)}">${chips.map(({ eid, lblKey, st }) => {
           const raw = st && st.state != null ? String(st.state).trim() : "";
-          const low = raw.toLowerCase();
-          const val = raw && raw !== "–" && low !== "unknown" && low !== "unavailable" ? raw : "";
+          const val = hasValState(raw) ? raw : "";
           const unit = val && st?.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
           return `<button type="button" class="chip ha-chip" data-a="lazy" data-mod="energy" data-fn="more_info" data-eid="${esc(eid)}" title="${esc(eid)}">${icon("flash", 12)}<span>${esc(s[lblKey] || lblKey)}</span>${val ? `<b class="num">${esc(val)}${esc(unit)}</b>` : ""}</button>`;
         }).join("")}</div>`
@@ -354,8 +348,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
     }).join("")}</div>`
     : `<article class="card"><div class="empty" style="padding:28px 16px">${icon("flash", 36)}<p>${esc(s.no_accts)}</p></div></article>`;
 
-  const opt = (v, l, cur) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(l)}</option>`;
-  const tariffSel = (items) => `<label class="field"><span>${esc(s.tariff)}</span><select data-bind="lazy.energy.tariff_override">${items.map(([v, k]) => opt(v, s[k], tariff)).join("")}</select></label>`;
+  const tariffSel = (items) => `<label class="field"><span>${esc(s.tariff)}</span><select data-bind="lazy.energy.tariff_override">${items.map(([v, k]) => opt(v, s[k], tariff === v, false, esc)).join("")}</select></label>`;
   const freshFld = `<label class="field"><span>${esc(s.fresh)}</span><input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}"></label>`;
   const rem = Number(b.remaining ?? 0);
   const bud = Number(b.budget ?? 2);
@@ -395,7 +388,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
     <label class="field"><span>${esc(s.csg_qr_chan)}</span>
       <div class="acts">
         <select style="flex:1" data-bind="lazy.energy.csg_chan">
-          ${[["app", s.csg_qr_app], ["wechat", s.csg_qr_wx], ["alipay", s.csg_qr_ali]].map(([v, l]) => opt(v, l, csgChan)).join("")}
+          ${[["app", s.csg_qr_app], ["wechat", s.csg_qr_wx], ["alipay", s.csg_qr_ali]].map(([v, l]) => opt(v, l, csgChan === v, false, esc)).join("")}
         </select>
         <button type="button" class="btn sm" data-a="lazy" data-mod="energy" data-fn="csg_qr_start" ${isAuthBusy ? "disabled" : ""}>${icon("qrcode", 14)}${esc(s.csg_qr_gen)}</button>
       </div>
@@ -416,9 +409,9 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
     ${tariffSel(SGCC_TARIFFS)}${freshFld}
   </div>`}
   <div class="card-foot">
-    <label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-bind="lazy.energy.enabled" ${enabled ? "checked" : ""}><span>${esc(s.enabled)}</span></label>
+    ${swRow('data-bind="lazy.energy.enabled"', enabled, s.enabled, esc)}
     <span class="sp"></span>
-    <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="save">${icon("check", 15)}${esc(s.save)}</button>
+    <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="save" ${busy && busy.has("sgcc_save") ? "disabled" : ""}>${icon("check", 15)}${esc(s.save)}</button>
   </div>
     </div>
   </details>
@@ -428,13 +421,10 @@ ${accts}</div>`;
 
 export async function handleAction({ fn, ds, panel, WS }) {
   if (fn === "more_info") {
-    if (ds && ds.eid && panel && typeof panel.dispatchEvent === "function") {
-      panel.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: ds.eid }, bubbles: true, composed: true }));
-    }
-    return;
+    return openMoreInfo(panel, ds && ds.eid);
   }
   const s = panel._s;
-  const d = ((s.lazyDraft = s.lazyDraft || {}).energy = s.lazyDraft.energy || {});
+  const d = lazyDraft(panel, "energy");
   const cur = s.energy || {};
   const locStr = loc(panel._effLang && panel._effLang());
   if (fn === "prov") {
@@ -442,27 +432,26 @@ export async function handleAction({ fn, ds, panel, WS }) {
     return panel._render();
   }
   if (fn === "save") {
-    const prov = d.provider !== undefined ? d.provider : (cur.provider || "sgcc");
-    const r = await panel._ws(WS.SGCC_SAVE, {
-      enabled: d.enabled !== undefined ? !!d.enabled : !!cur.enabled,
-      provider: prov,
-      account: d.account !== undefined ? d.account : "",
-      password: d.password !== undefined ? d.password : "",
-      keep_password: !d.password && !!cur.has_password,
-      auth_token: d.auth_token !== undefined ? d.auth_token : "",
-      keep_token: !d.auth_token && !!cur.has_token,
-      tariff_override: d.tariff_override !== undefined ? d.tariff_override : (cur.tariff_override || ""),
-      fresh_hours: parseInt(d.fresh_hours !== undefined ? d.fresh_hours : cur.fresh_hours, 10) || 8,
+    return busyCall(panel, "sgcc_save", async () => {
+      const prov = d.provider !== undefined ? d.provider : (cur.provider || "sgcc");
+      const r = await panel._ws(WS.SGCC_SAVE, {
+        enabled: d.enabled !== undefined ? !!d.enabled : !!cur.enabled,
+        provider: prov,
+        account: d.account !== undefined ? d.account : "",
+        password: d.password !== undefined ? d.password : "",
+        keep_password: !d.password && !!cur.has_password,
+        auth_token: d.auth_token !== undefined ? d.auth_token : "",
+        keep_token: !d.auth_token && !!cur.has_token,
+        tariff_override: d.tariff_override !== undefined ? d.tariff_override : (cur.tariff_override || ""),
+        fresh_hours: parseInt(d.fresh_hours !== undefined ? d.fresh_hours : cur.fresh_hours, 10) || 8,
+      });
+      if (r && r.sgcc) s.energy = r.sgcc;
+      if (s.lazyDraft) delete s.lazyDraft.energy;
+      panel._toast(panel.t.saved);
     });
-    if (r && r.sgcc) s.energy = r.sgcc;
-    if (s.lazyDraft) delete s.lazyDraft.energy;
-    panel._toast(panel.t.saved);
-    return panel._render();
   }
   if (fn === "csg_qr_start" || fn === "csg_qr_poll" || fn === "csg_sms_send" || fn === "csg_sms_login") {
-    panel._busy.add("csg_auth");
-    panel._render();
-    try {
+    return busyCall(panel, "csg_auth", async () => {
       if (fn === "csg_qr_start") {
         d.csg_qr = await panel._ws(WS.CSG_QR_START, { channel: d.csg_chan || "app" });
       } else if (fn === "csg_qr_poll") {
@@ -481,22 +470,13 @@ export async function handleAction({ fn, ds, panel, WS }) {
         delete d.csg_code;
         panel._toast(panel.t.saved);
       }
-    } finally {
-      panel._busy.delete("csg_auth");
-    }
-    return panel._render();
+    });
   }
   if (fn === "sync") {
-    if (panel._busy.has("sgcc_sync")) return;
-    panel._busy.add("sgcc_sync");
-    panel._render();
-    try {
+    return busyCall(panel, "sgcc_sync", async () => {
       const r = await panel._ws(WS.SGCC_SYNC, { force: true });
       if (r && r.status) s.energy = r.status;
       panel._toast(panel.t.saved);
-    } finally {
-      panel._busy.delete("sgcc_sync");
-    }
-    return panel._render();
+    });
   }
 }

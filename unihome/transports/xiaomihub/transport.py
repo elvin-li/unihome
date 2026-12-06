@@ -134,8 +134,6 @@ class XiaomiHubTransport(Transport):
         self._devices_handle: asyncio.TimerHandle | None = None
         self._inflight: dict[tuple[str, int, int], list[_PendingWrite]] = {}
         self._unsub: Any = None
-        self._evidence: asyncio.Event | None = None
-        self._probe_buf: list[tuple[str, bytes, bool]] | None = None
 
     # ---- lifecycle ----------------------------------------------------
     @property

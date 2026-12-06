@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.unihome.badge import locality, normalize_explain, route_badge
+from custom_components.unihome.core.badge import locality, normalize_explain, route_badge
 from tests.ha.conftest import light_info
 from unihome.core.types import DeviceInfo, TransportKind
 

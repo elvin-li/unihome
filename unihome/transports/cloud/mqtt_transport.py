@@ -29,16 +29,22 @@ from unihome.transports.cloud.regions import CloudEndpoints
 _LOG = logging.getLogger(__name__)
 
 _NON_CLOUD_DID_PREFIXES = ("xh_", "gwroot:", "aqara:", "esphome:", "haier:", "miwifi.")
-_INVALID_MQTT_DID_CHARS = frozenset("/+#")
+_INVALID_MQTT_DID_CHARS = frozenset("/+")
 _SPLIT_DID_RE = re.compile(r"\.s\d+$")
 _RC_SESSION_TAKEN_OVER = 0x8E
 
 
 def _is_cloud_watchable_did(did: str) -> bool:
-    """Return True if ``did`` is a real Xiaomi cloud DID safe for MQTT topic filters."""
+    """Return True if ``did`` is a real Xiaomi cloud DID safe for MQTT topic filters.
+
+    Literal ``#`` is allowed only inside non-terminal DIDs (e.g. ``12345#1`` VRF sub-devices),
+    while bare/leading/trailing ``#``, ``##``, ``/``, ``+``, whitespace, and NUL are rejected.
+    """
     if not isinstance(did, str) or not did:
         return False
-    if any(ch.isspace() for ch in did) or any(ch in _INVALID_MQTT_DID_CHARS for ch in did):
+    if "\x00" in did or any(ch.isspace() for ch in did) or any(ch in _INVALID_MQTT_DID_CHARS for ch in did):
+        return False
+    if "#" in did and (did.startswith("#") or did.endswith("#") or "##" in did):
         return False
     if _SPLIT_DID_RE.search(did):
         return False
@@ -90,6 +96,7 @@ class CloudMqttTransport(Transport):
         self._excluded: set[str] = set()
         self._unsub_devices: Callable[[], None] | None = None
         self._watch_tasks: set[asyncio.Task[Any]] = set()
+        self._start_task: asyncio.Task[None] | None = None
         self._need_default_ssl = ssl_context is None and self.endpoints.mqtt_tls
         chunk = client_kw.pop("subscribe_chunk", 16)
         version = client_kw.pop("version", 5)
@@ -193,13 +200,21 @@ class CloudMqttTransport(Transport):
 
     # ---- lifecycle ----
     async def start(self) -> None:
+        if self._start_task is not None and not self._start_task.done():
+            await asyncio.shield(self._start_task)
+            return
         self._stopped = False
+        task = asyncio.create_task(self._start())
+        self._start_task = task
         try:
-            await self._start()
+            await task
         except BaseException:
             # Stop any started client (connect/rx/ping tasks and socket) on failed or cancelled start.
             await finish_cleanup(self.stop())
             raise
+        finally:
+            if self._start_task is task:
+                self._start_task = None
 
     async def _start(self) -> None:
         if self._need_default_ssl and getattr(self.client, "ssl", None) is None:
@@ -225,6 +240,9 @@ class CloudMqttTransport(Transport):
             self._unsub_devices = None
         tasks = list(self._watch_tasks)
         self._watch_tasks.clear()
+        if self._start_task is not None and self._start_task is not asyncio.current_task():
+            tasks.append(self._start_task)
+        self._start_task = None
         await cancel_tasks(tasks, exclude_current=False)
         self._pending_watch.clear()
         await self.client.stop()

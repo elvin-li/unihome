@@ -1,4 +1,4 @@
-"""Coverage for custom_components.unihome.esphome_bridge entity mapping and bridge plumbing."""
+"""Coverage for custom_components.unihome.bridges.esphome entity mapping and bridge plumbing."""
 from __future__ import annotations
 
 import sys
@@ -16,8 +16,8 @@ from homeassistant.components.light import ColorMode  # noqa: E402
 from homeassistant.const import EntityCategory  # noqa: E402
 from homeassistant.exceptions import HomeAssistantError  # noqa: E402
 
-from custom_components.unihome import esphome_bridge as eb  # noqa: E402
-from custom_components.unihome.esphome_bridge import EspHomeHaBridge  # noqa: E402
+from custom_components.unihome.bridges import esphome as eb  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge  # noqa: E402
 
 MAC = "AA:BB:CC:DD:EE:01"
 

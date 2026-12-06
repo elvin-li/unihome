@@ -71,7 +71,9 @@ def test_tables_and_owner_and_markdown(tmp_path):
     assert [[s.name for s in g] for g in tables] == [["NAMES", "OTHER"]]
     assert dupscan.owner_of("unihome/cli/migrate_plan.py") == "dedup2"
     assert dupscan.owner_of("custom_components/unihome/ws_panel.py") == "dedup2"
+    assert dupscan.owner_of("custom_components/unihome/ws/panel.py") == "dedup2"
     assert dupscan.owner_of("custom_components/unihome/eco_config.py") == "dedup2"
+    assert dupscan.owner_of("custom_components/unihome/ecosystems/config.py") == "dedup2"
     assert dupscan.owner_of("custom_components/unihome/light.py") == "perf5"
     assert dupscan.owner_of("unihome/net/mqtt.py") == "stab1"
     assert dupscan.owner_of("tests/x/test_y.py") == "tests"

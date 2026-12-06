@@ -98,7 +98,7 @@ def test_entry_options_off_unless_host() -> None:
 
 
 def test_ha_platform_options_add_zhonghong_only_with_a_host() -> None:
-    from custom_components.unihome.aqara import platform_options
+    from custom_components.unihome.ecosystems.aqara import platform_options
 
     assert "zhonghong" not in platform_options({})
     assert "zhonghong" not in platform_options({"zhonghong": {"enabled": True, "host": ""}})
@@ -117,7 +117,7 @@ def test_ha_platform_options_add_zhonghong_only_with_a_host() -> None:
 
 
 def test_panel_settings_section_round_trip_and_validation() -> None:
-    from custom_components.unihome import settings as S
+    from custom_components.unihome.core import settings as S
 
     fields = [f for f in S.schema() if f["section"] == "zhonghong"]
     assert [f["key"] for f in fields] == [
@@ -161,7 +161,7 @@ def test_panel_settings_section_round_trip_and_validation() -> None:
 def test_zhonghong_hub_row_merges_options_and_live_transport() -> None:
     from types import SimpleNamespace
 
-    from custom_components.unihome.aqara import zhonghong_hub_row
+    from custom_components.unihome.ecosystems.aqara import zhonghong_hub_row
     from unihome.platforms.zhonghong import ZhongHongConfig
 
     assert zhonghong_hub_row({}, []) == {

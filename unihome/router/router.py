@@ -144,7 +144,7 @@ class _AttemptTimeout(TransportError):
     pass
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class _WriteGuard:
     """Ordering guard for one (device, path) after a write was cut on that path."""
     did: str
@@ -156,7 +156,7 @@ class _WriteGuard:
     handle: asyncio.TimerHandle | None = None
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class _WriteBatch:
     did: str
     done: asyncio.Future
@@ -2856,8 +2856,8 @@ class TransportRouter:
             out: dict[str, Any] = {}
             for t in self._transports:
                 n = self.name_of(t)
-                s = self._name_stats.get(self.stats_name(t)) or PathStats(window=1)
-                snap = s.snapshot()
+                s = self._name_stats.get(self.stats_name(t))
+                snap = s.snapshot() if s is not None else dict(_ZERO_PATH_SNAPSHOT)
                 snap["open_circuits"] = open_by_name.get(n, 0)
                 chans = chans_by_name.get(n, {})
                 if chans or self.channel_of(t) is not None:
@@ -2878,7 +2878,7 @@ class TransportRouter:
                 continue
 
             def one(name: str, s: PathStats | None) -> dict[str, Any]:
-                snap = (s or PathStats(window=1)).snapshot()
+                snap = s.snapshot() if s is not None else dict(_ZERO_PATH_SNAPSHOT)
                 ops: dict[str, Any] = {}
                 for op in OPS:
                     os_ = self._op_stats.get((name, did, op))
@@ -2896,6 +2896,13 @@ class TransportRouter:
                 snap["channels"] = {k.partition("@")[2]: one(k, self._path_stats.get((k, did))) for k in chans}
             dev[n] = snap
         return dev
+
+
+_ZERO_PATH_SNAPSHOT: dict[str, Any] = {
+    "ok": 0, "error": 0, "timeout": 0, "unsupported": 0, "skipped_open": 0,
+    "hedged": 0, "hedge_wins": 0, "cancelled": 0, "explored": 0, "samples": 0,
+    "p50_ms": None, "p95_ms": None,
+}
 
 
 def _r(v: float | None) -> float | None:

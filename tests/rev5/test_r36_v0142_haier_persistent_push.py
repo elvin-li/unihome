@@ -18,7 +18,7 @@ if _STUBS not in sys.path:
 
 from homeassistant.core import HomeAssistant  # noqa: E402
 
-from custom_components.unihome import latency_store  # noqa: E402
+from custom_components.unihome.core import latency_store  # noqa: E402
 from custom_components.unihome.runtime import UniHomeRuntime  # noqa: E402
 from unihome.core.bus import PROP, EventBus  # noqa: E402
 from unihome.core.types import PropKey, PropValue, TransportKind  # noqa: E402

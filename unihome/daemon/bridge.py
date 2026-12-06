@@ -28,7 +28,7 @@ from typing import Any
 
 from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
-from unihome.core.customizes.converters import vacuum_state_from_text
+from unihome.core.customizes.converters import scale as _scale, vacuum_state_from_text
 from unihome.core.entities import EntityDesc
 from unihome.core.spec import DeviceSpec
 from unihome.core.types import (
@@ -121,13 +121,6 @@ def _parse_bool_payload(
     if low in ("off", "false", "0", *extra_off):
         return False
     raise EntityError(f"bad boolean payload {text.strip()!r}")
-
-
-def _scale(value: float, src: tuple[float, float], dst: tuple[float, float]) -> float:
-    lo, hi = src
-    if hi == lo:
-        return dst[0]
-    return dst[0] + (value - lo) * (dst[1] - dst[0]) / (hi - lo)
 
 
 def _is_truthy_value(val: Any, on_value: Any, off_value: Any) -> bool:

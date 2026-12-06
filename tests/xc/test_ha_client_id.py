@@ -7,7 +7,7 @@ import logging
 from tests.ha.conftest import MemStore
 from tests.xc.test_cert_renewal import pem_valid_for
 
-from custom_components.unihome.cloud import CloudAccountManager
+from custom_components.unihome.core.cloud import CloudAccountManager
 from custom_components.unihome.const import CONF_CENTRAL_CLIENT_ID
 from unihome.transports.cloud.account import default_central_cn
 

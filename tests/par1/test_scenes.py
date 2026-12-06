@@ -93,7 +93,7 @@ async def test_sync_account_scene_failure_is_non_fatal_warning():
 
 @pytest.mark.asyncio
 async def test_ha_scene_entities_setup_activate_and_refresh(hass, harness):
-    from custom_components.unihome.cloud import SNAPSHOT_KEY, TOKEN_KEY, snapshot_to_dict
+    from custom_components.unihome.core.cloud import SNAPSHOT_KEY, TOKEN_KEY, snapshot_to_dict
 
     api = _FakeSceneCloudApi(scenes_by_home={
         "h1": [{"scene_id": "s1", "name": "Good morning", "home_id": "h1"}],

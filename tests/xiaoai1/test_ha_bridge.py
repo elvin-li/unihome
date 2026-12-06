@@ -20,8 +20,8 @@ from tests.ha.conftest import (  # noqa: F401  (fixtures)
     spec_loader,
     ws,
 )
-from custom_components.unihome import ws_xiaoai  # noqa: E402  (after the HA stubs)
-from custom_components.unihome import xiaoai_bridge as glue  # noqa: E402
+from custom_components.unihome.ws import xiaoai as ws_xiaoai  # noqa: E402  (after the HA stubs)
+from custom_components.unihome.bridges import xiaoai as glue  # noqa: E402
 from tests.xiaoai1.conftest import FAKE_PASS, fake_mina, http  # noqa: F401
 from unihome.core.types import DeviceInfo, TransportKind
 from unihome.voice.mina import AccountSession
@@ -122,7 +122,7 @@ async def test_ws_flow_opt_in_answer_with_play_text(harness, http, fake_mina, ws
     assert "客厅灯" not in json.dumps(st, ensure_ascii=False)
     # nothing above debug from our code, and no secret in any log line
     ours = [r for r in caplog.records
-            if r.name.startswith(("custom_components.unihome.xiaoai", "custom_components.unihome.ws_xiaoai",
+            if r.name.startswith(("custom_components.unihome.xiaoai", "custom_components.unihome.ws.xiaoai",
                                   "unihome.voice"))]
     assert all(r.levelno <= logging.DEBUG for r in ours)
     assert not any(FAKE_PASS in r.getMessage() for r in caplog.records)
