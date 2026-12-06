@@ -512,6 +512,49 @@ class Supervisor:
         self._look_handle: asyncio.Handle | None = None
         self._loop_thread = threading.get_ident()
         self.looks = 0                        # looks at all paths (timer or health change)
+        self._central_notice_active = False
+
+    def _central_notice_id(self) -> str:
+        entry_id = str(getattr(getattr(self.rt, "entry", None), "entry_id", "") or "")
+        return f"{self.issues.domain}_{ISSUE_CENTRAL}_{entry_id}" if entry_id else f"{self.issues.domain}_{ISSUE_CENTRAL}"
+
+    def _show_central_notice(self, down_count: int) -> None:
+        if self._central_notice_active:
+            return
+        hass = getattr(self.rt, "hass", None)
+        if hass is None or not hasattr(hass, "data"):
+            return
+        try:
+            from homeassistant.components import persistent_notification as pn
+
+            lang = str(getattr(self.rt, "language", "") or "").lower()
+            if lang.startswith("zh"):
+                title = "UniHome 中枢离线提醒"
+                msg = f"检测到 {down_count} 个小米硬件中枢已离线超过 1 分钟，设备已自动切换其他可用通道；中枢恢复在线后此通知将自动清除。"
+            else:
+                title = "Xiaomi central hub unreachable"
+                msg = (
+                    f"{down_count} Xiaomi central hub(s) unreachable for over 1 minute. "
+                    "UniHome is using fallback paths; this notice dismisses automatically on reconnect."
+                )
+            pn.async_create(hass, msg, title=title, notification_id=self._central_notice_id())
+            self._central_notice_active = True
+        except Exception:
+            pass
+
+    def _dismiss_central_notice(self) -> None:
+        if not self._central_notice_active:
+            return
+        self._central_notice_active = False
+        hass = getattr(self.rt, "hass", None)
+        if hass is None or not hasattr(hass, "data"):
+            return
+        try:
+            from homeassistant.components import persistent_notification as pn
+
+            pn.async_dismiss(hass, self._central_notice_id())
+        except Exception:
+            pass
 
     def start(self) -> None:
         self._stopped = False
@@ -534,6 +577,7 @@ class Supervisor:
         self._subs.clear()
         self._polled = True
         self.reads.cancel()
+        self._dismiss_central_notice()
 
     # -- health-change subscriptions
 
@@ -683,10 +727,13 @@ class Supervisor:
             down = [t for t in active_central if self.watch.down_for(t) >= CENTRAL_DOWN_GRACE_S]
             if down and len(down) == len(active_central):
                 self.issues.raise_issue(ISSUE_CENTRAL, {"count": str(len(down))})
-            elif not down:
+                self._show_central_notice(len(down))
+            else:
                 self.issues.clear(ISSUE_CENTRAL)
+                self._dismiss_central_notice()
         elif central:
             self.issues.clear(ISSUE_CENTRAL)
+            self._dismiss_central_notice()
         cert = self.cert_error or next((e for e in (cert_renewal_error(t) for t in central) if e), "")
         if cert:
             self.issues.raise_issue(ISSUE_CERT, {"error": cert})

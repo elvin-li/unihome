@@ -17,7 +17,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
-from .common import MAX_DID, _need_rt
+from .common import MAX_DID, _need_rt, make_ws_cmd
 
 _LOG = logging.getLogger(__name__)
 
@@ -47,9 +47,7 @@ def _fail(connection: Any, msg: dict, e: Exception) -> None:
         connection.send_error(msg["id"], "failed", f"failed: {type(e).__name__}")
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/xiaoai_status"})
-@websocket_api.require_admin
-@websocket_api.async_response
+@make_ws_cmd("unihome/xiaoai_status")
 async def ws_xiaoai_status(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     mgr = _mgr(hass, connection, msg)
     if mgr is None:
@@ -60,9 +58,7 @@ async def ws_xiaoai_status(hass: HomeAssistant, connection: Any, msg: dict) -> N
         _fail(connection, msg, e)
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/xiaoai_speakers"})
-@websocket_api.require_admin
-@websocket_api.async_response
+@make_ws_cmd("unihome/xiaoai_speakers")
 async def ws_xiaoai_speakers(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     mgr = _mgr(hass, connection, msg)
     if mgr is None:
@@ -76,15 +72,12 @@ async def ws_xiaoai_speakers(hass: HomeAssistant, connection: Any, msg: dict) ->
 _SETTINGS_KEYS = ("enabled", "triggers", "interval_s", "stop_xiaoai")
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/xiaoai_settings_set",
+@make_ws_cmd("unihome/xiaoai_settings_set", {
     vol.Optional("enabled"): bool,
     vol.Optional("triggers"): [str],
     vol.Optional("interval_s"): vol.Any(int, float),
     vol.Optional("stop_xiaoai"): bool,
 })
-@websocket_api.require_admin
-@websocket_api.async_response
 async def ws_xiaoai_settings_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     mgr = _mgr(hass, connection, msg)
     if mgr is None:
@@ -97,13 +90,10 @@ async def ws_xiaoai_settings_set(hass: HomeAssistant, connection: Any, msg: dict
         _fail(connection, msg, e)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/xiaoai_speaker_set",
+@make_ws_cmd("unihome/xiaoai_speaker_set", {
     vol.Required("did"): str,
     vol.Required("enabled"): bool,
 })
-@websocket_api.require_admin
-@websocket_api.async_response
 async def ws_xiaoai_speaker_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     mgr = _mgr(hass, connection, msg)
     if mgr is None:

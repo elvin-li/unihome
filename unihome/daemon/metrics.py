@@ -15,12 +15,15 @@ def _lbl(labels: dict[str, str] | None) -> Labels:
     return tuple(sorted((labels or {}).items()))
 
 
+def _esc(v: str) -> str:
+    return v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
 def _fmt_labels(labels: Labels, extra: tuple[tuple[str, str], ...] = ()) -> str:
     items = labels + extra
     if not items:
         return ""
-    esc = lambda v: v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")  # noqa: E731
-    return "{" + ",".join(f'{k}="{esc(v)}"' for k, v in items) + "}"
+    return "{" + ",".join(f'{k}="{_esc(v)}"' for k, v in items) + "}"
 
 
 def _num(v: float) -> str:

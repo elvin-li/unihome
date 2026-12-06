@@ -6,7 +6,7 @@ enabled or explicitly invoked by the Ecosystems -> Bridge UI.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import logging
 import os
 from typing import Any
@@ -29,7 +29,7 @@ from unihome.platforms.matter_bridge import (
     normalize_bridge_url,
 )
 
-from .._util import device_config_entry_ids, iter_device_entries
+from .._util import device_config_entry_ids, iter_device_entries, iter_entity_entries
 from ..const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "selected_bridge_id": "",
     "filter": {
         "mode": "include",
-        "domains": ["light", "switch", "climate", "cover", "fan", "lock"],
+        "domains": ["light", "switch", "climate", "cover", "fan"],
         "areas": [],
         "labels": [],
         "include_entities": [],
@@ -101,11 +101,38 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
     }
 
 
+def _entity_category_str(raw: Any) -> str:
+    if raw is None:
+        return ""
+    val = getattr(raw, "value", raw)
+    return str(val or "").strip().lower()
+
+
+def _area_name_map(hass: Any) -> dict[str, str]:
+    try:
+        from homeassistant.helpers import area_registry as ar
+
+        area_reg = ar.async_get(hass)
+    except Exception:
+        return {}
+    out: dict[str, str] = {}
+    areas = getattr(area_reg, "areas", None)
+    if isinstance(areas, Mapping):
+        for aid, area in areas.items():
+            key = str(getattr(area, "id", aid) or aid or "").strip()
+            name = str(getattr(area, "name", "") or "").strip()
+            if key and name:
+                out[key] = name
+    return out
+
+
 def _collect_ha_entities(hass: Any) -> list[EntitySnapshot]:
     if hass is None or not hasattr(hass, "states"):
         return []
-    ent_meta: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+    ent_meta: dict[str, tuple[str, str, str, tuple[str, ...]]] = {}
+    skipped_eids: set[str] = set()
     dev_area: dict[str, str] = {}
+    area_names = _area_name_map(hass)
     try:
         from homeassistant.helpers import device_registry as dr, entity_registry as er
 
@@ -116,16 +143,22 @@ def _collect_ha_entities(hass: Any) -> list[EntitySnapshot]:
             if did and aid:
                 dev_area[did] = aid
         ent_reg = er.async_get(hass)
-        entries_map = getattr(ent_reg, "entities", None)
-        iter_ents = entries_map.values() if isinstance(entries_map, Mapping) else ()
-        for entry in iter_ents:
+        for entry in iter_entity_entries(ent_reg):
             eid = str(getattr(entry, "entity_id", "") or "").strip()
             if not eid:
                 continue
+            if (
+                getattr(entry, "disabled_by", None) is not None
+                or getattr(entry, "hidden_by", None) is not None
+                or _entity_category_str(getattr(entry, "entity_category", None)) in ("config", "diagnostic")
+            ):
+                skipped_eids.add(eid)
+                continue
             did = str(getattr(entry, "device_id", "") or "").strip()
             aid = str(getattr(entry, "area_id", "") or "").strip() or dev_area.get(did, "")
+            aname = area_names.get(aid, "") if aid else ""
             lbls = tuple(str(x) for x in (getattr(entry, "labels", None) or ()) if str(x))
-            ent_meta[eid] = (did, aid, lbls)
+            ent_meta[eid] = (did, aid, aname, lbls)
     except Exception:
         pass
 
@@ -137,11 +170,13 @@ def _collect_ha_entities(hass: Any) -> list[EntitySnapshot]:
 
     for st in all_states:
         eid = str(getattr(st, "entity_id", "") or "").strip()
-        if not eid or "." not in eid:
+        if not eid or "." not in eid or eid in skipped_eids:
             continue
         attrs = getattr(st, "attributes", None)
-        attrs_map = attrs if isinstance(attrs, Mapping) else {}
-        did, aid, lbls = ent_meta.get(eid, ("", "", ()))
+        attrs_map = dict(attrs) if isinstance(attrs, Mapping) else {}
+        did, aid, aname, lbls = ent_meta.get(eid, ("", "", "", ()))
+        if aname and not attrs_map.get("area_name"):
+            attrs_map["area_name"] = aname
         snaps.append(
             EntitySnapshot.from_mapping(
                 {
@@ -369,6 +404,15 @@ class MatterBridgeManager:
             if not any(kw in slug or kw in name for kw in ("matter", "hamh", "google", "bridge")):
                 continue
             state = str(item.get("state") or "").lower()
+            repo = str(item.get("repository") or "").strip()
+            version = str(item.get("version") or "").strip()
+            ingress_url = str(item.get("ingress_url") or "").strip()
+            url_str = str(item.get("url") or "").strip()
+            is_t0bst4r = any(
+                "t0bst4r" in field
+                for field in (repo.lower(), slug, name, url_str.lower())
+                if field
+            )
             port = 8283 if "matterbridge" in slug or "matterbridge" in name else 8482
             host_slug = slug.replace("_", "-")
             candidates = [f"http://{host_slug}:{port}"]
@@ -379,16 +423,42 @@ class MatterBridgeManager:
                     "slug": str(item.get("slug") or ""),
                     "name": str(item.get("name") or ""),
                     "state": state,
+                    "version": version,
+                    "repository": repo,
+                    "ingress_url": ingress_url,
+                    "fork_warning": "archived_t0bst4r" if is_t0bst4r else "",
                     "candidate_urls": candidates,
                 }
             )
         return addons_found
 
+    async def _ha_lan_ip(self) -> str:
+        if self.hass is None:
+            return ""
+        try:
+            from homeassistant.components import network
+
+            ip_val = await network.async_get_source_ip(self.hass)
+            ip_s = str(ip_val or "").strip()
+            if ip_s and ip_s not in ("127.0.0.1", "::1", "0.0.0.0"):
+                return ip_s
+        except Exception:
+            pass
+        return ""
+
     async def async_detect_servers(self) -> dict[str, Any]:
         """Auto-detect local HAMH / Matterbridge servers and HAOS Supervisor add-ons."""
         cfg = await self.async_load()
         addons = await self._discover_supervisor_addons()
-        candidates: list[str] = [DEFAULT_HAMH_URL, DEFAULT_MATTERBRIDGE_URL]
+        lan_ip = await self._ha_lan_ip()
+        candidates: list[str] = [
+            DEFAULT_HAMH_URL,
+            DEFAULT_MATTERBRIDGE_URL,
+            "http://localhost:8482",
+            "http://localhost:8283",
+        ]
+        if lan_ip:
+            candidates.extend((f"http://{lan_ip}:8482", f"http://{lan_ip}:8283"))
         if cfg.get("base_url"):
             candidates.insert(0, str(cfg["base_url"]))
         for addon in addons:
@@ -398,6 +468,7 @@ class MatterBridgeManager:
             "servers": [p.to_dict() for p in probes],
             "reachable": [p.to_dict() for p in probes if p.reachable],
             "supervisor_addons": addons,
+            "lan_ip": lan_ip,
             "native_ha": _ha_native_status(self.hass),
         }
 
@@ -512,6 +583,141 @@ class MatterBridgeManager:
             _LOG.debug("google_assistant.request_sync failed: %s", err)
             return {"ok": False, "error": str(err), "native_ha": native}
 
+    async def async_quick_setup(
+        self,
+        *,
+        preset: str = "google_safe",
+        areas: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Detect a reachable HAMH/Matterbridge server, save safe config, probe/create bridge, and return commissioning info."""
+        preset_key = str(preset or "google_safe").strip().lower()
+        preset_domains: dict[str, list[str]] = {
+            "google_safe": ["light", "switch", "climate", "cover", "fan"],
+            "primary_safe": ["light", "switch", "climate", "cover", "fan"],
+            "all_safe": ["light", "switch", "climate", "cover", "fan", "humidifier", "vacuum", "valve", "media_player"],
+        }
+        if preset_key not in preset_domains:
+            raise ValueError(f"unsupported quick_setup preset: {preset}")
+
+        area_list: list[str] = []
+        if areas is not None:
+            area_names = _area_name_map(self.hass)
+            name_to_id = {v.lower(): k for k, v in area_names.items()}
+            for raw_area in areas:
+                s = str(raw_area or "").strip()
+                if not s:
+                    continue
+                resolved = name_to_id.get(s.lower(), s)
+                if resolved not in area_list:
+                    area_list.append(resolved)
+
+        cfg = await self.async_load()
+        detected = await self.async_detect_servers()
+        reachable = list(detected.get("reachable") or ())
+
+        if not reachable:
+            data = getattr(self.hass, "data", None)
+            if isinstance(data, dict) and callable((data.get(DOMAIN) or {}).get(INJECT_BRIDGE_CLIENT)):
+                probe = await self._client(cfg).probe_health()
+                if probe.reachable:
+                    reachable = [probe.to_dict()]
+
+        if not reachable:
+            return {
+                "ok": False,
+                "error": "no_reachable_server",
+                "detected": detected,
+                "commissioning": {
+                    "qr_svg": "",
+                    "manual_code_formatted": "",
+                    "manual_code": "",
+                    "qr_payload": "",
+                },
+                "qr_svg": "",
+                "manual_code_formatted": "",
+                "summary": await self.async_summary(include_pairing_svg=False),
+            }
+
+        cur_url = str(cfg.get("base_url") or "")
+        chosen = next(
+            (s for s in reachable if s.get("backend") == "hamh" and s.get("url") == cur_url),
+            None,
+        ) or next((s for s in reachable if s.get("backend") == "hamh"), reachable[0])
+        target_url = str(chosen.get("url") or cfg.get("base_url") or DEFAULT_HAMH_URL)
+        target_backend = str(chosen.get("backend") or cfg.get("backend") or "auto")
+
+        flt_dict = {
+            "mode": "include",
+            "domains": preset_domains[preset_key],
+            "areas": area_list,
+            "labels": [],
+            "include_entities": [],
+            "exclude_entities": [],
+            "merge_companion_sensors": True,
+            "expose_unavailable": False,
+        }
+        await self.async_save_config(
+            {
+                "enabled": True,
+                "backend": target_backend,
+                "base_url": target_url,
+                "filter": flt_dict,
+            }
+        )
+        cfg_saved = await self.async_load()
+        client = self._client(cfg_saved)
+        probe = await client.probe_health()
+        bridge: dict[str, Any] = {}
+        selected_id = str(cfg_saved.get("selected_bridge_id") or "")
+        if probe.bridges:
+            bridge = next(
+                (b for b in probe.bridges if str(b.get("id") or "") == selected_id),
+                probe.bridges[0],
+            )
+            bid = str(bridge.get("id") or "")
+            if bid and not (bridge.get("commissioning") or {}).get("qr_svg") and probe.backend == "hamh":
+                try:
+                    full_bridge = await client.get_bridge(bid)
+                    if full_bridge:
+                        bridge = full_bridge
+                except Exception:
+                    pass
+        elif (probe.backend or target_backend) == "hamh":
+            req = export_hamh_bridge_config(
+                cfg_saved["bridge_name"],
+                int(cfg_saved["bridge_port"]),
+                cfg_saved["filter"],
+                country_code=cfg_saved["country_code"],
+            )
+            bridge = await client.create_bridge(req)
+            probe = await client.probe_health()
+            bid = str(bridge.get("id") or "")
+            if bid and not (bridge.get("commissioning") or {}).get("qr_svg"):
+                try:
+                    full_bridge = await client.get_bridge(bid)
+                    if full_bridge:
+                        bridge = full_bridge
+                except Exception:
+                    pass
+
+        bid = str(bridge.get("id") or "")
+        if bid and bid != selected_id:
+            await self.async_save_config({"selected_bridge_id": bid})
+
+        comm = dict(bridge.get("commissioning") or {})
+        return {
+            "ok": True,
+            "preset": preset_key,
+            "backend": probe.backend or target_backend,
+            "base_url": target_url,
+            "bridge": bridge,
+            "commissioning": comm,
+            "qr_svg": str(comm.get("qr_svg") or ""),
+            "manual_code_formatted": str(comm.get("manual_code_formatted") or ""),
+            "detected": detected,
+            "summary": await self.async_summary(include_pairing_svg=True),
+        }
+
 
 def matter_bridge_manager(hass: HomeAssistant, entry: Any = None) -> MatterBridgeManager:
     """Return a :class:`MatterBridgeManager` bound to *hass* (and optional *entry*)."""
@@ -519,8 +725,20 @@ def matter_bridge_manager(hass: HomeAssistant, entry: Any = None) -> MatterBridg
     return MatterBridgeManager(hass, eid)
 
 
+async def async_quick_setup(
+    hass: HomeAssistant,
+    entry: Any = None,
+    *,
+    preset: str = "google_safe",
+    areas: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Run one-click Matter bridge detection, safe filter setup, and bridge commissioning."""
+    return await matter_bridge_manager(hass, entry).async_quick_setup(preset=preset, areas=areas)
+
+
 __all__ = [
     "INJECT_BRIDGE_CLIENT",
     "MatterBridgeManager",
+    "async_quick_setup",
     "matter_bridge_manager",
 ]

@@ -9,7 +9,7 @@ from typing import Any
 
 from .._util import device_config_entry_ids, iter_device_entries, iter_entity_entries
 from .config import (
-    _CAMERA_BRANDS, _DOMAIN_LABELS, ECOSYSTEM_DOMAINS, is_protocol_enabled,
+    _CAMERA_BRANDS, _DOMAIN_LABELS, ECOSYSTEM_DOMAINS, homekit_direction, is_protocol_enabled,
     PROTOCOL_ENTRY_DOMAINS, PROTOCOL_IDS,
 )
 
@@ -171,12 +171,17 @@ def _collect_ha_ecosystem_data(
             continue
         raw_title = getattr(entry, "title", "") or _DOMAIN_LABELS.get(dom, dom)
         title = raw_title if isinstance(raw_title, str) else str(raw_title)
-        ha_entries[pid].append({
+        if pid == "homekit" and dom == "homekit" and not bool((cfg.get("homekit") or {}).get("include_bridges", True)):
+            continue
+        entry_row: dict[str, Any] = {
             "entry_id": eid,
             "domain": dom,
             "title": title,
             "label": _DOMAIN_LABELS.get(dom, dom),
-        })
+        }
+        if pid == "homekit":
+            entry_row["direction"] = homekit_direction(dom)
+        ha_entries[pid].append(entry_row)
         edata = getattr(entry, "data", None)
         if isinstance(edata, Mapping):
             if pid == "thread" and dom == "otbr" and edata.get("url") and not hints["thread"].get("otbr_url"):
@@ -386,9 +391,10 @@ def _collect_ha_ecosystem_data(
                 # Reuse the already-constructed record for BLE without duplicating dict work.
                 proto_devices["ble"].append(groups["ble"][-1])
             else:
-                proto_devices[proto_pid].append(
-                    _dev_record(dev, brand=proto_label, domain=proto_dom, dev_mac=dev_mac, ents=ents)
-                )
+                proto_rec = _dev_record(dev, brand=proto_label, domain=proto_dom, dev_mac=dev_mac, ents=ents)
+                if proto_pid == "homekit":
+                    proto_rec["direction"] = homekit_direction(proto_dom)
+                proto_devices[proto_pid].append(proto_rec)
 
     # Device-less camera.* entities from entity registry
     for ent in deviceless_cams:

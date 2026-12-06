@@ -5,20 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
 from ..const import CLOUD_REGIONS
-from .common import _activate_cloud_after_login, _LOG, _need_cloud_flow, _need_rt
+from .common import _activate_cloud_after_login, _LOG, _need_cloud_flow, _need_rt, make_ws_cmd
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/cloud_login_start",
+@make_ws_cmd("unihome/cloud_login_start", {
     vol.Optional("method"): vol.In(("qr", "oauth")),
     vol.Optional("region"): vol.In(CLOUD_REGIONS),
 })
-@websocket_api.require_admin
-@websocket_api.async_response
 async def ws_cloud_login_start(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     rt = _need_rt(hass, connection, msg)
     if rt is None:
@@ -46,12 +42,9 @@ async def ws_cloud_login_start(hass: HomeAssistant, connection: Any, msg: dict) 
     connection.send_result(msg["id"], res)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/cloud_login_poll",
+@make_ws_cmd("unihome/cloud_login_poll", {
     vol.Required("flow_id"): str,
 })
-@websocket_api.require_admin
-@websocket_api.async_response
 async def ws_cloud_login_poll(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     found = _need_cloud_flow(hass, connection, msg)
     if found is None:
@@ -68,14 +61,11 @@ async def ws_cloud_login_poll(hass: HomeAssistant, connection: Any, msg: dict) -
         _activate_cloud_after_login(hass, rt)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/cloud_oauth_submit",
+@make_ws_cmd("unihome/cloud_oauth_submit", {
     vol.Required("flow_id"): str,
     vol.Required("code_or_url"): str,
     vol.Optional("state"): str,
 })
-@websocket_api.require_admin
-@websocket_api.async_response
 async def ws_cloud_oauth_submit(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Finish an OAuth2 cloud login from a callback URL or authorization code."""
     found = _need_cloud_flow(hass, connection, msg)
