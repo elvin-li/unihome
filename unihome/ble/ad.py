@@ -17,11 +17,15 @@ from dataclasses import dataclass, field
 AD_SERVICE_DATA_16 = 0x16
 AD_COMPLETE_NAME = 0x09
 AD_SHORT_NAME = 0x08
-AD_MESH_BEACON = 0x2A
-AD_MESH_MESSAGE = 0x2B
+AD_MESH_MESSAGE = 0x2A
+AD_MESH_BEACON = 0x2B
 
 ESPHOME_MSG_LE_ADV = 67
 ESPHOME_MSG_LE_RAW_ADVS = 93
+
+_U16_LE = struct.Struct("<H")
+_U32_LE = struct.Struct("<I")
+_U64_LE = struct.Struct("<Q")
 
 
 @dataclass(slots=True)
@@ -31,8 +35,10 @@ class Advertisement:
     address_type: int = 0
     name: str = ""
     service_data: dict[int, bytes] = field(default_factory=dict)  # uuid16 -> data
-    mesh_messages: list[bytes] = field(default_factory=list)      # AD type 0x2B
-    mesh_beacons: list[bytes] = field(default_factory=list)       # AD type 0x2A
+    mesh_messages: list[bytes] = field(default_factory=list)      # AD type 0x2A
+    mesh_beacons: list[bytes] = field(default_factory=list)       # AD type 0x2B
+    source_node: str = ""
+    rx_mono: float = 0.0
 
     @property
     def mibeacon(self) -> bytes | None:
@@ -56,12 +62,26 @@ class Advertisement:
 
 
 def mac_from_int(address: int) -> str:
-    return ":".join(f"{b:02X}" for b in int(address).to_bytes(6, "big"))
+    return int(address).to_bytes(6, "big").hex(":").upper()
 
 
-def parse_ad_structures(mac: str, rssi: int, raw: bytes, address_type: int = 0) -> Advertisement:
+def parse_ad_structures(
+    mac: str,
+    rssi: int,
+    raw: bytes,
+    address_type: int = 0,
+    *,
+    source_node: str = "",
+    rx_mono: float = 0.0,
+) -> Advertisement:
     """Parse LTV structures. Stops silently at the first malformed structure."""
-    adv = Advertisement(mac=mac.upper(), rssi=int(rssi), address_type=address_type)
+    adv = Advertisement(
+        mac=mac.upper(),
+        rssi=int(rssi),
+        address_type=address_type,
+        source_node=source_node,
+        rx_mono=rx_mono,
+    )
     pos, n = 0, len(raw)
     while pos < n:
         ln = raw[pos]
@@ -71,7 +91,7 @@ def parse_ad_structures(mac: str, rssi: int, raw: bytes, address_type: int = 0) 
         t, val = raw[pos], raw[pos + 1:pos + ln]
         pos += ln
         if t == AD_SERVICE_DATA_16 and len(val) >= 2:
-            adv.service_data[struct.unpack_from("<H", val)[0]] = bytes(val[2:])
+            adv.service_data[val[0] | (val[1] << 8)] = bytes(val[2:])
         elif t == AD_MESH_MESSAGE and len(val) >= 14:
             adv.mesh_messages.append(bytes(val))
         elif t == AD_MESH_BEACON and len(val) >= 2:
@@ -86,7 +106,7 @@ def build_ad_structure(ad_type: int, value: bytes) -> bytes:
 
 
 def build_service_data_ad(uuid16: int, data: bytes) -> bytes:
-    return build_ad_structure(AD_SERVICE_DATA_16, struct.pack("<H", uuid16) + data)
+    return build_ad_structure(AD_SERVICE_DATA_16, _U16_LE.pack(uuid16) + data)
 
 
 # ---- minimal protobuf -------------------------------------------------------
@@ -120,11 +140,11 @@ def iter_fields(buf: bytes):
         elif wt == 5:
             if pos + 4 > len(buf):
                 raise ValueError("truncated field")
-            val, pos = struct.unpack_from("<I", buf, pos)[0], pos + 4
+            val, pos = _U32_LE.unpack_from(buf, pos)[0], pos + 4
         elif wt == 1:
             if pos + 8 > len(buf):
                 raise ValueError("truncated field")
-            val, pos = struct.unpack_from("<Q", buf, pos)[0], pos + 8
+            val, pos = _U64_LE.unpack_from(buf, pos)[0], pos + 8
         else:
             raise ValueError("unsupported wire type")
         yield num, wt, val
@@ -154,7 +174,7 @@ def pb_bytes(num: int, b: bytes) -> bytes:
     return _put_varint(num << 3 | 2) + _put_varint(len(b)) + b
 
 
-def _parse_raw_adv(buf: bytes) -> Advertisement | None:
+def _parse_raw_adv(buf: bytes, *, source_node: str = "", rx_mono: float = 0.0) -> Advertisement | None:
     addr, rssi, atype, data = 0, -75, 0, b""
     for num, wt, val in iter_fields(buf):
         if num == 1 and wt == 0:
@@ -167,7 +187,9 @@ def _parse_raw_adv(buf: bytes) -> Advertisement | None:
             data = bytes(val)
     if not addr or addr >> 48:   # 0 = absent; a BLE address is 48 bits
         return None
-    return parse_ad_structures(mac_from_int(addr), rssi, data, atype)
+    return parse_ad_structures(
+        mac_from_int(addr), rssi, data, atype, source_node=source_node, rx_mono=rx_mono
+    )
 
 
 def _uuid_to_u16(text: str) -> int | None:
@@ -179,7 +201,7 @@ def _uuid_to_u16(text: str) -> int | None:
     return None
 
 
-def _parse_legacy_adv(buf: bytes) -> Advertisement | None:
+def _parse_legacy_adv(buf: bytes, *, source_node: str = "", rx_mono: float = 0.0) -> Advertisement | None:
     addr, rssi, atype, name = 0, -75, 0, b""
     service_data: dict[int, bytes] = {}
     for num, wt, val in iter_fields(buf):
@@ -205,23 +227,36 @@ def _parse_legacy_adv(buf: bytes) -> Advertisement | None:
             atype = int(val)
     if not addr or addr >> 48:   # 0 = absent; a BLE address is 48 bits
         return None
-    return Advertisement(mac=mac_from_int(addr), rssi=rssi, address_type=atype,
-                         name=name.decode("utf-8", "replace"), service_data=service_data)
+    return Advertisement(
+        mac=mac_from_int(addr),
+        rssi=rssi,
+        address_type=atype,
+        name=name.decode("utf-8", "replace"),
+        service_data=service_data,
+        source_node=source_node,
+        rx_mono=rx_mono,
+    )
 
 
-def parse_esphome_message(msg_type: int, payload: bytes) -> list[Advertisement]:
+def parse_esphome_message(
+    msg_type: int,
+    payload: bytes,
+    *,
+    source_node: str = "",
+    rx_mono: float = 0.0,
+) -> list[Advertisement]:
     """Decode an ESPHome advertisement message payload. Bad input returns ``[]``."""
     try:
         if msg_type == ESPHOME_MSG_LE_RAW_ADVS:
             out = []
             for num, wt, val in iter_fields(payload):
                 if num == 1 and wt == 2:
-                    adv = _parse_raw_adv(bytes(val))
+                    adv = _parse_raw_adv(bytes(val), source_node=source_node, rx_mono=rx_mono)
                     if adv is not None:
                         out.append(adv)
             return out
         if msg_type == ESPHOME_MSG_LE_ADV:
-            adv = _parse_legacy_adv(payload)
+            adv = _parse_legacy_adv(payload, source_node=source_node, rx_mono=rx_mono)
             return [adv] if adv is not None else []
     except (ValueError, struct.error):
         return []

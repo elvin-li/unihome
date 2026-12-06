@@ -1,0 +1,767 @@
+"""Multi-node ESPHome Bluetooth Proxy pool, 0x1828 GATT roaming & 0x2A ADV-TX cascade."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from unihome.ble import mesh as meshmod
+from unihome.ble.ad import Advertisement
+from unihome.ble.adapter import BleAdapter
+from unihome.core.types import TransportKind
+from unihome.net.backoff import Backoff
+
+from .api import EspHomeApiError, EspHomeProxyClient, GattService
+from .state import MeshStateStore
+
+_LOG = logging.getLogger(__name__)
+
+GATT_PROXY_SERVICE_UUID = "00001828-0000-1000-8000-00805f9b34fb"
+GATT_PROXY_DATA_IN_UUID = "00002add-0000-1000-8000-00805f9b34fb"
+GATT_PROXY_DATA_OUT_UUID = "00002ade-0000-1000-8000-00805f9b34fb"
+
+CAND_BACKOFF_MIN_S = 5.0
+CAND_BACKOFF_MAX_S = 120.0
+ROAM_RSSI_DELTA_DB = 6
+ROAM_COOLDOWN_S = 30.0
+_MAX_CANDIDATES = 256
+_MAX_BACKOFF_ENTRIES = 256
+
+
+def _mac_to_int(mac: str) -> int:
+    clean = mac.strip().replace(":", "").replace("-", "")
+    if len(clean) != 12:
+        raise ValueError(f"invalid MAC address: {mac!r}")
+    return int(clean, 16)
+
+
+@dataclass(slots=True)
+class ProxyConfig:
+    """Configuration for a standalone ESPHome Bluetooth Proxy connection."""
+
+    host: str
+    port: int = 6053
+    noise_psk: str = ""
+    name: str = ""
+    enabled: bool = True
+
+    @property
+    def key(self) -> str:
+        return self.name.strip() or f"{self.host}:{self.port}"
+
+
+@dataclass(slots=True)
+class ProxyCandidate:
+    """One RSSI-ranked ``0x1828`` Mesh GATT Proxy candidate seen through a proxy."""
+
+    proxy_key: str
+    ble_mac: str
+    address_type: int
+    rssi: int
+    last_seen: float
+    matched_addr: int | None = None
+
+
+@dataclass(slots=True)
+class ActiveGattSession:
+    """Active ``0x1828`` Mesh GATT Proxy connection."""
+
+    proxy_key: str
+    ble_mac: str
+    ble_addr_int: int
+    mtu: int
+    handle_data_in: int
+    handle_data_out: int
+    connected_at: float
+    rssi: int = -75
+    sar: meshmod.ProxyAssembler = field(default_factory=meshmod.ProxyAssembler)
+
+
+class SharedProxyAdapter:
+    """Socket-sharing adapter reusing an existing ``EspHomeManager`` node connection."""
+
+    def __init__(self, manager: Any, node_id: str, on_gatt_notify: Callable[[str, int, int, bytes], None]) -> None:
+        self._mgr = manager
+        self.name = node_id
+        self._on_gatt_notify = on_gatt_notify
+        self._notify_unsubs: dict[tuple[int, int], Callable[[], Any]] = {}
+        self._conn_unsubs: dict[int, Callable[[], Any]] = {}
+        self.rtt_ms: float | None = None
+
+    @property
+    def _client(self) -> Any | None:
+        return self._mgr.get_client(self.name)
+
+    @property
+    def connected(self) -> bool:
+        return self._client is not None
+
+    @property
+    def connections_free(self) -> int:
+        health = self._mgr.node_health(self.name)
+        free = int(health.get("ble_slots_free") or 0)
+        if free > 0:
+            return free
+        client = self._client
+        if client is not None and hasattr(client, "connections_free"):
+            return int(client.connections_free or 0)
+        flags = int(health.get("bluetooth_proxy_feature_flags") or 0)
+        return 1 if (flags & 0x02) and int(health.get("ble_slots_limit") or 0) == 0 else 0
+
+    @property
+    def supports_adv_tx(self) -> bool:
+        health = self._mgr.node_health(self.name)
+        if health.get("supports_mesh_service"):
+            return True
+        return "send_mesh_pdu" in self._mgr.list_services(self.name)
+
+    async def send_adv_mesh_pdu(self, net_pdu: bytes) -> bool:
+        return bool(
+            await self._mgr.execute_service(
+                self.name,
+                "send_mesh_pdu",
+                {"net_pdu": net_pdu, "pdu_hex": net_pdu.hex()},
+            )
+        )
+
+    async def ble_connect(
+        self,
+        address: int,
+        *,
+        address_type: int = 0,
+        use_cache: bool = False,
+        timeout: float = 15.0,
+    ) -> int:
+        client = self._client
+        if client is None:
+            raise EspHomeApiError(f"shared client disconnected: {self.name}")
+        if callable(getattr(client, "ble_connect", None)):
+            return int(await client.ble_connect(address, address_type=address_type, use_cache=use_cache, timeout=timeout))
+        conn_fn = getattr(client, "bluetooth_device_connect", None)
+        if not callable(conn_fn):
+            raise EspHomeApiError(f"client {self.name} lacks BLE connect API")
+        fut: asyncio.Future[tuple[bool, int, int]] = asyncio.get_running_loop().create_future()
+
+        def _on_conn(connected: bool, mtu: int, error: int) -> None:
+            if not fut.done():
+                fut.set_result((bool(connected), int(mtu or 23), int(error or 0)))
+            elif not connected:
+                self._on_gatt_notify(self.name, address, 0, b"")
+
+        unsub = await conn_fn(address, _on_conn, timeout=timeout, address_type=address_type)
+        if callable(unsub):
+            self._conn_unsubs[address] = unsub
+        connected, mtu, err = await asyncio.wait_for(fut, timeout=timeout)
+        if not connected or err != 0:
+            raise EspHomeApiError(f"BLE connect failed (connected={connected}, err={err})")
+        return mtu or 23
+
+    async def ble_disconnect(self, address: int) -> None:
+        for key in [k for k in self._notify_unsubs if k[0] == address]:
+            unsub = self._notify_unsubs.pop(key, None)
+            if callable(unsub):
+                with contextlib.suppress(Exception):
+                    unsub()
+        cunsub = self._conn_unsubs.pop(address, None)
+        if callable(cunsub):
+            with contextlib.suppress(Exception):
+                cunsub()
+        client = self._client
+        if client is None:
+            return
+        if callable(getattr(client, "ble_disconnect", None)):
+            await client.ble_disconnect(address)
+        elif callable(getattr(client, "bluetooth_device_disconnect", None)):
+            await client.bluetooth_device_disconnect(address)
+
+    async def ble_get_services(self, address: int, timeout: float = 10.0) -> list[GattService]:
+        client = self._client
+        if client is None:
+            raise EspHomeApiError(f"shared client disconnected: {self.name}")
+        if callable(getattr(client, "ble_get_services", None)):
+            return list(await asyncio.wait_for(client.ble_get_services(address, timeout=timeout), timeout=timeout))
+        resp = await asyncio.wait_for(client.bluetooth_gatt_get_services(address), timeout=timeout)
+        svcs = getattr(resp, "services", resp)
+        return list(svcs or ())
+
+    async def ble_start_notify(self, address: int, handle: int, *, enable: bool = True, timeout: float = 6.0) -> None:
+        client = self._client
+        if client is None:
+            raise EspHomeApiError(f"shared client disconnected: {self.name}")
+        if callable(getattr(client, "ble_start_notify", None)):
+            await client.ble_start_notify(address, handle, enable=enable, timeout=timeout)
+            return
+        if enable:
+            def _on_data(data: bytes) -> None:
+                self._on_gatt_notify(self.name, address, handle, bytes(data))
+
+            res = await asyncio.wait_for(client.bluetooth_gatt_start_notify(address, handle, _on_data), timeout=timeout)
+            if isinstance(res, tuple) and len(res) >= 2 and callable(res[1]):
+                self._notify_unsubs[(address, handle)] = res[1]
+            elif callable(res):
+                self._notify_unsubs[(address, handle)] = res
+
+    async def ble_write_gatt(
+        self,
+        address: int,
+        handle: int,
+        data: bytes,
+        *,
+        response: bool = False,
+        timeout: float = 6.0,
+    ) -> None:
+        client = self._client
+        if client is None:
+            raise EspHomeApiError(f"shared client disconnected: {self.name}")
+        if callable(getattr(client, "ble_write_gatt", None)):
+            await client.ble_write_gatt(address, handle, data, response=response, timeout=timeout)
+            return
+        await asyncio.wait_for(
+            client.bluetooth_gatt_write(address, handle, data, response=response),
+            timeout=timeout,
+        )
+
+    async def ble_write_descriptor(self, address: int, handle: int, data: bytes, *, timeout: float = 6.0) -> None:
+        client = self._client
+        if client is None:
+            raise EspHomeApiError(f"shared client disconnected: {self.name}")
+        if callable(getattr(client, "ble_write_descriptor", None)):
+            await client.ble_write_descriptor(address, handle, data, timeout=timeout)
+            return
+        await asyncio.wait_for(client.bluetooth_gatt_write_descriptor(address, handle, data), timeout=timeout)
+
+    async def close(self) -> None:
+        self._notify_unsubs.clear()
+        self._conn_unsubs.clear()
+
+
+class EspHomeProxyPool:
+    """Multi-proxy ``0x1828`` GATT pool, ``0x2A`` ADV-TX cascade & ``BleAdapter`` fan-out."""
+
+    def __init__(
+        self,
+        adapter: BleAdapter,
+        state: MeshStateStore,
+        *,
+        decoder: meshmod.MeshDecoder | None = None,
+        correlator: meshmod.TxCorrelator | None = None,
+        external_gatt_active: Callable[[], bool] | None = None,
+        source: TransportKind | None = None,
+        candidate_ttl_s: float = 45.0,
+        roam_delta_db: int = ROAM_RSSI_DELTA_DB,
+        roam_cooldown_s: float = ROAM_COOLDOWN_S,
+        client_factory: Callable[[ProxyConfig], EspHomeProxyClient] | None = None,
+        on_gatt_connected: Callable[[ActiveGattSession], None] | None = None,
+        on_gatt_disconnected: Callable[[], None] | None = None,
+    ) -> None:
+        self.adapter = adapter
+        self.state = state
+        self.decoder = decoder
+        self.correlator = correlator or meshmod.TxCorrelator()
+        self._external_gatt_active = external_gatt_active
+        self._source = source if source is not None else getattr(TransportKind, "ESPHOME_MESH", TransportKind.BLE)
+        self._candidate_ttl_s = float(candidate_ttl_s)
+        self._roam_delta_db = int(roam_delta_db)
+        self._roam_cooldown_s = float(roam_cooldown_s)
+        self._client_factory = client_factory
+        self._on_gatt_connected = on_gatt_connected
+        self._on_gatt_disconnected = on_gatt_disconnected
+
+        self._configs: dict[str, ProxyConfig] = {}
+        self._clients: dict[str, Any] = {}
+        self._shared_nodes: set[str] = set()
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._candidates: dict[tuple[str, str], ProxyCandidate] = {}
+        self._cand_backoff: dict[tuple[str, str], tuple[Backoff, float]] = {}
+        self._session: ActiveGattSession | None = None
+        self._connect_lock = asyncio.Lock()
+        self._tx_lock = asyncio.Lock()
+        self._manager_task: asyncio.Task[None] | None = None
+        self._running = False
+        self._mgr_unsubs: list[Callable[[], None]] = []
+        self._mesh_unsub: Callable[[], None] | None = None
+
+        self.adv_total = 0
+        self.mesh_gatt_rx_total = 0
+        self.mesh_tx_total = 0
+        self.last_gatt_error = ""
+
+        if self._mesh_unsub is None:
+            self._mesh_unsub = self.adapter.add_mesh_listener(self._on_decoded_mesh_message)
+
+    def _on_decoded_mesh_message(self, msg: meshmod.MeshMessage, _source_node: str) -> None:
+        self.correlator.resolve(msg)
+
+    @property
+    def active_session(self) -> ActiveGattSession | None:
+        return self._session
+
+    @property
+    def has_connected_proxy(self) -> bool:
+        return any(bool(getattr(c, "connected", False)) for c in self._clients.values())
+
+    @property
+    def has_adv_tx(self) -> bool:
+        return any(
+            bool(getattr(c, "connected", False) and getattr(c, "supports_adv_tx", False))
+            for c in self._clients.values()
+        )
+
+    def attach_esphome_manager(self, manager: Any) -> Callable[[], None]:
+        """Share existing ``EspHomeManager`` ``:6053`` sockets without opening duplicates."""
+        for nid in manager.node_ids():
+            if manager.get_client(nid) is not None:
+                self._bind_shared_node(manager, nid)
+
+        def _on_node(node_id: str, connected: bool) -> None:
+            if connected:
+                self._bind_shared_node(manager, node_id)
+            else:
+                self._unbind_shared_node(node_id)
+
+        def _on_adv(adv: Advertisement) -> None:
+            self.ingest_advertisement(adv, proxy_key=adv.source_node)
+
+        unsub_node = manager.add_node_listener(_on_node)
+        unsub_adv = manager.add_ble_adv_listener(_on_adv)
+        self._mgr_unsubs.extend((unsub_node, unsub_adv))
+
+        def _detach() -> None:
+            for u in (unsub_node, unsub_adv):
+                with contextlib.suppress(Exception):
+                    u()
+                if u in self._mgr_unsubs:
+                    self._mgr_unsubs.remove(u)
+            for nid in list(self._shared_nodes):
+                self._unbind_shared_node(nid)
+
+        return _detach
+
+    def _bind_shared_node(self, manager: Any, node_id: str) -> None:
+        # Stop any redundant standalone socket for this node if one existed.
+        if node_id in self._tasks:
+            self._stop_proxy_task(node_id)
+        self._shared_nodes.add(node_id)
+        self._clients[node_id] = SharedProxyAdapter(manager, node_id, self._handle_gatt_notify)
+
+    def _unbind_shared_node(self, node_id: str) -> None:
+        self._shared_nodes.discard(node_id)
+        client = self._clients.pop(node_id, None)
+        if isinstance(client, SharedProxyAdapter):
+            if self._session is not None and self._session.proxy_key == node_id:
+                self._session = None
+                self._notify_gatt_disconnected()
+
+    def set_proxies(self, proxies: list[ProxyConfig]) -> None:
+        """Configure standalone proxy endpoints (skips nodes already shared by ``EspHomeManager``)."""
+        new_map = {
+            p.key: p for p in proxies if p.enabled and p.host and p.key not in self._shared_nodes
+        }
+        removed = set(self._configs) - set(new_map)
+        modified = {
+            k for k, cfg in new_map.items()
+            if k in self._configs and (self._configs[k].noise_psk != cfg.noise_psk or self._configs[k].host != cfg.host)
+        }
+        self._configs = new_map
+        if not self._running:
+            return
+        for key in removed | modified:
+            self._stop_proxy_task(key)
+        for key, cfg in new_map.items():
+            if key not in self._tasks or self._tasks[key].done():
+                self._tasks[key] = asyncio.create_task(self._proxy_runner(cfg), name=f"mesh-proxy-{key}")
+
+    async def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        for key, cfg in list(self._configs.items()):
+            if key not in self._shared_nodes and (key not in self._tasks or self._tasks[key].done()):
+                self._tasks[key] = asyncio.create_task(self._proxy_runner(cfg), name=f"mesh-proxy-{key}")
+        if self._manager_task is None or self._manager_task.done():
+            self._manager_task = asyncio.create_task(self._gatt_manager_loop(), name="mesh-gatt-mgr")
+
+    async def stop(self) -> None:
+        self._running = False
+        self.correlator.cancel_all()
+        for unsub in list(self._mgr_unsubs):
+            with contextlib.suppress(Exception):
+                unsub()
+        self._mgr_unsubs.clear()
+        tasks: list[asyncio.Task[Any]] = []
+        if self._manager_task is not None:
+            self._manager_task.cancel()
+            tasks.append(self._manager_task)
+            self._manager_task = None
+        for key in list(self._tasks):
+            t = self._tasks.pop(key, None)
+            if t is not None and not t.done():
+                t.cancel()
+                tasks.append(t)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        standalone = [
+            c for k, c in list(self._clients.items()) if k not in self._shared_nodes
+        ]
+        self._clients.clear()
+        self._shared_nodes.clear()
+        if standalone:
+            await asyncio.gather(*(c.close() for c in standalone), return_exceptions=True)
+        self._session = None
+
+    def _stop_proxy_task(self, key: str) -> None:
+        t = self._tasks.pop(key, None)
+        if t is not None and not t.done():
+            t.cancel()
+        client = self._clients.pop(key, None)
+        if client is not None and not isinstance(client, SharedProxyAdapter):
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop().create_task(client.close())
+        if self._session is not None and self._session.proxy_key == key:
+            self._session = None
+            self._notify_gatt_disconnected()
+
+    def _build_client(self, cfg: ProxyConfig) -> EspHomeProxyClient:
+        if self._client_factory is not None:
+            return self._client_factory(cfg)
+        return EspHomeProxyClient(
+            cfg.host,
+            cfg.port,
+            noise_psk=cfg.noise_psk,
+            name=cfg.key,
+            on_raw_adv=lambda _pname, adv, k=cfg.key: self.ingest_advertisement(adv, proxy_key=k),
+            on_gatt_notify=lambda _pname, addr, handle, data, k=cfg.key: self._handle_gatt_notify(k, addr, handle, data),
+            on_disconnect=lambda _pname, _reason, k=cfg.key: self._handle_proxy_disconnect(k),
+        )
+
+    async def _proxy_runner(self, cfg: ProxyConfig) -> None:
+        bo = Backoff(1.5, 30.0, jitter="spread")
+        while self._running and self._configs.get(cfg.key) is cfg:
+            client = self._build_client(cfg)
+            self._clients[cfg.key] = client
+            try:
+                await client.connect(timeout=10.0)
+                await client.subscribe_bluetooth()
+                bo.reset()
+                while self._running and client.connected and self._configs.get(cfg.key) is cfg:
+                    await asyncio.sleep(1.0)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                _LOG.debug("ESPHome proxy %s error: %s", cfg.key, exc)
+            finally:
+                if self._clients.get(cfg.key) is client:
+                    self._clients.pop(cfg.key, None)
+                if self._session is not None and self._session.proxy_key == cfg.key:
+                    self._session = None
+                    self._notify_gatt_disconnected()
+                with contextlib.suppress(Exception):
+                    await client.close()
+            if not self._running or self._configs.get(cfg.key) is not cfg:
+                return
+            await asyncio.sleep(bo.next())
+
+    def _handle_proxy_disconnect(self, proxy_key: str) -> None:
+        if self._session is not None and self._session.proxy_key == proxy_key:
+            self._session = None
+            self._notify_gatt_disconnected()
+
+    def ingest_advertisement(self, adv: Advertisement, *, proxy_key: str = "") -> int:
+        """Process raw BLE adv from a proxy: track 0x1828 candidates & fan out to BleAdapter."""
+        now = adv.rx_mono or time.monotonic()
+        snode = proxy_key or adv.source_node
+        self.adv_total += 1
+        if self.decoder is not None and adv.mesh_proxy:
+            matched, matched_addr = self.decoder.match_proxy_adv(adv.mesh_proxy)
+            if matched and snode and adv.mac:
+                self._candidates[(snode, adv.mac)] = ProxyCandidate(
+                    proxy_key=snode,
+                    ble_mac=adv.mac,
+                    address_type=adv.address_type,
+                    rssi=adv.rssi,
+                    last_seen=now,
+                    matched_addr=matched_addr,
+                )
+                if (
+                    self._session is not None
+                    and self._session.proxy_key == snode
+                    and self._session.ble_mac == adv.mac
+                ):
+                    self._session.rssi = adv.rssi
+                if len(self._candidates) > _MAX_CANDIDATES:
+                    cutoff = now - self._candidate_ttl_s
+                    for k in [ck for ck, cv in self._candidates.items() if cv.last_seen < cutoff]:
+                        self._candidates.pop(k, None)
+        return self.adapter.ingest_advertisement(adv, source=self._source, source_node=snode)
+
+    def _handle_gatt_notify(self, proxy_key: str, addr: int, handle: int, data: bytes) -> None:
+        sess = self._session
+        if sess is None or sess.proxy_key != proxy_key or sess.ble_addr_int != addr:
+            return
+        if handle == 0 and not data:
+            self._session = None
+            self._notify_gatt_disconnected()
+            return
+        if handle != sess.handle_data_out or not data:
+            return
+        assembled = sess.sar.feed(data)
+        if assembled is None or self.decoder is None:
+            return
+        mtype, payload = assembled
+        if mtype == meshmod.PROXY_MSG_BEACON:
+            info = self.decoder.ingest_beacon(payload)
+            if info is not None:
+                self.state.update_iv_index(
+                    int(info["iv_index"]), iv_update=bool(info.get("iv_update"))
+                )
+            return
+        if mtype == meshmod.PROXY_MSG_NETWORK:
+            self.mesh_gatt_rx_total += 1
+            self.adapter.ingest_mesh_pdu(
+                payload, source=self._source, source_node=proxy_key, rssi=sess.rssi, adv_mac=sess.ble_mac
+            )
+
+    def _record_cand_failure(self, proxy_key: str, ble_mac: str, now: float | None = None) -> float:
+        ts = time.monotonic() if now is None else now
+        key = (proxy_key, ble_mac)
+        entry = self._cand_backoff.get(key)
+        bo = entry[0] if entry is not None else Backoff(
+            CAND_BACKOFF_MIN_S, CAND_BACKOFF_MAX_S, jitter="spread", spread=0.2
+        )
+        delay = max(CAND_BACKOFF_MIN_S, min(CAND_BACKOFF_MAX_S, bo.next()))
+        self._cand_backoff[key] = (bo, ts + delay)
+        if len(self._cand_backoff) > _MAX_BACKOFF_ENTRIES:
+            for bk in [k for k, (_b, ra) in self._cand_backoff.items() if ra <= ts]:
+                self._cand_backoff.pop(bk, None)
+        return delay
+
+    def _clear_cand_failure(self, proxy_key: str, ble_mac: str) -> None:
+        self._cand_backoff.pop((proxy_key, ble_mac), None)
+
+    def select_best_candidate(
+        self,
+        now: float | None = None,
+        *,
+        ignore_backoff: bool = False,
+    ) -> ProxyCandidate | None:
+        """Select strongest-RSSI fresh ``0x1828`` candidate on a connected proxy with free slots."""
+        t = time.monotonic() if now is None else now
+        cutoff = t - self._candidate_ttl_s
+        ready: list[ProxyCandidate] = []
+        backed_off: list[tuple[float, int, ProxyCandidate]] = []
+        for k, cand in list(self._candidates.items()):
+            if cand.last_seen < cutoff:
+                self._candidates.pop(k, None)
+                continue
+            client = self._clients.get(cand.proxy_key)
+            if client is None or not getattr(client, "connected", False) or int(getattr(client, "connections_free", 0)) <= 0:
+                continue
+            bo = self._cand_backoff.get(k)
+            if bo is not None and bo[1] > t:
+                if ignore_backoff:
+                    backed_off.append((bo[1], -cand.rssi, cand))
+                continue
+            ready.append(cand)
+        if ready:
+            ready.sort(key=lambda c: c.rssi, reverse=True)
+            return ready[0]
+        if ignore_backoff and backed_off:
+            backed_off.sort(key=lambda x: (x[0], x[1]))
+            return backed_off[0][2]
+        return None
+
+    def should_roam(self, best: ProxyCandidate, now: float | None = None) -> bool:
+        """Return True when *best* beats the active GATT session by >=6 dB after 30s cooldown."""
+        sess = self._session
+        if sess is None:
+            return True
+        if best.proxy_key == sess.proxy_key and best.ble_mac == sess.ble_mac:
+            return False
+        t = time.monotonic() if now is None else now
+        if (t - sess.connected_at) < self._roam_cooldown_s:
+            return False
+        return best.rssi >= sess.rssi + self._roam_delta_db
+
+    def _notify_gatt_disconnected(self) -> None:
+        if self._on_gatt_disconnected is not None:
+            with contextlib.suppress(Exception):
+                self._on_gatt_disconnected()
+
+    async def _disconnect_session(self) -> None:
+        sess, self._session = self._session, None
+        if sess is None:
+            return
+        client = self._clients.get(sess.proxy_key)
+        if client is not None and getattr(client, "connected", False):
+            with contextlib.suppress(Exception):
+                await client.ble_disconnect(sess.ble_addr_int)
+        self._notify_gatt_disconnected()
+
+    async def _gatt_manager_loop(self) -> None:
+        while self._running:
+            try:
+                await asyncio.sleep(1.5)
+                if not self.state.keys_ready:
+                    continue
+                if self._external_gatt_active is not None and self._external_gatt_active():
+                    continue
+                now = time.monotonic()
+                if self._session is not None:
+                    client = self._clients.get(self._session.proxy_key)
+                    if client is None or not getattr(client, "connected", False):
+                        self._session = None
+                        self._notify_gatt_disconnected()
+                    else:
+                        best = self.select_best_candidate(now=now)
+                        if best is not None and self.should_roam(best, now=now):
+                            await self._disconnect_session()
+                            await self.connect_gatt_candidate(best)
+                        continue
+                cand = self.select_best_candidate(now=now)
+                if cand is not None:
+                    await self.connect_gatt_candidate(cand)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                _LOG.debug("GATT manager loop error: %s", exc)
+
+    async def connect_gatt_candidate(self, cand: ProxyCandidate) -> bool:
+        """Establish a ``0x1828`` GATT Proxy session through *cand* and install Blacklist filter."""
+        if self._external_gatt_active is not None and self._external_gatt_active():
+            return False
+        async with self._connect_lock:
+            if self._session is not None:
+                cur = self._clients.get(self._session.proxy_key)
+                if cur is not None and getattr(cur, "connected", False):
+                    return True
+                self._session = None
+            client = self._clients.get(cand.proxy_key)
+            if client is None or not getattr(client, "connected", False) or int(getattr(client, "connections_free", 0)) <= 0:
+                return False
+            addr_int = _mac_to_int(cand.ble_mac)
+            ble_connected = False
+            try:
+                mtu = await client.ble_connect(addr_int, address_type=cand.address_type, timeout=15.0)
+                ble_connected = True
+                services = await client.ble_get_services(addr_int, timeout=10.0)
+                h_in = h_out = cccd_out = 0
+                for svc in services:
+                    if str(getattr(svc, "uuid", "")).lower() == GATT_PROXY_SERVICE_UUID:
+                        for ch in getattr(svc, "characteristics", ()):
+                            cu = str(getattr(ch, "uuid", "")).lower()
+                            if cu == GATT_PROXY_DATA_IN_UUID:
+                                h_in = int(getattr(ch, "handle", 0))
+                            elif cu == GATT_PROXY_DATA_OUT_UUID:
+                                h_out = int(getattr(ch, "handle", 0))
+                                cccd_out = int(getattr(ch, "cccd_handle", 0) or 0)
+                if not h_in or not h_out:
+                    self.last_gatt_error = f"{cand.ble_mac} missing 0x1828/0x2ADD/0x2ADE"
+                    self._record_cand_failure(cand.proxy_key, cand.ble_mac)
+                    await client.ble_disconnect(addr_int)
+                    return False
+                sess = ActiveGattSession(
+                    proxy_key=cand.proxy_key,
+                    ble_mac=cand.ble_mac,
+                    ble_addr_int=addr_int,
+                    mtu=max(23, int(mtu or 23)),
+                    handle_data_in=h_in,
+                    handle_data_out=h_out,
+                    connected_at=time.monotonic(),
+                    rssi=cand.rssi,
+                )
+                await client.ble_start_notify(addr_int, h_out, enable=True, timeout=6.0)
+                if cccd_out:
+                    with contextlib.suppress(Exception):
+                        await client.ble_write_descriptor(addr_int, cccd_out, b"\x01\x00", timeout=4.0)
+                if self.state.keys_ready:
+                    async with self._tx_lock:
+                        chunks = meshmod.build_proxy_config_blacklist(
+                            net_key=self.state.net_key,
+                            iv_index=self.state.tx_iv_index,
+                            seq=self.state.next_seq(),
+                            src=self.state.unicast_address,
+                            mtu=sess.mtu,
+                        )
+                        for chunk in chunks:
+                            await client.ble_write_gatt(addr_int, h_in, chunk, response=False)
+                self._session = sess
+                self._clear_cand_failure(cand.proxy_key, cand.ble_mac)
+                self.last_gatt_error = ""
+                if self._on_gatt_connected is not None:
+                    with contextlib.suppress(Exception):
+                        self._on_gatt_connected(sess)
+                return True
+            except asyncio.CancelledError:
+                self._session = None
+                if ble_connected:
+                    with contextlib.suppress(BaseException):
+                        await asyncio.shield(client.ble_disconnect(addr_int))
+                raise
+            except Exception as exc:
+                self.last_gatt_error = f"{cand.proxy_key} -> {cand.ble_mac}: {exc}"
+                self._session = None
+                self._record_cand_failure(cand.proxy_key, cand.ble_mac)
+                if ble_connected:
+                    with contextlib.suppress(Exception):
+                        await client.ble_disconnect(addr_int)
+                return False
+
+    async def send_mesh_pdus_detailed(
+        self,
+        net_pdus: list[bytes],
+        *,
+        prefer_adv_fallback: bool = True,
+    ) -> tuple[bool, str, str]:
+        """Transmit encrypted Mesh Network PDUs via ``0x1828`` GATT Proxy or ``0x2A`` ADV-TX."""
+        if not net_pdus:
+            return False, "none", "empty mesh PDU list"
+        async with self._tx_lock:
+            sess = self._session
+            if sess is not None:
+                client = self._clients.get(sess.proxy_key)
+                if client is not None and getattr(client, "connected", False):
+                    try:
+                        for net_pdu in net_pdus:
+                            for chunk in meshmod.sar_encode(meshmod.PROXY_MSG_NETWORK, net_pdu, mtu=sess.mtu):
+                                await client.ble_write_gatt(
+                                    sess.ble_addr_int, sess.handle_data_in, chunk, response=False
+                                )
+                        self.mesh_tx_total += len(net_pdus)
+                        return True, "gatt_proxy", f"gatt_proxy({sess.proxy_key}->{sess.ble_mac})"
+                    except Exception as exc:
+                        self.last_gatt_error = f"GATT write failed: {exc}"
+                        self._session = None
+                        self._notify_gatt_disconnected()
+                        self._record_cand_failure(sess.proxy_key, sess.ble_mac)
+                        with contextlib.suppress(Exception):
+                            await client.ble_disconnect(sess.ble_addr_int)
+
+            if prefer_adv_fallback:
+                sent_nodes: list[str] = []
+                for key, client in list(self._clients.items()):
+                    if not (getattr(client, "connected", False) and getattr(client, "supports_adv_tx", False)):
+                        continue
+                    try:
+                        ok_any = False
+                        for net_pdu in net_pdus:
+                            if await client.send_adv_mesh_pdu(net_pdu):
+                                ok_any = True
+                        if ok_any:
+                            sent_nodes.append(key)
+                    except Exception as exc:
+                        _LOG.debug("ADV TX failed on %s: %s", key, exc)
+                if sent_nodes:
+                    self.mesh_tx_total += len(net_pdus)
+                    return True, "adv_0x2a", f"adv_0x2a({','.join(sent_nodes)})"
+
+            return False, "none", "no active 0x1828 GATT proxy or 0x2A ADV-TX node"
+
+    async def send_mesh_pdus(self, net_pdus: list[bytes], *, prefer_adv_fallback: bool = True) -> bool:
+        ok, _bearer, _detail = await self.send_mesh_pdus_detailed(
+            net_pdus, prefer_adv_fallback=prefer_adv_fallback
+        )
+        return ok
