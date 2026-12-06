@@ -10,11 +10,15 @@ from typing import Any
 
 from homeassistant.components import conversation
 from homeassistant.const import MATCH_ALL
-from homeassistant.core import HomeAssistant
 from homeassistant.helpers import intent
 
-from ._util import now_local
-from .const import DOMAIN
+from ._util import accepts_kw, now_local
+from .ai.entity_base import (
+    _UniHomeAiEntityMixin,
+    conversation_id_for,
+    make_setup_entry,
+    record_assistant,
+)
 
 MAX_TEXT = 500
 
@@ -50,30 +54,36 @@ def _build_context_note(hass: Any, user_input: Any) -> str:
     return "; ".join(parts)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: Any, async_add_entities: Any) -> None:
-    async_add_entities([UniHomeConversationAgent(entry)])
-
-
-class UniHomeConversationAgent(conversation.ConversationEntity):
-    _attr_has_entity_name = False
+class UniHomeConversationAgent(_UniHomeAiEntityMixin, conversation.ConversationEntity):
     _attr_name = "UniHome AI"
-    _attr_should_poll = False
-
-    def __init__(self, entry: Any) -> None:
-        self._entry = entry
-        self._attr_unique_id = f"{getattr(entry, 'entry_id', DOMAIN)}_ai_agent"
+    _unique_suffix = "_ai_agent"
+    _attr_supported_features = (
+        conversation.ConversationEntityFeature.CONTROL
+        if hasattr(conversation, "ConversationEntityFeature")
+        else 1
+    )
 
     @property
     def supported_languages(self) -> Any:
         return MATCH_ALL
 
     async def async_process(self, user_input: Any) -> Any:
+        if hasattr(conversation.ConversationEntity, "_async_handle_message") and getattr(self, "hass", None) is not None:
+            return await super().async_process(user_input)
+        return await self._async_handle_message(user_input, None)
+
+    async def _async_handle_message(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: Any,
+    ) -> conversation.ConversationResult:
         lang = str(getattr(user_input, "language", None) or "en")
         text = str(getattr(user_input, "text", "") or "")[:MAX_TEXT]
         conversation_id = getattr(user_input, "conversation_id", None)
-        rt = getattr(self._entry, "runtime_data", None)
-        ai = getattr(rt, "ai", None) if rt is not None else None
+        cid_for_log = conversation_id or conversation_id_for(chat_log) or None
+        ai = self._ai()
         zh = lang.lower().startswith("zh")
+        cont = False
         if ai is None:
             answer = "UniHome 尚未就绪。" if zh else "UniHome is not ready."
         elif not text.strip():
@@ -85,14 +95,32 @@ class UniHomeConversationAgent(conversation.ConversationEntity):
                     text,
                     lang=lang,
                     source="conversation",
-                    conversation_id=conversation_id if isinstance(conversation_id, str) else None,
+                    conversation_id=cid_for_log if isinstance(cid_for_log, str) else None,
                     context_note=note,
                 )
                 answer = out.get("answer") or ""
+                if not out.get("error"):
+                    cont = bool(out.get("pending_confirm")) or answer.rstrip().endswith(("?", "？"))
             except Exception as e:     # never let Assist see a traceback
                 answer = (f"AI 出错了({type(e).__name__})。" if zh
                           else f"AI failed ({type(e).__name__}).")
+        record_assistant(
+            chat_log,
+            getattr(self, "entity_id", None) or self._attr_unique_id,
+            answer,
+        )
         response = intent.IntentResponse(language=lang)
         response.async_set_speech(answer)
-        return conversation.ConversationResult(
+        if accepts_kw(conversation.ConversationResult, "continue_conversation"):
+            return conversation.ConversationResult(
+                response=response,
+                conversation_id=conversation_id,
+                continue_conversation=cont,
+            )
+        res = conversation.ConversationResult(
             response=response, conversation_id=conversation_id)
+        res.continue_conversation = cont
+        return res
+
+
+async_setup_entry = make_setup_entry(UniHomeConversationAgent)

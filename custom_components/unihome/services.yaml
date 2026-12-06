@@ -262,3 +262,17 @@ ai_command:
       required: false
       selector:
         text:
+    speaker:
+      required: false
+      example: "media_player.living_room_homepod"
+      selector:
+        text:
+    area:
+      required: false
+      example: "Living Room"
+      selector:
+        text:
+    speak:
+      required: false
+      selector:
+        boolean:

@@ -23,6 +23,7 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
+from ._util import now_local
 from .core import stack_adapter as sa
 from .const import (
     CLOUD_API_ALLOW,
@@ -79,9 +80,14 @@ SCHEMAS: dict[str, vol.Schema] = {
         vol.Optional("dry_run", default=True): bool,
         vol.Optional("tag"): str}),
     SERVICE_MIGRATE_RESTORE: vol.Schema({vol.Required("backup_id"): str}),
-    SERVICE_AI_COMMAND: vol.Schema({vol.Required("text"): str,
-                                    vol.Optional("dry_run", default=False): bool,
-                                    vol.Optional("language"): str}),
+    SERVICE_AI_COMMAND: vol.Schema({
+        vol.Required("text"): str,
+        vol.Optional("dry_run", default=False): bool,
+        vol.Optional("language"): str,
+        vol.Optional("speaker"): str,
+        vol.Optional("area"): str,
+        vol.Optional("speak"): bool,
+    }),
 }
 MAX_AI_TEXT = 500
 MAX_SPEAKER_TEXT = 500
@@ -553,18 +559,143 @@ async def _migrate_restore(hass: HomeAssistant, call: ServiceCall) -> dict[str, 
     return _jsonable(res)
 
 
-async def _ai_command(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
-    await _require_admin(hass, call)
-    rt = get_runtime(hass)
+def _resolve_speaker_target(
+    hass: HomeAssistant,
+    rt: Any,
+    ai: Any,
+    speaker: str,
+    area: str,
+) -> Any:
+    """Resolve an explicit ``speaker`` or auto-resolve a room speaker from ``area``."""
+    from unihome.ai.voice import KIND_MEDIA_PLAYER, KIND_XIAOAI, VoiceTarget
+
+    if speaker:
+        if speaker.startswith("media_player."):
+            return VoiceTarget(KIND_MEDIA_PLAYER, speaker)
+        cands = ai.voice.candidates()
+        for p in cands.get("media_players") or ():
+            if speaker.casefold() in (str(p.get("id") or "").casefold(), str(p.get("name") or "").casefold()):
+                return VoiceTarget(KIND_MEDIA_PLAYER, str(p["id"]), str(p.get("name") or ""))
+        for x in cands.get("xiaoai") or ():
+            if speaker.casefold() in (str(x.get("did") or "").casefold(), str(x.get("name") or "").casefold()):
+                return VoiceTarget(KIND_XIAOAI, str(x["did"]), str(x.get("name") or ""))
+        return VoiceTarget(KIND_XIAOAI, speaker)
+
+    if not area:
+        return None
+
+    area_low = area.casefold()
+    area_ids: set[str] = set()
+    ent_reg = dev_reg = None
+    try:
+        from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+
+        area_reg = ar.async_get(hass)
+        dev_reg = dr.async_get(hass)
+        ent_reg = er.async_get(hass)
+        for a in (getattr(area_reg, "areas", None) or {}).values():
+            aid = str(getattr(a, "id", "") or "")
+            aname = str(getattr(a, "name", "") or "")
+            if aid == area or aname.casefold() == area_low:
+                area_ids.add(aid)
+    except Exception:
+        ent_reg = dev_reg = None
+
+    def _matches_area(eid: str | None, did: str | None, name: str) -> bool:
+        if ent_reg is not None and eid:
+            ent = ent_reg.async_get(eid)
+            if ent is not None:
+                if getattr(ent, "area_id", None) in area_ids:
+                    return True
+                dev_id = getattr(ent, "device_id", None)
+                if dev_reg is not None and dev_id:
+                    dev = dev_reg.async_get(dev_id)
+                    if dev is not None and getattr(dev, "area_id", None) in area_ids:
+                        return True
+        if dev_reg is not None and did:
+            from .runtime import get_device_by_did
+
+            ha_dev = get_device_by_did(dev_reg, did, getattr(getattr(rt, "entry", None), "entry_id", None))
+            if ha_dev is not None and getattr(ha_dev, "area_id", None) in area_ids:
+                return True
+        return bool(name and area_low in name.casefold())
+
+    for tg in ai.voice.cfg.targets:
+        eid = tg.id if tg.kind == KIND_MEDIA_PLAYER else None
+        did = tg.id if tg.kind == KIND_XIAOAI else None
+        if _matches_area(eid, did, tg.name):
+            return tg
+
+    cands = ai.voice.candidates()
+    for p in cands.get("media_players") or ():
+        pid = str(p.get("id") or "")
+        pname = str(p.get("name") or "")
+        if pid and _matches_area(pid, None, pname):
+            return VoiceTarget(KIND_MEDIA_PLAYER, pid, pname)
+    for x in cands.get("xiaoai") or ():
+        xdid = str(x.get("did") or "")
+        xname = str(x.get("name") or "")
+        if xdid and _matches_area(None, xdid, xname):
+            return VoiceTarget(KIND_XIAOAI, xdid, xname)
+    return None
+
+
+async def _authorize_ai_command(hass: HomeAssistant, call: ServiceCall) -> tuple[Any, Any]:
+    """Allow admins, or non-admin household Shortcuts only when ``allow_non_admin_service`` is on."""
+    user_id = getattr(call.context, "user_id", None)
+    user = None
+    if user_id is not None:
+        user = await hass.auth.async_get_user(user_id)
+        if user is None:
+            raise Unauthorized(context=call.context, user_id=user_id)
+    try:
+        rt = get_runtime(hass)
+    except HomeAssistantError:
+        if user is not None and not user.is_admin:
+            raise Unauthorized(context=call.context, user_id=user_id) from None
+        raise
     ai = getattr(rt, "ai", None)
+    if user is not None and not user.is_admin:
+        allow_non_admin = bool(getattr(ai, "cfg", {}).get("allow_non_admin_service", False)) if ai is not None else False
+        if not allow_non_admin:
+            ai_opt = (getattr(getattr(rt, "entry", None), "options", None) or {}).get("ai")
+            if isinstance(ai_opt, dict):
+                allow_non_admin = bool(ai_opt.get("allow_non_admin_service", False))
+        if not allow_non_admin:
+            raise Unauthorized(context=call.context, user_id=user_id)
+    return rt, ai
+
+
+async def _ai_command(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    from .ai.voice import speak_override
+
+    rt, ai = await _authorize_ai_command(hass, call)
     if ai is None:
         raise HomeAssistantError("UniHome AI is not available")
     text = call.data.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_AI_TEXT:
         raise HomeAssistantError(f"text must be 1..{MAX_AI_TEXT} characters")
     lang = call.data.get("language") or getattr(rt, "language", "en")
-    res = await ai.command(text, lang=str(lang)[:16], source="service",
-                           dry_run=call.data.get("dry_run", False) is True)
+    area = str(call.data.get("area") or "").strip()
+    speaker_raw = str(call.data.get("speaker") or "").strip()
+    speak_opt = call.data.get("speak")
+    context_note = ""
+    if area:
+        context_note = f"Time: {now_local().strftime('%Y-%m-%d %H:%M (%a)')}; Area: {area}"
+    target = (
+        _resolve_speaker_target(hass, rt, ai, speaker_raw, area)
+        if speak_opt is not False and (speaker_raw or area)
+        else None
+    )
+    eff_speak: bool | None = speak_opt if isinstance(speak_opt, bool) else (True if speaker_raw else None)
+    with speak_override(eff_speak, target):
+        res = await ai.command(
+            text,
+            lang=str(lang)[:16],
+            source="service",
+            dry_run=call.data.get("dry_run", False) is True,
+            context_note=context_note,
+        )
     return _jsonable(res)
 
 

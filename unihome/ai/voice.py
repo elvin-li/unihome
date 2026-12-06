@@ -33,9 +33,22 @@ KIND_TEST = "test"
 
 MAX_TARGETS = 8
 MAX_SPEAK = 300
+TTS_CHUNK_MIN = 25
+TTS_CHUNK_MAX = 40
 ATTEMPT_TIMEOUT_S = 25.0          # a HomePod over AirPlay can take a while to wake
 ALERT_REPEAT_S = 3600.0           # the same alert text is not spoken again within an hour
 RATE_PER_MIN = 6
+_SENTENCE_SPLIT_RE = re.compile(r"([^。！？.!?;；]+[。！？.!?;；]*)")
+_CLAUSE_SPLIT_RE = re.compile(r"([^，,、\s]+[，,、\s]*)")
+_AIRPLAY_ACCESS_HINT = (
+    "AirPlay failed or timed out. Check Apple Home -> Home Settings -> "
+    "Speakers & TV Access -> Anyone on Same Network (no password), or switch to Music Assistant."
+)
+_AIRPLAY_HINT_TRIGGERS = (
+    "timeout", "operationtimeouterror", "connectionlosterror", "blockedstateerror",
+    "protocolerror", "authenticationerror", "access", "password", "pin", "pair",
+    "not allowed", "forbidden", "unauthorized", "stream_failed", "tts_failed",
+)
 _MP_ID: re.Pattern[str] | None = None
 _TTS_ID: re.Pattern[str] | None = None
 _HHMM: re.Pattern[str] | None = None
@@ -62,9 +75,70 @@ class VoiceError(ValueError):
 class SpeakError(Exception):
     """One target could not speak; ``code`` is a short machine word."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, hint: str = "") -> None:
         super().__init__(code)
         self.code = code
+        self.hint = hint
+
+    def with_hint(self, hint: str) -> SpeakError:
+        self.hint = hint
+        return self
+
+
+def airplay_access_hint(err_code: str, detail: str = "") -> str:
+    """Return a safe Apple Home AirPlay access hint when an error/timeout matches."""
+    hay = f"{err_code} {detail}".lower()
+    if any(tok in hay for tok in _AIRPLAY_HINT_TRIGGERS):
+        return _AIRPLAY_ACCESS_HINT
+    return ""
+
+
+def _slice_piece(piece: str, max_chars: int) -> list[str]:
+    if len(piece) <= max_chars:
+        return [piece]
+    parts = [p.strip() for p in _CLAUSE_SPLIT_RE.findall(piece) if p.strip()]
+    out: list[str] = []
+    for p in parts:
+        while len(p) > max_chars:
+            out.append(p[:max_chars])
+            p = p[max_chars:].lstrip()
+        if p:
+            out.append(p)
+    return out
+
+
+def split_tts_chunks(
+    text: str,
+    *,
+    min_chars: int = TTS_CHUNK_MIN,
+    max_chars: int = TTS_CHUNK_MAX,
+) -> list[str]:
+    """Split text on sentence boundaries into ~25-40 char chunks for reliable AirPlay streaming."""
+    cleaned = " ".join(str(text or "").split())
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.findall(cleaned) if s.strip()]
+    pieces: list[str] = []
+    for s in sentences:
+        pieces.extend(_slice_piece(s, max_chars))
+    chunks: list[str] = []
+    buf = ""
+    for piece in pieces:
+        if not buf:
+            buf = piece
+            continue
+        sep = " " if buf[-1].isascii() and buf[-1].isalnum() and piece[0].isascii() else ""
+        candidate = f"{buf}{sep}{piece}"
+        if len(candidate) <= max_chars or (len(buf) < min_chars and len(candidate) <= max_chars + 4):
+            buf = candidate
+        else:
+            chunks.append(buf)
+            buf = piece
+    if buf:
+        chunks.append(buf)
+    return chunks
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +267,7 @@ def in_quiet(cfg: VoiceConfig, hhmm: str) -> bool:
     return a <= hhmm < b if a < b else (hhmm >= a or hhmm < b)
 
 
-Backend = Callable[[VoiceTarget, str, str], Awaitable[str]]
+Backend = Callable[[VoiceTarget, str, str], Awaitable[str | Mapping[str, Any]]]
 
 
 class Speaker:
@@ -226,13 +300,14 @@ class Speaker:
         self._alerts: dict[str, float] = {}
         self.last: dict[str, Any] | None = None
 
-    def _gate(self, cfg: VoiceConfig, kind: str, text: str) -> str:
+    def _gate(self, cfg: VoiceConfig, kind: str, text: str, *, force: bool = False) -> str:
         if kind == KIND_TEST:
             return ""
-        if not cfg.enabled:
-            return "voice_off"
-        if kind == KIND_ANSWER and not cfg.speak_answers:
-            return "answers_off"
+        if not force:
+            if not cfg.enabled:
+                return "voice_off"
+            if kind == KIND_ANSWER and not cfg.speak_answers:
+                return "answers_off"
         if kind == KIND_ALERT:
             if not cfg.speak_alerts:
                 return "alerts_off"
@@ -257,12 +332,22 @@ class Speaker:
             row["error"] = "no_backend"
             return row
         try:
-            row["method"] = await asyncio.wait_for(backend(t, text, lang), self.attempt_timeout_s)
+            res = await asyncio.wait_for(backend(t, text, lang), self.attempt_timeout_s)
+            if isinstance(res, Mapping):
+                row["method"] = str(res.get("method") or "")
+                row["tts_ms"] = int(res.get("tts_ms") or 0)
+                row["play_ms"] = int(res.get("play_ms") or 0)
+                if res.get("hint"):
+                    row["hint"] = str(res["hint"])
+            else:
+                row["method"] = str(res)
             row["ok"] = True
         except TimeoutError:
             row["error"] = "timeout"
         except SpeakError as e:
             row["error"] = e.code
+            if e.hint:
+                row["hint"] = e.hint
         except asyncio.CancelledError:
             raise
         except Exception as e:                       # reported by type only, never the message
@@ -270,13 +355,17 @@ class Speaker:
         return row
 
     async def say(self, cfg: VoiceConfig, text: str, lang: str | None, *, kind: str = KIND_ANSWER,
-                  only: VoiceTarget | None = None) -> dict[str, Any]:
+                  only: VoiceTarget | None = None, force: bool = False) -> dict[str, Any]:
         """Speak ``text``. Returns ``{"ok", "skipped", "attempts"}``; never raises."""
         line = clean_text(text, MAX_SPEAK)
         lg = "zh" if str(lang or "").lower().startswith("zh") else "en"
         out: dict[str, Any] = {"ok": False, "skipped": "", "attempts": []}
         targets = [only] if only is not None else list(cfg.targets)
-        why = "empty" if not line else ("no_targets" if not targets else self._gate(cfg, kind, line))
+        why = (
+            "empty"
+            if not line
+            else ("no_targets" if not targets else self._gate(cfg, kind, line, force=force))
+        )
         if why:
             out["skipped"] = why
             self.last = {"ok": False, "skipped": why, "kind": kind}
@@ -309,5 +398,6 @@ def alert_text(res: Mapping[str, Any]) -> str:
 
 __all__ = ["ALERT_REPEAT_S", "ATTEMPT_TIMEOUT_S", "KINDS", "KIND_ALERT", "KIND_ANSWER",
            "KIND_MEDIA_PLAYER", "KIND_TEST", "KIND_XIAOAI", "MAX_SPEAK", "MAX_TARGETS", "MODES",
-           "SpeakError", "Speaker", "TEST_TEXT", "VoiceConfig", "VoiceError", "VoiceTarget",
-           "alert_text", "in_quiet", "parse_voice"]
+           "SpeakError", "Speaker", "TEST_TEXT", "TTS_CHUNK_MAX", "TTS_CHUNK_MIN",
+           "VoiceConfig", "VoiceError", "VoiceTarget", "airplay_access_hint",
+           "alert_text", "in_quiet", "parse_voice", "split_tts_chunks"]

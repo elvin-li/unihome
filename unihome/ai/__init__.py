@@ -6,5 +6,5 @@ in :mod:`unihome.ai.plan` before :mod:`unihome.ai.executor` runs anything. Risky
 (locks, openers, valves, heaters, cooking appliances, alarm panels, cameras) are never run by
 AI on its own, and AI never unlocks a lock.
 
-No Home Assistant imports here: the HA glue lives in ``custom_components/unihome/ai_control.py``.
+No Home Assistant imports here: the HA glue lives in ``custom_components/unihome/ai/control.py``.
 """
