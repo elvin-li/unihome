@@ -120,7 +120,7 @@ def test_lhpa200_decode_and_command_encode() -> None:
     decoded = decode_lhpa200_status(_SAMPLE_6D01_BLOB)
     assert decoded == {
         "power": True,
-        "mode": "smart",
+        "mode": "heat_pump",
         "target_temp": 50.0,
         "current_temp": 49.0,
         "ambient_temp": 25.0,
@@ -137,7 +137,12 @@ def test_lhpa200_decode_and_command_encode() -> None:
     assert encode_lhpa200_command("power", True) == build_epp_frame(0x01, b"\x5d\x00", b"\x00\x01")
     assert encode_lhpa200_command("target_temp", 52) == build_epp_frame(0x01, b"\x5d\x01", struct.pack(">H", 22))
     assert encode_lhpa200_command("target_temp", 10) == build_epp_frame(0x01, b"\x5d\x01", struct.pack(">H", 5))
-    assert encode_lhpa200_command("mode", "fast_heat") == build_epp_frame(0x01, b"\x5d\x04", b"\x00\x02")
+    assert encode_lhpa200_command("mode", "heat_pump") == build_epp_frame(0x01, b"\x5d\x05", b"\x00\x00")
+    assert encode_lhpa200_command("mode", "smart") == build_epp_frame(0x01, b"\x5d\x05", b"\x00\x00")
+    assert encode_lhpa200_command("mode", "eco") == build_epp_frame(0x01, b"\x5d\x05", b"\x00\x00")
+    assert encode_lhpa200_command("mode", "dual_heat") == build_epp_frame(0x01, b"\x5d\x05", b"\x00\x01")
+    assert encode_lhpa200_command("mode", "fast_heat") == build_epp_frame(0x01, b"\x5d\x05", b"\x00\x01")
+    assert encode_lhpa200_command("mode", "performance") == build_epp_frame(0x01, b"\x5d\x05", b"\x00\x01")
     assert encode_lhpa200_command("dual_heater", True) == build_epp_frame(0x01, b"\x5d\x05", b"\x00\x01")
     with pytest.raises(NotSupported):
         encode_lhpa200_command("current_temp", 40)

@@ -138,8 +138,17 @@ class TelnetShell:
         password_prompt: bytes = b"assword:",
         shell_prompt: bytes = b"#",
     ) -> None:
-        self.host = host
-        self.port = port
+        self.host = validate_host(host)
+        port_i = int(port)
+        if not 0 < port_i < 65536:
+            raise ValueError("bad port")
+        self.port = port_i
+        if not isinstance(username, str) or any(ch in username for ch in ("\r", "\n", "\x00")):
+            raise ValueError("bad username")
+        if username:
+            validate_username(username)
+        if not isinstance(password, str) or any(ch in password for ch in ("\r", "\n", "\x00")):
+            raise ValueError("bad password")
         self.username = username
         self._password = password
         self._login_prompt = login_prompt
@@ -150,15 +159,48 @@ class TelnetShell:
         self._buf = bytearray()
         self._pending = bytearray()  # incomplete IAC tail
 
+    def __repr__(self) -> str:
+        return f"TelnetShell(host={self.host!r}, port={self.port!r})"
+
     async def connect(self) -> None:
+        self._buf.clear()
+        self._pending.clear()
         self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
+        login_needles = (
+            (self._login_prompt, b"Login:", b"Username:", b"username:")
+            if self._login_prompt == b"login:"
+            else (self._login_prompt,)
+        )
+        pw_needles = (
+            (self._password_prompt, b"Password:", b"password:")
+            if self._password_prompt == b"assword:"
+            else (self._password_prompt,)
+        )
+        shell_needles = (
+            (self._shell_prompt, b"$ ")
+            if self._shell_prompt == b"#" and self.username != "root"
+            else (self._shell_prompt,)
+        )
+        fail_needles = (b"Login incorrect", b"login incorrect", b"Authentication failed")
         try:
-            await self._read_until(self._login_prompt, timeout=10)
-            await self._send_line(self.username)
-            if self._password:
-                await self._read_until(self._password_prompt, timeout=10)
+            kind, _ = await self._read_until_any(
+                [("login", login_needles), ("password", pw_needles), ("shell", shell_needles)],
+                timeout=10,
+            )
+            if kind == "login":
+                await self._send_line(self.username)
+                kind, _ = await self._read_until_any(
+                    [("password", pw_needles), ("shell", shell_needles), ("fail", fail_needles)],
+                    timeout=10,
+                )
+            if kind == "password":
                 await self._send_line(self._password)
-            await self._read_until(self._shell_prompt, timeout=10)
+                kind, _ = await self._read_until_any(
+                    [("shell", shell_needles), ("fail", fail_needles), ("login", login_needles)],
+                    timeout=10,
+                )
+            if kind in ("fail", "login"):
+                raise PermissionError("telnet authentication failed")
         except BaseException:
             await self.close()
             raise
@@ -183,6 +225,8 @@ class TelnetShell:
 
     async def close(self) -> None:
         w, self._writer, self._reader = self._writer, None, None
+        self._buf.clear()
+        self._pending.clear()
         await safe_close_writer(w, timeout=1.0)
 
     # -- internals ---------------------------------------------------------
@@ -214,22 +258,54 @@ class TelnetShell:
             else:
                 i += 1
 
-    async def _read_until(self, needle: bytes, *, timeout: float) -> bytes:
+    async def _read_chunk(self, timeout: float) -> None:
         assert self._reader is not None
+        chunk = await asyncio.wait_for(self._reader.read(4096), timeout=timeout)
+        if not chunk:
+            raise ConnectionError("telnet connection closed")
+        raw = bytes(self._pending) + chunk
+        await self._handle_negotiation(raw)
+        clean, self._pending = _strip_telnet(bytearray(raw))
+        if len(self._buf) + len(clean) > 1 << 20:
+            raise ConnectionError("telnet output exceeded buffer limit")
+        self._buf.extend(clean)
+
+    async def _read_until_any(
+        self,
+        groups: list[tuple[str, tuple[bytes, ...]]],
+        *,
+        timeout: float,
+    ) -> tuple[str, bytes]:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            best_idx: int | None = None
+            best_end = 0
+            best_kind = ""
+            for kind, needles in groups:
+                for needle in needles:
+                    pos = self._buf.find(needle)
+                    if pos != -1 and (best_idx is None or pos < best_idx):
+                        best_idx = pos
+                        best_end = pos + len(needle)
+                        best_kind = kind
+                        break
+            if best_idx is not None:
+                out = bytes(self._buf[:best_end])
+                del self._buf[:best_end]
+                return best_kind, out
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                expected = [n for _, ns in groups for n in ns[:1]]
+                raise TimeoutError(f"timed out waiting for {expected!r}")
+            await self._read_chunk(remaining)
+
+    async def _read_until(self, needle: bytes, *, timeout: float) -> bytes:
         deadline = asyncio.get_running_loop().time() + timeout
         while needle not in self._buf:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise TimeoutError(f"timed out waiting for {needle!r}")
-            chunk = await asyncio.wait_for(self._reader.read(4096), timeout=remaining)
-            if not chunk:
-                raise ConnectionError("telnet connection closed")
-            raw = bytes(self._pending) + chunk
-            await self._handle_negotiation(raw)
-            clean, self._pending = _strip_telnet(bytearray(raw))
-            if len(self._buf) + len(clean) > 1 << 20:
-                raise ConnectionError("telnet output exceeded buffer limit")
-            self._buf.extend(clean)
+            await self._read_chunk(remaining)
         idx = self._buf.index(needle) + len(needle)
         out = bytes(self._buf[:idx])
         del self._buf[:idx]

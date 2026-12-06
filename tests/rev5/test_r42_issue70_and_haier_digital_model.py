@@ -284,9 +284,10 @@ def _sample_27_digital_model_attrs() -> list[dict[str, Any]]:
 
 
 def test_lhpa200_profile_piids_and_digital_model_parser() -> None:
-    assert len(LHPA200_PROFILE.attrs) == 31
+    assert len(LHPA200_PROFILE.attrs) == 32
     assert LHPA200_PROFILE.attrs[0].key == "power"
     assert LHPA200_PROFILE.attrs[30].key == "device_time"
+    assert LHPA200_PROFILE.attrs[31].key == "dual_heater_lock"
     assert LHPA200_PROFILE.actions == (("stop_alarm", "停止报警", "stopCurrentAlarm"),)
 
     raw_attrs = _sample_27_digital_model_attrs()

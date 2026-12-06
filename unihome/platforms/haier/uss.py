@@ -13,7 +13,6 @@ import json
 import logging
 import random
 import secrets
-import socket
 import ssl
 import struct
 import time
@@ -22,6 +21,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from unihome.net.engine import configure_tcp_socket
 from unihome.transports.base import NotSupported
 
 from .protocol import HaierProtocolError
@@ -63,12 +63,20 @@ _UDISC_CMD_INFO = 0x684D
 _EPP_ESCAPE = b"\xff\x55"
 
 MODE_EPP_TO_NAME: dict[int, str] = {
-    0: "eco",
-    1: "smart",
-    2: "fast_heat",
-    3: "vacation",
+    0: "heat_pump",
+    1: "dual_heat",
 }
-MODE_NAME_TO_EPP: dict[str, int] = {v: k for k, v in MODE_EPP_TO_NAME.items()}
+MODE_NAME_TO_EPP: dict[str, int] = {
+    "heat_pump": 0,
+    "normal": 0,
+    "eco": 0,
+    "smart": 0,
+    "dual_heat": 1,
+    "fast_heat": 1,
+    "performance": 1,
+}
+_HEAT_PUMP_MODES = frozenset({"heat_pump", "normal", "eco", "smart", "off", "0", "false"})
+_DUAL_HEAT_MODES = frozenset({"dual_heat", "fast_heat", "performance", "1", "true"})
 
 CHINA_GW_HOST = "39.107.46.61"
 CHINA_GW_PORT = 56262
@@ -516,13 +524,13 @@ def decode_lhpa200_status(blob: bytes) -> dict[str, Any] | None:
     defrost = read_epp_field(data, 23, 12, 1)
     work_status = read_epp_field(data, 23, 7, 1)
     dual_heater = read_epp_field(data, 23, 6, 1)
-    running_mode = read_epp_field(data, 23, 1, 5)
     power = read_epp_field(data, 23, 0, 1)
 
     heating = bool(work_status)
+    dual = bool(dual_heater)
     return {
         "power": bool(power),
-        "mode": MODE_EPP_TO_NAME.get(running_mode or 0, str((running_mode or 0) + 1)),
+        "mode": "dual_heat" if dual else "heat_pump",
         "target_temp": float((tgt_temp or 0) + 30),
         "current_temp": float(cur_temp or 0),
         "ambient_temp": float((env_temp or 50) - 50),
@@ -531,7 +539,7 @@ def decode_lhpa200_status(blob: bytes) -> dict[str, Any] | None:
         "defrost": bool(defrost),
         "power_w": float((run_power or 0) * 100),
         "energy_kwh": float(energy_saved or 0),
-        "dual_heater": bool(dual_heater),
+        "dual_heater": dual,
         "odd_hot_water": float(odd_hot or 0),
     }
 
@@ -546,15 +554,21 @@ def encode_lhpa200_command(attr: str, value: Any) -> bytes:
         temp = max(35, min(75, int(round(float(value)))))
         return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", struct.pack(">H", temp - 30))
     if attr == "mode":
-        if isinstance(value, str) and value in MODE_NAME_TO_EPP:
-            code = MODE_NAME_TO_EPP[value]
-        elif isinstance(value, str) and value.isdigit():
-            code = max(0, min(14, int(value) - 1))
-        elif not isinstance(value, bool) and isinstance(value, (int, float)):
-            code = max(0, min(14, int(value) - 1))
+        if isinstance(value, bool):
+            flag = 1 if value else 0
+        elif isinstance(value, (int, float)) and int(value) in (0, 1):
+            flag = int(value)
+        elif isinstance(value, str):
+            low = value.strip().lower()
+            if low in _HEAT_PUMP_MODES:
+                flag = 0
+            elif low in _DUAL_HEAT_MODES:
+                flag = 1
+            else:
+                raise HaierProtocolError(f"unsupported haier mode: {value!r}")
         else:
             raise HaierProtocolError(f"unsupported haier mode: {value!r}")
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x04", struct.pack(">H", code))
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", struct.pack(">H", flag))
     if attr == "dual_heater":
         return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", struct.pack(">H", 1 if bool(value) else 0))
     raise NotSupported(f"haier uSS attribute not writable: {attr}")
@@ -590,13 +604,6 @@ async def _read_uss_until(
             raise HaierProtocolError("uSS receive buffer exceeded limit")
 
 
-def _enable_tcp_nodelay(writer: asyncio.StreamWriter) -> None:
-    sock = writer.get_extra_info("socket")
-    if sock is not None:
-        with contextlib.suppress(OSError, AttributeError):
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-
-
 async def _uss_session(
     host: str,
     device_id: str,
@@ -620,7 +627,7 @@ async def _uss_session(
         raise HaierProtocolError("haier uSS requires localKey")
 
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
-    _enable_tcp_nodelay(writer)
+    configure_tcp_socket(writer)
     buf = bytearray()
     try:
         writer.write(hello_frame(resolved_did, sn=1))
@@ -777,6 +784,16 @@ async def uss_set_property(
     return attrs, kv
 
 
+def _is_transient_peer_drop(err: Exception | None) -> bool:
+    if err is None:
+        return False
+    if isinstance(err, (ConnectionResetError, BrokenPipeError, EOFError, TimeoutError)):
+        return True
+    if isinstance(err, LocalKeyRotatedError):
+        return False
+    return "peer closed connection" in str(err).lower()
+
+
 class HaierUssSession:
     """Persistent Haier uSS v2 TCP 56800 session with passive push, 4D01 keepalive, and 0xEA64 RTT probe."""
 
@@ -788,7 +805,7 @@ class HaierUssSession:
         *,
         port: int = USS_PORT,
         timeout: float = 4.0,
-        keepalive_s: float = 12.0,
+        keepalive_s: float = 9.0,
         expected_version: int | None = None,
         on_status: Callable[[dict[str, Any], int], None] | None = None,
         on_state: Callable[[bool, Exception | None], None] | None = None,
@@ -1029,16 +1046,20 @@ class HaierUssSession:
                 await self._query_4d01()
             await self.probe_heartbeat(timeout_s=min(self.timeout, 1.5))
 
+            next_sleep = self.keepalive_s
             while not self._stopped and self._writer is not None:
-                await asyncio.sleep(self.keepalive_s)
+                await asyncio.sleep(next_sleep)
                 if self._stopped or self._writer is None:
                     break
+                cycle_t0 = self._clock()
                 # 4D01 refreshes all attributes and resets the module's 17s INFO_BIZ watchdog.
                 await self._query_4d01()
                 if self._clock() - self._last_rx_at > self.keepalive_s + max(self.timeout, 6.0):
                     await self._close_writer()
                     break
                 await self.probe_heartbeat(timeout_s=min(self.timeout, 1.5))
+                elapsed = max(0.0, self._clock() - cycle_t0)
+                next_sleep = max(min(0.1, self.keepalive_s), self.keepalive_s - elapsed)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1091,9 +1112,12 @@ class HaierUssSession:
 
     async def _supervisor(self) -> None:
         backoff = 1.0
+        transient_drops = 0
+        connected_at = 0.0
         try:
             while not self._stopped:
                 err_out: Exception | None = None
+                silent_retry = False
                 try:
                     if not self._resolved_did:
                         uinfo = await async_udiscovery_query(self.host, timeout=min(self.timeout, 2.0))
@@ -1123,7 +1147,7 @@ class HaierUssSession:
                     reader, writer = await asyncio.wait_for(
                         asyncio.open_connection(self.host, self.port), timeout=self.timeout
                     )
-                    _enable_tcp_nodelay(writer)
+                    configure_tcp_socket(writer)
                     buf = bytearray()
                     self._writer = writer
                     self._reader = reader
@@ -1149,6 +1173,7 @@ class HaierUssSession:
                     self._last_rx_at = self._clock()
                     self._last_error = None
                     backoff = 1.0
+                    connected_at = self._clock()
                     self._connected = True
                     self._emit_state(True, None)
 
@@ -1172,11 +1197,25 @@ class HaierUssSession:
                     await self._close_writer()
                     was_up = self._connected
                     self._connected = False
-                    if was_up or err_out is not None:
+                    if was_up and not self._stopped and _is_transient_peer_drop(err_out):
+                        if self._clock() - connected_at >= 30.0:
+                            transient_drops = 0
+                        transient_drops += 1
+                        if transient_drops <= 2:
+                            silent_retry = True
+                            _LOG.debug(
+                                "haier uSS %s: transient peer disconnect (%s); reconnecting immediately",
+                                self.host,
+                                err_out,
+                            )
+                    if not silent_retry and (was_up or err_out is not None):
                         self._emit_state(False, err_out)
 
                 if self._stopped:
                     break
+                if silent_retry:
+                    await asyncio.sleep(0.2)
+                    continue
                 msg = str(err_out or "")
                 key_err = (
                     isinstance(err_out, LocalKeyRotatedError)

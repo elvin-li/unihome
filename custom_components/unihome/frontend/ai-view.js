@@ -6,11 +6,21 @@ import { busyCall, esc as _esc, fmtTs, isZhLang, lazyDraft, loadingMarkup, opt, 
 export const RISKS = ["lock", "opener", "valve", "heater", "cooking", "alarm", "camera"];
 const OPS = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤" };
 // Page-scoped styles using theme variables.
-const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums}"
+const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}"
+  + ".ai-page .card,.ai-page .banner,.ai-page .row,.ai-page .form,.ai-page .field{min-inline-size:0;max-inline-size:100%}"
+  + ".ai-page .card,.ai-page .btn,.ai-page .pill{box-shadow:none}"
+  + ".ai-page .card{background:var(--uh-s1);border:1px solid var(--uh-div)}"
+  + ".ai-page .card:hover,.ai-page .btn:hover:not([disabled]){box-shadow:none;transform:none}"
+  + ".ai-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}"
+  + ".ai-page .pill{border:1px solid var(--uh-div)}"
+  + ".ai-page .pill.ok .dot{box-shadow:none}"
+  + ".ai-page .banner{border:1px solid var(--uh-div)}"
+  + ".ai-page .banner.warn{border-color:color-mix(in oklab,var(--uh-warn) 28%,var(--uh-div))}"
+  + ".ai-page .banner.err{border-color:color-mix(in oklab,var(--uh-err) 28%,var(--uh-div))}"
   + ".ai-page textarea{width:100%;box-sizing:border-box;resize:vertical}.ai-page h3{font-size:13.5px;font-weight:600;margin:14px 0 6px}"
   + ".ai-dev.risky{border-left:3px solid var(--uh-warn);padding-left:10px;background:color-mix(in oklab,var(--uh-warn) 5%,transparent)}"
-  + ".ai-room+.ai-room{margin-top:10px;padding-top:6px;border-top:1px dashed color-mix(in oklab,var(--uh-div) 80%,transparent)}"
-  + ".ai-rule{margin-top:12px;box-shadow:none;background:color-mix(in oklab,var(--uh-s2) 38%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06))}"
+  + ".ai-room+.ai-room{margin-top:10px;padding-top:6px;border-top:1px dashed var(--uh-div)}"
+  + ".ai-rule{margin-top:12px;box-shadow:none;background:color-mix(in oklab,var(--uh-s2) 38%,var(--uh-s1));border:1px solid var(--uh-div)}"
   + ".ai-preview,.ai-result{padding:12px 14px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 42%,var(--uh-s1));border:1px solid var(--uh-div)}"
   + ".ai-audit{font-size:13px;font-variant-numeric:tabular-nums}"
   + "@media(max-width:640px){.ai-page .card>h2{flex-wrap:wrap;row-gap:6px}.ai-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.ai-page .btn,.ai-page .pill{white-space:nowrap}.ai-page .row{flex-wrap:wrap;gap:8px}.ai-page .row .acts{width:100%;flex-wrap:wrap}}";
@@ -366,7 +376,7 @@ ${devs.length ? roomNames.map((room) => `<section class="ai-room"><h3>${esc(room
 
   const voice = voiceCard(data.voice, data.voiceRes, s, esc, icon, b, d, isZh);
   const speech = speechCard(data.voice, s, esc, icon, b, d);
-  return `<style>${AI_CSS}</style>${offBanner}<div class="grid ai-page">${status}${command}${pending}${voice}${speech}${pipelineCard(data.voice, data.pipeRes, on, s, esc, icon, b)}${auditCard}${rulesCard}${stewardCard}${devCard}</div>`;
+  return `<style>${AI_CSS}</style><div class="ai-page">${offBanner}<div class="grid">${status}${command}${pending}${voice}${speech}${pipelineCard(data.voice, data.pipeRes, on, s, esc, icon, b)}${auditCard}${rulesCard}${stewardCard}${devCard}</div></div>`;
 }
 
 function errCode(e) {

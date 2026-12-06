@@ -2917,10 +2917,7 @@ class UniHomeRuntime:
                         continue
                     child_dev = self._lookup_ha_device(dev_reg, child.did)
                     if child_dev is not None and not getattr(child_dev, "via_device_id", None) and callable(upd_fn):
-                        if _util.accepts_kw(upd_fn, "via_device_id"):
-                            upd_fn(child_dev.id, via_device_id=dev.id)
-                        elif _util.accepts_kw(upd_fn, "via_device"):
-                            upd_fn(child_dev.id, via_device=(DOMAIN, info.did))
+                        upd_fn(child_dev.id, via_device_id=dev.id)
                     if isinstance(dinfo_cache, dict):
                         dinfo_cache.pop(child.did, None)
                     if isinstance(dev_info_cache, dict):

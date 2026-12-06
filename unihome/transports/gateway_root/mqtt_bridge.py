@@ -57,6 +57,14 @@ DEFAULT_ZIGBEE_SEND = "zigbee/recv"
 DEFAULT_MIIO_SEND = "miio/command"
 CODE_TIMEOUT = -704001  # no confirmation from the gateway in time (local code)
 CODE_NO_VALUE = -4001   # push-only device with no cached value yet
+CODE_MESH_OFFLINE = -30013
+_GROUP_FALLBACK_CODES = frozenset({
+    CODE_MESH_OFFLINE,
+    -704030013,
+    -4004,
+    -704040002,
+    CODE_TIMEOUT,
+})
 
 
 def _catalog_kind(model: str | None) -> str:
@@ -141,10 +149,13 @@ class MqttBridge:
         self._recent_events: dict[tuple[str, int, int], tuple[float, str]] = {}
         self.heard: set[str] = set()
         self.pending_miio_ids: set[int] = set()
+        self.pending_miio_targets: dict[int, list[tuple[str, int, int]]] = {}
+        self.mesh_group_members: dict[str, list[str]] = {}
         self._write_ack_cbs: list[Callable[[str, int, int, int], None]] = []
         self.reconnects = 0
         self.instance_id = f"{self.config.host}:{self.config.port}"
         self._origin: Any = self
+        self._index_group_members(self.devices.values())
 
     def on_write_ack(self, cb: Callable[[str, int, int, int], None]) -> Callable[[], None]:
         """Register a listener for ``miio/command_ack`` write confirmations."""
@@ -175,9 +186,87 @@ class MqttBridge:
             elif not cur.model and d.model:
                 self.devices[d.did] = d
                 changed = True
+        self._index_group_members(devices)
         if changed and self.connected:
             self._emit_devices()
         return added
+
+    def record_mesh_group_members(self, group_did: str, member_dids: Iterable[Any]) -> None:
+        """Cache observed BLE Mesh group member DIDs locally for WAN-outage fallback."""
+        if not isinstance(group_did, str) or not group_did or group_did in self._excluded:
+            return
+        cur = list(self.mesh_group_members.get(group_did, ()))
+        seen = set(cur)
+        for item in member_dids:
+            m_did = item.get("did") if isinstance(item, Mapping) else item
+            if (
+                not isinstance(m_did, str)
+                or not m_did
+                or m_did == group_did
+                or m_did in self._excluded
+                or m_did in seen
+            ):
+                continue
+            if len(cur) >= 256:
+                break
+            seen.add(m_did)
+            cur.append(m_did)
+        if cur:
+            if group_did not in self.mesh_group_members and len(self.mesh_group_members) >= 512:
+                self.mesh_group_members.pop(next(iter(self.mesh_group_members)), None)
+            self.mesh_group_members[group_did] = cur
+
+    def mesh_group_members_for(self, group_did: str) -> list[str]:
+        """Return deduplicated local member DIDs for *group_did*."""
+        out: list[str] = []
+        seen: set[str] = set()
+
+        def _add(m_did: Any) -> None:
+            if (
+                isinstance(m_did, str)
+                and m_did
+                and m_did != group_did
+                and m_did not in self._excluded
+                and m_did not in seen
+            ):
+                seen.add(m_did)
+                out.append(m_did)
+
+        for m in self.mesh_group_members.get(group_did, ()):
+            _add(m)
+        gdev = self.devices.get(group_did)
+        if gdev is not None and isinstance(gdev.extra, Mapping):
+            for key in ("members", "group_members", "child_dids"):
+                raw = gdev.extra.get(key)
+                if isinstance(raw, (list, tuple, set)):
+                    for item in raw:
+                        _add(item.get("did") if isinstance(item, Mapping) else item)
+        for d in self.devices.values():
+            if not isinstance(d.extra, Mapping):
+                continue
+            if d.extra.get("group_did") == group_did:
+                _add(d.did)
+            groups = d.extra.get("groups")
+            if isinstance(groups, (list, tuple, set)) and group_did in groups:
+                _add(d.did)
+        return out
+
+    def _index_group_members(self, devices: Iterable[DeviceInfo]) -> None:
+        for d in devices:
+            if not d.did or d.did in self._excluded or not isinstance(d.extra, Mapping):
+                continue
+            for key in ("members", "group_members", "child_dids"):
+                raw = d.extra.get(key)
+                if isinstance(raw, (list, tuple, set)):
+                    self.record_mesh_group_members(d.did, raw)
+            gdid = d.extra.get("group_did")
+            if isinstance(gdid, str) and gdid:
+                self.record_mesh_group_members(gdid, (d.did,))
+            groups = d.extra.get("groups")
+            if isinstance(groups, (list, tuple, set)):
+                for g in groups:
+                    if isinstance(g, str) and g:
+                        self.record_mesh_group_members(g, (d.did,))
 
     def _emit_avail(self, did: str, online: bool) -> None:
         self.bus.publish(AVAILABILITY, AvailEvent(did, online, TransportKind.GATEWAY_ROOT, origin=self._origin))
@@ -389,9 +478,48 @@ class MqttBridge:
         decoded = raw if isinstance(raw, dict) else payload
         self._handle_zigbee_item(raw if isinstance(raw, dict) else None, decoded)
 
+    def _process_zigbee_pairing_meta(self, raw: dict[str, Any]) -> None:
+        """Record Zigbee pairing metadata cleanly, tolerating empty ``template_id``."""
+        candidates: list[dict[str, Any]] = [raw]
+        data_sub = raw.get("data")
+        if isinstance(data_sub, dict):
+            candidates.append(data_sub)
+        for key in ("params", "res_list", "results"):
+            items = raw.get(key)
+            if isinstance(items, list):
+                candidates.extend(it for it in items if isinstance(it, dict))
+
+        raw_did = raw.get("did")
+        for obj in candidates:
+            did = obj.get("did") if isinstance(obj.get("did"), str) and obj.get("did") else raw_did
+            if not isinstance(did, str) or not did or did in self._excluded:
+                continue
+            has_meta = any(k in obj for k in ("template_id", "model", "pdid")) or raw.get("cmd") in ("pair", "join", "add")
+            if not has_meta:
+                continue
+            self._touch(did)
+            dev = self.devices.get(did)
+            if dev is None:
+                continue
+            model_val = obj.get("model")
+            if isinstance(model_val, str) and model_val.strip() and not dev.model:
+                dev.model = model_val.strip()
+            tpl = obj.get("template_id")
+            if tpl is None or (isinstance(tpl, str) and not tpl.strip()):
+                continue
+            if isinstance(tpl, bool):
+                continue
+            if isinstance(tpl, int):
+                dev.extra["template_id"] = tpl
+            elif isinstance(tpl, str):
+                s = tpl.strip()
+                dev.extra["template_id"] = int(s) if s.isdigit() else s
+
     def _handle_zigbee_item(self, raw: dict | None, decoded: dict | bytes) -> None:
         from .converters import catalog as _cat
 
+        if isinstance(raw, dict):
+            self._process_zigbee_pairing_meta(raw)
         raw_did = raw.get("did") if isinstance(raw, dict) else None
         if isinstance(raw, dict) and isinstance(raw_did, str) and raw_did:
             for k in ("params", "results", "res_list"):
@@ -564,12 +692,46 @@ class MqttBridge:
             None,
         )
 
+    def _observe_mesh_group_payload(self, data: dict[str, Any]) -> None:
+        """Cache mesh group membership when reported on ``miio/report`` or ``central/report``."""
+        containers: list[dict[str, Any]] = [data]
+        for key in ("params", "result"):
+            sub = data.get(key)
+            if isinstance(sub, dict):
+                containers.append(sub)
+            elif isinstance(sub, list):
+                containers.extend(it for it in sub if isinstance(it, dict))
+        for obj in containers:
+            gdid = obj.get("group_did") or obj.get("group_id")
+            if isinstance(gdid, int) and not isinstance(gdid, bool):
+                gdid = f"group.{gdid}"
+            elif isinstance(gdid, str):
+                gdid = gdid.strip()
+                if gdid.isdigit():
+                    gdid = f"group.{gdid}"
+            else:
+                did = obj.get("did")
+                gdid = did if isinstance(did, str) and (
+                    did.startswith("group.") or _catalog_kind(getattr(self.devices.get(did), "model", None)) == "mesh_group"
+                ) else None
+            if not isinstance(gdid, str) or not gdid:
+                continue
+            for mkey in ("members", "member_dids", "dids", "devices"):
+                raw_members = obj.get(mkey)
+                if isinstance(raw_members, (list, tuple, set)):
+                    self.record_mesh_group_members(gdid, raw_members)
+            member_did = obj.get("did")
+            if isinstance(member_did, str) and member_did and member_did != gdid:
+                self.record_mesh_group_members(gdid, (member_did,))
+
     def _handle_miio(self, payload: bytes, *, topic: str = "miio/report") -> None:
         from unihome.net.jsonwire import loads_object
 
         gw_did = self._gateway_did()
         if topic.endswith("command_ack"):
             data = loads_object(payload)
+            if isinstance(data, dict):
+                self._observe_mesh_group_payload(data)
             req_id = data.get("id") if isinstance(data, dict) else None
             # Only handle miio/command_ack frames matching UniHome's own in-flight miio/command id;
             # gateway internal basic_app polls to sleepy Zigbee devices return default values on ack.
@@ -579,7 +741,13 @@ class MqttBridge:
                 if pv.key.did in self._excluded or pv.key.did.startswith("lumi."):
                     continue
                 self._emit_prop(pv)
-            for did, siid, piid, code in mgl03_conv.decode_miio_write_acks(data, default_did=gw_did):
+            acks = mgl03_conv.decode_miio_write_acks(data, default_did=gw_did)
+            if not acks and isinstance(data, dict):
+                err = data.get("error")
+                raw_code = err.get("code") if isinstance(err, dict) else data.get("code")
+                if isinstance(raw_code, int) and not isinstance(raw_code, bool) and raw_code != 0:
+                    acks = [(d, s, p, raw_code) for d, s, p in self.pending_miio_targets.get(req_id, ())]
+            for did, siid, piid, code in acks:
                 if did in self._excluded:
                     continue
                 if code == 0:
@@ -590,8 +758,10 @@ class MqttBridge:
             return
 
         raw_obj = loads_object(payload)
-        if isinstance(raw_obj, dict) and self._handle_miio_sync(raw_obj):
-            return
+        if isinstance(raw_obj, dict):
+            self._observe_mesh_group_payload(raw_obj)
+            if self._handle_miio_sync(raw_obj):
+                return
 
         src_obj: Any = raw_obj if isinstance(raw_obj, dict) else payload
         ble_did, ble_entries = ble_conv._frame(src_obj)
@@ -848,14 +1018,52 @@ class GatewayRootTransport(Transport):
             for did_hit in {k[0] for k in echoes}:
                 self._last_op_rtt_ms[did_hit] = rtt_ms
         out: list[PropValue] = []
-        for v in values:
+        fallback_items: list[tuple[int, PropValue, list[str]]] = []
+        for idx, v in enumerate(values):
             tup = (v.key.did, v.key.siid, v.key.piid)
             echo = echoes.get(tup)
-            if echo is not None:
-                out.append(echo)
-            else:  # no confirmation: a timeout, so the router can count it and fail over
-                out.append(PropValue(key=v.key, value=v.value, code=CODE_TIMEOUT,
-                                     source=self.kind))
+            res = echo if echo is not None else PropValue(
+                key=v.key, value=v.value, code=CODE_TIMEOUT, source=self.kind
+            )
+            if res.code in _GROUP_FALLBACK_CODES and self._is_mesh_group(v.key.did):
+                members = [
+                    m for m in self.bridge.mesh_group_members_for(v.key.did)
+                    if m not in self._excluded and not self._is_mesh_group(m)
+                ]
+                if members:
+                    fallback_items.append((idx, v, members))
+            out.append(res)
+
+        if fallback_items:
+            member_by_did: dict[str, list[PropValue]] = {}
+            member_want: dict[tuple[str, int, int], PropValue] = {}
+            for _idx, v, members in fallback_items:
+                for m_did in members:
+                    pv = PropValue(
+                        key=PropKey(m_did, v.key.siid, v.key.piid),
+                        value=v.value,
+                        source=self.kind,
+                    )
+                    member_by_did.setdefault(m_did, []).append(pv)
+                    member_want[(m_did, v.key.siid, v.key.piid)] = pv
+            if member_want:
+                m_echoes = await self._publish_and_collect(
+                    set(member_want),
+                    self.config.set_timeout,
+                    member_by_did,
+                    mgl03_conv.encode_miio_set,
+                    _encode_zigbee_set,
+                    write_values=member_want,
+                )
+                for idx, v, members in fallback_items:
+                    ok_any = any(
+                        (e := m_echoes.get((m_did, v.key.siid, v.key.piid))) is not None and e.code in (0, 1)
+                        for m_did in members
+                    )
+                    if ok_any:
+                        ok_pv = PropValue(key=v.key, value=v.value, code=0, source=self.kind)
+                        out[idx] = ok_pv
+                        self.bridge._emit_prop(ok_pv)
         return out
 
     async def call_action(self, call: ActionCall) -> dict:
@@ -967,7 +1175,21 @@ class GatewayRootTransport(Transport):
     def _is_push_only_read(self, did: str) -> bool:
         return self._is_ble(did) or self._is_mesh_subdevice(did) or self._is_sleepy_zigbee(did)
 
+    def _is_mesh_group(self, did: str) -> bool:
+        if did.startswith("group."):
+            return True
+        dev = self.bridge.devices.get(did)
+        if dev is None:
+            return bool(self.bridge.mesh_group_members_for(did))
+        if (dev.protocol or "").strip().lower() == "mesh_group":
+            return True
+        if _catalog_kind(dev.model) == "mesh_group":
+            return True
+        return bool(self.bridge.mesh_group_members_for(did))
+
     def _is_gateway_miio(self, did: str) -> bool:
+        if self._is_mesh_group(did):
+            return True
         dev = self.bridge.devices.get(did)
         if dev is None:
             return False
@@ -1012,6 +1234,11 @@ class GatewayRootTransport(Transport):
                     rid = self._miio_req_id
                     sent_ids.append(rid)
                     self.bridge.pending_miio_ids.add(rid)
+                    self.bridge.pending_miio_targets[rid] = [
+                        (did, int(item.key.siid), int(item.key.piid))
+                        for item in items
+                        if hasattr(item, "key")
+                    ]
                     await self.bridge.publish(
                         self.config.miio_send_topic, miio_encode(did, items, req_id=rid))
                 else:
@@ -1020,6 +1247,7 @@ class GatewayRootTransport(Transport):
         finally:
             for rid in sent_ids:
                 self.bridge.pending_miio_ids.discard(rid)
+                self.bridge.pending_miio_targets.pop(rid, None)
             unsub()
             if not collector.done():
                 collector.cancel()

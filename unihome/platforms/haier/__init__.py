@@ -11,7 +11,14 @@ from unihome.core.types import TransportKind
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
-from .profiles import HAIER_PROFILES, profile_descriptors, profile_for, profile_spec_doc
+from .profiles import (
+    HAIER_PROFILES,
+    profile_descriptors,
+    profile_for,
+    profile_from_digital_model,
+    profile_spec_doc,
+    register_profile,
+)
 from .protocol import UHOME_PORT
 from .transport import HaierLanClient, HaierLanConfig, HaierLanTransport, _prime_spec, probe_haier_lan
 from .uss import (
@@ -42,7 +49,9 @@ __all__ = [
     "platform",
     "probe_haier_lan",
     "profile_descriptors",
+    "profile_from_digital_model",
     "profile_spec_doc",
+    "register_profile",
 ]
 
 
@@ -95,6 +104,9 @@ class HaierPlatform(Platform):
             loader = providers.get("spec_loader")
         key_refresher = getter if callable(getter) else None
         cloud_bridge = getattr(providers, "haier_cloud", None) if providers is not None else None
+        persist = getattr(providers, "persist", None) if providers is not None else None
+        if persist is None and isinstance(providers, Mapping):
+            persist = providers.get("persist")
         raw_vers = opts.get("localkey_version")
         cfg = HaierLanConfig(
             host=host,
@@ -106,6 +118,7 @@ class HaierPlatform(Platform):
             timeout=float(opts.get("timeout", 3.0)),
             protocol=str(opts.get("protocol") or "auto"),
             localkey_version=int(raw_vers) if raw_vers not in (None, "") else None,
+            dual_heater_lock=bool(opts.get("dual_heater_lock", False)),
         )
         _prime_spec(loader, profile_for(cfg.model))
         return HaierLanTransport(
@@ -114,6 +127,7 @@ class HaierPlatform(Platform):
             spec_loader=loader,
             key_refresher=key_refresher,
             cloud_bridge=cloud_bridge,
+            persist=persist,
         )
 
 

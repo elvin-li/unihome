@@ -10,29 +10,28 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from functools import lru_cache
+
+from unihome.net.pathlog import common_redact_patterns
 
 REDACTED = "**REDACTED**"
 MASK = "***"
 MAC_RE = re.compile(r"\b[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}\b")
 
-_SCRUB_RES: tuple[re.Pattern[str], ...] | None = None
 
-
+@lru_cache(maxsize=1)
 def _scrub_patterns() -> tuple[re.Pattern[str], ...]:
-    global _SCRUB_RES
-    pats = _SCRUB_RES
-    if pats is None:
-        pats = _SCRUB_RES = (
-            re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
-            # ``scheme://user:password@host``: keep the user name, drop the password.
-            re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@]*:)[^\s/]+(@)"),
-            # OAuth callback URL query/fragment credentials.
-            re.compile(r"(?i)([?&#](?:code|state|access_token|refresh_token|oauth_token|client_secret|token)=)([^&#\s\"']+)"),
-            re.compile(r"(?i)\b(bearer)(\s*)([A-Za-z0-9._~+/=-]{8,})"),
-            re.compile(r"(?i)(?<![?&#])\b(token|access_token|refresh_token|oauth_token|client_secret|local_key|password|bindkey|key|secret|ssecurity|cookie)(\W{1,3})(\S+)"),
-            re.compile(r"\b[0-9a-fA-F]{24,}\b"),
-        )
-    return pats
+    pem, bearer = common_redact_patterns()
+    return (
+        pem,
+        # ``scheme://user:password@host``: keep the user name, drop the password.
+        re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@]*:)[^\s/]+(@)"),
+        # OAuth callback URL query/fragment credentials.
+        re.compile(r"(?i)([?&#](?:code|state|access_token|refresh_token|oauth_token|client_secret|token)=)([^&#\s\"']+)"),
+        bearer,
+        re.compile(r"(?i)(?<![?&#])\b(token|access_token|refresh_token|oauth_token|client_secret|local_key|password|bindkey|key|secret|ssecurity|cookie)(\W{1,3})(\S+)"),
+        re.compile(r"\b[0-9a-fA-F]{24,}\b"),
+    )
 
 
 def scrub(text: str) -> str:

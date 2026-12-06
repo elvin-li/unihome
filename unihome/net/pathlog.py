@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from functools import lru_cache
 from typing import Any
 
 _LOG = logging.getLogger("unihome.path")
@@ -22,24 +23,30 @@ _last: dict[tuple[str, str], float] = {}
 _clock = time.monotonic
 
 _REDACTED = "***"
-_REASON_RES: tuple[re.Pattern[str], ...] | None = None
 
 
+@lru_cache(maxsize=1)
+def common_redact_patterns() -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """Return lazily compiled ``(pem_private_key_re, bearer_re)`` shared by log scrubbers."""
+    return (
+        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
+        re.compile(r"(?i)\b(bearer)(\s*)([A-Za-z0-9._~+/=-]{8,})"),
+    )
+
+
+@lru_cache(maxsize=1)
 def _reason_patterns() -> tuple[re.Pattern[str], ...]:
-    global _REASON_RES
-    pats = _REASON_RES
-    if pats is None:
-        pats = _REASON_RES = (
-            re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
-            re.compile(r"\?[^\s]*"),
-            re.compile(r"(?i)\b(bearer)(\s*)([A-Za-z0-9._~+/=-]{8,})"),
-            re.compile(
-                r"(?i)\b(token|password|passwd|bindkey|secret|ssecurity|cookie|authorization|api[_-]?key|key)"
-                r"(\W{1,3})(\S+)"
-            ),
-            re.compile(r"\b[0-9a-zA-Z+/=_-]{32,}\b"),
-        )
-    return pats
+    pem, bearer = common_redact_patterns()
+    return (
+        pem,
+        re.compile(r"\?[^\s]*"),
+        bearer,
+        re.compile(
+            r"(?i)\b(token|password|passwd|bindkey|secret|ssecurity|cookie|authorization|api[_-]?key|key)"
+            r"(\W{1,3})(\S+)"
+        ),
+        re.compile(r"\b[0-9a-zA-Z+/=_-]{32,}\b"),
+    )
 
 
 def short_reason(text: Any) -> str:

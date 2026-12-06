@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
@@ -442,47 +442,41 @@ class AiManager:
             self._task_cfg = parse_task(self.cfg.get("task"))
         return self._task_cfg
 
-    def stt_client(self) -> SttClient | None:
-        if not self.enabled or not self.stt_cfg.enabled:
+    def _build_speech_client(
+        self, cfg: Any, factory: Callable[..., Any], **kwargs: Any,
+    ) -> Any:
+        if not self.enabled or not cfg.enabled:
             return None
-        cfg = self.stt_cfg
         base = cfg.base_url or self.endpoint()[0]
         if not base:
             return None
         key = cfg.api_key or str(self.cfg.get("api_key") or "")
         try:
-            return SttClient(
-                self._session(),
-                base,
-                api_key=key,
-                model=cfg.model or "whisper-1",
-                language=cfg.language,
-                prompt=cfg.prompt,
-            )
+            return factory(self._session(), base, api_key=key, **kwargs)
         except AiConfigError:
             return None
 
+    def stt_client(self) -> SttClient | None:
+        cfg = self.stt_cfg
+        return self._build_speech_client(
+            cfg,
+            SttClient,
+            model=cfg.model or "whisper-1",
+            language=cfg.language,
+            prompt=cfg.prompt,
+        )
+
     def tts_client(self) -> TtsClient | None:
-        if not self.enabled or not self.tts_cfg.enabled:
-            return None
         cfg = self.tts_cfg
-        base = cfg.base_url or self.endpoint()[0]
-        if not base:
-            return None
-        key = cfg.api_key or str(self.cfg.get("api_key") or "")
-        try:
-            return TtsClient(
-                self._session(),
-                base,
-                api_key=key,
-                model=cfg.model or "tts-1",
-                voice=cfg.voice or "alloy",
-                response_format=cfg.response_format,
-                speed=cfg.speed,
-                strip_emoji_flag=cfg.strip_emoji,
-            )
-        except AiConfigError:
-            return None
+        return self._build_speech_client(
+            cfg,
+            TtsClient,
+            model=cfg.model or "tts-1",
+            voice=cfg.voice or "alloy",
+            response_format=cfg.response_format,
+            speed=cfg.speed,
+            strip_emoji_flag=cfg.strip_emoji,
+        )
 
     def task_client(self) -> ChatClient | None:
         if not self.enabled or not self.task_cfg.enabled:

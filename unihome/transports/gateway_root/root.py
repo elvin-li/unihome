@@ -40,6 +40,9 @@ CONFIRM_TOKEN = "I-UNDERSTAND"
 
 TOKEN_PLACEHOLDER = "<token>"
 _TOKEN_RE = re.compile(r"[0-9a-fA-F]{32}")
+_PROC_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+MOSQUITTO_LAUNCH_CMD = "mosquitto -d"
+Z3GATEWAY_LAUNCH_CMD = "/data/bin/Z3GatewayHost_MQTT -p /dev/ttyS2 -n 1 -b 115200 -d"
 _PUBKEY_RE = re.compile(
     r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com)"
     r" [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9._@+-]{1,64})?"
@@ -66,6 +69,26 @@ def validate_pubkey(pubkey: str) -> str:
     if not _PUBKEY_RE.fullmatch(key):
         raise ValueError("bad public key: expected one OpenSSH public key line")
     return key
+
+
+def guard_daemon_launch(
+    process_name: str,
+    launch_cmd: str,
+    *,
+    extra_names: Sequence[str] = (),
+) -> str:
+    """Guard *launch_cmd* with pidof/pgrep checks to avoid duplicate daemons."""
+    names = [process_name, *extra_names]
+    for name in names:
+        if not isinstance(name, str) or not _PROC_NAME_RE.fullmatch(name):
+            raise ValueError(f"bad process name: {name!r}")
+    if not isinstance(launch_cmd, str) or not launch_cmd.strip():
+        raise ValueError("launch_cmd must be non-empty")
+    checks = [f"pidof {shlex.quote(n)} >/dev/null 2>&1" for n in names]
+    checks.extend(f"pgrep -x {shlex.quote(n)} >/dev/null 2>&1" for n in names)
+    bracket = f"[{process_name[0]}]{process_name[1:]}" if len(process_name) > 1 else process_name
+    checks.append(f"pgrep -f {shlex.quote(bracket)} >/dev/null 2>&1")
+    return f"({' || '.join(checks)}) || ({launch_cmd.strip()})"
 
 
 class HostRunner(Protocol):
@@ -268,6 +291,7 @@ class RootManager:
         reveal_token: bool = False,
         model_class: str | None = None,
         pubkey: str | None = None,
+        ensure_daemons: bool = False,
     ) -> RootPlan:
         """Build the plan. The token is shown as ``<token>`` unless
         ``reveal_token`` is set; only :meth:`enable` uses the real token,
@@ -295,6 +319,12 @@ class RootManager:
             pubkey = validate_pubkey(pubkey)
         builder = getattr(self, f"_plan_{klass}", self._plan_unknown)
         plan = builder(ip, token, pubkey)
+        if ensure_daemons and klass in ("multimode_gw1", "multimode_gw2", "aqara_hub"):
+            dsteps = self.daemon_startup_steps(klass)
+            if plan.steps:
+                plan.steps = [*plan.steps[:-1], *dsteps, plan.steps[-1]]
+            else:
+                plan.steps = dsteps
         if plan.method != "manual":
             needs_host = any(s.where == "host" and not s.manual for s in plan.steps)
             if not needs_host:
@@ -302,6 +332,40 @@ class RootManager:
             plan.blockers = blockers
             plan.warnings.extend(b for b in blockers if b not in plan.warnings)
         return plan
+
+    @staticmethod
+    def daemon_startup_steps(model_class: str) -> list[RootStep]:
+        """Guarded startup steps for mosquitto and Z3GatewayHost (prevents duplicate EZSP reset loops)."""
+        steps = [
+            RootStep(
+                "Ensure internal mosquitto broker is running without duplicating it",
+                command=guard_daemon_launch("mosquitto", MOSQUITTO_LAUNCH_CMD),
+            ),
+        ]
+        if model_class in ("multimode_gw1", "multimode_gw2", "aqara_hub"):
+            steps.append(
+                RootStep(
+                    "Ensure Z3GatewayHost is running without duplicate EZSP serial contention",
+                    command=guard_daemon_launch(
+                        "Z3GatewayHost",
+                        Z3GATEWAY_LAUNCH_CMD,
+                        extra_names=("Z3GatewayHost_MQTT",),
+                    ),
+                )
+            )
+        return steps
+
+    def attach_plan(self, device: DeviceInfo, *, model_class: str | None = None) -> RootPlan:
+        """Build a guarded startup/attach plan for an already-rooted gateway."""
+        klass = self.classify(device)
+        if klass == "unknown" and self.known_class(model_class):
+            klass = model_class  # type: ignore[assignment]
+        method = "ssh" if klass in ("multimode_gw2", "router_rd08") else "telnet"
+        steps = [
+            *self.daemon_startup_steps(klass),
+            RootStep("Verify the internal mosquitto is listening on 1883", command="netstat -ltn | grep ':1883'"),
+        ]
+        return RootPlan(model_class=klass, method=method, steps=steps)
 
     async def enable(
         self,

@@ -224,9 +224,11 @@ async def test_ws_filters_customizes_and_device_payload_expose_product_names(tmp
 def test_frontend_import_models_use_product_names_and_bundle_budget() -> None:
     front = _ROOT / "custom_components" / "unihome" / "frontend"
     panel_js = (front / "unihome-panel.js").read_text(encoding="utf-8")
+    root_js = (front / "root-view.js").read_text(encoding="utf-8")
     dev_js = (front / "device-view.js").read_text(encoding="utf-8")
-    assert 'c==="models"&&ch.model_names?.[x.value]' in panel_js
-    assert 'title="${esc(v)}"' in panel_js
+    all_js = panel_js + "\n" + root_js
+    assert 'ch.model_names?.[x.value]' in all_js
+    assert 'title="${esc(v)}"' in all_js
     assert "dev.model_name" in dev_js
     core_gz = sum(
         len(gzip.compress((front / fn).read_bytes(), compresslevel=9))

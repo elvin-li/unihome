@@ -256,10 +256,11 @@ def test_mobile_ui_key_and_path_layout_rules_and_gzip_budget() -> None:
     """Verify mobile fixes for adv:keys, adv:paths, device-view, and gzip-9 < 52,900 B."""
     fe = _ROOT / "custom_components" / "unihome" / "frontend"
     panel_js = (fe / "unihome-panel.js").read_text(encoding="utf-8")
+    root_js = (fe / "root-view.js").read_text(encoding="utf-8")
     dev_js = (fe / "device-view.js").read_text(encoding="utf-8")
 
-    assert 'class="acts kform"><input class="kin"' in panel_js
-    assert ".kform{flex-wrap:nowrap}.kin{flex:1;min-width:0;width:auto}" in panel_js
+    assert 'class="acts kform"><input class="kin"' in root_js
+    assert ".kform{flex-wrap:nowrap}.kin{flex:1;min-width:0;width:auto}" in root_js
     assert ".prow .name{flex:1 1 calc(100% - 122px)}.prow>:is(.pill,.badge){order:2}" in panel_js
     assert ".row .spark{display:none}.row .name{min-width:136px}" in panel_js
     assert ".route-flow>span:first-child,.route-flow>span:last-child" in dev_js

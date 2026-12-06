@@ -20,38 +20,19 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from unihome.core.customizes.product_names import (  # noqa: E402
+    BUILTIN_NAMES,
+    _SKIP_PREFIXES,  # noqa: F401
+    is_queryable_miot_model as _is_queryable,
+)
+
 CUSTOMIZES_DATA = ROOT / "unihome/core/customizes/data"
 XG3_DATA = ROOT / "unihome/transports/gateway_root/converters/data/xg3_devices.json.gz"
 DEFAULT_OUT = CUSTOMIZES_DATA / "product_names.json.gz"
 BAIKE_URL = "https://home.mi.com/cgi-op/api/v1/baike/v2/product?model={model}"
-
-BUILTIN_NAMES: dict[str, tuple[str, str]] = {
-    "zhonghong.vrf.indoor": ("中弘中央空调内机", "Zhonghong VRF Indoor Unit"),
-    "zhonghong.vrf.gateway": ("中弘中央空调网关", "Zhonghong VRF Gateway"),
-    "sgcc.electricity.account": ("国家电网户号", "SGCC Electricity Account"),
-    "csg.electricity.account": ("南方电网户号", "CSG Electricity Account"),
-}
-
-_SKIP_PREFIXES = (
-    "zhonghong.",
-    "sgcc.",
-    "csg.",
-    "haier.",
-    "esphome.",
-    "fake.",
-    "test.",
-    "toy.",
-    "miot.ble.",
-    "xiaomi.pdid.",
-)
-
-
-def _is_queryable(model: str) -> bool:
-    if not model or "." not in model:
-        return False
-    if any(ch in model for ch in "*?[] "):
-        return False
-    return not model.lower().startswith(_SKIP_PREFIXES)
 
 
 def _collect_models(known_paths: list[Path]) -> tuple[set[str], dict[str, str]]:

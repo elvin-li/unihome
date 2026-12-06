@@ -3,6 +3,7 @@ import { esc as _esc } from "./view-utils.js";
 
 const ROOT_CSS = `.steps{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px}.steps span{font-size:13px;color:var(--uh-sec);border-radius:999px;padding:6px 12px;background:var(--um)}.steps span.on{background:var(--uh-pri);color:#fff}.steps span.done{background:var(--us);color:var(--uh-pri)}ol.plan{display:grid;margin:0;padding-left:22px;gap:10px}ol.plan li{padding-left:4px}`;
 const LOGS_CSS = `.logs{font-family:var(--code-font-family,monospace);font-size:12.5px;scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--uh-sec) 40%,transparent) transparent;line-height:1.55;max-height:calc(100dvh - 260px);min-height:300px;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;padding:8px 0}.logs div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px;white-space:pre-wrap;word-break:break-word}.logs div:hover{background:var(--um)}.logs .lv{font-weight:600;width:58px}.lv.INFO{color:var(--uh-pri)}.lv.DEBUG{color:var(--uh-sec)}.lv.WARNING{color:var(--uh-warn)}.lv.ERROR{color:var(--uh-err)}`;
+const SUB_CSS = `.qr{display:flex;align-items:center;flex-wrap:wrap;gap:20px}.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div);display:inline-flex;align-items:center;justify-content:center;color:var(--uh-sec)}.sticky-foot{position:sticky;bottom:12px;z-index:2;padding:12px 18px;border-radius:14px;background:color-mix(in oklab,var(--uh-s1) 94%,transparent);border:1px solid var(--upb);backdrop-filter:blur(12px)}.dirty{color:var(--uh-warn);font-size:13px}.kin{width:250px;font-family:var(--code-font-family,monospace);font-size:12.5px}.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,230px) 36px;gap:8px 12px;align-items:center;padding:11px 0;border-top:1px solid var(--uh-div)}.set:first-of-type{border-top:0}.set input[type=checkbox]{justify-self:end;appearance:none;position:relative;width:40px;height:22px;min-height:0;padding:0;border-radius:999px;border:1.5px solid var(--uh-bdr);background:var(--um);cursor:pointer;transition:background .15s,border-color .15s}.set input[type=checkbox]::before{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;border:1px solid var(--uh-div);transition:transform .15s}.set input[type=checkbox]:checked{background:var(--uh-pri);border-color:var(--uh-pri)}.set input[type=checkbox]:checked::before{transform:translateX(18px);border-color:transparent}.set b{font-weight:500;font-size:14px}.set small{display:block;font-size:12px;margin-top:2px;color:var(--uh-sec)}.set input:not([type=checkbox]),.set select{width:100%}.flt-sec{padding:14px 0;border-top:1px solid var(--uh-div)}.flt-sec:first-of-type{border-top:0;padding-top:4px}.flt-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.flt-hd select{width:auto;min-height:32px;padding:4px 12px;font-size:12.5px;border-radius:999px;background:var(--uh-s2);border-color:var(--uh-div);font-weight:500}.chips label{position:relative;display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:500;padding:6px 13px;min-height:34px;border-radius:999px;background:var(--uh-s2);border:1.5px solid var(--uh-div);color:var(--uh-pt);max-width:100%;overflow-wrap:anywhere;cursor:pointer;transition:background .15s,border-color .15s}.chips label:hover{border-color:var(--upb)}.chips label:is(.on,:has(:checked)){background:var(--us);border-color:var(--uh-pri);color:var(--uh-pri);font-weight:600}.chips label:is(.on,:has(:checked))::before{content:"✓";font-size:11.5px;font-weight:700}.chips label:has(:focus-visible){outline:2px solid var(--uh-pri);outline-offset:2px}.chips input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}@container(max-width:640px){.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}}@media(max-width:640px){.kform{flex-wrap:nowrap}.kin{flex:1;min-width:0;width:auto}}`;
 
 export function render({ data: w, busy, esc = _esc, icon, t }) {
 const stepCls = (n) => (w.step === n ? "on" : w.step > n ? "done" : "");
@@ -44,4 +45,162 @@ export function renderLogs({ t, s, ls, LEVELS, opt, esc = _esc, icon }) {
     return isNaN(d) ? esc(ts) : d.toTimeString().slice(0, 8);
   };
   return `<style>${LOGS_CSS}</style><div class="toolbar"><select data-bind="logLevel" title="${t.logs_level}">${LEVELS.map((l) => opt(l, l, s.logLevel === l)).join("")}</select><div class="search">${icon("magnify")}<input type="search" data-bind="logQ" placeholder="${t.logs_filter}" value="${esc(s.logQ)}"></div><button class="btn sm ${s.follow ? "pri" : ""}" data-a="log_follow">${icon("chevron-right", 16)}${t.logs_follow}</button><button class="btn sm" data-a="log_copy">${t.logs_copy}</button><button class="btn sm" data-a="log_reload">${icon("refresh", 16)}</button></div><div class="card p0"><div class="logs">${ls.length ? ls.map((l) => `<div><span class="muted">${fmtT(l.ts)}</span><span class="lv ${esc(l.level)}">${esc(l.level)}</span><span><span class="muted">${esc(l.logger || "")}</span> ${esc(l.msg)}</span></div>`).join("") : `<p class="empty">${t.logs_empty}</p>`}</div></div>`;
+}
+
+const FCATS = ["rooms", "connection", "models", "devices"];
+
+export function renderImport({ t, s, eq, opt, icon, esc = _esc, bn }) {
+  const f = s.flt;
+  if (!f) return "";
+  const d = f.draft;
+  const ch = f.choices || {};
+  const pv = f.preview || {};
+  const dirty = !eq(d, f.saved);
+  const chip = (bind, v, label, on) =>
+    `<label class="${on ? "on" : ""}" title="${esc(v)}"><input type="checkbox" data-bind="${bind}" data-v="${esc(v)}" ${on ? "checked" : ""}>${esc(label)}</label>`;
+  const homes = ch.homes || [];
+  const selHomes = new Set(d.homes || []);
+  const allDevs = ch.devices || [];
+  const useHome = selHomes.size && allDevs.some((x) => x.home);
+  const scoped = useHome ? allDevs.filter((x) => !x.home || selHomes.has(x.home)) : allDevs;
+  const countMap = (key) => {
+    const m = new Map();
+    for (const x of scoped) if (x[key]) m.set(x[key], (m.get(x[key]) || 0) + 1);
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([value, count]) => ({ value, count }));
+  };
+  const cat = (c) => {
+    const sel = new Set(d[c].items || []);
+    let opts;
+    if (c === "devices") {
+      const devs = useHome ? allDevs.filter((x) => !x.home || selHomes.has(x.home) || sel.has(x.did)) : allDevs;
+      const seen = new Set(devs.map((x) => x.did));
+      opts = devs
+        .map((x) => ({
+          value: x.did,
+          label: `${x.name}${x.room ? " · " + x.room : ""}${homes.length > 1 && x.home ? ` [${x.home}]` : ""}`,
+        }))
+        .concat([...sel].filter((id) => !seen.has(id)).map((id) => ({ value: id, label: id })));
+    } else {
+      const base = useHome ? countMap(c === "rooms" ? "room" : c === "models" ? "model" : "connection") : ch[c] || [];
+      const seen = new Set(base.map((x) => x.value));
+      opts = base
+        .concat([...sel].filter((v) => !seen.has(v)).map((v) => ({ value: v, count: 0 })))
+        .map((x) => ({
+          value: x.value,
+          label: `${(c === "connection" && t["conn_" + x.value]) || (c === "models" && ch.model_names?.[x.value]) || x.value} (${x.count})`,
+        }));
+    }
+    return `<div class="flt-sec"><div class="flt-hd"><b>${t["flt_" + c]}</b><select data-bind="flt.${c}.mode">${opt("exclude", t.flt_exclude, d[c].mode === "exclude")}${opt("include", t.flt_include, d[c].mode === "include")}</select></div><div class="chips">${opts.length ? opts.map((o) => chip(`flt.${c}.item`, o.value, o.label, sel.has(o.value))).join("") : `<span class="muted">–</span>`}</div></div>`;
+  };
+  return (
+    `<style>${SUB_CSS}</style>` +
+    bn(t.flt_hint) +
+    `<div class="card"><h2>${icon("home-automation")}${t.flt_homes}</h2><div class="chips">${homes.length ? homes.map((h) => chip("flt.home", h.value, `${h.value} (${h.count})`, (d.homes || []).includes(h.value))).join("") : `<span class="muted">${t.flt_no_homes}</span>`}</div><small class="muted">${t.flt_homes_hint}</small></div><div class="card mt"><h2>${icon("tune")}${t.flt_title}<span class="sp"></span><label class="muted">${t.flt_logic} <select data-bind="flt.logic">${opt("or", t.flt_or, d.logic === "or")}${opt("and", t.flt_and, d.logic === "and")}</select></label></h2>${FCATS.map(cat).join("")}</div><div class="card mt acts sticky-foot"><span class="num"><b>${pv.included ?? "–"}</b> / ${pv.total ?? "–"} ${t.flt_match}</span><span class="sp"></span>${dirty ? `<span class="dirty">● ${t.changed}</span><button class="btn" data-a="flt_discard">${t.cancel}</button>` : ""}<button class="btn pri" data-a="flt_save" ${dirty ? "" : "disabled"}>${t.save}</button></div>`
+  );
+}
+
+export function renderKeys({ t, s, devs, deviceIcon, icon, esc = _esc, bn, zh }) {
+  const ble = devs.filter((d) => d.protocol === "ble" || d.protocol === "mesh" || d.protocol === "ble_mesh" || d.bindkey);
+  return (
+    `<style>${SUB_CSS}</style>` +
+    bn(t.keys_hint, "", "shield-key-outline") +
+    `<div class="card"><h2>${icon("bluetooth")}${t.keys_title}<span class="sp"></span><span class="muted num">${ble.filter((d) => d.bindkey === "set").length} / ${ble.length}</span></h2>${
+      ble.length
+        ? ble
+            .map((d) => {
+              const has = d.bindkey === "set";
+              const v = s.keyDraft[d.mac] || "";
+              return `<div class="row">${icon(deviceIcon(d), 22, "muted")}<div class="name"><b>${esc(d.name || d.did)}</b><small title="${esc(d.model)}">${esc(d.model_name || d.model)} · ${t.mac} <code>${esc(d.mac || "–")}</code> · ${esc(t["conn_" + (d.protocol === "ble_mesh" ? "mesh" : d.protocol)] || d.protocol || "–")}</small></div>${
+                has
+                  ? `<span class="pill ok">${icon("key-variant", 14)}${t.key_set} · ${d.bindkey_source === "manual" ? t.key_source_manual : t.key_source_cloud}</span>`
+                  : d.mac
+                    ? `<div class="acts kform"><input class="kin" data-bind="key.${esc(d.mac)}" value="${esc(v)}" placeholder="${d.protocol === "ble" ? t.key_input : zh ? "网关自动解密 (可选)" : t.key_input}" maxlength="32" spellcheck="false" autocomplete="off"><button class="btn sm" data-a="key_save" data-mac="${esc(d.mac)}" ${/^[0-9a-fA-F]{32}$/.test(v) ? "" : "disabled"}>${t.save}</button></div>`
+                    : `<span class="pill err">${t.key_missing}</span>`
+              }</div>`;
+            })
+            .join("")
+        : `<div class="empty">${icon("bluetooth", 40)}<p>${t.no_ble}</p></div>`
+    }</div>`
+  );
+}
+
+export function renderSettings({ t, s, lang, LANGS, eq, opt, icon, esc = _esc, bn }) {
+  const so = s.settings;
+  if (!so) return "";
+  const tr = (o, d = "") => o?.[lang] || o?.en || o?.zh || d;
+  const sections = {};
+  const dirty = Object.keys(s.draft).length;
+  for (const f of s.schema) (sections[f.section || "general"] ||= []).push(f);
+  const field = (f) => {
+    const v = f.key in s.draft ? s.draft[f.key] : so[f.key] ?? f.default;
+    const label = tr(f.label, f.key);
+    const help = tr(f.help);
+    let input;
+    if (f.type === "bool") {
+      input = `<input type="checkbox" data-bind="set.${f.key}" ${v ? "checked" : ""}>`;
+    } else if (f.type === "select") {
+      input = `<select data-bind="set.${f.key}">${(f.options || [])
+        .map((o) => {
+          const ov = typeof o === "object" ? o.value : o;
+          const ol = typeof o === "object" ? tr(o.label, o.value) : o;
+          return opt(ov, ol, String(ov) === String(v));
+        })
+        .join("")}</select>`;
+    } else {
+      input = `<input type="${f.type === "int" || f.type === "float" ? "number" : f.secret ? "password" : "text"}" data-bind="set.${f.key}" value="${esc(v ?? "")}" ${f.min != null ? `min="${f.min}"` : ""} ${f.max != null ? `max="${f.max}"` : ""} ${f.type === "float" ? 'step="any"' : ""} ${f.placeholder ? `placeholder="${esc(f.placeholder)}"` : ""} autocomplete="off">`;
+    }
+    return `<div class="set"><div><b>${esc(label)}${f.key in s.draft ? ' <span class="dirty">●</span>' : ""}</b>${help ? `<small>${esc(help)}</small>` : ""}</div><div>${input}</div><button class="ib" data-a="set_default" data-key="${f.key}" title="${t.reset_default}: ${esc(JSON.stringify(f.default))}" ${eq(v, f.default) ? 'style="visibility:hidden"' : ""}>${icon("refresh", 18)}</button></div>`;
+  };
+  const secTitle = (k) => tr(s.schema.find((x) => (x.section || "general") === k && x.section_label)?.section_label, k);
+  return (
+    `<style>${SUB_CSS}</style>` +
+    bn(t.settings_hint) +
+    `<div class="grid g1">${Object.entries(sections)
+      .map(([k, fs]) => `<div class="card"><h2>${esc(secTitle(k))}</h2>${fs.map(field).join("")}</div>`)
+      .join("")}<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang">${opt("auto", t.lang_auto, s.langPref === "auto")}${LANGS.map(([code, name]) => opt(code, name, s.langPref === code)).join("")}</select></div><span></span></div></div></div>${
+      dirty
+        ? `<div class="card mt acts sticky-foot"><span class="dirty">● ${t.changed} (${dirty})</span><span class="sp"></span><button class="btn" data-a="set_discard">${t.cancel}</button><button class="btn pri" data-a="set_save">${t.save}</button></div>`
+        : ""
+    }`
+  );
+}
+
+const REG_ZH = {
+  cn: "中国大陆 (cn)",
+  de: "欧洲德国 (de)",
+  i2: "印度 (i2)",
+  ru: "俄罗斯 (ru)",
+  sg: "新加坡 (sg)",
+  us: "美国 (us)",
+};
+
+function fmtAgo(ts, t) {
+  if (!ts) return t.never;
+  const sec = Math.max(0, Date.now() / 1000 - ts);
+  if (sec < 60) return `${Math.round(sec)} ${t.ago_s}`;
+  if (sec < 3600) return `${Math.round(sec / 60)} ${t.ago_m}`;
+  return `${Math.round(sec / 3600)} ${t.ago_h}`;
+}
+
+export function renderCloud({ t, s, busy, opt, icon, esc = _esc, bn, zh }) {
+  const c = s.status?.cloud || {};
+  const f = s.cloud;
+  const region = s.cloudRegion || c.region || "cn";
+  let flow = "";
+  if (f) {
+    const left = Math.max(0, Math.round((f.expires_in || 0) - (Date.now() - f.t0) / 1000));
+    const lnk = f.url ? `<p><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${t.cloud_open_link}</a></p>` : "";
+    if (f.state === "pending" && f.method !== "oauth") {
+      flow = `<div class="qr">${f.qr_image_url ? `<img src="${esc(f.qr_image_url)}" alt="QR" referrerpolicy="no-referrer">` : `<div class="ph">${icon("qrcode", 80)}</div>`}<div><p><b>${t.cloud_scan}</b></p><p class="muted">${icon("refresh", 16, "spin")} ${t.cloud_waiting}${left ? ` <span class="num">${left}s</span>` : ""}</p>${lnk}<button class="btn sm" data-a="cloud_cancel">${t.cancel}</button></div></div>`;
+    } else if (f.state === "pending") {
+      flow = `<p class="muted">${icon("refresh", 16, "spin")} ${t.cloud_oauth_hint}</p>${lnk}<div class="form"><input data-bind="oauthCode" value="${esc(s.oauthCode || "")}" placeholder="${esc(t.cloud_oauth_paste)}" autocomplete="off" spellcheck="false"><div class="acts"><button class="btn pri sm" data-a="cloud_oauth_submit" ${busy ? "disabled" : ""}>${esc(t.cloud_oauth_submit)}</button><button class="btn sm" data-a="cloud_cancel">${t.cancel}</button></div></div>`;
+    } else if (f.state === "done") {
+      flow = bn(t.cloud_ok, "", "check");
+    } else {
+      flow =
+        bn(f.state === "expired" ? t.cloud_expired : esc(f.error || t.error), "err", "alert-circle-outline") +
+        `<div class="acts"><button class="btn pri" data-a="cloud_start" data-method="${esc(f.method || "qr")}">${icon("qrcode", 16)}${f.method === "oauth" ? t.cloud_oauth : t.cloud_login}</button><button class="btn" data-a="cloud_cancel">${t.cancel}</button></div>`;
+    }
+  }
+  return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button></div>` : ""}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div></div>`}</div></div>`;
 }

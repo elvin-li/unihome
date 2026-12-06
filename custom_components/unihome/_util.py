@@ -17,6 +17,7 @@ _HEX_RE = re.compile(r"[^0-9a-f]")
 _HOST_SUFFIX_RE = re.compile(r"\.(?:local|lan)\.?$", re.IGNORECASE)
 _PAREN_SLUG_RE = re.compile(r"^(.*?)\s*\(([^()]+)\)\s*$")
 _NAME_SEP_RE = re.compile(r"[\s_\-]+")
+_COMPACT_ALNUM_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
 
 
 def norm_host(raw: Any) -> str:
@@ -33,8 +34,8 @@ def norm_mac_colon(raw: str) -> str:
     return ":".join(h[i : i + 2] for i in range(0, 12, 2))
 
 
-def name_variants(*raws: Any) -> set[str]:
-    """Return hyphen-normalized name variants (including parenthesized slugs) for matching."""
+def name_variants(*raws: Any, sep: str = "-", include_compact: bool = False) -> set[str]:
+    """Return separator-normalized name variants (including parenthesized slugs) for matching."""
     out: set[str] = set()
     for raw in raws:
         text = str(raw or "").strip()
@@ -48,9 +49,14 @@ def name_variants(*raws: Any) -> set[str]:
             if m.group(2).strip():
                 cands.append(m.group(2).strip())
         for cand in cands:
-            norm = _NAME_SEP_RE.sub("-", cand.lower()).strip("-")
+            low = cand.lower()
+            norm = _NAME_SEP_RE.sub(sep, low).strip(sep)
             if norm:
                 out.add(norm)
+            if include_compact:
+                compact = _COMPACT_ALNUM_RE.sub("", low)
+                if compact:
+                    out.add(compact)
     return out
 
 
@@ -110,34 +116,32 @@ def update_entry_options(hass: Any, entry: Any, **updates: Any) -> dict[str, Any
     return new_opts
 
 
-def iter_device_entries(dev_reg: Any) -> Iterator[Any]:
-    """Yield DeviceEntry objects without using deprecated mapping methods on ``dev_reg.devices``."""
-    devices = getattr(dev_reg, "devices", None)
-    if devices is None:
+def _iter_registry_entries(reg: Any, attr: str) -> Iterator[Any]:
+    collection = getattr(reg, attr, None)
+    if collection is None:
         return
-    get_dev = getattr(dev_reg, "async_get", None)
-    for item in devices:
+    getter = getattr(reg, "async_get", None)
+    for item in collection:
         if isinstance(item, str):
-            dev = get_dev(item) if callable(get_dev) else (devices.get(item) if isinstance(devices, Mapping) else None)
-            if dev is not None:
-                yield dev
+            entry = (
+                getter(item)
+                if callable(getter)
+                else (collection.get(item) if isinstance(collection, Mapping) else None)
+            )
+            if entry is not None:
+                yield entry
         else:
             yield item
+
+
+def iter_device_entries(dev_reg: Any) -> Iterator[Any]:
+    """Yield DeviceEntry objects without using deprecated mapping methods on ``dev_reg.devices``."""
+    return _iter_registry_entries(dev_reg, "devices")
 
 
 def iter_entity_entries(ent_reg: Any) -> Iterator[Any]:
     """Yield RegistryEntry objects without using deprecated mapping methods on ``ent_reg.entities``."""
-    entities = getattr(ent_reg, "entities", None)
-    if entities is None:
-        return
-    get_ent = getattr(ent_reg, "async_get", None)
-    for item in entities:
-        if isinstance(item, str):
-            ent = get_ent(item) if callable(get_ent) else (entities.get(item) if isinstance(entities, Mapping) else None)
-            if ent is not None:
-                yield ent
-        else:
-            yield item
+    return _iter_registry_entries(ent_reg, "entities")
 
 
 def get_entity_entry(ent_reg: Any, entity_id: str) -> Any | None:

@@ -17,7 +17,6 @@ import asyncio
 import inspect
 import logging
 import random
-import ssl as _ssl
 from collections.abc import Callable
 from typing import Any
 
@@ -65,38 +64,25 @@ class MqttClient(_n.MqttClient):
         host: str,
         port: int = 1883,
         *,
-        client_id: str,
-        username: str | None = None,
-        password: str | None = None,
-        credentials: Credentials | None = None,
-        ssl: _ssl.SSLContext | None = None,
-        server_hostname: str | None = None,
         keepalive: int = 60,
-        clean_session: bool = True,
-        on_message: MessageHandler | None = None,
-        on_connect: Callable[[], Any] | None = None,
-        on_disconnect: Callable[[BaseException | None], Any] | None = None,
-        on_auth_failed: Callable[[], Any] | None = None,
-        reconnect: bool = True,
         backoff_min: float = 0.5,
         backoff_max: float = 60.0,
-        connect_timeout: float = 10.0,
-        ack_timeout: float = 10.0,
-        subscribe_chunk: int = 32,
-        stable_after: float = 15.0,
-        version: int = 4,
         rng: Callable[[], float] = random.random,
+        **kwargs: Any,
     ) -> None:
         ka = float(keepalive)
         super().__init__(
-            host, port, client_id=client_id, username=username, password=password,
-            credentials=credentials, ssl=ssl, server_hostname=server_hostname,
-            keepalive=keepalive, clean_session=clean_session, on_message=on_message,
-            on_connect=on_connect, on_disconnect=on_disconnect, on_auth_failed=on_auth_failed,
-            reconnect=reconnect, backoff=Backoff(backoff_min, backoff_max, jitter="equal", rng=rng),
-            connect_timeout=connect_timeout, ack_timeout=ack_timeout, max_packet=MAX_PACKET,
-            ping_tick=max(0.05, ka / 4), ping_idle=ka * 0.75, dead_after=ka * 1.5, name="mqtt",
-            version=version, subscribe_chunk=subscribe_chunk, stable_after=stable_after)
+            host,
+            port,
+            keepalive=keepalive,
+            backoff=Backoff(backoff_min, backoff_max, jitter="equal", rng=rng),
+            max_packet=MAX_PACKET,
+            ping_tick=max(0.05, ka / 4),
+            ping_idle=ka * 0.75,
+            dead_after=ka * 1.5,
+            name="mqtt",
+            **kwargs,
+        )
         self._tasks: set[asyncio.Task] = set()
 
     # the tests (and older callers) set the backoff knobs through these names

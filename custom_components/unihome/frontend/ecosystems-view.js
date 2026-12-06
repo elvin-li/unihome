@@ -103,7 +103,7 @@ const L = {
     hk_guide_steps: [
       "点击上方「打开原生播放器」直接唤起 HA 原生相机详情，页面空闲时零后台拉流。",
       "Aqara G2H / G2H Pro 无原生 RTSP/ONVIF 入口：请在 HA「设置 → 设备与服务」使用 HomeKit Device 配对，再在 go2rtc (>= 1.9.15) 中使用 hass:<entry_title> 作为源并输出 RTSP 给 Generic Camera（需开启 HA stream）。",
-      "若仍需保留苹果家庭 HKSV 录像与通知，可先独立验证 go2rtc HomeKit 透明代理（transparent proxy），再将代理桥接回苹果家庭与原有网关子设备。",
+      "若仍需保留苹果家庭 HKSV 录像与通知，可先独立验证 go2rtc HomeKit 透明代理（transparent proxy），再将代理桥接回苹果家庭与现有网关子设备。",
     ],
     mb_title: "Google Home / Matter 桥接中心",
     mb_hint: "复用本地 HAMH / Matterbridge 或 HA 原生 Google Assistant，将 UniHome 及 HA 实体按 Matter 1.3 簇映射暴露给 Google Home / Apple Home / Alexa。",
@@ -418,8 +418,25 @@ const ECO_STATE_ZH = {
 
 const ECO_CSS = `
 .eco-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
-.eco-page .card,.eco-cam-card,.eco-node-card,.eco-page .form-grid,.eco-page .field{min-inline-size:0;max-inline-size:100%}
-.eco-page .proto-grid>.card{background:color-mix(in oklab,var(--uh-s2) 34%,var(--uh-s1));border-color:color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06));padding:16px 18px}
+.eco-page .card,.eco-cam-card,.eco-node-card,.eco-page .banner,.eco-page .row,.eco-page .name,.eco-page .fg-fs,.eco-page .form-grid,.eco-page .field{min-inline-size:0;min-width:0;max-inline-size:100%}
+.eco-page .fg-fs{inline-size:100%}
+.eco-page .card,.eco-page .sub-card,.eco-page .btn,.eco-page .pill,.eco-page .chip{box-shadow:none}
+.eco-page .card{background:var(--uh-s1);border:1px solid var(--uh-div)}
+.eco-page .sub-card{background:var(--uh-s2);border:1px solid var(--uh-div)}
+.eco-page .card:hover,.eco-page .btn:hover:not([disabled]){box-shadow:none;transform:none}
+.eco-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
+.eco-page .pill{border:1px solid var(--uh-div)}
+.eco-page .pill.ok .dot{box-shadow:none}
+.eco-page .chip{border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec)}
+.eco-page .chip.on{background:color-mix(in oklab,var(--uh-pri) 12%,var(--uh-s1));color:var(--uh-pri);border-color:color-mix(in oklab,var(--uh-pri) 42%,var(--uh-div))}
+.eco-page .banner{border:1px solid var(--uh-div);align-items:flex-start}
+.eco-page .banner.ok{border-color:color-mix(in oklab,var(--uh-ok) 28%,var(--uh-div))}
+.eco-page .banner.err{border-color:color-mix(in oklab,var(--uh-err) 28%,var(--uh-div))}
+.eco-page .banner.warn{border-color:color-mix(in oklab,var(--uh-warn) 28%,var(--uh-div))}
+.eco-page .banner>div{flex:1 1 0%;min-width:0;overflow-wrap:anywhere;word-break:normal;line-height:1.45}
+.eco-err-msg{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;min-width:0;max-inline-size:100%;overflow-wrap:anywhere;word-break:normal;line-height:1.45}
+.eco-page .row .name{flex:1 1 180px;min-width:0}
+.eco-page .proto-grid>.card{background:color-mix(in oklab,var(--uh-s2) 34%,var(--uh-s1));border:1px solid var(--uh-div);padding:16px 18px}
 .eco-page .proto-grid>.card.is-off{opacity:.78;background:color-mix(in oklab,var(--uh-s2) 55%,var(--uh-s1))}
 .eco-page .tog-row{display:flex;align-items:flex-start;width:100%;max-inline-size:100%}
 .eco-page .tog-row .sw{flex:0 0 40px;width:40px;margin-top:1px}
@@ -672,7 +689,7 @@ function renderProtocolCard(pid, proto, s, { busy, draft, protoProbe, esc, icon,
     </h2>
     <p class="muted" style="margin:0;font-size:12.5px">${esc(isOn ? tProto.desc : s.proto_disabled_msg)}</p>
     ${isOn ? `${entryPills}${hubPills}${headList ? `<div class="kv-rows">${headList}</div>` : ""}${tailList.length ? `<details class="sub-card" style="margin:0"><summary><span>${esc(s.more_devices)} (${tailList.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body"><div class="kv-rows">${tailList.map(devRow).join("")}</div></div></details>` : ""}` : ""}
-    ${pr ? `<div class="banner ${pr.reachable ? "ok" : "err"}" style="margin:2px 0 0">${icon(pr.reachable ? "check" : "alert-circle-outline", 16)}<div><b>${esc(pr.reachable ? s.probe_ok : s.probe_fail)}</b>${pr.rtt_ms != null ? ` · <span class="num">${esc(pr.rtt_ms)} ${isZh ? "毫秒" : "ms"}</span>` : ""}${pr.detail ? ` · ${esc(pr.detail)}` : ""}${!pr.reachable && pr.error ? ` (${esc(pr.error)})` : ""}</div></div>` : ""}
+    ${pr ? `<div class="banner ${pr.reachable ? "ok" : "err"}" style="margin:2px 0 0">${icon(pr.reachable ? "check" : "alert-circle-outline", 16)}<div class="${pr.reachable ? "" : "eco-err-msg"}" title="${!pr.reachable && pr.error ? esc(pr.error) : ""}"><b>${esc(pr.reachable ? s.probe_ok : s.probe_fail)}</b>${pr.rtt_ms != null ? ` · <span class="num">${esc(pr.rtt_ms)} ${isZh ? "毫秒" : "ms"}</span>` : ""}${pr.detail ? ` · ${esc(pr.detail)}` : ""}${!pr.reachable && pr.error ? ` (${esc(pr.error)})` : ""}</div></div>` : ""}
     <div style="margin-top:auto">
       <details class="sub-card" style="margin:0" data-bind="lazy.ecosystems.${openKey}" ${isOpen ? "open" : ""}>
         <summary>${icon("shield-key-outline", 15)}<span>${esc(s.config_btn)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
@@ -745,7 +762,7 @@ function renderHaierSection(data, hd, haierProbe, busy, s, esc, icon) {
       <label class="field"><span>${esc(s.haier_mac)}</span><input data-bind="lazy.ecosystems.h_mac" value="${esc(hMac)}" placeholder="001122334455" ${noAuto}></label>
       <label class="field"><span>${esc(s.haier_key)}</span><input type="password" data-bind="lazy.ecosystems.h_key" value="${esc(hKey)}" autocomplete="new-password"></label>
     </div>
-    ${haierProbe ? `<div class="banner ${haierProbe.reachable ? "ok" : "err"}" style="margin:0 0 10px">${icon(haierProbe.reachable ? "check" : "alert-circle-outline", 16)}<div>${haierProbe.reachable ? `${esc(s.haier_ok)}: <code>${esc(haierProbe.model || "–")}</code>` : esc(haierProbe.error || s.probe_fail)}</div></div>` : ""}
+    ${haierProbe ? `<div class="banner ${haierProbe.reachable ? "ok" : "err"}" style="margin:0 0 10px">${icon(haierProbe.reachable ? "check" : "alert-circle-outline", 16)}<div class="${haierProbe.reachable ? "" : "eco-err-msg"}" title="${haierProbe.reachable ? "" : esc(haierProbe.error || s.probe_fail)}">${haierProbe.reachable ? `${esc(s.haier_ok)}: <code>${esc(haierProbe.model || "–")}</code>` : esc(haierProbe.error || s.probe_fail)}</div></div>` : ""}
     <div class="card-foot">
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="haier_probe" ${hBusy || !hHost ? "disabled" : ""}>${hBusy ? icon("refresh", 14, "spin") : icon("magnify", 15)}${esc(s.haier_probe)}</button>
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="haier_save" ${hBusy || !hHost ? "disabled" : ""}>${icon("check", 15)}${esc(s.haier_save)}</button>
@@ -830,7 +847,7 @@ function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
         ${pairing.qr_payload ? `<div class="kv"><span>${esc(s.mb_qr_payload)}</span><span><code>${esc(pairing.qr_payload)}</code></span></div>` : ""}
       </div>
     </div>` : ""}
-    ${probeInfo ? `<div class="banner ${probeInfo.reachable ? "ok" : "err"}" style="margin:0 0 10px">${icon(probeInfo.reachable ? "check" : "alert-circle-outline", 16)}<div><b>${esc(probeInfo.reachable ? s.probe_ok : s.probe_fail)}</b>${probeInfo.backend ? ` · <code>${esc(probeInfo.backend)}</code>` : ""}${probeInfo.version ? ` v${esc(probeInfo.version)}` : ""}${probeInfo.latency_ms != null ? ` · <span class="num">${esc(probeInfo.latency_ms)} ms</span>` : ""}${probeInfo.error ? ` · ${esc(probeInfo.error)}` : ""}</div></div>` : ""}
+    ${probeInfo ? `<div class="banner ${probeInfo.reachable ? "ok" : "err"}" style="margin:0 0 10px">${icon(probeInfo.reachable ? "check" : "alert-circle-outline", 16)}<div class="${probeInfo.reachable ? "" : "eco-err-msg"}" title="${probeInfo.error ? esc(probeInfo.error) : ""}"><b>${esc(probeInfo.reachable ? s.probe_ok : s.probe_fail)}</b>${probeInfo.backend ? ` · <code>${esc(probeInfo.backend)}</code>` : ""}${probeInfo.version ? ` v${esc(probeInfo.version)}` : ""}${probeInfo.latency_ms != null ? ` · <span class="num">${esc(probeInfo.latency_ms)} ms</span>` : ""}${probeInfo.error ? ` · ${esc(probeInfo.error)}` : ""}</div></div>` : ""}
     ${bridges.map((b) => {
       const bSt = b.status || "running";
       const bComm = b.commissioning || {};
@@ -991,7 +1008,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
       ${n.esphome_version ? `<span class="pill num">v${esc(n.esphome_version)}</span>` : ""}
       <span class="pill ${n.connected ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(n.connected ? s.connected : s.idle)}</span></h2>
       ${meta}
-      ${n.last_error ? `<div class="banner err" style="margin:6px 0 8px">${icon("alert-circle-outline", 16)}<div>${esc(n.last_error)}</div></div>` : ""}
+      ${n.last_error ? `<div class="banner err" style="margin:6px 0 8px">${icon("alert-circle-outline", 16)}<div class="eco-err-msg" title="${esc(n.last_error)}">${esc(n.last_error)}</div></div>` : ""}
       ${rows ? `<div class="kv-rows">${rows}</div>` : ""}
       <div class="card-foot">
         ${n.connected

@@ -6,6 +6,7 @@ or a Haier uSS v2 session requests key rotation recovery.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Mapping
@@ -15,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from unihome.platforms.haier.cloud import HaierCloudClient, HaierCloudError, HaierCredentials, _mask_account
+from unihome.platforms.haier.profiles import HAIER_PROFILES, profile_from_digital_model, register_profile
 from unihome.platforms.haier.uss import USS_PORT, async_udiscovery_sweep
 
 from .._util import update_entry_options
@@ -353,6 +355,15 @@ class HaierAccountManager:
                         rec["localkey_version"] = int(new_vers)
                 except Exception as err:
                     _LOG.debug("Haier localKey fetch failed: %s", type(err).__name__)
+            if cld is not None and cld.model and cld.model not in HAIER_PROFILES and creds.has_auth and did:
+                fetch_dm = getattr(client, "fetch_digital_model", None)
+                if callable(fetch_dm):
+                    with contextlib.suppress(Exception):
+                        raw_dm = await fetch_dm(creds, did)
+                        if raw_dm:
+                            register_profile(
+                                profile_from_digital_model(cld.model, cld.name or cld.model, raw_dm)
+                            )
 
         saved = {"enabled": bool(cur.get("enabled", False) or devs), "devices": devs}
         rt_obj = rt or getattr(self.entry, "runtime_data", None)
