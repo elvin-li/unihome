@@ -147,7 +147,7 @@ def lan_did(sid: str) -> str:
 
 
 def lan_sid(did: str) -> str:
-    return did[5:] if did.startswith("lumi.") else did
+    return did.removeprefix("lumi.")
 
 
 def lan_attrs(msg: Mapping[str, Any]) -> dict[str, Any]:
@@ -189,7 +189,8 @@ class LumiLanConverter:
                 return short
         return device.model if device is not None else ""
 
-    def decode(self, payload: Any, *, device: DeviceInfo | None = None
+    def decode(self, payload: Any, *, device: DeviceInfo | None = None,
+               attrs: Mapping[str, Any] | None = None
                ) -> tuple[list[PropValue], list[Event]]:
         msg = payload if isinstance(payload, Mapping) else _loads(payload)
         if not msg or msg.get("cmd") not in ("report", "read_ack", "read_rsp", "heartbeat",
@@ -203,7 +204,8 @@ class LumiLanConverter:
         did = lan_did(sid)
         props: list[PropValue] = []
         events: list[Event] = []
-        for attr, raw in lan_attrs(msg).items():
+        resolved_attrs = attrs if attrs is not None else lan_attrs(msg)
+        for attr, raw in resolved_attrs.items():
             ev = emap.get((attr, str(raw)))
             if ev is not None:
                 events.append(Event(did=did, siid=ev.siid, eiid=ev.eiid, source=self.source))

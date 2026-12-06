@@ -75,7 +75,7 @@ class _ZhongHongBaseClient:
         self._stopped = True
         self._send_lock = asyncio.Lock()
         self._last_cmd_ts: float | None = None
-        self._acks: dict[bytes, asyncio.Future[None]] = {}
+        self._acks: dict[tuple[int, int, int, int, bytes], asyncio.Future[None]] = {}
         self._got_frame = asyncio.Event()
         self._rx = asyncio.Event()
         self.connected = False
@@ -155,7 +155,7 @@ class _ZhongHongBaseClient:
         for f in frames:
             self.frames += 1
             if f.function in P.CONTROL_FUNCTIONS:
-                fut = self._acks.pop(f.raw, None)
+                fut = self._acks.pop((f.gateway, f.function, f.control, f.count, f.payload), None)
                 if fut is not None and not fut.done():
                     fut.set_result(None)
             try:
@@ -185,17 +185,18 @@ class _ZhongHongBaseClient:
         if not self.connected or not self._has_link():
             raise ConnectionError("zhonghong gateway not connected")
         frame = P.command(self.active_gateway, function, value, outdoor, indoor)
+        ack_key = (frame[0], frame[1], frame[2], frame[3], frame[4:-1])
         loop = asyncio.get_running_loop()
-        fut = self._acks.get(frame)
+        fut = self._acks.get(ack_key)
         if fut is None or fut.done():
             fut = loop.create_future()
-            self._acks[frame] = fut
+            self._acks[ack_key] = fut
         t0 = await self._send_frame(frame, pace=True)
         try:
             await asyncio.wait_for(asyncio.shield(fut), self.cfg.ack_timeout)
         except TimeoutError:
-            if self._acks.get(frame) is fut:
-                del self._acks[frame]
+            if self._acks.get(ack_key) is fut:
+                del self._acks[ack_key]
             with contextlib.suppress(asyncio.InvalidStateError):
                 fut.cancel()
             raise TimeoutError("zhonghong gateway did not echo the write") from None

@@ -8,8 +8,8 @@ discovery: the platform never scans the LAN. Options (``options["platforms"]``):
                    "transports": {"udp": [{"host": "10.0.0.9", "port": 43708,
                                            "gateway_addr": 0}]}}}
 
-The protocol was learned from the public V2.37 wire specification, the Apache-2.0 driver
-``zhong-hong-hvac`` and Home Assistant's ``zhong_hong`` platform, and written anew here;
+Implements the public V2.37 wire protocol and clean-room frame codec inspired by the
+Apache-2.0 driver ``zhong-hong-hvac`` and Home Assistant's ``zhong_hong`` platform;
 nothing is vendored.
 """
 from __future__ import annotations
@@ -22,10 +22,17 @@ from unihome.core.types import TransportKind
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
-from . import protocol
-from .client import ZhongHongClient, ZhongHongConfig, ZhongHongUdpClient
-from .converter import MODEL, SPEC_DOC, URN, ZhongHongConverter
-from .transport import ZhongHongTransport, register_spec
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "ZhongHongClient": (".client", "ZhongHongClient"),
+    "ZhongHongConfig": (".client", "ZhongHongConfig"),
+    "ZhongHongUdpClient": (".client", "ZhongHongUdpClient"),
+    "MODEL": (".converter", "MODEL"),
+    "SPEC_DOC": (".converter", "SPEC_DOC"),
+    "URN": (".converter", "URN"),
+    "ZhongHongConverter": (".converter", "ZhongHongConverter"),
+    "ZhongHongTransport": (".transport", "ZhongHongTransport"),
+    "register_spec": (".transport", "register_spec"),
+}
 
 __all__ = [
     "MODEL",
@@ -93,6 +100,8 @@ class ZhongHongPlatform(Platform):
     version = "1"
 
     def __init__(self) -> None:
+        from .converter import MODEL, ZhongHongConverter
+
         self._specs = (
             TransportSpec(
                 "udp",
@@ -133,7 +142,7 @@ class ZhongHongPlatform(Platform):
     def catalog(self) -> DeviceCatalog:
         return self._catalog
 
-    def converters(self) -> dict[str, ZhongHongConverter]:
+    def converters(self) -> dict[str, Any]:
         return {self._converter.name: self._converter}
 
     def _build(
@@ -145,6 +154,9 @@ class ZhongHongPlatform(Platform):
         opts: Mapping[str, Any],
         providers: Any,
     ) -> Transport:
+        from .client import ZhongHongConfig
+        from .transport import ZhongHongTransport
+
         port = int(opts.get("port") or default_port)
         gw = int(opts.get("gateway_addr", default_gw))
         if not 1 <= port <= 65535 or not 0 <= gw <= 255:
@@ -168,11 +180,15 @@ class ZhongHongPlatform(Platform):
         return ZhongHongTransport(bus, cfg, units=_units(opts.get("units")), spec_loader=loader)
 
     def _make_udp(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
+        from . import protocol
+
         return self._build(
             "udp", protocol.DEFAULT_UDP_PORT, protocol.DEFAULT_UDP_GATEWAY_ADDR, bus, opts, providers
         )
 
     def _make_tcp(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
+        from . import protocol
+
         return self._build(
             "tcp", protocol.DEFAULT_PORT, protocol.DEFAULT_GATEWAY_ADDR, bus, opts, providers
         )
@@ -184,6 +200,8 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     Off unless a host is set; ``enabled: false`` turns it off with the host kept.
     Defaults to UDP port 43708 (active on all Keil-EWEB firmwares, including local-only B17).
     """
+    from . import protocol
+
     zh = options.get("zhonghong") if isinstance(options.get("zhonghong"), Mapping) else {}
     host = str(zh.get("host") or "").strip()
     if not host or zh.get("enabled") is False:
@@ -206,4 +224,27 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"enabled": True, "transports": {mode: [t]}}
 
 
-platform = ZhongHongPlatform()
+def __getattr__(name: str) -> Any:
+    if name == "platform":
+        val = ZhongHongPlatform()
+        globals()["platform"] = val
+        return val
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    sub = target[0]
+    if sub == ".client":
+        from . import client as mod
+    elif sub == ".converter":
+        from . import converter as mod
+    elif sub == ".transport":
+        from . import transport as mod
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    val = getattr(mod, target[1])
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

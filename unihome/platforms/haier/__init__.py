@@ -11,26 +11,25 @@ from unihome.core.types import TransportKind
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
-from .profiles import (
-    HAIER_PROFILES,
-    profile_descriptors,
-    profile_for,
-    profile_from_digital_model,
-    profile_spec_doc,
-    register_profile,
-)
-from .protocol import UHOME_PORT
-from .transport import HaierLanClient, HaierLanConfig, HaierLanTransport, _prime_spec, probe_haier_lan
-from .uss import (
-    INFO_HEARTBEAT,
-    INFO_HEARTBEAT_RESP,
-    HaierUssSession,
-    LocalKeyRotatedError,
-    UDiscoveryInfo,
-    async_udiscovery_query,
-    async_udiscovery_sweep,
-    fetch_china_local_key,
-)
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "profile_descriptors": (".profiles", "profile_descriptors"),
+    "profile_from_digital_model": (".profiles", "profile_from_digital_model"),
+    "profile_spec_doc": (".profiles", "profile_spec_doc"),
+    "register_profile": (".profiles", "register_profile"),
+    "UHOME_PORT": (".protocol", "UHOME_PORT"),
+    "HaierLanClient": (".transport", "HaierLanClient"),
+    "HaierLanConfig": (".transport", "HaierLanConfig"),
+    "HaierLanTransport": (".transport", "HaierLanTransport"),
+    "probe_haier_lan": (".transport", "probe_haier_lan"),
+    "INFO_HEARTBEAT": (".uss", "INFO_HEARTBEAT"),
+    "INFO_HEARTBEAT_RESP": (".uss", "INFO_HEARTBEAT_RESP"),
+    "HaierUssSession": (".uss", "HaierUssSession"),
+    "LocalKeyRotatedError": (".uss", "LocalKeyRotatedError"),
+    "UDiscoveryInfo": (".uss", "UDiscoveryInfo"),
+    "async_udiscovery_query": (".uss", "async_udiscovery_query"),
+    "async_udiscovery_sweep": (".uss", "async_udiscovery_sweep"),
+    "fetch_china_local_key": (".uss", "fetch_china_local_key"),
+}
 
 __all__ = [
     "INFO_HEARTBEAT",
@@ -63,6 +62,8 @@ class HaierPlatform(Platform):
     version = "1"
 
     def __init__(self) -> None:
+        from .profiles import HAIER_PROFILES
+
         self._specs = (
             TransportSpec(
                 "lan",
@@ -90,6 +91,10 @@ class HaierPlatform(Platform):
         return self._catalog
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
+        from .profiles import profile_for
+        from .protocol import UHOME_PORT
+        from .transport import HaierLanConfig, HaierLanTransport, _prime_spec
+
         host = str(opts["host"])
         key = str(opts.get("key") or "")
         getter = getattr(providers, "haier_key", None) if providers is not None else None
@@ -131,4 +136,29 @@ class HaierPlatform(Platform):
         )
 
 
-platform = HaierPlatform()
+def __getattr__(name: str) -> Any:
+    if name == "platform":
+        val = HaierPlatform()
+        globals()["platform"] = val
+        return val
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    sub = target[0]
+    if sub == ".profiles":
+        from . import profiles as mod
+    elif sub == ".protocol":
+        from . import protocol as mod
+    elif sub == ".transport":
+        from . import transport as mod
+    elif sub == ".uss":
+        from . import uss as mod
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    val = getattr(mod, target[1])
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

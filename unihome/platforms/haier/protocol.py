@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import binascii
 from dataclasses import dataclass
+import functools
 import hashlib
+import hmac
 import json
 import os
 import struct
 from typing import Any
 
-from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 UHOME_PORT = 56800
@@ -23,9 +25,11 @@ MSG_STATUS_RSP = 0x04
 MSG_SET_REQ = 0x05
 MSG_SET_RSP = 0x06
 
-_HDR_FMT = "!2sBBHH"  # magic(2), version(1), msg_type(1), seq(2), payload_len(2)
-_HDR_LEN = struct.calcsize(_HDR_FMT)
+_HDR_STRUCT = struct.Struct("!2sBBHH")  # magic(2), version(1), msg_type(1), seq(2), payload_len(2)
+_HDR_LEN = _HDR_STRUCT.size
+_U16_BE = struct.Struct("!H")
 _IV_LEN = 16
+_PAD_BYTES: tuple[bytes, ...] = (b"", *(bytes([i]) * i for i in range(1, 17)))
 
 
 class HaierProtocolError(ValueError):
@@ -43,14 +47,9 @@ class UHomeFrame:
     payload: bytes
 
 
-def crc16_ccitt(data: bytes) -> int:
+def crc16_ccitt(data: bytes | bytearray | memoryview) -> int:
     """Compute CRC-16/CCITT-FALSE over *data*."""
-    crc = 0xFFFF
-    for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = (((crc << 1) ^ 0x1021) if (crc & 0x8000) else (crc << 1)) & 0xFFFF
-    return crc
+    return binascii.crc_hqx(data, 0xFFFF)
 
 
 def derive_aes_key(key: str | bytes | None) -> bytes | None:
@@ -70,27 +69,48 @@ def derive_aes_key(key: str | bytes | None) -> bytes | None:
     return hashlib.sha256(text.encode("utf-8")).digest()[:16]
 
 
+@functools.lru_cache(maxsize=32)
+def _aes_algorithm(aes_key: bytes) -> algorithms.AES:
+    return algorithms.AES(aes_key)
+
+
 def _encrypt_payload(plain: bytes, aes_key: bytes, iv: bytes | None) -> bytes:
     iv_bytes = iv if iv is not None else os.urandom(_IV_LEN)
     if len(iv_bytes) != _IV_LEN:
         raise HaierProtocolError(f"invalid AES IV length: {len(iv_bytes)}")
-    padder = padding.PKCS7(128).padder()
-    padded = padder.update(plain) + padder.finalize()
-    enc = Cipher(algorithms.AES(aes_key), modes.CBC(iv_bytes)).encryptor()
+    pad_len = 16 - (len(plain) & 15)
+    padded = plain + _PAD_BYTES[pad_len]
+    enc = Cipher(_aes_algorithm(aes_key), modes.CBC(iv_bytes)).encryptor()
     return iv_bytes + enc.update(padded) + enc.finalize()
 
 
-def _decrypt_payload(blob: bytes, aes_key: bytes) -> bytes:
+def _decrypt_payload(blob: bytes | bytearray | memoryview, aes_key: bytes) -> bytes:
     if len(blob) < _IV_LEN + 16:
         raise HaierProtocolError("encrypted payload too short")
-    iv_bytes, cipher = blob[:_IV_LEN], blob[_IV_LEN:]
-    dec = Cipher(algorithms.AES(aes_key), modes.CBC(iv_bytes)).decryptor()
+    own_view = not isinstance(blob, memoryview)
+    view = memoryview(blob) if own_view else blob
+    iv_view = None
+    cipher_view = None
     try:
-        padded = dec.update(cipher) + dec.finalize()
-        unpadder = padding.PKCS7(128).unpadder()
-        return unpadder.update(padded) + unpadder.finalize()
+        iv_view = view[:_IV_LEN]
+        cipher_view = view[_IV_LEN:]
+        dec = Cipher(_aes_algorithm(aes_key), modes.CBC(iv_view)).decryptor()
+        padded = dec.update(cipher_view) + dec.finalize()
     except ValueError as err:
         raise HaierProtocolError(f"AES decrypt/padding failed: {err}") from err
+    finally:
+        if cipher_view is not None:
+            cipher_view.release()
+        if iv_view is not None:
+            iv_view.release()
+        if own_view:
+            view.release()
+    if not padded or (len(padded) & 15):
+        raise HaierProtocolError("AES decrypt/padding failed: invalid padded length")
+    pad_len = padded[-1]
+    if pad_len < 1 or pad_len > 16 or not hmac.compare_digest(padded[-pad_len:], _PAD_BYTES[pad_len]):
+        raise HaierProtocolError("AES decrypt/padding failed: invalid padding bytes")
+    return padded[:-pad_len]
 
 
 def pack_frame(
@@ -113,39 +133,54 @@ def pack_frame(
     else:
         flags_type = msg_type & 0x7F
         body = raw
-    hdr = struct.pack(_HDR_FMT, FRAME_MAGIC, FRAME_VERSION, flags_type, seq & 0xFFFF, len(body))
+    hdr = _HDR_STRUCT.pack(FRAME_MAGIC, FRAME_VERSION, flags_type, seq & 0xFFFF, len(body))
     crc = crc16_ccitt(hdr + body)
-    return hdr + body + struct.pack("!H", crc)
+    return hdr + body + _U16_BE.pack(crc)
 
 
-def unpack_frame(buf: bytes, *, aes_key: bytes | None = None) -> tuple[UHomeFrame, int]:
+def unpack_frame(
+    buf: bytes | bytearray | memoryview,
+    *,
+    aes_key: bytes | None = None,
+) -> tuple[UHomeFrame, int]:
     """Decode one frame from *buf*, returning ``(frame, bytes_consumed)``."""
-    if len(buf) < _HDR_LEN + 2:
-        raise HaierProtocolError("incomplete frame")
-    magic, version, flags_type, seq, length = struct.unpack(_HDR_FMT, buf[:_HDR_LEN])
-    if magic != FRAME_MAGIC:
-        raise HaierProtocolError(f"bad magic {magic!r}")
-    if version != FRAME_VERSION:
-        raise HaierProtocolError(f"unsupported frame version {version}")
-    total = _HDR_LEN + length + 2
-    if len(buf) < total:
-        raise HaierProtocolError("truncated frame body")
-    hdr_and_body = buf[: _HDR_LEN + length]
-    (got_crc,) = struct.unpack("!H", buf[_HDR_LEN + length : total])
-    if crc16_ccitt(hdr_and_body) != got_crc:
-        raise HaierProtocolError("CRC16 mismatch")
-    body = buf[_HDR_LEN : _HDR_LEN + length]
-    encrypted = bool(flags_type & 0x80)
-    msg_type = flags_type & 0x7F
-    if encrypted:
-        if aes_key is None:
-            raise HaierProtocolError("encrypted frame received without key")
-        body = _decrypt_payload(body, aes_key)
-    elif aes_key is not None:
-        # A device with a key never sends plaintext; accepting it would let anyone on the TCP
-        # path downgrade or forge replies (same rule as encrypted BTHome frames).
-        raise HaierProtocolError("plaintext frame rejected: a key is configured")
-    return UHomeFrame(version=version, msg_type=msg_type, seq=seq, encrypted=encrypted, payload=body), total
+    own_view = not isinstance(buf, memoryview)
+    view = memoryview(buf) if own_view else buf
+    body_view: memoryview | None = None
+    try:
+        if len(view) < _HDR_LEN + 2:
+            raise HaierProtocolError("incomplete frame")
+        magic, version, flags_type, seq, length = _HDR_STRUCT.unpack_from(view, 0)
+        if magic != FRAME_MAGIC:
+            raise HaierProtocolError(f"bad magic {magic!r}")
+        if version != FRAME_VERSION:
+            raise HaierProtocolError(f"unsupported frame version {version}")
+        body_end = _HDR_LEN + length
+        total = body_end + 2
+        if len(view) < total:
+            raise HaierProtocolError("truncated frame body")
+        (got_crc,) = _U16_BE.unpack_from(view, body_end)
+        if crc16_ccitt(view[:body_end]) != got_crc:
+            raise HaierProtocolError("CRC16 mismatch")
+        encrypted = bool(flags_type & 0x80)
+        msg_type = flags_type & 0x7F
+        body_view = view[_HDR_LEN:body_end]
+        if encrypted:
+            if aes_key is None:
+                raise HaierProtocolError("encrypted frame received without key")
+            body = _decrypt_payload(body_view, aes_key)
+        elif aes_key is not None:
+            # A device with a key never sends plaintext; accepting it would let anyone on the TCP
+            # path downgrade or forge replies (same rule as encrypted BTHome frames).
+            raise HaierProtocolError("plaintext frame rejected: a key is configured")
+        else:
+            body = bytes(body_view)
+        return UHomeFrame(version=version, msg_type=msg_type, seq=seq, encrypted=encrypted, payload=body), total
+    finally:
+        if body_view is not None:
+            body_view.release()
+        if own_view:
+            view.release()
 
 
 def decode_json_payload(frame: UHomeFrame) -> dict[str, Any]:

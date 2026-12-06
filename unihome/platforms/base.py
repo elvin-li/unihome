@@ -153,10 +153,6 @@ class DeviceCatalog:
     def get(self, model: str) -> DeviceModel | None:
         return self._by_id.get(model.lower()) if model else None
 
-    def by_family(self, family: str) -> list[DeviceModel]:
-        f = family.lower()
-        return [m for m in self._models if m.family.lower() == f]
-
     def hubs(self) -> list[DeviceModel]:
         return [m for m in self._models if m.role == "hub"]
 

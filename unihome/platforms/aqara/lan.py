@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import socket
@@ -46,6 +47,7 @@ LanHandler = Callable[[dict[str, Any], Addr], None]
 LAN_KIND = TransportKind.MIIO_LAN
 
 
+@functools.lru_cache(maxsize=16)
 def lan_key(password: str, token: str) -> str:
     """Write key for the current heartbeat token. Both inputs are 16 ASCII chars."""
     pw = password.encode("ascii")
@@ -274,7 +276,9 @@ class AqaraLanTransport(Transport):
             reply = await self._request(frame, ack_cmd, msg["sid"])
             attrs = lan_attrs(reply)
             err = attrs.get("error") or reply.get("error")
-            decoded_props, _ = self.converter.decode(reply, device=dev) if not err else ([], [])
+            decoded_props, _ = (
+                self.converter.decode(reply, device=dev, attrs=attrs) if not err else ([], [])
+            )
             decoded_by_key = {(p.key.did, p.key.siid, p.key.piid): p for p in decoded_props}
             for v in vs:
                 tup = (v.key.did, v.key.siid, v.key.piid)
@@ -406,7 +410,7 @@ class AqaraLanTransport(Transport):
         attrs.pop("key", None)
         if attrs:
             dev.extra.setdefault("lan_attrs", {}).update(attrs)
-        props, events = self.converter.decode(msg, device=dev)
+        props, events = self.converter.decode(msg, device=dev, attrs=attrs)
         if dev.online is not True:
             dev.online = True
             self.bus.publish(AVAILABILITY, (dev.did, True, self.kind))
