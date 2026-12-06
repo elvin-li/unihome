@@ -202,7 +202,7 @@ def _find_mesh_pool_and_transport(rt: Any) -> tuple[Any, Any]:
     t_iter = transports.values() if isinstance(transports, dict) else (transports or ())
     for tr in t_iter:
         kind = str(getattr(getattr(tr, "kind", None), "value", getattr(tr, "kind", "")) or "").lower()
-        if kind == "ble_mesh" or mesh_tr is None and hasattr(tr, "mesh_pool"):
+        if kind in ("ble_mesh", "esphome_mesh") or (mesh_tr is None and hasattr(tr, "mesh_pool")):
             mesh_tr = tr
         if pool is None:
             cand = getattr(tr, "mesh_pool", None) or getattr(tr, "pool", None)

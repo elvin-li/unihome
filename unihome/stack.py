@@ -22,7 +22,6 @@ import asyncio
 import contextlib
 import dataclasses
 import importlib
-import inspect
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -31,6 +30,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from unihome.core.bus import EventBus
 from unihome.core.types import DEFAULT_PRIORITY, DeviceInfo, TransportKind
+from unihome.net.engine import maybe_await as _maybe_await, unix_socket_present as _unix_socket_present
 
 _LOG = logging.getLogger(__name__)
 _NON_LAN_PROTOS = frozenset({"ble", "bt", "mesh", "zigbee", "subdevice"})
@@ -184,15 +184,6 @@ class ZeroconfBrowser(Protocol):
 ProbeFn = Callable[[str, int, float], Awaitable[bool]]
 
 
-def _unix_socket_present(path: str) -> bool:
-    import os
-    import stat
-    try:
-        return stat.S_ISSOCK(os.stat(path).st_mode)
-    except OSError:
-        return False
-
-
 async def tcp_probe(host: str, port: int, timeout: float) -> bool:
     """Plain TCP connect, no payload. Used only for loopback or an explicitly configured host."""
     from unihome.net.engine import tcp_probe as _engine_tcp_probe
@@ -290,6 +281,7 @@ TRANSPORT_MODULES: dict[TransportKind, str] = {
     TransportKind.CLOUD_MQTT: "unihome.transports.cloud",
     TransportKind.CLOUD_HTTP: "unihome.transports.cloud",
     TransportKind.MIIO_LAN: "unihome.transports.miio_lan",
+    TransportKind.ESPHOME_MESH: "unihome.transports.esphome_mesh",
 }
 
 
@@ -478,8 +470,18 @@ def _dedup_service_records(records: Iterable[ServiceRecord]) -> list[ServiceReco
     ]
 
 
-async def _maybe_await(x: Any) -> Any:
-    return await x if inspect.isawaitable(x) else x
+def _format_map_from_spec(spec: Any) -> dict[tuple[int, int], str]:
+    formats: dict[tuple[int, int], str] = {}
+    for svc in getattr(spec, "services", None) or ():
+        siid = getattr(svc, "iid", None)
+        if siid is None:
+            continue
+        for prop in getattr(svc, "properties", None) or ():
+            piid = getattr(prop, "iid", None)
+            fmt = getattr(prop, "format", None)
+            if piid is not None and fmt:
+                formats[(int(siid), int(piid))] = str(fmt)
+    return formats
 
 
 class Stack:
@@ -497,6 +499,7 @@ class Stack:
         self.hub: Any = None
         self.ble: Any = None
         self.ble_source: Any = None
+        self.mesh_pool: Any = None
         self.started = False
         self.instance_priority: dict[int, int] = {}   # id(transport) -> priority, per instance
         self.platforms: list[dict[str, Any]] = []      # transports built from options["platforms"]
@@ -504,16 +507,25 @@ class Stack:
         self._spec_unsub: Callable[[], None] | None = None
 
     def _on_hub_spec(self, did: str, spec: Any) -> None:
-        """Backfill resolved MIoT URNs onto seeded ``gateway_root`` devices missing one."""
+        """Backfill resolved MIoT URNs onto seeded ``gateway_root`` devices and populate Mesh formats."""
         urn = getattr(spec, "type", "")
-        if not urn:
+        formats = _format_map_from_spec(spec)
+        if not urn and not formats:
             return
         for t in self.transports:
-            if t.kind is TransportKind.GATEWAY_ROOT:
+            if t.kind is TransportKind.GATEWAY_ROOT and urn:
                 bridge = getattr(t, "bridge", None)
                 dev = bridge.devices.get(did) if bridge is not None else None
                 if dev is not None and not dev.urn:
                     dev.urn = urn
+            elif t.kind is TransportKind.ESPHOME_MESH and formats:
+                state = getattr(t, "state", None)
+                mdev = state.devices.get(did) if state is not None else None
+                if mdev is not None:
+                    mdev.formats.update(formats)
+                    mnode = getattr(self.ble, "_mesh_nodes", None)
+                    if isinstance(mnode, dict) and mdev.pri_address in mnode:
+                        mnode[mdev.pri_address].formats.update(formats)
 
     # -- detection --------------------------------------------------------
     async def _probe(self, host: str, port: int) -> bool:
@@ -644,6 +656,15 @@ class Stack:
             if gws:
                 return True, f"{len(gws)} rooted gateway(s) configured", {"gateways": gws}, []
             return False, "no rooted gateway configured (use the root wizard)", {}, []
+        if kind is TransportKind.ESPHOME_MESH:
+            topts = o["transports"].get(kind, {}).get("options", {})
+            proxies = [p for p in (topts.get("proxies") or ()) if isinstance(p, Mapping) and p.get("host")]
+            if proxies or (topts.get("net_key") and topts.get("app_key")):
+                extra_mesh: dict[str, Any] = {"proxies": proxies}
+                if self.ble is not None:
+                    extra_mesh["adapter"] = self.ble
+                return True, f"{len(proxies)} ESPHome Mesh proxy/proxies configured", extra_mesh, []
+            return False, "no ESPHome Mesh proxies or keys configured", {}, []
         return False, "unsupported kind", {}, []
 
     async def _build_transport(self, kind: TransportKind, *, only_new: bool) -> list[Any]:
@@ -665,7 +686,7 @@ class Stack:
         base = {**cfg.get("options", {}), **extra}
         if kind is TransportKind.GATEWAY_ROOT and base.get("gateways"):
             shared = {k: v for k, v in base.items() if k != "gateways"}
-            # each instance sees its own gateway flat and as ``gateways: [gw]`` (older factories)
+            # Expose each gateway both as flat keys and under ``gateways: [gw]`` for factory compatibility.
             instances = [{**shared, **dict(gw), "gateways": [dict(gw)]} for gw in base["gateways"]]
         elif kind is TransportKind.CENTRAL_MIPS and base.get("hubs") and not base.get("host") and not base.get("ssh"):
             deduped = _dedup_central_hubs(base["hubs"])
@@ -779,6 +800,14 @@ class Stack:
                         )
                         if seeded or gw_did:
                             add_many(seeded, gateway_did=gw_did)
+        if self.ble is not None and hasattr(self.ble, "forget_cache"):
+            self.ble.forget_cache()
+        for t in self.transports:
+            if t.kind is TransportKind.ESPHOME_MESH:
+                sync_fn = getattr(t, "sync_keys", None)
+                if callable(sync_fn):
+                    with contextlib.suppress(Exception):
+                        sync_fn()
         return await self.rescan()
 
     async def _build_all(self, *, only_new: bool) -> list[Any]:
@@ -878,16 +907,38 @@ class Stack:
 
     def snapshot(self) -> dict[str, Any]:
         """JSON-able state for status panels: per-transport decision, health, router latency."""
-        health = {}
+        health: dict[str, dict[str, Any]] = {}
+        instances: dict[str, list[dict[str, Any]]] = {}
         for t in self.transports:
             h = getattr(t, "health", None)
             if h is not None:
-                health[t.kind.value] = {"connected": h.connected, "rtt_ms_ewma": h.rtt_ms_ewma,
-                                        "errors": h.errors, "last_error": h.last_error,
-                                        "last_error_type": getattr(h, "last_error_type", "")}
+                item = {
+                    "connected": h.connected,
+                    "rtt_ms_ewma": h.rtt_ms_ewma,
+                    "errors": h.errors,
+                    "last_error": h.last_error,
+                    "last_error_type": getattr(h, "last_error_type", ""),
+                }
+                kv = t.kind.value
+                instances.setdefault(kv, []).append(item)
+                prev = health.get(kv)
+                if prev is None:
+                    health[kv] = dict(item)
+                else:
+                    prev["connected"] = prev["connected"] or item["connected"]
+                    rtts = [r for r in (prev["rtt_ms_ewma"], item["rtt_ms_ewma"]) if r is not None]
+                    prev["rtt_ms_ewma"] = min(rtts) if rtts else None
+                    prev["errors"] += item["errors"]
+                    if not prev["last_error"] and item["last_error"]:
+                        prev["last_error"] = item["last_error"]
+                        prev["last_error_type"] = item["last_error_type"]
         rows = []
         for row in self.status_rows():
-            rows.append({**row, **health.get(row["kind"], {})})
+            k = row["kind"]
+            merged_row = {**row, **health.get(k, {})}
+            if len(instances.get(k, ())) > 1:
+                merged_row["instances"] = instances[k]
+            rows.append(merged_row)
         snap: dict[str, Any] = {"transports": rows, "warnings": list(self.warnings), "started": self.started,
                                 "platforms": [dict(p) for p in self.platforms]}
         fn = getattr(self.router, "snapshot", None)
@@ -987,6 +1038,14 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
     if ble_opts.get("enabled", True):
         try:
             stack.ble = (parts.ble_factory or _ble_default)(bus, providers, ble_opts)
+            for t in stack.transports:
+                if t.kind is TransportKind.ESPHOME_MESH and hasattr(t, "pool"):
+                    stack.mesh_pool = t.pool
+                    if getattr(t, "adapter", None) is not stack.ble:
+                        t.adapter = stack.ble
+                        t.pool.adapter = stack.ble
+                        if hasattr(t, "_sync_mesh_to_adapter"):
+                            t._sync_mesh_to_adapter()
             if ble_opts.get("local_radio"):
                 stack.ble_source = (parts.ble_source_factory or _ble_source_default)(stack.ble)
                 if stack.ble_source is None:

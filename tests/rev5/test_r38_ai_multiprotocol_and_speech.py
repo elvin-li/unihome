@@ -270,7 +270,7 @@ async def test_speech_clients_and_ha_stt_tts_entities(harness, session, fake_ai,
 
         ext, blob = await tts_ent.async_get_tts_audio("客厅灯开了", "zh-CN", {ha_tts.ATTR_VOICE: "echo"})
         assert ext == "mp3" and blob == audio_out and captured_tts[-1]["voice"] == "echo"
-        voices = await tts_ent.async_get_supported_voices("zh-CN")
+        voices = tts_ent.async_get_supported_voices("zh-CN")
         assert voices and any(v.voice_id == "nova" for v in voices)
 
         # Failed speech calls stay quiet (nothing emitted above DEBUG).

@@ -38,7 +38,7 @@ from .state import (
     MeshRule,
     MeshStateStore,
 )
-from .transport import EspHomeMeshTransport
+from .transport import EspHomeMeshTransport, create_transport
 
 __all__ = [
     "BLE_PROXY_FEATURE_ACTIVE_CONNECTIONS",
@@ -72,5 +72,6 @@ __all__ = [
     "ProxyCandidate",
     "ProxyConfig",
     "SharedProxyAdapter",
+    "create_transport",
     "decode_noise_psk",
 ]

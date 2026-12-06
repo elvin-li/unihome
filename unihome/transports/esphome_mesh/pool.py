@@ -263,7 +263,7 @@ class EspHomeProxyPool:
         self.decoder = decoder
         self.correlator = correlator or meshmod.TxCorrelator()
         self._external_gatt_active = external_gatt_active
-        self._source = source if source is not None else getattr(TransportKind, "ESPHOME_MESH", TransportKind.BLE)
+        self._source = source if source is not None else TransportKind.ESPHOME_MESH
         self._candidate_ttl_s = float(candidate_ttl_s)
         self._roam_delta_db = int(roam_delta_db)
         self._roam_cooldown_s = float(roam_cooldown_s)
@@ -310,6 +310,100 @@ class EspHomeProxyPool:
             bool(getattr(c, "connected", False) and getattr(c, "supports_adv_tx", False))
             for c in self._clients.values()
         )
+
+    @property
+    def proxies(self) -> dict[str, dict[str, Any]]:
+        """Configured and shared ESPHome proxy status rows keyed by proxy identifier."""
+        rows: dict[str, dict[str, Any]] = {}
+        for key, cfg in self._configs.items():
+            client = self._clients.get(key)
+            rows[key] = {
+                "proxy_id": key,
+                "node_id": key,
+                "name": cfg.name or key,
+                "host": cfg.host,
+                "port": cfg.port,
+                "connected": bool(getattr(client, "connected", False)),
+                "source": "configured",
+            }
+        for nid in self._shared_nodes:
+            client = self._clients.get(nid)
+            rows[nid] = {
+                "proxy_id": nid,
+                "node_id": nid,
+                "name": nid,
+                "connected": bool(getattr(client, "connected", False)),
+                "connections_free": int(getattr(client, "connections_free", 0) or 0) if client is not None else 0,
+                "supports_adv_tx": bool(getattr(client, "supports_adv_tx", False)) if client is not None else False,
+                "source": "esphome",
+            }
+        return rows
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return a JSON-safe status snapshot for the panel and diagnostics."""
+        proxies = list(self.proxies.values())
+        sess = self._session
+        return {
+            "connected": self.has_connected_proxy,
+            "proxy_count": len(proxies),
+            "proxies": proxies,
+            "active_proxy": sess.proxy_key if sess is not None else "",
+            "active_mac": sess.ble_mac if sess is not None else "",
+            "adv_tx": self.has_adv_tx,
+            "adv_total": self.adv_total,
+            "mesh_gatt_rx_total": self.mesh_gatt_rx_total,
+            "mesh_tx_total": self.mesh_tx_total,
+            "last_gatt_error": self.last_gatt_error,
+        }
+
+    def add_proxy(self, row: dict[str, Any]) -> None:
+        """Add or replace one standalone proxy entry and start it when running."""
+        cfg = ProxyConfig(
+            host=str(row.get("host") or "").strip(),
+            port=int(row.get("port") or 6053),
+            noise_psk=str(row.get("noise_psk") or ""),
+            name=str(row.get("proxy_id") or row.get("name") or "").strip(),
+            enabled=bool(row.get("enabled", True)),
+        )
+        if not cfg.host or cfg.key in self._shared_nodes:
+            return
+        cur = [c for k, c in self._configs.items() if k != cfg.key]
+        cur.append(cfg)
+        self.set_proxies(cur)
+
+    update_proxy = add_proxy
+
+    def remove_proxy(self, proxy_id: str) -> None:
+        """Remove a configured standalone proxy entry and stop its background loop."""
+        pid = str(proxy_id or "").strip()
+        if not pid:
+            return
+        self.set_proxies([c for k, c in self._configs.items() if k != pid])
+
+    async def scan_proxies(self) -> list[dict[str, Any]]:
+        """Return currently known proxy rows."""
+        return list(self.proxies.values())
+
+    async def reconnect_gatt(self, *, did: str = "", mac: str = "") -> dict[str, Any]:
+        """Drop the active GATT proxy session and immediately connect the highest-RSSI candidate."""
+        await self._disconnect_session()
+        target_mac = str(mac or "").strip().upper()
+        if did and not target_mac:
+            dev = self.state.devices.get(did)
+            if dev is not None and dev.mac:
+                target_mac = dev.mac.upper()
+        best = None
+        if target_mac:
+            matches = [c for c in self._candidates.values() if c.ble_mac.upper() == target_mac]
+            if matches:
+                matches.sort(key=lambda c: c.rssi, reverse=True)
+                best = matches[0]
+        if best is None:
+            best = self.select_best_candidate(ignore_backoff=True)
+        if best is None:
+            return {"connected": False, "reason": "no_candidate"}
+        ok = await self.connect_gatt_candidate(best)
+        return {"connected": ok, "proxy_key": best.proxy_key, "mac": best.ble_mac}
 
     def attach_esphome_manager(self, manager: Any) -> Callable[[], None]:
         """Share existing ``EspHomeManager`` ``:6053`` sockets without opening duplicates."""

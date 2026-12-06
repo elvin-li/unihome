@@ -104,7 +104,7 @@ def _encode_get_access(dev: MeshDeviceSpec, siid: int, piid: int) -> tuple[int, 
 class EspHomeMeshTransport(Transport):
     """BLE Mesh 2.0 / 1.0 transport backed by ESPHome Bluetooth proxies."""
 
-    kind: TransportKind = getattr(TransportKind, "ESPHOME_MESH", TransportKind.BLE)
+    kind: TransportKind = TransportKind.ESPHOME_MESH
 
     def __init__(
         self,
@@ -138,6 +138,7 @@ class EspHomeMeshTransport(Transport):
             on_gatt_connected=self._on_gatt_connected,
             on_gatt_disconnected=self._on_gatt_disconnected,
         )
+        self.mesh_pool = self.pool
         if proxies:
             self.pool.set_proxies(proxies)
         self._esphome_manager = esphome_manager
@@ -401,3 +402,78 @@ class EspHomeMeshTransport(Transport):
         await asyncio.sleep(0)
         rtt_ms = (time.monotonic() - t0) * 1000.0
         return self._record_rtt(rtt_ms, update_state=True)
+
+    def rotate_src_addr(self) -> dict[str, Any]:
+        """Rotate controller source unicast address for RPL isolation and rebuild decoder."""
+        prev = self.state.unicast_address
+        self.state.unicast_address = 0
+        new_addr = self.state.ensure_rpl_isolation(extra_used={prev} if prev else None)
+        if self.state.keys_ready:
+            self.decoder = self._build_decoder()
+            self.pool.decoder = self.decoder
+            self._sync_mesh_to_adapter()
+        return {"unicast_address": f"0x{new_addr:04X}", "seq": self.state.seq}
+
+    def sync_keys(
+        self,
+        *,
+        net_key: bytes | None = None,
+        app_key: bytes | None = None,
+        iv_index: int | None = None,
+    ) -> None:
+        """Update Mesh network/app keys and refresh the decoder and adapter nodes."""
+        changed = False
+        if net_key is not None:
+            self.state.net_key = bytes(net_key)
+            changed = True
+        if app_key is not None:
+            self.state.app_key = bytes(app_key)
+            changed = True
+        if iv_index is not None:
+            self.state.update_iv_index(iv_index)
+        if changed:
+            self.state.save()
+        if self.state.keys_ready:
+            self.state.ensure_rpl_isolation()
+            self.decoder = self._build_decoder()
+            self.pool.decoder = self.decoder
+            self._sync_mesh_to_adapter()
+
+
+def create_transport(
+    kind: TransportKind,
+    bus: EventBus,
+    options: dict[str, Any] | None = None,
+    providers: Any | None = None,
+) -> EspHomeMeshTransport:
+    """Factory entry point used by ``unihome.stack.default_factory``."""
+    opts = dict(options or {})
+    state_path = opts.get("state_path")
+    state = opts.get("state")
+    if state is None:
+        state = MeshStateStore(
+            state_path,
+            net_key=bytes.fromhex(str(opts["net_key"])) if opts.get("net_key") else b"",
+            app_key=bytes.fromhex(str(opts["app_key"])) if opts.get("app_key") else b"",
+            iv_index=int(opts.get("iv_index") or 0),
+        )
+    proxies = [
+        ProxyConfig(
+            host=str(p["host"]),
+            port=int(p.get("port") or 6053),
+            noise_psk=str(p.get("noise_psk") or ""),
+            name=str(p.get("proxy_id") or p.get("name") or ""),
+            enabled=bool(p.get("enabled", True)),
+        )
+        for p in (opts.get("proxies") or ())
+        if isinstance(p, dict) and p.get("host")
+    ]
+    return EspHomeMeshTransport(
+        bus,
+        state,
+        adapter=opts.get("adapter"),
+        proxies=proxies,
+        esphome_manager=opts.get("esphome_manager"),
+        external_gatt_active=opts.get("external_gatt_active"),
+        ack_timeout_s=float(opts.get("ack_timeout_s") or DEFAULT_ACK_TIMEOUT_S),
+    )
