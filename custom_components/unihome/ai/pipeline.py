@@ -7,6 +7,7 @@ the HA adapter (tests).
 """
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import Any
 
@@ -40,10 +41,8 @@ class HaPipelines:
 
     def _store(self) -> Any:
         mod = self._mod()
-        try:
-            from homeassistant.components.assist_pipeline.pipeline import KEY_ASSIST_PIPELINE
-        except Exception:
-            KEY_ASSIST_PIPELINE = "assist_pipeline"   # noqa: N806 (older cores key it by domain)
+        from homeassistant.components.assist_pipeline.pipeline import KEY_ASSIST_PIPELINE
+
         data = self.hass.data.get(KEY_ASSIST_PIPELINE) or self.hass.data.get(mod.DOMAIN)
         store = getattr(data, "pipeline_store", None)
         if store is None:
@@ -70,6 +69,11 @@ class HaPipelines:
         if pipeline is None:
             raise PipelineError("not_found", "the pipeline is gone")
         await mod.async_update_pipeline(self.hass, pipeline, **settings)
+
+    async def set_preferred(self, pid: str) -> None:
+        res = self._store().async_set_preferred_item(pid)
+        if inspect.isawaitable(res):
+            await res
 
 
 class AiPipeline:
@@ -105,7 +109,7 @@ class AiPipeline:
             _LOG.debug("assist pipelines unavailable: %s", type(e).__name__)
         return out
 
-    async def create(self) -> dict[str, Any]:
+    async def create(self, *, set_preferred: bool = False) -> dict[str, Any]:
         agent = self.agent_id()
         if agent is None:
             raise PipelineError("ai_agent_missing", "Turn on AI control first; the UniHome AI agent appears then")
@@ -132,13 +136,20 @@ class AiPipeline:
                 pid = plan["id"]
             else:
                 pid = await api.create(plan["settings"])
+            if set_preferred:
+                set_pref = getattr(api, "set_preferred", None)
+                if callable(set_pref):
+                    res = set_pref(pid)
+                    if inspect.isawaitable(res):
+                        await res
         except PipelineError:
             raise
         except Exception as e:
             _LOG.debug("creating the voice pipeline failed: %s", type(e).__name__)
             raise PipelineError("ai_pipeline_failed", f"Home Assistant refused the pipeline ({type(e).__name__})") from None
         return {"action": plan["action"], "id": pid, "name": plan["settings"].get("name", ""),
-                "warnings": plan["warnings"], "source": plan["source"], "status": self.status()}
+                "warnings": plan["warnings"], "source": plan["source"], "status": self.status(),
+                "preferred": bool(set_preferred)}
 
 
 __all__ = ["AiPipeline", "HaPipelines", "INJECT_PIPELINES", "PipelineError"]

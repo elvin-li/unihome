@@ -12,6 +12,7 @@ zero network I/O and zero raw identifiers (no DIDs, MACs, IPs, or tokens):
 from __future__ import annotations
 
 import collections
+import json
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -195,14 +196,14 @@ def _device_descs(rt: Any, did: str) -> list[Any]:
     return []
 
 
-def _entity_state_and_label(
+def _entity_info(
     rt: Any,
     did: str,
     desc: Any,
     *,
     ent_reg: Any = None,
-) -> tuple[bool, str, str]:
-    """Return ``(disabled, platform, effective_label)`` for ``desc`` without network I/O."""
+) -> tuple[bool, str, str, str | None, list[str]]:
+    """Return ``(disabled, platform, effective_label, entity_id, aliases)`` without network I/O."""
     opts = _field(desc, "options", None) or {}
     raw_plat = _field(desc, "platform", "")
     platform = "sensor" if (isinstance(opts, Mapping) and opts.get("binary_text")) else kind_str(raw_plat)
@@ -215,10 +216,12 @@ def _entity_state_and_label(
     uid = f"{did}_{desc_key}" if desc_key else ""
     ent = objects.get(uid) if (uid and isinstance(objects, Mapping)) else None
     eid = getattr(ent, "entity_id", None) if ent is not None else _field(desc, "entity_id", None)
+    reg_eid: str | None = str(eid) if eid else None
+    aliases: list[str] = []
 
     if ent_reg is not None and (eid or uid):
         try:
-            reg_eid = eid or (ent_reg.async_get_entity_id(platform, DOMAIN, uid) if uid else None)
+            reg_eid = str(eid) if eid else ent_reg.async_get_entity_id(platform, DOMAIN, uid)
             if reg_eid:
                 reg_entry = ent_reg.async_get(reg_eid)
                 if reg_entry is not None:
@@ -227,20 +230,36 @@ def _entity_state_and_label(
                     custom_ent_name = str(getattr(reg_entry, "name", None) or "").strip()
                     if custom_ent_name:
                         label = custom_ent_name
+                    raw_aliases = getattr(reg_entry, "aliases", None) or ()
+                    aliases = sorted({a for a in raw_aliases if isinstance(a, str) and a.strip()})
         except Exception:
             pass
+    return disabled, platform, label, reg_eid, aliases
+
+
+def _entity_state_and_label(
+    rt: Any,
+    did: str,
+    desc: Any,
+    *,
+    ent_reg: Any = None,
+) -> tuple[bool, str, str]:
+    """Return ``(disabled, platform, effective_label)`` for ``desc`` without network I/O."""
+    disabled, platform, label, _eid, _aliases = _entity_info(rt, did, desc, ent_reg=ent_reg)
     return disabled, platform, label
 
 
-def audit_voice_readiness(rt: Any) -> dict[str, Any]:
+def audit_voice_readiness(rt: Any, *, include_entities: bool = False) -> dict[str, Any]:
     """Audit voice assistant & HomeKit Bridge readiness across non-excluded devices."""
     excluded = {str(d) for d in (getattr(rt, "excluded", None) or ())}
     dev_reg, area_reg, ent_reg = _registries(rt)
 
     room_name_counts: collections.Counter[tuple[str, str]] = collections.Counter()
     placeholder_names: list[dict[str, str]] = []
-    room_prefix_aliases: list[dict[str, str]] = []
-    gang_hits: list[dict[str, str]] = []
+    room_prefix_aliases: list[dict[str, Any]] = []
+    gang_hits: list[dict[str, Any]] = []
+    alias_fixes: list[dict[str, Any]] = []
+    entity_rows: list[dict[str, Any]] = []
 
     total_devs = 0
     prim_count = 0
@@ -262,6 +281,7 @@ def audit_voice_readiness(rt: Any) -> dict[str, Any]:
             room_name_counts[(safe_room, safe_name)] += 1
 
         is_placeholder = is_placeholder_voice_name(raw_name, raw_model)
+        short: str | None = None
         if is_placeholder:
             placeholder_names.append({
                 "room": safe_room,
@@ -270,36 +290,72 @@ def audit_voice_readiness(rt: Any) -> dict[str, Any]:
             })
         elif raw_room:
             short = suggested_room_alias(raw_room, raw_name)
-            if short is not None:
-                room_prefix_aliases.append({
-                    "room": safe_room,
-                    "name": safe_name,
-                    "suggested_alias": _safe_text(short),
-                })
 
         descs = _device_descs(rt, did)
-        gang_candidates: list[tuple[str, str]] = []
+        gang_candidates: list[tuple[str, str, str | None, list[str]]] = []
+        primary_eid: str | None = None
+        primary_aliases: list[str] = []
+
         for desc in descs:
-            disabled, platform, label = _entity_state_and_label(rt, did, desc, ent_reg=ent_reg)
+            disabled, platform, label, reg_eid, aliases = _entity_info(rt, did, desc, ent_reg=ent_reg)
             if disabled:
                 continue
-            if bool(_field(desc, "primary", False)):
+            is_primary = bool(_field(desc, "primary", False))
+            if is_primary:
                 prim_count += 1
+                if primary_eid is None and reg_eid:
+                    primary_eid = reg_eid
+                    primary_aliases = aliases
             opts = _field(desc, "options", None) or {}
             cat = opts.get("entity_category") if isinstance(opts, Mapping) else None
             if cat in ("config", "diagnostic"):
                 continue
+            if include_entities and reg_eid and len(entity_rows) < 200:
+                entity_rows.append({
+                    "entity_id": reg_eid,
+                    "room": safe_room,
+                    "name": safe_name,
+                    "label": _safe_text(label),
+                    "platform": platform,
+                    "aliases": aliases,
+                })
             if platform == "switch" and not _AUX_SWITCH_RE.search(label):
-                gang_candidates.append((platform, label))
+                gang_candidates.append((platform, label, reg_eid, aliases))
+
+        if short is not None:
+            safe_short = _safe_text(short)
+            row: dict[str, Any] = {
+                "room": safe_room,
+                "name": safe_name,
+                "suggested_alias": safe_short,
+            }
+            if include_entities:
+                row["entity_id"] = primary_eid or ""
+                row["aliases"] = primary_aliases
+                row["already_aliased"] = safe_short in primary_aliases
+                if primary_eid:
+                    alias_fixes.append({
+                        "entity_id": primary_eid,
+                        "room": safe_room,
+                        "name": safe_name,
+                        "suggested_alias": safe_short,
+                        "aliases": primary_aliases,
+                        "already_aliased": safe_short in primary_aliases,
+                    })
+            room_prefix_aliases.append(row)
 
         if len(gang_candidates) >= 2:
-            for _plat, label in gang_candidates:
+            for _plat, label, reg_eid, aliases in gang_candidates:
                 if is_generic_gang_label(label):
-                    gang_hits.append({
+                    ghit: dict[str, Any] = {
                         "room": safe_room,
                         "name": safe_name,
                         "label": _safe_text(label),
-                    })
+                    }
+                    if include_entities:
+                        ghit["entity_id"] = reg_eid or ""
+                        ghit["aliases"] = aliases
+                    gang_hits.append(ghit)
 
     duplicate_names_in_room = [
         {"room": room, "name": name, "count": count}
@@ -307,7 +363,7 @@ def audit_voice_readiness(rt: Any) -> dict[str, Any]:
         if count >= 2
     ]
 
-    return {
+    report: dict[str, Any] = {
         "duplicate_names_in_room": duplicate_names_in_room,
         "placeholder_names": placeholder_names,
         "room_prefix_aliases": room_prefix_aliases,
@@ -320,4 +376,136 @@ def audit_voice_readiness(rt: Any) -> dict[str, Any]:
             "primary_entities": prim_count,
             "over_150_bridge_limit": total_devs > HOMEKIT_BRIDGE_LIMIT,
         },
+    }
+    if include_entities:
+        report["alias_fixes"] = alias_fixes
+        report["entities"] = entity_rows
+    return report
+
+
+def apply_voice_alias_fixes(
+    hass: Any,
+    rt: Any,
+    items: Iterable[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Write short voice aliases onto HA entity registry entries for UniHome entities."""
+    from homeassistant.helpers import entity_registry as er
+
+    reg = er.async_get(hass)
+    if items is None:
+        raw_items: Iterable[Mapping[str, Any]] = audit_voice_readiness(rt, include_entities=True).get(
+            "alias_fixes", ()
+        )
+    else:
+        raw_items = items
+
+    updated: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            raise ValueError("each alias fix must be an object")
+        eid = str(item.get("entity_id") or "").strip()
+        alias = str(item.get("alias") or item.get("suggested_alias") or "").strip()
+        if "." not in eid or not alias or len(alias) > 64 or any(ord(c) < 32 for c in alias):
+            raise ValueError("invalid entity_id or alias")
+        entry = reg.async_get(eid)
+        if entry is None:
+            skipped.append({"entity_id": eid, "reason": "not_found"})
+            continue
+        if getattr(entry, "platform", "") != DOMAIN:
+            skipped.append({"entity_id": eid, "reason": "not_unihome"})
+            continue
+        existing = list(getattr(entry, "aliases", None) or ())
+        seen_str = {a for a in existing if isinstance(a, str)}
+        merged = list(existing)
+        if alias not in seen_str:
+            merged.append(alias)
+        reg.async_update_entity(eid, aliases=merged)
+        updated.append({
+            "entity_id": eid,
+            "alias": alias,
+            "aliases": sorted(a for a in merged if isinstance(a, str)),
+        })
+    return {"updated": updated, "skipped": skipped, "count": len(updated)}
+
+
+def build_shortcut_recipes(
+    hass: Any,
+    rt: Any,
+    room: str = "",
+    speaker: str = "",
+) -> dict[str, Any]:
+    """Build iPhone Assist, HomePod Personal Request, and 100% local HomeKit Shortcut recipes."""
+    clean_room = _safe_text(room)
+    clean_speaker = _safe_text(speaker)
+    pipeline_name = "UniHome AI"
+    ai = getattr(rt, "ai", None)
+    if ai is not None:
+        try:
+            st = ai.pipeline.status()
+            if st.get("name"):
+                pipeline_name = str(st["name"])
+        except Exception:
+            pass
+        if not clean_speaker:
+            try:
+                for tg in ai.voice.cfg.targets:
+                    if tg.kind == "media_player":
+                        clean_speaker = tg.id
+                        break
+                if not clean_speaker:
+                    cands = ai.voice.candidates().get("media_players") or []
+                    if cands:
+                        clean_speaker = str(cands[0].get("id") or "")
+            except Exception:
+                pass
+    target_speaker = clean_speaker or "media_player.homepod"
+    target_area = clean_room or "Living Room"
+    payload = {
+        "text": "{{text}}",
+        "area": clean_room,
+        "speaker": clean_speaker,
+    }
+    homekit_yaml = "\n".join([
+        "script:",
+        "  unihome_voice_command:",
+        '    alias: "UniHome AI Voice Shortcut"',
+        "    fields:",
+        "      text:",
+        '        description: "Plain-word smart home command"',
+        "    sequence:",
+        "      - action: unihome.ai_command",
+        "        data:",
+        '          text: "{{ text }}"',
+        f'          area: "{target_area}"',
+        f'          speaker: "{target_speaker}"',
+        "          speak: true",
+        "",
+        "homekit:",
+        "  - filter:",
+        "      include_entities:",
+        "        - script.unihome_voice_command",
+    ])
+    return {
+        "room": clean_room,
+        "speaker": clean_speaker,
+        "iphone_assist": {
+            "pipeline": pipeline_name,
+            "steps": [
+                "Open Apple Shortcuts on iPhone and create a new Shortcut.",
+                f"Add the Home Assistant 'Assist' action and choose the '{pipeline_name}' pipeline.",
+                "Bind the Shortcut to Siri, Back Tap, or Action Button for one-tap voice control.",
+            ],
+        },
+        "homepod_personal_request": {
+            "service": "unihome.ai_command",
+            "payload": payload,
+            "json": json.dumps(payload, ensure_ascii=False, indent=2),
+            "steps": [
+                "Create an Apple Shortcut with 'Dictate Text' followed by Home Assistant 'Call Service'.",
+                "Select service unihome.ai_command and pass the JSON payload {text, area, speaker}.",
+                "Enable Personal Requests on HomePod in the Apple Home app so Siri runs it by voice.",
+            ],
+        },
+        "homekit_local_yaml": homekit_yaml,
     }
