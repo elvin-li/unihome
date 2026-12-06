@@ -5,6 +5,8 @@
     "assist_pipeline",
     "bluetooth",
     "conversation",
+    "homekit",
+    "network",
     "recorder"
   ],
   "codeowners": [

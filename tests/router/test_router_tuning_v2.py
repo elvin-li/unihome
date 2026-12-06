@@ -176,13 +176,17 @@ async def test_router_order_cache_stability_and_seed_ttl() -> None:
     assert router2.export_latency_seeds() == {}
 
 
-async def test_router_stale_rtt_and_transport_burst_breaker() -> None:
+async def test_router_stale_rtt_and_transport_burst_breaker(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unihome.router import router as router_mod
+
+    now = 1000.0
+    monkeypatch.setattr(router_mod.time, "monotonic", lambda: now)
     bus = EventBus()
     stale_t = _FakeTransport(
-        bus, TransportKind.MIIO_LAN, rtt_ms=2.0, last_rtt_mono=time.monotonic() - 400.0,
+        bus, TransportKind.MIIO_LAN, rtt_ms=2.0, last_rtt_mono=now - 400.0,
     )
     fresh_t = _FakeTransport(
-        bus, TransportKind.CLOUD_HTTP, rtt_ms=25.0, last_rtt_mono=time.monotonic(),
+        bus, TransportKind.CLOUD_HTTP, rtt_ms=25.0, last_rtt_mono=now,
     )
     router = TransportRouter(
         [stale_t, fresh_t],
