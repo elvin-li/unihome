@@ -17,6 +17,7 @@ from unihome.ble.sources import HaBluetoothSource
 from unihome.core import bus as busmod
 from unihome.core.bus import AvailEvent, EventBus
 from unihome.core.types import ActionCall, PropKey, PropValue
+from unihome.transports.base import NotSupported
 from unihome.platforms.esphome.manager import EspHomeManager, EspHomeNodeSpec
 from unihome.transports.esphome_mesh import (
     CAND_BACKOFF_MAX_S,
@@ -26,6 +27,7 @@ from unihome.transports.esphome_mesh import (
     GATT_PROXY_DATA_OUT_UUID,
     GATT_PROXY_SERVICE_UUID,
     STARTUP_SEQ_STRIDE,
+    EspHomeApiError,
     EspHomeMeshTransport,
     EspHomeProxyClient,
     EspHomeProxyPool,
@@ -346,6 +348,13 @@ def test_ha_bluetooth_source_forwards_mesh_and_source_node(monkeypatch) -> None:
     fake_bt.BluetoothScanningMode = SimpleNamespace(PASSIVE="passive")
     fake_bt.async_register_callback = lambda _h, cb, _m, _mode: callbacks.append(cb) or (lambda: None)
     fake_bt.async_discovered_service_info = lambda _h, connectable=False: []
+    if "homeassistant" not in sys.modules:
+        fake_ha = ModuleType("homeassistant")
+        monkeypatch.setitem(sys.modules, "homeassistant", fake_ha)
+    if "homeassistant.components" not in sys.modules:
+        fake_comp = ModuleType("homeassistant.components")
+        monkeypatch.setitem(sys.modules, "homeassistant.components", fake_comp)
+    monkeypatch.setattr(sys.modules["homeassistant.components"], "bluetooth", fake_bt, raising=False)
     monkeypatch.setitem(sys.modules, "homeassistant.components.bluetooth", fake_bt)
 
     src = HaBluetoothSource(adapter, SimpleNamespace())
@@ -836,3 +845,177 @@ async def test_esphome_mesh_transport_rtt_channel_and_avail() -> None:
     assert len(fake_p.tx) >= 2  # Segmented across >=2 Network PDUs
 
     await transport.stop()
+
+
+# ---- 6. v0.7.0 / v0.8.0 link hardening, SAR Ack, Groups & Curtain ----
+
+async def test_esphome_v08_scanner_state_keepalive_and_watchdog() -> None:
+    from unihome.transports.esphome_mesh import EspHomeDeviceInfo
+    from unihome.transports.esphome_mesh.api import (
+        BLE_PROXY_FEATURE_STATE_AND_MODE,
+        MSG_BLE_SCANNER_STATE_RESP,
+    )
+    from unihome.transports.esphome_mesh.pool import _is_stale_gatt_connect_error
+
+    client = EspHomeProxyClient("10.0.0.5", name="scan_node")
+    client.device_info_obj = EspHomeDeviceInfo(
+        name="scan_node",
+        bluetooth_proxy_feature_flags=BLE_PROXY_FEATURE_STATE_AND_MODE,
+    )
+    client._connected = True
+    client.server_keepalive_interval = 45
+    assert client._effective_ping_timing() == (45.0, 67.5)
+
+    sent_msgs: list[tuple[int, bytes]] = []
+
+    async def _fake_write(packets, **_kw):
+        sent_msgs.extend(packets)
+
+    client._write_and_drain = _fake_write  # type: ignore[method-assign]
+    client._sub_retry_delays = (0.01, 0.01)
+    await client.subscribe_ble_adv()
+    assert client._sub_watchdog_task is not None
+    await asyncio.sleep(0.05)
+    assert client.subscription_conflict is True
+    assert any(mtype == MSG_BLE_SUB_ADV_REQ for mtype, _ in sent_msgs)
+
+    scanner_pb = pb_field_varint(1, 2) + pb_field_varint(2, 1) + pb_field_varint(3, 1)
+    client._dispatch_packet(MSG_BLE_SCANNER_STATE_RESP, scanner_pb)
+    assert client.subscription_confirmed is True
+    assert client.subscription_conflict is False
+    assert client.scanner_state == 2 and client.scanner_mode == 1
+    assert client._sub_watchdog_task is None
+
+    exc_3e = EspHomeApiError("connect failed", error_code=0x3E)
+    assert exc_3e.error_code == 0x3E
+    assert _is_stale_gatt_connect_error(exc_3e, client) is True
+    await client.close()
+
+
+def test_pool_backoff_circuit_breaker_health_and_segment_ack() -> None:
+    from unihome.transports.esphome_mesh import BreakerState, ConnectionBackoff, ProxyCircuitBreaker, ProxyHealth
+
+    now = [100.0]
+    br = ProxyCircuitBreaker(failures=2, cooldown=5.0, max_cooldown=20.0, clock=lambda: now[0])
+    assert br.state is BreakerState.CLOSED and br.acquire() is True
+    br.record_failure()
+    assert br.state is BreakerState.CLOSED
+    br.record_failure()
+    assert br.state is BreakerState.OPEN and br.acquire() is False
+    now[0] += 6.0
+    assert br.state is BreakerState.HALF_OPEN and br.acquire() is True
+    assert br.acquire() is False
+    br.record_success()
+    assert br.state is BreakerState.CLOSED
+
+    bo = ConnectionBackoff(1.0, 10.0, spread=0.0, stable_s=15.0, settle_s=0.5)
+    assert bo.after_session(3.0) == 1.0
+    assert bo.after_session(20.0) == 0.5 and bo.attempt == 0
+
+    h = ProxyHealth()
+    h.observe_rssi(-60)
+    h.record_outcome(True)
+    assert h.ema_rssi == -60.0 and h.success_rate > 0.75
+
+    # Segmented unicast RX to controller queues a CTL=1 Segment Ack Network PDU
+    ack_seqs = iter(range(50, 70))
+    dec = mesh.MeshDecoder(NET, APP, iv_index=0, own_address=0x0010, controller_addr=0x0010, next_seq=lambda: next(ack_seqs))
+    long_access = mesh.OP_MIOT_STATUS + bytes([2, 1]) + b"long-segmented-reply"
+    segs, _ = mesh.build_access_pdus(
+        net_key=NET, app_key=APP, iv_index=0, seq=10, src=0x0022, dst=0x0010, access=long_access,
+    )
+    assert len(segs) >= 2
+    out_msgs = []
+    for seg_pdu in segs:
+        out_msgs.extend(dec.ingest_network_pdu(seg_pdu))
+    assert len(out_msgs) == 1
+    acks = dec.pop_pending_segment_acks()
+    assert len(acks) == 1
+    ctl_pdu = mesh.decrypt_network_pdu(acks[0], NET, 0)
+    assert ctl_pdu is not None and ctl_pdu.ctl is True and ctl_pdu.src == 0x0010 and ctl_pdu.dst == 0x0022
+
+
+async def test_esphome_mesh_group_multicast_curtain_and_stale_gatt_retry() -> None:
+    bus = EventBus()
+    state = MeshStateStore(
+        net_key=NET,
+        app_key=APP,
+        devices={
+            "grp_room": MeshDeviceSpec(did="grp_room", pri_address=0xC001, category="light"),
+            "curtain_1": MeshDeviceSpec(did="curtain_1", pri_address=0x0033, category="curtain"),
+        },
+    )
+    tr = EspHomeMeshTransport(bus, state, ack_timeout_s=0.2)
+
+    class _FakeGattAndAdvProxy:
+        name = "p_retry"
+        connected = True
+        connections_free = 1
+        supports_adv_tx = True
+        supports_remote_caching = False
+
+        def __init__(self) -> None:
+            self.adv_tx: list[bytes] = []
+            self.connect_attempts = 0
+            self.disconnects = 0
+
+        async def ble_connect(self, addr: int, **_kw: Any) -> int:
+            self.connect_attempts += 1
+            if self.connect_attempts == 1:
+                raise EspHomeApiError("BLE connect failed (err=62)", error_code=0x3E)
+            return 23
+
+        async def ble_disconnect(self, addr: int) -> None:
+            self.disconnects += 1
+
+        async def ble_get_services(self, addr: int, **_kw: Any):
+            return [
+                SimpleNamespace(
+                    uuid=GATT_PROXY_SERVICE_UUID,
+                    characteristics=[
+                        SimpleNamespace(uuid=GATT_PROXY_DATA_IN_UUID, handle=10, cccd_handle=0),
+                        SimpleNamespace(uuid=GATT_PROXY_DATA_OUT_UUID, handle=11, cccd_handle=0),
+                    ],
+                )
+            ]
+
+        async def ble_start_notify(self, addr: int, handle: int, **_kw: Any) -> None:
+            pass
+
+        async def ble_write_gatt(self, addr: int, handle: int, data: bytes, **_kw: Any) -> None:
+            self.adv_tx.append(data)
+
+        async def send_adv_mesh_pdu(self, net_pdu: bytes) -> bool:
+            self.adv_tx.append(net_pdu)
+            return True
+
+        async def close(self) -> None:
+            pass
+
+    proxy = _FakeGattAndAdvProxy()
+    tr.pool._clients["p_retry"] = proxy
+
+    # Stale 0x3E error triggers disconnect + single retry -> succeeds on attempt 2 even without CCCD 0x2902
+    cand = ProxyCandidate("p_retry", "AA:BB:CC:00:11:22", 0, -58, time.monotonic())
+    assert await tr.pool.connect_gatt_candidate(cand, timeout=10.0) is True, tr.pool.last_gatt_error
+    assert proxy.connect_attempts == 2 and proxy.disconnects >= 1
+    await tr.pool._disconnect_session()
+
+    # Mesh Group write uses unack AppKey multicast immediately (no Ack wait), and get_props rejects groups
+    rx_member = mesh.MeshDecoder(NET, APP, iv_index=state.iv_index, own_address=0x0040)
+    res_grp = await tr.set_props([PropValue(PropKey("grp_room", 2, 1), True)])
+    assert res_grp[0].code == 0 and len(proxy.adv_tx) >= 1
+    decoded_grp = rx_member.ingest_network_pdu(proxy.adv_tx[-1])
+    assert decoded_grp and decoded_grp[0].dst == 0xC001
+    assert decoded_grp[0].kind == "sig" and decoded_grp[0].data["opcode"] == "8203"
+    with pytest.raises(NotSupported):
+        await tr.get_props([PropKey("grp_room", 2, 1)])
+
+    # Curtain piid=1 learns uint8 (not bool) on C5 MIoT status reports
+    state.devices["curtain_1"].learned_rules.clear()
+    curtain_msg = mesh.MeshMessage(src=0x0033, dst=state.unicast_address, kind="miot_status", data={"siid": 2, "piid": 1, "raw": b"\x01"})
+    tr._learn_from_message(curtain_msg, "p_retry")
+    assert state.devices["curtain_1"].learned_rules[(2, 1)].fmt == "uint8"
+    grp_pdus = tr.build_group_command_pdus(0xC001, brightness_pct=50, color_temp_k=4000)
+    assert len(grp_pdus) == 1
+    await tr.stop()

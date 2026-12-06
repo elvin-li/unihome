@@ -28,8 +28,8 @@ def test_plant_sensor():
 
 def test_binary_states():
     assert props(0x1019, b"\x00") == {"door_open": True}
-    assert props(0x1019, b"\x01") == {"door_open": False}
-    assert props(0x1019, b"\x02") == {"door_open": True}
+    assert props(0x1019, b"\x01") == {"door_open": False, "door_left_open": False}
+    assert props(0x1019, b"\x02") == {"door_open": True, "door_left_open": True}
     assert props(0x1019, b"\x03") == {}
     assert props(0x1014, b"\x01") == {"moisture_leak": True}
     assert props(0x1015, b"\x00") == {"smoke": False}
@@ -89,3 +89,19 @@ def test_malformed_and_unknown_are_ignored():
 def test_spec_table_is_consistent():
     assert len(set(PROPS.values())) == len(PROPS)
     assert len(set(EVENTS.values())) == len(EVENTS)
+
+
+def test_2026_mibeacon_radar_co2_and_button_presses():
+    # Multi-zone occupancy radar (0x484E) -> motion + zones mask + distance
+    r_occ = props(0x484E, b"\x04")  # bit 2 -> zone 3 -> 2.25m
+    assert r_occ == {"motion": True, "occupancy_zones_mask": 4, "occupancy_distance_m": 2.25}
+    assert props(0x484E, b"\x00") == {"motion": False, "occupancy_zones_mask": 0}
+    # Close-range occupancy (0x5413)
+    assert props(0x5413, b"\x01") == {"occupancy_close_range": True}
+    assert props(0x5413, b"\x00") == {"occupancy_close_range": False}
+    # CO2 ppm (0x4C1D)
+    assert props(0x4C1D, struct.pack("<H", 850)) == {"co2": 850}
+    assert props(0x4C1D, struct.pack("<H", 50)) == {}
+    # Extended button presses (rotate=4, hold=5)
+    assert decode_object(0x1001, bytes([1, 2, 4]))[0].value["press"] == "rotate"
+    assert decode_object(0x1001, bytes([1, 0, 5]))[0].value["press"] == "hold"

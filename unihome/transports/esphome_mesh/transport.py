@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import struct
 import time
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -24,6 +25,9 @@ from .pool import ActiveGattSession, EspHomeProxyPool, ProxyConfig
 from .state import MeshDeviceSpec, MeshRule, MeshStateStore
 
 DEFAULT_ACK_TIMEOUT_S = 3.0
+_ST_HB_LE = struct.Struct("<HB")
+_ST_HhB_LE = struct.Struct("<HhB")
+_ST_HHhB_LE = struct.Struct("<HHhB")
 
 
 def _pct_to_lightness(pct: int) -> int:
@@ -38,15 +42,21 @@ def _encode_set_access(
     value: Any,
     tid: int,
 ) -> tuple[int, bytes, str]:
-    """Encode a property write into ``(dst_unicast, access_bytes, notify_tag)``."""
+    """Encode a property write into ``(dst_unicast_or_group, access_bytes, notify_tag)``."""
+    is_grp = meshmod.is_group_address(dev.pri_address)
+    is_curtain = dev.category in ("curtain", "cover")
     rule = dev.learned_rules.get((siid, piid))
     notify = rule.notify.upper() if rule is not None else "C5"
     fmt = rule.fmt if rule is not None else dev.formats.get((siid, piid), "")
     idx = rule.index if rule is not None else 0
 
-    if rule is None and dev.proto in ("auto", "sig"):
+    if is_curtain:
+        notify, idx = "C5", 0
+        if not fmt:
+            fmt = "uint8"
+    elif rule is None and dev.proto in ("auto", "sig"):
         if dev.category in ("switch", "plug") and piid == 1 and 2 <= siid < 2 + max(1, dev.ele_num):
-            notify, idx = "8204", siid - 2
+            notify, idx = "8204", 0 if is_grp else (siid - 2)
         elif dev.category in ("light", "dimmer", "cct_light") and siid == 2:
             if piid == 1:
                 notify = "8204"
@@ -57,15 +67,18 @@ def _encode_set_access(
     if dev.proto == "miot":
         notify, idx = "C5", 0
 
-    dst = dev.pri_address + idx
+    dst = dev.pri_address if is_grp else (dev.pri_address + idx)
     t = tid & 0xFF
     if notify == "8204":
-        return dst, meshmod.OP_ONOFF_SET + bytes([1 if bool(value) else 0, t]), "8204"
+        op = meshmod.OP_ONOFF_SET_UNACK if is_grp else meshmod.OP_ONOFF_SET
+        return dst, op + bytes([1 if bool(value) else 0, t]), "8204"
     if notify == "824E":
-        return dst, meshmod.OP_LIGHTNESS_SET + meshmod._U16_LE.pack(_pct_to_lightness(int(value))) + bytes([t]), "824E"
+        op = meshmod.OP_LIGHTNESS_SET_UNACK if is_grp else meshmod.OP_LIGHTNESS_SET
+        return dst, op + meshmod._U16_LE.pack(_pct_to_lightness(int(value))) + bytes([t]), "824E"
     if notify in ("8266", "8260"):
         kelvin = max(800, min(20000, int(value)))
-        return dst, meshmod.OP_CTL_TEMP_SET + meshmod._HH_LE.pack(kelvin, 0) + bytes([t]), notify
+        op = meshmod.OP_CTL_TEMP_SET_UNACK if is_grp else meshmod.OP_CTL_TEMP_SET
+        return dst, op + meshmod._HH_LE.pack(kelvin, 0) + bytes([t]), notify
 
     if not fmt:
         if isinstance(value, bool):
@@ -77,19 +90,20 @@ def _encode_set_access(
         else:
             fmt = "string"
     encoded = meshmod.encode_miot_value(fmt, value)
-    return dst, meshmod.encode_miot_set(siid, piid, encoded, ack=True, tid=t), "C5"
+    return dst, meshmod.encode_miot_set(siid, piid, encoded, ack=not is_grp, tid=t), "C5"
 
 
 def _encode_get_access(dev: MeshDeviceSpec, siid: int, piid: int) -> tuple[int, bytes]:
+    is_curtain = dev.category in ("curtain", "cover")
     rule = dev.learned_rules.get((siid, piid))
-    notify = rule.notify.upper() if rule is not None else "C5"
-    idx = rule.index if rule is not None else 0
-    if rule is None and dev.proto in ("auto", "sig"):
+    notify = "C5" if is_curtain else (rule.notify.upper() if rule is not None else "C5")
+    idx = 0 if is_curtain else (rule.index if rule is not None else 0)
+    if not is_curtain and rule is None and dev.proto in ("auto", "sig"):
         if dev.category in ("switch", "plug") and piid == 1 and 2 <= siid < 2 + max(1, dev.ele_num):
             notify, idx = "8204", siid - 2
     if dev.proto == "miot":
         notify, idx = "C5", 0
-    dst = dev.pri_address + idx
+    dst = dev.pri_address if meshmod.is_group_address(dev.pri_address) else (dev.pri_address + idx)
     if notify == "8204":
         return dst, meshmod.OP_ONOFF_GET
     if notify == "824E":
@@ -158,6 +172,8 @@ class EspHomeMeshTransport(Transport):
             iv_index=self.state.iv_index,
             device_keys=dev_keys,
             own_address=self.state.unicast_address,
+            controller_addr=self.state.unicast_address,
+            next_seq=self.state.next_seq,
         )
 
     def _sync_mesh_to_adapter(self) -> None:
@@ -181,7 +197,10 @@ class EspHomeMeshTransport(Transport):
             raw = bytes(msg.data.get("raw") or b"")
             fmt = dev.formats.get((siid, piid), "")
             if not fmt:
-                fmt = "bool" if len(raw) == 1 and piid == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
+                if dev.category in ("curtain", "cover"):
+                    fmt = "uint8" if len(raw) == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
+                else:
+                    fmt = "bool" if len(raw) == 1 and piid == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
             self.state.record_learned_rule(
                 dev.did,
                 MeshRule(siid=siid, piid=piid, fmt=fmt, index=0, notify="C5"),
@@ -287,6 +306,8 @@ class EspHomeMeshTransport(Transport):
             dev = self.state.devices.get(k.did)
             if dev is None or dev.pri_address <= 0:
                 raise NotSupported(f"unknown mesh device: {k.did}")
+            if meshmod.is_group_address(dev.pri_address):
+                raise NotSupported(f"mesh group address does not support get_props: {k.did}")
             dst, access = _encode_get_access(dev, k.siid, k.piid)
             pdus = self._build_pdus(dst, access)
             fut = self.correlator.register(dst, k.siid, k.piid)
@@ -315,6 +336,57 @@ class EspHomeMeshTransport(Transport):
             return meshmod.decode_miot_value(fmt, bytes(msg.data.get("raw") or b""))
         return msg.data
 
+    def build_group_command_pdus(
+        self,
+        group_addr: int,
+        *,
+        siid: int = 2,
+        piid: int = 1,
+        value: Any = True,
+        props: list[tuple[int, int, Any]] | None = None,
+        onoff: bool | None = None,
+        brightness_pct: int | None = None,
+        color_temp_k: int | None = None,
+    ) -> list[bytes]:
+        """Build unacknowledged AppKey-encrypted Mesh Network PDUs for a group address (``0xC000..0xFEFF``)."""
+        if self.decoder is None or not self.state.keys_ready or not meshmod.is_group_address(group_addr):
+            return []
+        pdus: list[bytes] = []
+        used_explicit = False
+        if onoff is not None:
+            used_explicit = True
+            access = meshmod.OP_ONOFF_SET_UNACK + bytes([1 if bool(onoff) else 0, self.state.next_tid()])
+            pdus.extend(self._build_pdus(group_addr, access))
+        if brightness_pct is not None and color_temp_k is not None:
+            used_explicit = True
+            lightness_u16 = _pct_to_lightness(int(brightness_pct))
+            kelvin = max(800, min(20000, int(color_temp_k)))
+            access = meshmod.OP_CTL_SET_UNACK + _ST_HHhB_LE.pack(lightness_u16, kelvin, 0, self.state.next_tid())
+            pdus.extend(self._build_pdus(group_addr, access))
+        elif brightness_pct is not None:
+            used_explicit = True
+            lightness_u16 = _pct_to_lightness(int(brightness_pct))
+            access = meshmod.OP_LIGHTNESS_SET_UNACK + _ST_HB_LE.pack(lightness_u16, self.state.next_tid())
+            pdus.extend(self._build_pdus(group_addr, access))
+        elif color_temp_k is not None:
+            used_explicit = True
+            kelvin = max(800, min(20000, int(color_temp_k)))
+            access = meshmod.OP_CTL_TEMP_SET_UNACK + _ST_HhB_LE.pack(kelvin, 0, self.state.next_tid())
+            pdus.extend(self._build_pdus(group_addr, access))
+        if props is not None:
+            used_explicit = True
+            for p_siid, p_piid, p_val in props:
+                fmt = "bool" if isinstance(p_val, bool) else ("uint8" if isinstance(p_val, int) else "string")
+                encoded = meshmod.encode_miot_value(fmt, p_val)
+                access = meshmod.encode_miot_set(int(p_siid), int(p_piid), encoded, ack=False, tid=self.state.next_tid())
+                pdus.extend(self._build_pdus(group_addr, access))
+        if not used_explicit:
+            fmt = "bool" if isinstance(value, bool) else ("uint8" if isinstance(value, int) else "string")
+            encoded = meshmod.encode_miot_value(fmt, value)
+            access = meshmod.encode_miot_set(int(siid), int(piid), encoded, ack=False, tid=self.state.next_tid())
+            pdus.extend(self._build_pdus(group_addr, access))
+        return pdus
+
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
         if not self.state.keys_ready or self.decoder is None:
             raise TransportError("mesh keys not configured")
@@ -323,12 +395,21 @@ class EspHomeMeshTransport(Transport):
             dev = self.state.devices.get(pv.key.did)
             if dev is None or dev.pri_address <= 0:
                 raise NotSupported(f"unknown mesh device: {pv.key.did}")
+            is_grp = meshmod.is_group_address(dev.pri_address)
             dst, access, _notify = _encode_set_access(
                 dev, pv.key.siid, pv.key.piid, pv.value, self.state.next_tid()
             )
             pdus = self._build_pdus(dst, access)
-            fut = self.correlator.register(dst, pv.key.siid, pv.key.piid)
             t0 = time.monotonic()
+            if is_grp:
+                ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+                if not ok:
+                    mark_error(self, detail)
+                    raise TransportError(detail)
+                self._record_rtt((time.monotonic() - t0) * 1000.0, update_state=True)
+                out.append(PropValue(key=pv.key, value=pv.value, code=0, source=self.kind))
+                continue
+            fut = self.correlator.register(dst, pv.key.siid, pv.key.piid)
             ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
             if not ok:
                 fut.cancel()

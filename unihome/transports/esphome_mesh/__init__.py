@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from .api import (
+    BLE_HCI_ERR_CONN_FAIL_TO_ESTABLISH,
     BLE_PROXY_FEATURE_ACTIVE_CONNECTIONS,
     BLE_PROXY_FEATURE_PASSIVE,
     BLE_PROXY_FEATURE_REMOTE_CACHING,
+    BLE_PROXY_FEATURE_STATE_AND_MODE,
+    MSG_BLE_SCANNER_STATE_RESP,
     EspHomeApiError,
     EspHomeDeviceInfo,
     EspHomeProxyClient,
@@ -25,9 +28,13 @@ from .pool import (
     ROAM_COOLDOWN_S,
     ROAM_RSSI_DELTA_DB,
     ActiveGattSession,
+    BreakerState,
+    ConnectionBackoff,
     EspHomeProxyPool,
     ProxyCandidate,
+    ProxyCircuitBreaker,
     ProxyConfig,
+    ProxyHealth,
     SharedProxyAdapter,
 )
 from .state import (
@@ -41,9 +48,12 @@ from .state import (
 from .transport import EspHomeMeshTransport, create_transport
 
 __all__ = [
+    "BLE_HCI_ERR_CONN_FAIL_TO_ESTABLISH",
     "BLE_PROXY_FEATURE_ACTIVE_CONNECTIONS",
     "BLE_PROXY_FEATURE_PASSIVE",
     "BLE_PROXY_FEATURE_REMOTE_CACHING",
+    "BLE_PROXY_FEATURE_STATE_AND_MODE",
+    "MSG_BLE_SCANNER_STATE_RESP",
     "CAND_BACKOFF_MAX_S",
     "CAND_BACKOFF_MIN_S",
     "CONTROLLER_RPL_DEFAULT",
@@ -55,11 +65,15 @@ __all__ = [
     "SEQ_PERSIST_STEP",
     "STARTUP_SEQ_STRIDE",
     "ActiveGattSession",
+    "BreakerState",
+    "ConnectionBackoff",
     "EspHomeApiError",
     "EspHomeDeviceInfo",
     "EspHomeMeshTransport",
     "EspHomeProxyClient",
     "EspHomeProxyPool",
+    "ProxyCircuitBreaker",
+    "ProxyHealth",
     "EspHomeServiceDef",
     "GattCharacteristic",
     "GattDescriptor",

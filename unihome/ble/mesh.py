@@ -18,8 +18,8 @@ import asyncio
 import hmac
 import struct
 import time
-from collections import OrderedDict
-from collections.abc import Iterable
+from collections import OrderedDict, deque
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -51,14 +51,20 @@ OP_LEVEL_STATUS = b"\x82\x08"
 
 OP_LIGHTNESS_GET = b"\x82\x4b"
 OP_LIGHTNESS_SET = b"\x82\x4c"
+OP_LIGHTNESS_SET_UNACK = b"\x82\x4d"
 OP_LIGHTNESS_STATUS = b"\x82\x4e"
 
 OP_CTL_GET = b"\x82\x5d"
+OP_CTL_SET_UNACK = b"\x82\x5f"
 OP_CTL_STATUS = b"\x82\x60"
 
 OP_CTL_TEMP_GET = b"\x82\x61"
 OP_CTL_TEMP_SET = b"\x82\x64"
+OP_CTL_TEMP_SET_UNACK = b"\x82\x65"
 OP_CTL_TEMP_STATUS = b"\x82\x66"
+
+MESH_GROUP_ADDR_MIN = 0xC000
+MESH_GROUP_ADDR_MAX = 0xFEFF
 
 PROXY_MSG_NETWORK = 0x00
 PROXY_MSG_BEACON = 0x01
@@ -451,7 +457,7 @@ def build_access_pdus(
     """
     if not access or not (1 <= dst <= 0xFFFF):
         return [], 0
-    dev = app_key is None
+    dev = False if is_group_address(dst) else app_key is None
     key = dev_key if dev else app_key
     if key is None or len(key) != 16:
         return [], 0
@@ -545,17 +551,28 @@ def sar_encode(msg_type: int, payload: bytes, mtu: int = 23) -> list[bytes]:
     return chunks
 
 
-def build_proxy_config_blacklist(
+def is_group_address(addr: int) -> bool:
+    """Return True if *addr* is a SIG Mesh group multicast address (``0xC000..0xFEFF``)."""
+    try:
+        val = int(addr)
+    except (TypeError, ValueError):
+        return False
+    return MESH_GROUP_ADDR_MIN <= val <= MESH_GROUP_ADDR_MAX
+
+
+def _build_proxy_set_filter_net_pdu(
     *,
     net_key: bytes,
     iv_index: int,
     seq: int,
     src: int,
-    mtu: int = 23,
-) -> list[bytes]:
-    """Build encrypted GATT Proxy Configuration Blacklist SAR chunks."""
-    cfg_pdu = bytes([PROXY_CFG_SET_FILTER_TYPE, PROXY_FILTER_BLACKLIST])
-    net_pdu = encrypt_network_pdu(
+    filter_type: int = PROXY_FILTER_BLACKLIST,
+    _k2: tuple[int, bytes, bytes] | None = None,
+    _priv_enc: Any = None,
+    _net_ccm: dict[int, AESCCM] | None = None,
+) -> bytes:
+    cfg_pdu = bytes([PROXY_CFG_SET_FILTER_TYPE, filter_type & 0xFF])
+    return encrypt_network_pdu(
         net_key=net_key,
         iv_index=iv_index,
         ctl=True,
@@ -565,8 +582,84 @@ def build_proxy_config_blacklist(
         dst=0x0000,
         transport_pdu=cfg_pdu,
         is_proxy_config=True,
+        _k2=_k2,
+        _priv_enc=_priv_enc,
+        _ccm=_net_ccm,
+    )
+
+
+def build_proxy_set_filter_type_pdu(
+    *,
+    net_key: bytes,
+    iv_index: int,
+    seq: int,
+    src: int,
+    filter_type: int = PROXY_FILTER_BLACKLIST,
+) -> bytes:
+    """Build a single-chunk GATT Proxy SAR Type ``0x02`` Set Filter Type PDU."""
+    net_pdu = _build_proxy_set_filter_net_pdu(
+        net_key=net_key,
+        iv_index=iv_index,
+        seq=seq,
+        src=src,
+        filter_type=filter_type,
+    )
+    return bytes([PROXY_MSG_CONFIG]) + net_pdu
+
+
+def build_proxy_config_blacklist(
+    *,
+    net_key: bytes,
+    iv_index: int,
+    seq: int,
+    src: int,
+    mtu: int = 23,
+) -> list[bytes]:
+    """Build encrypted GATT Proxy Configuration Blacklist SAR chunks."""
+    net_pdu = _build_proxy_set_filter_net_pdu(
+        net_key=net_key,
+        iv_index=iv_index,
+        seq=seq,
+        src=src,
+        filter_type=PROXY_FILTER_BLACKLIST,
     )
     return sar_encode(PROXY_MSG_CONFIG, net_pdu, mtu=mtu)
+
+
+def build_segment_ack_pdu(
+    *,
+    net_key: bytes,
+    iv_index: int,
+    seq: int,
+    src: int,
+    dst: int,
+    seq_zero: int,
+    block_ack: int,
+    obo: bool = False,
+    ttl: int = 7,
+    _k2: tuple[int, bytes, bytes] | None = None,
+    _priv_enc: Any = None,
+    _net_ccm: dict[int, AESCCM] | None = None,
+) -> bytes:
+    """Build an encrypted SIG Mesh Lower Transport Segment Acknowledgment Network PDU (`CTL=1`)."""
+    if not (1 <= src <= 0x7FFF) or not (1 <= dst <= 0x7FFF):
+        return b""
+    obo_seq_zero = ((1 if obo else 0) << 15) | ((seq_zero & 0x1FFF) << 2)
+    lt_pdu = b"\x00" + _U16_BE.pack(obo_seq_zero) + _U32_BE.pack(block_ack & 0xFFFFFFFF)
+    return encrypt_network_pdu(
+        net_key=net_key,
+        iv_index=iv_index,
+        ctl=True,
+        ttl=ttl,
+        seq=seq,
+        src=src,
+        dst=dst,
+        transport_pdu=lt_pdu,
+        is_proxy_config=False,
+        _k2=_k2,
+        _priv_enc=_priv_enc,
+        _ccm=_net_ccm,
+    )
 
 
 def encode_miot_get(siid: int, piid: int) -> bytes:
@@ -780,6 +873,8 @@ class MeshDecoder:
         iv_index: int = 0,
         device_keys: dict[int, bytes] | None = None,
         own_address: int = 0,
+        controller_addr: int = 0,
+        next_seq: Callable[[], int] | None = None,
     ) -> None:
         if len(net_key) != 16 or len(app_key) != 16:
             raise ValueError("net_key and app_key must be 16 bytes")
@@ -790,6 +885,8 @@ class MeshDecoder:
         self.iv_index = iv_index
         self.device_keys = dict(device_keys or {})
         self.own_address = own_address
+        self.controller_addr = int(controller_addr or own_address or 0)
+        self._next_seq_cb = next_seq
         self.network_id = k3(net_key)
         self.identity_key = identity_key(net_key)
         self.aid = k4(app_key)
@@ -810,7 +907,16 @@ class MeshDecoder:
         self._replay: OrderedDict[int, tuple[int, int, int]] = OrderedDict()
         self._net_dedup: OrderedDict[tuple[int, int, int, bytes], None] = OrderedDict()
         self._segs: dict[tuple[int, int], _Seg] = {}
+        self._pending_seg_acks: deque[bytes] = deque(maxlen=16)
         self.stats = {"pdus": 0, "undecryptable": 0, "replayed": 0}
+
+    def pop_pending_segment_acks(self) -> list[bytes]:
+        """Drain queued inbound unicast Segment Acknowledgment Network PDUs."""
+        if not self._pending_seg_acks:
+            return []
+        out = list(self._pending_seg_acks)
+        self._pending_seg_acks.clear()
+        return out
 
     def match_proxy_adv(self, service_data: bytes) -> tuple[bool, int | None]:
         """Match 0x1828 service data against this network's ID or known node identities."""
@@ -912,11 +1018,12 @@ class MeshDecoder:
         if not self.own_address:
             return [], 0
         eff_iv = self.iv_index if iv_index is None else iv_index
+        eff_dev = False if is_group_address(dst) else is_dev_key
         dkey = dev_key if dev_key is not None else self.device_keys.get(dst)
         return build_access_pdus(
             net_key=self.net_key,
-            app_key=None if is_dev_key else self.app_key,
-            dev_key=dkey if is_dev_key else None,
+            app_key=None if eff_dev else self.app_key,
+            dev_key=dkey if eff_dev else None,
             iv_index=eff_iv,
             seq=seq,
             src=self.own_address,
@@ -1006,6 +1113,28 @@ class MeshDecoder:
         msgs = self._finish(s.src, s.dst, s.iv_index, s.seq_auth, s.akf, enc, s.aszmic, s.ttl)
         if msgs:
             self._record_net_dedup(dedup_key)
+            if (
+                self.controller_addr
+                and s.dst == self.controller_addr
+                and not is_group_address(s.dst)
+                and 1 <= s.src <= 0x7FFF
+                and self._next_seq_cb is not None
+            ):
+                block_ack = (1 << (s.seg_n + 1)) - 1
+                ack_pdu = build_segment_ack_pdu(
+                    net_key=self.net_key,
+                    iv_index=self.iv_index,
+                    seq=self._next_seq_cb(),
+                    src=self.controller_addr,
+                    dst=s.src,
+                    seq_zero=s.seq_auth & 0x1FFF,
+                    block_ack=block_ack,
+                    _k2=self._net_k2,
+                    _priv_enc=self._priv_enc,
+                    _net_ccm=self._net_ccm,
+                )
+                if ack_pdu:
+                    self._pending_seg_acks.append(ack_pdu)
         return msgs
 
     def _finish(

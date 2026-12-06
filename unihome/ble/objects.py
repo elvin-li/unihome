@@ -8,11 +8,13 @@ Properties (service id, property id)::
 
     2 environment : 1 temperature C, 2 humidity %, 3 illuminance lx,
                     4 soil_moisture %, 5 conductivity uS/cm, 6 formaldehyde mg/m3,
-                    7 body_temperature C
+                    7 body_temperature C, 8 co2 ppm
     3 battery     : 1 battery %
     4 state       : 1 door_open, 2 motion, 3 moisture_leak, 4 smoke, 5 gas,
-                    6 bright, 7 locked, 8 switch, 9 armed, 11 sleep
-    5 misc        : 1 no_motion_seconds, 2 consumable %, 3 light_raw, 4 rssi
+                    6 bright, 7 locked, 8 switch, 9 armed, 11 sleep,
+                    12 occupancy_close_range, 13 door_left_open
+    5 misc        : 1 no_motion_seconds, 2 consumable %, 3 light_raw, 4 rssi,
+                    5 occupancy_zones_mask, 6 occupancy_distance_m
 
 Events (service id, event id; args are ``{"piid": n, "value": v}``)::
 
@@ -40,6 +42,7 @@ PROPS: dict[str, tuple[int, int]] = {
     "conductivity": (2, 5),
     "formaldehyde": (2, 6),
     "body_temperature": (2, 7),
+    "co2": (2, 8),
     "battery": (3, 1),
     "door_open": (4, 1),
     "motion": (4, 2),
@@ -51,10 +54,14 @@ PROPS: dict[str, tuple[int, int]] = {
     "switch": (4, 8),
     "armed": (4, 9),
     "sleep": (4, 11),
+    "occupancy_close_range": (4, 12),
+    "door_left_open": (4, 13),
     "no_motion_seconds": (5, 1),
     "consumable": (5, 2),
     "light_raw": (5, 3),
     "rssi": (5, 4),
+    "occupancy_zones_mask": (5, 5),
+    "occupancy_distance_m": (5, 6),
 }
 
 EVENTS: dict[str, tuple[int, int]] = {
@@ -65,7 +72,7 @@ EVENTS: dict[str, tuple[int, int]] = {
     "action": (6, 2),
 }
 
-BUTTON_PRESS = {0: "single", 1: "double", 2: "long", 3: "triple"}
+BUTTON_PRESS = {0: "single", 1: "double", 2: "long", 3: "triple", 4: "rotate", 5: "hold"}
 LOCK_METHODS = {
     0: "bluetooth", 1: "password", 2: "biometrics", 3: "key", 4: "turntable",
     5: "nfc", 6: "one_time_password", 7: "two_step", 8: "coercion",
@@ -192,11 +199,30 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     elif eid == 0x1018 and n >= 1:
         out.append(_prop("bright", d[0] != 0))
     elif eid == 0x1019 and n >= 1:
-        # 0 open, 1 closed, 2 open for too long, 3 device reset (ignored)
-        if d[0] in (0, 2):
+        # 0 open, 1 closed, 2 open too long, >2 reset/unknown (ignored)
+        if d[0] == 0:
             out.append(_prop("door_open", True))
         elif d[0] == 1:
             out.append(_prop("door_open", False))
+            out.append(_prop("door_left_open", False))
+        elif d[0] == 2:
+            out.append(_prop("door_open", True))
+            out.append(_prop("door_left_open", True))
+    elif eid == 0x484E and n >= 1:
+        mask = d[0]
+        out.append(_prop("motion", mask > 0))
+        out.append(_prop("occupancy_zones_mask", mask))
+        if mask > 0:
+            low_bit = (mask & -mask).bit_length() - 1
+            dist_m = round((low_bit + 1) * 0.75, 2)
+            if math.isfinite(dist_m) and 0.0 < dist_m <= 10.0:
+                out.append(_prop("occupancy_distance_m", dist_m))
+    elif eid == 0x5413 and n >= 1:
+        out.append(_prop("occupancy_close_range", d[0] > 0))
+    elif eid == 0x4C1D and n >= 2:
+        co2 = _U16_LE.unpack_from(d, 0)[0]
+        if 200 <= co2 <= 10000:
+            out.append(_prop("co2", co2))
     elif eid == 0x100F and n == 1 and d[0] in (0, 1):
         out.append(_prop("door_open", d[0] == 0))
     elif eid == 0x0003:

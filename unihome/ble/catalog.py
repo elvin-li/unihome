@@ -51,14 +51,17 @@ ATTR_KEYS: dict[str, str] = {
     "rssi": "rssi",
     "power": "switch",
     "sleep": "sleep",
+    "co2": "co2",
+    "occupancy_close_range": "occupancy_close_range",
+    "door_left_open": "door_left_open",
 }
 # upstream convention is "on = unlocked"; the virtual spec says "locked"
 INVERTED = {"lock"}
 BINARY_KEYS = {"moisture_leak", "smoke", "gas", "bright", "door_open", "locked", "motion",
-               "switch", "sleep", "armed"}
+               "switch", "sleep", "armed", "occupancy_close_range", "door_left_open"}
 BINARY_CLASS = {"moisture_leak": "moisture", "smoke": "smoke", "gas": "gas", "bright": "light",
                 "door_open": "door", "locked": "lock", "motion": "motion", "switch": "power",
-                "sleep": None}
+                "sleep": None, "occupancy_close_range": "occupancy", "door_left_open": "problem"}
 SENSOR_ATTR = {"soil_moisture": "moisture", "consumable": "supply", "no_motion_seconds": "idle_time"}
 
 
