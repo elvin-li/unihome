@@ -898,7 +898,7 @@ class GatewayRootTransport(Transport):
         self._last_op_rtt_ms: dict[str, float] = {}
         self._has_ping_rtt = False
         self._rtt_from_op = False
-        on_ping_reg = getattr(self.bridge.client, "on_ping", None)
+        on_ping_reg = getattr(getattr(self.bridge, "client", None), "on_ping", None)
         if callable(on_ping_reg):
             on_ping_reg(self._on_ping_rtt)
 
@@ -913,7 +913,7 @@ class GatewayRootTransport(Transport):
     async def ping(self, timeout: float = 5.0) -> float:
         """Measure MQTT broker link RTT via PINGREQ/PINGRESP."""
         self._require_connected()
-        fn = getattr(self.bridge.client, "ping", None)
+        fn = getattr(getattr(self.bridge, "client", None), "ping", None)
         if callable(fn):
             rtt = float(await fn(timeout=timeout))
             if self.health.rtt_ms_ewma is None:
@@ -922,7 +922,7 @@ class GatewayRootTransport(Transport):
         return float(self.health.rtt_ms_ewma or 0.0)
 
     def _schedule_ping_probe(self) -> None:
-        if not callable(getattr(self.bridge.client, "ping", None)):
+        if not callable(getattr(getattr(self.bridge, "client", None), "ping", None)):
             return
         with contextlib.suppress(RuntimeError):
             loop = asyncio.get_running_loop()
@@ -932,8 +932,10 @@ class GatewayRootTransport(Transport):
                     await self.ping(timeout=2.0)
 
             task = loop.create_task(_probe(), name="gwroot-ping-probe")
-            self.bridge._bg_tasks.add(task)
-            task.add_done_callback(self.bridge._bg_tasks.discard)
+            bg_tasks = getattr(self.bridge, "_bg_tasks", None)
+            if isinstance(bg_tasks, set):
+                bg_tasks.add(task)
+                task.add_done_callback(bg_tasks.discard)
 
     def _on_bridge_state(self, connected: bool) -> None:
         if connected:
