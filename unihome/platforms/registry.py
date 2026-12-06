@@ -83,9 +83,6 @@ class PlatformRegistry:
         self.errors.pop(p.name, None)
         return p
 
-    def unregister(self, name: str) -> None:
-        self._platforms.pop(name, None)
-
     def load_builtins(self, refs: Iterable[str] = BUILTIN_PLATFORMS) -> list[str]:
         loaded: list[str] = []
         for ref in refs:

@@ -12,12 +12,14 @@ import hashlib
 import json
 import logging
 import random
+import re
 import secrets
 import ssl
 import struct
 import time
-import zlib
 from typing import Any
+import weakref
+import zlib
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -51,32 +53,50 @@ EPP_RPT_STATUS = b"\x6d\x01"
 EPP_RPT_ALARM = b"\x0f\x5a"
 
 CAE_OP_REQUEST = 0x2714
-CAE_OP_REPORT = 0x2715
 
 _ZERO_IV = b"\x00" * 16
-_HDR_FMT = ">IHBBIHH"
-_HDR_LEN = struct.calcsize(_HDR_FMT)
+_HDR_STRUCT = struct.Struct(">IHBBIHH")
+_HDR_LEN = _HDR_STRUCT.size
+_U16_BE = struct.Struct(">H")
+_U32_BE = struct.Struct(">I")
+_U32_PAIR_BE = struct.Struct(">II")
+_BIZ_HDR_STRUCT = struct.Struct(">HI")
+_UDISC_HDR_STRUCT = struct.Struct(">I8xI")
+_CAE_HDR_STRUCT = struct.Struct(">I36x32sII")
 _MAX_USS_BUF = 65536
 _UDISC_MAGIC = b"Haier"
 _UDISC_CMD_SEARCH = 0x6915
 _UDISC_CMD_INFO = 0x684D
 _EPP_ESCAPE = b"\xff\x55"
 
-MODE_EPP_TO_NAME: dict[int, str] = {
-    0: "heat_pump",
-    1: "dual_heat",
-}
-MODE_NAME_TO_EPP: dict[str, int] = {
-    "heat_pump": 0,
-    "normal": 0,
-    "eco": 0,
-    "smart": 0,
-    "dual_heat": 1,
-    "fast_heat": 1,
-    "performance": 1,
-}
 _HEAT_PUMP_MODES = frozenset({"heat_pump", "normal", "eco", "smart", "off", "0", "false"})
 _DUAL_HEAT_MODES = frozenset({"dual_heat", "fast_heat", "performance", "1", "true"})
+
+AC_SWING_MODES: tuple[str, ...] = ("off", "vertical", "horizontal", "both")
+_AC_MODE_EPP_TO_NAME: dict[int, str] = {
+    0: "auto",
+    1: "cool",
+    2: "heat",
+    3: "fan_only",
+    4: "dry",
+}
+_AC_MODE_NAME_TO_EPP: dict[str, int] = {v: k for k, v in _AC_MODE_EPP_TO_NAME.items()}
+_AC_FAN_EPP_TO_NAME: dict[int, str] = {
+    0: "auto",
+    1: "high",
+    2: "medium",
+    3: "low",
+}
+_AC_MODEL_PREFIXES = ("KFR", "KFRD", "KFRG", "CAS", "HSU", "AS", "YR-", "AC-")
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b")
+_IPV6_RE = re.compile(
+    r"\[[0-9a-fA-F:]+\](?::\d{1,5})?"
+    r"|(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}(?![0-9a-fA-F:])"
+    r"|(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{1,4}:)*::(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{0,4}(?![0-9a-fA-F:])"
+)
+_ENDPOINT_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, int], asyncio.Lock]
+] = weakref.WeakKeyDictionary()
 
 CHINA_GW_HOST = "39.107.46.61"
 CHINA_GW_PORT = 56262
@@ -152,25 +172,19 @@ def build_udiscovery_query() -> bytes:
     payload = bytearray(56)
     payload[0x10:0x15] = b"2.0.0"
     payload[0x18:0x26] = b"UDISCOVERY_SDK"
-    return (
-        _UDISC_MAGIC
-        + struct.pack(">I", _UDISC_CMD_SEARCH)
-        + b"\x00" * 8
-        + struct.pack(">I", len(payload))
-        + bytes(payload)
-    )
+    return _UDISC_MAGIC + _UDISC_HDR_STRUCT.pack(_UDISC_CMD_SEARCH, len(payload)) + bytes(payload)
 
 
 def parse_udiscovery_reply(data: bytes) -> UDiscoveryInfo | None:
     """Parse a UDISCOVERY_UWT UDP :7083 reply, or return ``None`` if invalid."""
     if len(data) < 0x49 or data[:5] != _UDISC_MAGIC:
         return None
-    (cmd,) = struct.unpack_from(">I", data, 5)
+    (cmd,) = _U32_BE.unpack_from(data, 5)
     if cmd != _UDISC_CMD_INFO:
         return None
 
     tlvs: dict[int, bytes] = {}
-    (count,) = struct.unpack_from(">I", data, 0x45)
+    (count,) = _U32_BE.unpack_from(data, 0x45)
     pos = 0x49
     for _ in range(min(count, 32)):
         if pos + 2 > len(data):
@@ -190,11 +204,11 @@ def parse_udiscovery_reply(data: bytes) -> UDiscoveryInfo | None:
 
     cloud_state: int | None = None
     if 0x03 in tlvs and len(tlvs[0x03]) == 4:
-        (cloud_state,) = struct.unpack(">I", tlvs[0x03])
+        (cloud_state,) = _U32_BE.unpack_from(tlvs[0x03], 0)
 
     uplus_id = data[0x25:0x45].hex()
     host = _ascii_field(data, 0xE5, 0xF5)
-    port = struct.unpack_from(">H", data, 0xF5)[0] if len(data) >= 0xF7 else USS_PORT
+    port = _U16_BE.unpack_from(data, 0xF5)[0] if len(data) >= 0xF7 else USS_PORT
     sdk_ver = _ascii_field(data, 0xFD, 0x102)
     fw = tuple(
         s for s in (_ascii_field(data, 0x105, 0x10D), _ascii_field(data, 0x10D, 0x115)) if s
@@ -311,8 +325,7 @@ def encode_uss(
     session: int = 0,
 ) -> bytes:
     """Encode a uSS message header and payload."""
-    hdr = struct.pack(
-        _HDR_FMT,
+    hdr = _HDR_STRUCT.pack(
         USS_CODE_BASE + info_type,
         len(payload) + 0x0A,
         type_byte & 0xFF,
@@ -324,11 +337,11 @@ def encode_uss(
     return hdr + payload
 
 
-def decode_uss(buf: bytes) -> tuple[UssMessage, int]:
+def decode_uss(buf: bytes | bytearray | memoryview) -> tuple[UssMessage, int]:
     """Decode one uSS message from *buf*, returning ``(message, bytes_consumed)``."""
     if len(buf) < _HDR_LEN:
         raise HaierProtocolError("incomplete uSS frame")
-    info_code, length, type_byte, flag, sn, _code2, session = struct.unpack_from(_HDR_FMT, buf, 0)
+    info_code, length, type_byte, flag, sn, _code2, session = _HDR_STRUCT.unpack_from(buf, 0)
     if length < 0x0A or info_code < USS_CODE_BASE:
         raise HaierProtocolError(f"invalid uSS header: code=0x{info_code:x} len={length}")
     total = 6 + length
@@ -341,7 +354,7 @@ def decode_uss(buf: bytes) -> tuple[UssMessage, int]:
         flag=flag,
         sn=sn,
         session=session,
-        payload=buf[_HDR_LEN:total],
+        payload=bytes(buf[_HDR_LEN:total]),
     )
     return msg, total
 
@@ -359,7 +372,7 @@ def parse_hello_resp(
         raise HaierProtocolError(f"unexpected uSS handshake reply 0x{msg.info_code:x}")
     if len(msg.payload) < 8:
         raise HaierProtocolError("truncated uSS HELLO_RESP payload")
-    status, version = struct.unpack_from(">II", msg.payload, 0)
+    status, version = _U32_PAIR_BE.unpack_from(msg.payload, 0)
     if status != 1:
         raise HaierProtocolError(
             f"haier uSS rejected handshake (status={status}); check device_id/mac"
@@ -378,8 +391,13 @@ def uss_aes_key(local_key: str) -> bytes:
     return hashlib.md5(clean.encode("ascii")).digest()
 
 
+@functools.lru_cache(maxsize=16)
+def _uss_cipher(key: bytes) -> Cipher:
+    return Cipher(algorithms.AES(key), modes.CBC(_ZERO_IV))
+
+
 def _aes_cbc(key: bytes, data: bytes, *, decrypt: bool) -> bytes:
-    cipher = Cipher(algorithms.AES(key), modes.CBC(_ZERO_IV))
+    cipher = _uss_cipher(key)
     op = cipher.decryptor() if decrypt else cipher.encryptor()
     return op.update(data) + op.finalize()
 
@@ -392,27 +410,17 @@ def destuff_epp(blob: bytes) -> bytes:
     body = blob[at + 2 :]
     if _EPP_ESCAPE not in body:
         return blob
-    out = bytearray()
-    i = 0
-    while i < len(body):
-        b = body[i]
-        out.append(b)
-        i += 1
-        if b == 0xFF and i < len(body) and body[i] == 0x55:
-            i += 1
-    return blob[: at + 2] + bytes(out)
+    return blob[: at + 2] + body.replace(_EPP_ESCAPE, b"\xff")
 
 
 def stuff_epp(frame: bytes) -> bytes:
     """Escape ``FF -> FF 55`` after the leading ``FF FF`` delimiter of *frame*."""
     if not frame.startswith(EPP_HEAD):
         return frame
-    out = bytearray(EPP_HEAD)
-    for b in frame[2:]:
-        out.append(b)
-        if b == 0xFF:
-            out.append(0x55)
-    return bytes(out)
+    body = frame[2:]
+    if b"\xff" not in body:
+        return frame
+    return EPP_HEAD + body.replace(b"\xff", _EPP_ESCAPE)
 
 
 def biz_decrypt(ciphertext: bytes, local_key: str) -> tuple[int, bytes]:
@@ -421,7 +429,7 @@ def biz_decrypt(ciphertext: bytes, local_key: str) -> tuple[int, bytes]:
     if n < 48:
         raise HaierProtocolError("uSS biz ciphertext too short")
     pt = _aes_cbc(uss_aes_key(local_key), ciphertext[:n], decrypt=True)
-    rawlen, sn = struct.unpack_from(">HI", pt, 0)
+    rawlen, sn = _BIZ_HDR_STRUCT.unpack_from(pt, 0)
     datalen = rawlen - 0x28
     if not 0x28 < rawlen <= min(len(ciphertext) - 2, 0xE028) or 0x2A + datalen > len(pt):
         raise HaierProtocolError(
@@ -443,7 +451,7 @@ def biz_encrypt(sn: int, data: bytes, local_key: str, *, pre4: bytes | None = No
     pre4b = nonce5[:4]
     rawlen = 0x28 + len(data)
     pt = (
-        struct.pack(">HI", rawlen, sn & 0xFFFFFFFF)
+        _BIZ_HDR_STRUCT.pack(rawlen, sn & 0xFFFFFFFF)
         + hashlib.md5(pre4b + data).digest()
         + b"\x00" * 16
         + pre4b
@@ -464,16 +472,13 @@ def build_epp_frame(frame_type: int, cmd: bytes, data: bytes = b"") -> bytes:
     return EPP_HEAD + body + bytes([checksum])
 
 
+_EPP_GET_ALL_FRAME = build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL)
+
+
 def build_cae_op_request(epp_frame: bytes, device_id: str, counter: int = 1) -> bytes:
     """Wrap an EPP frame inside a CAE 0x2714 outbound request envelope."""
     wire = stuff_epp(epp_frame)
-    return (
-        struct.pack(">I", CAE_OP_REQUEST)
-        + b"\x00" * 36
-        + _normalize_device_id(device_id)
-        + struct.pack(">II", counter, len(wire))
-        + wire
-    )
+    return _CAE_HDR_STRUCT.pack(CAE_OP_REQUEST, _normalize_device_id(device_id), counter, len(wire)) + wire
 
 
 def read_epp_field(data: bytes, start_word: int, start_bit: int, length: int) -> int | None:
@@ -502,9 +507,93 @@ def _epp_frame_parts(blob: bytes) -> tuple[int, bytes, bytes] | None:
     return blob[at + 9], bytes(blob[at + 10 : at + 12]), data
 
 
-def decode_lhpa200_status(blob: bytes) -> dict[str, Any] | None:
+def _endpoint_lock(host: str, port: int) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    locks = _ENDPOINT_LOCKS.get(loop)
+    if locks is None:
+        locks = {}
+        _ENDPOINT_LOCKS[loop] = locks
+    key = (host.strip(), int(port))
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
+
+
+def _redact_host_in_error(text: Any, host: str = "") -> str:
+    s = str(text or "")
+    h = (host or "").strip()
+    if h and h in s:
+        s = s.replace(h, "[REDACTED]")
+    s = _IPV4_RE.sub("[REDACTED]", s)
+    return _IPV6_RE.sub("[REDACTED]", s)
+
+
+def _reraise_redacted(err: Exception, host: str) -> None:
+    if isinstance(err, (LocalKeyRotatedError, NotSupported)):
+        raise err
+    msg = _redact_host_in_error(err, host)
+    if isinstance(err, TimeoutError):
+        raise TimeoutError(msg) from err
+    if isinstance(err, HaierProtocolError):
+        raise HaierProtocolError(msg) from err
+    raise HaierProtocolError(msg or type(err).__name__) from err
+
+
+def _is_ac_target(model: str = "", category: str = "") -> bool:
+    cat = (category or "").strip().lower()
+    if cat == "climate":
+        return True
+    if cat and cat != "climate":
+        return False
+    m = (model or "").strip().upper()
+    return bool(m) and m.startswith(_AC_MODEL_PREFIXES)
+
+
+def _is_lhpa200_target(model: str = "", category: str = "") -> bool:
+    if _is_ac_target(model, category):
+        return False
+    cat = (category or "").strip().lower()
+    if cat and cat != "water_heater":
+        return False
+    m = (model or "").strip().lower()
+    return (not m) or ("lhpa200" in m)
+
+
+def unify_ac_swing(vertical: bool, horizontal: bool) -> str:
+    """Combine vertical and horizontal swing flags into unified 4-way AC swing mode."""
+    if vertical and horizontal:
+        return "both"
+    if vertical:
+        return "vertical"
+    if horizontal:
+        return "horizontal"
+    return "off"
+
+
+def split_ac_swing(mode: Any) -> tuple[bool, bool]:
+    """Split unified 4-way AC swing mode into ``(vertical, horizontal)`` booleans."""
+    if isinstance(mode, bool):
+        return (mode, mode)
+    low = str(mode or "").strip().lower()
+    if low in ("off", "none", "关闭", "false", "0"):
+        return (False, False)
+    if low in ("vertical", "up_down", "ud", "上下摆风", "上下"):
+        return (True, False)
+    if low in ("horizontal", "left_right", "lr", "左右摆风", "左右"):
+        return (False, True)
+    if low in ("both", "all", "4way", "4-way", "on", "true", "1", "上下左右", "全向摆风"):
+        return (True, True)
+    raise HaierProtocolError(f"unsupported AC swing mode: {mode!r}")
+
+
+def decode_lhpa200_status(
+    blob: bytes,
+    _parts: tuple[int, bytes, bytes] | None = None,
+) -> dict[str, Any] | None:
     """Decode a decrypted CAE/EPP ``6D01`` blob for ``LHPA200-1.0HU1``."""
-    parts = _epp_frame_parts(blob)
+    parts = _parts if _parts is not None else _epp_frame_parts(blob)
     if parts is None:
         return None
     frame_type, cmd, data = parts
@@ -515,44 +604,78 @@ def decode_lhpa200_status(blob: bytes) -> dict[str, Any] | None:
     if len(data) < 48:
         return None
 
-    cur_temp = read_epp_field(data, 1, 8, 8)
-    tgt_temp = read_epp_field(data, 1, 0, 8)
-    odd_hot = read_epp_field(data, 3, 0, 16)
-    run_power = read_epp_field(data, 6, 8, 8)
-    env_temp = read_epp_field(data, 19, 8, 8)
-    energy_saved = read_epp_field(data, 21, 0, 32)
-    defrost = read_epp_field(data, 23, 12, 1)
-    work_status = read_epp_field(data, 23, 7, 1)
-    dual_heater = read_epp_field(data, 23, 6, 1)
-    power = read_epp_field(data, 23, 0, 1)
+    cur_temp = data[0]
+    tgt_temp = data[1]
+    odd_hot = _U16_BE.unpack_from(data, 4)[0]
+    run_power = data[10]
+    env_temp = data[36]
+    energy_saved = _U32_BE.unpack_from(data, 38)[0]
+    w23_hi = data[44]
+    w23_lo = data[45]
+    defrost = bool((w23_hi >> 4) & 1)
+    heating = bool(w23_lo & 0x80)
+    dual = bool(w23_lo & 0x40)
+    power = bool(w23_lo & 0x01)
 
-    heating = bool(work_status)
-    dual = bool(dual_heater)
     return {
-        "power": bool(power),
+        "power": power,
         "mode": "dual_heat" if dual else "heat_pump",
-        "target_temp": float((tgt_temp or 0) + 30),
-        "current_temp": float(cur_temp or 0),
+        "target_temp": float(tgt_temp + 30),
+        "current_temp": float(cur_temp),
         "ambient_temp": float((env_temp or 50) - 50),
         "heating": heating,
         "work_status": "加热" if heating else "保温",
-        "defrost": bool(defrost),
-        "power_w": float((run_power or 0) * 100),
-        "energy_kwh": float(energy_saved or 0),
+        "defrost": defrost,
+        "power_w": float(run_power * 100),
+        "energy_kwh": float(energy_saved),
         "dual_heater": dual,
-        "odd_hot_water": float(odd_hot or 0),
+        "odd_hot_water": float(odd_hot),
+    }
+
+
+def decode_ac_status(
+    blob: bytes,
+    _parts: tuple[int, bytes, bytes] | None = None,
+) -> dict[str, Any] | None:
+    """Decode a decrypted CAE/EPP ``6D01`` blob for Haier AC models with 4-way swing."""
+    parts = _parts if _parts is not None else _epp_frame_parts(blob)
+    if parts is None:
+        return None
+    frame_type, cmd, data = parts
+    if frame_type == EPP_FRAME_TYPE_REFUSED or cmd == EPP_RPT_ALARM:
+        return None
+    if cmd != EPP_RPT_STATUS or len(data) < 12:
+        return None
+
+    tgt_temp = float(data[1] + 16)
+    mode_name = _AC_MODE_EPP_TO_NAME.get(data[2], "auto")
+    fan_name = _AC_FAN_EPP_TO_NAME.get(data[3], "auto")
+    swing_bits = data[4]
+    vert = bool(swing_bits & 0x01)
+    horiz = bool(swing_bits & 0x02)
+    power = bool(data[5] & 0x01)
+    cur_temp = float(data[21] if len(data) >= 22 else data[11])
+    return {
+        "power": power,
+        "mode": mode_name,
+        "target_temp": tgt_temp,
+        "current_temp": cur_temp,
+        "fan_speed": fan_name,
+        "vertical_swing": vert,
+        "horizontal_swing": horiz,
+        "swing": unify_ac_swing(vert, horiz),
     }
 
 
 def encode_lhpa200_command(attr: str, value: Any) -> bytes:
     """Build an outbound EPP ``5Dxx`` control frame for writable ``LHPA200-1.0HU1`` attributes."""
     if attr == "power":
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x00", struct.pack(">H", 1 if bool(value) else 0))
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x00", _U16_BE.pack(1 if bool(value) else 0))
     if attr == "target_temp":
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise HaierProtocolError(f"invalid target_temp value: {value!r}")
         temp = max(35, min(75, int(round(float(value)))))
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", struct.pack(">H", temp - 30))
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", _U16_BE.pack(temp - 30))
     if attr == "mode":
         if isinstance(value, bool):
             flag = 1 if value else 0
@@ -568,9 +691,63 @@ def encode_lhpa200_command(attr: str, value: Any) -> bytes:
                 raise HaierProtocolError(f"unsupported haier mode: {value!r}")
         else:
             raise HaierProtocolError(f"unsupported haier mode: {value!r}")
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", struct.pack(">H", flag))
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", _U16_BE.pack(flag))
     if attr == "dual_heater":
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", struct.pack(">H", 1 if bool(value) else 0))
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", _U16_BE.pack(1 if bool(value) else 0))
+    raise NotSupported(f"haier uSS attribute not writable: {attr}")
+
+
+def encode_ac_command(attr: str, value: Any) -> bytes:
+    """Build an outbound EPP ``5Dxx`` control frame for Haier AC models (including 4-way swing)."""
+    if attr == "power":
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x00", _U16_BE.pack(1 if bool(value) else 0))
+    if attr == "target_temp":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise HaierProtocolError(f"invalid target_temp value: {value!r}")
+        temp = max(16, min(30, int(round(float(value)))))
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", _U16_BE.pack(temp - 16))
+    if attr == "mode":
+        low = str(value or "").strip().lower()
+        code = _AC_MODE_NAME_TO_EPP.get(low)
+        if code is None:
+            raise HaierProtocolError(f"unsupported AC mode: {value!r}")
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x02", _U16_BE.pack(code))
+    if attr == "swing":
+        vert, horiz = split_ac_swing(value)
+        mask = (1 if vert else 0) | (2 if horiz else 0)
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x03", _U16_BE.pack(mask))
+    if attr == "vertical_swing":
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x03", _U16_BE.pack(1 if bool(value) else 0))
+    if attr == "horizontal_swing":
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x04", _U16_BE.pack(2 if bool(value) else 0))
+    raise NotSupported(f"haier AC uSS attribute not writable: {attr}")
+
+
+def _decode_status_for_target(
+    blob: bytes,
+    *,
+    model: str = "",
+    category: str = "",
+    _parts: tuple[int, bytes, bytes] | None = None,
+) -> dict[str, Any] | None:
+    if _is_ac_target(model, category):
+        return decode_ac_status(blob, _parts=_parts)
+    if _is_lhpa200_target(model, category):
+        return decode_lhpa200_status(blob, _parts=_parts)
+    return None
+
+
+def _encode_command_for_target(
+    attr: str,
+    value: Any,
+    *,
+    model: str = "",
+    category: str = "",
+) -> bytes:
+    if _is_ac_target(model, category):
+        return encode_ac_command(attr, value)
+    if _is_lhpa200_target(model, category):
+        return encode_lhpa200_command(attr, value)
     raise NotSupported(f"haier uSS attribute not writable: {attr}")
 
 
@@ -585,7 +762,7 @@ async def _read_uss_until(
     while True:
         while buf:
             try:
-                msg, consumed = decode_uss(bytes(buf))
+                msg, consumed = decode_uss(buf)
             except HaierProtocolError as err:
                 if "incomplete" in str(err):
                     break
@@ -615,6 +792,8 @@ async def _uss_session(
     outbound_epp: bytes | None = None,
     op_counter: int = 1,
     raise_on_refusal: bool = False,
+    model: str = "",
+    category: str = "",
 ) -> tuple[dict[str, Any], int]:
     resolved_did = device_id.replace(":", "").replace("-", "").strip().upper()
     if not resolved_did:
@@ -626,111 +805,119 @@ async def _uss_session(
     if not local_key or not local_key.strip():
         raise HaierProtocolError("haier uSS requires localKey")
 
-    reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
-    configure_tcp_socket(writer)
-    buf = bytearray()
-    try:
-        writer.write(hello_frame(resolved_did, sn=1))
-        await asyncio.wait_for(writer.drain(), timeout=timeout)
-
-        resp = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_RESP)
-        session, kv = parse_hello_resp(resp, expected_version=expected_version)
-        speak = resp.type_byte or TYPE_BYTE_V2
-
-        writer.write(encode_uss(INFO_HELLO_DONE, 2, b"", type_byte=speak, session=session))
-        await asyncio.wait_for(writer.drain(), timeout=timeout)
-
-        done = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_DONE_RESP)
-        _, done_body = biz_decrypt(done.payload, local_key)
-        if len(done_body) < 4:
-            raise HaierProtocolError("uSS HELLO_DONE_RESP missing session sequence base")
-        (biz_sn,) = struct.unpack_from(">I", done_body, 0)
-
-        if outbound_epp is not None:
-            cae = build_cae_op_request(outbound_epp, resolved_did, counter=op_counter)
-            ct = biz_encrypt(biz_sn, cae, local_key)
-            writer.write(
-                encode_uss(INFO_BIZ, 0, ct, type_byte=speak, flag=FLAG_BIZ_ENCRYPTED, session=session)
-            )
+    async with _endpoint_lock(host, port):
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+        except Exception as err:
+            _reraise_redacted(err, host)
+        configure_tcp_socket(writer)
+        buf = bytearray()
+        try:
+            writer.write(hello_frame(resolved_did, sn=1))
             await asyncio.wait_for(writer.drain(), timeout=timeout)
 
-        cached_attrs: dict[str, Any] | None = None
-        live_attrs: dict[str, Any] | None = None
-        refused = False
-        auto_queried = outbound_epp is not None
-        deadline = time.monotonic() + max(0.2, float(timeout))
-        passive_wait_until = min(deadline, time.monotonic() + 0.5)
+            resp = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_RESP)
+            session, kv = parse_hello_resp(resp, expected_version=expected_version)
+            speak = resp.type_byte or TYPE_BYTE_V2
 
-        while True:
-            while buf:
-                try:
-                    msg, consumed = decode_uss(bytes(buf))
-                except HaierProtocolError as err:
-                    if "incomplete" in str(err):
-                        break
-                    raise
-                del buf[:consumed]
-                if len(msg.payload) < 48:
-                    continue
-                _, body = biz_decrypt(msg.payload, local_key)
-                parts = _epp_frame_parts(body)
-                if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
-                    refused = True
-                    continue
-                decoded = decode_lhpa200_status(body)
-                if decoded is not None:
-                    ft = parts[0] if parts is not None else 0
-                    if ft == 0x02 or (ft != 0x06 and cached_attrs is not None):
-                        live_attrs = decoded
-                    elif cached_attrs is None:
-                        cached_attrs = decoded
+            writer.write(encode_uss(INFO_HELLO_DONE, 2, b"", type_byte=speak, session=session))
+            await asyncio.wait_for(writer.drain(), timeout=timeout)
 
-            if live_attrs is not None or (not auto_queried and cached_attrs is not None):
-                break
-            now = time.monotonic()
-            rem = deadline - now
-            if rem <= 0:
-                break
-            if not auto_queried and now >= passive_wait_until:
-                cae = build_cae_op_request(
-                    build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL),
-                    resolved_did,
-                    counter=op_counter,
-                )
+            done = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_DONE_RESP)
+            _, done_body = biz_decrypt(done.payload, local_key)
+            if len(done_body) < 4:
+                raise HaierProtocolError("uSS HELLO_DONE_RESP missing session sequence base")
+            (biz_sn,) = _U32_BE.unpack_from(done_body, 0)
+
+            if outbound_epp is not None:
+                cae = build_cae_op_request(outbound_epp, resolved_did, counter=op_counter)
                 ct = biz_encrypt(biz_sn, cae, local_key)
                 writer.write(
-                    encode_uss(
-                        INFO_BIZ, 0, ct, type_byte=speak, flag=FLAG_BIZ_ENCRYPTED, session=session
-                    )
+                    encode_uss(INFO_BIZ, 0, ct, type_byte=speak, flag=FLAG_BIZ_ENCRYPTED, session=session)
                 )
-                await asyncio.wait_for(writer.drain(), timeout=rem)
-                auto_queried = True
-                continue
-            wait_s = rem if auto_queried else max(0.02, passive_wait_until - now)
-            try:
-                chunk = await asyncio.wait_for(reader.read(4096), timeout=wait_s)
-            except TimeoutError:
-                if not auto_queried:
-                    continue
-                break
-            if not chunk:
-                break
-            buf.extend(chunk)
-            if len(buf) > _MAX_USS_BUF:
-                break
+                await asyncio.wait_for(writer.drain(), timeout=timeout)
 
-        best = live_attrs if live_attrs is not None else cached_attrs
-        if raise_on_refusal and refused and live_attrs is None:
-            raise HaierProtocolError("haier appliance refused outbound command")
-        if best is None:
-            if outbound_epp is not None:
-                return {}, kv
-            raise HaierProtocolError("no decodable uSS 6D01 status frame received")
-        return best, kv
-    finally:
-        writer.close()
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+            cached_attrs: dict[str, Any] | None = None
+            live_attrs: dict[str, Any] | None = None
+            refused = False
+            auto_queried = outbound_epp is not None
+            deadline = time.monotonic() + max(0.2, float(timeout))
+            passive_wait_until = min(deadline, time.monotonic() + 0.5)
+
+            while True:
+                while buf:
+                    try:
+                        msg, consumed = decode_uss(buf)
+                    except HaierProtocolError as err:
+                        if "incomplete" in str(err):
+                            break
+                        raise
+                    del buf[:consumed]
+                    if len(msg.payload) < 48:
+                        continue
+                    _, body = biz_decrypt(msg.payload, local_key)
+                    parts = _epp_frame_parts(body)
+                    if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
+                        refused = True
+                        continue
+                    decoded = _decode_status_for_target(
+                        body, model=model, category=category, _parts=parts
+                    )
+                    if decoded is not None:
+                        ft = parts[0] if parts is not None else 0
+                        if ft == 0x02 or (ft != 0x06 and cached_attrs is not None):
+                            live_attrs = decoded
+                        elif cached_attrs is None:
+                            cached_attrs = decoded
+
+                if live_attrs is not None or (not auto_queried and cached_attrs is not None):
+                    break
+                now = time.monotonic()
+                rem = deadline - now
+                if rem <= 0:
+                    break
+                if not auto_queried and now >= passive_wait_until:
+                    cae = build_cae_op_request(
+                        _EPP_GET_ALL_FRAME,
+                        resolved_did,
+                        counter=op_counter,
+                    )
+                    ct = biz_encrypt(biz_sn, cae, local_key)
+                    writer.write(
+                        encode_uss(
+                            INFO_BIZ, 0, ct, type_byte=speak, flag=FLAG_BIZ_ENCRYPTED, session=session
+                        )
+                    )
+                    await asyncio.wait_for(writer.drain(), timeout=rem)
+                    auto_queried = True
+                    continue
+                wait_s = rem if auto_queried else max(0.02, passive_wait_until - now)
+                try:
+                    chunk = await asyncio.wait_for(reader.read(4096), timeout=wait_s)
+                except TimeoutError:
+                    if not auto_queried:
+                        continue
+                    break
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > _MAX_USS_BUF:
+                    break
+
+            best = live_attrs if live_attrs is not None else cached_attrs
+            if raise_on_refusal and refused and live_attrs is None:
+                raise HaierProtocolError("haier appliance refused outbound command")
+            if best is None:
+                if outbound_epp is not None:
+                    return {}, kv
+                raise HaierProtocolError("no decodable uSS 6D01 status frame received")
+            return best, kv
+        except Exception as err:
+            _reraise_redacted(err, host)
+        finally:
+            writer.close()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
 
 
 async def uss_read_status(
@@ -742,9 +929,11 @@ async def uss_read_status(
     timeout: float = 4.0,
     expected_version: int | None = None,
     active_query: bool = False,
+    model: str = "",
+    category: str = "",
 ) -> tuple[dict[str, Any], int]:
     """Read live appliance attributes over Haier uSS v2 TCP 56800."""
-    epp = build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL) if active_query else None
+    epp = _EPP_GET_ALL_FRAME if active_query else None
     return await _uss_session(
         host,
         device_id,
@@ -753,6 +942,8 @@ async def uss_read_status(
         timeout=timeout,
         expected_version=expected_version,
         outbound_epp=epp,
+        model=model,
+        category=category,
     )
 
 
@@ -766,19 +957,26 @@ async def uss_set_property(
     port: int = USS_PORT,
     timeout: float = 4.0,
     expected_version: int | None = None,
+    model: str = "",
+    category: str = "",
 ) -> tuple[dict[str, Any], int]:
     """Send an EPP control command over Haier uSS v2 and return updated state and key version."""
-    epp = encode_lhpa200_command(attr, value)
-    attrs, kv = await _uss_session(
-        host,
-        device_id,
-        local_key,
-        port=port,
-        timeout=timeout,
-        expected_version=expected_version,
-        outbound_epp=epp,
-        raise_on_refusal=True,
-    )
+    epp = _encode_command_for_target(attr, value, model=model, category=category)
+    try:
+        attrs, kv = await _uss_session(
+            host,
+            device_id,
+            local_key,
+            port=port,
+            timeout=timeout,
+            expected_version=expected_version,
+            outbound_epp=epp,
+            raise_on_refusal=True,
+            model=model,
+            category=category,
+        )
+    except Exception as err:
+        _reraise_redacted(err, host)
     if not attrs:
         attrs = {attr: value}
     return attrs, kv
@@ -807,6 +1005,8 @@ class HaierUssSession:
         timeout: float = 4.0,
         keepalive_s: float = 9.0,
         expected_version: int | None = None,
+        model: str = "",
+        category: str = "",
         on_status: Callable[[dict[str, Any], int], None] | None = None,
         on_state: Callable[[bool, Exception | None], None] | None = None,
         on_rtt: Callable[[float], None] | None = None,
@@ -819,6 +1019,8 @@ class HaierUssSession:
         self.timeout = max(0.3, float(timeout))
         self.keepalive_s = max(0.2, float(keepalive_s))
         self.expected_version = expected_version
+        self.model = model
+        self.category = category
         self._on_status = on_status
         self._on_state = on_state
         self._on_rtt = on_rtt
@@ -830,6 +1032,7 @@ class HaierUssSession:
         self._stopped = False
         self._connected = False
         self._attrs: dict[str, Any] = {}
+        self._capabilities: dict[str, Any] = {}
         self._localkey_version = 0
         self._last_rtt_ms: float | None = None
         self._last_error: Exception | None = None
@@ -863,10 +1066,6 @@ class HaierUssSession:
     @property
     def localkey_version(self) -> int:
         return self._localkey_version
-
-    @property
-    def resolved_device_id(self) -> str:
-        return self._resolved_did
 
     @property
     def last_rtt_ms(self) -> float | None:
@@ -996,20 +1195,25 @@ class HaierUssSession:
 
     async def send_command(self, attr: str, value: Any, *, timeout: float | None = None) -> dict[str, Any]:
         """Send an EPP control write over the live TCP session, falling back if disconnected."""
-        epp = encode_lhpa200_command(attr, value)
+        epp = _encode_command_for_target(attr, value, model=self.model, category=self.category)
         op_timeout = max(0.3, float(self.timeout if timeout is None else timeout))
         async with self._cmd_lock:
             if not self._connected or self._writer is None:
-                attrs, kv = await uss_set_property(
-                    self.host,
-                    self._resolved_did,
-                    self.local_key,
-                    attr,
-                    value,
-                    port=self.port,
-                    timeout=op_timeout,
-                    expected_version=self.expected_version,
-                )
+                try:
+                    attrs, kv = await uss_set_property(
+                        self.host,
+                        self._resolved_did,
+                        self.local_key,
+                        attr,
+                        value,
+                        port=self.port,
+                        timeout=op_timeout,
+                        expected_version=self.expected_version,
+                        model=self.model,
+                        category=self.category,
+                    )
+                except Exception as err:
+                    _reraise_redacted(err, self.host)
                 self._localkey_version = kv
                 self._attrs.update(attrs)
                 return dict(attrs)
@@ -1021,6 +1225,8 @@ class HaierUssSession:
                 await self._send_biz_epp(epp)
                 attrs = await asyncio.wait_for(fut, timeout=op_timeout)
                 return attrs or {attr: value}
+            except Exception as err:
+                _reraise_redacted(err, self.host)
             finally:
                 if self._cmd_fut is fut:
                     self._cmd_fut = None
@@ -1029,7 +1235,7 @@ class HaierUssSession:
         fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._biz_waiters.append(fut)
         try:
-            await self._send_biz_epp(build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL))
+            await self._send_biz_epp(_EPP_GET_ALL_FRAME)
             await asyncio.wait_for(fut, timeout=min(self.timeout, 4.0))
             return True
         except TimeoutError:
@@ -1069,7 +1275,7 @@ class HaierUssSession:
         while not self._stopped:
             while buf:
                 try:
-                    msg, consumed = decode_uss(bytes(buf))
+                    msg, consumed = decode_uss(buf)
                 except HaierProtocolError as err:
                     if "incomplete" in str(err):
                         break
@@ -1091,7 +1297,9 @@ class HaierUssSession:
                             HaierProtocolError("haier appliance refused outbound command")
                         )
                     continue
-                decoded = decode_lhpa200_status(body)
+                decoded = _decode_status_for_target(
+                    body, model=self.model, category=self.category, _parts=parts
+                )
                 if decoded is not None:
                     ft = parts[0] if parts is not None else 0
                     self._attrs.update(decoded)
@@ -1162,7 +1370,7 @@ class HaierUssSession:
                     _, done_body = biz_decrypt(done.payload, self.local_key)
                     if len(done_body) < 4:
                         raise HaierProtocolError("uSS HELLO_DONE_RESP missing session sequence base")
-                    (biz_sn,) = struct.unpack_from(">I", done_body, 0)
+                    (biz_sn,) = _U32_BE.unpack_from(done_body, 0)
 
                     self._session_id = session
                     self._speak = speak
@@ -1195,6 +1403,13 @@ class HaierUssSession:
                     self._ka_task = None
                     self._fail_waiters(err_out or HaierProtocolError("haier uSS session disconnected"))
                     await self._close_writer()
+                    # Clear transient session and capability state so reconnects renegotiate cleanly.
+                    self._session_id = 0
+                    self._speak = TYPE_BYTE_V2
+                    self._biz_sn = 0
+                    self._op_counter = 1
+                    self._hb_sn = 3
+                    self._capabilities.clear()
                     was_up = self._connected
                     self._connected = False
                     if was_up and not self._stopped and _is_transient_peer_drop(err_out):
@@ -1204,9 +1419,8 @@ class HaierUssSession:
                         if transient_drops <= 2:
                             silent_retry = True
                             _LOG.debug(
-                                "haier uSS %s: transient peer disconnect (%s); reconnecting immediately",
-                                self.host,
-                                err_out,
+                                "haier uSS: transient peer disconnect (%s); reconnecting immediately",
+                                _redact_host_in_error(err_out, self.host),
                             )
                     if not silent_retry and (was_up or err_out is not None):
                         self._emit_state(False, err_out)
@@ -1253,7 +1467,7 @@ class HaierUssSession:
 
 def _mqtt_field(text: str) -> bytes:
     raw = text.encode("utf-8")
-    return struct.pack(">H", len(raw)) + raw
+    return _U16_BE.pack(len(raw)) + raw
 
 
 def _mqtt_encode_len(n: int) -> bytes:
@@ -1386,7 +1600,7 @@ async def fetch_china_local_key(
 
         sub_topic = f"Client/{cid}/Business/Down"
         pub_topic = f"Client/{cid}/Business/Up"
-        sub_body = struct.pack(">H", 1) + _mqtt_field(sub_topic) + b"\x00"
+        sub_body = _U16_BE.pack(1) + _mqtt_field(sub_topic) + b"\x00"
         writer.write(b"\x82" + _mqtt_encode_len(len(sub_body)) + sub_body)
         await asyncio.wait_for(writer.drain(), timeout=timeout)
 
@@ -1416,7 +1630,7 @@ async def fetch_china_local_key(
                 pkt = bytes(buf[idx : idx + rem_len])
                 del buf[: idx + rem_len]
                 if pkt_type == 3 and len(pkt) >= 2:
-                    tlen = struct.unpack_from(">H", pkt, 0)[0]
+                    tlen = _U16_BE.unpack_from(pkt, 0)[0]
                     qos = (hdr_byte >> 1) & 3
                     payload = pkt[2 + tlen + (2 if qos > 0 else 0) :]
                     key, vers, err_no = parse_localkey_response(payload)
@@ -1439,7 +1653,7 @@ async def fetch_china_local_key(
 
 
 __all__ = [
-    "CAE_OP_REPORT",
+    "AC_SWING_MODES",
     "CAE_OP_REQUEST",
     "CHINA_GW_HOST",
     "CHINA_GW_PORT",
@@ -1460,8 +1674,6 @@ __all__ = [
     "INFO_HELLO_RESP",
     "HaierUssSession",
     "LocalKeyRotatedError",
-    "MODE_EPP_TO_NAME",
-    "MODE_NAME_TO_EPP",
     "TYPE_BYTE_V2",
     "UDISCOVERY_PORT",
     "UDiscoveryInfo",
@@ -1475,10 +1687,12 @@ __all__ = [
     "build_cae_op_request",
     "build_epp_frame",
     "build_udiscovery_query",
+    "decode_ac_status",
     "decode_lhpa200_status",
     "decode_uss",
     "derive_gateway_auth",
     "destuff_epp",
+    "encode_ac_command",
     "encode_lhpa200_command",
     "encode_uss",
     "fetch_china_local_key",
@@ -1488,7 +1702,9 @@ __all__ = [
     "parse_localkey_response",
     "parse_udiscovery_reply",
     "read_epp_field",
+    "split_ac_swing",
     "stuff_epp",
+    "unify_ac_swing",
     "uss_aes_key",
     "uss_read_status",
     "uss_set_property",

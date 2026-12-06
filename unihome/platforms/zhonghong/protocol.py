@@ -58,22 +58,11 @@ MODES: dict[int, str] = {
     0x04: "fan_only",
     0x08: "heat",
 }
-#: fan byte -> name (0x00 auto, 0x06 breeze, then slowest to fastest)
-FANS: dict[int, str] = {
-    0x00: "auto",
-    0x06: "breeze",
-    0x04: "low",
-    0x05: "medium_low",
-    0x02: "medium",
-    0x03: "medium_high",
-    0x01: "high",
-}
 TEMP_MIN = 16
 TEMP_MAX = 32
 
 HEADER_LEN = 4
 GW_UID_LEN = 16
-HEARTBEAT_BYTES = b"\x12\x34"
 #: largest frame we accept: 255 status records plus header and checksum
 MAX_FRAME = HEADER_LEN + 10 * 255 + 1
 
@@ -82,7 +71,7 @@ class ZhongHongProtocolError(ValueError):
     """A frame could not be built or understood."""
 
 
-def checksum(data: bytes | bytearray) -> int:
+def checksum(data: bytes | bytearray | memoryview) -> int:
     return sum(data) & 0xFF
 
 
@@ -200,6 +189,46 @@ def payload_len(function: int, control: int, count: int) -> int | None:
     return None
 
 
+def _scan_frames(view: memoryview, gateway: int | None, frames: list[Frame]) -> tuple[int, int]:
+    """Scan *view* with a cursor, appending decoded frames and returning ``(consumed, dropped)``."""
+    n_buf = len(view)
+    pos = 0
+    dropped = 0
+    while pos < n_buf:
+        rem = n_buf - pos
+        if rem >= 2 and view[pos] == 0x12 and view[pos + 1] == 0x34 and gateway != 0x12:
+            pos += 2  # 2-byte TCP keepalive frame (0x12 0x34)
+            continue
+        if rem < HEADER_LEN + 1:
+            break
+        gw, fn, ctl, n = view[pos], view[pos + 1], view[pos + 2], view[pos + 3]
+        if (
+            fn == FN_STATUS
+            and n == 0xFF
+            and rem >= 7
+            and view[pos + 4] == 0xFF
+            and view[pos + 5] == 0xFF
+            and view[pos + 6] == (sum(view[pos : pos + 6]) & 0xFF)
+        ):
+            pos += 7  # reflected "every unit" query
+            continue
+        plen = payload_len(fn, ctl, n)
+        if plen is None or n == 0 or (gateway is not None and gw != gateway):
+            pos += 1
+            dropped += 1
+            continue
+        total = HEADER_LEN + plen + 1
+        if rem < total:
+            break
+        if (sum(view[pos : pos + total - 1]) & 0xFF) != view[pos + total - 1]:
+            pos += 1
+            dropped += 1
+            continue
+        frames.append(Frame(gw, fn, ctl, n, bytes(view[pos + HEADER_LEN : pos + total - 1])))
+        pos += total
+    return pos, dropped
+
+
 class FrameReader:
     """Stream decoder. Feed raw socket bytes, get whole checked frames back.
 
@@ -232,39 +261,25 @@ class FrameReader:
 
     def _drain(self) -> Iterator[Frame]:
         buf = self._buf
-        while True:
-            if len(buf) >= 2 and buf[0] == 0x12 and buf[1] == 0x34 and self.gateway != 0x12:
-                del buf[:2]               # 2-byte TCP keepalive frame (0x12 0x34)
-                continue
-            if len(buf) < HEADER_LEN + 1:
-                break
-            gw, fn, ctl, n = buf[0], buf[1], buf[2], buf[3]
-            if (fn == FN_STATUS and n == 0xFF and len(buf) >= 7 and buf[4] == buf[5] == 0xFF
-                    and buf[6] == checksum(buf[:6])):
-                del buf[:7]               # one of our "every unit" queries reflected back
-                continue
-            plen = payload_len(fn, ctl, n)
-            if plen is None or n == 0 or (self.gateway is not None and gw != self.gateway):
-                del buf[:1]
-                self.dropped += 1
-                continue
-            total = HEADER_LEN + plen + 1
-            if len(buf) < total:
-                break
-            if checksum(buf[:total - 1]) != buf[total - 1]:
-                del buf[:1]
-                self.dropped += 1
-                continue
-            frame = Frame(gw, fn, ctl, n, bytes(buf[HEADER_LEN:total - 1]))
-            del buf[:total]
-            yield frame
+        if not buf:
+            return iter(())
+        frames: list[Frame] = []
+        view = memoryview(buf)
+        try:
+            pos, dropped = _scan_frames(view, self.gateway, frames)
+            self.dropped += dropped
+        finally:
+            view.release()
+        if pos:
+            del buf[:pos]
         if len(buf) > MAX_FRAME:          # cannot happen with the length rules; belt and braces
             self.dropped += len(buf)
             buf.clear()
+        return iter(frames)
 
 
 def decode_datagram(
-    data: bytes, gateway: int | None = None
+    data: bytes | bytearray | memoryview, gateway: int | None = None
 ) -> tuple[list[Frame], str | None, int]:
     """Decode one discrete UDP datagram into ``(frames, gateway_uid, dropped_bytes)``.
 
@@ -272,7 +287,18 @@ def decode_datagram(
     of which can ever equal 16; a 16-byte datagram is the hardware UID answer to ``0xB0``.
     """
     if len(data) == GW_UID_LEN:
-        return [], data.hex().upper(), 0
-    reader = FrameReader(gateway)
-    frames = reader.feed(data)
-    return frames, None, reader.dropped + reader.pending
+        raw = bytes(data) if not isinstance(data, (bytes, bytearray)) else data
+        return [], raw.hex().upper(), 0
+    own_view = not isinstance(data, memoryview)
+    view = memoryview(data) if own_view else data
+    frames: list[Frame] = []
+    try:
+        pos, dropped = _scan_frames(view, gateway, frames)
+        pending = len(view) - pos
+    finally:
+        if own_view:
+            view.release()
+    if pending > MAX_FRAME:
+        dropped += pending
+        pending = 0
+    return frames, None, dropped + pending
