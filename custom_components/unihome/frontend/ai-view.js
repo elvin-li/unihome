@@ -1,7 +1,7 @@
 // AI control view: command preview, execution, confirmations, audit undo, rules, steward, and device permissions.
-// Talks to websocket_ai.py commands via the panel WS map.
-import { AI_STR } from "./ai-i18n.js";
-import { busyCall, esc as _esc, fmtTs, isZhLang, lazyDraft, loadingMarkup, opt, swRow } from "./view-utils.js";
+// Talks to ws/ai.py commands via the panel WS map.
+import { AI_STR, ensureAiLang } from "./ai-i18n.js";
+import { busyCall, esc as _esc, fmtTs, isZhLang, lazyDraft, loadingMarkup, opt, pickLocale, swRow } from "./view-utils.js";
 
 export const RISKS = ["lock", "opener", "valve", "heater", "cooking", "alarm", "camera"];
 const OPS = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤" };
@@ -23,6 +23,14 @@ const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums;min-inline-size:0;max
   + ".ai-rule{margin-top:12px;box-shadow:none;background:color-mix(in oklab,var(--uh-s2) 38%,var(--uh-s1));border:1px solid var(--uh-div)}"
   + ".ai-preview,.ai-result{padding:12px 14px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 42%,var(--uh-s1));border:1px solid var(--uh-div)}"
   + ".ai-audit{font-size:13px;font-variant-numeric:tabular-nums}"
+  + ".ai-details{margin-top:12px;border:1px solid var(--uh-div);border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 28%,var(--uh-s1))}"
+  + ".ai-details>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:13.5px;font-weight:600}"
+  + ".ai-details>summary::-webkit-details-marker{display:none}"
+  + ".ai-details>summary .chev{transition:rotate .2s}.ai-details[open]>summary .chev{rotate:180deg}"
+  + ".ai-details-body{padding:0 12px 12px;border-top:1px solid var(--uh-div)}"
+  + "details.ai-details::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout}"
+  + "details.ai-details:not([open])::details-content{block-size:0}"
+  + "@media(prefers-reduced-motion:no-preference){details.ai-details::details-content{transition:block-size,content-visibility,display;transition-duration:.25s;transition-timing-function:ease-in-out;transition-behavior:allow-discrete}}"
   + "@media(max-width:640px){.ai-page .card>h2{flex-wrap:wrap;row-gap:6px}.ai-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.ai-page .btn,.ai-page .pill{white-space:nowrap}.ai-page .row{flex-wrap:wrap;gap:8px}.ai-page .row .acts{width:100%;flex-wrap:wrap}}";
 
 const SRC_ZH = {
@@ -42,6 +50,12 @@ const VIA_ZH = {
   homekit_controller: "HomeKit",
   dlna_dmr: "DLNA",
   xiaomi_miot: "小米生态",
+  music_assistant: "Music Assistant (AirPlay 2 推荐)",
+  esphome: "ESPHome 语音卫星",
+};
+const VIA_EN = {
+  music_assistant: "Music Assistant (AirPlay 2 recommended)",
+  esphome: "ESPHome Voice Satellite",
 };
 const SKIP_ZH = {
   cooldown: "冷却保护中",
@@ -78,10 +92,12 @@ function fmtAiSource(v, isZh) {
   return SRC_ZH[s.trim().toLowerCase()] || s;
 }
 
-function fmtAiVia(v, isZh) {
+function fmtAiVia(v, lang) {
   const s = String(v ?? "");
-  if (!isZh || !s) return s;
-  return VIA_ZH[s.trim().toLowerCase()] || s;
+  if (!s) return s;
+  const key = s.trim().toLowerCase();
+  const dict = pickLocale({ zh: VIA_ZH, en: VIA_EN }, lang);
+  return dict[key] || s;
 }
 
 function fmtAiSkip(v, isZh) {
@@ -161,7 +177,7 @@ ${r.skipped ? `<span>${esc(s.skipped)}</span><span>${esc(fmtAiSkip(r.skipped, is
 <div class="acts mt">${acts.join("")}</div></div>`;
 }
 
-function voiceCard(v, res, s, esc, icon, b, d, isZh = false) {
+function voiceCard(v, res, s, esc, icon, b, d, isZh = false, lang = "en") {
   if (!v || !v.voice) return "";
   const c = v.voice, cand = v.candidates || {};
   const tg = c.targets || [];
@@ -170,14 +186,17 @@ function voiceCard(v, res, s, esc, icon, b, d, isZh = false) {
   for (const x of cand.xiaoai || []) known[x.did] = { name: x.name, via: "XiaoAI" };
   const taken = new Set(tg.map((t) => t.id));
   const optItem = (id, label) => opt(id, label, false, false, esc);
-  const mpOpts = (cand.media_players || []).filter((p) => !taken.has(p.id)).map((p) => optItem(p.id, `${p.name}${p.via ? ` (${fmtAiVia(p.via, isZh)})` : ""}`)).join("");
+  const mpAvail = (cand.media_players || []).filter((p) => !taken.has(p.id));
+  const mpOpts = mpAvail.map((p) => optItem(p.id, `${p.name}${p.via ? ` (${fmtAiVia(p.via, lang)})` : ""}${p.kind_hint === "homepod_ma" || p.recommended ? ` · ${s.v_recommended}` : ""}`)).join("");
   const xaOpts = (cand.xiaoai || []).filter((x) => !taken.has(x.did)).map((x) => optItem(x.did, x.name)).join("");
+  const hasQuickTarget = mpAvail.some((p) => p.kind_hint === "homepod_ma" || p.kind_hint === "homepod_atv" || /homepod|nest|cast|airplay|apple_tv|music_assistant/i.test(`${p.kind_hint || ""} ${p.via || ""} ${p.name || ""} ${p.id || ""}`));
   const att = (res && res.attempts) || (v.last && v.last.attempts) || [];
   const row = (t, i) => {
     const k = known[t.id] || {};
     const a = att.find((x) => x.id === t.id);
-    const mark = a ? `<span class="pill ${a.ok ? "ok" : "err"}" title="${esc(a.method || a.error || "")}">${esc(a.ok ? s.ok : s.failed)}${a.error ? `: ${esc(a.error)}` : ""}</span>` : "";
-    return `<div class="row"><span class="muted num">${i + 1}</span><span><b>${esc(t.name || k.name || t.id)}</b> <code>${esc(t.id)}</code>${k.via ? ` <span class="pill">${esc(fmtAiVia(k.via, isZh))}</span>` : ""}</span>${mark}<span class="sp"></span>
+    const latTxt = a && (a.tts_ms || a.play_ms) ? ` (${a.tts_ms || 0}+${a.play_ms || 0} ms)` : "";
+    const mark = a ? `<span class="pill ${a.ok ? "ok" : "err"}" title="${esc(a.method || a.error || "")}">${esc(a.ok ? s.ok : s.failed)}${a.method ? ` · ${esc(a.method)}` : ""}${latTxt}${a.error ? `: ${esc(a.error)}` : ""}</span>` : "";
+    return `<div class="row"><span class="muted num">${i + 1}</span><span><b>${esc(t.name || k.name || t.id)}</b> <code>${esc(t.id)}</code>${k.via ? ` <span class="pill">${esc(fmtAiVia(k.via, lang))}</span>` : ""}${k.kind_hint === "homepod_ma" || k.recommended ? ` <span class="pill ok">${esc(s.v_recommended)}</span>` : ""}</span>${mark}<span class="sp"></span>
 <button class="ib" data-a="lazy" data-mod="ai" data-fn="v_up" data-id="${esc(t.id)}" title="${esc(s.v_up)}" aria-label="${esc(s.v_up)}" ${i === 0 ? "disabled" : ""}>${icon("chevron-up", 18)}</button>
 <button class="ib" data-a="lazy" data-mod="ai" data-fn="v_down" data-id="${esc(t.id)}" title="${esc(s.v_down)}" aria-label="${esc(s.v_down)}" ${i === tg.length - 1 ? "disabled" : ""}>${icon("chevron-down", 18)}</button>
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="v_test" data-id="${esc(t.id)}" ${b.has("ai:vtest") ? "disabled" : ""}>${icon("play", 15)}${esc(s.v_test)}</button>
@@ -190,9 +209,13 @@ ${tts.map((t) => `<option value="${esc(t)}" ${c.tts_entity === t ? "selected" : 
   const pick = (key, opts, kind, ph) => (opts ? `<div class="acts"><select data-bind="lazy.ai.${key}" aria-label="${esc(ph)}"><option value="">${esc(ph)}</option>${opts}</select>
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="v_add" data-kind="${kind}">${icon("plus", 15)}${esc(s.v_add)}</button></div>` : "");
   const failed = res && !res.ok;
-  const note = res ? `<p class="${failed ? "err" : "muted"}">${esc(failed ? (res.skipped ? `${s.failed}: ${fmtAiSkip(res.skipped, isZh)}` : s.v_failed) : s.v_spoken)}</p>` : "";
+  const resTel = res && (res.method || res.tts_ms || res.play_ms)
+    ? ` <span class="pill">${esc(s.v_method)}: <code>${esc(res.method || "–")}</code> · ${esc(s.v_tts_ms)} <span class="num">${esc(res.tts_ms || 0)} ms</span> · ${esc(s.v_play_ms)} <span class="num">${esc(res.play_ms || 0)} ms</span></span>`
+    : "";
+  const note = res ? `<p class="${failed ? "err" : "muted"}">${esc(failed ? (res.skipped ? `${s.failed}: ${fmtAiSkip(res.skipped, isZh)}` : s.v_failed) : s.v_spoken)}${resTel}</p>${failed && res.hint ? `<div class="banner warn" style="margin:6px 0">${icon("information-outline", 16)}<div><b>${esc(s.v_hint_lbl)}:</b> ${esc(res.hint)}</div></div>` : ""}` : "";
   const aiSw = (fn, checked, label) => swRow(`data-ch="lazy" data-mod="ai" data-fn="${fn}"`, checked, label, esc);
   return `<div class="card"><h2>${icon("speaker")}<span>${esc(s.v_title)}</span><span class="sp"></span>
+${hasQuickTarget ? `<button class="btn sm pri" data-a="lazy" data-mod="ai" data-fn="v_quick_add" ${b.has("ai:vquick") ? "disabled" : ""}>${icon("plus", 15)}${esc(s.v_quick_add)}</button>` : ""}
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="v_test" data-id="" ${b.has("ai:vtest") || !tg.length ? "disabled" : ""}>${icon("play", 15)}${esc(s.v_test_all)}</button></h2>
 <p class="muted" style="margin-top:0">${esc(s.v_hint)}</p>
 ${aiSw("v_enable", c.enabled, s.v_enable)}${aiSw("v_answers", c.speak_answers, s.v_answers)}${aiSw("v_alerts", c.speak_alerts, s.v_alerts)}
@@ -231,15 +254,82 @@ ${taskBlock}
 <div class="acts mt"><button class="btn pri" data-a="lazy" data-mod="ai" data-fn="sp_save" ${b.has("ai:speech") ? "disabled" : ""}>${b.has("ai:speech") ? icon("refresh", 16, "spin") : icon("check", 16)}${esc(s.sp_save)}</button></div></div>`;
 }
 
-function pipelineCard(v, res, on, s, esc, icon, b) {
+function pipelineCard(v, res, recipes, on, s, esc, icon, b, d) {
   const p = (v && v.pipeline) || {};
   if (p.available === false) return "";
   const pill = p.exists ? `<span class="pill ok">${esc(s.p_ready)}</span>` : `<span class="pill warn">${esc(s.p_missing)}</span>`;
   const warn = res && res.warnings && res.warnings.length ? `<div class="banner warn">${icon("alert-outline", 16)}<div>${esc(s.p_warn)} <code>${esc(res.warnings.join(", "))}</code></div></div>` : "";
-  return `<div class="card"><h2>${icon("robot-outline")}<span>${esc(s.p_title)}</span><span class="sp"></span>${pill}${p.exists && p.prefer_local_intents ? `<span class="pill">${esc(s.p_local)}</span>` : ""}</h2>
+  const candPlayers = ((v && v.candidates && v.candidates.media_players) || []);
+  const roomVal = d.p_room !== undefined ? d.p_room : ((recipes && recipes.room) || "");
+  const spkVal = d.p_speaker !== undefined ? d.p_speaker : ((recipes && recipes.speaker) || (candPlayers[0] && candPlayers[0].id) || "");
+  const m1 = recipes && recipes.iphone_assist;
+  const m2 = recipes && recipes.homepod_personal_request;
+  const yamlTxt = (recipes && recipes.homekit_local_yaml) || "";
+  const guideBody = recipes ? `<div style="display:grid;gap:10px;margin-top:8px">
+    <div><b>${esc(s.p_mode1)}</b>${m1 && m1.steps ? `<ol class="plan">${m1.steps.map((st) => `<li>${esc(st)}</li>`).join("")}</ol>` : ""}</div>
+    <div><b>${esc(s.p_mode2)}</b>
+      <div class="acts" style="margin:6px 0">
+        <input data-bind="lazy.ai.p_room" value="${esc(roomVal)}" placeholder="${esc(s.p_room_ph)}" aria-label="${esc(s.p_room_ph)}">
+        <select data-bind="lazy.ai.p_speaker" aria-label="${esc(s.p_speaker_lbl)}"><option value="">${esc(s.p_speaker_lbl)}</option>${candPlayers.map((mp) => opt(mp.id, mp.name, spkVal === mp.id, false, esc)).join("")}</select>
+        <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="p_recipes" ${b.has("ai:recipes") ? "disabled" : ""}>${icon("refresh", 14, b.has("ai:recipes") ? "spin" : "")}${esc(s.refresh)}</button>
+      </div>
+      ${m2 && m2.steps ? `<ol class="plan">${m2.steps.map((st) => `<li>${esc(st)}</li>`).join("")}</ol>` : ""}
+      ${m2 && m2.json ? `<pre>${esc(m2.json)}</pre><div class="acts"><button class="btn sm" data-a="lazy" data-mod="ai" data-fn="p_copy_json">${icon("text-box-outline", 14)}${esc(s.p_copy_json)}</button><button class="btn sm pri" data-a="lazy" data-mod="ai" data-fn="p_test_hp" ${b.has("ai:vtest") ? "disabled" : ""}>${icon("play", 14)}${esc(s.p_test_hp)}</button></div>` : ""}
+    </div>
+    <div><b>${esc(s.p_mode3)}</b>${yamlTxt ? `<pre>${esc(yamlTxt)}</pre><div class="acts"><button class="btn sm" data-a="lazy" data-mod="ai" data-fn="p_copy_yaml">${icon("text-box-outline", 14)}${esc(s.p_copy_yaml)}</button></div>` : ""}</div>
+  </div>` : `<div class="acts" style="margin-top:8px"><button class="btn sm pri" data-a="lazy" data-mod="ai" data-fn="p_recipes" ${b.has("ai:recipes") ? "disabled" : ""}>${b.has("ai:recipes") ? icon("refresh", 14, "spin") : icon("text-box-outline", 14)}${esc(s.p_recipes_load)}</button></div>`;
+  return `<div class="card"><h2>${icon("robot-outline")}<span>${esc(s.p_title)}</span><span class="sp"></span>${pill}${p.exists && p.is_preferred ? `<span class="pill ok">${esc(s.p_preferred)}</span>` : ""}${p.exists && p.prefer_local_intents ? `<span class="pill">${esc(s.p_local)}</span>` : ""}</h2>
 <p class="muted" style="margin-top:0">${esc(s.p_hint)}</p>${warn}
-<div class="acts"><button class="btn pri" data-a="lazy" data-mod="ai" data-fn="p_create" ${!on || b.has("ai:pipe") ? "disabled" : ""}>${b.has("ai:pipe") ? icon("refresh", 16, "spin") : icon("plus", 16)}${esc(s.p_create)}</button></div>
-<p class="muted" style="font-size:12px">${esc(s.p_guide)}</p></div>`;
+${swRow('data-bind="lazy.ai.p_set_pref"', !!d.p_set_pref, s.p_set_pref, esc)}
+<div class="acts mt"><button class="btn pri" data-a="lazy" data-mod="ai" data-fn="p_create" ${!on || b.has("ai:pipe") ? "disabled" : ""}>${b.has("ai:pipe") ? icon("refresh", 16, "spin") : icon("plus", 16)}${esc(s.p_create)}</button></div>
+<details class="ai-details" data-bind="lazy.ai.p_guide_open" ${d.p_guide_open || recipes ? "open" : ""}><summary>${icon("information-outline", 16)}<span>${esc(s.p_guide)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="ai-details-body">${guideBody}</div></details></div>`;
+}
+
+function voiceAuditCard(audit, fixRes, s, esc, icon, b) {
+  const rep = audit || null;
+  const dups = (rep && rep.duplicate_names_in_room) || [];
+  const phs = (rep && rep.placeholder_names) || [];
+  const aliases = (rep && rep.room_prefix_aliases) || [];
+  const gangs = (rep && rep.generic_gang_entities) || {};
+  const budget = (rep && rep.homekit_budget) || {};
+  const fixable = (rep && rep.alias_fixes) ? rep.alias_fixes.filter((x) => !x.already_aliased) : [];
+  const allClean = rep && !dups.length && !phs.length && !aliases.length && !(gangs.count > 0) && !budget.over_150_bridge_limit;
+  return `<div class="card"><h2>${icon("magnify")}<span>${esc(s.va_title)}</span><span class="sp"></span>
+    <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="va_scan" ${b.has("ai:vaudit") ? "disabled" : ""}>${b.has("ai:vaudit") ? icon("refresh", 14, "spin") : icon("magnify", 14)}${esc(s.va_scan)}</button>
+    ${rep && fixable.length ? `<button class="btn sm pri" data-a="lazy" data-mod="ai" data-fn="va_fix" ${b.has("ai:vfix") ? "disabled" : ""}>${icon("check", 14)}${esc(s.va_fix_all)} (${esc(fixable.length)})</button>` : ""}
+  </h2>
+  <p class="muted" style="margin-top:0">${esc(s.va_hint)}</p>
+  ${fixRes ? `<div class="banner ok" style="margin-bottom:8px">${icon("check", 16)}<div>${esc(s.va_fixed)}${esc(fixRes.count ?? 0)}</div></div>` : ""}
+  ${rep ? `${allClean ? `<div class="banner ok">${icon("check", 16)}<div>${esc(s.va_ok)}</div></div>` : `<div class="acts" style="margin-bottom:8px">
+    <span class="pill ${dups.length ? "warn" : "ok"} num">${esc(s.va_dups)}: ${esc(dups.length)}</span>
+    <span class="pill ${phs.length ? "warn" : "ok"} num">${esc(s.va_placeholders)}: ${esc(phs.length)}</span>
+    <span class="pill ${aliases.length ? "pri" : "ok"} num">${esc(s.va_aliases)}: ${esc(aliases.length)}</span>
+    <span class="pill ${gangs.count ? "warn" : "ok"} num">${esc(s.va_gangs)}: ${esc(gangs.count || 0)}</span>
+    <span class="pill ${budget.over_150_bridge_limit ? "err" : "ok"} num">${esc(s.va_hk_budget)}: ${esc(budget.included_devices ?? 0)} / 150</span>
+  </div>`}${budget.over_150_bridge_limit ? `<div class="banner warn" style="margin-bottom:8px">${icon("alert-outline", 16)}<div>${esc(s.va_hk_over)}</div></div>` : ""}${aliases.slice(0, 8).map((a) => `<div class="row"><div class="name"><b>${esc(a.name)}</b><small>${esc(a.room)} → <code>${esc(a.suggested_alias)}</code></small></div>${a.already_aliased ? `<span class="pill ok">${esc(s.va_aliased)}</span>` : ""}</div>`).join("")}` : ""}
+  </div>`;
+}
+
+function xiaoaiCard(xa, speakers, s, esc, icon, b, d) {
+  const st = xa || null;
+  const spList = Array.isArray(speakers) ? speakers : [];
+  const cfg = (st && st.settings) || {};
+  const enabled = !!cfg.enabled;
+  const trig = d.xa_trigger !== undefined ? d.xa_trigger : ((Array.isArray(cfg.triggers) && cfg.triggers[0]) || "管家");
+  const xaBusy = b.has("ai:xa");
+  return `<div class="card"><h2>${icon("speaker")}<span>${esc(s.xa_title)}</span><span class="sp"></span>
+    ${st ? `<span class="pill ${st.session_ok ? "ok" : "warn"}">${esc(st.session_ok ? s.xa_session_ok : s.xa_session_no)}</span>` : ""}
+    <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="xa_refresh" ${xaBusy ? "disabled" : ""}>${icon("refresh", 14, xaBusy ? "spin" : "")}${esc(st ? s.xa_speakers_load : s.xa_load)}</button>
+  </h2>
+  <p class="muted" style="margin-top:0">${esc(s.xa_hint)}</p>
+  ${st ? `${swRow('data-ch="lazy" data-mod="ai" data-fn="xa_enable"', enabled, s.xa_enable, esc)}
+  <div class="acts mt">
+    <label class="field" style="flex:1;min-width:160px"><span>${esc(s.xa_trigger)}</span><input data-bind="lazy.ai.xa_trigger" value="${esc(trig)}" maxlength="8"></label>
+    <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="xa_trigger_save" ${xaBusy ? "disabled" : ""}>${icon("check", 14)}${esc(s.xa_trigger_save)}</button>
+  </div>
+  <h3>${esc(s.xa_speakers)}</h3>
+  ${spList.length ? spList.map((sp) => `<div class="row"><div class="name"><b>${esc(sp.name || sp.did)}</b><small><code>${esc(sp.did)}</code>${sp.hardware ? ` · ${esc(sp.hardware)}` : ""}</small></div>${swRow(`data-ch="lazy" data-mod="ai" data-fn="xa_speaker" data-did="${esc(sp.did)}"`, !!sp.enabled, s.xa_opt_in, esc)}</div>`).join("") : `<p class="muted">${esc(s.xa_none)}</p>`}` : ""}
+  </div>`;
 }
 
 function undoable(r) {
@@ -264,14 +354,14 @@ export function render({ data, busy, esc = _esc, icon, draft, lang, rooms }) {
   const models = data.models || [];
   const presets = st.presets || [];
   const presetSel = presets.length ? `<label class="field"><span>${esc(s.preset)}</span><select data-ch="lazy" data-mod="ai" data-fn="preset"><option value="">${esc(s.preset_pick)}</option>
-${presets.map((p) => `<option value="${esc(p.id)}" ${p.base_url && st.endpoint === p.base_url ? "selected" : ""}>${esc((p.name && (p.name[isZh ? "zh" : "en"] || p.name.en)) || p.id)}</option>`).join("")}</select></label>` : "";
+${presets.map((p) => `<option value="${esc(p.id)}" ${p.base_url && st.endpoint === p.base_url ? "selected" : ""}>${esc((p.name && pickLocale({ zh: p.name.zh || p.name.en, en: p.name.en || p.name.zh }, lang)) || p.id)}</option>`).join("")}</select></label>` : "";
   const modelSel = models.length ? `<label class="field"><span>${esc(s.model)}</span><select data-ch="lazy" data-mod="ai" data-fn="model">
 <option value="" ${!data.settings || !data.settings.ai_model ? "selected" : ""}>${esc(s.model_auto)}</option>
 ${models.map((m) => `<option value="${esc(m)}" ${data.settings && data.settings.ai_model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>` : "";
   const status = `<div class="card"><h2>${icon("robot-outline")}<span>${esc(s.title)}</span><span class="sp"></span>
 <button class="ib" data-a="lazy" data-mod="ai" data-fn="refresh" title="${esc(s.refresh)}" aria-label="${esc(s.refresh)}">${icon("refresh", 18)}</button></h2>
 <p class="muted" style="margin-top:0">${esc(s.hint)}</p>
-<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="enable" ${on ? "checked" : ""}><span>${esc(s.enabled)}</span></label>
+${swRow('data-ch="lazy" data-mod="ai" data-fn="enable"', on, s.enabled, esc)}
 <div class="kv" style="margin-top:10px">
 <span>${esc(s.endpoint)}</span><span>${st.endpoint ? `<code>${esc(st.endpoint)}</code>${st.detected ? ` <span class="pill">${esc(s.detected)}</span>` : ""}` : `<span class="pill warn">${esc(s.not_found)}</span>`}</span>
 ${st.protocol ? `<span>${esc(s.protocol)}</span><span><code>${esc(st.protocol)}</code></span>` : ""}
@@ -353,7 +443,7 @@ ${rules.length ? rules.map((r) => ruleCard(r, name, s, esc, icon, isZh)).join(""
   const last = steward.last;
   const stewardCard = `<div class="card"><h2>${icon("home-automation")}<span>${esc(s.steward_title)}</span></h2>
 <p class="muted" style="margin-top:0">${esc(s.steward_hint)}</p>
-<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="steward" ${data.settings && data.settings.ai_steward ? "checked" : ""}><span>${esc(s.steward_title)}</span></label>
+${swRow('data-ch="lazy" data-mod="ai" data-fn="steward"', !!(data.settings && data.settings.ai_steward), s.steward_title, esc)}
 <div class="kv" style="margin-top:10px"><span>${esc(s.steward_every)}</span><span class="num">${esc(Math.round((steward.interval_s || 900) / 60))} ${esc(s.min)}</span>
 <span>${esc(s.steward_last)}</span><span>${last ? `${esc(last.answer || "–")}${last.error ? ` <span class="err">${esc(last.error)}</span>` : ""}` : "–"}</span></div></div>`;
 
@@ -372,11 +462,14 @@ ${rules.length ? rules.map((r) => ruleCard(r, name, s, esc, icon, isZh)).join(""
 <p class="muted" style="margin-top:0">${esc(s.dev_hint)}</p>
 ${devs.length ? roomNames.map((room) => `<section class="ai-room"><h3>${esc(room)}</h3>${groups[room].sort((a, z) => String(a.name).localeCompare(String(z.name))).map((x) => `<div class="row ai-dev${x.risk ? " risky" : ""}">
 <span><b>${esc(x.name)}</b></span>${riskPill(x.risk, s, esc)}${x.has_spec === false ? `<span class="pill">${esc(s.no_spec)}</span>` : ""}<span class="sp"></span>
-<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="allow" data-did="${esc(x.did)}" ${x.allowed ? "checked" : ""} ${x.has_spec === false && !x.allowed ? "disabled" : ""} aria-label="${esc(s.allow)}: ${esc(x.name)}"><span>${esc(s.allow)}</span></label></div>`).join("")}</section>`).join("") : `<p class="muted">${esc(s.dev_none)}</p>`}</div>`;
+${swRow(`data-ch="lazy" data-mod="ai" data-fn="allow" data-did="${esc(x.did)}"${x.has_spec === false && !x.allowed ? " disabled" : ""} aria-label="${esc(s.allow)}: ${esc(x.name)}"`, !!x.allowed, s.allow, esc)}</div>`).join("")}</section>`).join("") : `<p class="muted">${esc(s.dev_none)}</p>`}</div>`;
 
-  const voice = voiceCard(data.voice, data.voiceRes, s, esc, icon, b, d, isZh);
+  const voice = voiceCard(data.voice, data.voiceRes, s, esc, icon, b, d, isZh, lang);
   const speech = speechCard(data.voice, s, esc, icon, b, d);
-  return `<style>${AI_CSS}</style><div class="ai-page">${offBanner}<div class="grid">${status}${command}${pending}${voice}${speech}${pipelineCard(data.voice, data.pipeRes, on, s, esc, icon, b)}${auditCard}${rulesCard}${stewardCard}${devCard}</div></div>`;
+  const pipe = pipelineCard(data.voice, data.pipeRes, data.recipes, on, s, esc, icon, b, d);
+  const vAudit = voiceAuditCard(data.voiceAudit, data.voiceFixRes, s, esc, icon, b);
+  const xaCard = xiaoaiCard(data.xa, data.xaSpeakers, s, esc, icon, b, d);
+  return `<style>${AI_CSS}</style><div class="ai-page">${offBanner}<div class="grid">${status}${command}${pending}${voice}${speech}${pipe}${vAudit}${xaCard}${auditCard}${rulesCard}${stewardCard}${devCard}</div></div>`;
 }
 
 function errCode(e) {
@@ -396,9 +489,10 @@ async function call(panel, type, args) {
 export async function load(panel, WS) {
   const s = panel._s;
   const ai = (s.ai = s.ai || {});
+  const lang = panel._effLang ? panel._effLang() : "";
   const [st, audit, set, voice] = await Promise.all([
     call(panel, WS.AI_STATUS), call(panel, WS.AI_AUDIT, { limit: 50 }), call(panel, WS.AI_SETTINGS_GET),
-    call(panel, WS.AI_VOICE_GET),
+    call(panel, WS.AI_VOICE_GET), ensureAiLang(lang).catch(() => null),
   ]);
   ai.voice = voice || null;
   ai.st = st || {};
@@ -491,12 +585,59 @@ async function voiceAction({ fn, el, ds, panel, WS, d }) {
     case "v_remove": return setVoice(panel, WS, { targets: targets.filter((t) => t.id !== ds.id) });
     case "v_up": return setVoice(panel, WS, { targets: moveTarget(targets, ds.id, -1) });
     case "v_down": return setVoice(panel, WS, { targets: moveTarget(targets, ds.id, 1) });
+    case "v_quick_add": {
+      const cand = (ai.voice && ai.voice.candidates) || {};
+      const taken = new Set(targets.map((t) => t.id));
+      const avail = (cand.media_players || []).filter((p) => !taken.has(p.id));
+      const picked = avail.find((p) => p.kind_hint === "homepod_ma" || p.recommended)
+        || avail.find((p) => p.kind_hint === "cast" || p.via === "cast" || /nest/i.test(p.name || ""))
+        || avail.find((p) => p.kind_hint === "homepod_atv" || p.via === "apple_tv" || /homepod/i.test(p.name || ""))
+        || avail[0];
+      const t = aiStrings(panel._effLang());
+      if (!picked) { panel._toast(t.v_quick_none); return undefined; }
+      const ttsList = cand.tts || [];
+      const zhTts = ttsList.find((x) => /edge|unihome|azure|zh/i.test(x)) || ttsList[0] || "";
+      const patch = { targets: [...targets, { kind: "media_player", id: picked.id, name: picked.name || "" }] };
+      if (!cur.tts_entity && zhTts) patch.tts_entity = zhTts;
+      const r = await busyCall(panel, "ai:vquick", () => setVoice(panel, WS, patch));
+      if (r !== undefined) panel._toast(`${t.v_quick_added}${picked.name || picked.id}`);
+      return r;
+    }
     case "p_create": {
-      const r = await busyCall(panel, "ai:pipe", () => call(panel, WS.AI_PIPELINE_CREATE));
+      const args = d.p_set_pref ? { set_preferred: true } : undefined;
+      const r = await busyCall(panel, "ai:pipe", () => call(panel, WS.AI_PIPELINE_CREATE, args));
       if (r === undefined) return undefined;
       ai.pipeRes = r;
       const t = aiStrings(panel._effLang());
       panel._toast(`${r.action === "update" ? t.p_updated : t.p_made}${r.name || ""}`);
+      const g = await call(panel, WS.AI_VOICE_GET);
+      ai.voice = g || ai.voice;
+      return panel._render();
+    }
+    case "p_recipes": {
+      const args = {};
+      if (String(d.p_room || "").trim()) args.room = String(d.p_room).trim();
+      if (String(d.p_speaker || "").trim()) args.speaker = String(d.p_speaker).trim();
+      const r = await busyCall(panel, "ai:recipes", () => call(panel, WS.AI_SHORTCUT_RECIPES, args));
+      if (r === undefined) return undefined;
+      ai.recipes = r;
+      return panel._render();
+    }
+    case "p_copy_json": case "p_copy_yaml": {
+      const rec = ai.recipes || {};
+      const txt = fn === "p_copy_json" ? ((rec.homepod_personal_request && rec.homepod_personal_request.json) || "") : (rec.homekit_local_yaml || "");
+      if (txt && typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(txt);
+        panel._toast(aiStrings(panel._effLang()).p_copied);
+      }
+      return undefined;
+    }
+    case "p_test_hp": {
+      const spk = String(d.p_speaker || (ai.recipes && ai.recipes.speaker) || "").trim();
+      const args = spk && targets.some((t) => t.id === spk) ? { target: spk } : {};
+      const r = await busyCall(panel, "ai:vtest", () => call(panel, WS.AI_VOICE_TEST, args));
+      if (r === undefined) return undefined;
+      ai.voiceRes = r;
       const g = await call(panel, WS.AI_VOICE_GET);
       ai.voice = g || ai.voice;
       return panel._render();
@@ -520,7 +661,48 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   const d = lazyDraft(panel, "ai");
   const lang = panel._effLang();
   const t = aiStrings(lang);
-  if (fn.startsWith("v_") || fn === "p_create") return voiceAction({ fn, el, ds, panel, WS, d });
+  if (fn.startsWith("v_") || fn.startsWith("p_create") || fn.startsWith("p_recipes") || fn.startsWith("p_copy_") || fn === "p_test_hp") return voiceAction({ fn, el, ds, panel, WS, d });
+  if (fn === "va_scan" || fn === "va_fix") {
+    if (fn === "va_scan") {
+      const r = await busyCall(panel, "ai:vaudit", () => call(panel, WS.AI_VOICE_AUDIT));
+      if (r === undefined) return undefined;
+      ai.voiceAudit = r;
+      return panel._render();
+    }
+    const pendingItems = ((ai.voiceAudit && ai.voiceAudit.alias_fixes) || []).filter((x) => !x.already_aliased && x.entity_id && x.suggested_alias);
+    const args = pendingItems.length ? { items: pendingItems.map((x) => ({ entity_id: x.entity_id, alias: x.suggested_alias })) } : {};
+    const r = await busyCall(panel, "ai:vfix", () => call(panel, WS.AI_VOICE_FIX, args));
+    if (r === undefined) return undefined;
+    ai.voiceFixRes = r;
+    if (r && r.audit) ai.voiceAudit = r.audit;
+    panel._toast(`${t.va_fixed}${r.count ?? 0}`);
+    return panel._render();
+  }
+  if (fn.startsWith("xa_")) {
+    return busyCall(panel, "ai:xa", async () => {
+      if (fn === "xa_refresh") {
+        const [st, sp] = await Promise.all([call(panel, WS.XA_STATUS), call(panel, WS.XA_SPEAKERS)]);
+        ai.xa = st || ai.xa;
+        ai.xaSpeakers = (sp && sp.speakers) || [];
+      } else if (fn === "xa_enable") {
+        const r = await call(panel, WS.XA_SETTINGS_SET, { enabled: !!el.checked });
+        ai.xa = { ...(ai.xa || {}), settings: (r && r.settings) || { ...(ai.xa?.settings || {}), enabled: !!el.checked } };
+      } else if (fn === "xa_trigger_save") {
+        const trig = String(d.xa_trigger || "").trim();
+        if (!trig) return;
+        const r = await call(panel, WS.XA_SETTINGS_SET, { triggers: [trig] });
+        ai.xa = { ...(ai.xa || {}), settings: (r && r.settings) || ai.xa?.settings };
+        panel._toast(panel.t.saved);
+      } else if (fn === "xa_speaker") {
+        const did = ds.did || "";
+        if (!did) return;
+        const enabled = !!el.checked;
+        const r = await call(panel, WS.XA_SPEAKER_SET, { did, enabled });
+        ai.xa = { ...(ai.xa || {}), settings: (r && r.settings) || ai.xa?.settings };
+        ai.xaSpeakers = (ai.xaSpeakers || []).map((sp) => (sp.did === did ? { ...sp, enabled } : sp));
+      }
+    });
+  }
   if (fn === "sp_stt_en" || fn === "sp_tts_en" || fn === "sp_task_en" || fn === "sp_save") {
     const cur = ai.voice || {};
     const payload = speechDraftPayload(cur, d);
