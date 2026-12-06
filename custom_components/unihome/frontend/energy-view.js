@@ -1,5 +1,5 @@
 // Lazy-loaded State Grid (95598), CSG, and Energy integration view.
-import { busyCall, esc as _esc, fmtTs, hasValState, isZhLang, lazyDraft, loadingMarkup, openMoreInfo, opt, swRow } from "./view-utils.js";
+import { busyCall, esc as _esc, fmtTs, hasValState, isZhLang, lazyDraft, loadingMarkup, openMoreInfo, opt, pickLocale, swRow } from "./view-utils.js";
 
 const L = {
   zh: {
@@ -209,9 +209,7 @@ const TIER_ZH = {
   "3": "第三阶梯",
 };
 
-function loc(lang) {
-  return isZhLang(lang) ? L.zh : L.en;
-}
+const loc = (lang) => pickLocale(L, lang);
 
 export function fmtTariff(v, isZh) {
   const s = String(v ?? "").trim();
