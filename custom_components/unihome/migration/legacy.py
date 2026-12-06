@@ -18,7 +18,7 @@ from ..const import DOMAIN
 _LOG = logging.getLogger(__name__)
 _GHOST_UID_RE = re.compile(r"^(?:miwifi\.[^_]+|.+\.s\d+)_[A-Za-z0-9_]+$")
 
-# (HA platform, old key, new key). Keep old rows: a user may skip versions.
+# (HA platform, legacy key, current key). Retain rows across version skips.
 UNIQUE_ID_RENAMES: tuple[tuple[str, str, str], ...] = ()
 
 
@@ -65,7 +65,7 @@ async def async_migrate_unique_ids(hass: Any, entry: Any,
 
 
 async def async_prune_ghost_registry_entries(hass: Any, entry: Any) -> tuple[int, int]:
-    """Remove stale ``<did>.sN`` and ``miwifi.*`` devices and entities left by older versions."""
+    """Remove stale ``<did>.sN`` and ``miwifi.*`` devices and entities from the registries."""
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
     from unihome.transports.cloud.api import is_ghost_cloud_did

@@ -135,12 +135,12 @@ def _iter_registry_entries(reg: Any, attr: str) -> Iterator[Any]:
 
 
 def iter_device_entries(dev_reg: Any) -> Iterator[Any]:
-    """Yield DeviceEntry objects without using deprecated mapping methods on ``dev_reg.devices``."""
+    """Yield DeviceEntry objects from ``dev_reg.devices`` via ``async_get`` when string-keyed."""
     return _iter_registry_entries(dev_reg, "devices")
 
 
 def iter_entity_entries(ent_reg: Any) -> Iterator[Any]:
-    """Yield RegistryEntry objects without using deprecated mapping methods on ``ent_reg.entities``."""
+    """Yield RegistryEntry objects from ``ent_reg.entities`` via ``async_get`` when string-keyed."""
     return _iter_registry_entries(ent_reg, "entities")
 
 

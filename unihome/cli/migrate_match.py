@@ -70,8 +70,7 @@ def _extract_dids_from_token(token: str) -> tuple[set[str], set[str], set[str]]:
     # Strip @region suffix if present
     base = raw.split("@", 1)[0]
     for candidate in (raw, base):
-        if candidate.startswith("did:"):
-            candidate = candidate[4:]
+        candidate = candidate.removeprefix("did:")
         if candidate.startswith("blt."):
             ble_ids.add(candidate)
             dids.add(candidate)

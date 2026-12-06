@@ -6,21 +6,15 @@ import math
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 
-from .._util import update_entry_options
-from .common import _fail, _is_valid_port, _need_rt, _resolve_masked_secret
+from .._util import accepts_kw, maybe_await, update_entry_options
+from .common import _fail, _is_valid_port, _LOG, _resolve_masked_secret, make_ws_cmd
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/ecosystems"})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/ecosystems", pass_rt=True)
+async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Return ESPHome :6060 nodes plus multi-ecosystem appliances and cameras."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from ..ecosystems import async_build_ecosystems_payload
 
     built = list(getattr(rt.stack, "platforms", None) or [])
@@ -32,8 +26,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict) -> None
     )
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/ecosystem_action",
+@make_ws_cmd("unihome/ecosystem_action", {
     vol.Required("protocol"): vol.In((
         "thread",
         "zigbee",
@@ -57,20 +50,18 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict) -> None
         "export",
         "google_sync",
         "status",
+        "quick_setup",
     )),
     vol.Optional("enabled"): vol.Any(bool, str, None),
     vol.Optional("config", default=dict): dict,
     vol.Optional("bridge_id", default=""): str,
     vol.Optional("bridge_action", default=""): str,
     vol.Optional("target", default="hamh"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    vol.Optional("preset", default="google_safe"): str,
+    vol.Optional("areas"): vol.Any(None, [str]),
+}, pass_rt=True)
+async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Toggle, configure, or probe a multi-ecosystem protocol or Matter bridge."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from ..ecosystems import (
         apply_aqara_update,
         async_build_ecosystems_payload,
@@ -135,6 +126,11 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict) -
             if action == "google_sync":
                 connection.send_result(msg["id"], await mgr.async_google_sync())
                 return
+            if action == "quick_setup":
+                preset = str(msg.get("preset") or raw_cfg.get("preset") or "google_safe")
+                areas = msg.get("areas") if "areas" in msg else raw_cfg.get("areas")
+                connection.send_result(msg["id"], await mgr.async_quick_setup(preset=preset, areas=areas))
+                return
         except (ValueError, MatterBridgeClientError) as err:
             connection.send_error(msg["id"], "invalid_args", str(err))
             return
@@ -197,8 +193,395 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict) -
     )
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/esphome_action",
+def _find_mesh_pool_and_transport(rt: Any) -> tuple[Any, Any]:
+    """Locate optional BLE Mesh proxy pool and ble_mesh transport defensively."""
+    stack = getattr(rt, "stack", None)
+    pool = getattr(rt, "mesh_pool", None) or getattr(stack, "mesh_pool", None)
+    mesh_tr = None
+    transports = getattr(stack, "transports", None)
+    t_iter = transports.values() if isinstance(transports, dict) else (transports or ())
+    for tr in t_iter:
+        kind = str(getattr(getattr(tr, "kind", None), "value", getattr(tr, "kind", "")) or "").lower()
+        if kind == "ble_mesh" or mesh_tr is None and hasattr(tr, "mesh_pool"):
+            mesh_tr = tr
+        if pool is None:
+            cand = getattr(tr, "mesh_pool", None) or getattr(tr, "pool", None)
+            if cand is not None:
+                pool = cand
+    return pool, mesh_tr
+
+
+def _redact_proxy_row(row: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in row.items() if k not in ("noise_psk", "password")}
+    out["has_noise_psk"] = bool(row.get("noise_psk"))
+    out["has_password"] = bool(row.get("password"))
+    return out
+
+
+def _collect_proxies(hass: HomeAssistant, rt: Any) -> list[dict[str, Any]]:
+    """Collect known ESPHome Bluetooth proxy entries without returning secrets."""
+    esp_opt = dict(rt.option("esphome") or {})
+    by_key: dict[str, dict[str, Any]] = {}
+
+    for raw in esp_opt.get("proxies") or ():
+        if not isinstance(raw, dict):
+            continue
+        host = str(raw.get("host") or "").strip()
+        pid = str(raw.get("proxy_id") or raw.get("node_id") or host).strip()
+        if not pid:
+            continue
+        by_key[pid] = {
+            **_redact_proxy_row(raw),
+            "proxy_id": pid,
+            "node_id": str(raw.get("node_id") or pid),
+            "host": host,
+            "port": int(raw.get("port") or 6053),
+            "source": "configured",
+        }
+
+    for node in rt.esphome.snapshot_all():
+        nid = str(node.get("node_id") or "")
+        if not nid:
+            continue
+        row = {
+            "proxy_id": nid,
+            "node_id": nid,
+            "name": str(node.get("friendly_name") or node.get("name") or nid),
+            "host": str(node.get("host") or ""),
+            "port": int(node.get("port") or 6053),
+            "mac": str(node.get("mac") or ""),
+            "connected": bool(node.get("connected")),
+            "source": "esphome",
+        }
+        if nid in by_key:
+            by_key[nid] = {**by_key[nid], **row}
+        else:
+            by_key[nid] = row
+
+    pool, _ = _find_mesh_pool_and_transport(rt)
+    if pool is not None:
+        raw_pool_proxies = getattr(pool, "proxies", None)
+        iter_p = raw_pool_proxies.values() if isinstance(raw_pool_proxies, dict) else (raw_pool_proxies or ())
+        for p in iter_p:
+            pid = str(getattr(p, "proxy_id", None) or getattr(p, "node_id", None) or getattr(p, "host", "") or "")
+            if not pid:
+                continue
+            by_key[pid] = {
+                **by_key.get(pid, {}),
+                "proxy_id": pid,
+                "node_id": str(getattr(p, "node_id", pid) or pid),
+                "host": str(getattr(p, "host", "") or by_key.get(pid, {}).get("host", "")),
+                "port": int(getattr(p, "port", 6053) or 6053),
+                "connected": bool(getattr(p, "connected", False)),
+                "source": "mesh_pool",
+            }
+
+    try:
+        for entry in hass.config_entries.async_entries("esphome") or ():
+            if getattr(entry, "source", None) == "ignore":
+                continue
+            data = getattr(entry, "data", {}) or {}
+            host = str(data.get("host") or "").strip()
+            nid = str(data.get("device_name") or getattr(entry, "title", "") or host).strip()
+            if not nid or nid in by_key:
+                continue
+            by_key[nid] = {
+                "proxy_id": nid,
+                "node_id": nid,
+                "name": str(getattr(entry, "title", "") or nid),
+                "host": host,
+                "port": int(data.get("port") or 6053),
+                "ha_entry_id": str(getattr(entry, "entry_id", "") or ""),
+                "source": "ha_esphome",
+            }
+    except Exception:
+        pass
+
+    return list(by_key.values())
+
+
+async def _handle_esphome_proxy_or_mesh(
+    hass: HomeAssistant,
+    connection: Any,
+    msg: dict,
+    rt: Any,
+    action: str,
+) -> bool:
+    """Handle proxy CRUD/testing and BLE Mesh pool maintenance actions."""
+    from ..ecosystems.config import _clean_host
+
+    raw_cfg = dict(msg.get("config") or {})
+    pool, mesh_tr = _find_mesh_pool_and_transport(rt)
+
+    if action == "scan_proxies":
+        scan_fn = getattr(pool, "scan_proxies", None) or getattr(pool, "async_scan_proxies", None)
+        if callable(scan_fn):
+            try:
+                await maybe_await(scan_fn())
+            except Exception as err:
+                _LOG.debug("mesh_pool scan_proxies skipped: %s", err)
+        proxies = _collect_proxies(hass, rt)
+        connection.send_result(msg["id"], {"ok": True, "proxies": proxies, "count": len(proxies)})
+        return True
+
+    if action in ("add_proxy", "update_proxy", "remove_proxy"):
+        esp_opt = dict(rt.option("esphome") or {})
+        proxies_cfg = [dict(p) for p in (esp_opt.get("proxies") or ()) if isinstance(p, dict)]
+        host_raw = msg.get("host") or raw_cfg.get("host") or ""
+        try:
+            host = _clean_host(host_raw, "proxy host") if str(host_raw).strip() else ""
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_args", str(err))
+            return True
+        port = msg.get("port") if "port" in msg else raw_cfg.get("port", 6053)
+        if not _is_valid_port(port):
+            connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
+            return True
+        pid = str(
+            msg.get("proxy_id")
+            or raw_cfg.get("proxy_id")
+            or msg.get("node_id")
+            or raw_cfg.get("node_id")
+            or host
+        ).strip()
+
+        if action == "remove_proxy":
+            if not pid and not host:
+                connection.send_error(msg["id"], "invalid_args", "proxy_id or host is required")
+                return True
+            next_proxies = [
+                p
+                for p in proxies_cfg
+                if str(p.get("proxy_id") or p.get("node_id") or p.get("host") or "") != pid
+                and (not host or str(p.get("host") or "") != host)
+            ]
+            esp_opt["proxies"] = next_proxies
+            update_entry_options(hass, rt.entry, esphome=esp_opt)
+            rm_fn = getattr(pool, "remove_proxy", None) or getattr(pool, "async_remove_proxy", None)
+            if callable(rm_fn):
+                with_id = pid or host
+                try:
+                    await maybe_await(rm_fn(with_id))
+                except Exception as err:
+                    _LOG.debug("mesh_pool remove_proxy skipped: %s", err)
+            connection.send_result(
+                msg["id"],
+                {"ok": True, "removed": pid or host, "proxies": [_redact_proxy_row(p) for p in next_proxies]},
+            )
+            return True
+
+        if action == "add_proxy" and not host:
+            connection.send_error(msg["id"], "invalid_args", "host is required")
+            return True
+        if not pid:
+            connection.send_error(msg["id"], "invalid_args", "proxy_id or host is required")
+            return True
+
+        existing = next(
+            (
+                p
+                for p in proxies_cfg
+                if str(p.get("proxy_id") or p.get("node_id") or p.get("host") or "") == pid
+                or (host and str(p.get("host") or "") == host)
+            ),
+            None,
+        )
+        if action == "update_proxy" and existing is None:
+            connection.send_error(msg["id"], "not_found", f"unknown proxy {pid}")
+            return True
+
+        row = dict(existing or {})
+        row["proxy_id"] = pid
+        row["node_id"] = str(msg.get("node_id") or raw_cfg.get("node_id") or row.get("node_id") or pid)
+        if host:
+            row["host"] = host
+        row["port"] = int(port)
+        name_val = str(msg.get("friendly_name") or msg.get("name") or raw_cfg.get("name") or row.get("name") or pid)
+        row["name"] = name_val
+        mac_val = str(msg.get("mac") or raw_cfg.get("mac") or row.get("mac") or "").strip().upper()
+        if mac_val:
+            row["mac"] = mac_val
+        psk = _resolve_masked_secret(
+            msg.get("noise_psk") if "noise_psk" in msg else raw_cfg.get("noise_psk"),
+            row.get("noise_psk"),
+            keep=True,
+        )
+        if psk:
+            row["noise_psk"] = psk
+        pwd = _resolve_masked_secret(
+            msg.get("password") if "password" in msg else raw_cfg.get("password"),
+            row.get("password"),
+            keep=True,
+        )
+        if pwd:
+            row["password"] = pwd
+        if existing is None:
+            proxies_cfg.append(row)
+        else:
+            existing.update(row)
+        esp_opt["proxies"] = proxies_cfg
+        update_entry_options(hass, rt.entry, esphome=esp_opt)
+
+        pool_fn = getattr(
+            pool,
+            "add_proxy" if action == "add_proxy" else "update_proxy",
+            None,
+        ) or getattr(
+            pool,
+            "async_add_proxy" if action == "add_proxy" else "async_update_proxy",
+            None,
+        )
+        if callable(pool_fn):
+            try:
+                await maybe_await(pool_fn(dict(row)))
+            except Exception as err:
+                _LOG.debug("mesh_pool %s skipped: %s", action, err)
+
+        connection.send_result(
+            msg["id"],
+            {
+                "ok": True,
+                "proxy": _redact_proxy_row(row),
+                "proxies": [_redact_proxy_row(p) for p in proxies_cfg],
+            },
+        )
+        return True
+
+    if action == "test_proxy":
+        from unihome.net.engine import tcp_probe
+
+        host_raw = msg.get("host") or raw_cfg.get("host") or ""
+        port = msg.get("port") if "port" in msg else raw_cfg.get("port", 6053)
+        pid = str(msg.get("proxy_id") or msg.get("node_id") or raw_cfg.get("proxy_id") or "").strip()
+        if not str(host_raw).strip() and pid:
+            hit = next((p for p in _collect_proxies(hass, rt) if p["proxy_id"] == pid), None)
+            if hit is not None:
+                host_raw = hit.get("host") or ""
+                port = hit.get("port") or port
+        try:
+            host = _clean_host(host_raw, "proxy host")
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_args", str(err))
+            return True
+        if not host:
+            connection.send_error(msg["id"], "invalid_args", "host or known proxy_id is required")
+            return True
+        if not _is_valid_port(port):
+            connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
+            return True
+        test_fn = getattr(pool, "test_proxy", None) or getattr(pool, "async_test_proxy", None)
+        if callable(test_fn):
+            try:
+                res = await maybe_await(test_fn(host, int(port)))
+                if isinstance(res, dict):
+                    connection.send_result(msg["id"], {"ok": bool(res.get("reachable", True)), **res})
+                    return True
+            except Exception as err:
+                _LOG.debug("mesh_pool test_proxy fallback: %s", err)
+        rtt = await tcp_probe(host, int(port), timeout=2.0)
+        connection.send_result(
+            msg["id"],
+            {
+                "ok": rtt is not None,
+                "reachable": rtt is not None,
+                "host": host,
+                "port": int(port),
+                "rtt_ms": round(float(rtt), 1) if rtt is not None else None,
+            },
+        )
+        return True
+
+    if action == "mesh_sync_keys":
+        key_count = 0
+        cloud_synced = False
+        acct = getattr(rt, "account", None)
+        sync_fn = getattr(acct, "async_sync_ble_mesh_keys", None)
+        if callable(sync_fn):
+            try:
+                res = await sync_fn()
+                if isinstance(res, dict):
+                    cloud_synced = bool(res.get("ok"))
+                    key_count = int(res.get("count") or 0)
+            except Exception as err:
+                _LOG.debug("cloud mesh key sync skipped: %s", err)
+        target = pool or mesh_tr
+        fn = (
+            getattr(target, "sync_keys", None)
+            or getattr(target, "async_sync_keys", None)
+            or getattr(target, "refresh_keys", None)
+        )
+        pool_synced = False
+        if callable(fn):
+            try:
+                await maybe_await(fn())
+                pool_synced = True
+            except Exception as err:
+                _LOG.debug("mesh_pool sync_keys skipped: %s", err)
+        connection.send_result(
+            msg["id"],
+            {
+                "ok": True,
+                "cloud_synced": cloud_synced,
+                "pool_synced": pool_synced,
+                "key_count": key_count,
+            },
+        )
+        return True
+
+    if action == "mesh_rotate_addr":
+        target = pool or mesh_tr
+        fn = (
+            getattr(target, "rotate_src_addr", None)
+            or getattr(target, "rotate_addr", None)
+            or getattr(target, "async_rotate_src_addr", None)
+            or getattr(target, "async_rotate_addr", None)
+        )
+        if not callable(fn):
+            connection.send_result(msg["id"], {"ok": True, "rotated": False, "reason": "mesh_pool_unavailable"})
+            return True
+        res = await maybe_await(fn())
+        out = dict(res) if isinstance(res, dict) else {"result": res}
+        connection.send_result(msg["id"], {"ok": True, "rotated": True, **out})
+        return True
+
+    if action == "mesh_reconnect_gatt":
+        target = pool or mesh_tr
+        fn = (
+            getattr(target, "reconnect_gatt", None)
+            or getattr(target, "async_reconnect_gatt", None)
+            or getattr(target, "reconnect", None)
+        )
+        if not callable(fn):
+            connection.send_result(msg["id"], {"ok": True, "reconnected": False, "reason": "mesh_pool_unavailable"})
+            return True
+        kw: dict[str, Any] = {}
+        did = str(msg.get("did") or raw_cfg.get("did") or "").strip()
+        mac = str(msg.get("mac") or raw_cfg.get("mac") or "").strip()
+        if did and accepts_kw(fn, "did"):
+            kw["did"] = did
+        if mac and accepts_kw(fn, "mac"):
+            kw["mac"] = mac
+        res = await maybe_await(fn(**kw))
+        out = dict(res) if isinstance(res, dict) else {"result": res}
+        connection.send_result(msg["id"], {"ok": True, "reconnected": True, **out})
+        return True
+
+    return False
+
+
+_ESPHOME_PROXY_MESH_ACTIONS = frozenset({
+    "scan_proxies",
+    "add_proxy",
+    "update_proxy",
+    "remove_proxy",
+    "test_proxy",
+    "mesh_sync_keys",
+    "mesh_rotate_addr",
+    "mesh_reconnect_gatt",
+})
+
+
+@make_ws_cmd("unihome/esphome_action", {
     vol.Required("action"): vol.In((
         "connect",
         "disconnect",
@@ -206,6 +589,14 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict) -
         "save_config",
         "ota_update",
         "upgrade_core",
+        "scan_proxies",
+        "add_proxy",
+        "update_proxy",
+        "remove_proxy",
+        "test_proxy",
+        "mesh_sync_keys",
+        "mesh_rotate_addr",
+        "mesh_reconnect_gatt",
     )),
     vol.Optional("node_id", default=""): str,
     vol.Optional("entity", default="A1.开关"): str,
@@ -214,19 +605,28 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict) -
     vol.Optional("yaml_dir", default=""): str,
     vol.Optional("idle_ttl_s"): vol.Any(int, float),
     vol.Optional("persistent"): bool,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    """Control an ESPHome node, save settings, OTA-flash firmware, or upgrade core."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
+    vol.Optional("host", default=""): str,
+    vol.Optional("port", default=6053): int,
+    vol.Optional("name", default=""): str,
+    vol.Optional("friendly_name", default=""): str,
+    vol.Optional("noise_psk", default=""): str,
+    vol.Optional("password", default=""): str,
+    vol.Optional("mac", default=""): str,
+    vol.Optional("did", default=""): str,
+    vol.Optional("proxy_id", default=""): str,
+    vol.Optional("config", default=dict): dict,
+}, pass_rt=True)
+async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    """Control an ESPHome node, save settings, OTA-flash firmware, manage proxies, or upgrade core."""
     from unihome.platforms.esphome import ota_update_node, upgrade_esphome_core
 
     from ..ecosystems import async_build_ecosystems_payload, async_sync_esphome_specs, is_esphome_enabled
 
     action = str(msg["action"])
+    if action in _ESPHOME_PROXY_MESH_ACTIONS:
+        await _handle_esphome_proxy_or_mesh(hass, connection, msg, rt, action)
+        return
+
     node_id = str(msg.get("node_id") or "").strip()
 
     if action == "save_config":
@@ -331,19 +731,13 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict) -> 
     connection.send_result(msg["id"], {"ok": True, "node": node})
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/sgcc_status"})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/sgcc_status", pass_rt=True)
+async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Return redacted State Grid (95598) status, budget, and cached Energy summaries."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     connection.send_result(msg["id"], await rt.sgcc.async_status_payload())
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/sgcc_save",
+@make_ws_cmd("unihome/sgcc_save", {
     vol.Optional("enabled", default=False): bool,
     vol.Optional("provider"): vol.In(("sgcc", "csg")),
     vol.Optional("account", default=""): str,
@@ -354,14 +748,9 @@ async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     vol.Optional("tariff_override", default=""): str,
     vol.Optional("daily_budget"): int,
     vol.Optional("fresh_hours", default=8): int,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Save State Grid / CSG settings without echoing secrets."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     stored = dict(rt.option("sgcc") or {})
     provider = str(msg.get("provider") or stored.get("provider") or "sgcc").strip().lower()
     if provider not in ("sgcc", "csg"):
@@ -400,17 +789,9 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], {"ok": True, "sgcc": await rt.sgcc.async_status_payload()})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/sgcc_sync",
-    vol.Optional("force", default=False): bool,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/sgcc_sync", {vol.Optional("force", default=False): bool}, pass_rt=True)
+async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Trigger an in-process State Grid / CSG sync and import HA Energy statistics."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     try:
         res = await rt.sgcc.async_sync(force=bool(msg.get("force", False)))
     except Exception as err:
@@ -427,17 +808,11 @@ def _save_csg_token(hass: HomeAssistant, rt: Any, token: str) -> None:
     rt.sgcc.start()
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/csg_qr_start",
+@make_ws_cmd("unihome/csg_qr_start", {
     vol.Optional("channel", default="app"): vol.In(("app", "wechat", "alipay")),
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_csg_qr_start(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_csg_qr_start(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Start China Southern Power Grid QR login flow."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     try:
         res = await rt.sgcc.async_csg_qr_start(str(msg.get("channel") or "app"))
     except Exception as err:
@@ -446,17 +821,9 @@ async def ws_csg_qr_start(hass: HomeAssistant, connection: Any, msg: dict) -> No
     connection.send_result(msg["id"], res)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/csg_qr_poll",
-    vol.Required("login_id"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/csg_qr_poll", {vol.Required("login_id"): str}, pass_rt=True)
+async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Poll CSG QR login status and store auth_token once confirmed."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     try:
         done, token = await rt.sgcc.async_csg_qr_poll(str(msg["login_id"]))
     except Exception as err:
@@ -469,17 +836,9 @@ async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     connection.send_result(msg["id"], {"done": True, "sgcc": await rt.sgcc.async_status_payload()})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/csg_sms_send",
-    vol.Required("phone"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_csg_sms_send(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/csg_sms_send", {vol.Required("phone"): str}, pass_rt=True)
+async def ws_csg_sms_send(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Send CSG SMS verification code."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     try:
         ok = await rt.sgcc.async_csg_sms_send(str(msg["phone"]))
     except Exception as err:
@@ -488,19 +847,13 @@ async def ws_csg_sms_send(hass: HomeAssistant, connection: Any, msg: dict) -> No
     connection.send_result(msg["id"], {"ok": bool(ok)})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/csg_sms_login",
+@make_ws_cmd("unihome/csg_sms_login", {
     vol.Required("phone"): str,
     vol.Required("code"): str,
     vol.Optional("password", default=""): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_csg_sms_login(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_csg_sms_login(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Complete CSG SMS (or password+SMS) login and store auth_token."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     try:
         token = await rt.sgcc.async_csg_sms_login(
             str(msg["phone"]),
@@ -517,8 +870,69 @@ async def ws_csg_sms_login(hass: HomeAssistant, connection: Any, msg: dict) -> N
 CSG_COMMANDS = (ws_csg_qr_start, ws_csg_qr_poll, ws_csg_sms_send, ws_csg_sms_login)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/haier_probe",
+@make_ws_cmd("unihome/bridge_overview", pass_rt=True)
+async def ws_bridge_overview(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    """Return unified HomeKit Bridges, Matter Bridge, HA exposure, and cross-bridge overlaps."""
+    from ..ecosystems.bridges import async_bridge_overview
+
+    try:
+        connection.send_result(msg["id"], await async_bridge_overview(hass, rt.entry))
+    except Exception as err:
+        _fail(connection, msg, err)
+
+
+@make_ws_cmd("unihome/homekit_action", {
+    vol.Required("action"): vol.In(("reset_accessory", "setup_sheet")),
+    vol.Optional("entry_id", default=""): str,
+    vol.Optional("entity_ids"): [str],
+}, pass_rt=True)
+async def ws_homekit_action(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
+    """Run an Apple HomeKit bridge helper action (reset_accessory or setup_sheet)."""
+    from ..ecosystems.bridges import async_homekit_action
+
+    try:
+        res = await async_homekit_action(
+            hass,
+            str(msg["action"]),
+            entry_id=str(msg.get("entry_id") or ""),
+            entity_ids=msg.get("entity_ids"),
+        )
+        connection.send_result(msg["id"], res)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_args", str(err))
+    except Exception as err:
+        _fail(connection, msg, err)
+
+
+@make_ws_cmd("unihome/expose_apply", {
+    vol.Optional("preset", default="unihome_primary_safe"): str,
+    vol.Optional("assistants"): [str],
+    vol.Optional("entry_id"): str,
+    vol.Optional("dry_run", default=False): bool,
+}, pass_rt=True)
+async def ws_expose_apply(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
+    """Apply safe assistant exposure preset without auto-exposing locks/alarms/config."""
+    from ..ecosystems.bridges import async_apply_exposure_preset
+
+    try:
+        res = await async_apply_exposure_preset(
+            hass,
+            preset=str(msg.get("preset") or "unihome_primary_safe"),
+            assistants=msg.get("assistants"),
+            entry_id=msg.get("entry_id"),
+            dry_run=bool(msg.get("dry_run", False)),
+        )
+        connection.send_result(msg["id"], res)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_args", str(err))
+    except Exception as err:
+        _fail(connection, msg, err)
+
+
+BRIDGE_COMMANDS = (ws_bridge_overview, ws_homekit_action, ws_expose_apply)
+
+
+@make_ws_cmd("unihome/haier_probe", {
     vol.Optional("action", default="probe"): vol.In(("probe", "discover", "account_status", "login", "sync", "logout")),
     vol.Optional("host", default=""): str,
     vol.Optional("port", default=56800): int,
@@ -531,14 +945,9 @@ CSG_COMMANDS = (ws_csg_qr_start, ws_csg_qr_poll, ws_csg_sms_send, ws_csg_sms_log
     vol.Optional("access_token", default=""): str,
     vol.Optional("client_id", default=""): str,
     vol.Optional("app_source", default="app"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Probe a Haier LAN appliance, sweep UDP 7083, or manage Haier cloud account & sync."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     action = str(msg.get("action") or "probe")
     if action != "probe":
         from unihome.platforms.haier.cloud import HaierCloudError
@@ -604,8 +1013,7 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     connection.send_result(msg["id"], res)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/haier_save",
+@make_ws_cmd("unihome/haier_save", {
     vol.Optional("enabled", default=True): bool,
     vol.Optional("host", default=""): str,
     vol.Optional("delete_host", default=""): str,
@@ -616,14 +1024,9 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     vol.Optional("model", default="LHPA200-1.0HU1"): str,
     vol.Optional("name", default=""): str,
     vol.Optional("localkey_version"): vol.Any(int, None),
-})
-@websocket_api.require_admin
-@callback
-def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Save, update, or remove a Haier local LAN appliance without echoing its key."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from ..ecosystems import redact_haier_devices
 
     del_host = str(msg.get("delete_host") or "").strip()

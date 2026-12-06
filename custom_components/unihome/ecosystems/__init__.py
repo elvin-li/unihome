@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-from unihome.net.engine import safe_close_writer
+from unihome.net.engine import safe_close_writer, tcp_probe as _engine_tcp_probe
 from unihome.platforms.esphome import (
     EspHomeManager,
     EspHomeNodeSpec,
@@ -39,7 +39,7 @@ from .payload import (
 )
 from ..core.redact import MASK
 
-# Re-export helpers from eco_config, eco_collect, and eco_payload.
+# Re-export helpers from config, collect, and payload.
 __all__ = [
     "apply_aqara_update", "_aqara_udp_whois", "async_build_ecosystems_payload",
     "async_probe_protocol", "async_sync_esphome_specs", "build_ecosystems_payload",
@@ -62,14 +62,13 @@ def _elapsed_ms(t0: float) -> float:
 async def _tcp_probe(host: str, port: int, timeout: float = _PROBE_TIMEOUT_S) -> tuple[bool, float, str]:
     _clean_host(host, "probe host")
     t0 = time.monotonic()
-    writer: asyncio.StreamWriter | None = None
     try:
-        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
-        return True, _elapsed_ms(t0), ""
+        rtt_ms = await _engine_tcp_probe(host, port, timeout=timeout)
     except Exception as exc:
         return False, _elapsed_ms(t0), str(exc) or type(exc).__name__
-    finally:
-        await safe_close_writer(writer, timeout=0.5)
+    if rtt_ms is None:
+        return False, _elapsed_ms(t0), "unreachable"
+    return True, round(float(rtt_ms), 1), ""
 
 
 async def _default_ssl_context() -> ssl.SSLContext:

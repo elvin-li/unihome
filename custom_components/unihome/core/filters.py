@@ -74,7 +74,7 @@ def normalize(raw: Any) -> dict[str, Any]:
         raise FilterError("filters must be an object")
     unknown = set(raw) - set(DEFAULT_FILTERS)
     if unknown:
-        raise FilterError(f"unknown filter {sorted(unknown)[0]}")
+        raise FilterError(f"unknown filter {min(unknown)}")
     out = default_filters()
     out["homes"] = _items(raw.get("homes"), "homes")
     for c in CATEGORIES:

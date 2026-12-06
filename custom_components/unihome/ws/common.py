@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -117,6 +119,51 @@ def _save_gateway_entry(hass: HomeAssistant, rt: Any, saved_host: str, row: dict
     gws = [g for g in _rt_option(rt, "gateways") or [] if isinstance(g, Mapping) and g.get("host") != saved_host]
     gws.append(row)
     update_entry_options(hass, rt.entry, gateways=gws)
+
+
+def make_ws_cmd(
+    cmd_type: str,
+    fields: Mapping[Any, Any] | None = None,
+    *,
+    is_async: bool | None = None,
+    pass_rt: bool = False,
+) -> Callable[[Callable[..., Any]], Any]:
+    """Declarative admin-only HA WebSocket command decorator (async or ``@callback``)."""
+    import voluptuous as vol
+    from homeassistant.components import websocket_api
+    from homeassistant.core import callback
+
+    schema: dict[Any, Any] = {vol.Required("type"): cmd_type}
+    if fields:
+        schema.update(fields)
+
+    def _decorator(fn: Callable[..., Any]) -> Any:
+        use_async = inspect.iscoroutinefunction(fn) if is_async is None else is_async
+        if pass_rt:
+            if use_async:
+
+                @functools.wraps(fn)
+                async def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+                    rt = _need_rt(hass, connection, msg)
+                    if rt is None:
+                        return
+                    await fn(hass, connection, msg, rt)
+
+            else:
+
+                @functools.wraps(fn)
+                def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+                    rt = _need_rt(hass, connection, msg)
+                    if rt is None:
+                        return
+                    fn(hass, connection, msg, rt)
+
+        else:
+            _wrapped = fn
+        inner = websocket_api.async_response(_wrapped) if use_async else callback(_wrapped)
+        return websocket_api.websocket_command(schema)(websocket_api.require_admin(inner))
+
+    return _decorator
 
 
 def _fail(connection: Any, msg: dict, e: Exception) -> None:

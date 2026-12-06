@@ -222,28 +222,6 @@ def cloud_fw_version(extra: Any) -> str:
     return ""
 
 
-def _infer_protocol_fallback(
-    *,
-    did: str,
-    urn: str = "",
-    explicit: str = "",
-    pid: Any = None,
-) -> str:
-    """Fallback protocol inference when older ``unihome`` lacks ``infer_device_protocol``."""
-    exp = explicit.strip().lower()
-    if exp:
-        return exp
-    if did.startswith("blt."):
-        return "ble"
-    if urn and re.search(r":0000[cC]8[0-9a-fA-F]{2}$", urn):
-        return "mesh"
-    if pid is not None:
-        mapped = {"6": "ble", "16": "mesh", "17": "mesh", "3": "zigbee", "0": "wifi"}.get(str(pid).strip())
-        if mapped:
-            return mapped
-    return ""
-
-
 _WEBHOOK_ID_RE: re.Pattern[str] | None = None
 
 
@@ -618,12 +596,7 @@ class CloudAccountManager:
 
     def devices(self) -> Iterable[Any]:
         from unihome.core.types import DeviceInfo
-        from unihome.transports.cloud.api import fold_split_devices
-
-        try:
-            from unihome.transports.cloud.api import infer_device_protocol
-        except ImportError:
-            infer_device_protocol = None  # type: ignore[assignment]
+        from unihome.transports.cloud.api import fold_split_devices, infer_device_protocol
 
         out = []
         for row in self.data.get("devices") or ():
@@ -649,22 +622,14 @@ class CloudAccountManager:
             if not protocol:
                 raw_extra = row.get("extra")
                 pid = raw_extra.get("pid") if isinstance(raw_extra, Mapping) else None
-                if infer_device_protocol is not None:
-                    protocol = infer_device_protocol(
-                        did=did_s,
-                        urn=urn_s,
-                        model=model_s,
-                        explicit=protocol,
-                        ip=ip_val,
-                        pid=pid,
-                    )
-                else:
-                    protocol = _infer_protocol_fallback(
-                        did=did_s,
-                        urn=urn_s,
-                        explicit=protocol,
-                        pid=pid,
-                    )
+                protocol = infer_device_protocol(
+                    did=did_s,
+                    urn=urn_s,
+                    model=model_s,
+                    explicit=protocol,
+                    ip=ip_val,
+                    pid=pid,
+                )
             out.append(DeviceInfo(
                 did=did_s, model=model_s, name=str(row.get("name") or ""),
                 urn=urn_s, token=row.get("token") or None, ip=ip_val,
@@ -840,6 +805,53 @@ class CloudAccountManager:
     def bindkeys(self) -> dict[str, str]:
         """did -> BLE bindkey from the account sync (for the masked get_bindkey service)."""
         return {str(k): v for k, v in (self.data.get("bindkeys") or {}).items() if v}
+
+    def ble_mesh_keys(self) -> dict[str, dict[str, Any]]:
+        """Return stored cloud BLE Mesh key material (``did -> {net_key, app_key, dev_key, ...}``)."""
+        raw = self.data.get("ble_mesh_keys")
+        if not isinstance(raw, Mapping):
+            return {}
+        return {str(k): dict(v) for k, v in raw.items() if isinstance(v, Mapping)}
+
+    async def async_sync_ble_mesh_keys(self, dids: Iterable[str] | None = None) -> dict[str, Any]:
+        """Sync BLE Mesh control keys from Xiaomi Cloud ``/v2/blemesh/*`` when available."""
+        if self.api is None:
+            return {"ok": False, "reason": "not_logged_in", "count": 0, "dids": []}
+        if dids is not None:
+            target_dids = [str(d).strip() for d in dids if str(d).strip()]
+        else:
+            target_dids = [
+                str(r["did"])
+                for r in (self.data.get("devices") or ())
+                if isinstance(r, Mapping)
+                and r.get("did")
+                and str(r.get("protocol") or "").lower() in ("mesh", "ble_mesh")
+            ]
+
+        raw_body: Any = None
+        try:
+            custom_fn = getattr(self.api, "ble_mesh_keys", None)
+            if callable(custom_fn):
+                raw_body = await custom_fn(target_dids)
+            elif callable(getattr(self.api, "_call", None)):
+                payload: dict[str, Any] = {"dids": target_dids} if target_dids else {}
+                raw_body = await self.api._call("/v2/blemesh/get_dev_mesh_ctl_info", payload)
+            else:
+                return {"ok": False, "reason": "unsupported_api", "count": 0, "dids": []}
+        except Exception as exc:
+            if is_auth_error(exc):
+                self.report_auth_error(exc)
+            _LOG.debug("cloud blemesh key sync skipped: %s", type(exc).__name__)
+            return {"ok": False, "reason": type(exc).__name__, "count": 0, "dids": []}
+
+        parsed = _parse_ble_mesh_keys(raw_body)
+        if parsed:
+            existing = self.ble_mesh_keys()
+            existing.update(parsed)
+            self.data["ble_mesh_keys"] = existing
+            await self._snap_store.async_save(self.data)
+            self._refresh_keys()
+        return {"ok": True, "count": len(parsed), "dids": sorted(parsed)}
 
     def scenes(self) -> list[dict[str, str]]:
         """Manual Mi Home scenes stored from the last account sync."""
@@ -1248,6 +1260,36 @@ class CloudAccountManager:
         self.cert_listeners.clear()
         self.on_oauth_webhook_done = None
         await _close_obj(self.api)
+
+
+def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
+    """Extract secret-free-indexed BLE Mesh key records from a ``/v2/blemesh/*`` payload."""
+    res = body.get("result") if isinstance(body, Mapping) and "result" in body else body
+    rows: list[Mapping[str, Any]] = []
+    if isinstance(res, list):
+        rows = [r for r in res if isinstance(r, Mapping)]
+    elif isinstance(res, Mapping):
+        for list_key in ("ctl_info", "list", "devices", "mesh_keys", "keys"):
+            cand = res.get(list_key)
+            if isinstance(cand, list):
+                rows = [r for r in cand if isinstance(r, Mapping)]
+                break
+        if not rows and all(isinstance(v, Mapping) for v in res.values()):
+            for did_k, v in res.items():
+                rows.append({"did": did_k, **v})
+    parsed: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        did = str(row.get("did") or row.get("dev_id") or "").strip()
+        if not did:
+            continue
+        rec: dict[str, Any] = {}
+        for fld in ("net_key", "app_key", "dev_key", "beaconkey", "iv_index", "unicast_addr", "mesh_addr"):
+            val = row.get(fld)
+            if val not in (None, ""):
+                rec[fld] = val
+        if rec:
+            parsed[did] = rec
+    return parsed
 
 
 def mask_user(user_id: Any) -> str:

@@ -12,51 +12,29 @@ from .._util import run_blocking as _run_blocking
 from .._util import update_entry_options
 from ..const import LOG_BUFFER
 from ..core.settings import SettingsError, apply_flat, flat_options, hidden_tabs_from_options, schema
-from .common import _fail, _need_rt, MAX_DID
+from .common import _fail, make_ws_cmd, MAX_DID
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/devices"})
-@websocket_api.require_admin
-@callback
-def ws_devices(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
-    if rt is not None:
-        connection.send_result(msg["id"], rt.devices_payload())
+@make_ws_cmd("unihome/devices", pass_rt=True)
+def ws_devices(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    connection.send_result(msg["id"], rt.devices_payload())
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/status"})
-@websocket_api.require_admin
-@callback
-def ws_status(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
-    if rt is not None:
-        connection.send_result(msg["id"], rt.status_payload())
+@make_ws_cmd("unihome/status", pass_rt=True)
+def ws_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    connection.send_result(msg["id"], rt.status_payload())
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/logs",
-    vol.Optional("limit"): int,
-})
-@websocket_api.require_admin
-@callback
-def ws_logs(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
+@make_ws_cmd("unihome/logs", {vol.Optional("limit"): int}, pass_rt=True)
+def ws_logs(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     limit = msg.get("limit")
     limit = limit if isinstance(limit, int) and not isinstance(limit, bool) else 200
     limit = max(1, min(limit, LOG_BUFFER))
     connection.send_result(msg["id"], {"lines": list(rt.logs.records)[-limit:]})
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/subscribe"})
-@websocket_api.require_admin
-@callback
-def ws_subscribe(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
-
+@make_ws_cmd("unihome/subscribe", pass_rt=True)
+def ws_subscribe(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     @callback
     def _push(payload: dict[str, Any]) -> None:
         connection.send_message(websocket_api.event_message(msg["id"], payload))
@@ -70,26 +48,14 @@ def ws_subscribe(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 
 # ------------------------------------------------------------------ settings
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/settings_get"})
-@websocket_api.require_admin
-@callback
-def ws_settings_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
-    if rt is not None:
-        connection.send_result(msg["id"], {"options": flat_options(dict(rt.entry.options)),
-                                           "schema": schema(), "mode": rt.entry.data.get("mode")})
+@make_ws_cmd("unihome/settings_get", pass_rt=True)
+def ws_settings_get(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    connection.send_result(msg["id"], {"options": flat_options(dict(rt.entry.options)),
+                                       "schema": schema(), "mode": rt.entry.data.get("mode")})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/settings_set",
-    vol.Required("options"): dict,
-})
-@websocket_api.require_admin
-@callback
-def ws_settings_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
+@make_ws_cmd("unihome/settings_set", {vol.Required("options"): dict}, pass_rt=True)
+def ws_settings_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     try:
         new = apply_flat(msg.get("options"), dict(rt.entry.options))
     except SettingsError as e:
@@ -102,18 +68,12 @@ def ws_settings_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 
 # ------------------------------------------------------------------ path pin
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/path_set",
+@make_ws_cmd("unihome/path_set", {
     vol.Required("did"): str,
     vol.Required("path"): vol.Any(str, None),
-})
-@websocket_api.require_admin
-@callback
-def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Pin a device to one router path (``path``) or back to automatic choice (``null``)."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     did, path = msg.get("did"), msg.get("path")
     if not isinstance(did, str) or not 0 < len(did) <= MAX_DID or rt.hub.device(did) is None:
         connection.send_error(msg["id"], "not_found", "unknown device")
@@ -155,29 +115,17 @@ def _filters_body(rt: Any, f: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/filters_get"})
-@websocket_api.require_admin
-@callback
-def ws_filters_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/filters_get", pass_rt=True)
+def ws_filters_get(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Stored filters, the values each picker offers, and how many devices pass now."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is not None:
-        connection.send_result(msg["id"], _filters_body(rt, rt.filters))
+    connection.send_result(msg["id"], _filters_body(rt, rt.filters))
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/filters_preview",
-    vol.Required("filters"): dict,
-})
-@websocket_api.require_admin
-@callback
-def ws_filters_preview(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/filters_preview", {vol.Required("filters"): dict}, pass_rt=True)
+def ws_filters_preview(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Matching count for a draft, before saving. Changes nothing."""
     from ..core import filters as flt
 
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     try:
         f = flt.normalize(msg.get("filters"))
     except flt.FilterError as e:
@@ -186,19 +134,11 @@ def ws_filters_preview(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], flt.preview(rt.hub.devices.values(), f))
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/filters_set",
-    vol.Required("filters"): dict,
-})
-@websocket_api.require_admin
-@callback
-def ws_filters_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/filters_set", {vol.Required("filters"): dict}, pass_rt=True)
+def ws_filters_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Store the filters. ``filters`` is a live key: applied without a reload or HA restart."""
     from ..core import filters as flt
 
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     try:
         f = flt.normalize(msg.get("filters"))
     except flt.FilterError as e:
@@ -208,17 +148,9 @@ def ws_filters_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], {"filters": f, "preview": flt.preview(rt.hub.devices.values(), f)})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/spec_refresh",
-    vol.Optional("did"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/spec_refresh", {vol.Optional("did"): str}, pass_rt=True)
+async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Re-fetch the spec of one device (``did``) or of all devices and rebuild entities."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     did = msg.get("did")
     if did is not None and (not isinstance(did, str) or not 0 < len(did) <= MAX_DID or rt.hub.device(did) is None):
         connection.send_error(msg["id"], "not_found", "unknown device")
@@ -231,23 +163,17 @@ async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict) -> No
     connection.send_result(msg["id"], res)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/display_set",
+@make_ws_cmd("unihome/display_set", {
     vol.Required("did"): str,
     vol.Required("key"): str,
     vol.Required("options"): dict,
-})
-@websocket_api.require_admin
-@callback
-def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Display options of one entity (binary as text/bool, cover dead zone / reverse).
     ``display`` is a live key: applied without a reload."""
     from ..core import display as disp
     from ..core.stack_adapter import kind_str
 
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     did, key = msg.get("did"), msg.get("key")
     key = key.removesuffix(disp.TEXT_SUFFIX) if isinstance(key, str) else key
     # in "text" mode only the text twin (key + "_text") exists; it carries the binary's options
@@ -279,7 +205,7 @@ def _device_model_counts(rt: Any) -> dict[str, dict[str, Any]]:
     """Aggregate loaded hub device counts and localized names keyed by model."""
     pname_fn = getattr(rt, "product_name", None)
     by_model: dict[str, dict[str, Any]] = {}
-    for _did, info in rt.hub.devices.items():
+    for info in rt.hub.devices.values():
         model = str(getattr(info, "model", "") or "")
         if not model:
             continue
@@ -295,14 +221,9 @@ def _device_model_counts(rt: Any) -> dict[str, dict[str, Any]]:
     return by_model
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/customizes_get"})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/customizes_get", pass_rt=True)
+async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Return shipped/market model catalog summary, loaded models with spec links, and user rules."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from unihome.core.customizes.catalog import market_catalog_summary
     from unihome.core.customizes.store import get_user_customizes, load_customizes, shipped_summary
     from unihome.core.spec import spec_page_url
@@ -340,18 +261,12 @@ async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict) -> 
     })
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/customizes_search",
+@make_ws_cmd("unihome/customizes_search", {
     vol.Optional("query", default=""): str,
     vol.Optional("limit", default=60): int,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Search across the full bundled MIoT market model catalog and shipped/user rules."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from unihome.core.customizes.catalog import search_market_models
     from unihome.core.customizes.store import get_user_customizes, shipped_summary
 
@@ -385,17 +300,9 @@ async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict) 
     connection.send_result(msg["id"], res)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/customizes_set",
-    vol.Required("customizes"): dict,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_customizes_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/customizes_set", {vol.Required("customizes"): dict}, pass_rt=True)
+async def ws_customizes_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Validate and apply per-model user customizes rules live."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     raw = msg.get("customizes")
     if not isinstance(raw, dict) or len(raw) > 512:
         connection.send_error(msg["id"], "invalid_settings", "customizes must be a mapping (<= 512 entries)")
