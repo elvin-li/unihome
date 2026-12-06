@@ -17,9 +17,11 @@ _ASSET_FILES = (
     PANEL_FILE, "i18n.js", "mdi-icons.js", "view-utils.js",
     "device-view.js", "ecosystems-view.js", "energy-view.js", "customizes-view.js", "migration-view.js",
     "root-view.js", "ai-view.js", "ai-i18n.js",
-    # one file per UI language other than zh and en (those two are inside i18n.js)
+    # one file per UI language other than zh and en (those two are inside i18n.js / ai-i18n.js)
     "i18n-de.js", "i18n-es.js", "i18n-fr.js", "i18n-it.js", "i18n-ja.js", "i18n-nl.js",
     "i18n-pt.js", "i18n-pt-BR.js", "i18n-ru.js", "i18n-tr.js", "i18n-zh-Hant.js",
+    "ai-i18n-de.js", "ai-i18n-es.js", "ai-i18n-fr.js", "ai-i18n-it.js", "ai-i18n-ja.js", "ai-i18n-nl.js",
+    "ai-i18n-pt.js", "ai-i18n-pt-BR.js", "ai-i18n-ru.js", "ai-i18n-tr.js", "ai-i18n-zh-Hant.js",
 )
 _VERSION: str | None = None
 

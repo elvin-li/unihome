@@ -30,11 +30,19 @@ Steps:
    * `media_player` entities: HomePod through `apple_tv` or Music Assistant, Nest and other
      cast devices. The list shows which integration each player comes from.
    * XiaoAI speakers known to UniHome (any device whose spec has the intelligent-speaker service).
-3. Choose the **TTS engine** (or leave "First available"). Each message goes through
-   `tts.speak` on the player; if that fails, UniHome tries `media_player.play_media` with a TTS
-   media source, then the next speaker in the list.
+3. Choose the **TTS engine** (or leave "First available"). Media players are routed in three
+   tiers:
+   * **Music Assistant AirPlay 2** (`via == "music_assistant"`): calls
+     `music_assistant.play_announcement` with a cached TTS media source (`cache=True`) — fast and
+     reliable for HomePods.
+   * **Pre-warmed cached local-file `apple_tv` HomePod**: splits long replies into ~25–40 char
+     sentence chunks, pre-warms the TTS audio file locally, and plays each chunk via
+     `media_player.play_media` with top-level `announce: true`.
+   * **Standard `tts.speak` (`cache=True`)** for Cast / Sonos / DLNA / ESPHome, falling back to
+     `media_player.play_media` with a TTS media source.
 4. Press **Test** on one speaker, or **Test voice** for the whole list. The test works while
-   spoken answers are still off and shows the error code next to a speaker that failed.
+   spoken answers are still off, reports telemetry (`method`, `tts_ms`, `play_ms`), and shows the
+   error code (plus an AirPlay access hint when needed) next to a speaker that failed.
 5. Turn on **Speak AI answers and alerts**. Optional: quiet hours (alerts only; answers you
    asked for are still spoken), and "speak on every speaker" instead of "stop at the first that works".
 
@@ -53,13 +61,17 @@ Alert skips (not errors): `quiet_hours`, `repeat`, `rate_limit` (at most 6 spoke
 ### HomePod: apple_tv or Music Assistant
 
 Both can be in the list. A HomePod mini that shows up twice (once as `apple_tv`, once as a Music
-Assistant player) can be added twice: put the one that answers first. Test each.
+Assistant player) can be added twice: put the **Music Assistant** player first (`recommended` in
+the picker). Test each.
 
 Known trouble, from Home Assistant forums and issues, not from this project: TTS to a HomePod
-through the Apple TV integration times out after about 10 s on some setups and breaks after some
+through the `apple_tv` integration times out after about 10 s on some setups and breaks after some
 iOS or HomePod updates ([workaround thread](https://community.home-assistant.io/t/working-solution-homepod-gen-1-tts-via-pyatv-fix-for-the-10-second-timeout-ha-green-piper-june-2026/1015165),
 [issue 157471](https://github.com/home-assistant/core/issues/157471)); several HomePods at once
-can cut the message off. That is why there is a fallback order and a test button. Nest minis can
+can cut the message off. UniHome mitigates `apple_tv` timeouts by pre-warming cached local-file TTS
+in ~25–40 character chunks and returning an AirPlay access hint when Home Settings block local
+speakers (`Speakers & TV Access -> Anyone on Same Network`, no password), while Music Assistant
+remains the preferred AirPlay 2 path. Nest minis can
 also fail while Nest Hubs work ([thread](https://community.home-assistant.io/t/tts-speak-working-with-google-hub-but-not-mini/994465)).
 Use `tts.macos_say` when you want the text to stay on this Mac; `edge_tts` and
 `google_translate` send the answer text to the internet.
@@ -115,11 +127,33 @@ Needs the Home Assistant Companion app (iOS 18 or later for the Assist actions).
 3. So let UniHome speak the answer. Make a second shortcut, "管家 HomePod":
    1. **Dictate text**;
    2. **Home Assistant, Perform action**: action `unihome.ai_command`, data
-      `{"text": "<the dictated text>"}` (insert the variable, keep the JSON valid).
-      The user of the Companion app must be an HA admin.
-4. In the AI page, add that HomePod (`apple_tv` or Music Assistant entity) to **Spoken answers** and
-   turn it on. The answer of `ai_command` is spoken on the HomePod by UniHome, no matter where the
-   shortcut ran.
+      `{"text": "<the dictated text>", "area": "Living Room", "speaker": "media_player.homepod", "speak": true}`
+      (insert the variable, keep the JSON valid).
+      Optional `unihome.ai_command` fields:
+      * `speaker`: override which speaker plays the answer (`media_player.*` entity ID, XiaoAI DID,
+        or friendly name / room match);
+      * `area`: room/area context hint (also used to match a speaker when `speaker` is omitted);
+      * `speak`: `true` forces spoken output for this call even if global spoken answers are off,
+        `false` mutes spoken output for this call;
+      * `dry_run` / `language`: preview without executing, or override reply language.
+      The user of the Companion app must be an HA admin (unless `allow_non_admin_service` is
+      explicitly enabled).
+4. In the AI page, add that HomePod (`music_assistant` or `apple_tv` entity) to **Spoken answers**
+   and turn it on (or pass `speaker` + `speak: true`). The answer of `ai_command` is spoken on the
+   HomePod by UniHome, no matter where the shortcut ran.
+
+### Voice readiness audit & Shortcut recipes
+
+The AI page also provides zero-I/O readiness tools:
+
+* **Voice readiness audit** (`unihome/ai_voice_audit`): inspects non-excluded devices for
+  duplicate names in the same room, raw placeholder names, room-prefixed names (`alias_fixes`),
+  generic multi-gang switch labels, and the HomeKit 150-accessory bridge budget (`homekit_budget`).
+* **One-click alias fixes** (`unihome/ai_voice_fix`): writes short room-stripped voice aliases onto
+  Home Assistant entity registry entries so Assist and HomeKit recognize natural names.
+* **Shortcut recipe generator** (`unihome/ai_shortcut_recipes`): returns ready-to-copy recipes for
+  **iPhone Assist**, **HomePod Personal Request** (`unihome.ai_command` JSON with `area` and
+  `speaker`), and a **100% local HomeKit Script YAML** (`script.unihome_voice_command`).
 
 What does not work: the HomePod cannot run Assist by itself, there is no wake word or satellite in
 this house, and the "Dictate text" prompt from a HomePod is community-reported, not tested here.
@@ -181,4 +215,5 @@ the fast path covers the rest (devices you did not expose to Assist, or names As
 `options["ai"]["voice"]`: `enabled`, `targets` (list of `{kind, id, name}`), `mode` (`first` or `all`),
 `speak_answers`, `speak_alerts`, `tts_entity`, `quiet` (`{from, to}` as `HH:MM`). Admin websocket
 commands: `unihome/ai_voice_get`, `unihome/ai_voice_set`, `unihome/ai_voice_test`,
-`unihome/ai_pipeline_create`. Spoken text is never logged or stored.
+`unihome/ai_pipeline_create`, `unihome/ai_voice_audit`, `unihome/ai_voice_fix`,
+`unihome/ai_shortcut_recipes`. Spoken text is never logged or stored.

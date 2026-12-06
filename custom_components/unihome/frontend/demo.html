@@ -183,8 +183,33 @@ const AI = { enabled: true, actions_enabled: true, steward: false, model: "", al
 const AIV = { enabled: false, targets: [], mode: "first", speak_answers: true, speak_alerts: true, tts_entity: "", quiet: { from: "", to: "" } };
 const AIP = { exists: false };
 const aiVoice = () => ({ voice: JSON.parse(JSON.stringify(AIV)), last: null, pipeline: { agent: "conversation.unihome_ai", available: true, exists: AIP.exists, id: AIP.exists ? "p1" : null, prefer_local_intents: AIP.exists, name: AIP.exists ? "UniHome AI" : "" }, candidates: {
-  media_players: [{ id: "media_player.ke_ting", name: "客厅 HomePod", via: "apple_tv", state: "idle" }, { id: "media_player.nest_hub", name: "Nest Hub", via: "cast", state: "idle" }],
+  media_players: [{ id: "media_player.ke_ting", name: "客厅 HomePod", via: "music_assistant", kind_hint: "homepod_ma", recommended: true, state: "idle" }, { id: "media_player.nest_hub", name: "Nest Hub", via: "cast", kind_hint: "nest_cast", recommended: false, state: "idle" }],
   xiaoai: [{ did: "sp1", name: "小爱音箱" }], tts: ["tts.edge_tts"] } });
+const aiVoiceAudit = () => ({
+  duplicate_names_in_room: [],
+  placeholder_names: [],
+  room_prefix_aliases: [{ room: "客厅", name: "客厅吸顶灯", suggested_alias: "吸顶灯", entity_id: "light.demo_1", aliases: [], already_aliased: false }],
+  generic_gang_entities: { count: 0, sample: [] },
+  homekit_budget: { included_devices: DEVICES.length, primary_entities: DEVICES.length, over_150_bridge_limit: DEVICES.length > 150 },
+  alias_fixes: [{ entity_id: "light.demo_1", room: "客厅", name: "客厅吸顶灯", suggested_alias: "吸顶灯", aliases: [], already_aliased: false }],
+  entities: [{ entity_id: "light.demo_1", room: "客厅", name: "客厅吸顶灯", label: "灯", platform: "light", aliases: [] }],
+});
+const hkBridgesDemo = () => ([{
+  entry_id: "hk_1",
+  title: "UniHome Bridge",
+  mode: "bridge",
+  port: 21063,
+  paired: true,
+  paired_clients: ["iPhone"],
+  accessory_count: 18,
+  budget_pct: 12.0,
+  entity_ids: ["light.demo_1", "switch.demo_6"],
+  needs_accessory_mode: [],
+  xhm_uri: "",
+  pincode: "",
+  disabled: false,
+  loaded: true,
+}]);
 const aiRisk = (d) => (/lock/.test(d.model) ? "lock" : /heater|kettle|cooker/.test(d.model) ? "heater" : null);
 const aiDevices = () => DEVICES.map((d) => ({ did: d.did, name: d.name, allowed: AI.allowed.includes(d.did), risk: aiRisk(d), has_spec: true }));
 const aiStatus = () => ({ enabled: AI.enabled, actions_enabled: AI.actions_enabled, endpoint: "http://127.0.0.1:8092/v1", model: AI.model || "demo-model", detected: true, key_set: false, allowed: AI.allowed,
@@ -225,6 +250,24 @@ const HANDLERS = {
     counts: { esphome: 1, esphome_connected: 0, appliances: 1, cameras: 1, thread: 0, zigbee: 0, aqara: 1, matter: 0, homekit: 0, ble: 0, lan_iot: 0 },
   }),
   "unihome/ecosystem_action": (m) => {
+    if (m.protocol === "matter_bridge" && m.action === "quick_setup") {
+      const qr = qrPlaceholder();
+      return {
+        ok: true,
+        preset: m.preset || "google_safe",
+        backend: "hamh",
+        base_url: "http://127.0.0.1:8482",
+        bridge: { id: "b1", name: "UniHome Matter", port: 5540, status: "running" },
+        commissioning: {
+          manual_code: "34970112332",
+          manual_code_formatted: "3497-011-2332",
+          qr_payload: "MT:Y.K9042C00KA0648G00",
+          qr_svg: qr,
+        },
+        qr_svg: qr,
+        manual_code_formatted: "3497-011-2332",
+      };
+    }
     if (m.action === "probe") return { protocol: m.protocol, reachable: true, rtt_ms: 4.2, detail: `${m.protocol} demo ok`, error: "" };
     const base = HANDLERS["unihome/ecosystems"]();
     const p = base.protocols[m.protocol];
@@ -235,12 +278,68 @@ const HANDLERS = {
     return base;
   },
   "unihome/esphome_action": (m) => {
+    if (m.action === "scan_proxies") {
+      const proxies = [
+        { proxy_id: "proxy-hall", node_id: "proxy-hall", name: "Hall ESP32 Proxy", host: "10.0.0.52", port: 6053, connected: true, connections_free: 3, supports_adv_tx: true, source: "esphome" },
+        { proxy_id: "proxy-study", node_id: "proxy-study", name: "Study ESP32 Proxy", host: "10.0.0.53", port: 6053, connected: true, connections_free: 2, supports_adv_tx: true, source: "esphome" },
+      ];
+      return { ok: true, proxies, count: proxies.length };
+    }
     if (m.action === "save_config") {
       const base = HANDLERS["unihome/ecosystems"]();
       return { ...base, esphome: { ...base.esphome, yaml_dir: m.yaml_dir || "", idle_ttl_s: m.idle_ttl_s || 120 } };
     }
     return { ok: true, node: { node_id: m.node_id || "strip-demo", name: m.node_id || "strip-demo", friendly_name: "Demo Power Strip", host: "10.0.0.51", port: 6053, connected: m.action !== "disconnect", metrics: m.action === "disconnect" ? {} : { power: { name: "B1.功率", value: 42.1, unit: "W" } }, switches: [{ name: "A1.开关", state: !!m.state }] } };
   },
+  "unihome/bridge_overview": () => ({
+    homekit: {
+      count: 1,
+      paired: 1,
+      total_accessories: 18,
+      over_budget: false,
+      bridges: hkBridgesDemo(),
+    },
+    matter_bridge: {
+      config: { enabled: true, backend: "hamh", base_url: "http://127.0.0.1:8482", bridge_name: "UniHome Matter", bridge_port: 5540, country_code: "CN", has_auth_token: false },
+      pairing: { manual_code: "34970112332", manual_code_formatted: "3497-011-2332", qr_payload: "MT:Y.K9042C00KA0648G00", qr_svg: qrPlaceholder() },
+      native_ha: { matter_configured: false, google_assistant_configured: true },
+    },
+    exposure: {
+      exposed_entities_available: true,
+      assistants: {
+        "cloud.google_assistant": { exposed_count: 12, entity_ids: ["light.demo_1"], sensitive_exposed: [] },
+        "cloud.alexa": { exposed_count: 0, entity_ids: [], sensitive_exposed: [] },
+        conversation: { exposed_count: 14, entity_ids: ["light.demo_1"], sensitive_exposed: [] },
+      },
+      cloud: { configured: false, loaded: 0, disabled: 0, logged_in: false },
+      google_assistant: { configured: true, loaded: 1, disabled: 0, request_sync_service: true },
+      alexa: { configured: false, loaded: 0, disabled: 0, smart_home_configured: false },
+    },
+    overlaps: [{ entity_id: "light.demo_1", name: "客厅吸顶灯", domain: "light", bridges: ["homekit:UniHome Bridge", "matter_bridge"], warning: "duplicate_apple_home_tile" }],
+    overlap_count: 1,
+    available_areas: demoAreas.map((a) => ({ area_id: a.area_id, name: a.name })),
+  }),
+  "unihome/homekit_action": (m) => {
+    if (m.action === "reset_accessory") {
+      return { ok: true, action: "reset_accessory", entity_ids: m.entity_ids || ["light.demo_1"] };
+    }
+    return {
+      ok: true,
+      action: "setup_sheet",
+      bridges: hkBridgesDemo(),
+      rooms: [{ area_id: "living", area_name: "客厅", entities: [{ entity_id: "light.demo_1", name: "客厅吸顶灯", domain: "light", bridge_entry_id: "hk_1", bridge_title: "UniHome Bridge", needs_accessory_mode: false }] }],
+      total_entities: 1,
+    };
+  },
+  "unihome/expose_apply": (m) => ({
+    ok: true,
+    preset: m.preset || "unihome_primary_safe",
+    dry_run: !!m.dry_run,
+    assistants: m.assistants || ["cloud.google_assistant"],
+    exposed: ["light.demo_1", "climate.demo_2", "cover.demo_3"],
+    skipped: [{ entity_id: "lock.demo_10", reason: "security_domain" }],
+    counts: { exposed: 3, skipped: 1 },
+  }),
   "unihome/sgcc_status": () => ({ enabled: false, account_masked: "", has_password: false, tariff_override: "", daily_budget: { date: "2026-12-01", used: 0, budget: 2, remaining: 2 }, fresh_hours: 8, cooldown_active: false, last_sync_at: 0, last_error: "", browser_fallback_note: "external", accounts: [] }),
   "unihome/sgcc_save": (m) => ({ ok: true, sgcc: { enabled: !!m.enabled, account_masked: "***0000", has_password: !!m.password, tariff_override: m.tariff_override || "", daily_budget: { date: "2026-12-01", used: 0, budget: 2, remaining: 2 }, fresh_hours: m.fresh_hours || 8, cooldown_active: false, last_sync_at: 0, last_error: "", browser_fallback_note: "external", accounts: [] } }),
   "unihome/sgcc_sync": () => ({ skipped: false, accounts: 0, imported_series: 0, status: { enabled: true, provider: "sgcc", account_masked: "***0000", has_password: true, has_token: false, tariff_override: "", daily_budget: { date: "2026-12-01", used: 1, budget: 2, remaining: 1 }, fresh_hours: 8, cooldown_active: false, last_sync_at: 1700000000, last_error: "", browser_fallback_note: "external", accounts: [] } }),
@@ -308,7 +407,52 @@ const HANDLERS = {
   "unihome/ai_voice_get": () => aiVoice(),
   "unihome/ai_voice_set": (m) => { Object.assign(AIV, m.voice || {}); return aiVoice(); },
   "unihome/ai_pipeline_create": () => { const was = AIP.exists; AIP.exists = true; return { action: was ? "update" : "create", id: "p1", name: "UniHome AI", warnings: [], source: "OPENAI", status: aiVoice().pipeline }; },
-  "unihome/ai_voice_test": (m) => ({ ok: true, skipped: "", attempts: [{ kind: "media_player", id: m.target || (AIV.targets[0] || {}).id || "", ok: true, method: "tts.speak", error: "" }] }),
+  "unihome/ai_voice_test": (m) => ({
+    ok: true,
+    skipped: "",
+    method: "music_assistant.play_announcement",
+    tts_ms: 42,
+    play_ms: 185,
+    error: "",
+    hint: "",
+    attempts: [{ kind: "media_player", id: m.target || (AIV.targets[0] || {}).id || "media_player.ke_ting", ok: true, method: "music_assistant.play_announcement", tts_ms: 42, play_ms: 185, error: "" }],
+  }),
+  "unihome/ai_voice_audit": () => aiVoiceAudit(),
+  "unihome/ai_voice_fix": () => ({
+    applied: 1,
+    count: 1,
+    updated: [{ entity_id: "light.demo_1", alias: "吸顶灯", aliases: ["吸顶灯"] }],
+    skipped: [],
+    audit: { ...aiVoiceAudit(), room_prefix_aliases: [{ room: "客厅", name: "客厅吸顶灯", suggested_alias: "吸顶灯", entity_id: "light.demo_1", aliases: ["吸顶灯"], already_aliased: true }], alias_fixes: [] },
+  }),
+  "unihome/ai_shortcut_recipes": (m) => {
+    const room = m.room || "客厅";
+    const speaker = m.speaker || "media_player.ke_ting";
+    const payload = { text: "{{text}}", area: room, speaker };
+    return {
+      room,
+      speaker,
+      iphone_assist: {
+        pipeline: "UniHome AI",
+        steps: [
+          "Open Apple Shortcuts on iPhone and create a new Shortcut.",
+          "Add the Home Assistant 'Assist' action and choose the 'UniHome AI' pipeline.",
+          "Bind the Shortcut to Siri, Back Tap, or Action Button for one-tap voice control.",
+        ],
+      },
+      homepod_personal_request: {
+        service: "unihome.ai_command",
+        payload,
+        json: JSON.stringify(payload, null, 2),
+        steps: [
+          "Create an Apple Shortcut with 'Dictate Text' followed by Home Assistant 'Call Service'.",
+          "Select service unihome.ai_command and pass the JSON payload {text, area, speaker}.",
+          "Enable Personal Requests on HomePod in the Apple Home app so Siri runs it by voice.",
+        ],
+      },
+      homekit_local_yaml: `script:\n  unihome_voice_command:\n    alias: "UniHome AI Voice Shortcut"\n    sequence:\n      - action: unihome.ai_command\n        data:\n          text: "{{ text }}"\n          area: "${room}"\n          speaker: "${speaker}"\n          speak: true`,
+    };
+  },
   "unihome/ai_rule_delete": (m) => { aiRuleCmd(m, () => {}); AI.rules = AI.rules.filter((x) => x.id !== m.rule_id); return { rule: null, rules: AI.rules }; },
   "unihome/xiaoai_status": () => ({ state: "idle", settings: { enabled: false, triggers: [], interval_s: 3, stop_xiaoai: true }, speakers: [], session_ok: false }),
   "unihome/xiaoai_speakers": () => ({ speakers: [{ did: "sp1", name: "小爱音箱", enabled: false }] }),
