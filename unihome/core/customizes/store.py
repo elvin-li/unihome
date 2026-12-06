@@ -113,10 +113,6 @@ class Customizes:
         self._hits = {k: v for k, v in self._hits.items() if k[0] != id(table)}
         return idx, lower_map
 
-    def _glob_index(self, table: Mapping[str, Any]) -> list[tuple[str, int, int, str, str]]:
-        """Compiled glob index for ``table``."""
-        return self._table_index(table)[0]
-
     def _ordered(self, model: str, table: Mapping[str, Any]) -> list[Any]:
         """Values of every key matching ``model`` (case-insensitive), exact match last."""
         with self._lock:

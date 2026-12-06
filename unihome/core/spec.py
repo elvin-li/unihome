@@ -491,7 +491,10 @@ def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
                 eiid=eiid,
                 urn=evt_urn,
                 description=_norm_desc(ed.get("description"), evt_urn.name),
-                arguments=tuple(_int(x, "event argument") for x in raw_args) if raw_args else (),
+                arguments=tuple(
+                    _int(x["piid"], "event argument") if isinstance(x, dict) and "piid" in x else _int(x, "event argument")
+                    for x in raw_args
+                ) if raw_args else (),
                 service_name=sname,
             )
         spec.services[siid] = svc
