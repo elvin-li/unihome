@@ -1090,6 +1090,8 @@ class GatewayRootTransport(Transport):
                 pv = PropValue(key=k, value=None, code=code, source=self.kind)
                 if code == CODE_NO_VALUE and k.did not in self._last_op_rtt_ms:
                     self._last_op_rtt_ms[k.did] = 0.2
+            elif tup not in collected and k.did not in self._last_op_rtt_ms and self.bridge.fresh(tup):
+                self._last_op_rtt_ms[k.did] = 0.2
             out.append(pv)
         return out
 
