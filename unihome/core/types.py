@@ -13,6 +13,7 @@ class TransportKind(str, enum.Enum):
     XIAOMIHUB = "xiaomihub"        # our local hub, direct MQTT
     GATEWAY_ROOT = "gateway_root"  # rooted gateway/router hub (XG3 style)
     CENTRAL_MIPS = "central_mips"  # Xiaomi central hub local TLS MQTT
+    ESPHOME_MESH = "esphome_mesh"  # ESPHome BLE Mesh / proxy local path
     MIIO_LAN = "miio_lan"          # miio UDP 54321
     CLOUD_MQTT = "cloud_mqtt"      # cloud push
     CLOUD_HTTP = "cloud_http"      # cloud request/response fallback
@@ -23,6 +24,7 @@ DEFAULT_PRIORITY: dict[TransportKind, int] = {
     TransportKind.XIAOMIHUB: 10,
     TransportKind.GATEWAY_ROOT: 20,
     TransportKind.CENTRAL_MIPS: 30,
+    TransportKind.ESPHOME_MESH: 35,
     TransportKind.MIIO_LAN: 40,
     TransportKind.CLOUD_MQTT: 60,
     TransportKind.CLOUD_HTTP: 80,
@@ -165,4 +167,5 @@ class TransportHealth(_HealthNotifier):
     last_error: str = ""
     last_error_type: str = ""      # class of the latest error; kept after the path recovers
     last_ok: float | None = None
+    last_rtt_mono: float = 0.0
     state: str = "idle"            # idle | searching | connecting | connected | waiting_login | error | disabled

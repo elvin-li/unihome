@@ -11,8 +11,8 @@ around a hard safety gate:
 * Nothing here is called on startup. The transport never roots a device by
   itself; a caller must drive this deliberately.
 
-The command plans encode the *shape* of each vendor's rooting flow (which were
-learned as protocol facts, clean-room, from AlexxIT/XiaomiGateway3). They are
+The command plans encode the *shape* of each vendor's rooting flow (protocol
+facts derived clean-room from AlexxIT/XiaomiGateway3). They are
 intentionally declarative data, not an exploit kit.
 """
 from __future__ import annotations

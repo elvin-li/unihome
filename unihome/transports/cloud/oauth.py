@@ -67,7 +67,7 @@ class _SessionOwner:
             import aiohttp
 
             # Polling is every 60 s or slower. aiohttp closes an idle connection after 15 s by
-            # default, so every poll paid DNS + TCP + TLS again; keep it for the poll interval.
+            # default, so every poll would pay DNS + TCP + TLS again; keep it for the poll interval.
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=15),
                 connector=aiohttp.TCPConnector(keepalive_timeout=KEEPALIVE_S, ttl_dns_cache=300))

@@ -13,6 +13,7 @@ import string
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin, urlparse
 
 from unihome.core.types import DeviceInfo
 
@@ -41,8 +42,7 @@ _UA_ALPHABET = string.ascii_uppercase
 
 
 def _strip(text: str) -> dict[str, Any]:
-    if text.startswith(_JSON_PREFIX):
-        text = text[len(_JSON_PREFIX):]
+    text = text.removeprefix(_JSON_PREFIX)
     try:
         v = loads(text)
     except ValueError as e:
@@ -139,14 +139,28 @@ class LegacyAuth(_SessionOwner):
             raise CloudError(f"account login unreachable: {type(e).__name__}") from e
 
     async def _finish(self, step2: dict[str, Any], hdr: dict[str, str]) -> None:
-        """Follow the STS ``location`` for a serviceToken and persist the session."""
+        """Follow the STS ``location`` redirect chain for a serviceToken and persist the session."""
         if step2.get("code", 0) != 0 or not step2.get("ssecurity") or not step2.get("location"):
             raise AuthError("account login rejected", code=step2.get("code"))
-        async with self.session().get(step2["location"], headers=hdr, allow_redirects=False) as r:
-            st = r.cookies.get("serviceToken")
-            if st is None or not st.value:
-                raise AuthError("STS step returned no serviceToken")
-            service_token = st.value
+        url = str(step2["location"])
+        service_token = ""
+        sess = self.session()
+        for _ in range(6):
+            parsed = urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise AuthError("STS redirect returned invalid location")
+            async with sess.get(url, headers=hdr, allow_redirects=False) as r:
+                st = r.cookies.get("serviceToken")
+                if st is not None and st.value:
+                    service_token = st.value
+                    break
+                loc = r.headers.get("Location")
+                if 300 <= r.status < 400 and loc:
+                    url = urljoin(url, loc)
+                    continue
+                break
+        if not service_token:
+            raise AuthError("STS step returned no serviceToken")
         tok = {
             "kind": "legacy",
             "user_id": str(step2.get("userId", "")),

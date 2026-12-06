@@ -1,12 +1,12 @@
 """CENTRAL_MIPS transport: Xiaomi central hub LAN TLS MQTT (zero config) + SSH fast-link."""
-from .certs import CertBundle, CertProvider, CertSlot, CertsUnavailable, FileCertProvider, StaticCertProvider
+from .certs import CertBundle, CertProvider, CertSlot, CertsUnavailable, StaticCertProvider
 from .ssh_bridge import CentralSshBridge, CentralSshConfig, CentralSshError, CentralSshProbe, probe_central_ssh
 from .transport import CentralMipsConfig, CentralMipsTransport
 
 __all__ = [
     "CentralMipsTransport", "CentralMipsConfig",
     "CentralSshBridge", "CentralSshConfig", "CentralSshError", "CentralSshProbe", "probe_central_ssh",
-    "CertBundle", "CertProvider", "CertSlot", "CertsUnavailable", "FileCertProvider", "StaticCertProvider",
+    "CertBundle", "CertProvider", "CertSlot", "CertsUnavailable", "StaticCertProvider",
 ]
 
 
@@ -40,9 +40,12 @@ def create_transport(kind, bus, options=None, providers=None):
     if TransportKind(kind) is not TransportKind.CENTRAL_MIPS:
         raise ValueError(f"central_mips cannot build {kind}")
     o = dict(options or {})
-    hubs = o.pop("hubs", None) or []
-    if hubs and not o.get("host"):
-        o["host"], o["port"] = hubs[0]["host"], hubs[0]["port"]
+    hubs = list(o.get("hubs") or ())
+    if hubs:
+        o["hubs"] = hubs
+        if not o.get("host"):
+            o["host"], o["port"] = hubs[0]["host"], hubs[0]["port"]
+            o["_hubs_seeded"] = True
     cert = getattr(providers, "cert", None) if providers is not None else None
     if cert is None:
         provider = CertSlot()

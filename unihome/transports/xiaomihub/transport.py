@@ -212,7 +212,7 @@ class XiaomiHubTransport(Transport):
                 client = await self._find_and_connect()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 client = None
                 self._note_error(f"{type(exc).__name__}")
             self._first_sweep.set()
@@ -234,17 +234,92 @@ class XiaomiHubTransport(Transport):
 
     async def _find_and_connect(self) -> MqttClient | None:
         bridge = await self._probe_hub_http()
-        for cand in build_candidates(self.cfg, bridge, self._last_good):
-            client = await self._try(cand)
-            if client is not None:
-                self._cand = self._last_good = cand
-                self._topics = P.Topics(cand.topic_prefix, cand.discovery_prefix)
-                self._client = client
-                self._connected_at = time.monotonic()
-                self._state = "connected"
-                mark_connected(self, state="connected", clock=lambda: self._connected_at or time.monotonic())
-                return client
-        return None
+        cands = build_candidates(self.cfg, bridge, self._last_good)
+        if not cands:
+            return None
+        if len(cands) == 1:
+            res = await self._probe_candidate(cands[0])
+            if res is None:
+                return None
+            client, topics, buf = res
+            self._activate_candidate(cands[0], client, topics, buf)
+            return client
+
+        auth_failed = False
+        tasks: dict[asyncio.Task[tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]]] | None], int] = {
+            asyncio.create_task(self._probe_candidate(c, defer_auth_state=True), name=f"xhub-probe-{i}"): i
+            for i, c in enumerate(cands)
+        }
+        winners: dict[int, tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]]]] = {}
+        done_idx: set[int] = set()
+        pending: set[asyncio.Task] = set(tasks)
+        grace = min(0.25, max(0.05, self.cfg.probe_connect_timeout_s))
+        deadline: float | None = None
+        chosen: int | None = None
+        try:
+            while pending:
+                timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+                done, pending = await asyncio.wait(
+                    pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED,
+                )
+                for t in done:
+                    idx = tasks[t]
+                    done_idx.add(idx)
+                    try:
+                        res = t.result()
+                    except BaseException as exc:
+                        if isinstance(exc, AuthError):
+                            auth_failed = True
+                        res = None
+                    if res is not None:
+                        winners[idx] = res
+                if winners:
+                    best = min(winners)
+                    if all(j in done_idx for j in range(best)):
+                        chosen = best
+                        break
+                    if deadline is None:
+                        deadline = time.monotonic() + grace
+                    elif time.monotonic() >= deadline:
+                        chosen = best
+                        break
+            if chosen is None and winners:
+                chosen = min(winners)
+            if chosen is None:
+                if auth_failed:
+                    self._state = "auth_required"
+                    self._note_error("broker refused credentials")
+                return None
+            client, topics, buf = winners.pop(chosen)
+            self._activate_candidate(cands[chosen], client, topics, buf)
+            return client
+        finally:
+            for t in pending:
+                t.cancel()
+            if pending:
+                leftover = await asyncio.gather(*pending, return_exceptions=True)
+                for item in leftover:
+                    if isinstance(item, tuple) and len(item) == 3 and isinstance(item[0], MqttClient):
+                        await asyncio.shield(item[0].close())
+            for loser_client, _, _ in winners.values():
+                await asyncio.shield(loser_client.close())
+
+    def _activate_candidate(
+        self,
+        cand: Candidate,
+        client: MqttClient,
+        topics: P.Topics,
+        buf: list[tuple[str, bytes, bool]],
+    ) -> None:
+        self._cand = self._last_good = cand
+        self._topics = topics
+        self._client = client
+        self._bridge_online = None
+        for t, p, r in buf:
+            self._on_message(t, p, r)
+        self._connected_at = time.monotonic()
+        self._state = "connected"
+        mark_connected(self, state="connected", clock=lambda: self._connected_at or time.monotonic())
 
     def _ensure_http(self) -> aiohttp.ClientSession | None:
         if self._stopping or not self.cfg.http_ports:
@@ -267,6 +342,16 @@ class XiaomiHubTransport(Transport):
         return None
 
     async def _try(self, cand: Candidate) -> MqttClient | None:
+        res = await self._probe_candidate(cand)
+        if res is None:
+            return None
+        client, topics, buf = res
+        self._activate_candidate(cand, client, topics, buf)
+        return client
+
+    async def _probe_candidate(
+        self, cand: Candidate, *, defer_auth_state: bool = False,
+    ) -> tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]]] | None:
         topics = P.Topics(cand.topic_prefix, cand.discovery_prefix)
         ctx = None
         if cand.tls:
@@ -294,7 +379,7 @@ class XiaomiHubTransport(Transport):
 
         client = MqttClient(cand.host, cand.port, client_id=cid, username=self.cfg.username,
                             password=self.cfg.password, ssl_ctx=ctx, keepalive=self.cfg.keepalive_s,
-                            connect_timeout=timeout, on_message=on_msg)
+                            connect_timeout=timeout, on_message=on_msg, on_ping=self._record_rtt)
         ok = False
         try:
             await client.connect()
@@ -307,6 +392,8 @@ class XiaomiHubTransport(Transport):
                     return None
             ok = True
         except AuthError:
+            if defer_auth_state:
+                raise
             self._state = "auth_required"
             self._note_error("broker refused credentials")
             return None
@@ -315,14 +402,8 @@ class XiaomiHubTransport(Transport):
         finally:
             if not ok:
                 await asyncio.shield(client.close())
-        # accepted: replay what arrived while probing, then go live
-        self._topics = topics
-        self._client = client
-        self._bridge_online = None
         probing = False
-        for t, p, r in buf:
-            self._on_message(t, p, r)
-        return client
+        return client, topics, buf
 
     def _on_disconnected(self) -> None:
         self.health.connected = False
@@ -351,7 +432,7 @@ class XiaomiHubTransport(Transport):
                 await self.refresh_http()
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 _LOG.debug("xhub http refresh failed", exc_info=True)
             await asyncio.sleep(self.cfg.http_refresh_s)
 
@@ -411,6 +492,8 @@ class XiaomiHubTransport(Transport):
         self._excluded_nids = {self._nid_for(d) for d in self._excluded}
 
     def _is_excluded(self, did: str, nid: str | None = None) -> bool:
+        if not self._excluded:
+            return False
         return (
             did in self._excluded
             or (nid is not None and nid in self._excluded_nids)
@@ -544,7 +627,7 @@ class XiaomiHubTransport(Transport):
             return
         node.online = want
         if not self._is_excluded(node.did, node.nid):
-            self.bus.publish(busmod.AVAILABILITY, (node.did, want, self.kind))
+            self.bus.publish(busmod.AVAILABILITY, busmod.AvailEvent(node.did, want, self.kind, origin=self))
 
     # ---- discovery -> devices -----------------------------------------
     def _schedule_devices(self) -> None:

@@ -16,13 +16,12 @@ logged. Tests use loopback fakes, never a real host.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import logging
 import re
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from unihome.net.engine import kill_process, safe_close_writer
+from unihome.net.engine import kill_process, safe_close_writer, validate_host
 
 _LOG = logging.getLogger(__name__)
 
@@ -32,25 +31,7 @@ _DONT, _DO, _WONT, _WILL = 254, 253, 252, 251
 _SB, _SE = 250, 240
 
 
-_HOSTNAME_RE = re.compile(
-    r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
-)
 _USER_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")
-
-
-def validate_host(host: str) -> str:
-    """Accept an IP literal or a plain DNS hostname; never a string that could
-    be parsed as a command-line option (e.g. ``-oProxyCommand=...``)."""
-    if not isinstance(host, str) or not host:
-        raise ValueError("bad host")
-    try:
-        return str(ipaddress.ip_address(host))
-    except ValueError:
-        pass
-    if not _HOSTNAME_RE.fullmatch(host):
-        raise ValueError("bad host: expected an IP literal or hostname")
-    return host
 
 
 def validate_username(username: str) -> str:

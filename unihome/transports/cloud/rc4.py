@@ -17,8 +17,17 @@ import hashlib
 import os
 import time
 from collections.abc import Callable, Mapping
+from typing import Any
+
+try:
+    from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4 as _ARC4
+    from cryptography.hazmat.primitives.ciphers import Cipher as _Cipher
+except ImportError:  # pragma: no cover - optional C acceleration
+    _ARC4 = None  # type: ignore[assignment,misc]
+    _Cipher = None  # type: ignore[assignment,misc]
 
 _DROP = 1024
+_DROP_ZEROS = b"\x00" * _DROP
 
 
 class RC4:
@@ -35,6 +44,15 @@ class RC4:
             s[i], s[j] = s[j], s[i]
         self._s, self._i, self._j = s, 0, 0
 
+    def drop(self, n: int = _DROP) -> None:
+        """Advance the keystream by *n* bytes without allocating an output buffer."""
+        s, i, j = self._s, self._i, self._j
+        for _ in range(n):
+            i = (i + 1) & 0xFF
+            j = (j + s[i]) & 0xFF
+            s[i], s[j] = s[j], s[i]
+        self._i, self._j = i, j
+
     def crypt(self, data: bytes) -> bytes:
         s, i, j = self._s, self._i, self._j
         out = bytearray(len(data))
@@ -47,9 +65,20 @@ class RC4:
         return bytes(out)
 
 
+def _crypt_raw(key: bytes, data: bytes, *, arc4_alg: Any = None) -> bytes:
+    if _ARC4 is not None and _Cipher is not None and (len(key) * 8) in _ARC4.key_sizes:
+        alg = arc4_alg if arc4_alg is not None else _ARC4(key)
+        enc = _Cipher(alg, mode=None).encryptor()
+        enc.update(_DROP_ZEROS)
+        return enc.update(data) + enc.finalize()
+    r = RC4(key)
+    r.drop(_DROP)
+    return r.crypt(data)
+
+
 def _stream(signed_nonce: str) -> RC4:
     r = RC4(base64.b64decode(signed_nonce))
-    r.crypt(bytes(_DROP))
+    r.drop(_DROP)
     return r
 
 
@@ -64,11 +93,11 @@ def sign_nonce(ssecurity: str, nonce: str) -> str:
 
 
 def encrypt(signed_nonce: str, text: str) -> str:
-    return base64.b64encode(_stream(signed_nonce).crypt(text.encode())).decode()
+    return base64.b64encode(_crypt_raw(base64.b64decode(signed_nonce), text.encode())).decode()
 
 
 def decrypt(signed_nonce: str, b64: str | bytes) -> bytes:
-    return _stream(signed_nonce).crypt(base64.b64decode(b64))
+    return _crypt_raw(base64.b64decode(signed_nonce), base64.b64decode(b64))
 
 
 def signature(method: str, path: str, signed_nonce: str, params: Mapping[str, str]) -> str:
@@ -84,9 +113,18 @@ def encrypt_params(
 ) -> tuple[dict[str, str], str]:
     """Return (wire params, signed_nonce). signed_nonce is needed to decrypt the reply."""
     sn = sign_nonce(ssecurity, nonce)
+    sn_raw = base64.b64decode(sn)
+    alg = (
+        _ARC4(sn_raw)
+        if (_ARC4 is not None and (len(sn_raw) * 8) in _ARC4.key_sizes)
+        else None
+    )
     p = dict(params)
     p["rc4_hash__"] = signature(method, path, sn, p)
-    p = {k: encrypt(sn, v) for k, v in p.items()}
+    p = {
+        k: base64.b64encode(_crypt_raw(sn_raw, v.encode(), arc4_alg=alg)).decode()
+        for k, v in p.items()
+    }
     p["signature"] = signature(method, path, sn, p)
     p["ssecurity"] = ssecurity
     p["_nonce"] = nonce

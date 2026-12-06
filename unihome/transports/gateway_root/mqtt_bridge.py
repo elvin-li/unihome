@@ -31,8 +31,9 @@ from unihome.core.types import (
     PropValue,
     TransportKind,
 )
-from unihome.net.backoff import Backoff, extended_delay
+from unihome.net.backoff import Backoff, after_session, extended_delay, stable_after
 from unihome.net.engine import cancel_tasks, record_connected, record_error
+from unihome.net.jsonwire import dumps_bytes, loads_object
 from unihome.transports._common import normalize_excluded
 from unihome.transports.base import (
     AmbiguousTransportError,
@@ -42,7 +43,9 @@ from unihome.transports.base import (
     TransportHealth,
 )
 
+from . import control as _ctl
 from .converters import ble as ble_conv
+from .converters import catalog as _cat_conv
 from .converters import mgl03 as mgl03_conv
 from .converters import zigbee as zigbee_conv
 from .mqtt import AsyncMqttClient, MqttClient
@@ -67,44 +70,52 @@ _GROUP_FALLBACK_CODES = frozenset({
 })
 
 
-def _catalog_kind(model: str | None) -> str:
-    from .converters.catalog import model_kind
+_LUMI_3_1_85 = _cat_conv.lumi_key("3.1.85")
+_LUMI_0_3_85 = _cat_conv.lumi_key("0.3.85")
+_LUMI_8_0_2008 = _cat_conv.lumi_key("8.0.2008")
+_LUMI_13_1_85 = _cat_conv.lumi_key("13.1.85")
+_WS_SW1_MAP: dict[tuple[int, int], int] = {_LUMI_13_1_85: 2} if _LUMI_13_1_85 is not None else {}
 
-    return model_kind(model)
+
+def _ws_map(pairs: tuple[tuple[str, int], ...]) -> dict[tuple[int, int], int]:
+    out: dict[tuple[int, int], int] = {}
+    for res_name, siid in pairs:
+        k = _cat_conv.lumi_key(res_name)
+        if k is not None:
+            out[k] = siid
+    return out
+
+
+_WS_SW2_MAP = _ws_map((("13.1.85", 2), ("13.2.85", 3), ("13.5.85", 4)))
+_WS_B2_MAP = _ws_map((("13.1.85", 2), ("13.2.85", 3)))
+_WS_B4_MAP = _ws_map((("13.1.85", 2), ("13.2.85", 3), ("13.3.85", 4), ("13.4.85", 5)))
+_WS_B6_MAP = _ws_map((
+    ("13.1.85", 2), ("13.2.85", 3), ("13.3.85", 4),
+    ("13.4.85", 5), ("13.6.85", 6), ("13.7.85", 7),
+))
+
+
+def _catalog_kind(model: str | None) -> str:
+    return _cat_conv.model_kind(model)
 
 
 def _wireless_switch_siid_map(model_low: str, has_urn: bool) -> dict[tuple[int, int], int]:
     """Map legacy lumi button ``(siid, eiid)`` keys to MIoT-Spec-V2 ``switch-sensor`` siids."""
-    from .converters import catalog as _cat
-
-    out: dict[tuple[int, int], int] = {}
     if model_low.startswith(("lumi.sensor_switch", "lumi.remote.b1")) or (
         has_urn and model_low.startswith("lumi.sensor_86sw1")
     ):
-        k = _cat.lumi_key("13.1.85")
-        if k is not None:
-            out[k] = 2
-        return out
+        return _WS_SW1_MAP
     if not has_urn:
-        return out
+        return {}
     if model_low.startswith(("lumi.sensor_86sw2", "lumi.remote.b286acn")):
-        pairs: tuple[tuple[str, int], ...] = (("13.1.85", 2), ("13.2.85", 3), ("13.5.85", 4))
-    elif model_low.startswith("lumi.remote.b286opcn01"):
-        pairs = (("13.1.85", 2), ("13.2.85", 3))
-    elif model_low.startswith("lumi.remote.b486opcn01"):
-        pairs = (("13.1.85", 2), ("13.2.85", 3), ("13.3.85", 4), ("13.4.85", 5))
-    elif model_low.startswith("lumi.remote.b686opcn01"):
-        pairs = (
-            ("13.1.85", 2), ("13.2.85", 3), ("13.3.85", 4),
-            ("13.4.85", 5), ("13.6.85", 6), ("13.7.85", 7),
-        )
-    else:
-        return out
-    for res_name, siid in pairs:
-        k = _cat.lumi_key(res_name)
-        if k is not None:
-            out[k] = siid
-    return out
+        return _WS_SW2_MAP
+    if model_low.startswith("lumi.remote.b286opcn01"):
+        return _WS_B2_MAP
+    if model_low.startswith("lumi.remote.b486opcn01"):
+        return _WS_B4_MAP
+    if model_low.startswith("lumi.remote.b686opcn01"):
+        return _WS_B6_MAP
+    return {}
 
 
 @dataclass(slots=True)
@@ -127,6 +138,7 @@ class GatewayRootConfig:
     cache_ttl: float = 30.0          # cached props older than this are re-read
     reconnect_min: float = 1.0       # backoff bounds after a lost broker connection
     reconnect_max: float = 60.0
+    disconnect_grace: float = 0.0    # optional offline grace window (s) before marking offline
 
 
 class MqttBridge:
@@ -145,6 +157,10 @@ class MqttBridge:
         self.on_state: Callable[[bool], None] | None = None  # transport health hook
         self._stopping = False
         self._reconnect_task: asyncio.Task | None = None
+        self._disconnect_grace: asyncio.TimerHandle | None = None
+        self._connected_at: float = 0.0
+        self._gw_did_cache: str | None = None
+        self._gw_did_dirty: bool = True
         self._force_pair_until: float = 0.0
         self._bg_tasks: set[asyncio.Task] = set()
         self._recent_events: dict[tuple[str, int, int], tuple[float, str]] = {}
@@ -189,8 +205,10 @@ class MqttBridge:
                 self.devices[d.did] = d
                 changed = True
         self._index_group_members(devices)
-        if changed and self.connected:
-            self._emit_devices()
+        if changed:
+            self._gw_did_dirty = True
+            if self.connected:
+                self._emit_devices()
         return added
 
     def record_mesh_group_members(self, group_did: str, member_dids: Iterable[Any]) -> None:
@@ -308,11 +326,18 @@ class MqttBridge:
             with contextlib.suppress(Exception):
                 await self.client.disconnect()
             raise
+        if self._disconnect_grace is not None:
+            self._disconnect_grace.cancel()
+            self._disconnect_grace = None
+        self._connected_at = self.clock()
         self._set_connected(True)
 
     async def stop(self) -> None:
         self._stopping = True
         self._force_pair_until = 0.0
+        if self._disconnect_grace is not None:
+            self._disconnect_grace.cancel()
+            self._disconnect_grace = None
         bg = list(self._bg_tasks)
         self._bg_tasks.clear()
         await cancel_tasks(bg, exclude_current=False)
@@ -324,6 +349,7 @@ class MqttBridge:
     def set_excluded(self, excluded: Iterable[str]) -> None:
         """Skip excluded DIDs during push decoding."""
         self._excluded = normalize_excluded(excluded)
+        self._gw_did_dirty = True
 
     def fresh(self, tup: tuple[str, int, int]) -> bool:
         """True when a cached value exists and is younger than ``cache_ttl``."""
@@ -338,30 +364,55 @@ class MqttBridge:
             self.on_state(value)
 
     # -- lost connection -> offline + backoff reconnect --------------------
+    def _mark_all_offline(self) -> None:
+        for dev in self.devices.values():
+            if dev.online is not False:
+                dev.online = False
+                self._emit_avail(dev.did, False)
+
     def _on_lost(self) -> None:
         if self._stopping or not self.connected:
             return
         _LOG.warning("gateway_root broker connection lost; reconnecting")
         self._set_connected(False)
+        session_s = max(0.0, self.clock() - self._connected_at) if self._connected_at else 0.0
         was_online = [d for d in self.devices.values() if d.online is not False]
-        for dev in self.devices.values():
-            dev.online = False
-            self._emit_avail(dev.did, False)
+        if self._disconnect_grace is not None:
+            self._disconnect_grace.cancel()
+            self._disconnect_grace = None
+        if self.config.disconnect_grace > 0:
+            loop = asyncio.get_running_loop()
+
+            def _expire() -> None:
+                self._disconnect_grace = None
+                if not self._stopping and not self.connected:
+                    self._mark_all_offline()
+
+            self._disconnect_grace = loop.call_later(self.config.disconnect_grace, _expire)
+        else:
+            self._mark_all_offline()
         self.cache.clear()
         self.cache_ts.clear()
         if self._reconnect_task is None or self._reconnect_task.done():
             self._reconnect_task = asyncio.get_running_loop().create_task(
-                self._reconnect([d.did for d in was_online]))
+                self._reconnect([d.did for d in was_online], session_s=session_s))
 
-    async def _reconnect(self, restore: list[str], *, boot: bool = False) -> None:
+    async def _reconnect(self, restore: list[str], *, boot: bool = False, session_s: float = 0.0) -> None:
         """Reopen with backoff. ``boot``: the first start failed; retry quietly (debug logs
         only) and announce the devices once connected, as a successful start does."""
         backoff = Backoff(self.config.reconnect_min, self.config.reconnect_max, jitter="spread")
+        stable_s = stable_after(self.config.reconnect_max)
+        settle_s = min(1.0, self.config.reconnect_min)
         fails = 1 if boot else 0
+        first_wait = True
         if boot:
             backoff.failed()
         while not self._stopping:
-            wait = extended_delay(backoff, fails)
+            if first_wait and not boot:
+                wait = after_session(backoff, session_s, stable_s=stable_s, settle_s=settle_s)
+            else:
+                wait = extended_delay(backoff, fails)
+            first_wait = False
             await asyncio.sleep(wait)
             if self._stopping:
                 return
@@ -428,10 +479,6 @@ class MqttBridge:
     def _maybe_force_pair(self, payload: bytes) -> None:
         if self._force_pair_until <= self.clock():
             return
-        from unihome.net.jsonwire import dumps_bytes, loads_object
-
-        from . import control as ctl
-
         data = loads_object(payload)
         if not isinstance(data, dict):
             return
@@ -439,15 +486,15 @@ class MqttBridge:
         if not isinstance(params, list):
             return
         for item in params:
-            if not isinstance(item, dict) or item.get("res_name") != ctl.RES_PAIR_DISCOVERED:
+            if not isinstance(item, dict) or item.get("res_name") != _ctl.RES_PAIR_DISCOVERED:
                 continue
             mac_val = item.get("value")
             if not mac_val:
                 continue
             reply = {
                 "cmd": "write",
-                "did": ctl.GATEWAY_DID,
-                "params": [{"res_name": ctl.RES_PAIR_CMD, "value": mac_val}],
+                "did": _ctl.GATEWAY_DID,
+                "params": [{"res_name": _ctl.RES_PAIR_CMD, "value": mac_val}],
             }
             try:
                 loop = asyncio.get_running_loop()
@@ -458,8 +505,6 @@ class MqttBridge:
             t.add_done_callback(self._bg_tasks.discard)
 
     def _handle_zigbee(self, payload: bytes) -> None:
-        from unihome.net.jsonwire import loads_object
-
         self._maybe_force_pair(payload)
         raw = loads_object(payload)
         if (
@@ -518,8 +563,6 @@ class MqttBridge:
                 dev.extra["template_id"] = int(s) if s.isdigit() else s
 
     def _handle_zigbee_item(self, raw: dict | None, decoded: dict | bytes) -> None:
-        from .converters import catalog as _cat
-
         if isinstance(raw, dict):
             self._process_zigbee_pairing_meta(raw)
         raw_did = raw.get("did") if isinstance(raw, dict) else None
@@ -539,10 +582,10 @@ class MqttBridge:
         dev = self.devices.get(raw_did) if isinstance(raw_did, str) else None
         model = (dev.model or None) if dev is not None else None
         m_low = (model or "").strip().lower()
-        motion_lumi = _cat.lumi_key("3.1.85")
-        illum_lumi = _cat.lumi_key("0.3.85")
-        batt_lumi = _cat.lumi_key("8.0.2008")
-        switch_lumi = _cat.lumi_key("13.1.85")
+        motion_lumi = _LUMI_3_1_85
+        illum_lumi = _LUMI_0_3_85
+        batt_lumi = _LUMI_8_0_2008
+        switch_lumi = _LUMI_13_1_85
         is_miot_motion = bool(
             dev is not None
             and (
@@ -564,7 +607,7 @@ class MqttBridge:
         rev_miot: dict[tuple[int, int], list[tuple[int, int, str]]] = {}
         if dev is not None and dev.urn:
             for (m_siid, m_piid), (res_name, mode) in zigbee_conv.lumi_miot_prop_map(model).items():
-                lk = _cat.lumi_key(res_name)
+                lk = _cat_conv.lumi_key(res_name)
                 if lk is not None:
                     rev_miot.setdefault(lk, []).append((m_siid, m_piid, mode))
         for pv in zigbee_conv.decode_report(decoded, res_map=self.config.res_map, model=model):
@@ -685,14 +728,19 @@ class MqttBridge:
         return True
 
     def _gateway_did(self) -> str | None:
-        return self.config.gateway_did or next(
-            (
-                d.did
-                for d in self.devices.values()
-                if mgl03_conv.is_gateway_model(d.model) or _catalog_kind(d.model) == "gateway"
-            ),
-            None,
-        )
+        if self.config.gateway_did:
+            return self.config.gateway_did
+        if self._gw_did_dirty:
+            self._gw_did_cache = next(
+                (
+                    d.did
+                    for d in self.devices.values()
+                    if mgl03_conv.is_gateway_model(d.model) or _catalog_kind(d.model) == "gateway"
+                ),
+                None,
+            )
+            self._gw_did_dirty = False
+        return self._gw_did_cache
 
     def _observe_mesh_group_payload(self, data: dict[str, Any]) -> None:
         """Cache mesh group membership when reported on ``miio/report`` or ``central/report``."""
@@ -727,8 +775,6 @@ class MqttBridge:
                 self.record_mesh_group_members(gdid, (member_did,))
 
     def _handle_miio(self, payload: bytes, *, topic: str = "miio/report") -> None:
-        from unihome.net.jsonwire import loads_object
-
         gw_did = self._gateway_did()
         if topic.endswith("command_ack"):
             data = loads_object(payload)
@@ -780,12 +826,13 @@ class MqttBridge:
             return
 
         raw_obj = loads_object(payload)
-        if isinstance(raw_obj, dict):
-            self._observe_mesh_group_payload(raw_obj)
-            if self._handle_miio_sync(raw_obj):
-                return
+        if raw_obj is None:
+            return
+        self._observe_mesh_group_payload(raw_obj)
+        if self._handle_miio_sync(raw_obj):
+            return
 
-        src_obj: Any = raw_obj if isinstance(raw_obj, dict) else payload
+        src_obj: Any = raw_obj
         ble_did, ble_entries = ble_conv._frame(src_obj)
         if ble_did:
             ble_dev = self.devices.get(ble_did)
@@ -799,8 +846,7 @@ class MqttBridge:
                 self._emit_event(ev, channel="miio")
 
         is_rpc_result = (
-            isinstance(raw_obj, dict)
-            and "result" in raw_obj
+            "result" in raw_obj
             and raw_obj.get("method") != "properties_changed"
         )
         for pv in mgl03_conv.decode_miio_props(src_obj, default_did=gw_did):
@@ -1023,6 +1069,8 @@ class GatewayRootTransport(Transport):
         if not keys:
             return []
         self._require_connected()
+        for k in keys:
+            self._last_op_rtt_ms.pop(k.did, None)
         pending = [k for k in keys if not self.bridge.fresh((k.did, k.siid, k.piid))]
         t0 = time.monotonic()
         hit_ts: dict[tuple[str, int, int], float] = {}
@@ -1034,22 +1082,13 @@ class GatewayRootTransport(Transport):
         if collected:
             self._record_arrival_rtt(collected, hit_ts, t0)
         out: list[PropValue] = []
-        cached_hit = False
         for k in keys:
             tup = (k.did, k.siid, k.piid)
             pv = collected.get(tup) or self.bridge.cache.get(tup)
             if pv is None:
                 code = CODE_NO_VALUE if self._is_push_only_read(k.did) else -1
                 pv = PropValue(key=k, value=None, code=code, source=self.kind)
-                if code == CODE_NO_VALUE and k.did not in self._last_op_rtt_ms:
-                    self._last_op_rtt_ms[k.did] = 0.2
-            else:
-                if tup not in collected:
-                    cached_hit = True
-                    self._last_op_rtt_ms.setdefault(k.did, 0.2)
             out.append(pv)
-        if cached_hit and not collected and self.health.rtt_ms_ewma is None:
-            self._record_rtt(0.2, clock=None)
         return out
 
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
@@ -1059,6 +1098,7 @@ class GatewayRootTransport(Transport):
         self._require_connected()
         by_did: dict[str, list[PropValue]] = {}
         for v in values:
+            self._last_op_rtt_ms.pop(v.key.did, None)
             if self._is_ble(v.key.did):
                 raise NotSupported(f"{v.key.did} is a BLE sensor; not writable via gateway")
             by_did.setdefault(v.key.did, []).append(v)
@@ -1119,6 +1159,8 @@ class GatewayRootTransport(Transport):
                     mgl03_conv.encode_miio_set,
                     _encode_zigbee_set,
                     write_values=member_want,
+                    pace_every=4,
+                    pace_delay=0.02,
                 )
                 for idx, v, members in fallback_items:
                     ok_any = any(
@@ -1136,8 +1178,6 @@ class GatewayRootTransport(Transport):
         if self._is_ble(call.did):
             raise NotSupported(f"{call.did} is a BLE device; actions not supported via gateway")
         if self._is_gateway_miio(call.did):
-            from unihome.net.jsonwire import dumps_bytes
-
             self._miio_req_id = (self._miio_req_id + 1) % 2_000_000_000 or 1
             topic = self.config.miio_send_topic
             payload = dumps_bytes({
@@ -1150,11 +1190,9 @@ class GatewayRootTransport(Transport):
             miot_map = zigbee_conv.lumi_miot_prop_map((dev.model or None) if dev is not None else None)
             mapped = miot_map.get((call.siid, 1)) if call.aiid == 1 else None
             if mapped is not None and mapped[0] in ("4.1.85", "4.2.85", "4.3.85") and mapped[1] == "bool":
-                from .converters import catalog as _cat
-
                 pv = self.bridge.cache.get((call.did, call.siid, 1))
                 if pv is None:
-                    lk = _cat.lumi_key(mapped[0])
+                    lk = _cat_conv.lumi_key(mapped[0])
                     if lk is not None:
                         pv = self.bridge.cache.get((call.did, lk[0], lk[1]))
                 cur_val = pv.value if pv is not None else None
@@ -1318,6 +1356,8 @@ class GatewayRootTransport(Transport):
         *, write_values: Mapping[tuple[str, int, int], PropValue] | None = None,
         partial_grace: float | None = None,
         hit_ts: dict[tuple[str, int, int], float] | None = None,
+        pace_every: int = 0,
+        pace_delay: float = 0.02,
     ) -> dict[tuple[str, int, int], PropValue]:
         """Listen for ``want`` first (so no reply is missed), publish one request per device
         (miio topic for the gateway itself, zigbee topic otherwise), return what came back."""
@@ -1326,7 +1366,7 @@ class GatewayRootTransport(Transport):
         )
         sent_ids: list[int] = []
         try:
-            for did, items in by_did.items():
+            for sent_n, (did, items) in enumerate(by_did.items(), start=1):
                 if self._is_gateway_miio(did):
                     self._miio_req_id = (self._miio_req_id + 1) % 2_000_000_000 or 1
                     rid = self._miio_req_id
@@ -1344,6 +1384,8 @@ class GatewayRootTransport(Transport):
                         self.config.miio_send_topic, miio_encode(did, items, req_id=rid))
                 else:
                     await self.bridge.publish(self.config.zigbee_send_topic, zigbee_encode(did, items))
+                if pace_every > 0 and sent_n % pace_every == 0 and sent_n < len(by_did):
+                    await asyncio.sleep(pace_delay)
             return await collector
         finally:
             for rid in sent_ids:
@@ -1385,6 +1427,8 @@ class GatewayRootTransport(Transport):
             )
 
         def _h(pv: PropValue) -> None:
+            if pv.source != self.kind:
+                return
             tup = (pv.key.did, pv.key.siid, pv.key.piid)
             if tup in want:
                 if hit_ts is not None and tup not in hit_ts:

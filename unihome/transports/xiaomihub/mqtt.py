@@ -11,10 +11,27 @@ import ssl
 from collections.abc import Callable
 
 from unihome.net import mqtt as _n
-from unihome.net.mqtt import CONNACK_REASONS as CONNACK_TEXT  # noqa: F401  (re-exported)
-from unihome.net.mqtt import LINK_ERRORS, MqttError, topic_matches  # noqa: F401
+from unihome.net.mqtt import CONNACK_REASONS as CONNACK_TEXT
+from unihome.net.mqtt import LINK_ERRORS, MqttError, topic_matches
 
 MAX_PACKET = 256 * 1024
+
+__all__ = [
+    "CONNACK_TEXT",
+    "LINK_ERRORS",
+    "MAX_PACKET",
+    "AuthError",
+    "MessageHandler",
+    "MqttClient",
+    "MqttError",
+    "build_connect",
+    "build_publish",
+    "build_subscribe",
+    "enc_str",
+    "enc_varlen",
+    "read_packet",
+    "topic_matches",
+]
 
 
 class AuthError(MqttError):
@@ -55,6 +72,7 @@ class MqttClient:
         self, host: str, port: int, *, client_id: str, username: str = "", password: str = "",
         ssl_ctx: ssl.SSLContext | None = None, keepalive: int = 30,
         connect_timeout: float = 4.0, on_message: MessageHandler | None = None,
+        on_ping: Callable[[float], None] | None = None,
     ) -> None:
         self.host, self.port = host, port
         self._user, self._pw = username, password
@@ -65,7 +83,7 @@ class MqttClient:
         self.close_reason: BaseException | None = None
         self._s = _n.MqttSession(
             client_id, keepalive=keepalive, on_message=self._deliver, on_close=self._ended,
-            ack_timeout=4.0, max_packet=MAX_PACKET, ping_tick=keepalive / 2,
+            on_ping=on_ping, ack_timeout=4.0, max_packet=MAX_PACKET, ping_tick=keepalive / 2,
             ping_idle=keepalive * 0.75, dead_after=keepalive * 1.5, name="xhub-mqtt")
 
     @property

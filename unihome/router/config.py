@@ -14,6 +14,7 @@ DEFAULT_TIMEOUT_FLOOR: dict[TransportKind, float] = {
     K.XIAOMIHUB: 0.75,
     K.GATEWAY_ROOT: 0.75,
     K.CENTRAL_MIPS: 1.0,
+    K.ESPHOME_MESH: 1.5,
     K.MIIO_LAN: 1.0,
     K.BLE: 0.5,
     K.CLOUD_MQTT: 2.0,
@@ -101,10 +102,13 @@ class RouterConfig:
     hedge_min_delay: float = 0.005
     hedge_max_delay: float = 1.0
 
-    # circuit breaker, per (transport kind, did)
+    # circuit breaker, per (stats_name, did) and transport-level burst breaker
     breaker_failures: int = 3           # consecutive failures that open the circuit
     breaker_cooldown: float = 5.0       # first open period (s)
     breaker_max_cooldown: float = 60.0  # cap after repeated failed probes
+    breaker_jitter: float | None = None # +/- fraction jitter on cooldown (None = 0.25 with monotonic clock)
+    transport_breaker_failures: int = 6 # consecutive failures across devices that trip transport burst breaker
+    rtt_stale_s: float = 300.0          # max age of transport health RTT before router ignores it
 
     # write coalescing / read & write de-dup
     coalesce_window: float = 0.005      # timer mode only: merge set_props within 5 ms

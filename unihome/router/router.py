@@ -104,13 +104,12 @@ class _OrderCheck:
     t: Transport
     br: CircuitBreaker
     st: BreakerState
+    tbr: CircuitBreaker | None
+    tst: BreakerState
     ch: str | None
     rtt: float | None
     op_ps: PathStats | None
-    was_demoted: bool
-    last_fail: float | None
-    out_len: int
-    last_out: Any
+    op_gen: int
     lat_ps: PathStats | None
     lat_samples: int
     lat_p50_idx: int
@@ -198,18 +197,21 @@ class TransportRouter:
         for t in transports:
             self.add_transport(t)
         self._breakers: dict[tuple[str, str], CircuitBreaker] = {}
+        self._transport_breakers: dict[str, CircuitBreaker] = {}
         self._path_stats: dict[tuple[str, str], PathStats] = {}
         self._name_stats: dict[str, PathStats] = {}
         self._op_stats: dict[tuple[str, str, str], PathStats] = {}    # (name, did, op)
         self._nop_stats: dict[tuple[str, str], PathStats] = {}        # (name, op)
         self._all_stats_c: dict[tuple[int, str, str, str], tuple[PathStats, PathStats, PathStats, PathStats]] = {}
         self._reads: dict[tuple[str, tuple[PropKey, ...]], asyncio.Task] = {}
+        self._read_waiters: dict[tuple[str, tuple[PropKey, ...]], int] = {}
+        self._bg_tasks: set[asyncio.Task] = set()
         self._open_batch: dict[str, _WriteBatch] = {}   # accepting writes
         self._last_batch: dict[str, _WriteBatch] = {}   # tail of the per-did chain
         self._pins: dict[str, str] = {}                 # did -> pinned path name
         self._read_count: dict[str, int] = {}           # did -> routed reads (exploration)
-        self._cloud_miss: dict[str, float] = {}         # did -> last cache-miss fall-through to cloud
-        self._push: dict[tuple[TransportKind, str], tuple[float, int]] = {}  # (kind, did) -> (last, n)
+        self._cloud_miss: dict[str, float] = {}         # did -> cloud miss hold deadline
+        self._push: dict[tuple[Any, str], tuple[float, int]] = {}  # (name | kind, did) -> (last, n)
         self._recent_events: dict[tuple[str, int, int], tuple[float, set]] = {}
         self._guards: dict[str, dict[str, _WriteGuard]] = {}         # did -> path -> guard
         # path -> token -> (t0, threshold, did, device was healthy on the path at t0)
@@ -348,14 +350,21 @@ class TransportRouter:
             self._kick(b)
         pending = [b.done for b in self._last_batch.values() if not b.done.done()]
         read_tasks = [t for t in self._reads.values() if not t.done()]
+        bg_tasks = [t for t in self._bg_tasks if not t.done()]
         self._reads.clear()
+        self._read_waiters.clear()
+        self._bg_tasks.clear()
         for rt in read_tasks:
             rt.cancel()
+        for bt in bg_tasks:
+            bt.cancel()
         try:
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
             if read_tasks:
                 await asyncio.gather(*read_tasks, return_exceptions=True)
+            if bg_tasks:
+                await asyncio.gather(*bg_tasks, return_exceptions=True)
         finally:
             for gs in self._guards.values():
                 for g in gs.values():
@@ -391,11 +400,14 @@ class TransportRouter:
             del self._all_stats_c[k]
         for kind in _ALL_KINDS:
             self._push.pop((kind, did), None)
+        for t in self._transports:
+            self._push.pop((self._names[id(t)], did), None)
         for k in [k for k in self._recent_events if k[0] == did]:
             del self._recent_events[k]
         for k in [k for k in self._confirmed if k.did == did]:
             del self._confirmed[k]
         for rk in [rk for rk in self._reads if rk[0] == did]:
+            self._read_waiters.pop(rk, None)
             task = self._reads.pop(rk)
             if not task.done():
                 task.cancel()
@@ -494,6 +506,8 @@ class TransportRouter:
         for did in evict:
             for kind in _ALL_KINDS:
                 self._push.pop((kind, did), None)
+            for t in self._transports:
+                self._push.pop((self._names[id(t)], did), None)
         for k in [k for k in self._recent_events if k[0] in evict]:
             del self._recent_events[k]
         for k in [k for k in self._confirmed if k.did in evict]:
@@ -526,15 +540,70 @@ class TransportRouter:
             self._stats_create_gen += 1
             self._all_stats_c.clear()
 
-    def _breaker(self, t: Transport, did: str) -> CircuitBreaker:
-        k = (self.name_of(t), did)
+    def _breaker(self, t: Transport, did: str, _sname: str | None = None) -> CircuitBreaker:
+        sn = _sname if _sname is not None else self.stats_name(t)
+        k = (sn, did)
         b = self._breakers.get(k)
         if b is None:
             c = self.config
-            b = CircuitBreaker(c.breaker_failures, c.breaker_cooldown, c.breaker_max_cooldown, self._clock)
+            b = CircuitBreaker(
+                c.breaker_failures, c.breaker_cooldown, c.breaker_max_cooldown,
+                self._clock, jitter=c.breaker_jitter,
+            )
             self._breakers[k] = b
             self._touch_did(did)
         return b
+
+    def _tbreaker(self, t: Transport, _sname: str | None = None) -> CircuitBreaker | None:
+        c = self.config
+        if c.transport_breaker_failures <= 0:
+            return None
+        sn = _sname if _sname is not None else self.stats_name(t)
+        b = self._transport_breakers.get(sn)
+        if b is None:
+            b = CircuitBreaker(
+                c.transport_breaker_failures, c.breaker_cooldown, c.breaker_max_cooldown,
+                self._clock, jitter=c.breaker_jitter,
+            )
+            self._transport_breakers[sn] = b
+        return b
+
+    @staticmethod
+    def _eff_state(br: CircuitBreaker, tbr: CircuitBreaker | None) -> BreakerState:
+        bs = br.state
+        if bs is BreakerState.OPEN:
+            return BreakerState.OPEN
+        if tbr is not None:
+            ts = tbr.state
+            if ts is BreakerState.OPEN:
+                return BreakerState.OPEN
+            if bs is BreakerState.HALF_OPEN or ts is BreakerState.HALF_OPEN:
+                return BreakerState.HALF_OPEN
+        return bs
+
+    def _acquire_path(self, t: Transport, did: str, _sname: str | None = None) -> tuple[bool, bool, bool]:
+        sn = _sname if _sname is not None else self.stats_name(t)
+        tbr = self._tbreaker(t, sn)
+        t_probe = False
+        if tbr is not None:
+            t_ok, t_probe = tbr.acquire_slot()
+            if not t_ok:
+                return False, False, False
+        br = self._breaker(t, did, sn)
+        d_ok, d_probe = br.acquire_slot()
+        if not d_ok:
+            if tbr is not None:
+                tbr.release(t_probe)
+            return False, False, False
+        return True, d_probe, t_probe
+
+    def _release_path(self, t: Transport, did: str, d_probe: bool, t_probe: bool,
+                      _sname: str | None = None) -> None:
+        sn = _sname if _sname is not None else self.stats_name(t)
+        self._breaker(t, did, sn).release(d_probe)
+        tbr = self._tbreaker(t, sn)
+        if tbr is not None:
+            tbr.release(t_probe)
 
     def _stats(self, name: str | Transport, did: str) -> PathStats:
         sn = name if isinstance(name, str) else self.stats_name(name)
@@ -605,6 +674,21 @@ class TransportRouter:
             return ps.p99()
         return getattr(ps, which)()
 
+    def _transport_rtt(self, t: Transport) -> float | None:
+        rtt = t.health.rtt_ms_ewma
+        if rtt is None:
+            return None
+        stale_s = self.config.rtt_stale_s
+        if stale_s > 0.0:
+            ts = getattr(t.health, "last_rtt_mono", 0.0)
+            if ts > 0.0 and (time.monotonic() - ts) > stale_s:
+                return None
+        return rtt
+
+    @staticmethod
+    def _quant_rtt(rtt: float | None) -> float | None:
+        return None if rtt is None else round(rtt, 1)
+
     def _latency(self, t: Transport, did: str, which: str = "p50", op: str | None = None,
                  _sname: str | None = None) -> float | None:
         """Measured latency (ms) of ``t`` for ``did``: the most specific window with enough
@@ -626,9 +710,7 @@ class TransportRouter:
         if ps is not None and len(ps.lat_ms) >= ms:
             return ps.p50() if which == "p50" else self._ps_pct(ps, which)
         if which == "p50":
-            rtt = t.health.rtt_ms_ewma
-            if rtt is not None:
-                return rtt
+            return self._transport_rtt(t)
         return None
 
     def _latency_src(self, t: Transport, did: str, which: str = "p50",
@@ -649,7 +731,7 @@ class TransportRouter:
         if ps is not None and len(ps.lat_ms) >= ms:
             return (ps.p50() if which == "p50" else self._ps_pct(ps, which)), "path"
         if which == "p50":
-            rtt = t.health.rtt_ms_ewma
+            rtt = self._transport_rtt(t)
             if rtt is not None:
                 return rtt, "transport_rtt"
         return None, "none"
@@ -706,7 +788,7 @@ class TransportRouter:
             if len(ps.lat_ms) >= ms:
                 return ps.p50(), ps, tuple(upper)
             upper.append(ps)
-        rtt = t.health.rtt_ms_ewma
+        rtt = self._transport_rtt(t)
         return (rtt, None, tuple(upper)) if rtt is not None else (None, None, tuple(upper))
 
     def _get_order_cached(
@@ -719,8 +801,9 @@ class TransportRouter:
             _, t0, _, _, _ = t_sorted[0]
             if not self._reaches(t0, did):
                 return (), (), ()
-            st = self._breaker(t0, did).state
-            return (t0,), ((t0, st),), (self.stats_name(t0),)
+            sn0 = self.stats_name(t0)
+            st = self._eff_state(self._breaker(t0, did, sn0), self._tbreaker(t0, sn0))
+            return (t0,), ((t0, st),), (sn0,)
 
         mask = 0
         for bit, t, tname, _, _ in t_sorted:
@@ -758,6 +841,8 @@ class TransportRouter:
             c.demote_fail_rate,
             c.demote_min_attempts,
             c.failure_memory,
+            c.transport_breaker_failures,
+            c.rtt_stale_s,
         )
         did_gen = self._did_gen.get(did, 0)
 
@@ -783,6 +868,9 @@ class TransportRouter:
                         if ck.br.state is not ck.st:
                             valid = False
                             break
+                        if ck.tbr is not None and ck.tbr.state is not ck.tst:
+                            valid = False
+                            break
                         try:
                             ch = getattr(ck.t, "channel", None)
                         except Exception:
@@ -790,23 +878,14 @@ class TransportRouter:
                         if (ch if isinstance(ch, str) and ch else None) != ck.ch:
                             valid = False
                             break
-                        if ck.t.health.rtt_ms_ewma != ck.rtt:
+                        ops = ck.op_ps
+                        if ops is not None and ops.gen != ck.op_gen:
                             valid = False
                             break
-                        ops = ck.op_ps
-                        if ops is not None:
-                            if ck.was_demoted or ck.last_fail is not None:
-                                if (
-                                    ops.last_fail != ck.last_fail
-                                    or len(ops.outcomes) != ck.out_len
-                                    or (ops.outcomes[-1] if ops.outcomes else None) != ck.last_out
-                                ):
-                                    valid = False
-                                    break
-                            elif ops.last_fail is not None:
+                        if lat_matters:
+                            if ck.lat_ps is None and self._quant_rtt(self._transport_rtt(ck.t)) != ck.rtt:
                                 valid = False
                                 break
-                        if lat_matters:
                             for ups in ck.upper_ps:
                                 if len(ups.lat_ms) >= min_samples:
                                     valid = False
@@ -855,20 +934,21 @@ class TransportRouter:
         c = self.config
         if now is None:
             now = self._clock()
-        reach_meta: list[tuple[Transport, str, bool, TransportKind, CircuitBreaker, BreakerState, str | None, str]] = []
+        reach_meta: list[tuple[Transport, str, bool, TransportKind, CircuitBreaker, BreakerState, CircuitBreaker | None, BreakerState, str | None, str]] = []
         sts: dict[int, BreakerState] = {}
         snames: dict[int, str] = {}
         for bit, t, tname, cloud, kind in t_sorted:
             if not (mask & bit):
                 continue
             tid = id(t)
-            br = self._breaker(t, did)
-            st = br.state
             ch = self.channel_of(t)
             sname = f"{tname}@{ch}" if ch is not None else tname
+            br = self._breaker(t, did, sname)
+            tbr = self._tbreaker(t, sname)
+            st = self._eff_state(br, tbr)
             sts[tid] = st
             snames[tid] = sname
-            reach_meta.append((t, tname, cloud, kind, br, st, ch, sname))
+            reach_meta.append((t, tname, cloud, kind, br, st, tbr, tbr.state if tbr is not None else BreakerState.CLOSED, ch, sname))
 
         pin = self._pins.get(did)
         pinned: list[Transport] = []
@@ -892,11 +972,10 @@ class TransportRouter:
         valid_until = _INF
 
         op_ps_map: dict[int, PathStats | None] = {}
-        demoted_map: dict[int, bool] = {}
         push_exp_map: dict[int, bool | None] = {}
         lat_info_map: dict[int, tuple[float | None, PathStats | None, tuple[PathStats, ...]]] = {}
 
-        for t, tname, cloud, kind, _br, st, _ch, sname in reach_meta:
+        for t, tname, cloud, _kind, _br, st, _tbr, _tst, _ch, sname in reach_meta:
             tid = id(t)
             ops = self._op_stats.get((sname, did, op))
             op_ps_map[tid] = ops
@@ -907,12 +986,11 @@ class TransportRouter:
                     valid_until = exp_fail
                 fr = ops.fail_rate(now, fail_mem, demote_min)
                 is_dem = fr is not None and fr >= demote_rate
-            demoted_map[tid] = is_dem
 
             push_exp: bool | None = None
             is_pf = False
             if is_read and prefer_push and st is BreakerState.CLOSED:
-                seen = self._push.get((kind, did))
+                seen = self._get_push(t, did, tname)
                 if seen is not None and now - seen[0] <= push_fresh_s:
                     exp_push = seen[0] + push_fresh_s
                     if exp_push < valid_until:
@@ -1041,7 +1119,7 @@ class TransportRouter:
                         bounds[pid] = (max(prev_b[0], lo), min(prev_b[1], hi), False)
 
             checks: list[_OrderCheck] = []
-            for t, _tname, _cloud, _kind, br, st, ch, _sname in reach_meta:
+            for t, _tname, _cloud, _kind, br, _st, tbr, tst, ch, _sname in reach_meta:
                 tid = id(t)
                 ops = op_ps_map[tid]
                 linfo = lat_info_map.get(tid)
@@ -1059,14 +1137,13 @@ class TransportRouter:
                     _OrderCheck(
                         t=t,
                         br=br,
-                        st=st,
+                        st=br.state,
+                        tbr=tbr,
+                        tst=tst,
                         ch=ch,
-                        rtt=t.health.rtt_ms_ewma,
+                        rtt=self._quant_rtt(self._transport_rtt(t)) if (lat_matters and lps_used is None) else None,
                         op_ps=ops,
-                        was_demoted=demoted_map[tid],
-                        last_fail=ops.last_fail if ops is not None else None,
-                        out_len=len(ops.outcomes) if ops is not None else 0,
-                        last_out=(ops.outcomes[-1] if ops is not None and ops.outcomes else None),
+                        op_gen=ops.gen if ops is not None else 0,
                         lat_ps=lps_used,
                         lat_samples=l_samples,
                         lat_p50_idx=l_idx,
@@ -1111,7 +1188,8 @@ class TransportRouter:
             t0 = transports[0]
             if not self._reaches(t0, did):
                 return []
-            _ = self._breaker(t0, did).state
+            sn0 = self.stats_name(t0)
+            _ = self._eff_state(self._breaker(t0, did, sn0), self._tbreaker(t0, sn0))
             return [t0]
         cands, _, _ = self._get_order_cached(did, op)
         return list(cands)
@@ -1135,9 +1213,10 @@ class TransportRouter:
         snames: dict[int, str] = {}
         for t, tname, _cloud in reach:
             tid = id(t)
-            sts[tid] = self._breaker(t, did).state
             ch = self.channel_of(t)
-            snames[tid] = f"{tname}@{ch}" if ch is not None else tname
+            sn = f"{tname}@{ch}" if ch is not None else tname
+            snames[tid] = sn
+            sts[tid] = self._eff_state(self._breaker(t, did, sn), self._tbreaker(t, sn))
         pin = self._pins.get(did)
         pinned: list[Transport] = []
         local_pushy: list[Transport] = []
@@ -1206,7 +1285,7 @@ class TransportRouter:
         return [(t, sts[id(t)]) for t in out]
 
     def _stall_state(self, t: Transport) -> tuple[bool, set[str]]:
-        name = self.name_of(t)
+        name = self.stats_name(t)
         memo = self._stall_memo
         if memo is not None:
             hit = memo.get(name)
@@ -1313,11 +1392,16 @@ class TransportRouter:
         self._append_by_latency(out, group, did, op, sts, None, why)
         return out
 
+    def _get_push(self, t: Transport, did: str, _name: str | None = None) -> tuple[float, int] | None:
+        n = _name if _name is not None else self._names[id(t)]
+        hit = self._push.get((n, did))
+        return hit if hit is not None else self._push.get((t.kind, did))
+
     def _push_fresh(self, t: Transport, did: str) -> bool:
         c = self.config
         if not c.prefer_push_reads:
             return False
-        seen = self._push.get((t.kind, did))
+        seen = self._get_push(t, did)
         if seen is None or self._clock() - seen[0] > c.push_fresh_s:
             return False
         return self._is_push_for(t, did)
@@ -1401,14 +1485,15 @@ class TransportRouter:
         if c.explore_skip_push_p50_ms > 0 and cands:
             primary = cands[0]
             if not is_cloud(primary.kind):
-                br = self._breaker(primary, did)
+                sn_prim = self.stats_name(primary)
+                br = self._breaker(primary, did, sn_prim)
                 if (
-                    br.state is BreakerState.CLOSED
+                    self._eff_state(br, self._tbreaker(primary, sn_prim)) is BreakerState.CLOSED
                     and br.consecutive_failures == 0
                     and not self._demoted(primary, did, "read")
                     and self._push_fresh(primary, did)
                 ):
-                    ps_prim = self._op_stats.get((self.stats_name(primary), did, "read"))
+                    ps_prim = self._op_stats.get((sn_prim, did, "read"))
                     no_recent_err = (
                         ps_prim is None
                         or ps_prim.last_fail is None
@@ -1420,7 +1505,7 @@ class TransportRouter:
                         higher_stale = any(
                             not is_cloud(t.kind)
                             and self._priority(t) < prim_prio
-                            and self._breaker(t, did).state is not BreakerState.OPEN
+                            and self._eff_state(self._breaker(t, did), self._tbreaker(t)) is not BreakerState.OPEN
                             and not self._demoted(t, did, "read")
                             and (
                                 (ps_t := self._op_stats.get((self.stats_name(t), did, "read"))) is None
@@ -1432,11 +1517,12 @@ class TransportRouter:
                         if not higher_stale:
                             return cands
         for i, t in enumerate(cands[1:], 1):
-            br_t = self._breaker(t, did)
-            st_t = br_t.state
+            sn_t = self.stats_name(t)
+            br_t = self._breaker(t, did, sn_t)
+            st_t = self._eff_state(br_t, self._tbreaker(t, sn_t))
             if is_cloud(t.kind) or st_t is BreakerState.OPEN or self._demoted(t, did, "read"):
                 continue
-            ps = self._op_stats.get((self.stats_name(t), did, "read"))
+            ps = self._op_stats.get((sn_t, did, "read"))
             if (
                 st_t is BreakerState.HALF_OPEN
                 or ps is None
@@ -1449,12 +1535,15 @@ class TransportRouter:
         return cands
 
     def _has_tail(self, t: Transport, did: str) -> bool:
-        """False only when ``t``'s reads for ``did`` are measured and their p99 is within
-        ``hedge_tail_ratio`` x p50 or within the hedge delay (a hedge could not fire)."""
+        """False only when ``t``'s reads for ``did`` (or path-wide reads) are measured and
+        their p99 is within ``hedge_tail_ratio`` x p50 or within the hedge delay."""
         c = self.config
         if c.hedge_tail_ratio <= 0:
             return True
-        ps = self._op_stats.get((self.stats_name(t), did, "read"))
+        sname = self.stats_name(t)
+        ps = self._op_stats.get((sname, did, "read"))
+        if ps is None or ps.samples < c.timeout_min_samples:
+            ps = self._nop_stats.get((sname, "read"))
         if ps is None or ps.samples < c.timeout_min_samples:
             return True
         p50, p99 = ps.p50() or 0.0, ps.p99() or 0.0
@@ -1531,13 +1620,17 @@ class TransportRouter:
 
     async def _attempt(self, t: Transport, did: str, fn: Callable[[Transport], Awaitable[T]],
                        op: str = "read", timeout: float | None | str = "cap",
-                       *, _sname: str | None = None, _th: Any = _UNSET) -> T:
+                       *, _sname: str | None = None, _th: Any = _UNSET,
+                       _is_probe: bool = True, _t_probe: bool = False,
+                       _released: list[bool] | None = None) -> T:
         self._touch_did(did)
-        br = self._breaker(t, did)
         if timeout == "cap":
             timeout = self.config.timeout_for(t.kind)
         sname = _sname if _sname is not None else self.stats_name(t)
         name = self._names[id(t)]
+        br = self._breaker(t, did, sname)
+        tbr = self._tbreaker(t, sname)
+        inflight_key = sname
         t0 = self._clock()
         th = self._stall_threshold(t, did, op, sname) if _th is _UNSET else _th
         tok = 0
@@ -1547,7 +1640,7 @@ class TransportRouter:
             healthy = br.state is BreakerState.CLOSED and br.consecutive_failures == 0
             self._seq += 1
             tok = self._seq
-            self._inflight.setdefault(name, {})[tok] = (t0, th, did, healthy)
+            self._inflight.setdefault(inflight_key, {})[tok] = (t0, th, did, healthy)
             dl = t0 + th
             if dl < self._inflight_min_deadline:
                 self._inflight_min_deadline = dl
@@ -1560,16 +1653,26 @@ class TransportRouter:
         except (NotSupported, DeviceOffline):
             # no verdict on the path: it cannot serve this device (unsupported, or the device
             # is offline). Neither failure rate, circuit nor demotion may see it.
-            br.release()
+            if _released is None or not _released[0]:
+                if _released is not None:
+                    _released[0] = True
+                br.release(_is_probe)
+                if tbr is not None:
+                    tbr.release(_t_probe)
             self._bump(t, did, "unsupported", op=op)
             raise
         except asyncio.CancelledError:
-            br.release()
+            if _released is None or not _released[0]:
+                if _released is not None:
+                    _released[0] = True
+                br.release(_is_probe)
+                if tbr is not None:
+                    tbr.release(_t_probe)
             raise
         except TimeoutError as e:
-            self._failed(t, did, op, br, "timeout", sname)
+            self._failed(t, did, op, br, "timeout", sname, tbr=tbr)
             if th is not None:                       # cut at (or past) its threshold
-                marks = self._stall.setdefault(name, {})
+                marks = self._stall.setdefault(inflight_key, {})
                 marks[did] = (self._clock(), healthy)
                 self._bump_did(did)
                 if len(marks) > 4096:
@@ -1579,40 +1682,43 @@ class TransportRouter:
                         del marks[d_old]
             raise _AttemptTimeout(f"{name} timed out") from e
         except TransportError:
-            self._failed(t, did, op, br, "error", sname)
+            self._failed(t, did, op, br, "error", sname, tbr=tbr)
             raise
         except Exception as e:
-            self._failed(t, did, op, br, "error", sname)
+            self._failed(t, did, op, br, "error", sname, tbr=tbr)
             _LOG.warning("unexpected %s from %s", type(e).__name__, name)
             raise TransportError(f"{name}: {type(e).__name__}") from e
         finally:
             if tok:
-                fl = self._inflight.get(name)
+                fl = self._inflight.get(inflight_key)
                 if fl is not None:
                     fl.pop(tok, None)
                     if not fl:
-                        del self._inflight[name]
+                        del self._inflight[inflight_key]
                         if not self._inflight:
                             self._inflight_min_deadline = _INF
         now = self._clock()
         ms = (now - t0) * 1000.0
         pop_rtt = self._pop_rtt_fns.get(id(t))
+        wire_ms: float | None = None
         if pop_rtt is not None:
             wire_ms = pop_rtt(did)
             if wire_ms is not None:
                 ms = wire_ms
         recovered = br.state is not BreakerState.CLOSED
         br.record_success()
+        if tbr is not None:
+            tbr.record_success()
         if recovered:
             self._clear_demotion(t, did)
             self._bump_did(did)
         if self._stall:
-            marks = self._stall.get(name)
+            marks = self._stall.get(inflight_key)
             if marks:
                 marks.pop(did, None)
                 self._bump_did(did)
                 if not marks:
-                    del self._stall[name]
+                    del self._stall[inflight_key]
                 else:
                     for d_rem, (ts_rem, ok_rem) in marks.items():
                         if ok_rem:
@@ -1620,11 +1726,21 @@ class TransportRouter:
         if self._guards:
             g = self._guards.get(did, {}).get(name)
             if g is not None:
-                if op in ("read", "get_props") and isinstance(res, Iterable):
-                    for pv in res:
-                        if isinstance(pv, PropValue) and pv.code == 0:
-                            self._guard_seen(pv, seen_at=t0)
-                self._end_guard(g)                 # the cut path answers again
+                is_cache_hit = (
+                    op in ("read", "get_props")
+                    and self._is_push_for(t, did)
+                    and (
+                        wire_ms is None
+                        if pop_rtt is not None
+                        else t.kind in (TransportKind.XIAOMIHUB, TransportKind.GATEWAY_ROOT, TransportKind.BLE)
+                    )
+                )
+                if not is_cache_hit:
+                    if op in ("read", "get_props") and isinstance(res, Iterable):
+                        for pv in res:
+                            if isinstance(pv, PropValue) and pv.code == 0:
+                                self._guard_seen(pv, seen_at=t0)
+                    self._end_guard(g)                 # live wire op answers again
         sname = self._end_name(t, sname)
         cached_stats = self._all_stats_c.get((id(t), did, op, sname))
         if cached_stats is not None:
@@ -1632,14 +1748,14 @@ class TransportRouter:
         else:
             s_path, s_name, s_op, s_nop = self._all_stats(t, did, op, sname)
         s_path.ok += 1
-        s_path.add_latency(ms)
+        s_path.add_latency(ms, now)
         s_name.ok += 1
-        s_name.add_latency(ms)
+        s_name.add_latency(ms, now)
         s_op.ok += 1
-        s_op.add_latency(ms)
+        s_op.add_latency(ms, now)
         s_op.add_outcome(True, now)
         s_nop.ok += 1
-        s_nop.add_latency(ms)
+        s_nop.add_latency(ms, now)
         return res
 
     def _clear_demotion(self, t: Transport, did: str) -> None:
@@ -1649,6 +1765,7 @@ class TransportRouter:
             if d == did and (sn == prefix or sn.startswith(prefix + "@")):
                 ps.outcomes.clear()
                 ps.last_fail = None
+                ps.gen += 1
         self._bump_did(did)
 
     def _end_name(self, t: Transport, start: str) -> str:
@@ -1657,14 +1774,21 @@ class TransportRouter:
         return self.stats_name(t) if self.channel_of(t) is not None else start
 
     def _failed(self, t: Transport, did: str, op: str, br: CircuitBreaker, counter: str,
-                start: str | None = None) -> None:
+                start: str | None = None, *, tbr: CircuitBreaker | None = None) -> None:
         br.record_failure()
+        if tbr is not None:
+            tbr.record_failure()
         self._bump_did(did)
         sname = self._end_name(t, start or self.stats_name(t))
         s_path, s_name, s_op, s_nop = self._all_stats(t, did, op, sname)
         for s in (s_path, s_name, s_op, s_nop):
             setattr(s, counter, getattr(s, counter) + 1)
         s_op.add_outcome(False, self._clock())
+
+    def _retrieve_bg(self, task: asyncio.Task) -> None:
+        self._bg_tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
 
     # ------------------------------------------------------------ routing loop
     async def _route(
@@ -1712,11 +1836,12 @@ class TransportRouter:
                 idx_used = qi
                 t = cands[qi]
                 qi += 1
-                if not self._breaker(t, did).acquire():
+                sname = snames_t[idx_used] if use_snames else self.stats_name(t)
+                ok_acq, d_probe, t_probe = self._acquire_path(t, did, sname)
+                if not ok_acq:
                     skipped += 1
                     self._bump(t, did, "skipped_open", op=kind_op)
                     continue
-                sname = snames_t[idx_used] if use_snames else self.stats_name(t)
                 try:
                     adaptive = self._adaptive(t, did, kind_op, sname)
                     if adaptive is None:
@@ -1727,11 +1852,15 @@ class TransportRouter:
                         th = adaptive if cap is None else min(adaptive, cap)
                         has_next = False
                         for j in range(qi, n_cands):
-                            if self._breaker(cands[j], did).state is not BreakerState.OPEN:
+                            cj = cands[j]
+                            if self._eff_state(self._breaker(cj, did), self._tbreaker(cj)) is not BreakerState.OPEN:
                                 has_next = True
                                 break
                         to = th if has_next else cap
-                    return await self._attempt(t, did, fn, kind_op, to, _sname=sname, _th=th), t
+                    return await self._attempt(
+                        t, did, fn, kind_op, to, _sname=sname, _th=th,
+                        _is_probe=d_probe, _t_probe=t_probe,
+                    ), t
                 except asyncio.CancelledError:
                     self._bump(t, did, "cancelled", op=kind_op)
                     raise
@@ -1748,75 +1877,111 @@ class TransportRouter:
                         break
             return self._route_failed(op, did, errors_fast or [], skipped, timeout_failover=timeout_failover)
 
-        qi = 0
+        remaining = list(cands)
         errors: list[tuple[Transport, BaseException]] = []
         unsupported = 0
         skipped = 0
 
-        def next_path() -> Transport | None:
-            nonlocal qi, skipped
-            while qi < n_cands:
-                t = cands[qi]
-                qi += 1
-                if self._breaker(t, did).acquire():
-                    return t
+        def next_path() -> tuple[Transport, bool, bool, str] | None:
+            nonlocal skipped
+            while remaining:
+                t = remaining.pop(0)
+                sname = self.stats_name(t)
+                ok_acq, d_probe, t_probe = self._acquire_path(t, did, sname)
+                if ok_acq:
+                    return t, d_probe, t_probe, sname
                 skipped += 1
                 self._bump(t, did, "skipped_open", op=kind_op)
             return None
 
+        def peek_hedge() -> Transport | None:
+            for cand in remaining:
+                if (
+                    self._may_hedge(cand)
+                    and self._eff_state(self._breaker(cand, did), self._tbreaker(cand)) is not BreakerState.OPEN
+                ):
+                    return cand
+            return None
+
+        def pop_hedge() -> tuple[Transport, bool, bool, str] | None:
+            nonlocal skipped
+            i = 0
+            while i < len(remaining):
+                cand = remaining[i]
+                if not self._may_hedge(cand):
+                    i += 1
+                    continue
+                remaining.pop(i)
+                sname = self.stats_name(cand)
+                ok_acq, d_probe, t_probe = self._acquire_path(cand, did, sname)
+                if ok_acq:
+                    return cand, d_probe, t_probe, sname
+                skipped += 1
+                self._bump(cand, did, "skipped_open", op=kind_op)
+            return None
+
         def has_usable_next() -> bool:
-            for j in range(qi, n_cands):
-                if self._breaker(cands[j], did).state is not BreakerState.OPEN:
-                    return True
-            return False
+            return any(
+                self._eff_state(self._breaker(r, did), self._tbreaker(r)) is not BreakerState.OPEN
+                for r in remaining
+            )
 
-        running: dict[asyncio.Task, tuple[Transport, bool, list[bool]]] = {}
+        running: dict[asyncio.Task, tuple[Transport, bool, list[bool], bool, bool, list[bool], float, str]] = {}
 
-        def launch(t: Transport, is_hedge: bool) -> None:
-            sname = self.stats_name(t)
+        def launch(t: Transport, is_hedge: bool, d_probe: bool, t_probe: bool, sname: str) -> None:
             to, th = self._timeout_and_th(t, did, kind_op, has_usable_next(), sname)
             started = [False]
+            released = [False]
+            launch_t0 = self._clock()
 
             async def _run_attempt() -> T:
                 started[0] = True
-                return await self._attempt(t, did, fn, kind_op, to, _sname=sname, _th=th)
+                return await self._attempt(
+                    t, did, fn, kind_op, to, _sname=sname, _th=th,
+                    _is_probe=d_probe, _t_probe=t_probe, _released=released,
+                )
 
             task = asyncio.ensure_future(_run_attempt())
-            running[task] = (t, is_hedge, started)
+            running[task] = (t, is_hedge, started, d_probe, t_probe, released, launch_t0, sname)
 
         first = next_path()
+        cur_has_tail = False
         if first is not None:
-            launch(first, False)
+            cur_has_tail = self._has_tail(first[0], did)
+            launch(first[0], False, first[1], first[2], first[3])
+        winner_found = False
         try:
             while running:
                 done: set[asyncio.Task]
-                if (
-                    hedge
-                    and len(running) == 1
-                    and qi < n_cands
-                    and self._may_hedge(cands[qi])
-                    and self._breaker(cands[qi], did).state is not BreakerState.OPEN
-                ):
-                    (only_t, _, _), = running.values()
+                if hedge and len(running) == 1 and cur_has_tail and peek_hedge() is not None:
+                    (only_t, _, _, _, _, _, _, _), = running.values()
                     done, _ = await asyncio.wait(running, timeout=self._hedge_delay(only_t, did, kind_op),
                                                  return_when=asyncio.FIRST_COMPLETED)
                     if not done:
-                        h = next_path()
-                        if h is not None:
+                        hp = pop_hedge()
+                        if hp is not None:
+                            h, d_p, t_p, h_sname = hp
                             self._bump(h, did, "hedged", op=kind_op)
-                            launch(h, True)
+                            launch(h, True, d_p, t_p, h_sname)
                         continue
                 else:
                     done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
                 stop_failover = False
                 for task in done:
-                    t, is_hedge, _ = running.pop(task)
+                    t, is_hedge, _, _, _, _, _, _ = running.pop(task)
                     if task.cancelled():
                         continue
                     exc = task.exception()
                     if exc is None:
+                        winner_found = True
                         if is_hedge:
                             self._bump(t, did, "hedge_wins", op=kind_op)
+                            now_win = self._clock()
+                            for lt, l_is_hedge, _, _, _, _, l_t0, l_sname in running.values():
+                                if not l_is_hedge:
+                                    lose_ms = max(0.0, (now_win - l_t0) * 1000.0)
+                                    for st_obj in self._all_stats(lt, did, kind_op, l_sname):
+                                        st_obj.add_latency(lose_ms, now_win)
                         return task.result(), t
                     if isinstance(exc, NotSupported):
                         unsupported += 1
@@ -1830,21 +1995,28 @@ class TransportRouter:
                 if not running and not stop_failover:
                     nxt = next_path()
                     if nxt is not None:
-                        launch(nxt, False)
+                        cur_has_tail = self._has_tail(nxt[0], did)
+                        launch(nxt[0], False, nxt[1], nxt[2], nxt[3])
         finally:
             to_wait: list[asyncio.Task] = []
-            for task, (t, _, started) in running.items():
+            for task, (t, _, _, d_p, t_p, released, _, l_sname) in running.items():
                 if not task.done():
+                    if not released[0]:
+                        released[0] = True
+                        self._release_path(t, did, d_p, t_p, l_sname)
                     task.cancel()
                     to_wait.append(task)
-                    if not started[0]:
-                        # Cancelled before _attempt entered its try-block; release half-open probe slot.
-                        self._breaker(t, did).release()
                     self._bump(t, did, "cancelled", op=kind_op)
                 elif not task.cancelled():
                     task.exception()
             if to_wait:
-                await asyncio.gather(*to_wait, return_exceptions=True)
+                if winner_found:
+                    for ltask in to_wait:
+                        if len(self._bg_tasks) < 512:
+                            self._bg_tasks.add(ltask)
+                        ltask.add_done_callback(self._retrieve_bg)
+                else:
+                    await asyncio.gather(*to_wait, return_exceptions=True)
 
         return self._route_failed(op, did, errors, skipped, timeout_failover=timeout_failover)
 
@@ -1909,17 +2081,12 @@ class TransportRouter:
         return [_clone_pv(got[k]) for k in keys]
 
     def _cloud_miss_held(self, did: str) -> bool:
-        """True when a cache-miss fall-through already went to the cloud for ``did`` within
-        ``cloud_miss_gap_s``; otherwise stamps now and lets this one go."""
+        """True when a cache-miss fall-through is inside its hold/backoff window."""
         gap = self.config.cloud_miss_gap_s
         if gap <= 0:
             return False
-        now = self._clock()
-        last = self._cloud_miss.get(did)
-        if last is not None and now - last < gap:
-            return True
-        self._cloud_miss[did] = now
-        return False
+        until = self._cloud_miss.get(did)
+        return until is not None and self._clock() < until
 
     def read_batch_size(self, did: str, default: int) -> int:
         """Keys per ``get_props`` call for a full read of ``did``: the first path's own
@@ -1942,10 +2109,23 @@ class TransportRouter:
             def _done(t: asyncio.Task, rk=rk) -> None:
                 if self._reads.get(rk) is t:
                     del self._reads[rk]
+                self._read_waiters.pop(rk, None)
                 if not t.cancelled():
                     t.exception()  # mark retrieved
             task.add_done_callback(_done)
-        res = await asyncio.shield(task)
+        self._read_waiters[rk] = self._read_waiters.get(rk, 0) + 1
+        try:
+            res = await asyncio.shield(task)
+        finally:
+            left = self._read_waiters.get(rk, 0) - 1
+            if left > 0:
+                self._read_waiters[rk] = left
+            else:
+                self._read_waiters.pop(rk, None)
+                if self._reads.get(rk) is task:
+                    del self._reads[rk]
+                if not task.done():
+                    task.cancel()
         return [_clone_pv(pv) for pv in res]
 
     async def _read(self, did: str, keys: list[PropKey]) -> list[PropValue]:
@@ -1963,24 +2143,35 @@ class TransportRouter:
             for i, nxt in enumerate(rest):
                 if not missing:
                     break
-                if not self._breaker(nxt, did).acquire():
+                sn_nxt = self.stats_name(nxt)
+                ok_acq, d_probe, t_probe = self._acquire_path(nxt, did, sn_nxt)
+                if not ok_acq:
                     self._bump(nxt, did, "skipped_open", op="read")
                     continue
-                if is_cloud(nxt.kind) and not is_cloud(t.kind) and self._cloud_miss_held(did):
-                    self._breaker(nxt, did).release()
+                cloud_miss_probe = is_cloud(nxt.kind) and not is_cloud(t.kind)
+                if cloud_miss_probe and self._cloud_miss_held(did):
+                    self._release_path(nxt, did, d_probe, t_probe, sn_nxt)
                     continue            # the local path answered; the cloud was asked lately
-                has_more = any(self._breaker(r, did).state is not BreakerState.OPEN for r in rest[i + 1:])
+                has_more = any(
+                    self._eff_state(self._breaker(r, did), self._tbreaker(r)) is not BreakerState.OPEN
+                    for r in rest[i + 1:]
+                )
                 to = self.attempt_timeout(nxt, did, "read", has_more)
                 try:
                     sub_res = await self._attempt(
                         nxt, did, lambda tr, ks=list(missing): tr.get_props(ks), "read", to,
+                        _sname=sn_nxt, _is_probe=d_probe, _t_probe=t_probe,
                     )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    if cloud_miss_probe and self.config.cloud_miss_gap_s > 0:
+                        self._cloud_miss[did] = self._clock() + min(15.0, self.config.cloud_miss_gap_s)
                     _LOG.debug("cache-miss fallthrough %s via %s failed: %s",
                                did, self.name_of(nxt), type(exc).__name__)
                     continue
+                if cloud_miss_probe and self.config.cloud_miss_gap_s > 0:
+                    self._cloud_miss[did] = self._clock() + self.config.cloud_miss_gap_s
                 for pv in _align(missing, sub_res, nxt.kind):
                     if pv.code == 0 or by_key[pv.key].code == _ERR_NO_VALUE:
                         by_key[pv.key] = pv
@@ -2215,11 +2406,16 @@ class TransportRouter:
         skipped = 0
 
         def has_usable_next() -> bool:
-            return any(self._breaker(q, did).state is not BreakerState.OPEN for q in queue)
+            return any(
+                self._eff_state(self._breaker(q, did), self._tbreaker(q)) is not BreakerState.OPEN
+                for q in queue
+            )
 
         while queue and pending:
             t = queue.pop(0)
-            if not self._breaker(t, did).acquire():
+            sn_t = self.stats_name(t)
+            ok_acq, d_probe, t_probe = self._acquire_path(t, did, sn_t)
+            if not ok_acq:
                 skipped += 1
                 self._bump(t, did, "skipped_open", op="write")
                 continue
@@ -2261,7 +2457,10 @@ class TransportRouter:
 
             try:
                 to = self.attempt_timeout(t, did, "write", has_usable_next())
-                res = await self._attempt(t, did, _attempt_write, "write", to)
+                res = await self._attempt(
+                    t, did, _attempt_write, "write", to,
+                    _sname=sn_t, _is_probe=d_probe, _t_probe=t_probe,
+                )
             except asyncio.CancelledError:
                 self._bump(t, did, "cancelled", op="write")
                 raise
@@ -2457,28 +2656,56 @@ class TransportRouter:
                 continue
             if origin is not None and not self._matches_origin(t, origin):
                 continue
+            sn = self.stats_name(t)
+            base_n = self._names[id(t)]
             if online:
-                br = self._breakers.get((self._names[id(t)], did))
-                if br is not None:
-                    recovered = br.state is not BreakerState.CLOSED
-                    br.record_success()
-                    if recovered:
-                        self._clear_demotion(t, did)
-                        self._bump_did(did)
+                tbr = self._transport_breakers.get(sn)
+                if tbr is not None:
+                    tbr.record_success()
+                recovered_any = False
+                for (bn, bd), br in list(self._breakers.items()):
+                    if bd == did and (bn == base_n or bn.startswith(base_n + "@")):
+                        if br.state is not BreakerState.CLOSED:
+                            recovered_any = True
+                        br.record_success()
+                if recovered_any:
+                    self._clear_demotion(t, did)
+                    self._bump_did(did)
             else:
-                self._breaker(t, did).force_open()
+                self._breaker(t, did, sn).force_open()
                 self._bump_did(did)
 
-    def _seen_push(self, kind: Any, did: Any) -> float | None:
+    def _seen_push(self, kind: Any, did: Any, *, origin: Any = None) -> float | None:
         if (type(kind) is not TransportKind and not isinstance(kind, TransportKind)) or type(did) is not str:
             return None
         if not self._is_push_source_for(kind, did):
             return None                      # e.g. a miio poller publishing what it read
         now = self._clock()
-        k = (kind, did)
-        prev = self._push.get(k)
-        self._push[k] = (now, (prev[1] if prev else 0) + 1)
-        if prev is None or now - prev[0] > self.config.push_fresh_s:
+        targets: list[Any] = [kind]
+        matched_names: list[str] = []
+        fallback_names: list[str] = []
+        for t in self._transports:
+            if t.kind != kind:
+                continue
+            if origin is not None:
+                if self._matches_origin(t, origin):
+                    matched_names.append(self._names[id(t)])
+            elif self._reaches(t, did) and self._is_push_for(t, did):
+                matched_names.append(self._names[id(t)])
+            elif self._is_push(t):
+                fallback_names.append(self._names[id(t)])
+        if matched_names:
+            targets.extend(matched_names)
+        elif fallback_names:
+            targets.extend(fallback_names)
+        bumped = False
+        for key_src in targets:
+            k = (key_src, did)
+            prev = self._push.get(k)
+            self._push[k] = (now, (prev[1] if prev else 0) + 1)
+            if prev is None or now - prev[0] > self.config.push_fresh_s:
+                bumped = True
+        if bumped:
             self._bump_did(did)
         if self._reads:
             for rk in [rk for rk in self._reads if rk[0] == did]:
@@ -2499,7 +2726,8 @@ class TransportRouter:
     def _on_prop(self, pv: Any) -> None:
         if type(pv) is PropValue or isinstance(pv, PropValue):
             src = pv.source
-            pushed_at = self._seen_push(src, pv.key.did) if src is not None else None
+            origin = getattr(pv, "origin", None)
+            pushed_at = self._seen_push(src, pv.key.did, origin=origin) if src is not None else None
             if pv.code == 0:
                 if self._guards:
                     self._guard_seen(pv)
@@ -2509,7 +2737,7 @@ class TransportRouter:
     def _on_event(self, ev: Any) -> None:
         if not isinstance(ev, Event):
             return
-        now = self._seen_push(ev.source, ev.did)
+        now = self._seen_push(ev.source, ev.did, origin=getattr(ev, "origin", None))
         if now is None:
             return
         # lateness of this path against the first path that delivered the same event
@@ -2542,10 +2770,14 @@ class TransportRouter:
     def path_summary(self, t: Transport, did: str, name: str | None = None) -> tuple[float | None, bool]:
         """Fast ``(p50_ms, is_circuit_open)`` lookup for one transport on ``did`` without building
         full per-op snapshots."""
-        n = name if name is not None else self._names[id(t)]
-        ps = self._path_stats.get((self.stats_name(t), did))
-        br = self._breakers.get((n, did))
-        return (ps.p50() if ps is not None else None), (br is not None and br.state is BreakerState.OPEN)
+        sname = self.stats_name(t)
+        ps = self._path_stats.get((sname, did))
+        br = self._breakers.get((sname, did))
+        tbr = self._transport_breakers.get(sname)
+        is_open = (br is not None and br.state is BreakerState.OPEN) or (
+            tbr is not None and tbr.state is BreakerState.OPEN
+        )
+        return (ps.p50() if ps is not None else None), is_open
 
     def _event_sources(self, did: str, now: float) -> list[dict[str, Any]]:
         if not self._push:
@@ -2575,13 +2807,14 @@ class TransportRouter:
         if custom_explain:
             cands = self.candidates(did)
             best = cands[0] if cands else None
-            ps = self._path_stats.get((self.stats_name(best), did)) if best else None
-            br = self._breakers.get((self.name_of(best), did)) if best else None
+            sname_b = self.stats_name(best) if best else None
+            ps = self._path_stats.get((sname_b, did)) if sname_b else None
+            br = self._breakers.get((sname_b, did)) if sname_b else None
             row = {
                 "path": self.name_of(best) if best else None,
                 "kind": best.kind.value if best else None,
                 "channel": self.channel_of(best) if best else None,
-                "p50_ms": ps.p50() if ps else (best.health.rtt_ms_ewma if best else None),
+                "p50_ms": ps.p50() if ps else (self._transport_rtt(best) if best else None),
                 "p95_ms": ps.p95() if ps else None,
                 "circuit": (br.state.value if br else BreakerState.CLOSED.value) if best else None,
                 "fallbacks": [self.name_of(t) for t in cands[1:]],
@@ -2596,13 +2829,14 @@ class TransportRouter:
         read_order = self._order(did, "read", read_why)
         best = read_order[0][0] if read_order else None
         best_name = self._names[id(best)] if best is not None else None
-        ps = self._path_stats.get((self.stats_name(best), did)) if best is not None else None
-        br = self._breakers.get((best_name, did)) if best_name is not None else None
+        best_sname = self.stats_name(best) if best is not None else None
+        ps = self._path_stats.get((best_sname, did)) if best_sname is not None else None
+        br = self._breakers.get((best_sname, did)) if best_sname is not None else None
         row = {
             "path": best_name,
             "kind": best.kind.value if best is not None else None,
             "channel": self.channel_of(best) if best is not None else None,
-            "p50_ms": ps.p50() if ps is not None else (best.health.rtt_ms_ewma if best is not None else None),
+            "p50_ms": ps.p50() if ps is not None else (self._transport_rtt(best) if best is not None else None),
             "p95_ms": ps.p95() if ps is not None else None,
             "circuit": (br.state.value if br is not None else BreakerState.CLOSED.value) if best is not None else None,
             "fallbacks": [self._names[id(t)] for t, _ in read_order[1:]],
@@ -2767,10 +3001,54 @@ class TransportRouter:
         return out
 
     # ------------------------------------------------------------ metrics
-    def export_latency_seeds(self, max_devices: int = 1024) -> dict[str, dict[str, float]]:
-        """Export per-device, per-path p50 latency seeds (ms) for warm-start persistence."""
+    def export_latency_seeds(
+        self,
+        max_devices: int = 1024,
+        *,
+        include_ops: bool = False,
+        include_saved_at: bool = False,
+    ) -> dict[str, Any]:
+        """Export per-device, per-path p50 latency seeds (ms) for warm-start persistence.
+
+        When ``include_ops`` is True, exports per-op maps ``{sname: {op: ms}}``;
+        when ``include_saved_at`` is True, wraps the result with ``{"saved_at": ..., "seeds": ...}``.
+        """
         if max_devices <= 0:
             return {}
+        if include_ops:
+            by_did_ops: dict[str, dict[str, dict[str, float]]] = {}
+            for (sname, did, op), ps in self._op_stats.items():
+                if not did or not sname or op not in _ORDER_OPS or ps.samples < 1:
+                    continue
+                p50 = ps.p50()
+                if p50 is None or not math.isfinite(p50) or p50 <= 0.0 or p50 > 5000.0:
+                    continue
+                by_did_ops.setdefault(did, {}).setdefault(sname, {})[op] = max(0.01, round(float(p50), 2))
+            for (sname, did), ps in self._path_stats.items():
+                if not did or not sname or ps.samples < 1:
+                    continue
+                if sname in by_did_ops.get(did, {}):
+                    continue
+                p50 = ps.p50()
+                if p50 is None or not math.isfinite(p50) or p50 <= 0.0 or p50 > 5000.0:
+                    continue
+                by_did_ops.setdefault(did, {}).setdefault(sname, {})["read"] = max(0.01, round(float(p50), 2))
+            if not by_did_ops:
+                return {}
+            out_ops: dict[str, dict[str, dict[str, float]]] = {}
+            for did in reversed(self._tracked_dids):
+                paths = by_did_ops.pop(did, None)
+                if paths:
+                    out_ops[did] = paths
+                    if len(out_ops) >= max_devices:
+                        break
+            if len(out_ops) < max_devices:
+                for did, paths in reversed(list(by_did_ops.items())):
+                    out_ops[did] = paths
+                    if len(out_ops) >= max_devices:
+                        break
+            return {"saved_at": time.time(), "seeds": out_ops} if include_saved_at else out_ops
+
         by_did: dict[str, dict[str, float]] = {}
         for (sname, did), ps in self._path_stats.items():
             if not did or not sname or ps.samples < 1:
@@ -2787,17 +3065,36 @@ class TransportRouter:
             if paths:
                 out[did] = paths
                 if len(out) >= max_devices:
-                    return out
+                    return {"saved_at": time.time(), "seeds": out} if include_saved_at else out
         for did, paths in reversed(list(by_did.items())):
             out[did] = paths
             if len(out) >= max_devices:
                 break
-        return out
+        return {"saved_at": time.time(), "seeds": out} if include_saved_at else out
 
-    def seed_latencies(self, seeds: Mapping[str, Mapping[str, Any]]) -> int:
-        """Warm-seed per-device read/path latency windows without inflating ``ok`` counters."""
+    @staticmethod
+    def _seed_expired(saved_at: Any, max_age_s: float | None, now_wall: float) -> bool:
+        if max_age_s is None or max_age_s <= 0 or saved_at is None:
+            return False
+        if isinstance(saved_at, bool) or not isinstance(saved_at, (int, float)):
+            return False
+        ts = float(saved_at)
+        return not math.isfinite(ts) or (now_wall - ts) > max_age_s
+
+    def seed_latencies(
+        self,
+        seeds: Mapping[str, Any],
+        *,
+        max_age_s: float | None = 86400.0 * 7,
+    ) -> int:
+        """Warm-seed per-device / per-op latency windows without inflating ``ok`` counters."""
         if not isinstance(seeds, Mapping):
             return 0
+        now_wall = time.time()
+        if "seeds" in seeds and isinstance(seeds.get("seeds"), Mapping):
+            if self._seed_expired(seeds.get("saved_at"), max_age_s, now_wall):
+                return 0
+            seeds = seeds["seeds"]
         max_dids = self.config.max_tracked_devices if self.config.max_tracked_devices > 0 else 8192
         n_samples = max(1, min(int(self.config.min_samples), 3))
         seeded_pairs = 0
@@ -2807,9 +3104,42 @@ class TransportRouter:
                 break
             if not isinstance(did, str) or not did or not isinstance(by_path, Mapping):
                 continue
+            if self._seed_expired(by_path.get("saved_at"), max_age_s, now_wall):
+                continue
             did_seeded = False
             for sname, ms_val in by_path.items():
-                if not isinstance(sname, str) or not sname:
+                if not isinstance(sname, str) or not sname or sname == "saved_at":
+                    continue
+                if isinstance(ms_val, Mapping):
+                    if self._seed_expired(ms_val.get("saved_at"), max_age_s, now_wall):
+                        continue
+                    op_map = ms_val.get("ops") if isinstance(ms_val.get("ops"), Mapping) else ms_val
+                    path_seeded = False
+                    for op_name, op_ms in op_map.items():
+                        if op_name not in _ORDER_OPS:
+                            continue
+                        if isinstance(op_ms, bool) or not isinstance(op_ms, (int, float)):
+                            continue
+                        ms = float(op_ms)
+                        if not math.isfinite(ms) or ms <= 0.0 or ms > 5000.0:
+                            continue
+                        cur_op = self._op_stats.get((sname, did, op_name))
+                        if cur_op is not None and cur_op.samples > 0:
+                            continue
+                        ops = self._ostats(sname, did, op_name)
+                        for _ in range(n_samples):
+                            ops.add_latency(ms)
+                        if op_name == "read":
+                            cur = self._path_stats.get((sname, did))
+                            if cur is None or cur.samples == 0:
+                                ps = self._stats(sname, did)
+                                for _ in range(n_samples):
+                                    ps.add_latency(ms)
+                        seeded_pairs += 1
+                        path_seeded = True
+                        did_seeded = True
+                    if not path_seeded:
+                        continue
                     continue
                 if isinstance(ms_val, bool) or not isinstance(ms_val, (int, float)):
                     continue
@@ -2847,7 +3177,7 @@ class TransportRouter:
             open_by_name: dict[str, int] = defaultdict(int)
             for (bn, _), b in self._breakers.items():
                 if b.state is not BreakerState.CLOSED:
-                    open_by_name[bn] += 1
+                    open_by_name[bn.partition("@")[0]] += 1
             chans_by_name: dict[str, dict[str, Any]] = defaultdict(dict)
             for k, v in self._name_stats.items():
                 if "@" in k:
@@ -2869,10 +3199,10 @@ class TransportRouter:
         dev: dict[str, Any] = {}
         for t in self._transports:
             n = self.name_of(t)
-            b = self._breakers.get((n, did))
+            sname = self.stats_name(t)
+            b = self._breakers.get((sname, did)) or self._breakers.get((n, did))
             seen_ch = self._multi_channels.get(n)
             chans = sorted(ch for ch in seen_ch if (ch, did) in self._path_stats) if seen_ch else []
-            sname = self.stats_name(t)
             s = self._path_stats.get((sname, did))
             if s is None and b is None and not chans:
                 continue
@@ -2911,7 +3241,8 @@ def _r(v: float | None) -> float | None:
 
 _KIND_ZH = {
     "xiaomihub": "本地网关", "gateway_root": "网关直连", "central_mips": "中枢网关",
-    "miio_lan": "局域网", "ble": "蓝牙", "cloud_mqtt": "云端推送", "cloud_http": "云端",
+    "esphome_mesh": "ESPHome 网关", "miio_lan": "局域网", "ble": "蓝牙",
+    "cloud_mqtt": "云端推送", "cloud_http": "云端",
 }
 
 

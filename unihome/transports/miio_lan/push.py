@@ -46,6 +46,8 @@ DUP_WINDOW = 5.0
 M_SUB, M_UNSUB = "miIO.sub", "miIO.unsub"
 M_PROPS, M_EVENT = "properties_changed", "event_occured"
 _EVENT_ALIASES = (M_EVENT, "event_occurred")
+_U32 = struct.Struct(">I")
+_U64 = struct.Struct(">Q")
 
 
 def new_subscriber_id() -> int:
@@ -64,7 +66,7 @@ def subscriber_id(client_id: object = None) -> int:
 
 def build_probe(subscriber: int) -> bytes:
     return (SHORT_PREFIX + b"\xff" * 12 + MDID
-            + struct.pack(">Q", subscriber & 0xFFFFFFFFFFFFFFFF) + b"\x00" * 4)
+            + _U64.pack(subscriber & 0xFFFFFFFFFFFFFFFF) + b"\x00" * 4)
 
 
 def is_probe(data: bytes) -> bool:
@@ -93,7 +95,7 @@ def parse_sub_status(data: bytes) -> SubStatus | None:
         return None
     if bytes(data[16:20]) != MSUB or bytes(data[24:27]) != PUB:
         return None
-    return SubStatus(update_ts=struct.unpack(">I", data[20:24])[0], state=data[27],
+    return SubStatus(update_ts=_U32.unpack_from(data, 20)[0], state=data[27],
                      wildcard=data[28] == WILDCARD)
 
 
@@ -102,7 +104,7 @@ def build_probe_reply(did: int, stamp: int, sub: SubStatus | None = None) -> byt
     head = header16(did, stamp)
     if sub is None:
         return head + b"\xff" * 16
-    tail = (MSUB + struct.pack(">I", sub.update_ts) + PUB + bytes((sub.state,))
+    tail = (MSUB + _U32.pack(sub.update_ts) + PUB + bytes((sub.state,))
             + bytes((WILDCARD if sub.wildcard else 0,)) + b"\x00" * 3)
     return head + tail
 

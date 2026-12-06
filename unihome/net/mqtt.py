@@ -38,6 +38,11 @@ PINGREQ, PINGRESP, DISCONNECT = 0xC0, 0xD0, 0xE0
 MAX_PACKET = 1 << 20          # default inbound cap; sessions pick their own
 MAX_REMAINING = 268_435_455   # largest value of a 4-byte remaining length
 NO_PROPS = b"\x00"            # empty MQTT 5 property block
+_B1 = tuple(bytes((i,)) for i in range(128))
+_U16 = struct.Struct(">H")
+_ACK_STRUCT = struct.Struct(">BBH")
+_PINGREQ_PKT = bytes((PINGREQ, 0))
+_DISCONNECT_PKT = bytes((DISCONNECT, 0))
 
 CONNACK_REASONS = {
     1: "unacceptable protocol version",
@@ -104,7 +109,7 @@ def encode_remaining_length(n: int) -> bytes:
     if n < 0 or n > MAX_REMAINING:
         raise MqttEncodeError("remaining length out of range")
     if n < 128:
-        return bytes((n,))
+        return _B1[n]
     out = bytearray()
     while True:
         byte, n = n % 128, n // 128
@@ -181,11 +186,31 @@ def build_publish(topic: str, payload: bytes, qos: int = 0, packet_id: int = 0,
         raise ValueError("QoS must be 0, 1 or 2")
     if check_topic and not valid_publish_topic(topic):
         raise ValueError("invalid publish topic")
+    topic_b = topic.encode("utf-8") if isinstance(topic, str) else bytes(topic)
+    tlen = len(topic_b)
+    if tlen > 0xFFFF:
+        raise MqttEncodeError("string too long")
     header = PUBLISH | (0x08 if dup else 0) | (qos << 1) | (1 if retain else 0)
-    body = mqtt_string(topic) + (struct.pack(">H", packet_id) if qos else b"")
+    rem_len = 2 + tlen + (2 if qos else 0) + (1 if version == 5 else 0) + len(payload)
+    rl = encode_remaining_length(rem_len)
+    rl_len = len(rl)
+    out = bytearray(1 + rl_len + rem_len)
+    out[0] = header
+    pos = 1 + rl_len
+    out[1:pos] = rl
+    _U16.pack_into(out, pos, tlen)
+    pos += 2
+    out[pos:pos + tlen] = topic_b
+    pos += tlen
+    if qos:
+        _U16.pack_into(out, pos, packet_id)
+        pos += 2
     if version == 5:
-        body += NO_PROPS
-    return packet(header, body + payload)
+        out[pos] = 0
+        pos += 1
+    if payload:
+        out[pos:] = payload
+    return bytes(out)
 
 
 def valid_publish_topic(topic: str) -> bool:
@@ -195,7 +220,7 @@ def valid_publish_topic(topic: str) -> bool:
 
 def build_ack(kind: int, packet_id: int) -> bytes:
     """PUBACK / PUBREC / PUBREL / PUBCOMP with success (same bytes in 3.1.1 and 5)."""
-    return packet(kind | (0x02 if kind == PUBREL else 0), struct.pack(">H", packet_id))
+    return _ACK_STRUCT.pack(kind | (0x02 if kind == PUBREL else 0), 2, packet_id)
 
 
 def build_subscribe(packet_id: int, filters: list[tuple[str, int]], version: int = 4) -> bytes:
@@ -292,11 +317,12 @@ class Publish(NamedTuple):
 
 def parse_publish(header: int, body: bytes, version: int = 4) -> Publish:
     """Decode a PUBLISH; raises MqttError on a truncated packet."""
-    if len(body) < 2:
+    blen = len(body)
+    if blen < 2:
         raise MqttError("short PUBLISH")
-    tlen = struct.unpack_from(">H", body, 0)[0]
+    tlen = _U16.unpack_from(body, 0)[0]
     idx = 2 + tlen
-    if len(body) < idx:
+    if blen < idx:
         raise MqttError("short PUBLISH topic")
     topic = body[2:idx].decode("utf-8", "replace")
     qos = (header >> 1) & 0x03
@@ -304,12 +330,17 @@ def parse_publish(header: int, body: bytes, version: int = 4) -> Publish:
         raise MqttError("bad PUBLISH QoS 3")
     pid = None
     if qos:
-        if len(body) < idx + 2:
+        if blen < idx + 2:
             raise MqttError("short PUBLISH id")
-        pid = struct.unpack_from(">H", body, idx)[0]
+        pid = _U16.unpack_from(body, idx)[0]
         idx += 2
     if version == 5:
-        idx = skip_props(body, idx)
+        if idx >= blen:
+            raise MqttError("short properties")
+        if body[idx] == 0:
+            idx += 1
+        else:
+            idx = skip_props(body, idx)
     return Publish(topic, body[idx:], qos, bool(header & 1), bool(header & 8), pid)
 
 
@@ -430,6 +461,7 @@ class MqttSession:
                  ack_timeout: float = 5.0, max_packet: int = MAX_PACKET,
                  ping_tick: float | None = None, ping_idle: float | None = None,
                  dead_after: float | None = None,
+                 write_timeout: float = 5.0,
                  pid_alloc: Callable[[Callable[[int], bool]], int] | None = None,
                  on_ack: Callable[[int, int, bytes], bool] | None = None,
                  on_ping: Callable[[float], Any] | None = None,
@@ -440,11 +472,18 @@ class MqttSession:
         self.clean, self.will = clean, will
         self.on_message, self.on_close = on_message, on_close
         self.ack_timeout, self.max_packet = ack_timeout, max_packet
+        self.write_timeout = max(0.1, float(write_timeout))
         self.ping_tick = (
             ping_tick if ping_tick is not None
             else (max(1.0, keepalive / 2) if keepalive > 0 else 0.0)
         )
-        self.ping_idle, self.dead_after = ping_idle, dead_after
+        self.ping_idle = ping_idle
+        if dead_after is not None:
+            self.dead_after: float | None = dead_after
+        elif keepalive > 0:
+            self.dead_after = keepalive * 1.5
+        else:
+            self.dead_after = None
         self.name = name
         self._pid_alloc = pid_alloc
         self._on_ack = on_ack
@@ -454,6 +493,7 @@ class MqttSession:
         self._rx_task: asyncio.Task | None = None
         self._ping_task: asyncio.Task | None = None
         self._pending: dict[tuple[int, int], asyncio.Future] = {}
+        self._busy_pids: set[int] = set()
         self._ping_wait: asyncio.Future[float] | None = None
         self._rx_qos2: set[int] = set()
         self._next_id = 0
@@ -476,7 +516,7 @@ class MqttSession:
         return not self._closed
 
     def pid_busy(self, pid: int) -> bool:
-        return any(k[1] == pid for k in self._pending)
+        return pid in self._busy_pids
 
     def next_pid(self) -> int:
         """A packet id not in flight. With ``pid_alloc`` the owner hands out ids, so one
@@ -499,13 +539,21 @@ class MqttSession:
         first packet raises :class:`MqttError`. Nothing is left open on failure.
         """
         loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
         self.peer_cert = None
         self.peer_cert_der = None
+
+        def _rem() -> float:
+            r = deadline - loop.time()
+            if r <= 0.0:
+                raise TimeoutError("mqtt connect timeout")
+            return r
+
         try:
             self.reader, self.writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port, ssl=ssl,
                                         server_hostname=server_hostname if ssl else None),
-                timeout)
+                _rem())
             configure_tcp_socket(self.writer)
             ssl_obj = self.writer.get_extra_info("ssl_object")
             if ssl_obj is not None:
@@ -528,9 +576,9 @@ class MqttSession:
                         raise _ssl.SSLCertVerificationError(1, "pinned peer certificate fingerprint mismatch")
             self.writer.write(build_connect(self.client_id, self.keepalive, username, password,
                                             clean=self.clean, version=self.version, will=self.will))
-            await self.writer.drain()
+            await asyncio.wait_for(self.writer.drain(), _rem())
             self.last_tx = loop.time()
-            hdr, body = await asyncio.wait_for(read_packet(self.reader, self.max_packet), timeout)
+            hdr, body = await asyncio.wait_for(read_packet(self.reader, self.max_packet), _rem())
             if hdr & 0xF0 != CONNACK or len(body) < 2 or (self.version == 4 and len(body) != 2):
                 raise MqttError(f"unexpected packet 0x{hdr:02x} instead of CONNACK")
             if body[1] != 0:
@@ -557,7 +605,7 @@ class MqttSession:
     async def _close(self, send_disconnect: bool) -> None:
         if not self._closed and send_disconnect:
             with contextlib.suppress(TimeoutError, MqttError):
-                await asyncio.wait_for(self.send(bytes((DISCONNECT, 0))), 1.0)
+                await asyncio.wait_for(self.send(_DISCONNECT_PKT), 1.0)
         self._closed = True
         await self._teardown()
 
@@ -606,6 +654,7 @@ class MqttSession:
             if not fut.done():
                 fut.set_exception(err)
         self._pending.clear()
+        self._busy_pids.clear()
         pw, self._ping_wait = self._ping_wait, None
         if pw is not None and not pw.done():
             pw.set_exception(err)
@@ -621,8 +670,8 @@ class MqttSession:
                 if on_write is not None:
                     on_write()
                 self.writer.write(data)
-                await self.writer.drain()
-            except (OSError, RuntimeError) as exc:
+                await asyncio.wait_for(self.writer.drain(), self.write_timeout)
+            except (OSError, RuntimeError, TimeoutError) as exc:
                 self._lost(exc)
                 raise MqttError(f"send failed: {type(exc).__name__}") from exc
         self.last_tx = asyncio.get_running_loop().time()
@@ -632,6 +681,7 @@ class MqttSession:
         """Send ``data`` and wait for the ack of type ``kind`` with ``pid``."""
         fut = asyncio.get_running_loop().create_future()
         self._pending[(kind, pid)] = fut
+        self._busy_pids.add(pid)
         try:
             await self.send(data)
             return await asyncio.wait_for(fut, self.ack_timeout if timeout is None else timeout)
@@ -639,6 +689,7 @@ class MqttSession:
             raise MqttError(f"ack timeout for packet {pid}") from exc
         finally:
             self._pending.pop((kind, pid), None)
+            self._busy_pids.discard(pid)
 
     async def publish(self, topic: str, payload: bytes, qos: int = 0, *, retain: bool = False,
                       check_topic: bool = False) -> None:
@@ -686,7 +737,7 @@ class MqttSession:
         fut: asyncio.Future[float] = loop.create_future()
         self._ping_wait = fut
         try:
-            await self.send(bytes((PINGREQ, 0)), on_write=self._stamp_ping)
+            await self.send(_PINGREQ_PKT, on_write=self._stamp_ping)
             return await asyncio.wait_for(fut, timeout)
         finally:
             if self._ping_wait is fut:
@@ -727,11 +778,11 @@ class MqttSession:
                             self.on_message, msg, err_msg="mqtt message handler failed"
                         )
                 elif kind == PUBREL and len(body) >= 2:
-                    pid = struct.unpack_from(">H", body, 0)[0]
+                    pid = _U16.unpack_from(body, 0)[0]
                     self._rx_qos2.discard(pid)
                     await self.send(build_ack(PUBCOMP, pid))
                 elif kind in (PUBACK, PUBREC, PUBCOMP, SUBACK, UNSUBACK) and len(body) >= 2:
-                    pid = struct.unpack_from(">H", body, 0)[0]
+                    pid = _U16.unpack_from(body, 0)[0]
                     if self._on_ack is not None and self._on_ack(kind, pid, body):
                         continue
                     fut = self._pending.get((kind, pid))
@@ -788,11 +839,11 @@ class MqttSession:
             while not self._closed:
                 await asyncio.sleep(self.ping_tick)
                 now = loop.time()
-                if self.dead_after is not None and now - self.last_rx > self.dead_after:
+                if self.dead_after is not None and self.dead_after > 0 and now - self.last_rx > self.dead_after:
                     raise MqttError("keepalive timeout")
                 idle = self.ping_idle
                 if idle is None or now - self.last_tx >= idle or now - self.last_rx >= idle:
-                    await self.send(bytes((PINGREQ, 0)), on_write=self._stamp_ping)
+                    await self.send(_PINGREQ_PKT, on_write=self._stamp_ping)
         except asyncio.CancelledError:
             raise
         except (MqttError, OSError) as exc:
@@ -820,6 +871,7 @@ class MqttClient:
                  on_connect: Callable[[], Any] | None = None,
                  on_disconnect: Callable[[BaseException | None], Any] | None = None,
                  on_auth_failed: Callable[[], Any] | None = None,
+                 on_ping: Callable[[float], Any] | None = None,
                  reconnect: bool = True, backoff: Backoff | None = None,
                  connect_timeout: float = 10.0, ack_timeout: float = 10.0,
                  max_packet: int = MAX_PACKET, ready_after_restore: bool = False,
@@ -840,6 +892,7 @@ class MqttClient:
         self.on_connect = on_connect
         self.on_disconnect = on_disconnect
         self.on_auth_failed = on_auth_failed
+        self.on_ping = on_ping
         self.reconnect = reconnect
         self.backoff = backoff or Backoff(0.5, 60.0, jitter="equal")
         self.connect_timeout, self.ack_timeout = connect_timeout, ack_timeout
@@ -1012,9 +1065,10 @@ class MqttClient:
         tick, idle, dead = self._ping
         return MqttSession(
             self.client_id, keepalive=self.keepalive, version=self.version, clean=self.clean_session,
-            will=self.will, on_message=self._deliver, ack_timeout=self.ack_timeout,
-            max_packet=self.max_packet, ping_tick=tick, ping_idle=idle, dead_after=dead,
-            pid_alloc=self._next_pid, on_ack=self._on_ack, name=self.name)
+            will=self.will, on_message=self._deliver, on_ping=self.on_ping,
+            ack_timeout=self.ack_timeout, max_packet=self.max_packet, ping_tick=tick,
+            ping_idle=idle, dead_after=dead, pid_alloc=self._next_pid, on_ack=self._on_ack,
+            name=self.name)
 
     async def _creds(self) -> tuple[str | None, str | None]:
         if self._credentials is not None:
