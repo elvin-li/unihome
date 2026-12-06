@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from unihome.net import mqtt as _n
 
@@ -60,7 +60,7 @@ class AsyncMqttClient:
     """Real MQTT client for the gateway broker (QoS 0, clean session)."""
 
     __slots__ = ("host", "port", "_username", "_password", "connect_timeout",
-                 "_handler", "_close_cb", "_s")
+                 "_handler", "_close_cb", "_ping_cb", "_s")
 
     def __init__(
         self,
@@ -72,6 +72,7 @@ class AsyncMqttClient:
         password: str | None = None,
         keepalive: int = 30,
         connect_timeout: float = 10.0,
+        on_ping: Callable[[float], Any] | None = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -80,9 +81,11 @@ class AsyncMqttClient:
         self.connect_timeout = connect_timeout
         self._handler: MessageHandler | None = None
         self._close_cb: Callable[[], None] | None = None
+        self._ping_cb = on_ping
         self._s = _n.MqttSession(
             client_id, keepalive=keepalive, on_message=self._deliver, on_close=self._lost,
-            max_packet=MAX_PACKET, ping_tick=max(keepalive - 5, 5), name="gwroot-mqtt")
+            on_ping=self._handle_ping, max_packet=MAX_PACKET,
+            ping_tick=max(keepalive - 5, 5), name="gwroot-mqtt")
 
     @property
     def client_id(self) -> str:
@@ -96,12 +99,25 @@ class AsyncMqttClient:
     def connected(self) -> bool:
         return self._s.connected
 
+    @property
+    def ping_rtt_ms(self) -> float | None:
+        """Latest measured MQTT PINGREQ -> PINGRESP RTT in milliseconds."""
+        return self._s.ping_rtt_ms
+
     def on_message(self, handler: MessageHandler) -> None:
         self._handler = handler
 
     def on_close(self, cb: Callable[[], None]) -> None:
         """Call ``cb`` once when the broker connection is lost."""
         self._close_cb = cb
+
+    def on_ping(self, cb: Callable[[float], Any]) -> None:
+        """Register a callback invoked with each measured broker ping RTT (ms)."""
+        self._ping_cb = cb
+
+    async def ping(self, timeout: float = 5.0) -> float:
+        """Send one MQTT PINGREQ and return the measured RTT (ms)."""
+        return await self._s.ping(timeout)
 
     async def connect(self) -> None:
         # MQTT 3.1.1 allows a password only together with a username
@@ -130,6 +146,14 @@ class AsyncMqttClient:
         if self._handler is None:
             return None
         return self._handler(msg.topic, msg.payload)
+
+    def _handle_ping(self, rtt_ms: float) -> None:
+        cb = self._ping_cb
+        if cb is not None:
+            try:
+                cb(rtt_ms)
+            except Exception:  # pragma: no cover
+                _LOG.exception("MQTT on_ping callback failed")
 
     def _lost(self, exc: BaseException | None) -> None:
         _LOG.warning("MQTT reader loop ended: %s", type(exc).__name__ if exc else "connection closed")
