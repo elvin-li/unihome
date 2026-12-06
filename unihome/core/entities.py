@@ -175,8 +175,48 @@ _DIAGNOSTIC_PROPS = frozenset({
     "signal-strength",
     "wifi-ssid",
     "ip-address",
+    "working-time",
+    "work-time",
+    "lamp-work-time",
+    "on-time",
+    "run-time",
+    "running-time",
+    "uptime",
+    "on-count",
+    "switch-count",
+    "turn-on-count",
+    "power-on-count",
+    "power-on-times",
+    "boot-count",
+    "cycle-count",
+    "use-count",
+    "remote-list",
+    "remote-control-list",
+    "ble-remote-list",
+    "mac-list",
+    "bound-remote",
+    "bound-remotes",
+    "mac-address",
+    "bssid",
+    "firmware-version",
+    "mcu-version",
 })
-_DIAGNOSTIC_SUFFIXES = ("-life-level", "-left-time", "-used-time")
+_DIAGNOSTIC_SUFFIXES = (
+    "-life-level",
+    "-left-time",
+    "-used-time",
+    "-work-time",
+    "-working-time",
+    "-run-time",
+    "-on-time",
+    "-on-count",
+    "-switch-count",
+    "-boot-count",
+    "-cycle-count",
+    "-times",
+    "-remote-list",
+    "-mac-list",
+)
 
 
 def _default_entity_category(svc: SpecService, p: SpecProperty) -> str | None:
@@ -185,7 +225,7 @@ def _default_entity_category(svc: SpecService, p: SpecProperty) -> str | None:
     s_norm = svc.name.replace("_", "-").lower()
     if p_norm in _DIAGNOSTIC_PROPS or p_norm.endswith(_DIAGNOSTIC_SUFFIXES):
         return "diagnostic"
-    if (
+    if p.writable and (
         p_norm in _CONFIG_PROPS
         or p_norm.startswith(_CONFIG_PREFIXES)
         or (s_norm == "indicator-light" and p_norm == "on")

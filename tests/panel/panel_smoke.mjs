@@ -986,6 +986,32 @@ try {
   assert.match(demoSrc, /quick_setup[\s\S]*commissioning[\s\S]*qr_svg/);
   assert.match(demoSrc, /scan_proxies[\s\S]*proxies/);
   assert.match(demoSrc, /"unihome\/ai_voice_test"[\s\S]*method:[\s\S]*tts_ms:[\s\S]*play_ms:/);
+
+  // Light Hero must hide diagnostic telemetry (work-time, on-count, MAC remote-list) and idle 0-min countdown
+  const lightHeroDev = {
+    did: "light_hero_diag_1", name: "吸顶灯", model: "yeelink.light.ceiling1", room: "客厅", protocol: "wifi",
+    online: true, path: "miio_lan", kind: "miio_lan",
+    entities: [
+      { key: "light_2", platform: "light", name: "主灯", primary: true, entity_id: "light.hero_ceil" },
+      { key: "sensor_work", platform: "sensor", name: "灯已工作时间", unit: "min", entity_id: "sensor.hero_work" },
+      { key: "sensor_cnt", platform: "sensor", name: "开灯次数", entity_id: "sensor.hero_cnt" },
+      { key: "sensor_delay", platform: "sensor", name: "延时剩余时间", unit: "min", entity_id: "sensor.hero_delay" },
+      { key: "sensor_rem", platform: "sensor", name: "遥控器列表", entity_id: "sensor.hero_rem" },
+    ],
+  };
+  hass.states["light.hero_ceil"] = { state: "on", attributes: { supported_color_modes: ["color_temp"], brightness: 200, color_temp_kelvin: 4000, min_color_temp_kelvin: 2700, max_color_temp_kelvin: 6500 } };
+  hass.states["sensor.hero_work"] = { state: "4", attributes: { unit_of_measurement: "minutes" } };
+  hass.states["sensor.hero_cnt"] = { state: "1", attributes: {} };
+  hass.states["sensor.hero_delay"] = { state: "0", attributes: { unit_of_measurement: "minutes" } };
+  hass.states["sensor.hero_rem"] = { state: "AA:BB:CC:DD:EE:FF", attributes: {} };
+  const lightCtlIdle = Dev.renderDeviceDialog({ dev: lightHeroDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "control", draft: {}, busy: new Set() });
+  assert.doesNotMatch(lightCtlIdle, /mi-metric-strip/);
+  assert.doesNotMatch(lightCtlIdle, /灯已工作时间|开灯次数|延时剩余时间|遥控器列表|AA:BB:CC:DD:EE:FF/);
+  hass.states["sensor.hero_delay"] = { state: "15", attributes: { unit_of_measurement: "minutes" } };
+  const lightCtlActiveDelay = Dev.renderDeviceDialog({ dev: lightHeroDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "control", draft: {}, busy: new Set() });
+  assert.match(lightCtlActiveDelay, /mi-metric-strip[\s\S]*延时剩余时间[\s\S]*15/);
+  const lightSensTab = Dev.renderDeviceDialog({ dev: lightHeroDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.match(lightSensTab, /灯已工作时间[\s\S]*开灯次数[\s\S]*遥控器列表/);
 }
 
 console.log("panel smoke ok");

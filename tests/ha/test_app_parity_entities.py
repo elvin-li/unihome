@@ -685,3 +685,32 @@ async def test_cloud_power_cost_generalized_to_any_stat_power_cost_key_model() -
     assert cp2_descs["power_cost_today"].options["stat_key"] == "2.2"
     assert {"power_cost_today", "power_cost_month"} <= set(mcn_descs)
     assert mcn_descs["power_cost_today"].options["stat_key"] == "3.1"
+
+
+def test_default_entity_category_telemetry_diagnostic_and_readonly_config_guard() -> None:
+    spec = parse_spec({
+        "type": f"urn:{NS}:device:light:0000A001:fake:1",
+        "services": [
+            _s(2, "light", [_p(1, "on", "bool")]),
+            _s(
+                3,
+                "custom-diag",
+                [
+                    _p(1, "working-time", "uint32", ("read", "notify"), unit="minutes"),
+                    _p(2, "on-count", "uint32", ("read", "notify")),
+                    _p(3, "remote-list", "string", ("read",)),
+                    _p(4, "off-delay-time", "uint16", ("read", "notify"), unit="minutes"),
+                    _p(5, "delay-time", "uint16", ("read", "write", "notify"), unit="minutes", rng=[0, 60, 1]),
+                ],
+                ns="xiaomi-spec",
+            ),
+        ],
+    })
+    ents = _by_key(build_entities(spec, "fake.light.v1", hide_non_standard=False))
+    assert ents["sensor_3_1"].options.get("entity_category") == "diagnostic"
+    assert ents["sensor_3_2"].options.get("entity_category") == "diagnostic"
+    assert ents["sensor_3_3"].options.get("entity_category") == "diagnostic"
+    # Read-only countdown/delay sensor must NOT receive EntityCategory.CONFIG
+    assert ents["sensor_3_4"].options.get("entity_category") is None
+    # Writable delay-time config entity receives EntityCategory.CONFIG
+    assert ents["time_3_5"].options.get("entity_category") == "config"
