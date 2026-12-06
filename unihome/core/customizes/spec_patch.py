@@ -26,7 +26,6 @@ no expression evaluation.
 """
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import math
@@ -56,6 +55,15 @@ MAX_ROUND_DIGITS = 15
 
 class SpecPatchError(ValueError):
     """The patch document does not follow the schema."""
+
+
+def _fast_copy(v: Any) -> Any:
+    """Clone nested dict/list containers without ``copy.deepcopy`` overhead."""
+    if isinstance(v, Mapping):
+        return {k: _fast_copy(val) for k, val in v.items()}
+    if isinstance(v, list):
+        return [_fast_copy(x) for x in v]
+    return v
 
 
 def _num(v: Any) -> bool:
@@ -229,7 +237,7 @@ class SpecPatches:
         entries = [e for e in self.entries_for(str(doc.get("type") or "")) if isinstance(e, Mapping)]
         if not entries:
             return doc  # type: ignore[return-value]
-        out = copy.deepcopy(dict(doc))
+        out = _fast_copy(doc)
         raw = out.get("services")
         services = _clean_services(raw if isinstance(raw, list) else [])
         for e in entries:
@@ -315,7 +323,7 @@ def _add(services: list[dict[str, Any]], add: Iterable[Mapping[str, Any]]) -> li
     for new in add:
         if not isinstance(new, Mapping) or not _ident(new.get("iid")):
             continue
-        new = _clean_services([copy.deepcopy(dict(new))])[0]
+        new = _clean_services([_fast_copy(new)])[0]
         cur = by_iid.get(new.get("iid"))
         if cur is None:
             services.append(new)
@@ -377,7 +385,7 @@ def _set_field(pd: dict[str, Any], f: str, v: Any) -> None:
     elif f == "icon":
         pd[ICON_KEY] = v
     else:
-        pd[f] = copy.deepcopy(v)
+        pd[f] = _fast_copy(v)
 
 
 # ------------------------------------------------------------------ values
@@ -454,13 +462,13 @@ def normalize_document(
             norm_entry["drop"] = list(dict.fromkeys(entry["drop"]))
         if entry.get("add"):
             norm_entry["add"] = sorted(
-                (copy.deepcopy(dict(s)) for s in entry["add"]),
+                (_fast_copy(s) for s in entry["add"]),
                 key=_iid_key,
             )
         if entry.get("modify"):
             mod_in = entry["modify"]
             norm_entry["modify"] = {
-                k: copy.deepcopy(dict(mod_in[k]))
+                k: _fast_copy(mod_in[k])
                 for k in sorted(mod_in, key=_modify_sort_key)
             }
         normalized_patches[urn] = norm_entry

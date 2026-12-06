@@ -6,11 +6,11 @@ from dataclasses import dataclass, field
 import pytest
 from homeassistant.config_entries import ConfigEntry
 
-from custom_components.unihome import aqara as A
-from custom_components.unihome import settings as S
+from custom_components.unihome.ecosystems import aqara as A
+from custom_components.unihome.core import settings as S
 from custom_components.unihome.config_flow import UniHomeConfigFlow
 from custom_components.unihome.const import SECRET_SETTING_KEYS
-from custom_components.unihome.stack_adapter import make_providers, to_stack_options
+from custom_components.unihome.core.stack_adapter import make_providers, to_stack_options
 from unihome.core.types import DeviceInfo, TransportKind
 from unihome.platforms import PlatformRegistry
 from unihome.platforms.base import DeviceCatalog, Platform, TransportSpec

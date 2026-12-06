@@ -169,9 +169,6 @@ class AiDevice:
     def action(self, aid: str) -> AiAction | None:
         return next((a for a in self.actions if a.id == aid), None)
 
-    def prop_at(self, siid: int, piid: int) -> AiProp | None:
-        return next((p for p in self.props if p.siid == siid and p.piid == piid), None)
-
 
 def _num(v: Any) -> Any:
     if isinstance(v, float) and v.is_integer():

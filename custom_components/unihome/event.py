@@ -27,11 +27,36 @@ def event_refs(desc: Any) -> set[tuple[int, int]]:
     return {(int(r.siid), int(r.eiid)) for r in (getattr(desc, "events", None) or {}).values()}
 
 
+_NA_TYPES = frozenset({"na", "n/a"})
+
+
+def _is_na_event_type(raw: Any) -> bool:
+    if raw is None:
+        return True
+    s = str(raw).strip()
+    return not s or s.lower() in _NA_TYPES
+
+
+def _urn_event_fallback(desc: Any, opts: Mapping[str, Any]) -> str:
+    urn = opts.get("urn") or getattr(desc, "urn", None)
+    if urn is not None:
+        name = getattr(urn, "name", None)
+        if not name and isinstance(urn, str):
+            parts = urn.split(":")
+            if len(parts) >= 4:
+                name = parts[3]
+        if name and not _is_na_event_type(name):
+            return str(name).strip()
+    return str(getattr(desc, "key", None) or "event")
+
+
 def event_types(desc: Any) -> list[str]:
     opts: Mapping[str, Any] = getattr(desc, "options", None) or {}
-    types = [str(t) for t in opts.get("event_types") or ()]
+    raw_list = opts.get("event_types") or ()
+    types = [str(t).strip() for t in raw_list if not _is_na_event_type(t)]
     if not types:
-        types = [str(opts.get("event_type") or desc.key)]
+        et = opts.get("event_type")
+        types = [str(et).strip() if not _is_na_event_type(et) else _urn_event_fallback(desc, opts)]
     if getattr(desc, "device_class", None) == "doorbell" and "ring" not in types:
         types.append("ring")
     return types
@@ -103,6 +128,26 @@ def source_name(ev: Any, spec: Any = None) -> str | None:
     return best[1] if best else None
 
 
+def _set_preserving(attrs: dict[str, Any], key: str, value: Any, piid: Any = None) -> None:
+    if key not in attrs:
+        attrs[key] = value
+        return
+    if piid is not None:
+        cand = f"{key}_p{piid}"
+        if cand not in attrs:
+            attrs[cand] = value
+            return
+        n = 2
+        while f"{cand}_{n}" in attrs:
+            n += 1
+        attrs[f"{cand}_{n}"] = value
+        return
+    n = 1
+    while f"{key}_p{n}" in attrs:
+        n += 1
+    attrs[f"{key}_p{n}"] = value
+
+
 def event_attributes(ev: Any, spec: Any = None) -> dict[str, Any]:
     """Attributes of one fired event. The time is when UniHome received it, never a device
     clock (hubs send skewed or future stamps)."""
@@ -119,11 +164,15 @@ def event_attributes(ev: Any, spec: Any = None) -> dict[str, Any]:
         if not isinstance(a, dict):
             continue
         if "piid" in a:   # flatten {piid, value} pairs for automations
-            attrs[f"arg_{a['piid']}"] = a.get("value")
+            piid = a["piid"]
+            _set_preserving(attrs, f"arg_{piid}", a.get("value"), piid=piid)
+            for k, v in a.items():
+                if k not in ("action", "piid", "value") and isinstance(k, str):
+                    _set_preserving(attrs, k, v, piid=piid)
         else:             # catalog extras: side, angle, from_side, ...
             for k, v in a.items():
                 if k not in ("action", "piid") and isinstance(k, str):
-                    attrs.setdefault(k, v)
+                    _set_preserving(attrs, k, v)
     return attrs
 
 

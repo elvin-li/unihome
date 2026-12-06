@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from custom_components.unihome import supervisor as S
+from custom_components.unihome.core import supervisor as S
 
 
 class FakeHandle:

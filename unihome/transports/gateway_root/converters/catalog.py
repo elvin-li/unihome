@@ -32,6 +32,7 @@ LUMI_SIID_BASE = 0x10000
 
 _LUMI_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$")
 _MIOT_RE = re.compile(r"^(\d{1,3})\.([pea])\.(\d{1,5})(?:\.p\.(\d{1,5}))?$")
+_V_SUFFIX_RE = re.compile(r"\.v\d+$")
 
 
 # ------------------------------------------------------------------ addressing
@@ -53,10 +54,6 @@ def lumi_res_name(siid: int, piid: int) -> str | None:
         return None
     off = siid - LUMI_SIID_BASE
     return f"{off // 256}.{off % 256}.{piid}"
-
-
-def is_lumi_key(siid: int) -> bool:
-    return siid >= LUMI_SIID_BASE
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +137,15 @@ class Profile:
 
 def _plain(v: Any) -> Any:
     """Turn the JSON ``{"$map": [[k, v]]}`` form back into a dict."""
+    tv = type(v)
+    if tv is dict:
+        if not v:
+            return {}
+        if "$map" in v and len(v) == 1:
+            return {_plain(k): _plain(x) for k, x in v["$map"]}
+        return {k: _plain(x) for k, x in v.items()}
+    if tv is list:
+        return [_plain(x) for x in v] if v else []
     if isinstance(v, dict):
         if "$map" in v and len(v) == 1:
             return {_plain(k): _plain(x) for k, x in v["$map"]}
@@ -163,8 +169,14 @@ class Catalog:
                 for m in raw.get("models") or []
             )
             spec = tuple(
-                Conv(c["conv"], c.get("attr") or "", c.get("domain"), _plain(c.get("mi")),
-                     _plain(c.get("params") or {}), _plain(c.get("entity") or {}))
+                Conv(
+                    c["conv"],
+                    c.get("attr") or "",
+                    c.get("domain"),
+                    _plain(c.get("mi")),
+                    _plain(c.get("params")) if c.get("params") else {},
+                    _plain(c.get("entity")) if c.get("entity") else {},
+                )
                 for c in raw.get("spec") or []
             )
             p = Profile(raw.get("section", ""), models, spec, raw.get("ttl"), raw.get("support"),
@@ -192,7 +204,7 @@ class Catalog:
             if hit is None:
                 hit = self._by_alias.get(model)
             if hit is None and model.startswith(("lumi.", "aqara.")):
-                base = re.sub(r"\.v\d+$", "", model)
+                base = _V_SUFFIX_RE.sub("", model)
                 if base != model:
                     hit = self._by_model.get(base) or self._by_alias.get(base)
                 if hit is None and model.endswith(".v1"):
@@ -227,3 +239,17 @@ def load() -> Catalog:
 
 def profile(model: str | int | None) -> Profile | None:
     return load().profile(model)
+
+
+@lru_cache(maxsize=512)
+def model_kind(model: str | int | None) -> str:
+    """Return cached XG3 catalog kind (``mesh``/``ble``/``zigbee``/...) for *model*."""
+    key = str(model or "").strip()
+    if not key:
+        return ""
+    try:
+        cat = load()
+        hit = cat.lookup(key) or cat.lookup(key.lower())
+        return hit[1].kind if hit is not None else ""
+    except Exception:
+        return ""

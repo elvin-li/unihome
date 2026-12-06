@@ -720,4 +720,123 @@ try {
   assert.ok(sentMsgs.some((m) => m.type === "unihome/status"), "zh_save refreshes status");
 }
 
+// issue70-part1-2 + direct primary UI: water_heater card/hero, unknown number, inline controls
+{
+  const whDev = {
+    did: "wh1", name: "空气能热水器", model: "haier.water_heater.lhpa200", room: "阳台", protocol: "haier_lan",
+    online: true, path: "miio_lan", kind: "miio_lan",
+    entities: [
+      { key: "water_heater", platform: "water_heater", name: "热水器", primary: true, entity_id: "water_heater.wh1", siid: 2, piid: 1 },
+      { key: "work_status", platform: "sensor", name: "工作状态", entity_id: "sensor.wh1_status", siid: 2, piid: 14 },
+      { key: "resn_temp", platform: "number", name: "预约温度", entity_category: "config", entity_id: "number.wh1_resn_temp", unit: "°C", vrange: [35, 75, 1] },
+    ],
+  };
+  hass.states["water_heater.wh1"] = {
+    state: "eco",
+    attributes: {
+      current_temperature: 42,
+      temperature: 55,
+      min_temp: 35,
+      max_temp: 75,
+      target_temp_step: 1,
+      operation_list: ["off", "eco", "smart", "fast_heat", "vacation"],
+      supported_features: 3, // TARGET_TEMPERATURE (1) | OPERATION_MODE (2), no ON_OFF (8)
+    },
+  };
+  hass.states["sensor.wh1_status"] = { state: "heating", attributes: {} };
+  hass.states["number.wh1_resn_temp"] = { state: "unknown", attributes: { min: 35, max: 75, step: 1, unit_of_measurement: "°C" } };
+  el._s.devices.push(whDev);
+
+  // Homepage water_heater card: heating companion status, toggle fallback without ON_OFF, target temp slider
+  el._s.langPref = "zh";
+  const whCardHeatZh = el._devCard(whDev);
+  assert.match(whCardHeatZh, /加热中/);
+  assert.match(whCardHeatZh, /data-a="wh_tog" data-mode="off"/);
+  assert.match(whCardHeatZh, /value="55" data-ch="wh_temp"/);
+  assert.match(whCardHeatZh, />55°</);
+
+  hass.states["sensor.wh1_status"] = { state: "keep_warm", attributes: {} };
+  el._s.langPref = "en";
+  const whCardWarmEn = el._devCard(whDev);
+  assert.match(whCardWarmEn, /Keep Warm/);
+  assert.match(whCardWarmEn, /data-a="wh_tog" data-mode="off"/);
+
+  // Homepage toggle fallback calls water_heater.set_operation_mode when ON_OFF feature bit is absent
+  const whSvcCalls = [];
+  const savedCallSvc = el._hass.callService;
+  el._hass.callService = async (d, s, p) => { whSvcCalls.push([d, s, p]); return {}; };
+  await el._act("wh_tog", { dataset: { eid: "water_heater.wh1", mode: "eco" } });
+  assert.deepEqual(whSvcCalls[0], ["water_heater", "set_operation_mode", { entity_id: "water_heater.wh1", operation_mode: "eco" }]);
+  el._hass.callService = savedCallSvc;
+
+  // device-view.js number row displays "未知" / "unknown" instead of "0" when state is "unknown"
+  const whSetZh = Dev.renderDeviceDialog({ dev: whDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "settings", draft: {}, busy: new Set() });
+  assert.match(whSetZh, /<span class="dev-val num">未知<\/span>/);
+  assert.doesNotMatch(whSetZh, /<span class="dev-val num">0(\s*°C)?<\/span>/);
+  const whSetEn = Dev.renderDeviceDialog({ dev: whDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "en", tab: "settings", draft: {}, busy: new Set() });
+  assert.match(whSetEn, /<span class="dev-val num">unknown<\/span>/i);
+  assert.doesNotMatch(whSetEn, /<span class="dev-val num">0(\s*°C)?<\/span>/);
+
+  // water_heater hero UI: current water temp, target temp, -/+, slider, quick presets [40,45,50,55,60], localized mode buttons
+  hass.states["sensor.wh1_status"] = { state: "加热", attributes: {} };
+  const whHeroZh = Dev.renderDeviceDialog({ dev: whDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "control", draft: {}, busy: new Set() });
+  assert.match(whHeroZh, /当前水温 42°C/);
+  assert.match(whHeroZh, /<div class="big">55°C<\/div>/);
+  assert.match(whHeroZh, /data-fn="wh_step" data-eid="water_heater\.wh1" data-val="54" aria-label="-"/);
+  assert.match(whHeroZh, /data-fn="wh_step" data-eid="water_heater\.wh1" data-val="56" aria-label="\+"/);
+  assert.match(whHeroZh, /data-mode="wh_temp" data-eid="water_heater\.wh1"/);
+  for (const preset of [40, 45, 50, 55, 60]) {
+    assert.match(whHeroZh, new RegExp(`data-fn="wh_step"[^>]*data-val="${preset}"[^>]*>${preset}°C<`));
+  }
+  assert.match(whHeroZh, /data-fn="wh_mode"[^>]*data-mode="eco"[^>]*>节能</);
+  assert.match(whHeroZh, /data-fn="wh_mode"[^>]*data-mode="fast_heat"[^>]*>速热</);
+  assert.match(whHeroZh, /data-fn="wh_mode"[^>]*data-mode="smart"[^>]*>智能</);
+  assert.match(whHeroZh, /data-fn="wh_mode"[^>]*data-mode="vacation"[^>]*>度假</);
+
+  const whHeroEn = Dev.renderDeviceDialog({ dev: whDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "en", tab: "control", draft: {}, busy: new Set() });
+  assert.match(whHeroEn, /Water Temp 42°C/);
+  assert.match(whHeroEn, /data-fn="wh_mode"[^>]*data-mode="fast_heat"[^>]*>Fast Heat</);
+
+  // Non-hero inline controls for water_heater, time, and climate + wh_mode_sel / time_val service calls
+  const multiDev = {
+    did: "multi1", name: "MultiAppliance", model: "haier.combo.v1", room: "客厅", protocol: "wifi",
+    online: true, path: "miio_lan", kind: "miio_lan",
+    entities: [
+      { key: "power", platform: "switch", name: "主开关", primary: true, entity_id: "switch.multi_pwr" },
+      { key: "sub_wh", platform: "water_heater", name: "辅热水器", entity_id: "water_heater.sub" },
+      { key: "sub_time", platform: "time", name: "定时时钟", entity_id: "time.resn1" },
+      { key: "sub_clim", platform: "climate", name: "辅空调", entity_id: "climate.sub" },
+    ],
+  };
+  hass.states["switch.multi_pwr"] = { state: "on", attributes: {} };
+  hass.states["water_heater.sub"] = {
+    state: "smart",
+    attributes: { current_temperature: 40, temperature: 50, min_temp: 35, max_temp: 75, target_temp_step: 1, operation_list: ["off", "smart", "fast_heat"], supported_features: 3 },
+  };
+  hass.states["time.resn1"] = { state: "07:30:00", attributes: {} };
+  hass.states["climate.sub"] = {
+    state: "cool",
+    attributes: { temperature: 25, min_temp: 16, max_temp: 30, target_temp_step: 1, hvac_modes: ["off", "cool", "heat"] },
+  };
+  const multiDlg = Dev.renderDeviceDialog({ dev: multiDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "control", draft: {}, busy: new Set() });
+  assert.match(multiDlg, /data-mode="wh_temp" data-eid="water_heater\.sub"/);
+  assert.match(multiDlg, /data-mode="wh_mode_sel" data-eid="water_heater\.sub"/);
+  assert.match(multiDlg, /type="time" value="07:30"[^>]*data-mode="time_val" data-eid="time\.resn1"/);
+  assert.match(multiDlg, /data-mode="clim_temp" data-eid="climate\.sub"/);
+  assert.match(multiDlg, /data-mode="clim_mode_sel" data-eid="climate\.sub"/);
+
+  const inlineCalls = [];
+  el._hass.callService = async (d, s, p) => { inlineCalls.push([d, s, p]); return {}; };
+  await Dev.handleChange({ el: { value: "fast_heat" }, ds: { mode: "wh_mode_sel", eid: "water_heater.sub" }, panel: el });
+  await Dev.handleChange({ el: { value: "08:15" }, ds: { mode: "time_val", eid: "time.resn1" }, panel: el });
+  await Dev.handleChange({ el: { value: "23" }, ds: { mode: "clim_temp", eid: "climate.sub" }, panel: el });
+  await Dev.handleChange({ el: { value: "heat" }, ds: { mode: "clim_mode_sel", eid: "climate.sub" }, panel: el });
+  el._hass.callService = savedCallSvc;
+
+  assert.deepEqual(inlineCalls[0], ["water_heater", "set_operation_mode", { entity_id: "water_heater.sub", operation_mode: "fast_heat" }]);
+  assert.deepEqual(inlineCalls[1], ["time", "set_value", { entity_id: "time.resn1", time: "08:15:00" }]);
+  assert.deepEqual(inlineCalls[2], ["climate", "set_temperature", { entity_id: "climate.sub", temperature: 23 }]);
+  assert.deepEqual(inlineCalls[3], ["climate", "set_hvac_mode", { entity_id: "climate.sub", hvac_mode: "heat" }]);
+}
+
 console.log("panel smoke ok");

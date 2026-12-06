@@ -34,7 +34,7 @@ def _raiser(exc):
 
 
 async def test_answer_sends_result():
-    from custom_components.unihome.ws_migration import _answer
+    from custom_components.unihome.ws.migration import _answer
 
     c = _Conn()
     await _answer(c, {"id": 7}, _ok, ((ValueError, "x"),))
@@ -42,7 +42,7 @@ async def test_answer_sends_result():
 
 
 async def test_answer_maps_errors_in_order_and_uses_own_code():
-    from custom_components.unihome.ws_migration import _answer
+    from custom_components.unihome.ws.migration import _answer
 
     errors = ((_Coded, None), (ValueError, "generic"))
     c = _Conn()
@@ -53,13 +53,13 @@ async def test_answer_maps_errors_in_order_and_uses_own_code():
 
 
 async def test_answer_unmatched_goes_to_fail_or_raises(caplog):
-    from custom_components.unihome.ws_migration import _answer
+    from custom_components.unihome.ws.migration import _answer
 
     c = _Conn()
     with caplog.at_level(logging.WARNING):
         await _answer(c, {"id": 3, "type": "unihome/x"}, _raiser(KeyError("k")), ((ValueError, "v"),))
     assert c.errors == [(3, "failed", "failed: KeyError")]
-    assert [r.name for r in caplog.records] == ["custom_components.unihome.websocket"]
+    assert [r.name for r in caplog.records] == ["custom_components.unihome.ws"]
     with pytest.raises(KeyError):
         await _answer(c, {"id": 4}, _raiser(KeyError("k")), ((ValueError, "v"),), catch_all=False)
     assert len(c.errors) == 1 and c.results == []

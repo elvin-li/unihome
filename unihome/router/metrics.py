@@ -64,9 +64,9 @@ class PathStats:
     hedge_wins: int = 0        # hedge answered first
     cancelled: int = 0         # lost a hedge race
     explored: int = 0          # read sent here first to measure this path
-    lat_ms: Window = field(default_factory=lambda: Window(0))
+    lat_ms: Window = field(init=False)
     # (monotonic ts, ok) of recent attempts; feeds fail_rate() for path demotion
-    outcomes: Window = field(default_factory=lambda: Window(32))
+    outcomes: Window = field(init=False)
     last_fail: float | None = None   # ts of the newest failed outcome (fast "no recent failure")
     last_ok: float | None = None     # ts of the newest successful outcome
     outcomes_window: int = 32

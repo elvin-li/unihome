@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from custom_components.unihome.cloud import (
+from custom_components.unihome.core.cloud import (
     MAX_ACTIVE_LOGINS,
     MAX_DONE_LOGINS,
     CloudAccountManager,
@@ -17,9 +17,9 @@ from custom_components.unihome.cloud import (
 )
 from custom_components.unihome.device_tracker import UniHomeTracker, _num
 from custom_components.unihome.diagnostics import REDACTED, redact
-from custom_components.unihome.redact import scrub
+from custom_components.unihome.core.redact import scrub
 from custom_components.unihome.services import _gateway_control
-from custom_components.unihome.websocket import ws_root_execute
+from custom_components.unihome.ws import ws_root_execute
 from unihome.core.entities import EntityDesc, Platform, PropRef
 from unihome.core.types import DeviceInfo
 from unihome.transports.central_mips.renew import CertRenewer

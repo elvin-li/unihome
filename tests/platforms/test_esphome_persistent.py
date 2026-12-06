@@ -14,7 +14,7 @@ _STUBS = str(Path(__file__).resolve().parents[1] / "ha" / "stubs")
 if _STUBS not in sys.path:
     sys.path.insert(0, _STUBS)
 
-from custom_components.unihome.esphome_bridge import (  # noqa: E402
+from custom_components.unihome.bridges.esphome import (  # noqa: E402
     EspHomeHaBridge,
     esphome_kind_for_info,
     esphome_unique_id,
@@ -458,7 +458,7 @@ async def test_updater_ota_versions_and_upgrade_core(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_setup_esphome_entities_uses_entry_runtime_data() -> None:
-    from custom_components.unihome.esphome_bridge import async_setup_esphome_entities
+    from custom_components.unihome.bridges.esphome import async_setup_esphome_entities
 
     mgr = EspHomeManager(persistent=True)
     mgr.set_specs([

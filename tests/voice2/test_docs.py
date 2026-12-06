@@ -9,7 +9,7 @@ DOC = (ROOT / "docs" / "voice.md").read_text(encoding="utf-8")
 
 
 def test_every_speak_error_code_is_documented():
-    src = (ROOT / "custom_components" / "unihome" / "ai_voice.py").read_text(encoding="utf-8")
+    src = (ROOT / "custom_components" / "unihome" / "ai" / "voice.py").read_text(encoding="utf-8")
     core = (ROOT / "unihome" / "ai" / "voice.py").read_text(encoding="utf-8")
     codes = set(re.findall(r'SpeakError\("([a-z_]+)"\)', src)) | {"timeout"}
     gates = set(re.findall(r'return "([a-z_]+)"', core.split("def _gate")[1].split("async def _one")[0]))
@@ -21,7 +21,7 @@ def test_every_speak_error_code_is_documented():
 
 
 def test_every_voice_command_and_pipeline_warning_is_documented():
-    from custom_components.unihome.websocket_ai import AI_COMMANDS
+    from custom_components.unihome.ws.ai import AI_COMMANDS
 
     names = {c._ws_command for c in AI_COMMANDS if "voice" in c._ws_command or "pipeline" in c._ws_command}
     assert len(names) == 4

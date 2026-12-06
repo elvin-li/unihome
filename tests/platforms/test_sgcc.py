@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from custom_components.unihome.sgcc_hub import SgccHub
+from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
 from unihome.platforms.sgcc import (
     FUJIAN_EV_TOU,
     FUJIAN_RESIDENT_TOU,

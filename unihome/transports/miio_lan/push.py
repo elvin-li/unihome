@@ -42,7 +42,6 @@ RESUB_STATES = (0, 1, 4)
 KA_MIN, KA_MAX = 10.0, 50.0
 FAST_PING, FAST_PINGS = 5.0, 3
 DUP_WINDOW = 5.0
-SUB_TIMEOUT = 5.0
 
 M_SUB, M_UNSUB = "miIO.sub", "miIO.unsub"
 M_PROPS, M_EVENT = "properties_changed", "event_occured"

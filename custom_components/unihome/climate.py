@@ -13,10 +13,7 @@ from unihome.core.values import safe_bool, safe_float
 
 from ._platform_helpers import (
     alias_legacy_temperature_props,
-    lookup_role_method,
     make_platform_setup,
-    role_describe_prop,
-    role_vlist_prop,
 )
 from .entity import UniHomeEntity, _value_matches, first_keyword
 
@@ -40,15 +37,39 @@ def hvac_for(description: str) -> HVACMode | None:
     return first_keyword(description, _KEYWORDS)
 
 
+def _build_fan_range(raw: Any) -> tuple[tuple[int | float, str], ...]:
+    """Expand a numeric ``[lo, hi, step?]`` fan_range into ``(raw_value, label)`` pairs."""
+    if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+        return ()
+    lo = safe_float(raw[0])
+    hi = safe_float(raw[1])
+    step_raw = safe_float(raw[2]) if len(raw) > 2 else None
+    if lo is None or hi is None or hi < lo:
+        return ()
+    step = step_raw if (step_raw is not None and step_raw > 0) else 1.0
+    items: list[tuple[int | float, str]] = []
+    idx = 0
+    while idx < 500:
+        v = lo + idx * step
+        if v > hi + 1e-9:
+            break
+        if abs(v - round(v)) < 1e-6:
+            rv: int | float = int(round(v))
+            lbl = str(rv)
+        else:
+            rv = round(v, 4)
+            lbl = f"{rv:g}"
+        items.append((rv, lbl))
+        idx += 1
+    return tuple(items)
+
+
 class UniHomeClimate(UniHomeEntity, ClimateEntity):
     _enable_turn_on_off_backwards_compatibility = False
     _mode_map: dict[HVACMode, Any] = {}
     _attr_hvac_modes: list[HVACMode] = []
     _swing_vlist: bool = False
-
-    fan_modes = role_vlist_prop("fan_level")
-    fan_mode = role_describe_prop("fan_level")
-    async_set_fan_mode = lookup_role_method("fan_level", "fan_mode")
+    _fan_range_items: tuple[tuple[int | float, str], ...] = ()
 
     _UNSET_TEMP = object()
 
@@ -71,7 +92,11 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         f = ClimateEntityFeature(0)
         if self.has("target_temperature"):
             f |= ClimateEntityFeature.TARGET_TEMPERATURE
-        if self.has("fan_level") and self.vlist("fan_level"):
+        has_fan_vlist = bool(self.vlist("fan_level"))
+        self._fan_range_items = (
+            () if has_fan_vlist else _build_fan_range(self.desc_opts.get("fan_range"))
+        )
+        if self.has("fan_level") and (has_fan_vlist or self._fan_range_items):
             f |= ClimateEntityFeature.FAN_MODE
         self._swing_vlist = bool(self.vlist("swing"))
         if self.has("swing"):
@@ -194,6 +219,47 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         if not self._attr_hvac_modes:
             return None
         return next((m for m in self._attr_hvac_modes if m != HVACMode.OFF), None)
+
+    @property
+    def fan_modes(self) -> list[str] | None:
+        vlist = self.vlist_descriptions("fan_level")
+        if vlist:
+            return vlist
+        if self._fan_range_items:
+            return [lbl for _, lbl in self._fan_range_items]
+        return None
+
+    @property
+    def fan_mode(self) -> str | None:
+        if self.vlist("fan_level"):
+            return self.pv_describe("fan_level")
+        if self._fan_range_items:
+            fv = safe_float(self.pv("fan_level"))
+            if fv is None:
+                return None
+            for rv, lbl in self._fan_range_items:
+                if abs(float(rv) - fv) < 1e-6:
+                    return lbl
+        return None
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        if self.vlist("fan_level"):
+            await self.async_set_roles({"fan_level": self.lookup("fan_level", fan_mode)})
+            return
+        if self._fan_range_items:
+            want = str(fan_mode).strip().lower()
+            for rv, lbl in self._fan_range_items:
+                if lbl.lower() == want:
+                    await self.async_set_roles({"fan_level": rv})
+                    return
+            wf = safe_float(fan_mode)
+            if wf is not None:
+                for rv, _lbl in self._fan_range_items:
+                    if abs(float(rv) - wf) < 1e-6:
+                        await self.async_set_roles({"fan_level": rv})
+                        return
+            raise ValueError(f"{fan_mode!r} is not a valid option")
+        await self.async_set_roles({"fan_level": self.lookup("fan_level", fan_mode)})
 
     @property
     def swing_mode(self) -> str | None:

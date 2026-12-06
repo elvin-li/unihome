@@ -1,0 +1,800 @@
+"""Clean-room Haier China SmartHome cloud auth, inventory, and uSDK localKey client.
+
+No Home Assistant imports. Never logs passwords, access tokens, refresh tokens, or localKeys.
+"""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+import hashlib
+import json
+import secrets
+import time
+from typing import Any
+from urllib.parse import urlsplit
+import asyncio
+import base64
+import contextlib
+import zlib
+
+from unihome.platforms.haier.protocol import HaierProtocolError
+from unihome.platforms.haier.uss import CHINA_GW_HOST, CHINA_GW_PORT, fetch_china_local_key
+
+HAIER_ZJ_HOST = "https://zj.haier.net"
+HAIER_ACCOUNT_HOST = HAIER_ZJ_HOST
+HAIER_OAUTH_HOST = "https://ha.haier.net"
+HAIER_UWS_HOST = "https://uws.haier.net"
+
+APP_SOURCE_WXAPP = "wxapp"
+APP_SOURCE_APP = "app"
+APP_SOURCE_OAUTH = "oauth"
+DEFAULT_APP_SOURCE = APP_SOURCE_WXAPP
+
+APP_SOURCES: dict[str, tuple[str, str]] = {
+    APP_SOURCE_WXAPP: ("MB-SHEZJAPPWXXCX-0000", "79ce99cc7f9804663939676031b8a427"),
+    APP_SOURCE_APP: ("MB-UZHSH-0001", "5dfca8714eb26e3a776e58a8273c8752"),
+    APP_SOURCE_OAUTH: ("MB-SHEZJAPPWXXCX-0000", "79ce99cc7f9804663939676031b8a427"),
+}
+DEFAULT_APP_ID = APP_SOURCES[DEFAULT_APP_SOURCE][0]
+OAUTH_REFRESH_APP_ID = "MB-ISP72111109101-0004"
+OAUTH_REFRESH_APP_VERSION = "1.0.0"
+
+TOKEN_REFRESH_MARGIN_S = 120.0
+_MAX_BODY_BYTES = 256_000
+
+
+class HaierCloudError(Exception):
+    """Error raised during Haier cloud authentication or inventory calls."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.code = code
+
+
+def _mask_account(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if "@" in s:
+        user, _, dom = s.partition("@")
+        head = user[:2] if len(user) > 2 else user[:1]
+        return f"{head}***@{dom}"
+    if len(s) >= 7:
+        return f"{s[:3]}****{s[-4:]}"
+    return s[:1] + "***"
+
+
+@dataclass(slots=True)
+class HaierCredentials:
+    """Private Store-backed Haier China SmartHome credentials (OAuth tokens + optional password)."""
+
+    access_token: str = ""
+    refresh_token: str = ""
+    client_id: str = ""
+    app_source: str = DEFAULT_APP_SOURCE
+    expires_at: float = 0.0
+    account_hint: str = ""
+    username: str = ""
+    password: str = ""
+    detached_external: bool = False
+
+    @property
+    def has_auth(self) -> bool:
+        return bool(self.refresh_token or self.access_token or (self.username and self.password))
+
+    def to_store(self) -> dict[str, Any]:
+        return {
+            "access_token": self.access_token,
+            "refresh_token": self.refresh_token,
+            "client_id": self.client_id,
+            "app_source": self.app_source,
+            "expires_at": float(self.expires_at),
+            "account_hint": self.account_hint,
+            "username": self.username,
+            "password": self.password,
+            "detached_external": bool(self.detached_external),
+        }
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "logged_in": self.has_auth,
+            "account_hint": self.account_hint,
+            "client_id": self.client_id,
+            "app_source": self.app_source,
+            "has_refresh_token": bool(self.refresh_token),
+            "has_password": bool(self.username and self.password),
+            "expires_at": float(self.expires_at),
+        }
+
+    @classmethod
+    def from_store(cls, raw: Any) -> HaierCredentials:
+        if not isinstance(raw, Mapping):
+            return cls()
+        return cls(
+            access_token=str(raw.get("access_token") or ""),
+            refresh_token=str(raw.get("refresh_token") or ""),
+            client_id=str(raw.get("client_id") or ""),
+            app_source=str(raw.get("app_source") or DEFAULT_APP_SOURCE),
+            expires_at=float(raw.get("expires_at") or 0.0),
+            account_hint=str(raw.get("account_hint") or ""),
+            username=str(raw.get("username") or ""),
+            password=str(raw.get("password") or ""),
+            detached_external=bool(raw.get("detached_external", False)),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class HaierCloudDevice:
+    """One Haier cloud appliance inventory record."""
+
+    device_id: str
+    name: str
+    model: str
+    product_code: str = ""
+    online: bool = False
+    wifi_type: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "device_id": self.device_id,
+            "name": self.name,
+            "model": self.model,
+            "product_code": self.product_code,
+            "online": self.online,
+            "wifi_type": self.wifi_type,
+        }
+
+
+def _app_creds(app_source: str, fallback_id: str = DEFAULT_APP_ID) -> tuple[str, str]:
+    src = str(app_source or DEFAULT_APP_SOURCE).strip().lower()
+    if src in APP_SOURCES:
+        return APP_SOURCES[src]
+    for aid, akey in APP_SOURCES.values():
+        if aid == fallback_id:
+            return aid, akey
+    return APP_SOURCES[DEFAULT_APP_SOURCE]
+
+
+def _sign_request(app_id: str, app_key: str, timestamp: str, url: str, body: str = "") -> str:
+    path = urlsplit(url).path
+    compact = (
+        str(body or "")
+        .replace("\t", "")
+        .replace("\r", "")
+        .replace("\n", "")
+        .replace(" ", "")
+    )
+    payload = f"{path}{compact}{app_id}{app_key}{timestamp}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _extract_data(doc: Any) -> dict[str, Any]:
+    if not isinstance(doc, Mapping):
+        raise HaierCloudError("haier_bad_reply", "unexpected cloud response")
+    ret_code = doc.get("retCode")
+    if ret_code not in (None, "00000", "0", 0, 200):
+        code = "haier_auth" if str(ret_code) in ("401", "1001", "1002", "20001", "43005") else "haier_http"
+        raise HaierCloudError(code, str(doc.get("retInfo") or f"Haier API error {ret_code}"))
+    inner = doc.get("data")
+    if isinstance(inner, Mapping):
+        return dict(inner)
+    return dict(doc)
+
+
+def _token_bundle(
+    data: Mapping[str, Any],
+    *,
+    fallback_client_id: str = "",
+    fallback_refresh: str = "",
+    app_source: str = DEFAULT_APP_SOURCE,
+    account_hint: str = "",
+    username: str = "",
+    password: str = "",
+    now: float | None = None,
+) -> HaierCredentials:
+    tok_src: Mapping[str, Any] = data
+    if isinstance(data.get("tokenInfo"), Mapping):
+        tok_src = data["tokenInfo"]
+    access = str(
+        tok_src.get("accountToken")
+        or tok_src.get("accessToken")
+        or tok_src.get("access_token")
+        or ""
+    ).strip()
+    refresh = str(
+        tok_src.get("refreshToken")
+        or tok_src.get("refresh_token")
+        or fallback_refresh
+    ).strip()
+    cid = str(
+        tok_src.get("clientId")
+        or tok_src.get("client_id")
+        or data.get("clientId")
+        or fallback_client_id
+    ).strip()
+    expires_raw = tok_src.get("expiresIn") or tok_src.get("expires_in") or 7200
+    try:
+        ttl = max(60.0, float(expires_raw))
+    except (TypeError, ValueError):
+        ttl = 7200.0
+    if not access and not refresh:
+        raise HaierCloudError("haier_auth", "cloud reply did not contain tokens")
+    cur = time.time() if now is None else float(now)
+    return HaierCredentials(
+        access_token=access,
+        refresh_token=refresh,
+        client_id=cid,
+        app_source=app_source or DEFAULT_APP_SOURCE,
+        expires_at=cur + ttl,
+        account_hint=account_hint or _mask_account(username),
+        username=username,
+        password=password,
+        detached_external=False,
+    )
+
+
+class HaierCloudClient:
+    """HTTP client for Haier China SmartHome tokens, device inventory, and uSDK localKey."""
+
+    def __init__(
+        self,
+        session: Any,
+        *,
+        account_host: str = HAIER_ZJ_HOST,
+        oauth_host: str = HAIER_OAUTH_HOST,
+        uws_host: str = HAIER_UWS_HOST,
+        gw_host: str = CHINA_GW_HOST,
+        gw_port: int = CHINA_GW_PORT,
+        app_id: str = DEFAULT_APP_ID,
+        timeout: float = 15.0,
+    ) -> None:
+        self._session = session
+        self.account_host = account_host.rstrip("/")
+        self.oauth_host = oauth_host.rstrip("/")
+        self.uws_host = uws_host.rstrip("/")
+        self.gw_host = gw_host
+        self.gw_port = int(gw_port)
+        self.app_id = app_id
+        self.timeout = max(2.0, float(timeout))
+
+    async def _req_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+    ) -> Any:
+        import aiohttp
+
+        try:
+            async with asyncio.timeout(self.timeout):
+                async with self._session.request(
+                    method,
+                    url,
+                    json=json_body,
+                    headers=dict(headers or {}),
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=self.timeout),
+                ) as resp:
+                    raw = await resp.content.read(_MAX_BODY_BYTES + 1)
+                    status = resp.status
+        except TimeoutError:
+            raise HaierCloudError("haier_timeout", "Haier cloud request timed out") from None
+        except aiohttp.ClientError as err:
+            raise HaierCloudError("haier_http", f"Haier cloud unreachable: {type(err).__name__}") from None
+        if status in (401, 403):
+            raise HaierCloudError("haier_auth", f"Haier auth rejected (HTTP {status})")
+        if status >= 400:
+            raise HaierCloudError("haier_http", f"Haier cloud returned HTTP {status}")
+        if len(raw) > _MAX_BODY_BYTES:
+            raise HaierCloudError("haier_bad_reply", "Haier cloud reply exceeded size cap")
+        try:
+            return json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            raise HaierCloudError("haier_bad_reply", "Haier cloud reply is not valid JSON") from None
+
+    def _auth_headers(
+        self,
+        url: str,
+        client_id: str,
+        *,
+        app_source: str = DEFAULT_APP_SOURCE,
+        access_token: str = "",
+        body_text: str = "",
+    ) -> dict[str, str]:
+        app_id, app_key = _app_creds(app_source, self.app_id)
+        ts = str(int(time.time() * 1000))
+        seq = time.strftime("%Y%m%d%H%M%S") + f"{secrets.randbelow(900000) + 100000}"
+        hdr = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "appId": app_id,
+            "appKey": app_key,
+            "clientId": client_id,
+            "timestamp": ts,
+            "sequenceId": seq,
+            "sign": _sign_request(app_id, app_key, ts, url, body_text),
+            "timezone": "+8",
+            "language": "zh-CN",
+        }
+        if access_token:
+            hdr["accessToken"] = access_token
+        return hdr
+
+    async def login_password(
+        self,
+        username: str,
+        password: str,
+        *,
+        client_id: str = "",
+        app_source: str = APP_SOURCE_APP,
+    ) -> HaierCredentials:
+        """Sign in with Haier account username and password."""
+        user = str(username or "").strip()
+        pw = str(password or "")
+        if not user or not pw:
+            raise HaierCloudError("haier_config", "username and password are required")
+        cid = client_id.strip() or f"unihome-{secrets.token_hex(8)}"
+        src = app_source or APP_SOURCE_APP
+        url = f"{self.account_host}/api-gw/oauthserver/account/v1/login"
+        body = {"username": user, "password": pw}
+        raw = await self._req_json(
+            "POST",
+            url,
+            headers=self._auth_headers(url, cid, app_source=src, body_text=json.dumps(body)),
+            json_body=body,
+        )
+        return _token_bundle(
+            _extract_data(raw),
+            fallback_client_id=cid,
+            app_source=src,
+            account_hint=_mask_account(user),
+            username=user,
+            password=pw,
+        )
+
+    async def refresh_tokens(self, creds: HaierCredentials) -> HaierCredentials:
+        """Exchange ``refresh_token`` for a fresh ``access_token``."""
+        if not creds.refresh_token:
+            raise HaierCloudError("haier_auth", "refresh_token is missing")
+        cid = creds.client_id or f"unihome-{secrets.token_hex(8)}"
+        src = str(creds.app_source or DEFAULT_APP_SOURCE).strip().lower() or DEFAULT_APP_SOURCE
+        if src == APP_SOURCE_OAUTH:
+            url = f"{self.oauth_host}/api-gw/ha/se/account/refresh/token"
+            body = {
+                "refreshToken": creds.refresh_token,
+                "clientId": cid,
+                "grantType": "refresh_token",
+            }
+            headers = {
+                "Connection": "keep-alive",
+                "Content-Type": "application/json;charset=utf-8",
+                "appId": OAUTH_REFRESH_APP_ID,
+                "appVersion": OAUTH_REFRESH_APP_VERSION,
+                "clientId": cid,
+                "Accept-Language": "zh",
+                "timestamp": str(int(time.time() * 1000)),
+            }
+        else:
+            url = f"{self.account_host}/api-gw/oauthserver/account/v1/refreshToken"
+            body = {"refreshToken": creds.refresh_token}
+            headers = self._auth_headers(url, cid, app_source=src, body_text=json.dumps(body))
+        raw = await self._req_json("POST", url, headers=headers, json_body=body)
+        return _token_bundle(
+            _extract_data(raw),
+            fallback_client_id=cid,
+            fallback_refresh=creds.refresh_token,
+            app_source=src,
+            account_hint=creds.account_hint,
+            username=creds.username,
+            password=creds.password,
+        )
+
+    async def ensure_access_token(
+        self,
+        creds: HaierCredentials,
+        *,
+        now: float | None = None,
+    ) -> tuple[str, HaierCredentials, bool]:
+        """Return a valid ``access_token``, refreshing or re-logging in with saved password."""
+        cur = time.time() if now is None else float(now)
+        if creds.access_token and (creds.expires_at <= 0.0 or cur + TOKEN_REFRESH_MARGIN_S < creds.expires_at):
+            return creds.access_token, creds, False
+        if creds.refresh_token:
+            try:
+                updated = await self.refresh_tokens(creds)
+                return updated.access_token, updated, True
+            except HaierCloudError:
+                if not (creds.username and creds.password):
+                    raise
+        if creds.username and creds.password:
+            updated = await self.login_password(
+                creds.username,
+                creds.password,
+                client_id=creds.client_id,
+            )
+            return updated.access_token, updated, True
+        if creds.access_token:
+            return creds.access_token, creds, False
+        raise HaierCloudError("haier_auth", "Haier account credentials expired")
+
+    async def list_devices(self, creds: HaierCredentials) -> list[HaierCloudDevice]:
+        """Fetch registered Haier SmartHome devices for the signed-in account."""
+        cid = creds.client_id or "unihome"
+        token, upd, _chg = await self.ensure_access_token(creds)
+        url = f"{self.uws_host}/uds/v1/protected/deviceinfos"
+        raw = await self._req_json(
+            "GET",
+            url,
+            headers=self._auth_headers(url, cid, app_source=upd.app_source, access_token=token),
+        )
+        items: Any = None
+        if isinstance(raw, Mapping):
+            ret_code = raw.get("retCode")
+            if ret_code not in (None, "00000", "0", 0, 200):
+                raise HaierCloudError("haier_http", str(raw.get("retInfo") or ret_code))
+            items = raw.get("deviceinfos") or raw.get("devices") or raw.get("data")
+            if isinstance(items, Mapping):
+                items = items.get("deviceinfos") or items.get("devices") or items.get("list")
+        if not isinstance(items, list):
+            return []
+        out: list[HaierCloudDevice] = []
+        for it in items:
+            if not isinstance(it, Mapping):
+                continue
+            did = str(it.get("deviceId") or it.get("device_id") or it.get("devId") or "").strip().upper()
+            if not did:
+                continue
+            model = str(
+                it.get("deviceModel")
+                or it.get("model")
+                or (it.get("baseInfo") or {}).get("deviceModel", "")
+                or "LHPA200-1.0HU1"
+            ).strip()
+            name = str(it.get("deviceName") or it.get("name") or model or did).strip()
+            pcode = str(it.get("productCode") or it.get("product_code") or "").strip()
+            wtype = str(it.get("wifiType") or it.get("typeId") or "").strip()
+            online = bool(it.get("isOnline") or it.get("online"))
+            out.append(HaierCloudDevice(did, name, model, pcode, online, wtype))
+        return out
+
+    async def fetch_local_key(self, creds: HaierCredentials, device_id: str) -> tuple[str, int | None]:
+        """Fetch ``(local_key, version)`` for *device_id* over the uSDK MQTT gateway."""
+        token, _upd, _chg = await self.ensure_access_token(creds)
+        try:
+            return await fetch_china_local_key(
+                token,
+                device_id,
+                host=self.gw_host,
+                port=self.gw_port,
+                timeout=min(self.timeout, 10.0),
+            )
+        except (HaierProtocolError, TimeoutError, OSError) as err:
+            raise HaierCloudError("haier_key", str(err) or type(err).__name__) from None
+
+    async def fetch_digital_model(
+        self, creds: HaierCredentials, device_id: str
+    ) -> list[dict[str, Any]]:
+        """Fetch cloud digital-model attribute list for *device_id*."""
+        cid = creds.client_id or "unihome"
+        token, upd, _chg = await self.ensure_access_token(creds)
+        did = device_id.replace(":", "").replace("-", "").strip().upper()
+        url = f"{self.uws_host}/shadow/v1/devdigitalmodels"
+        body = {"deviceInfoList": [{"deviceId": did}]}
+        raw = await self._req_json(
+            "POST",
+            url,
+            headers=self._auth_headers(
+                url,
+                cid,
+                app_source=upd.app_source,
+                access_token=token,
+                body_text=json.dumps(body),
+            ),
+            json_body=body,
+        )
+        data = _extract_data(raw)
+        det = data.get("detailInfo")
+        if not isinstance(det, Mapping):
+            return []
+        blob = det.get(did) or det.get(did.lower())
+        if isinstance(blob, str):
+            try:
+                parsed = json.loads(blob)
+            except ValueError:
+                return []
+        elif isinstance(blob, Mapping):
+            parsed = blob
+        else:
+            return []
+        attrs = parsed.get("attributes") if isinstance(parsed, Mapping) else None
+        return [dict(a) for a in attrs if isinstance(a, Mapping)] if isinstance(attrs, list) else []
+
+    async def fetch_wss_gateway(self, creds: HaierCredentials) -> str:
+        """Assign the Haier SmartHome cloud WebSocket gateway URL."""
+        cid = creds.client_id or "unihome"
+        token, upd, _chg = await self.ensure_access_token(creds)
+        url = f"{self.uws_host}/gmsWS/wsag/assign"
+        body = {"clientId": cid, "token": token}
+        raw = await self._req_json(
+            "POST",
+            url,
+            headers=self._auth_headers(
+                url,
+                cid,
+                app_source=upd.app_source,
+                access_token=token,
+                body_text=json.dumps(body),
+            ),
+            json_body=body,
+        )
+        data = _extract_data(raw)
+        addr = str(data.get("agAddr") or "").strip()
+        if addr.startswith("http://"):
+            addr = "wss://" + addr[7:]
+        elif addr.startswith("https://"):
+            addr = "wss://" + addr[8:]
+        scheme = urlsplit(addr).scheme.lower()
+        if scheme not in ("ws", "wss"):
+            raise HaierCloudError("haier_bad_reply", "unexpected Haier WSS gateway address")
+        return addr.rstrip("/")
+
+
+class HaierCloudWsSession:
+    """Persistent Haier cloud WebSocket companion for digital-model attributes and commands."""
+
+    def __init__(
+        self,
+        get_creds: Callable[[], Awaitable[tuple[HaierCloudClient, HaierCredentials] | None]],
+        device_ids: list[str],
+        *,
+        on_attrs: Callable[[str, dict[str, Any]], None] | None = None,
+        on_online: Callable[[str, bool], None] | None = None,
+        heartbeat_s: float = 60.0,
+    ) -> None:
+        self._get_creds = get_creds
+        self._device_ids = list(
+            dict.fromkeys(
+                d.replace(":", "").replace("-", "").strip().upper()
+                for d in device_ids
+                if d
+            )
+        )
+        self._on_attrs = on_attrs
+        self._on_online = on_online
+        self._heartbeat_s = max(5.0, float(heartbeat_s))
+        self._stopped = False
+        self._connected = False
+        self._ws: Any = None
+        self._client_id = ""
+        self._task: asyncio.Task[None] | None = None
+        self._hb_task: asyncio.Task[None] | None = None
+        self._send_lock = asyncio.Lock()
+
+    @property
+    def connected(self) -> bool:
+        return self._connected and self._ws is not None
+
+    def start(self) -> None:
+        if not self._device_ids:
+            return
+        self._stopped = False
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run(), name="haier_cloud_ws")
+
+    async def stop(self) -> None:
+        self._stopped = True
+        self._connected = False
+        for t in (self._hb_task, self._task):
+            if t is not None and not t.done():
+                t.cancel()
+        ws, self._ws = self._ws, None
+        if ws is not None:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        for t in (self._hb_task, self._task):
+            if t is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await t
+        self._hb_task = None
+        self._task = None
+
+    async def send_command(self, device_id: str, cmd_args: Mapping[str, Any]) -> bool:
+        """Send a ``BatchCmdReq`` command over the live cloud WebSocket."""
+        ws = self._ws
+        if ws is None or not self._connected or not cmd_args:
+            return False
+        did = device_id.replace(":", "").replace("-", "").strip().upper()
+        sn = secrets.token_hex(16)
+        payload = {
+            "agClientId": self._client_id or "unihome",
+            "topic": "BatchCmdReq",
+            "content": {
+                "trace": secrets.token_hex(16),
+                "sn": sn,
+                "data": [
+                    {
+                        "sn": sn,
+                        "index": 0,
+                        "delaySeconds": 0,
+                        "subSn": f"{sn}:0",
+                        "deviceId": did,
+                        "cmdArgs": dict(cmd_args),
+                    }
+                ],
+            },
+        }
+        async with self._send_lock:
+            cur_ws = self._ws
+            if cur_ws is None or not self._connected:
+                return False
+            await cur_ws.send_str(json.dumps(payload, separators=(",", ":")))
+        return True
+
+    def _emit_raw_attrs(self, did: str, raw_attrs: list[dict[str, Any]]) -> None:
+        if self._on_attrs is None:
+            return
+        out: dict[str, Any] = {}
+        for attr in raw_attrs:
+            if not isinstance(attr, Mapping) or "value" not in attr:
+                continue
+            name = attr.get("name")
+            if name:
+                out[str(name)] = attr["value"]
+        if out:
+            with contextlib.suppress(Exception):
+                self._on_attrs(did, out)
+
+    def _handle_text(self, raw_text: str) -> None:
+        try:
+            msg = json.loads(raw_text)
+        except ValueError:
+            return
+        if not isinstance(msg, Mapping) or msg.get("topic") != "GenMsgDown":
+            return
+        content = msg.get("content")
+        if not isinstance(content, Mapping):
+            return
+        btype = content.get("businType")
+        bdata = content.get("data")
+        if not isinstance(bdata, str) or not bdata:
+            return
+        try:
+            inner = json.loads(base64.b64decode(bdata))
+        except Exception:
+            return
+        if not isinstance(inner, Mapping):
+            return
+        if btype == "DigitalModel":
+            did = str(inner.get("dev") or "").replace(":", "").replace("-", "").strip().upper()
+            args_b64 = inner.get("args")
+            if not did or not isinstance(args_b64, str):
+                return
+            try:
+                raw_json = zlib.decompress(base64.b64decode(args_b64), 16 + zlib.MAX_WBITS)
+                dm = json.loads(raw_json.decode("utf-8"))
+            except Exception:
+                return
+            attrs = dm.get("attributes") if isinstance(dm, Mapping) else None
+            if isinstance(attrs, list):
+                self._emit_raw_attrs(did, attrs)
+        elif btype in ("DevOnlineNotify", "DevOfflineNotify"):
+            online = btype == "DevOnlineNotify"
+            for raw_did in inner.get("devs") or ():
+                did = str(raw_did or "").replace(":", "").replace("-", "").strip().upper()
+                if did and self._on_online is not None:
+                    with contextlib.suppress(Exception):
+                        self._on_online(did, online)
+
+    async def _heartbeat_loop(self, ws: Any, cid: str) -> None:
+        try:
+            while not self._stopped and self._ws is ws:
+                await asyncio.sleep(self._heartbeat_s)
+                if self._stopped or self._ws is not ws:
+                    break
+                hb = {
+                    "agClientId": cid,
+                    "topic": "HeartBeat",
+                    "content": {"sn": secrets.token_hex(16), "duration": 0},
+                }
+                async with self._send_lock:
+                    if self._ws is ws:
+                        await ws.send_str(json.dumps(hb, separators=(",", ":")))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+    async def _connect_once(self) -> bool:
+        ctx = await self._get_creds()
+        if ctx is None:
+            return False
+        client, creds = ctx
+        if not creds.has_auth:
+            return False
+        token, upd, _chg = await client.ensure_access_token(creds)
+        cid = upd.client_id or f"unihome-{secrets.token_hex(8)}"
+        self._client_id = cid
+        gw = await client.fetch_wss_gateway(upd)
+        import aiohttp
+
+        ws_to_cls = getattr(aiohttp, "ClientWSTimeout", None)
+        ws_timeout = ws_to_cls(ws_close=15.0) if ws_to_cls is not None else 15.0
+        async with client._session.ws_connect(
+            f"{gw}/userag",
+            params={"token": token, "agClientId": cid},
+            timeout=ws_timeout,
+        ) as ws:
+            self._ws = ws
+            self._connected = True
+            await ws.send_str(
+                json.dumps(
+                    {
+                        "agClientId": cid,
+                        "topic": "BoundDevs",
+                        "content": {"devs": list(self._device_ids)},
+                    },
+                    separators=(",", ":"),
+                )
+            )
+            self._hb_task = asyncio.create_task(self._heartbeat_loop(ws, cid))
+            for did in self._device_ids:
+                with contextlib.suppress(Exception):
+                    raw_attrs = await client.fetch_digital_model(upd, did)
+                    self._emit_raw_attrs(did, raw_attrs)
+                    if self._on_online is not None and raw_attrs:
+                        self._on_online(did, True)
+            async for msg in ws:
+                if msg.type == aiohttp.WSMsgType.TEXT:
+                    self._handle_text(msg.data)
+                elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
+                    break
+        return True
+
+    async def _run(self) -> None:
+        backoff = 5.0
+        try:
+            while not self._stopped:
+                had_auth = True
+                try:
+                    had_auth = await self._connect_once()
+                    if had_auth:
+                        backoff = 5.0
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+                finally:
+                    self._connected = False
+                    self._ws = None
+                    if self._hb_task is not None and not self._hb_task.done():
+                        self._hb_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await self._hb_task
+                    self._hb_task = None
+                if self._stopped or not had_auth:
+                    break
+                await asyncio.sleep(backoff)
+                backoff = min(60.0, backoff * 2.0)
+        except asyncio.CancelledError:
+            raise
+
+
+__all__ = [
+    "APP_SOURCES",
+    "APP_SOURCE_APP",
+    "APP_SOURCE_OAUTH",
+    "APP_SOURCE_WXAPP",
+    "DEFAULT_APP_ID",
+    "DEFAULT_APP_SOURCE",
+    "HAIER_ACCOUNT_HOST",
+    "HAIER_OAUTH_HOST",
+    "HAIER_UWS_HOST",
+    "HAIER_ZJ_HOST",
+    "HaierCloudClient",
+    "HaierCloudDevice",
+    "HaierCloudError",
+    "HaierCloudWsSession",
+    "HaierCredentials",
+]

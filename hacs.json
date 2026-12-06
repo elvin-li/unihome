@@ -1,6 +1,6 @@
 {
   "name": "UniHome",
-  "homeassistant": "2024.7.0",
+  "homeassistant": "2026.9.0",
   "render_readme": true,
   "zip_release": true,
   "filename": "unihome.zip"

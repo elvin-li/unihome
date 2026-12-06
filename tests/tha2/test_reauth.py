@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from custom_components.unihome.reauth import ReauthSteps
+from custom_components.unihome.core.reauth import ReauthSteps
 
 
 class FakeAccount:

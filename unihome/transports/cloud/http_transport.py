@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, TypeVar
@@ -11,10 +12,12 @@ from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.net.backoff import Backoff
 from unihome.net.engine import cancel_task
-from unihome.net.pathlog import warn_path
+from unihome.net.pathlog import short_reason, warn_path
 from unihome.transports._common import normalize_excluded
 from unihome.transports.base import DeviceOffline, Transport, TransportError
 from unihome.transports.cloud.api import CloudApi
+
+_LOG = logging.getLogger(__name__)
 
 T = TypeVar("T")
 _EWMA = 0.2
@@ -39,6 +42,7 @@ class CloudHttpTransport(Transport):
         self._retry_task: asyncio.Task[None] | None = None
         self._stopping = False
         self._clock = clock
+        self._outage_reason: str | None = None
         self._devices: dict[str, DeviceInfo] = {
             d.did: d for d in initial_devices if getattr(d, "did", None)
         }
@@ -72,6 +76,8 @@ class CloudHttpTransport(Transport):
             try:
                 await self.list_devices()
                 return
+            except asyncio.CancelledError:
+                raise
             except TransportError:
                 pass
 
@@ -83,22 +89,41 @@ class CloudHttpTransport(Transport):
         self.health.connected = False
         self.health.state = "idle"
 
+    def _log_outage(self, what: str, exc: BaseException) -> None:
+        reason = short_reason(f"{type(exc).__name__}: {exc}")
+        if self._outage_reason != reason:
+            self._outage_reason = reason
+            _LOG.warning("cloud HTTP unavailable during %s: %s", what, reason)
+        else:
+            _LOG.debug("cloud HTTP still unavailable during %s: %s", what, reason)
+
+    def _clear_outage(self, what: str) -> None:
+        if self._outage_reason is not None:
+            _LOG.info("cloud HTTP recovered during %s (was: %s)", what, self._outage_reason)
+            self._outage_reason = None
+
     async def _timed(self, coro: Awaitable[T], what: str = "request") -> T:
         t0 = self._clock()
         try:
             res = await coro
+        except asyncio.CancelledError:
+            raise
         except DeviceOffline:
             # the cloud answered; the device is offline. The path is fine: keep its health
             # (no error, no disconnect) and let the router move on.
+            self._clear_outage(what)
             now = self._clock()
             self._record_rtt((now - t0) * 1000.0, alpha=_EWMA, clock=lambda: now, update_state=True)
             raise
         except TransportError as e:
+            self._log_outage(what, e)
             self._record_error(e, disconnect=True)
             raise
         except Exception as e:  # unexpected: surface as TransportError for failover
+            self._log_outage(what, e)
             self._record_error(type(e).__name__, disconnect=True)
             raise TransportError(f"cloud request failed: {type(e).__name__}") from e
+        self._clear_outage(what)
         now = self._clock()
         # last_error stays: with 70 devices polled, the next call succeeds a moment after a
         # failure and would erase the reason before anyone saw it. A new error replaces it.

@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
-from custom_components.unihome import sgcc_hub
-from custom_components.unihome.sgcc_hub import SgccHub
+from custom_components.unihome.ecosystems import sgcc_hub
+from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
 
 CFG = {"enabled": True, "account": "13800009999", "password": "fake", "daily_budget": 1, "fresh_hours": 8}
 

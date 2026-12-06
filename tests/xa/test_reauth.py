@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from homeassistant.helpers import issue_registry as ir
 
-from custom_components.unihome.cloud import LiveCloudApi, is_auth_error
+from custom_components.unihome.core.cloud import LiveCloudApi, is_auth_error
 from custom_components.unihome.config_flow import UniHomeConfigFlow
 from unihome.core.types import TransportKind
 from unihome.transports.base import TransportError

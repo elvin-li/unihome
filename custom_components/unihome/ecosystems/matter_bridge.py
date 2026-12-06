@@ -1,0 +1,526 @@
+"""Home Assistant manager for Matter & Google Home bridge (HAMH / Matterbridge / native HA).
+
+Zero startup overhead when disabled: no background timers or network requests run until
+enabled or explicitly invoked by the Ecosystems -> Bridge UI.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+import logging
+import os
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+
+from unihome.platforms.matter_bridge import (
+    DEFAULT_HAMH_URL,
+    DEFAULT_MATTERBRIDGE_URL,
+    BridgeFilter,
+    EntitySnapshot,
+    MatterBridgeClient,
+    MatterBridgeClientError,
+    build_export_config,
+    build_filter_preview,
+    detect_local_bridge_servers,
+    export_hamh_bridge_config,
+    generate_pairing_info,
+    normalize_bridge_url,
+)
+
+from .._util import device_config_entry_ids, iter_device_entries
+from ..const import DOMAIN
+
+_LOG = logging.getLogger(__name__)
+STORE_VERSION = 1
+STORE_KEY = f"{DOMAIN}.matter_bridge"
+INJECT_BRIDGE_CLIENT = "matter_bridge_client_factory"
+
+_DEFAULT_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "backend": "auto",
+    "base_url": DEFAULT_HAMH_URL,
+    "auth_token": "",
+    "bridge_name": "UniHome Google Bridge",
+    "bridge_port": 5540,
+    "country_code": "CN",
+    "passcode": 20202021,
+    "discriminator": 3840,
+    "vendor_id": 0xFFF1,
+    "product_id": 0x8000,
+    "project_id": "",
+    "selected_bridge_id": "",
+    "filter": {
+        "mode": "include",
+        "domains": ["light", "switch", "climate", "cover", "fan", "lock"],
+        "areas": [],
+        "labels": [],
+        "include_entities": [],
+        "exclude_entities": [],
+        "merge_companion_sensors": True,
+        "expose_unavailable": False,
+    },
+}
+
+
+def _normalize_config(raw: Any) -> dict[str, Any]:
+    d = raw if isinstance(raw, Mapping) else {}
+    flt = BridgeFilter.from_mapping(d.get("filter") if isinstance(d.get("filter"), Mapping) else _DEFAULT_CONFIG["filter"])
+    backend = str(d.get("backend") or "auto").strip().lower()
+    if backend not in ("auto", "hamh", "matterbridge"):
+        backend = "auto"
+    raw_url = str(d.get("base_url") or DEFAULT_HAMH_URL).strip()
+    try:
+        base_url = normalize_bridge_url(raw_url)
+    except MatterBridgeClientError:
+        base_url = DEFAULT_HAMH_URL
+
+    def _int_bound(key: str, default: int, lo: int, hi: int) -> int:
+        val = d.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return default
+        return max(lo, min(hi, int(val)))
+
+    return {
+        "enabled": bool(d.get("enabled", False)),
+        "backend": backend,
+        "base_url": base_url,
+        "auth_token": str(d.get("auth_token") or "").strip(),
+        "bridge_name": str(d.get("bridge_name") or _DEFAULT_CONFIG["bridge_name"]).strip()
+        or _DEFAULT_CONFIG["bridge_name"],
+        "bridge_port": _int_bound("bridge_port", 5540, 1024, 65535),
+        "country_code": (str(d.get("country_code") or "CN").strip().upper()[:2]) or "CN",
+        "passcode": _int_bound("passcode", 20202021, 1, 99_999_998),
+        "discriminator": _int_bound("discriminator", 3840, 0, 4095),
+        "vendor_id": _int_bound("vendor_id", 0xFFF1, 0, 0xFFFF),
+        "product_id": _int_bound("product_id", 0x8000, 0, 0xFFFF),
+        "project_id": str(d.get("project_id") or "").strip(),
+        "selected_bridge_id": str(d.get("selected_bridge_id") or "").strip(),
+        "filter": flt.to_dict(),
+    }
+
+
+def _collect_ha_entities(hass: Any) -> list[EntitySnapshot]:
+    if hass is None or not hasattr(hass, "states"):
+        return []
+    ent_meta: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+    dev_area: dict[str, str] = {}
+    try:
+        from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+        dev_reg = dr.async_get(hass)
+        for dev in iter_device_entries(dev_reg):
+            did = str(getattr(dev, "id", "") or "").strip()
+            aid = str(getattr(dev, "area_id", "") or "").strip()
+            if did and aid:
+                dev_area[did] = aid
+        ent_reg = er.async_get(hass)
+        entries_map = getattr(ent_reg, "entities", None)
+        iter_ents = entries_map.values() if isinstance(entries_map, Mapping) else ()
+        for entry in iter_ents:
+            eid = str(getattr(entry, "entity_id", "") or "").strip()
+            if not eid:
+                continue
+            did = str(getattr(entry, "device_id", "") or "").strip()
+            aid = str(getattr(entry, "area_id", "") or "").strip() or dev_area.get(did, "")
+            lbls = tuple(str(x) for x in (getattr(entry, "labels", None) or ()) if str(x))
+            ent_meta[eid] = (did, aid, lbls)
+    except Exception:
+        pass
+
+    snaps: list[EntitySnapshot] = []
+    try:
+        all_states = hass.states.async_all()
+    except Exception:
+        return snaps
+
+    for st in all_states:
+        eid = str(getattr(st, "entity_id", "") or "").strip()
+        if not eid or "." not in eid:
+            continue
+        attrs = getattr(st, "attributes", None)
+        attrs_map = attrs if isinstance(attrs, Mapping) else {}
+        did, aid, lbls = ent_meta.get(eid, ("", "", ()))
+        snaps.append(
+            EntitySnapshot.from_mapping(
+                {
+                    "entity_id": eid,
+                    "state": getattr(st, "state", "unknown"),
+                    "name": attrs_map.get("friendly_name") or eid,
+                    "device_class": attrs_map.get("device_class") or "",
+                    "device_id": did,
+                    "area_id": aid,
+                    "labels": lbls,
+                    "attributes": attrs_map,
+                }
+            )
+        )
+    return snaps
+
+
+def _ha_native_status(hass: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "matter": {"configured": False, "loaded": 0, "disabled": 0, "device_count": 0},
+        "google_assistant": {
+            "configured": False,
+            "loaded": 0,
+            "request_sync_service": False,
+        },
+        "supervisor": bool(os.environ.get("SUPERVISOR_TOKEN")),
+    }
+    if hass is None:
+        return out
+    try:
+        entries = getattr(hass, "config_entries", None)
+        if entries is not None:
+            matter_entries = list(entries.async_entries("matter") or ())
+            out["matter"]["configured"] = bool(matter_entries)
+            out["matter"]["loaded"] = sum(
+                1 for e in matter_entries if getattr(getattr(e, "state", None), "name", "") == "LOADED"
+            )
+            out["matter"]["disabled"] = sum(1 for e in matter_entries if getattr(e, "disabled_by", None) is not None)
+            ga_entries = list(entries.async_entries("google_assistant") or ())
+            out["google_assistant"]["configured"] = bool(ga_entries)
+            out["google_assistant"]["loaded"] = sum(
+                1 for e in ga_entries if getattr(getattr(e, "state", None), "name", "") == "LOADED"
+            )
+            if matter_entries:
+                matter_ids = {str(getattr(e, "entry_id", "")) for e in matter_entries}
+                try:
+                    from homeassistant.helpers import device_registry as dr
+
+                    dev_reg = dr.async_get(hass)
+                    out["matter"]["device_count"] = sum(
+                        1
+                        for dev in iter_device_entries(dev_reg)
+                        if any(eid in matter_ids for eid in device_config_entry_ids(dev))
+                    )
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        svcs = getattr(hass, "services", None)
+        if svcs is not None and hasattr(svcs, "has_service"):
+            out["google_assistant"]["request_sync_service"] = bool(
+                svcs.has_service("google_assistant", "request_sync")
+            )
+    except Exception:
+        pass
+    return out
+
+
+class MatterBridgeManager:
+    """Private Store-backed Matter & Google Home bridge manager."""
+
+    def __init__(self, hass: HomeAssistant, entry_id: str = DOMAIN) -> None:
+        self.hass = hass
+        self.entry_id = str(entry_id or DOMAIN)
+        self._store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, STORE_KEY)
+        self._config: dict[str, Any] | None = None
+
+    def _bucket(self) -> dict[str, dict[str, Any]]:
+        data = getattr(self.hass, "data", None)
+        if not isinstance(data, dict):
+            return {}
+        return data.setdefault(DOMAIN, {}).setdefault("_matter_bridge", {})
+
+    def _session(self) -> Any:
+        try:
+            from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+            return async_get_clientsession(self.hass)
+        except Exception:
+            return None
+
+    def _client(self, cfg: Mapping[str, Any] | None = None) -> MatterBridgeClient:
+        c = cfg or self._config or _DEFAULT_CONFIG
+        data = getattr(self.hass, "data", None)
+        injected = (data.get(DOMAIN) or {}).get(INJECT_BRIDGE_CLIENT) if isinstance(data, dict) else None
+        if callable(injected):
+            return injected(c)
+        return MatterBridgeClient(
+            base_url=str(c.get("base_url") or DEFAULT_HAMH_URL),
+            backend=str(c.get("backend") or "auto"),
+            auth_token=str(c.get("auth_token") or ""),
+            session=self._session(),
+        )
+
+    async def async_load(self) -> dict[str, Any]:
+        bucket = self._bucket()
+        if self.entry_id in bucket:
+            self._config = dict(bucket[self.entry_id])
+            return self._config
+        raw = await self._store.async_load()
+        entry_raw = raw.get(self.entry_id) if isinstance(raw, Mapping) and "base_url" not in raw else raw
+        cfg = _normalize_config(entry_raw)
+        bucket[self.entry_id] = cfg
+        self._config = cfg
+        return cfg
+
+    async def _async_save(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        norm = _normalize_config(cfg)
+        self._bucket()[self.entry_id] = norm
+        self._config = norm
+        raw = await self._store.async_load()
+        data = dict(raw) if isinstance(raw, Mapping) and "base_url" not in raw else {}
+        data[self.entry_id] = norm
+        await self._store.async_save(data)
+        return norm
+
+    def _public_config(self, cfg: Mapping[str, Any]) -> dict[str, Any]:
+        out = dict(cfg)
+        tok = str(out.pop("auth_token", "") or "")
+        out["has_auth_token"] = bool(tok)
+        out["masked_token"] = "••••" if tok else ""
+        return out
+
+    async def async_summary(self, *, include_pairing_svg: bool = True) -> dict[str, Any]:
+        """Build lightweight redacted summary without probing external servers."""
+        cfg = await self.async_load()
+        try:
+            pairing = generate_pairing_info(
+                passcode=int(cfg["passcode"]),
+                discriminator=int(cfg["discriminator"]),
+                vendor_id=int(cfg["vendor_id"]),
+                product_id=int(cfg["product_id"]),
+                include_svg=include_pairing_svg and bool(cfg["enabled"]),
+            ).to_dict()
+        except ValueError:
+            pairing = generate_pairing_info(include_svg=False).to_dict()
+        return {
+            "config": self._public_config(cfg),
+            "pairing": pairing,
+            "native_ha": _ha_native_status(self.hass),
+        }
+
+    async def async_save_config(self, patch: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate and persist bridge configuration updates."""
+        current = await self.async_load()
+        nxt = dict(current)
+        for key in (
+            "enabled",
+            "backend",
+            "base_url",
+            "bridge_name",
+            "bridge_port",
+            "country_code",
+            "passcode",
+            "discriminator",
+            "vendor_id",
+            "product_id",
+            "project_id",
+            "selected_bridge_id",
+        ):
+            if key in patch:
+                nxt[key] = patch[key]
+        if bool(patch.get("clear_auth_token")):
+            nxt["auth_token"] = ""
+        elif patch.get("auth_token"):
+            nxt["auth_token"] = str(patch["auth_token"]).strip()
+        if isinstance(patch.get("filter"), Mapping):
+            nxt["filter"] = BridgeFilter.from_mapping(patch["filter"]).to_dict()
+
+        # Validate bridge_url + pairing values upfront so user gets clear feedback.
+        if "base_url" in patch:
+            nxt["base_url"] = normalize_bridge_url(str(patch["base_url"]))
+        generate_pairing_info(
+            passcode=int(nxt["passcode"]),
+            discriminator=int(nxt["discriminator"]),
+            vendor_id=int(nxt["vendor_id"]),
+            product_id=int(nxt["product_id"]),
+            include_svg=False,
+        )
+        await self._async_save(nxt)
+        return await self.async_summary(include_pairing_svg=True)
+
+    async def _discover_supervisor_addons(self) -> list[dict[str, Any]]:
+        token = os.environ.get("SUPERVISOR_TOKEN", "").strip()
+        if not token:
+            return []
+        sess = self._session()
+        if sess is None:
+            return []
+        addons_found: list[dict[str, Any]] = []
+        try:
+            import aiohttp
+
+            to = aiohttp.ClientTimeout(total=2.0)
+            hdrs = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            async with sess.get("http://supervisor/addons", headers=hdrs, timeout=to) as resp:
+                if resp.status >= 400:
+                    return []
+                payload = await resp.json()
+        except Exception as err:
+            _LOG.debug("supervisor addon scan skipped: %s", err)
+            return []
+
+        raw_addons = (
+            (payload.get("data") or {}).get("addons")
+            if isinstance(payload, Mapping)
+            else ()
+        ) or ()
+        for item in raw_addons:
+            if not isinstance(item, Mapping):
+                continue
+            slug = str(item.get("slug") or "").lower()
+            name = str(item.get("name") or "").lower()
+            if not any(kw in slug or kw in name for kw in ("matter", "hamh", "google", "bridge")):
+                continue
+            state = str(item.get("state") or "").lower()
+            port = 8283 if "matterbridge" in slug or "matterbridge" in name else 8482
+            host_slug = slug.replace("_", "-")
+            candidates = [f"http://{host_slug}:{port}"]
+            if item.get("ip_address"):
+                candidates.insert(0, f"http://{item['ip_address']}:{port}")
+            addons_found.append(
+                {
+                    "slug": str(item.get("slug") or ""),
+                    "name": str(item.get("name") or ""),
+                    "state": state,
+                    "candidate_urls": candidates,
+                }
+            )
+        return addons_found
+
+    async def async_detect_servers(self) -> dict[str, Any]:
+        """Auto-detect local HAMH / Matterbridge servers and HAOS Supervisor add-ons."""
+        cfg = await self.async_load()
+        addons = await self._discover_supervisor_addons()
+        candidates: list[str] = [DEFAULT_HAMH_URL, DEFAULT_MATTERBRIDGE_URL]
+        if cfg.get("base_url"):
+            candidates.insert(0, str(cfg["base_url"]))
+        for addon in addons:
+            candidates.extend(addon.get("candidate_urls") or ())
+        probes = await detect_local_bridge_servers(candidates, session=self._session())
+        return {
+            "servers": [p.to_dict() for p in probes],
+            "reachable": [p.to_dict() for p in probes if p.reachable],
+            "supervisor_addons": addons,
+            "native_ha": _ha_native_status(self.hass),
+        }
+
+    async def async_probe(self) -> dict[str, Any]:
+        """Probe configured Matter bridge daemon, list bridges, and inspect devices."""
+        cfg = await self.async_load()
+        client = self._client(cfg)
+        probe = await client.probe_health()
+        selected_id = str(cfg.get("selected_bridge_id") or "")
+        devices: list[dict[str, Any]] = []
+        if probe.reachable and probe.bridges:
+            target_id = selected_id or str(probe.bridges[0].get("id") or "")
+            if target_id:
+                try:
+                    devices = await client.get_bridge_devices(target_id)
+                except Exception as err:
+                    _LOG.debug("bridge devices lookup skipped: %s", err)
+        return {
+            "probe": probe.to_dict(),
+            "devices": devices,
+            "summary": await self.async_summary(include_pairing_svg=True),
+        }
+
+    async def async_preview_filter(self, filter_patch: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Compute Matter cluster mapping preview against live HA entities."""
+        cfg = await self.async_load()
+        flt = BridgeFilter.from_mapping(filter_patch if filter_patch is not None else cfg.get("filter"))
+        snaps = _collect_ha_entities(self.hass)
+        return build_filter_preview(snaps, flt)
+
+    async def async_export(self, target: str = "hamh") -> dict[str, Any]:
+        """Export HAMH JSON, Matterbridge JSON, or HA google_assistant YAML config."""
+        cfg = await self.async_load()
+        flt = BridgeFilter.from_mapping(cfg.get("filter"))
+        snaps = _collect_ha_entities(self.hass)
+        preview = build_filter_preview(snaps, flt)
+        res = build_export_config(
+            target,
+            name=str(cfg["bridge_name"]),
+            port=int(cfg["bridge_port"]),
+            passcode=int(cfg["passcode"]),
+            discriminator=int(cfg["discriminator"]),
+            flt=flt,
+            project_id=str(cfg.get("project_id") or ""),
+        )
+        res["preview_counts"] = {
+            "matched_count": preview["matched_count"],
+            "endpoint_count": preview["endpoint_count"],
+            "merged_count": preview["merged_count"],
+        }
+        return res
+
+    async def async_bridge_crud(
+        self,
+        action: str,
+        *,
+        bridge_id: str = "",
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create, update, delete, or control (start/stop/restart) a remote Matter bridge."""
+        cfg = await self.async_load()
+        client = self._client(cfg)
+        act = str(action or "").strip().lower()
+        bid = str(bridge_id or cfg.get("selected_bridge_id") or "").strip()
+        if act == "create":
+            req = dict(payload) if isinstance(payload, Mapping) else export_hamh_bridge_config(
+                cfg["bridge_name"],
+                int(cfg["bridge_port"]),
+                cfg["filter"],
+                country_code=cfg["country_code"],
+            )
+            created = await client.create_bridge(req)
+            if created.get("id"):
+                cfg_next = dict(cfg)
+                cfg_next["selected_bridge_id"] = str(created["id"])
+                await self._async_save(cfg_next)
+            return {"bridge": created, "probe": (await client.probe_health()).to_dict()}
+        if not bid:
+            raise MatterBridgeClientError("bridge_id is required")
+        if act == "update":
+            req = dict(payload) if isinstance(payload, Mapping) else export_hamh_bridge_config(
+                cfg["bridge_name"],
+                int(cfg["bridge_port"]),
+                cfg["filter"],
+                country_code=cfg["country_code"],
+            )
+            updated = await client.update_bridge(bid, req)
+            return {"bridge": updated, "probe": (await client.probe_health()).to_dict()}
+        if act == "delete":
+            ok = await client.delete_bridge(bid)
+            return {"deleted": ok, "probe": (await client.probe_health()).to_dict()}
+        if act in ("start", "stop", "restart"):
+            res = await client.control_bridge(bid, act)
+            return {"result": res, "probe": (await client.probe_health()).to_dict()}
+        if act == "devices":
+            return {"devices": await client.get_bridge_devices(bid)}
+        raise MatterBridgeClientError(f"unsupported action: {act}")
+
+    async def async_google_sync(self) -> dict[str, Any]:
+        """Invoke HA native ``google_assistant.request_sync`` if configured."""
+        native = _ha_native_status(self.hass)
+        if not native["google_assistant"]["request_sync_service"]:
+            return {
+                "ok": False,
+                "reason": "service_unavailable",
+                "native_ha": native,
+            }
+        try:
+            await self.hass.services.async_call("google_assistant", "request_sync", {}, blocking=True)
+            return {"ok": True, "native_ha": native}
+        except Exception as err:
+            _LOG.debug("google_assistant.request_sync failed: %s", err)
+            return {"ok": False, "error": str(err), "native_ha": native}
+
+
+def matter_bridge_manager(hass: HomeAssistant, entry: Any = None) -> MatterBridgeManager:
+    """Return a :class:`MatterBridgeManager` bound to *hass* (and optional *entry*)."""
+    eid = str(getattr(entry, "entry_id", DOMAIN) or DOMAIN)
+    return MatterBridgeManager(hass, eid)
+
+
+__all__ = [
+    "INJECT_BRIDGE_CLIENT",
+    "MatterBridgeManager",
+    "matter_bridge_manager",
+]

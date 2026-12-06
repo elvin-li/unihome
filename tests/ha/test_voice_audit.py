@@ -5,7 +5,7 @@ import json
 from types import SimpleNamespace
 
 from custom_components.unihome import diagnostics as diag_mod
-from custom_components.unihome.voice_audit import audit_voice_readiness
+from custom_components.unihome.ai.voice_audit import audit_voice_readiness
 from unihome.core.entities import EntityDesc, Platform, PropRef
 from unihome.core.types import DeviceInfo, TransportKind
 
@@ -197,7 +197,7 @@ async def test_diagnostics_wires_voice_audit_and_redacts_all_identifiers(hass, h
 
 
 async def test_diagnostics_survives_voice_audit_error_on_minimal_mock(hass, monkeypatch):
-    import custom_components.unihome.voice_audit as va_mod
+    import custom_components.unihome.ai.voice_audit as va_mod
 
     def boom(_rt):
         raise RuntimeError("boom")

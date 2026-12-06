@@ -5,8 +5,9 @@ import asyncio
 
 import pytest
 
-from custom_components.unihome import diagnostics, panel, stack_adapter
-from custom_components.unihome.redact import MASK, REDACTED
+from custom_components.unihome import diagnostics, panel
+from custom_components.unihome.core import stack_adapter
+from custom_components.unihome.core.redact import MASK, REDACTED
 from unihome.core import bus as topics
 from unihome.core.types import TransportKind
 from unihome.transports.central_mips.ssh_bridge import CentralSshProbe

@@ -14,7 +14,7 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from custom_components.unihome.cloud import CloudAccountManager  # noqa: E402
+from custom_components.unihome.core.cloud import CloudAccountManager  # noqa: E402
 from tests.cloud.fakes import FAKE_CLIENT_ID, FakeBroker, FakeCloud  # noqa: E402
 from tests.cloud.test_oauth_http import logged_in  # noqa: E402
 from unihome.core.bus import EventBus  # noqa: E402

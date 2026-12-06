@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from homeassistant.helpers import device_registry as dr
 
-from custom_components.unihome.cloud import snapshot_to_dict
+from custom_components.unihome.core.cloud import snapshot_to_dict
 from custom_components.unihome.runtime import sw_version, version_key
 from unihome.core import bus as topics
 from unihome.core.types import DeviceInfo, TransportKind

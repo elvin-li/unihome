@@ -169,6 +169,17 @@ class UniHomeLight(UniHomeEntity, LightEntity):
 
     @property
     def color_mode(self) -> ColorMode:
+        modes = self._attr_supported_color_modes or set()
+        if ColorMode.RGB in modes and ColorMode.COLOR_TEMP in modes and self.has("mode"):
+            desc = self.pv_describe("mode")
+            if isinstance(desc, str) and desc.strip():
+                low = desc.strip().lower()
+                if any(w in low for w in ("color temp", "color_temp", "colortemp")):
+                    return ColorMode.COLOR_TEMP
+                if any(w in low for w in ("color", "rgb", "rainbow", "colorful", "colour", "hue", "hsv")):
+                    return ColorMode.RGB
+                if any(w in low for w in ("day", "temp", "cct", "sun", "night", "reading", "warm", "cool", "white", "moon")):
+                    return ColorMode.COLOR_TEMP
         return self._last_mode
 
     @property
@@ -176,7 +187,7 @@ class UniHomeLight(UniHomeEntity, LightEntity):
         return int_to_rgb(self.pv("color")) if self.has("color") else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        values: dict[str, Any] = {"on": True}
+        values: dict[str, Any] = {}
         if ATTR_BRIGHTNESS in kwargs and self.has("brightness"):
             bf = safe_float(kwargs[ATTR_BRIGHTNESS])
             if bf is not None:
@@ -209,6 +220,8 @@ class UniHomeLight(UniHomeEntity, LightEntity):
             self._last_mode = ColorMode.RGB
         if ATTR_EFFECT in kwargs and self.has("mode"):
             values["mode"] = self.lookup("mode", kwargs[ATTR_EFFECT])
+        if not values or self.is_on is not True:
+            values["on"] = True
         await self.async_set_roles(values)
 
 

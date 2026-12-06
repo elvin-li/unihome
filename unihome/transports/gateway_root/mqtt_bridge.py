@@ -57,26 +57,12 @@ DEFAULT_ZIGBEE_SEND = "zigbee/recv"
 DEFAULT_MIIO_SEND = "miio/command"
 CODE_TIMEOUT = -704001  # no confirmation from the gateway in time (local code)
 CODE_NO_VALUE = -4001   # push-only device with no cached value yet
-_CATALOG_KIND_CACHE: dict[str, str] = {}
 
 
 def _catalog_kind(model: str | None) -> str:
-    key = (model or "").strip()
-    if not key:
-        return ""
-    cached = _CATALOG_KIND_CACHE.get(key)
-    if cached is not None:
-        return cached
-    try:
-        from .converters import catalog as _cat
+    from .converters.catalog import model_kind
 
-        cat = _cat.load()
-        hit = cat.lookup(key) or cat.lookup(key.lower())
-        kind = hit[1].kind if hit is not None else ""
-    except Exception:
-        kind = ""
-    _CATALOG_KIND_CACHE[key] = kind
-    return kind
+    return model_kind(model)
 
 
 def _wireless_switch_siid_map(model_low: str, has_urn: bool) -> dict[tuple[int, int], int]:
@@ -129,8 +115,8 @@ class GatewayRootConfig:
     res_map: ResMap | None = None
     get_timeout: float = 3.0
     set_timeout: float = 3.0
-    cache_ttl: float = 30.0          # G3: cached props older than this are re-read
-    reconnect_min: float = 1.0       # G1: backoff bounds after a lost broker connection
+    cache_ttl: float = 30.0          # cached props older than this are re-read
+    reconnect_min: float = 1.0       # backoff bounds after a lost broker connection
     reconnect_max: float = 60.0
 
 
@@ -260,7 +246,7 @@ class MqttBridge:
         if self.on_state is not None:
             self.on_state(value)
 
-    # -- G1: lost connection -> offline + backoff reconnect ----------------
+    # -- lost connection -> offline + backoff reconnect --------------------
     def _on_lost(self) -> None:
         if self._stopping or not self.connected:
             return
@@ -841,7 +827,7 @@ class GatewayRootTransport(Transport):
                 raise NotSupported(f"{v.key.did} is a BLE sensor; not writable via gateway")
             by_did.setdefault(v.key.did, []).append(v)
         want = {(v.key.did, v.key.siid, v.key.piid): v for v in values}
-        # G2: listen before publishing so an echo during publish() is not lost
+        # listen before publishing so an echo during publish() is not lost
         t0 = time.monotonic()
         def _encode_zigbee_set(did: str, items: list[Any]) -> bytes:
             dev = self.bridge.devices.get(did)

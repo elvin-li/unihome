@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from ..ha import conftest as _ha_stubs  # noqa: F401  (puts the Home Assistant stubs on the path)
-from custom_components.unihome import settings as S  # noqa: E402,I001
-from custom_components.unihome import settings_labels as L  # noqa: E402
+from custom_components.unihome.core import settings as S  # noqa: E402,I001
+from custom_components.unihome.core import settings_labels as L  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 FE = ROOT / "custom_components" / "unihome" / "frontend"

@@ -23,8 +23,8 @@ from custom_components.unihome.entity import EntityManager  # noqa: E402
 from custom_components.unihome.event import resolve_event_type  # noqa: E402
 from custom_components.unihome.runtime import UniHomeRuntime  # noqa: E402
 from custom_components.unihome.sensor import UniHomeCloudStatSensor  # noqa: E402
-from custom_components.unihome.sgcc_hub import SgccHub  # noqa: E402
-from custom_components.unihome.sgcc_sensor import SgccSensorBridge  # noqa: E402
+from custom_components.unihome.ecosystems.sgcc_hub import SgccHub  # noqa: E402
+from custom_components.unihome.ecosystems.sgcc_sensor import SgccSensorBridge  # noqa: E402
 from unihome.core.bus import EVENT, EventBus  # noqa: E402
 from unihome.core.customizes.apply import build_entities_for_model  # noqa: E402
 from unihome.core.customizes.spec_patch import load_patches  # noqa: E402
@@ -320,7 +320,7 @@ async def test_plug_212a01_scaling_and_cloud_power_cost_sensors() -> None:
 async def test_mgl03_gateway_mqtt_connectivity_and_alarm_trigger() -> None:
     bus = EventBus()
     hub = Hub(bus, TransportRouter([], bus), validate=True)
-    gw = DeviceInfo(did="gw1", model="lumi.gateway.mgl03", name="Gateway", ip="192.168.1.50")
+    gw = DeviceInfo(did="gw1", model="lumi.gateway.mgl03", name="Gateway", ip="192.0.2.50")
     hub.merge_devices(TransportKind.GATEWAY_ROOT, [gw])
     gw_spec = parse_spec({
         "type": "urn:miot-spec-v2:device:gateway:0000A019:lumi-mgl03:1",
@@ -347,7 +347,7 @@ async def test_mgl03_gateway_mqtt_connectivity_and_alarm_trigger() -> None:
     hub.set_spec("gw1", gw_spec)
 
     client = _FakeMqttClient()
-    cfg = GatewayRootConfig(host="192.168.1.50", port=1883, gateway_did="gw1", devices=[gw])
+    cfg = GatewayRootConfig(host="192.0.2.50", port=1883, gateway_did="gw1", devices=[gw])
     tr = GatewayRootTransport(bus, cfg, mqtt_client=client)
     hub.router.add_transport(tr)
 

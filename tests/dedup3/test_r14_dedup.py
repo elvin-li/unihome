@@ -158,7 +158,7 @@ async def test_refactored_platform_exports_and_setup(
     async def fake_esphome(_hass: Any, _entry: Any, _add: Any, platform: str) -> None:
         esphome_calls.append(platform)
 
-    from custom_components.unihome import esphome_bridge
+    from custom_components.unihome.bridges import esphome as esphome_bridge
 
     monkeypatch.setattr(esphome_bridge, "async_setup_esphome_entities", fake_esphome)
     mgr = SimpleNamespace(register=lambda p, _add, f: registered.update(platform=p, factory=f))
@@ -263,7 +263,8 @@ async def test_platform_entities_round_trip_via_helpers() -> None:
 
 # ------------------------------------------------------------ eco_* & ecosystems
 def test_eco_helpers_and_reexports() -> None:
-    from custom_components.unihome import eco_config, eco_payload, ecosystems
+    from custom_components.unihome.ecosystems import config as eco_config, payload as eco_payload
+    from custom_components.unihome import ecosystems
 
     assert eco_config._CAMERA_BRANDS == {
         dom: label for dom, (cat, label) in eco_config.ECOSYSTEM_DOMAINS.items() if cat == "cameras"

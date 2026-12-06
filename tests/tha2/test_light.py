@@ -133,15 +133,16 @@ async def test_turn_on_every_attribute():
     await ent.async_turn_on()
     assert rt.last == {ON: True}
     await ent.async_turn_on(brightness=255, color_temp_kelvin=9000, effect="night")
-    assert rt.last == {ON: True, BRI: 100, CT: 5700, MODE: 1}
+    assert rt.last == {BRI: 100, CT: 5700, MODE: 1}
     assert ent.color_mode == ColorMode.COLOR_TEMP
     await ent.async_turn_on(color_temp_kelvin=1000)
-    assert rt.last == {ON: True, CT: 3000}
+    assert rt.last == {CT: 3000}
+    rt.values.pop(MODE, None)
     await ent.async_turn_on(rgb_color=(255, 0, 0))
-    assert rt.last == {ON: True, COLOR: 0xFF0000}
+    assert rt.last == {COLOR: 0xFF0000}
     assert ent.color_mode == ColorMode.RGB
     await ent.async_turn_on(color_temp_kelvin="4500")
-    assert rt.last == {ON: True, CT: 4500}
+    assert rt.last == {CT: 4500}
     assert ent.color_mode == ColorMode.COLOR_TEMP
 
 

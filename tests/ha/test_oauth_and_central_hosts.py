@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from custom_components.unihome.cloud import _default_login_manager
+from custom_components.unihome.core.cloud import _default_login_manager
 from unihome.transports.cloud.account import AccountSnapshot, CentralCert
 
 
@@ -29,7 +29,7 @@ def test_default_login_manager_offers_qr_and_oauth() -> None:
 async def test_default_oauth_protocol_contract_matches_xiaomi_ha() -> None:
     import hashlib
     from urllib.parse import parse_qs, urlsplit
-    from custom_components.unihome.cloud import CloudAccountManager, _extract_oauth_webhook_id
+    from custom_components.unihome.core.cloud import CloudAccountManager, _extract_oauth_webhook_id
 
     mgr = _default_login_manager("cn", _FakeStore())
     start = await mgr.start("oauth")

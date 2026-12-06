@@ -1,6 +1,9 @@
 """Humidifier platform: humidifiers and dehumidifiers."""
 from __future__ import annotations
 
+import re
+from typing import Any
+
 from homeassistant.components.humidifier import (
     HumidifierDeviceClass,
     HumidifierEntity,
@@ -16,11 +19,26 @@ from ._platform_helpers import (
     role_describe_prop,
     role_vlist_prop,
 )
-from .entity import UniHomeEntity
+from .entity import UniHomeEntity, _value_matches
+
+_PCT_RE = re.compile(r"(-?\d+)\s*%?")
+
+
+def _parse_humidity_enum(vlist: list[tuple[Any, str]]) -> tuple[tuple[Any, int], ...]:
+    items: list[tuple[Any, int]] = []
+    for raw, lbl in vlist:
+        m = _PCT_RE.search(str(lbl).strip())
+        if m is None:
+            continue
+        pct = int(m.group(1))
+        if 0 <= pct <= 100:
+            items.append((raw, pct))
+    return tuple(items)
 
 
 class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
     _ratio: float = 1.0
+    _hum_enum: tuple[tuple[Any, int], ...] = ()
 
     available_modes = role_vlist_prop("mode")
     mode = role_describe_prop("mode")
@@ -34,10 +52,16 @@ class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
                                    else HumidifierDeviceClass.HUMIDIFIER)
         r = safe_float(self.desc_opts.get("target_humidity_ratio"))
         self._ratio = r if r is not None and r > 0 else 1.0
-        hr = self.desc_opts.get("humidity_range")
-        if hr:
-            self._attr_min_humidity = float(round(float(hr[0]) * self._ratio))
-            self._attr_max_humidity = float(round(float(hr[1]) * self._ratio))
+        th_vlist = self.vlist("target_humidity")
+        self._hum_enum = _parse_humidity_enum(th_vlist) if th_vlist else ()
+        if self._hum_enum:
+            self._attr_min_humidity = float(min(pct for _, pct in self._hum_enum))
+            self._attr_max_humidity = float(max(pct for _, pct in self._hum_enum))
+        else:
+            hr = self.desc_opts.get("humidity_range")
+            if hr:
+                self._attr_min_humidity = float(round(float(hr[0]) * self._ratio))
+                self._attr_max_humidity = float(round(float(hr[1]) * self._ratio))
         if self.vlist("mode"):
             self._attr_supported_features = HumidifierEntityFeature.MODES
 
@@ -47,7 +71,15 @@ class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
 
     @property
     def target_humidity(self) -> float | None:
-        fv = safe_float(self.pv("target_humidity"))
+        raw = self.pv("target_humidity")
+        if raw is None:
+            return None
+        if self._hum_enum:
+            for val, pct in self._hum_enum:
+                if val == raw or _value_matches(val, raw):
+                    return float(pct)
+            return None
+        fv = safe_float(raw)
         if fv is None:
             return None
         return float(round(fv * self._ratio)) if self._ratio != 1.0 else fv
@@ -59,6 +91,13 @@ class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
     async def async_set_humidity(self, humidity: int | float) -> None:
         fv = safe_float(humidity)
         if fv is None:
+            return
+        if self._hum_enum:
+            nearest_raw = min(
+                self._hum_enum,
+                key=lambda item: (abs(item[1] - fv), item[1]),
+            )[0]
+            await self.async_set_roles({"target_humidity": nearest_raw})
             return
         raw = round(fv / self._ratio) if self._ratio != 1.0 else round(fv)
         await self.async_set_roles({"target_humidity": raw})

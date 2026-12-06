@@ -9,7 +9,7 @@ from homeassistant.components.cover import ATTR_POSITION, CoverDeviceClass, Cove
 from unihome.core.values import safe_float
 
 from ._platform_helpers import linear_scale, make_platform_setup
-from .display import cover_position, cover_target
+from .core.display import cover_position, cover_target
 from .entity import UniHomeEntity, coerce_device_class
 
 

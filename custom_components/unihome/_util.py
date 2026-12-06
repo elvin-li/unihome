@@ -3,14 +3,65 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import functools
 import inspect
+import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from .const import LIVE_KEYS, merged_options
 
 _MISSING = object()
+_HEX_RE = re.compile(r"[^0-9a-f]")
+_HOST_SUFFIX_RE = re.compile(r"\.(?:local|lan)\.?$", re.IGNORECASE)
+_PAREN_SLUG_RE = re.compile(r"^(.*?)\s*\(([^()]+)\)\s*$")
+_NAME_SEP_RE = re.compile(r"[\s_\-]+")
+
+
+def norm_host(raw: Any) -> str:
+    """Normalize a hostname by stripping whitespace, trailing dots, and ``.local``/``.lan`` suffixes."""
+    h = str(raw or "").strip().lower().rstrip(".")
+    return _HOST_SUFFIX_RE.sub("", h)
+
+
+def norm_mac_colon(raw: str) -> str:
+    """Normalize a MAC address to lowercase colon-separated hex pairs, or ``""`` if invalid."""
+    h = _HEX_RE.sub("", str(raw or "").lower())
+    if len(h) != 12:
+        return ""
+    return ":".join(h[i : i + 2] for i in range(0, 12, 2))
+
+
+def name_variants(*raws: Any) -> set[str]:
+    """Return hyphen-normalized name variants (including parenthesized slugs) for matching."""
+    out: set[str] = set()
+    for raw in raws:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        cands = [text]
+        m = _PAREN_SLUG_RE.match(text)
+        if m:
+            if m.group(1).strip():
+                cands.append(m.group(1).strip())
+            if m.group(2).strip():
+                cands.append(m.group(2).strip())
+        for cand in cands:
+            norm = _NAME_SEP_RE.sub("-", cand.lower()).strip("-")
+            if norm:
+                out.add(norm)
+    return out
+
+
+def now_local() -> dt.datetime:
+    """Return Home Assistant's local datetime when available, else ``datetime.now()``."""
+    try:
+        from homeassistant.util import dt as dt_util
+
+        return dt_util.now()
+    except Exception:
+        return dt.datetime.now()
 
 
 def accepts_kw(fn: Any, name: str) -> bool:

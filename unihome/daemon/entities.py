@@ -53,10 +53,6 @@ class EntitySpec:
     on_value: Any = True                   # device value meaning "on" (switch/light/binary_sensor)
     off_value: Any = False
 
-    @property
-    def state_key_parts(self) -> tuple[int, int] | None:
-        return None if self.siid is None or self.piid is None else (self.siid, self.piid)
-
     def state_key(self, did: str) -> PropKey | None:
         return None if self.siid is None or self.piid is None else PropKey(did, self.siid, self.piid)
 

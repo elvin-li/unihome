@@ -316,7 +316,7 @@ def test_parity_compliance_and_hygiene():
         r"(?i)(copyright|infring|legal\s+risk|\bcopied\b|\brewrit|\b192\.168\.\d+|/Users/[^/\s]+/|/Volumes/[^/\s]+)"
     )
     checked_paths = [
-        ROOT / "custom_components" / "unihome" / "import_xh.py",
+        ROOT / "custom_components" / "unihome" / "migration" / "import_xh.py",
         ROOT / "custom_components" / "unihome" / "diagnostics.py",
         ROOT / "custom_components" / "unihome" / "device_trigger.py",
         ROOT / "scripts" / "port_xh_spec_patches.py",

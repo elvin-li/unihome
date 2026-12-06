@@ -2,19 +2,19 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 from pathlib import Path
 
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN, PANEL_ELEMENT, PANEL_ICON, PANEL_STATIC_URL, PANEL_TITLE, PANEL_URL_PATH
+from .runtime import integration_version
 
 _LOG = logging.getLogger(__name__)
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 PANEL_FILE = "unihome-panel.js"
 _ASSET_FILES = (
-    PANEL_FILE, "i18n.js", "mdi-icons.js",
+    PANEL_FILE, "i18n.js", "mdi-icons.js", "view-utils.js",
     "device-view.js", "ecosystems-view.js", "energy-view.js", "customizes-view.js", "migration-view.js",
     "root-view.js", "ai-view.js", "ai-i18n.js",
     # one file per UI language other than zh and en (those two are inside i18n.js)
@@ -28,10 +28,7 @@ def _version() -> str:
     global _VERSION
     if _VERSION is not None:
         return _VERSION
-    try:
-        base = str(json.loads((Path(__file__).parent / "manifest.json").read_text())["version"])
-    except Exception:
-        base = "0"
+    base = integration_version()
     try:
         h = hashlib.sha256()
         found = False

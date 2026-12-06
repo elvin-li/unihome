@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import os
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,8 @@ from unihome.transports.base import NotSupported, Transport
 from unihome.transports.xiaomihub import XhubConfig
 from unihome.transports.xiaomihub.link import LinkConfig, LinkedXiaomiHubTransport, codec as C
 
-XIAOMIHUB_LIB = Path("/Users/a0000/Services/xiaomihub/lib")
+_DEFAULT_XIAOMIHUB_LIB = Path(__file__).resolve().parents[3] / "xiaomihub" / "lib"
+XIAOMIHUB_LIB = Path(os.environ.get("XIAOMIHUB_LIB", str(_DEFAULT_XIAOMIHUB_LIB)))
 
 XCFG = dict(
     probe_window_s=0.3,

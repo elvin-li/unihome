@@ -11,3 +11,4 @@ docs/review/AUDIT_*.md
 .coverage
 build/
 *.egg-info/
+.local/

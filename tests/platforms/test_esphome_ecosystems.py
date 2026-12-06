@@ -238,7 +238,7 @@ def test_collect_ha_devices_handles_3tuple_identifiers_and_bthome(monkeypatch) -
 async def test_esphome_disabled_skips_sync_versions_and_closes_manager(tmp_path: Path, monkeypatch) -> None:
     from custom_components.unihome import ecosystems as eco_mod
     from custom_components.unihome.const import DOMAIN
-    from custom_components.unihome.websocket import ws_esphome_action
+    from custom_components.unihome.ws import ws_esphome_action
 
     (tmp_path / "node1.yaml").write_text(
         "substitutions:\n  node_name: node1\n  device_address: 10.0.0.55\n",

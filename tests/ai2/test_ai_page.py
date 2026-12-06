@@ -37,7 +37,7 @@ def test_ai_command_service_is_translated(lang):
 
 
 def test_panel_uses_every_ai_command_and_nothing_else():
-    from custom_components.unihome.websocket_ai import AI_COMMANDS
+    from custom_components.unihome.ws.ai import AI_COMMANDS
 
     src = (FE / "unihome-panel.js").read_text(encoding="utf-8")
     block = re.search(r"export const WS = \{(.*?)\n\};", src, re.S).group(1)
@@ -52,9 +52,9 @@ def test_panel_uses_every_ai_command_and_nothing_else():
 
 
 def test_ai_commands_stay_admin_only():
-    from custom_components.unihome.websocket_ai import AI_COMMANDS
+    from custom_components.unihome.ws.ai import AI_COMMANDS
 
-    src = (CC / "websocket_ai.py").read_text(encoding="utf-8")
+    src = (CC / "ws" / "ai.py").read_text(encoding="utf-8")
     # every handler is decorated with require_admin (17 commands, 3 built by one factory)
     assert src.count("@websocket_api.require_admin") == len(AI_COMMANDS) - 2
 
@@ -73,7 +73,7 @@ def test_ai_page_is_lazy_and_versioned():
 
 
 def test_demo_mocks_every_ai_command():
-    from custom_components.unihome.websocket_ai import AI_COMMANDS
+    from custom_components.unihome.ws.ai import AI_COMMANDS
 
     demo = (FE / "demo.html").read_text(encoding="utf-8")
     handled = set(re.findall(r'"(unihome/ai_[a-z_]+)":', demo))
@@ -99,7 +99,7 @@ def test_ai_page_node_smoke():
     # every message the page sent passes the real handler's schema (no unknown or missing keys)
     import voluptuous as vol
 
-    from custom_components.unihome.websocket_ai import AI_COMMANDS
+    from custom_components.unihome.ws.ai import AI_COMMANDS
 
     handlers = {c._ws_command: c for c in AI_COMMANDS}
     line = next(x for x in r.stdout.splitlines() if x.startswith("SENT "))

@@ -1,10 +1,10 @@
 """Vacuum platform."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from homeassistant.components import vacuum as ha_vacuum
-from homeassistant.components.vacuum import StateVacuumEntity, VacuumEntityFeature
+from homeassistant.components.vacuum import StateVacuumEntity, VacuumActivity, VacuumEntityFeature
 
 from ._platform_helpers import (
     action_feature_flags,
@@ -15,8 +15,7 @@ from ._platform_helpers import (
 )
 from .entity import UniHomeEntity, first_keyword
 
-# HA >= 2025.1 uses VacuumActivity + ``activity``; older releases use string ``state``.
-VacuumActivity = getattr(ha_vacuum, "VacuumActivity", None)
+_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 
 _WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("error", "fault", "abnormal"), "error"),
@@ -24,7 +23,23 @@ _WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("exit charging", "clean completed", "clean complete"), "idle"),
     (("charging", "charged", "dock", "full"), "docked"),
     (("pause",), "paused"),
-    (("sweep", "clean", "mop", "working", "busy"), "cleaning"),
+    (
+        (
+            "sweep",
+            "clean",
+            "mop",
+            "working",
+            "busy",
+            "washbreak",
+            "wash break",
+            "multitaskstationworking",
+            "stationworking",
+            "washing",
+            "mopping",
+            "selfcleaning",
+        ),
+        "cleaning",
+    ),
     (("idle", "sleep", "standby", "wait", "dormant", "shutdown"), "idle"),
 )
 
@@ -42,7 +57,9 @@ def activity_word(description: str) -> str | None:
         return "idle"
     if low == "back":
         return "returning"
-    return first_keyword(description, _WORDS)
+    spaced = _CAMEL_RE.sub(r"\1 \2", description).strip().lower()
+    combined = low if spaced == low else f"{low} {spaced}"
+    return first_keyword(combined, _WORDS)
 
 
 class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
@@ -120,15 +137,10 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
             text = v
         return activity_word(text or "")
 
-    if VacuumActivity is not None:
-        @property
-        def activity(self) -> Any:
-            w = self._word()
-            return VacuumActivity(w) if w else None
-    else:  # pragma: no cover - HA < 2025.1
-        @property
-        def state(self) -> str | None:
-            return self._word()
+    @property
+    def activity(self) -> Any:
+        w = self._word()
+        return VacuumActivity(w) if w else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:

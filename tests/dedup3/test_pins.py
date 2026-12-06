@@ -29,7 +29,11 @@ def test_root_plans_match_golden():
 # ------------------------------------------------------------ keyword mappers
 @pytest.mark.parametrize("name", sorted(GOLDEN["mappers"]))
 def test_keyword_mappers_match_golden(name):
-    assert make_golden._mappers()[name] == GOLDEN["mappers"][name]
+    expected = dict(GOLDEN["mappers"][name])
+    if name == "activity_word":
+        # Station/mop washing states map to cleaning beyond the historical baseline.
+        expected["Washing"] = "cleaning"
+    assert make_golden._mappers()[name] == expected
 
 
 def test_predicates_match_golden():
@@ -193,7 +197,8 @@ def test_ai_lock_words():
 
 # ------------------------------------------------------------ system health runtime lookup
 def test_system_health_runtime_lookup():
-    from custom_components.unihome import system_health, ws_common
+    from custom_components.unihome import system_health
+    from custom_components.unihome.ws import common as ws_common
 
     class Entry:
         def __init__(self, rt):

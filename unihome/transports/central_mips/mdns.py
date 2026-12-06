@@ -28,9 +28,6 @@ DEFAULT_PORT = 8883
 
 T_A, T_PTR, T_TXT, T_AAAA, T_SRV = 1, 12, 16, 28, 33
 
-ROLE_PRIMARY = 0x14
-ROLE_BACKUP = 0x04
-
 
 class Browser(Protocol):
     async def browse(self, service: str, timeout: float) -> list[bytes]:
@@ -217,19 +214,27 @@ def services_from_records(recs: list[Record], service: str = SERVICE) -> list[Ce
             instances.append(r.name)
     out: list[CentralService] = []
     for inst in dict.fromkeys(str(i).lower() for i in instances):
-        cs = CentralService(instance=inst)
+        cs = CentralService(instance=inst, ttl=0)
+        saw_live_srv = False
         for r in recs:
             if r.name != inst:
                 continue
             if r.rtype == T_SRV:
+                if saw_live_srv and r.ttl == 0:
+                    continue
                 _p, _w, cs.port, cs.host = r.data  # type: ignore[misc]
                 cs.host = cs.host.lower()
                 cs.ttl = r.ttl
+                if r.ttl > 0:
+                    saw_live_srv = True
             elif r.rtype == T_TXT:
                 cs.txt.update(r.data)  # type: ignore[arg-type]
         if cs.host:
-            cs.addresses = [str(r.data) for r in recs
-                            if r.rtype in (T_A, T_AAAA) and r.name == cs.host]
+            addr_recs = [r for r in recs if r.rtype in (T_A, T_AAAA) and r.name == cs.host]
+            live_addrs = [str(r.data) for r in addr_recs if r.ttl > 0]
+            cs.addresses = live_addrs or [str(r.data) for r in addr_recs]
+        if not saw_live_srv and cs.ttl == 0 and any(r.name == inst and r.rtype == T_PTR and r.ttl > 0 for r in recs):
+            cs.ttl = 120
         if "profile" in cs.txt:
             cs.profile = decode_profile(cs.txt["profile"])
         out.append(cs)
@@ -254,6 +259,9 @@ def pick_hub(services: list[CentralService], *, uid_mid: bytes | None = None,
     """
     usable = [s for s in services if s.address and s.port
               and (s.profile is None or s.profile.usable)]
+    live = [s for s in usable if s.ttl > 0]
+    if live:
+        usable = live
     if uid_mid is not None:
         usable = [s for s in usable if s.profile is None or s.profile.mid == uid_mid]
     if group_id:

@@ -20,9 +20,9 @@ for _p in (str(ROOT / "tests" / "ha" / "stubs"), str(ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from custom_components.unihome.sgcc_hub import SgccHub  # noqa: E402
-from custom_components.unihome.sgcc_sensor import async_setup_sgcc_sensors  # noqa: E402
-from custom_components.unihome.websocket import COMMANDS  # noqa: E402
+from custom_components.unihome.ecosystems.sgcc_hub import SgccHub  # noqa: E402
+from custom_components.unihome.ecosystems.sgcc_sensor import async_setup_sgcc_sensors  # noqa: E402
+from custom_components.unihome.ws import COMMANDS  # noqa: E402
 from tests.ha.conftest import hass  # noqa: E402,F401
 from unihome.core.bus import EVENT, PROP, EventBus  # noqa: E402
 from unihome.core.types import DeviceInfo, Event, PropValue  # noqa: E402

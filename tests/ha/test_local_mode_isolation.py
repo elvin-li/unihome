@@ -10,7 +10,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 
-from custom_components.unihome.cloud import CloudAccountManager
+from custom_components.unihome.core.cloud import CloudAccountManager
 from custom_components.unihome.config_flow import UniHomeConfigFlow
 from custom_components.unihome.const import MODE_CLOUD, MODE_LOCAL
 from unihome.core.types import TransportKind

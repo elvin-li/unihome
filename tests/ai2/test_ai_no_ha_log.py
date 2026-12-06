@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from custom_components.unihome import websocket_ai
+from custom_components.unihome.ws import ai as websocket_ai
 
 
 class _Conn:

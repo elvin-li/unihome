@@ -1,16 +1,10 @@
-"""Guards for the minimum Home Assistant version (hacs.json, README) and APIs newer than it.
-
-HA is not installed in the test environment, so API availability is checked in two ways: a static
-table of names that were introduced after the floor (they must stay behind an ImportError/getattr
-guard) and behavioural tests that run the affected code against a fake of the older HA API.
-"""
+"""Guards for the minimum Home Assistant version (2026.9.0 in hacs.json & README) and native APIs."""
 from __future__ import annotations
 
 import ast
 import json
 import re
 import sys
-from enum import IntFlag
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,20 +24,7 @@ def _ver(text: str) -> tuple[int, ...]:
 
 
 # The one place the floor is written in the tests. Raising it means changing hacs.json and README too.
-FLOOR = "2024.7.0"
-
-# Names that need a newer HA than FLOOR (name: (module, first release)).
-# Importing or reading one of these must be guarded so that FLOOR keeps working.
-NEWER_THAN_FLOOR: dict[str, tuple[str, str]] = {
-    "AlarmControlPanelState": ("homeassistant.components.alarm_control_panel", "2024.11"),
-    "VacuumActivity": ("homeassistant.components.vacuum", "2025.1"),
-    "StatisticMeanType": ("homeassistant.components.recorder.statistics", "2025.4"),
-}
-# Attributes of enums/classes introduced after FLOOR (attribute: first release).
-NEWER_ATTRIBUTES: dict[str, str] = {
-    "TURN_ON": "2024.8 (FanEntityFeature)",
-    "TURN_OFF": "2024.8 (FanEntityFeature)",
-}
+FLOOR = "2026.9.0"
 
 
 def test_floor_is_the_same_in_hacs_json_and_both_readme_languages() -> None:
@@ -55,70 +36,48 @@ def test_floor_is_the_same_in_hacs_json_and_both_readme_languages() -> None:
     assert set(found) == {FLOOR}
 
 
-def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
-    return {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-
-
-def _inside_try(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
-    cur: ast.AST | None = node
-    while cur is not None:
-        parent = parents.get(cur)
-        if isinstance(parent, ast.Try) and cur in parent.body:
-            return True
-        cur = parent
-    return False
-
-
-def test_imports_newer_than_the_floor_are_guarded() -> None:
-    offenders: list[str] = []
-    for path in sorted(COMPONENT.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        parents = _parents(tree)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("homeassistant"):
-                for alias in node.names:
-                    if alias.name in NEWER_THAN_FLOOR and not _inside_try(node, parents):
-                        offenders.append(f"{path.name}:{node.lineno} imports {alias.name} unguarded")
-            if isinstance(node, ast.Attribute) and node.attr in NEWER_THAN_FLOOR and not _inside_try(node, parents):
-                if not _is_getattr_arg(node, parents):
-                    offenders.append(f"{path.name}:{node.lineno} reads .{node.attr} unguarded")
-    assert not offenders, offenders
-
-
-def _is_getattr_arg(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
-    parent = parents.get(node)
-    return isinstance(parent, ast.Call) and getattr(parent.func, "id", "") == "getattr"
-
-
-def test_post_floor_enum_members_are_never_read_directly() -> None:
-    """`FanEntityFeature.TURN_ON` style reads break on the floor; getattr() with a default does not."""
-    offenders: list[str] = []
-    for path in sorted(COMPONENT.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Attribute)
-                and node.attr in NEWER_ATTRIBUTES
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "FanEntityFeature"
-            ):
-                offenders.append(f"{path.name}:{node.lineno} FanEntityFeature.{node.attr}")
-    assert not offenders, offenders
-
-
 def test_manifest_and_hacs_do_not_contradict_the_floor() -> None:
     manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))
-    assert "homeassistant" not in manifest        # the floor lives in hacs.json only
-    assert _ver(FLOOR) >= _ver("2024.7.0")        # StaticPathConfig (panel.py) needs at least 2024.7
+    assert "homeassistant" not in manifest  # the floor lives in hacs.json only
+    assert _ver(FLOOR) >= _ver("2026.9.0")
 
 
-class _OldFanFeature(IntFlag):
-    """FanEntityFeature as of HA 2024.7: no TURN_ON / TURN_OFF members."""
+def test_native_ha_2026_9_apis_without_legacy_shims() -> None:
+    fan_src = (COMPONENT / "fan.py").read_text(encoding="utf-8")
+    assert "FanEntityFeature.TURN_ON" in fan_src and "FanEntityFeature.TURN_OFF" in fan_src
+    vacuum_src = (COMPONENT / "vacuum.py").read_text(encoding="utf-8")
+    assert "VacuumActivity" in vacuum_src and "getattr(ha_vacuum" not in vacuum_src
+    alarm_src = (COMPONENT / "alarm_control_panel.py").read_text(encoding="utf-8")
+    assert "AlarmControlPanelState" in alarm_src and "_HAS_ALARM_CONTROL_PANEL_STATE" not in alarm_src
+    ai_task_src = (COMPONENT / "ai_task.py").read_text(encoding="utf-8")
+    assert "from homeassistant.components import ai_task" in ai_task_src
 
-    SET_SPEED = 1
-    OSCILLATE = 2
-    DIRECTION = 4
-    PRESET_MODE = 8
+
+def test_no_event_loop_import_module_outside_preload() -> None:
+    offenders: list[str] = []
+    for path in sorted(COMPONENT.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef) or node.name == "_preload_sync_resources":
+                continue
+            for sub in ast.walk(node):
+                if (
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Attribute)
+                    and sub.func.attr == "import_module"
+                ):
+                    offenders.append(f"{path.relative_to(COMPONENT)}:{sub.lineno}")
+        # Check module-level / top-level import_module calls too
+        for stmt in tree.body:
+            if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for sub in ast.walk(stmt):
+                    if (
+                        isinstance(sub, ast.Call)
+                        and isinstance(sub.func, ast.Attribute)
+                        and sub.func.attr == "import_module"
+                    ):
+                        offenders.append(f"{path.relative_to(COMPONENT)}:{sub.lineno}")
+    assert not offenders, offenders
 
 
 def _make_fan(monkeypatch: pytest.MonkeyPatch, feature_cls: Any) -> Any:
@@ -134,13 +93,7 @@ def _make_fan(monkeypatch: pytest.MonkeyPatch, feature_cls: Any) -> Any:
     return ent
 
 
-def test_fan_builds_on_ha_without_turn_on_off_flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    fan = _make_fan(monkeypatch, _OldFanFeature)
-    assert fan._attr_supported_features == _OldFanFeature.SET_SPEED
-    assert fan._attr_speed_count == 3
-
-
-def test_fan_declares_turn_on_off_where_ha_has_the_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fan_declares_turn_on_off_with_ha_2026_9_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     from homeassistant.components.fan import FanEntityFeature
 
     fan = _make_fan(monkeypatch, FanEntityFeature)
@@ -148,67 +101,56 @@ def test_fan_declares_turn_on_off_where_ha_has_the_flags(monkeypatch: pytest.Mon
     assert FanEntityFeature.TURN_ON in f and FanEntityFeature.TURN_OFF in f and FanEntityFeature.SET_SPEED in f
 
 
-ITEM = {
+ENERGY_ITEM = {
     "mean_type": 0, "name": "n", "source": "sgcc", "statistic_id": "sgcc:x", "unit_class": "energy",
     "unit_of_measurement": "kWh",
     "stats": [{"start": "2026-11-01T00:00:00+08:00", "state": 1, "sum": 2}],
 }
 
-
-class _Meta2411(dict):
-    """StatisticMetaData of HA 2025.11+: mean_type and unit_class are declared."""
-
-    __annotations__ = {"has_mean": bool, "mean_type": Any, "has_sum": bool, "name": str, "source": str,
-                       "statistic_id": str, "unit_class": Any, "unit_of_measurement": str}
-
-
-class _Meta2025_4(dict):
-    __annotations__ = {"has_mean": bool, "mean_type": Any, "has_sum": bool, "name": str, "source": str,
-                       "statistic_id": str, "unit_of_measurement": str}
+MONETARY_ITEM = {
+    "mean_type": 0, "name": "cost", "source": "sgcc", "statistic_id": "sgcc:cost", "unit_class": None,
+    "unit_of_measurement": "CNY",
+    "stats": [{"start": "2026-11-01T00:00:00+08:00", "state": 3.5, "sum": 3.5}],
+}
 
 
-class _Meta2407(dict):
-    __annotations__ = {"has_mean": bool, "has_sum": bool, "name": str, "source": str,
-                       "statistic_id": str, "unit_of_measurement": str}
+@pytest.mark.parametrize(("item", "expected_unit_class"), [(ENERGY_ITEM, "energy"), (MONETARY_ITEM, None)])
+def test_statistics_metadata_uses_native_2026_9_schema(item: dict[str, Any], expected_unit_class: str | None) -> None:
+    from homeassistant.components.recorder import statistics as ha_stats
+    from homeassistant.components.recorder.models import statistics as ha_stat_models
+
+    try:
+        from custom_components.unihome.ecosystems.sgcc_hub import _stat_meta_kwargs
+    except ImportError:
+        from custom_components.unihome.ecosystems.sgcc_hub import _stat_meta_kwargs
+
+    kw = _stat_meta_kwargs(ha_stats, ha_stat_models, item)
+    assert kw == {
+        "has_sum": True,
+        "mean_type": ha_stats.StatisticMeanType.NONE,
+        "name": item["name"],
+        "source": "sgcc",
+        "statistic_id": item["statistic_id"],
+        "unit_class": expected_unit_class,
+        "unit_of_measurement": item["unit_of_measurement"],
+    }
+    assert "has_mean" not in kw
+    meta = ha_stat_models.StatisticMetaData(**kw)
+    assert meta["mean_type"] == 0 and meta["unit_class"] == expected_unit_class
 
 
-@pytest.mark.parametrize(
-    ("meta_cls", "has_mean_type", "expected_extra"),
-    [
-        (_Meta2407, False, {"has_mean": False}),
-        (_Meta2025_4, True, {"mean_type": ("MT", 0), "has_mean": False}),
-        (_Meta2411, True, {"mean_type": ("MT", 0), "has_mean": False, "unit_class": "energy"}),
-    ],
-)
-def test_statistics_metadata_only_uses_fields_the_running_ha_declares(
-    meta_cls: type, has_mean_type: bool, expected_extra: dict[str, Any]
-) -> None:
-    from custom_components.unihome.sgcc_hub import _stat_meta_kwargs
+def test_statistics_publish_end_to_end_native_recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from homeassistant.components.recorder import statistics as ha_stats
 
-    stats_mod = SimpleNamespace(StatisticMeanType=lambda v: ("MT", v)) if has_mean_type else SimpleNamespace()
-    kw = _stat_meta_kwargs(stats_mod, SimpleNamespace(StatisticMetaData=meta_cls), ITEM)
-    base = {"has_sum": True, "name": "n", "source": "sgcc", "statistic_id": "sgcc:x",
-            "unit_of_measurement": "kWh"}
-    assert kw == {**base, **expected_extra}
-    # the result must be accepted by the metadata type of that release
-    assert set(kw) <= set(meta_cls.__annotations__)
-
-
-def test_statistics_metadata_without_mean_type_enum_does_not_raise_on_floor(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """End to end through _publish_statistics with recorder modules shaped like HA 2024.7."""
-    from custom_components.unihome.sgcc_hub import SgccHub
+    try:
+        from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
+    except ImportError:
+        from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
 
     pushed: list[Any] = []
-    recorder = SimpleNamespace(statistics=SimpleNamespace(
-        async_add_external_statistics=lambda hass, meta, rows: pushed.append((meta, rows))))
-    models = SimpleNamespace(statistics=SimpleNamespace(StatisticMetaData=_Meta2407,
-                                                       StatisticData=lambda **kw: dict(kw)))
-    monkeypatch.setitem(sys.modules, "homeassistant.components.recorder", recorder)
-    monkeypatch.setitem(sys.modules, "homeassistant.components.recorder.models", models)
+    monkeypatch.setattr(ha_stats, "async_add_external_statistics", lambda hass, meta, rows: pushed.append((meta, rows)))
     hub = SgccHub(SimpleNamespace(config=None), SimpleNamespace(option=lambda k: {}), data_dir=tmp_path)
-    assert hub._publish_statistics([ITEM]) == 1
-    meta, rows = pushed[0]
-    assert "mean_type" not in meta and "unit_class" not in meta and meta["has_mean"] is False
-    assert rows[0]["sum"] == 2.0
+    assert hub._publish_statistics([ENERGY_ITEM, MONETARY_ITEM]) == 2
+    assert len(pushed) == 2
+    assert pushed[0][0]["unit_class"] == "energy" and pushed[1][0]["unit_class"] is None
+    assert pushed[0][1][0]["sum"] == 2.0

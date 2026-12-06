@@ -346,7 +346,7 @@ async def test_shared_homes_room_pagination_headers_and_shared_devices():
 
 
 async def test_cloud_account_manager_additive_sync_key_cache_and_logout(hass, tmp_path: Path):
-    from custom_components.unihome.cloud import CloudAccountManager
+    from custom_components.unihome.core.cloud import CloudAccountManager
     from unihome.transports.cloud.account import AccountSnapshot, CentralCert, CloudScene, Home
     from unihome.core.types import DeviceInfo
 
@@ -544,9 +544,9 @@ async def test_cloud_mqtt_v5_props_list_and_auth_errors():
 
 
 async def test_import_xh_multi_entry_and_login_reauth_flow_fixes(hass, tmp_path: Path):
-    from custom_components.unihome.cloud import CloudAccountManager
+    from custom_components.unihome.core.cloud import CloudAccountManager
     from custom_components.unihome.config_flow import UniHomeConfigFlow
-    from custom_components.unihome.import_xh import discover_xiaomi_home_storage
+    from custom_components.unihome.migration.import_xh import discover_xiaomi_home_storage
     from unihome.transports.cloud.account import default_central_cn
 
     # 1) import_xh maps {(uid, region): entry_data} per candidate (Entry #1 meta does not leak to Entry #2)
@@ -653,7 +653,7 @@ async def test_import_xh_multi_entry_and_login_reauth_flow_fixes(hass, tmp_path:
 
 
 async def test_oauth_webhook_ignores_missing_params_and_gc_logins(hass, monkeypatch):
-    from custom_components.unihome.cloud import CloudAccountManager
+    from custom_components.unihome.core.cloud import CloudAccountManager
     from unihome.transports.cloud.account import AccountSnapshot
 
     registered: dict[str, Any] = {}

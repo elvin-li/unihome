@@ -5,7 +5,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 
-from .ws_common import _runtime
+from .ws.common import _runtime
 
 
 @callback

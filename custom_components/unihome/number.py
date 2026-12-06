@@ -1,6 +1,7 @@
 """Number platform: writable numeric props with a value range."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from homeassistant.components import number as ha_number
@@ -56,16 +57,24 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
             from unihome.core.customizes.converters import apply_value_ratio
 
             fv = float(apply_value_ratio(fv, self._ratio))
-        return fv
+        return fv if math.isfinite(fv) else None
 
     async def async_set_native_value(self, value: float) -> None:
         val = safe_float(value)
-        if val is None:
+        if val is None or not math.isfinite(val):
             return
+        lo = getattr(self, "_attr_native_min_value", None)
+        hi = getattr(self, "_attr_native_max_value", None)
+        if lo is not None and math.isfinite(lo):
+            val = max(float(lo), val)
+        if hi is not None and math.isfinite(hi):
+            val = min(float(hi), val)
         if self._ratio is not None:
             from unihome.core.customizes.converters import invert_value_ratio
 
             val = invert_value_ratio(val, self._ratio)
+            if not math.isfinite(val):
+                return
         out: Any = int(round(val)) if self._int else val
         await self.async_set_roles({"value": out})
 

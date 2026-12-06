@@ -159,7 +159,7 @@ def test_udiscovery_hello_rotation_and_gateway_auth_helpers() -> None:
     reply[0x25:0x45] = bytes.fromhex("201c1200001186742001004180020658" + "00" * 15 + "40")
     struct.pack_into(">I", reply, 0x45, 1)
     reply[0x49:0x4F] = b"\x03\x04" + struct.pack(">I", 1000)
-    reply[0xE5:0xF2] = b"192.168.1.246"
+    reply[0xE5:0xF2] = b"198.51.100.24"
     struct.pack_into(">H", reply, 0xF5, 56800)
     reply[0xFD:0x101] = b"2.17"
     reply[0x105:0x10D] = b"e_4.6.32"
@@ -169,7 +169,7 @@ def test_udiscovery_hello_rotation_and_gateway_auth_helpers() -> None:
     info = parse_udiscovery_reply(bytes(reply))
     assert info is not None
     assert info.device_id == "04E229A94F38"
-    assert info.host == "192.168.1.246"
+    assert info.host == "198.51.100.24"
     assert info.port == 56800
     assert info.cloud_state == 1000
     assert info.protocol_tag == "UDISCOVERY_UWT"

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from custom_components.unihome.diagnostics import redact
-from custom_components.unihome.redact import REDACTED, scrub
+from custom_components.unihome.core.redact import REDACTED, scrub
 
 
 def test_noise_psk_encryption_key_and_api_key_values_are_redacted() -> None:

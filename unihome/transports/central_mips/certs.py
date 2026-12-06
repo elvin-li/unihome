@@ -390,13 +390,3 @@ def build_ssl_context_with_pin(bundle: CertBundle) -> tuple[ssl.SSLContext, str 
         ctx.verify_mode = ssl.CERT_NONE
     load_cert_chain_pem(ctx, bundle.cert_pem, bundle.key_pem, prefix="unihome-mips-")
     return ctx, pin_sha256
-
-
-def build_ssl_context(bundle: CertBundle) -> ssl.SSLContext:
-    """Client context: verify the hub against the home CA, present our cert.
-
-    `ssl` can only load a private key from a file, so the key is written to a
-    private (0700) temp dir and removed before this returns.
-    """
-    ctx, _pin = build_ssl_context_with_pin(bundle)
-    return ctx

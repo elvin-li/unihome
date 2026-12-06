@@ -93,8 +93,11 @@ PLATFORMS: tuple[str, ...] = (
     "update",
     "camera",
 )
-# forwarded only while AI control is on (no extra entity for users who never turn AI on)
+# Forwarded only while AI features are turned on (zero extra entities otherwise).
 AI_PLATFORM = "conversation"
+AI_STT_PLATFORM = "stt"
+AI_TTS_PLATFORM = "tts"
+AI_TASK_PLATFORM = "ai_task"
 
 TRANSPORT_KINDS: tuple[str, ...] = (
     "xiaomihub",
@@ -161,12 +164,17 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "ecosystems": {},                           # zero-overhead protocol hub config (Thread/Zigbee/Matter/etc.)
     "platforms": {},                            # raw build_stack platform options (plugins)
     # AI control (unihome/ai): off by default; endpoint empty = browse loopback only for one;
-    # "allowed" = device ids the user allowed for AI (default none); api_key is a secret
+    # "allowed" = device ids the user allowed for AI (default none); api_key is a secret.
     "ai": {
         "enabled": False,
         "base_url": "",
         "api_key": "",
+        "protocol": "auto",
         "model": "",
+        "temperature": 0.0,
+        "max_tokens": 0,
+        "history_turns": 6,
+        "strip_emoji": False,
         "allowed": [],
         "actions_enabled": True,                # the one switch that stops every AI action
         "steward": False,                       # "AI 管家" mode
@@ -218,3 +226,13 @@ def merged_options(options: dict[str, Any] | None) -> dict[str, Any]:
         else:
             out[k] = fast_copy(v)
     return out
+
+
+def hidden_tabs_from_options(stored: dict[str, Any] | None) -> list[str]:
+    """Return ordered hideable top-nav tabs stored under ``options['panel']['hidden_tabs']``."""
+    raw = (stored or {}).get("panel")
+    tabs = raw.get("hidden_tabs") if isinstance(raw, dict) else ()
+    if not isinstance(tabs, (list, tuple, set)):
+        return []
+    wanted = {str(t) for t in tabs}
+    return [t for t in PANEL_HIDEABLE_TABS if t in wanted]

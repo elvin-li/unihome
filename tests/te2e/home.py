@@ -313,7 +313,7 @@ class Home(Harness):
         return t
 
     def _live_api(self) -> Any:
-        from custom_components.unihome.cloud import LiveCloudApi
+        from custom_components.unihome.core.cloud import LiveCloudApi
 
         return LiveCloudApi(self.account) if self.account is not None else self.cloud_api
 

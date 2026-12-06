@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from ..ha import conftest as _ha  # noqa: F401  (puts the HA stubs on sys.path)
-from custom_components.unihome import device_notices as dn  # noqa: E402
-from custom_components.unihome.device_notices import DeviceNotices, notice_text  # noqa: E402
+from custom_components.unihome.core import device_notices as dn  # noqa: E402
+from custom_components.unihome.core.device_notices import DeviceNotices, notice_text  # noqa: E402
 from unihome.core.types import DeviceInfo, TransportKind as K  # noqa: E402
 
 CLOUD, HUB, GW = K.CLOUD_HTTP, K.XIAOMIHUB, K.GATEWAY_ROOT

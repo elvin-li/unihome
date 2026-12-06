@@ -1,5 +1,5 @@
 // Lazy-loaded device catalog and customizes editor (hass-xiaomi-miot compatible).
-import { esc as _esc } from "./i18n.js";
+import { busyCall, esc as _esc, isZhLang, lazyDraft, loadingMarkup } from "./view-utils.js";
 
 const L = {
   zh: {
@@ -106,7 +106,7 @@ const CUS_CSS = `
 `;
 
 function loc(lang) {
-  return lang && lang.startsWith("zh") ? L.zh : L.en;
+  return isZhLang(lang) ? L.zh : L.en;
 }
 
 export function fmtCategory(cat, isZh) {
@@ -136,8 +136,8 @@ function renderRow(m, s, esc, selModel, isZh) {
 
 export function render({ data, busy, esc = _esc, icon, lang, draft }) {
   const s = loc(lang);
-  const isZh = !!(lang && lang.startsWith("zh"));
-  if (!data) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${esc(s.loading)}</p></div>`;
+  const isZh = isZhLang(lang);
+  if (!data) return loadingMarkup(icon, s.loading, esc);
   const d = draft || {};
   const scope = d.scope === "market" ? "market" : "home";
   const q = (d.q || "").trim().toLowerCase();
@@ -208,19 +208,14 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
 }
 
 async function runSearch(panel, WS, d) {
-  if (panel._busy.has("customizes_search")) return;
-  panel._busy.add("customizes_search");
-  panel._render();
-  try {
+  return busyCall(panel, "customizes_search", async () => {
     d.searchRes = await panel._ws(WS.CUSTOMIZES_SEARCH, { query: (d.q || "").trim(), limit: 60 });
-  } finally {
-    panel._busy.delete("customizes_search");
-  }
+  });
 }
 
 export async function handleAction({ fn, ds, panel, WS }) {
   const s = panel._s;
-  const d = (s.lazyDraft = s.lazyDraft || {}).customizes = s.lazyDraft.customizes || {};
+  const d = lazyDraft(panel, "customizes");
   const data = s.customizes || { user: {}, loaded_models: [] };
   if (fn === "scope") {
     d.scope = ds.scope === "market" ? "market" : "home";
@@ -257,15 +252,10 @@ export async function handleAction({ fn, ds, panel, WS }) {
     if (Object.keys(rule).length) next[model] = rule;
     else delete next[model];
   }
-  panel._busy.add("customizes");
-  panel._render();
-  try {
+  return busyCall(panel, "customizes", async () => {
     await panel._ws(WS.CUSTOMIZES_SET, { customizes: next });
     s.customizes = await panel._ws(WS.CUSTOMIZES_GET);
     delete s.lazyDraft.customizes;
     panel._toast(panel.t.saved);
-  } finally {
-    panel._busy.delete("customizes");
-  }
-  return panel._render();
+  });
 }

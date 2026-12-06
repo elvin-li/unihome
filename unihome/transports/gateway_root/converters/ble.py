@@ -39,12 +39,12 @@ def _s(data: bytes) -> int:
 _PROP: dict[int, tuple[int, int, Callable[[bytes], Any]]] = {
     0x1004: (2, 1, lambda b: _s(b) / 10.0),   # temperature  C
     0x1006: (2, 2, lambda b: _u(b) / 10.0),   # humidity     %
-    0x1007: (4, 1, lambda b: _u(b)),          # illuminance  lux
-    0x1008: (5, 1, lambda b: _u(b)),          # moisture     %
-    0x1009: (5, 2, lambda b: _u(b)),          # conductivity uS/cm
-    0x100A: (3, 1, lambda b: _u(b)),          # battery      %
+    0x1007: (4, 1, _u),                       # illuminance  lux
+    0x1008: (5, 1, _u),                       # moisture     %
+    0x1009: (5, 2, _u),                       # conductivity uS/cm
+    0x100A: (3, 1, _u),                       # battery      %
     0x1018: (6, 1, lambda b: bool(_u(b))),    # light on/off
-    0x1019: (7, 1, lambda b: _u(b)),          # contact: 0 open, 1 closed
+    0x1019: (7, 1, _u),                       # contact: 0 open, 1 closed
 }
 
 SENSOR_SIID = 90

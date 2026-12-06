@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-from custom_components.unihome import stack_adapter as sa
+from custom_components.unihome.core import stack_adapter as sa
 from unihome.transports.central_mips.ssh_bridge import (
     CentralSshConfig,
     _base_ssh_argv,
@@ -46,7 +46,7 @@ def test_to_stack_options_puts_known_hosts_under_config_storage(tmp_path):
 
 
 async def test_panel_probe_uses_the_same_known_hosts_file(hass, monkeypatch):
-    from custom_components.unihome import websocket as ws_mod
+    from custom_components.unihome import ws as ws_mod
 
     seen: list[CentralSshConfig] = []
 

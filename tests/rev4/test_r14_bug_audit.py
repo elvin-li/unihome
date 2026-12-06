@@ -63,7 +63,7 @@ class _WsConn:
 
 
 async def test_qr_login_preserves_central_cert_for_same_uid_and_blocks_other_uid():
-    from custom_components.unihome.cloud import CloudAccountManager
+    from custom_components.unihome.core.cloud import CloudAccountManager
     from unihome.transports.cloud.account import AccountSnapshot, CentralCert
     from unihome.transports.cloud.login import LoginStatus
 
@@ -681,9 +681,9 @@ async def test_ai_undo_retry_after_failure_and_one_sided_bounds_and_nan_catalog(
 
 async def test_ws_central_retrust_prefix_isolation_and_strict_ports(hass):
     from custom_components.unihome.const import DOMAIN
-    from custom_components.unihome.ws_common import _save_gateway_entry
-    from custom_components.unihome.ws_ecosystems import ws_haier_save, ws_sgcc_save
-    from custom_components.unihome.ws_gateway import (
+    from custom_components.unihome.ws.common import _save_gateway_entry
+    from custom_components.unihome.ws.ecosystems import ws_haier_save, ws_sgcc_save
+    from custom_components.unihome.ws.gateway import (
         ws_central_host_clear,
         ws_central_ssh_probe,
         ws_central_ssh_save,

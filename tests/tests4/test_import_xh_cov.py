@@ -1,4 +1,4 @@
-"""Edge cases for custom_components.unihome.import_xh storage discovery."""
+"""Edge cases for custom_components.unihome.migration.import_xh storage discovery."""
 from __future__ import annotations
 
 import hashlib
@@ -15,8 +15,8 @@ _STUBS = str(Path(__file__).resolve().parents[1] / "ha" / "stubs")
 if _STUBS not in sys.path:
     sys.path.insert(0, _STUBS)
 
-from custom_components.unihome import import_xh as ix  # noqa: E402
-from custom_components.unihome.import_xh import discover_xiaomi_home_storage  # noqa: E402
+from custom_components.unihome.migration import import_xh as ix  # noqa: E402
+from custom_components.unihome.migration.import_xh import discover_xiaomi_home_storage  # noqa: E402
 from tests.xh_import.test_import_xh import _make_self_signed_cert, _write_sha256_dict  # noqa: E402
 
 UID = "1234567890"

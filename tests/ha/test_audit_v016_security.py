@@ -11,8 +11,8 @@ from homeassistant.core import Context, User
 from homeassistant.exceptions import Unauthorized
 
 import custom_components.unihome as integ
-from custom_components.unihome import stack_adapter as sa
-from custom_components.unihome.cloud import SNAPSHOT_KEY, TOKEN_KEY, CloudAccountManager
+from custom_components.unihome.core import stack_adapter as sa
+from custom_components.unihome.core.cloud import SNAPSHOT_KEY, TOKEN_KEY, CloudAccountManager
 from custom_components.unihome.const import CONF_MODE, DEFAULT_OPTIONS, LIVE_KEYS, MODE_CLOUD, MODE_LOCAL
 from unihome.account_providers import AccountProviders, PinningCertProvider, fingerprint
 from unihome.core.bus import EventBus

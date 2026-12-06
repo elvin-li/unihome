@@ -23,7 +23,7 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
-from . import stack_adapter as sa
+from .core import stack_adapter as sa
 from .const import (
     CLOUD_API_ALLOW,
     SERVICE_AI_COMMAND,
@@ -43,7 +43,7 @@ from .const import (
     SERVICE_SET_PROPERTY,
     SERVICES,
 )
-from .redact import mask_middle
+from .core.redact import mask_middle
 
 _LOG = logging.getLogger(__name__)
 
@@ -360,7 +360,7 @@ async def _secret(hass: HomeAssistant, call: ServiceCall, what: str) -> dict[str
             value, source = acc.tokens()[did], "cloud"
     else:
         info = rt.hub.device(did)
-        manual = {k.upper(): v for k, v in (rt.options.get("ble_bindkeys") or {}).items()}
+        manual = {k.upper(): v for k, v in (rt.option("ble_bindkeys") or {}).items()}
         if info is not None and info.mac and manual.get(info.mac.upper()):
             value, source = manual[info.mac.upper()], "manual"
         elif acc is not None and hasattr(acc, "bindkeys") and acc.bindkeys().get(did):

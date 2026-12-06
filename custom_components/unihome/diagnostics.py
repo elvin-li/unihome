@@ -8,15 +8,14 @@ from free text and recent log lines.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import re
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 
-from . import stack_adapter as sa
-from .redact import REDACTED, scrub
+from .core import stack_adapter as sa
+from .core.redact import MAC_RE as _MAC_RE, REDACTED, mask_ip as _mask_ip, scrub
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from homeassistant.config_entries import ConfigEntry
@@ -34,15 +33,15 @@ SECRET_KEYS = frozenset({
     "access_token", "refresh_token", "service_token", "servicetoken", "ssecurity",
     "passtoken", "pass_token", "cookie", "cookies", "cert", "certificate", "client_cert", "private_key",
     "ca", "ca_pem", "cert_pem", "key_pem", "psk", "mac", "user_id", "userid", "session", "api",
-    "stok", "oauth", "oauth_state", "key_path", "ssh_key", "passphrase", "client_secret",
-    "authorization", "lan_password", "pincode", "passcode", "api_key", "apikey", "ai_api_key",
-    "noise_psk", "encryption_key",
+    "stok", "oauth", "oauth_state", "oauth_token", "oauth_code", "key_path", "ssh_key", "passphrase",
+    "client_secret", "local_key", "localkey", "authorization", "lan_password", "pincode", "passcode",
+    "api_key", "apikey", "ai_api_key", "noise_psk", "encryption_key",
 })
 TO_REDACT: frozenset[str] = SECRET_KEYS
 
 _SECRET_RE = re.compile(
     r"(?i)(token|secret|passw|passphrase|bindkey|beaconkey|cookie|ssecurity|_pem$|private|(?:^|_)certs?\b"
-    r"|psk|encryption[_-]?key|api[_-]?key)"
+    r"|psk|encryption[_-]?key|api[_-]?key|local[_-]?key)"
 )
 _IP_KEYS = frozenset({"ip", "host", "localip", "local_ip", "mqtt_host"})
 _IP_LIST_KEYS = frozenset({"hosts", "ips"})
@@ -51,7 +50,6 @@ _ENDPOINT_KEYS = frozenset({
 })
 _IPV4_INLINE_RE = re.compile(r"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9.])")
 _IPV6_BRACKET_RE = re.compile(r"\[([0-9A-Fa-f:]+)\]")
-_MAC_RE = re.compile(r"\b[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}\b")
 
 
 def async_redact_data(
@@ -66,16 +64,6 @@ def async_redact_data(
         k: (REDACTED if str(k).lower() in redact_set else v)
         for k, v in data.items()
     }
-
-
-def _mask_ip(v: str) -> str:
-    try:
-        ip = ipaddress.ip_address(v)
-    except ValueError:
-        return v
-    if ip.version == 4:
-        return ".".join(str(ip).split(".")[:3] + ["x"])
-    return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address) + "x"
 
 
 def _has_nonempty(v: Any) -> bool:
@@ -337,7 +325,7 @@ async def async_get_config_entry_diagnostics(
             except Exception as e:
                 out["ai"] = {"error": type(e).__name__}
         try:
-            from .voice_audit import audit_voice_readiness
+            from .ai.voice_audit import audit_voice_readiness
 
             out["voice_audit"] = audit_voice_readiness(rt)
         except Exception as e:

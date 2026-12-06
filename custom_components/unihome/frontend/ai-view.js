@@ -1,7 +1,7 @@
 // AI control view: command preview, execution, confirmations, audit undo, rules, steward, and device permissions.
 // Talks to websocket_ai.py commands via the panel WS map.
 import { AI_STR } from "./ai-i18n.js";
-import { esc as _esc } from "./i18n.js";
+import { busyCall, esc as _esc, fmtTs, isZhLang, lazyDraft, loadingMarkup, opt, swRow } from "./view-utils.js";
 
 export const RISKS = ["lock", "opener", "valve", "heater", "cooking", "alarm", "camera"];
 const OPS = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤" };
@@ -89,9 +89,7 @@ function fmtV(v, s) {
 }
 
 function fmtTime(ts) {
-  if (!ts) return "–";
-  const d = new Date(ts * 1000);
-  return isNaN(d) ? "–" : d.toLocaleString();
+  return fmtTs(ts, "–", undefined);
 }
 
 function riskPill(risk, s, esc) {
@@ -161,9 +159,9 @@ function voiceCard(v, res, s, esc, icon, b, d, isZh = false) {
   for (const p of cand.media_players || []) known[p.id] = p;
   for (const x of cand.xiaoai || []) known[x.did] = { name: x.name, via: "XiaoAI" };
   const taken = new Set(tg.map((t) => t.id));
-  const opt = (id, label) => `<option value="${esc(id)}">${esc(label)}</option>`;
-  const mpOpts = (cand.media_players || []).filter((p) => !taken.has(p.id)).map((p) => opt(p.id, `${p.name}${p.via ? ` (${fmtAiVia(p.via, isZh)})` : ""}`)).join("");
-  const xaOpts = (cand.xiaoai || []).filter((x) => !taken.has(x.did)).map((x) => opt(x.did, x.name)).join("");
+  const optItem = (id, label) => opt(id, label, false, false, esc);
+  const mpOpts = (cand.media_players || []).filter((p) => !taken.has(p.id)).map((p) => optItem(p.id, `${p.name}${p.via ? ` (${fmtAiVia(p.via, isZh)})` : ""}`)).join("");
+  const xaOpts = (cand.xiaoai || []).filter((x) => !taken.has(x.did)).map((x) => optItem(x.did, x.name)).join("");
   const att = (res && res.attempts) || (v.last && v.last.attempts) || [];
   const row = (t, i) => {
     const k = known[t.id] || {};
@@ -183,16 +181,44 @@ ${tts.map((t) => `<option value="${esc(t)}" ${c.tts_entity === t ? "selected" : 
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="v_add" data-kind="${kind}">${icon("plus", 15)}${esc(s.v_add)}</button></div>` : "");
   const failed = res && !res.ok;
   const note = res ? `<p class="${failed ? "err" : "muted"}">${esc(failed ? (res.skipped ? `${s.failed}: ${fmtAiSkip(res.skipped, isZh)}` : s.v_failed) : s.v_spoken)}</p>` : "";
-  const swRow = (fn, checked, label) => `<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="${fn}" ${checked ? "checked" : ""}><span>${esc(label)}</span></label>`;
+  const aiSw = (fn, checked, label) => swRow(`data-ch="lazy" data-mod="ai" data-fn="${fn}"`, checked, label, esc);
   return `<div class="card"><h2>${icon("speaker")}<span>${esc(s.v_title)}</span><span class="sp"></span>
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="v_test" data-id="" ${b.has("ai:vtest") || !tg.length ? "disabled" : ""}>${icon("play", 15)}${esc(s.v_test_all)}</button></h2>
 <p class="muted" style="margin-top:0">${esc(s.v_hint)}</p>
-${swRow("v_enable", c.enabled, s.v_enable)}${swRow("v_answers", c.speak_answers, s.v_answers)}${swRow("v_alerts", c.speak_alerts, s.v_alerts)}
+${aiSw("v_enable", c.enabled, s.v_enable)}${aiSw("v_answers", c.speak_answers, s.v_answers)}${aiSw("v_alerts", c.speak_alerts, s.v_alerts)}
 <h3>${esc(s.v_targets)}</h3>${tg.length ? tg.map(row).join("") : `<p class="muted">${esc(s.v_none)}</p>`}
 ${pick("v_mp", mpOpts, "media_player", s.v_add_mp)}${pick("v_xa", xaOpts, "xiaoai", s.v_add_xa)}${note}
 <label class="field"><span>${esc(s.v_mode)}</span><select data-ch="lazy" data-mod="ai" data-fn="v_mode"><option value="first" ${c.mode !== "all" ? "selected" : ""}>${esc(s.v_mode_first)}</option><option value="all" ${c.mode === "all" ? "selected" : ""}>${esc(s.v_mode_all)}</option></select></label>
 ${ttsSel}
 <label class="field"><span>${esc(s.v_quiet)}</span><span><input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qfrom" value="${esc(q.from || "")}" aria-label="${esc(s.v_quiet)}"> – <input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qto" value="${esc(q.to || "")}" aria-label="${esc(s.v_quiet)}"></span></label></div>`;
+}
+
+function speechCard(v, s, esc, icon, b, d) {
+  if (!v) return "";
+  const stt = v.stt || {}, tts = v.tts || {}, task = v.task || {};
+  const val = (dk, cur) => (d[dk] !== undefined ? String(d[dk]) : String(cur ?? ""));
+  const aiSw = (fn, checked, label) => swRow(`data-ch="lazy" data-mod="ai" data-fn="${fn}"`, checked, label, esc);
+  const inp = (dk, cur, ph, type = "text") => `<input type="${type}" data-bind="lazy.ai.${dk}" value="${esc(val(dk, cur))}" placeholder="${esc(ph || "")}">`;
+  const fmtOpts = ["mp3", "wav", "opus", "aac", "flac"].map((f) => `<option value="${f}" ${(val("tts_fmt", tts.response_format || "mp3")) === f ? "selected" : ""}>${f}</option>`).join("");
+  const taskBlock = v.task_supported === false ? "" : `${aiSw("sp_task_en", !!task.enabled, s.sp_task)}
+<label class="field"><span>${esc(s.model)}</span>${inp("task_model", task.model, "gpt-4o-mini")}</label>
+<label class="field"><span>${esc(s.sp_img_model)}</span>${inp("task_img", task.image_model, "dall-e-3")}</label>`;
+  return `<div class="card"><h2>${icon("translate")}<span>${esc(s.sp_title)}</span></h2>
+<p class="muted" style="margin-top:0">${esc(s.sp_hint)}</p>
+${aiSw("sp_stt_en", !!stt.enabled, s.sp_stt)}
+<label class="field"><span>${esc(s.sp_base)}</span>${inp("stt_url", stt.base_url, "https://api.siliconflow.cn/v1")}</label>
+<label class="field"><span>${esc(s.sp_key)}</span>${inp("stt_key", stt.key_set ? "***" : "", s.key_none, "password")}</label>
+<label class="field"><span>${esc(s.model)}</span>${inp("stt_model", stt.model, "whisper-1")}</label>
+<label class="field"><span>${esc(s.sp_lang)}</span>${inp("stt_lang", stt.language, "zh")}</label>
+${aiSw("sp_tts_en", !!tts.enabled, s.sp_tts)}
+<label class="field"><span>${esc(s.sp_base)}</span>${inp("tts_url", tts.base_url, "https://api.siliconflow.cn/v1")}</label>
+<label class="field"><span>${esc(s.sp_key)}</span>${inp("tts_key", tts.key_set ? "***" : "", s.key_none, "password")}</label>
+<label class="field"><span>${esc(s.model)}</span>${inp("tts_model", tts.model, "tts-1")}</label>
+<label class="field"><span>${esc(s.sp_voice)}</span>${inp("tts_voice", tts.voice, "alloy")}</label>
+<label class="field"><span>${esc(s.sp_fmt)}</span><select data-bind="lazy.ai.tts_fmt">${fmtOpts}</select></label>
+<label class="field"><span>${esc(s.sp_speed)}</span><input type="number" step="0.05" min="0.25" max="4" data-bind="lazy.ai.tts_speed" value="${esc(val("tts_speed", tts.speed ?? 1.0))}"></label>
+${taskBlock}
+<div class="acts mt"><button class="btn pri" data-a="lazy" data-mod="ai" data-fn="sp_save" ${b.has("ai:speech") ? "disabled" : ""}>${b.has("ai:speech") ? icon("refresh", 16, "spin") : icon("check", 16)}${esc(s.sp_save)}</button></div></div>`;
 }
 
 function pipelineCard(v, res, on, s, esc, icon, b) {
@@ -212,8 +238,8 @@ function undoable(r) {
 
 export function render({ data, busy, esc = _esc, icon, draft, lang, rooms }) {
   const s = aiStrings(lang);
-  const isZh = !!(lang && String(lang).toLowerCase().startsWith("zh"));
-  if (!data || !data.st) return `<div class="empty">${icon("refresh", 40, "spin")}<p>${esc(s.loading)}</p></div>`;
+  const isZh = isZhLang(lang);
+  if (!data || !data.st) return loadingMarkup(icon, s.loading, esc);
   const st = data.st, d = draft || {}, b = busy || new Set();
   const devs = st.devices || [];
   const names = {};
@@ -226,6 +252,9 @@ export function render({ data, busy, esc = _esc, icon, draft, lang, rooms }) {
 
   // Status card
   const models = data.models || [];
+  const presets = st.presets || [];
+  const presetSel = presets.length ? `<label class="field"><span>${esc(s.preset)}</span><select data-ch="lazy" data-mod="ai" data-fn="preset"><option value="">${esc(s.preset_pick)}</option>
+${presets.map((p) => `<option value="${esc(p.id)}" ${p.base_url && st.endpoint === p.base_url ? "selected" : ""}>${esc((p.name && (p.name[isZh ? "zh" : "en"] || p.name.en)) || p.id)}</option>`).join("")}</select></label>` : "";
   const modelSel = models.length ? `<label class="field"><span>${esc(s.model)}</span><select data-ch="lazy" data-mod="ai" data-fn="model">
 <option value="" ${!data.settings || !data.settings.ai_model ? "selected" : ""}>${esc(s.model_auto)}</option>
 ${models.map((m) => `<option value="${esc(m)}" ${data.settings && data.settings.ai_model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>` : "";
@@ -235,11 +264,12 @@ ${models.map((m) => `<option value="${esc(m)}" ${data.settings && data.settings.
 <label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="enable" ${on ? "checked" : ""}><span>${esc(s.enabled)}</span></label>
 <div class="kv" style="margin-top:10px">
 <span>${esc(s.endpoint)}</span><span>${st.endpoint ? `<code>${esc(st.endpoint)}</code>${st.detected ? ` <span class="pill">${esc(s.detected)}</span>` : ""}` : `<span class="pill warn">${esc(s.not_found)}</span>`}</span>
+${st.protocol ? `<span>${esc(s.protocol)}</span><span><code>${esc(st.protocol)}</code></span>` : ""}
 <span>${esc(s.model)}</span><span>${st.model ? `<code>${esc(st.model)}</code>` : "–"}</span>
 <span>${esc(s.key)}</span><span>${esc(st.key_set ? s.key_set : s.key_none)}</span>
 <span>${esc(s.actions)}</span><span><span class="pill ${acts ? "ok" : "err"}">${esc(acts ? s.on : s.actions_stopped)}</span></span>
 <span>${esc(s.last_error)}</span><span>${lastErr ? `<span class="err">${esc(lastErr)}</span>` : esc(s.none)}</span></div>
-${modelSel}
+${presetSel}${modelSel}
 <div class="acts mt"><button class="btn sm" data-a="lazy" data-mod="ai" data-fn="detect" ${b.has("ai:detect") ? "disabled" : ""}>${spin("ai:detect", "magnify")}${esc(s.detect)}</button>
 <button class="btn sm" data-a="lazy" data-mod="ai" data-fn="models" ${b.has("ai:models") ? "disabled" : ""}>${spin("ai:models", "tune")}${esc(s.models_load)}</button>
 ${acts ? `<button class="btn sm danger" data-a="lazy" data-mod="ai" data-fn="stop">${icon("stop", 16)}${esc(s.stop_all)}</button>` : `<button class="btn sm pri" data-a="lazy" data-mod="ai" data-fn="resume">${icon("play", 16)}${esc(s.resume)}</button>`}
@@ -335,7 +365,8 @@ ${devs.length ? roomNames.map((room) => `<section class="ai-room"><h3>${esc(room
 <label class="tog-row"><input type="checkbox" switch role="switch" class="sw" data-ch="lazy" data-mod="ai" data-fn="allow" data-did="${esc(x.did)}" ${x.allowed ? "checked" : ""} ${x.has_spec === false && !x.allowed ? "disabled" : ""} aria-label="${esc(s.allow)}: ${esc(x.name)}"><span>${esc(s.allow)}</span></label></div>`).join("")}</section>`).join("") : `<p class="muted">${esc(s.dev_none)}</p>`}</div>`;
 
   const voice = voiceCard(data.voice, data.voiceRes, s, esc, icon, b, d, isZh);
-  return `<style>${AI_CSS}</style>${offBanner}<div class="grid ai-page">${status}${command}${pending}${voice}${pipelineCard(data.voice, data.pipeRes, on, s, esc, icon, b)}${auditCard}${rulesCard}${stewardCard}${devCard}</div>`;
+  const speech = speechCard(data.voice, s, esc, icon, b, d);
+  return `<style>${AI_CSS}</style>${offBanner}<div class="grid ai-page">${status}${command}${pending}${voice}${speech}${pipelineCard(data.voice, data.pipeRes, on, s, esc, icon, b)}${auditCard}${rulesCard}${stewardCard}${devCard}</div>`;
 }
 
 function errCode(e) {
@@ -370,11 +401,6 @@ async function refresh(panel, WS) {
   return panel._render();
 }
 
-async function busyCall(panel, key, fn) {
-  if (panel._busy.has(key)) return undefined;
-  return panel._withBusy(key, fn);
-}
-
 async function setOpt(panel, WS, key, value) {
   const r = await call(panel, WS.AI_SETTINGS_SET, { options: { [key]: value } });
   panel._s.ai.settings = (r && r.options) || panel._s.ai.settings;
@@ -394,6 +420,35 @@ function moveTarget(list, id, by) {
   const out = list.slice();
   [out[i], out[j]] = [out[j], out[i]];
   return out;
+}
+
+function speechDraftPayload(cur, d) {
+  const stt = cur.stt || {}, tts = cur.tts || {}, task = cur.task || {};
+  const val = (dk, fallback) => (d[dk] !== undefined ? String(d[dk]) : String(fallback ?? ""));
+  const spd = Number(val("tts_speed", tts.speed ?? 1.0));
+  return {
+    stt: {
+      enabled: !!stt.enabled,
+      base_url: val("stt_url", stt.base_url),
+      api_key: val("stt_key", stt.key_set ? "***" : ""),
+      model: val("stt_model", stt.model),
+      language: val("stt_lang", stt.language),
+    },
+    tts: {
+      enabled: !!tts.enabled,
+      base_url: val("tts_url", tts.base_url),
+      api_key: val("tts_key", tts.key_set ? "***" : ""),
+      model: val("tts_model", tts.model),
+      voice: val("tts_voice", tts.voice),
+      response_format: val("tts_fmt", tts.response_format || "mp3"),
+      speed: Number.isFinite(spd) ? spd : 1.0,
+    },
+    task: {
+      enabled: !!task.enabled,
+      model: val("task_model", task.model),
+      image_model: val("task_img", task.image_model),
+    },
+  };
 }
 
 async function voiceAction({ fn, el, ds, panel, WS, d }) {
@@ -452,16 +507,40 @@ async function voiceAction({ fn, el, ds, panel, WS, d }) {
 export async function handleAction({ fn, el, ds, panel, WS }) {
   const s = panel._s;
   const ai = (s.ai = s.ai || {});
-  const d = ((s.lazyDraft = s.lazyDraft || {}).ai = s.lazyDraft.ai || {});
+  const d = lazyDraft(panel, "ai");
   const lang = panel._effLang();
   const t = aiStrings(lang);
   if (fn.startsWith("v_") || fn === "p_create") return voiceAction({ fn, el, ds, panel, WS, d });
+  if (fn === "sp_stt_en" || fn === "sp_tts_en" || fn === "sp_task_en" || fn === "sp_save") {
+    const cur = ai.voice || {};
+    const payload = speechDraftPayload(cur, d);
+    if (fn === "sp_stt_en") payload.stt.enabled = !!el.checked;
+    if (fn === "sp_tts_en") payload.tts.enabled = !!el.checked;
+    if (fn === "sp_task_en") payload.task.enabled = !!el.checked;
+    const body = fn === "sp_stt_en" ? { stt: payload.stt } : fn === "sp_tts_en" ? { tts: payload.tts } : fn === "sp_task_en" ? { task: payload.task } : payload;
+    const r = await busyCall(panel, "ai:speech", () => call(panel, WS.AI_VOICE_SET, body));
+    if (r === undefined) return undefined;
+    ai.voice = r;
+    for (const k of ["stt_url", "stt_key", "stt_model", "stt_lang", "tts_url", "tts_key", "tts_model", "tts_voice", "tts_fmt", "tts_speed", "task_model", "task_img"]) delete d[k];
+    if (fn === "sp_save") panel._toast(t.sp_saved);
+    return panel._render();
+  }
   switch (fn) {
     case "refresh": ai.lastErr = ""; return refresh(panel, WS);
     case "enable": return setOpt(panel, WS, "ai_enabled", !!el.checked);
     case "steward": return setOpt(panel, WS, "ai_steward", !!el.checked);
     case "resume": return setOpt(panel, WS, "ai_actions_enabled", true);
     case "model": return setOpt(panel, WS, "ai_model", String(el.value || ""));
+    case "preset": {
+      const pid = String(el.value || "");
+      const p = ((ai.st && ai.st.presets) || []).find((x) => x.id === pid);
+      if (!p) return undefined;
+      const opts = { ai_base_url: p.base_url || "", ai_protocol: p.protocol || "auto" };
+      if (p.default_model) opts.ai_model = p.default_model;
+      const r = await call(panel, WS.AI_SETTINGS_SET, { options: opts });
+      ai.settings = (r && r.options) || ai.settings;
+      return refresh(panel, WS);
+    }
     case "stop": await call(panel, WS.AI_STOP); return refresh(panel, WS);
     case "detect": {
       const r = await busyCall(panel, "ai:detect", () => call(panel, WS.AI_DETECT));

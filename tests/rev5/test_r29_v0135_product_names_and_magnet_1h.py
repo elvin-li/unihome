@@ -14,7 +14,7 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from custom_components.unihome import filters as flt  # noqa: E402
+from custom_components.unihome.core import filters as flt  # noqa: E402
 from unihome.core.bus import PROP, EventBus  # noqa: E402
 from unihome.core.customizes.catalog import clear_market_index_cache, search_market_models  # noqa: E402
 from unihome.core.customizes.product_names import (  # noqa: E402
@@ -247,7 +247,7 @@ async def test_1h_silence_poll_and_zigbee_heartbeat_keep_magnet_closed(tmp_path)
     """
     import time
 
-    from custom_components.unihome.supervisor import SILENCE_NO_HISTORY_S
+    from custom_components.unihome.core.supervisor import SILENCE_NO_HISTORY_S
     from tests.helpers import light_plug_harness
     from tests.xa.conftest import Clock
 

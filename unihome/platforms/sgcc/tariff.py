@@ -19,7 +19,7 @@ PERIOD_NAMES = {"valley": "谷", "flat": "平", "peak": "峰", "tip": "尖"}
 TIER_NAMES = ("第一档", "第二档", "第三档", "第四档")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Tariff:
     """Monthly or annual tiered pricing plus optional TOU adders."""
 

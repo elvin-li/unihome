@@ -1,6 +1,6 @@
 [project]
 name = "unihome"
-version = "0.1.43"
+version = "0.1.44"
 description = "Local-first, lowest-latency MIoT control: rooted gateways, local hubs (MQTT), miio LAN, central hub and cloud fallback"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
@@ -39,4 +39,3 @@ ignore = ["B905", "UP042"]
 "tests/*" = ["F811"]
 # closures are awaited inside the loop iteration that creates them
 "bench/*" = ["B023"]
-"custom_components/unihome/*.py" = ["F403", "F405"]

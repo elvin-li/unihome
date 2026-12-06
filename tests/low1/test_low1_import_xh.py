@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from custom_components.unihome.import_xh import discover_xiaomi_home_storage
+from custom_components.unihome.migration.import_xh import discover_xiaomi_home_storage
 from tests.xh_import.test_import_xh import (
     _make_self_signed_cert,
     _populate_fake_xh_storage,

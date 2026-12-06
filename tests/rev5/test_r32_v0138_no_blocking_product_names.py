@@ -16,7 +16,7 @@ for _p in (str(_ROOT / "tests" / "ha" / "stubs"), str(_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from custom_components.unihome import filters as flt  # noqa: E402
+from custom_components.unihome.core import filters as flt  # noqa: E402
 from custom_components.unihome.runtime import UniHomeRuntime, _trim_all_caches  # noqa: E402
 from tests.ha.conftest import hass  # noqa: E402, F401
 from unihome.core.customizes.catalog import clear_market_index_cache  # noqa: E402

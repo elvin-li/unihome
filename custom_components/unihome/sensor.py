@@ -11,7 +11,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from unihome.core.values import safe_bool
 
 from .entity import UniHomeEntity, async_setup_platform_entities, coerce_device_class
-from .sgcc_sensor import async_setup_sgcc_sensors
+from .ecosystems.sgcc_sensor import async_setup_sgcc_sensors
 
 try:
     from homeassistant.components.sensor.const import DEVICE_CLASS_UNITS as _HA_DC_UNITS
@@ -69,7 +69,7 @@ def _normalize_ha_sensor_unit(dc: str | None, unit: str | None) -> tuple[str | N
 def _clean_sensor_float(v: Any, prec: int | None, dc: str | None) -> Any:
     """Round declared step precision and snap IEEE-754 float32 noise (e.g. 24.700001 -> 24.7)."""
     if isinstance(v, float) and not isinstance(v, bool) and math.isfinite(v):
-        if prec is not None:
+        if isinstance(prec, int) and not isinstance(prec, bool) and prec >= 0:
             return int(round(v)) if prec == 0 else round(v, prec)
         if dc != "energy" and abs(v) >= 0.01 and abs(v - round(v, 3)) < 2e-5:
             return round(v, 3)
@@ -124,9 +124,18 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
         if val is not None:
             if getattr(self, "_attr_state_class", None) is not None:
                 try:
-                    val = float(val) if "." in val else int(val)
-                    val = _clean_sensor_float(val, self._prec, self._dc_name)
-                except ValueError:
+                    s = val if isinstance(val, str) else str(val)
+                    parsed: float | int | None = (
+                        float(s) if "." in s or "e" in s.lower() else int(s)
+                    )
+                    if isinstance(parsed, float) and not math.isfinite(parsed):
+                        parsed = None
+                    val = (
+                        _clean_sensor_float(parsed, self._prec, self._dc_name)
+                        if parsed is not None
+                        else None
+                    )
+                except (ValueError, TypeError, OverflowError):
                     val = None
             self._restored = val
 
@@ -182,7 +191,7 @@ class UniHomeBinaryText(UniHomeEntity, SensorEntity):
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
-        from .display import words
+        from .core.display import words
 
         dc = desc.device_class
         base_inv = bool(self.desc_opts.get("invert", dc == "door"))
@@ -268,13 +277,13 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
             return _dt.datetime.fromtimestamp(ts, _dt.UTC)
         if self.stat == "rssi":
             v = (getattr(rt.hub.device(did), "extra", None) or {}).get("rssi")
-            return v if isinstance(v, (int, float)) else None
+            return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
         route = rt.route(did)
         if self.stat == "path":
             return route.get("path")
         if self.stat == "latency":
             v = route.get("p50_ms")
-            return round(v, 1) if isinstance(v, (int, float)) else None
+            return round(v, 1) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
         m = rt.path_metrics(did)
         return sum(int(s.get("error", 0)) + int(s.get("timeout", 0)) for s in m.values() if isinstance(s, dict))
 
@@ -306,8 +315,9 @@ class UniHomeCloudStatSensor(UniHomeEntity, RestoreEntity, SensorEntity):
         val = await self.async_restore_last_value()
         if val is not None:
             try:
-                self._restored = float(val)
-            except ValueError:
+                f = float(val)
+                self._restored = f if math.isfinite(f) else None
+            except (ValueError, TypeError, OverflowError):
                 self._restored = None
 
     @callback

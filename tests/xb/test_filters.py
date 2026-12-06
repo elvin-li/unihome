@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.unihome import filters as flt
+from custom_components.unihome.core import filters as flt
 from unihome.core.types import DeviceInfo, TransportKind
 
 from .conftest import light_info, plug_info

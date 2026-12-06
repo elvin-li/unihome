@@ -19,7 +19,7 @@ from homeassistant.const import UnitOfTemperature  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 
 from custom_components.unihome.const import DOMAIN  # noqa: E402
-from custom_components.unihome.esphome_bridge import (  # noqa: E402
+from custom_components.unihome.bridges.esphome import (  # noqa: E402
     EspHomeHaBridge,
     UniHomeEspClimate,
     UniHomeEspCover,

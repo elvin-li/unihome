@@ -12,10 +12,10 @@ from ._bootstrap import ensure_core_importable
 
 ensure_core_importable()
 
-from .aqara import AQARA_SERVICES, hub_from_zeroconf, merge_hub  # noqa: E402
+from .ecosystems.aqara import AQARA_SERVICES, hub_from_zeroconf, merge_hub  # noqa: E402
 from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH  # noqa: E402
-from .login_flow import CloudLoginSteps  # noqa: E402
-from .reauth import ReauthSteps  # noqa: E402
+from .core.login_flow import CloudLoginSteps  # noqa: E402
+from .core.reauth import ReauthSteps  # noqa: E402
 
 _LOG = logging.getLogger(__name__)
 

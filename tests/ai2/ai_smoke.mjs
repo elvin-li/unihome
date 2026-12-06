@@ -35,7 +35,8 @@ const EVIL = '<img src=x onerror="alert(1)">';
 const sent = [];
 const allSent = [];
 const STATUS = {
-  enabled: true, actions_enabled: true, endpoint: "http://127.0.0.1:8092/v1", model: `m${EVIL}`, detected: true, key_set: false,
+  enabled: true, actions_enabled: true, endpoint: "http://127.0.0.1:8092/v1", model: `m${EVIL}`, protocol: "openai", detected: true, key_set: false,
+  presets: [{ id: "ollama", name: { en: "Ollama", zh: "Ollama" }, base_url: "http://127.0.0.1:11434", protocol: "ollama", default_model: "qwen2.5:7b" }],
   allowed: ["1"], steward: { enabled: false, interval_s: 900, last: { answer: `steward ${EVIL}`, error: null, done: 0, pending: 0 } },
   rules: 1, pending: 1, privacy: {},
   devices: [
@@ -72,13 +73,23 @@ const VOICE = {
     xiaoai: [{ did: "sp1", name: `Mi ${EVIL}` }], tts: ["tts.edge_tts", `tts.x${EVIL}`] },
   last: null,
   pipeline: { agent: "conversation.unihome_ai", available: true, exists: false, id: null, prefer_local_intents: false, name: "" },
+  stt: { enabled: false, base_url: "", api_key: "", key_set: false, model: "", language: "", prompt: "" },
+  tts: { enabled: false, base_url: "", api_key: "", key_set: false, model: "", voice: "", response_format: "mp3", speed: 1.0, strip_emoji: true },
+  task: { enabled: false, base_url: "", api_key: "", key_set: false, protocol: "auto", model: "", temperature: 0.2, max_tokens: 1024, image_base_url: "", image_api_key: "", image_key_set: false, image_model: "" },
+  task_supported: true,
 };
 const PIPE = { action: "create", id: "p1", name: `UniHome AI${EVIL}`, warnings: ["stt_language_not_zh"], source: "OPENAI", status: {} };
 const VOICE_TEST = { ok: false, skipped: "", attempts: [{ kind: "media_player", id: "media_player.ke_ting", ok: false, method: "", error: `tts_failed${EVIL}` }] };
 const reply = (m) => {
   switch (m.type) {
     case P.WS.AI_VOICE_GET: return JSON.parse(JSON.stringify(VOICE));
-    case P.WS.AI_VOICE_SET: VOICE.voice = { ...VOICE.voice, ...m.voice }; return JSON.parse(JSON.stringify(VOICE));
+    case P.WS.AI_VOICE_SET: {
+      if (m.voice) VOICE.voice = { ...VOICE.voice, ...m.voice };
+      if (m.stt) VOICE.stt = { ...VOICE.stt, ...m.stt };
+      if (m.tts) VOICE.tts = { ...VOICE.tts, ...m.tts };
+      if (m.task) VOICE.task = { ...VOICE.task, ...m.task };
+      return JSON.parse(JSON.stringify(VOICE));
+    }
     case P.WS.AI_VOICE_TEST: return JSON.parse(JSON.stringify(VOICE_TEST));
     case P.WS.AI_PIPELINE_CREATE: VOICE.pipeline = { ...VOICE.pipeline, exists: true, id: "p1", prefer_local_intents: true, name: "UniHome AI" }; return JSON.parse(JSON.stringify(PIPE));
     case P.WS.AI_STATUS: return JSON.parse(JSON.stringify(STATUS));
@@ -216,6 +227,8 @@ ms = await act("resume");
 assert.deepEqual(ms[0], { type: P.WS.AI_SETTINGS_SET, options: { ai_actions_enabled: true } });
 ms = await act("model", {}, { value: "b" });
 assert.deepEqual(ms[0], { type: P.WS.AI_SETTINGS_SET, options: { ai_model: "b" } });
+ms = await act("preset", {}, { value: "ollama" });
+assert.deepEqual(ms[0], { type: P.WS.AI_SETTINGS_SET, options: { ai_base_url: "http://127.0.0.1:11434", ai_protocol: "ollama", ai_model: "qwen2.5:7b" } });
 ms = await act("stop");
 assert.deepEqual(ms[0], { type: P.WS.AI_STOP });
 assert.ok(types(ms).includes(P.WS.AI_STATUS), "stop refreshes the status");
@@ -411,6 +424,19 @@ el._setLazy("lazy.ai.rule", "x"); await act("compile");
 await act("rule_approve", { rid: "r1" }); await act("rule_disable", { rid: "r1" }); await act("rule_delete", { rid: "r1" });
 await act("stop");
 await act("v_enable", {}, { checked: true }); await act("v_test", { id: "" }); await act("p_create");
+ms = await act("sp_stt_en", {}, { checked: true });
+assert.equal(ms[0].type, P.WS.AI_VOICE_SET);
+assert.equal(ms[0].stt.enabled, true);
+ms = await act("sp_tts_en", {}, { checked: true });
+assert.equal(ms[0].tts.enabled, true);
+ms = await act("sp_task_en", {}, { checked: true });
+assert.equal(ms[0].task.enabled, true);
+el._setLazy("lazy.ai.stt_model", "whisper-1");
+el._setLazy("lazy.ai.tts_voice", "nova");
+ms = await act("sp_save");
+assert.equal(ms[0].type, P.WS.AI_VOICE_SET);
+assert.equal(ms[0].stt.model, "whisper-1");
+assert.equal(ms[0].tts.voice, "nova");
 for (const m of sent) seenAll.add(m.type);
 for (const c of aiCmds) assert.ok(seenAll.has(c), `never sent ${c}`);
 el._stop();

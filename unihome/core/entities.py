@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from unihome.core.spec import DeviceSpec, SpecAction, SpecEvent, SpecProperty, SpecService
+from unihome.core.spec import INT_FORMATS, DeviceSpec, SpecAction, SpecEvent, SpecProperty, SpecService
 
 _LOG = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ class EntityDesc:
     * switch: on
     * climate: on, mode, target_temperature, current_temperature,
       current_humidity, fan_level, swing
-    * fan: on, fan_level, speed, mode, swing
+    * fan: on, fan_level, speed, mode, swing, direction
     * cover: motor, position, target_position, status
     * humidifier: on, target_humidity, current_humidity, mode
     * vacuum: status, battery, fan_level, mode; actions start, stop, pause, dock
@@ -127,6 +127,7 @@ _PRIMARY_SERVICES: dict[str, Platform] = {
     "curtain": Platform.COVER,
     "window-opener": Platform.COVER,
     "airer": Platform.COVER,
+    "clothes-dryer": Platform.COVER,
     "motor-controller": Platform.COVER,
     "humidifier": Platform.HUMIDIFIER,
     "dehumidifier": Platform.HUMIDIFIER,
@@ -143,6 +144,9 @@ _PRIMARY_SERVICES: dict[str, Platform] = {
 
 # services whose content is never exposed
 _SKIP_SERVICES = {"device-information", "virtual-service"}
+
+_PET_FEED_ACTIONS = frozenset({"pet-food-out", "pet-food-out-left", "pet-food-out-right"})
+_RAW_STEP_SENSORS = frozenset({"co2-density", "co2"})
 
 # sensor device classes by property name
 _SENSOR_CLASS: dict[str, str] = {
@@ -519,6 +523,8 @@ class _Builder:
         if fl and fl.value_list:
             ent.options["fan_modes"] = [i.description for i in fl.value_list]
         elif fl is not None:
+            if fl.value_range:
+                ent.options["fan_range"] = (fl.value_range.min, fl.value_range.max, fl.value_range.step)
             # Release numeric/listless fan-level so it can expose a generic number entity
             r = ent.props.pop("fan_level", None)
             if r is not None:
@@ -543,6 +549,12 @@ class _Builder:
         if m and m.value_list:
             ent.options["modes"] = [i.description for i in m.value_list]
         self.take(svc, ent, "swing", "horizontal-swing", "oscillating")
+        for n in ("fan-direction", "direction"):
+            dp = svc.prop(n)
+            if dp and dp.writable and self.ok_prop(dp):
+                ent.props["direction"] = PropRef(dp.siid, dp.piid)
+                self.used_props.add((dp.siid, dp.piid))
+                break
         return True
 
     def _p_cover(self, svc: SpecService, ent: EntityDesc) -> bool:
@@ -554,7 +566,7 @@ class _Builder:
         cmds: dict[str, Any] = {}
         if motor and motor.value_list:
             exact = (
-                ("open", ("open", "up", "rise")),
+                ("open", ("open", "up", "rise", "raise")),
                 ("close", ("close", "down", "lower", "drop", "fall")),
                 ("stop", ("pause", "stop")),
             )
@@ -567,7 +579,7 @@ class _Builder:
                 d = item.description.strip().lower()
                 if "jog" in d:
                     continue
-                if any(w in d for w in ("open", "up", "rise")):
+                if any(w in d for w in ("open", "up", "rise", "raise")):
                     cmds.setdefault("open", item.value)
                 elif any(w in d for w in ("close", "down", "lower", "drop", "fall")):
                     cmds.setdefault("close", item.value)
@@ -581,7 +593,12 @@ class _Builder:
         elif cur and cur.value_range:
             ent.options["position_range"] = (cur.value_range.min, cur.value_range.max)
         self.take(svc, ent, "status", "status")
-        ent.device_class = {"curtain": "curtain", "window-opener": "window", "airer": "shade"}.get(svc.name)
+        ent.device_class = {
+            "curtain": "curtain",
+            "window-opener": "window",
+            "airer": "shade",
+            "clothes-dryer": "shade",
+        }.get(svc.name)
         return True
 
     def _p_humidifier(self, svc: SpecService, ent: EntityDesc) -> bool:
@@ -730,7 +747,9 @@ class _Builder:
                     ent.unit = _DEFAULT_CLASS_UNIT[ent.device_class]
                 total = p.name in _TOTAL_INCREASING or ent.device_class == "energy"
                 ent.options["state_class"] = "total_increasing" if total else "measurement"
-                prec = step_precision(p.value_range.step if p.value_range else None)
+                step = p.value_range.step if p.value_range else None
+                raw_step = p.name in _RAW_STEP_SENSORS and step is not None and step >= 1
+                prec = None if raw_step else step_precision(step)
                 if prec is not None:
                     ent.options["precision"] = prec
         elif platform is Platform.BINARY_SENSOR:
@@ -749,6 +768,28 @@ class _Builder:
             ent.disabled = True
         self.used_props.add((p.siid, p.piid))
         self.add(ent)
+
+    @staticmethod
+    def _default_action_params(svc: SpecService, a: SpecAction) -> list[Any]:
+        """Build default parameter values for auto-exposed actions that declare scalar inputs."""
+        params: list[Any] = []
+        for piid in a.in_:
+            p = svc.properties.get(piid)
+            if p is None:
+                params.append(1)
+            elif p.value_list:
+                params.append(p.value_list[0].value)
+            elif p.value_range:
+                lo, hi = p.value_range.min, p.value_range.max
+                val = 1 if lo <= 1 <= hi else lo
+                params.append(int(round(val)) if p.format in INT_FORMATS else val)
+            elif p.is_bool:
+                params.append(True)
+            elif p.is_numeric:
+                params.append(1)
+            else:
+                params.append("")
+        return params
 
     def notify_inputs(self, svc: SpecService, a: SpecAction) -> list[int] | None:
         """piids of an action whose inputs are all strings (play-text, execute-text ...)."""
@@ -913,34 +954,40 @@ class _Builder:
                     continue
                 self.generic_prop(svc, p)
             vendor_svc = not is_standard(svc.urn)
+            dev_name = getattr(self.spec.urn, "name", "").lower()
+            is_feeder = "feeder" in dev_name or "pet" in dev_name or "feeder" in svc.name.lower() or "pet" in svc.name.lower()
             for a in svc.actions.values():
                 if not self.ok_action(a):
                     continue
                 name = f"{self.svc_label(svc)} {a.description or a.name}".strip()
                 hidden = self.hide_non_standard and (vendor_svc or not is_standard(a.urn))
+                is_pet_feed = is_feeder and a.name in _PET_FEED_ACTIONS
                 if a.in_:
                     inputs = self.notify_inputs(svc, a)
-                    if inputs is None:
+                    if inputs is not None:
+                        self.used_actions.add((a.siid, a.aiid))
+                        self.add(EntityDesc(
+                            platform=Platform.NOTIFY,
+                            key=f"notify_{a.siid}_{a.aiid}",
+                            name=name,
+                            siid=a.siid,
+                            actions={"notify": ActionRef(a.siid, a.aiid)},
+                            options={"inputs": inputs},
+                            disabled=hidden,
+                        ))
+                        continue
+                    if not is_pet_feed:
                         continue   # structured input: reachable through the call_action service
-                    self.used_actions.add((a.siid, a.aiid))
-                    self.add(EntityDesc(
-                        platform=Platform.NOTIFY,
-                        key=f"notify_{a.siid}_{a.aiid}",
-                        name=name,
-                        siid=a.siid,
-                        actions={"notify": ActionRef(a.siid, a.aiid)},
-                        options={"inputs": inputs},
-                        disabled=hidden,
-                    ))
-                    continue
                 self.used_actions.add((a.siid, a.aiid))
+                opts = {"params": self._default_action_params(svc, a)} if (is_pet_feed and a.in_) else {}
                 self.add(EntityDesc(
                     platform=Platform.BUTTON,
                     key=f"button_{a.siid}_{a.aiid}",
                     name=name,
                     siid=a.siid,
                     actions={"press": ActionRef(a.siid, a.aiid)},
-                    disabled=hidden,
+                    options=opts,
+                    disabled=False if is_pet_feed else hidden,
                 ))
             for e in svc.events.values():
                 if not self.ok_event(e):

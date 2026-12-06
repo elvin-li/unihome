@@ -13,7 +13,7 @@ from ._bootstrap import ensure_core_importable
 
 ensure_core_importable()
 
-from . import stack_adapter as sa  # noqa: E402
+from .core import stack_adapter as sa  # noqa: E402
 from ._util import (  # noqa: E402
     accepts_kw as _accepts_kw,
     stack_options as _stack_options,
@@ -42,7 +42,7 @@ INJECT_PROBE = "probe"                     # TCP probe for xiaomihub detection
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     from .services import async_register_services
-    from .websocket import async_register_commands
+    from .ws import async_register_commands
 
     hass.data.setdefault(DOMAIN, {})
     async_register_commands(hass)
@@ -53,12 +53,12 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 def _account(hass: HomeAssistant, entry: ConfigEntry) -> Any:
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-    from .cloud import CloudAccountManager, make_qr_fetcher
+    from .core.cloud import CloudAccountManager, make_qr_fetcher
 
     return CloudAccountManager(
         hass,
         fetch_qr=make_qr_fetcher(async_get_clientsession(hass)),
-        manual_bindkeys=lambda: merged_options(dict(entry.options)).get("ble_bindkeys") or {},
+        manual_bindkeys=lambda: entry.options.get("ble_bindkeys") or entry.options.get("bindkeys") or {},
         client_id=str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or ""),
     )
 
@@ -177,7 +177,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception as e:
             raise ConfigEntryNotReady(f"UniHome stack failed to start: {type(e).__name__}") from e
 
-        from .migrate import async_migrate_unique_ids, async_prune_ghost_registry_entries
+        from .migration.legacy import async_migrate_unique_ids, async_prune_ghost_registry_entries
 
         try:
             await async_migrate_unique_ids(hass, entry)
@@ -196,12 +196,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await rt.async_add_all()
         rt.apply_pins()
         rt.start_polling()
-        from .ai_control import attach as attach_ai
+        from .ai.control import attach as attach_ai
 
         attach_ai(hass, rt)              # AI control: off by default, live settings
         await _ensure_ai_agent(hass, entry, rt)
 
-        from . import xiaoai_bridge
+        from .bridges import xiaoai as xiaoai_bridge
 
         await xiaoai_bridge.async_attach(hass, rt)
 
@@ -213,7 +213,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except BaseException:
         if rt is not None:
             try:
-                from . import xiaoai_bridge
+                from .bridges import xiaoai as xiaoai_bridge
 
                 await xiaoai_bridge.async_detach(hass, rt)
             except Exception:
@@ -235,14 +235,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def _ensure_ai_agent(hass: HomeAssistant, entry: ConfigEntry, rt: Any) -> None:
-    """Add the "UniHome AI" conversation agent once AI control is turned on."""
+    """Forward active AI platforms on demand without adding entities while AI is off."""
     ai = getattr(rt, "ai", None)
-    if ai is None or not ai.enabled or ai.agent_loaded:
+    if ai is None or not ai.enabled:
         return
-    ai.agent_loaded = True
-    from .const import AI_PLATFORM
+    from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
 
-    await hass.config_entries.async_forward_entry_setups(entry, [AI_PLATFORM])
+    todo: list[str] = []
+    if not ai.agent_loaded:
+        ai.agent_loaded = True
+        todo.append(AI_PLATFORM)
+    if ai.stt_cfg.enabled and not ai.stt_loaded:
+        ai.stt_loaded = True
+        todo.append(AI_STT_PLATFORM)
+    if ai.tts_cfg.enabled and not ai.tts_loaded:
+        ai.tts_loaded = True
+        todo.append(AI_TTS_PLATFORM)
+    if ai.task_cfg.enabled and not ai.task_loaded:
+        import importlib.util
+
+        if importlib.util.find_spec("homeassistant.components.ai_task") is not None:
+            ai.task_loaded = True
+            todo.append(AI_TASK_PLATFORM)
+    if todo:
+        await hass.config_entries.async_forward_entry_setups(entry, todo)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -261,17 +277,27 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    from .const import AI_PLATFORM
+    from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
 
     rt0 = getattr(entry, "runtime_data", None)
-    loaded_ai = bool(getattr(getattr(rt0, "ai", None), "agent_loaded", False))
-    platforms = (*PLATFORMS, AI_PLATFORM) if loaded_ai else PLATFORMS
+    ai0 = getattr(rt0, "ai", None)
+    extra_ai = [
+        plat
+        for flag, plat in (
+            ("agent_loaded", AI_PLATFORM),
+            ("stt_loaded", AI_STT_PLATFORM),
+            ("tts_loaded", AI_TTS_PLATFORM),
+            ("task_loaded", AI_TASK_PLATFORM),
+        )
+        if ai0 is not None and getattr(ai0, flag, False)
+    ]
+    platforms = (*PLATFORMS, *extra_ai) if extra_ai else PLATFORMS
     ok = await hass.config_entries.async_unload_platforms(entry, platforms)
     if not ok:
         return False
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None:
-        from . import xiaoai_bridge
+        from .bridges import xiaoai as xiaoai_bridge
 
         await xiaoai_bridge.async_detach(hass, rt)
         ai = getattr(rt, "ai", None)

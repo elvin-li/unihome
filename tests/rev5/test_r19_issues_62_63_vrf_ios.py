@@ -16,7 +16,7 @@ for p in (str(ROOT / "tests" / "ha" / "stubs"), str(ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from custom_components.unihome import display as disp  # noqa: E402
+from custom_components.unihome.core import display as disp  # noqa: E402
 from custom_components.unihome.climate import UniHomeClimate  # noqa: E402
 from tests.miio.fake_device import FAKE_TOKEN, FakeDevice  # noqa: E402
 from tests.tha2.conftest import make  # noqa: E402

@@ -10,8 +10,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from unihome.core.customizes.importer import _norm_opts
 from unihome.core.customizes.names import has_glob, pattern_specificity
+
+
+def _norm_opts(opts: dict[str, Any]) -> dict[str, Any]:
+    from unihome.core.customizes.importer import _norm_opts as _impl
+
+    return _impl(opts)
 
 DATA_FILE = Path(__file__).with_name("data") / "miot_customizes.json"
 _SHIPPED_LOCK = threading.RLock()
@@ -51,22 +56,23 @@ def _merge_opts(into: dict[str, Any], new: Mapping[str, Any]) -> None:
             into[k] = _clone(v) if isinstance(v, (list, dict)) else v
 
 
-def _compile_glob(pat: str) -> tuple[str, int, int, str]:
-    """Classify a glob pattern into ``(pattern, specificity, kind, arg)`` for fast matching.
+def _compile_glob(pat: str) -> tuple[str, int, int, str, str]:
+    """Classify a glob pattern into ``(pattern, specificity, kind, arg_lower, pattern_lower)``.
 
     kind: 0=fnmatch, 1=startswith, 2=endswith, 3=substring.
     """
     spec_score = len(pat.replace("*", "").replace("?", ""))
-    if "?" not in pat and "[" not in pat:
-        stars = pat.count("*")
+    pat_low = pat.lower()
+    if "?" not in pat_low and "[" not in pat_low:
+        stars = pat_low.count("*")
         if stars == 1:
-            if pat.endswith("*"):
-                return (pat, spec_score, 1, pat[:-1])
-            if pat.startswith("*"):
-                return (pat, spec_score, 2, pat[1:])
-        elif stars == 2 and pat.startswith("*") and pat.endswith("*"):
-            return (pat, spec_score, 3, pat[1:-1])
-    return (pat, spec_score, 0, pat)
+            if pat_low.endswith("*"):
+                return (pat, spec_score, 1, pat_low[:-1], pat_low)
+            if pat_low.startswith("*"):
+                return (pat, spec_score, 2, pat_low[1:], pat_low)
+        elif stars == 2 and pat_low.startswith("*") and pat_low.endswith("*"):
+            return (pat, spec_score, 3, pat_low[1:-1], pat_low)
+    return (pat, spec_score, 0, pat_low, pat_low)
 
 
 @dataclass(slots=True)
@@ -79,7 +85,7 @@ class Customizes:
     meta: dict[str, Any] = field(default_factory=dict)
 
     # lookup caches; the tables are read only once built (with_user() makes a new object)
-    _globs: dict[int, tuple[Mapping[str, Any], int, list[tuple[str, int, int, str]]]] = field(
+    _globs: dict[int, tuple[Mapping[str, Any], int, list[tuple[str, int, int, str, str]], dict[str, list[str]]]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
     _hits: dict[tuple[int, str], list[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
@@ -90,39 +96,54 @@ class Customizes:
 
     # -- lookup
 
-    def _glob_index(self, table: Mapping[str, Any]) -> list[tuple[str, int, int, str]]:
-        """``(pattern, specificity, kind, arg)`` of the glob keys, in table order."""
+    def _table_index(
+        self, table: Mapping[str, Any]
+    ) -> tuple[list[tuple[str, int, int, str, str]], dict[str, list[str]]]:
+        """Build compiled globs and case-folded exact key lists for ``table``."""
         got = self._globs.get(id(table))
         if got is not None and got[0] is table and got[1] == len(table):
-            return got[2]
-        idx = [_compile_glob(pat) for pat in table if has_glob(pat)]
-        self._globs[id(table)] = (table, len(table), idx)
+            return got[2], got[3]
+        idx: list[tuple[str, int, int, str, str]] = []
+        lower_map: dict[str, list[str]] = {}
+        for pat in table:
+            lower_map.setdefault(pat.lower(), []).append(pat)
+            if has_glob(pat):
+                idx.append(_compile_glob(pat))
+        self._globs[id(table)] = (table, len(table), idx, lower_map)
         self._hits = {k: v for k, v in self._hits.items() if k[0] != id(table)}
-        return idx
+        return idx, lower_map
+
+    def _glob_index(self, table: Mapping[str, Any]) -> list[tuple[str, int, int, str, str]]:
+        """Compiled glob index for ``table``."""
+        return self._table_index(table)[0]
 
     def _ordered(self, model: str, table: Mapping[str, Any]) -> list[Any]:
-        """Values of every key matching ``model``, least specific first (see _specificity)."""
+        """Values of every key matching ``model`` (case-insensitive), exact match last."""
         with self._lock:
-            idx = self._glob_index(table)
+            idx, lower_map = self._table_index(table)
             key = (id(table), model)
             pats = self._hits.get(key)
             if pats is None:
+                model_low = model.lower()
                 hits: list[tuple[int, str]] = []
-                for pat, s, kind, arg in idx:
-                    if pat == model:
+                for pat, s, kind, arg_low, pat_low in idx:
+                    if pat_low == model_low:
                         continue
                     if kind == 1:
-                        matched = model.startswith(arg)
+                        matched = model_low.startswith(arg_low)
                     elif kind == 2:
-                        matched = model.endswith(arg)
+                        matched = model_low.endswith(arg_low)
                     elif kind == 3:
-                        matched = arg in model
+                        matched = arg_low in model_low
                     else:
-                        matched = fnmatch.fnmatchcase(model, pat)
+                        matched = fnmatch.fnmatchcase(model_low, pat_low)
                     if matched:
                         hits.append((s, pat))
                 hits.sort(key=lambda t: t[0])           # stable: table order among equal scores
                 pats = [pat for _, pat in hits]
+                for pat in lower_map.get(model_low, ()):
+                    if pat != model:
+                        pats.append(pat)
                 if model in table:
                     pats.append(model)                  # exact match wins
                 if len(self._hits) > 4096:
@@ -185,15 +206,40 @@ class Customizes:
         if not user:
             return self
         models = {k: dict(v) for k, v in self.models.items()}
+        model_lower: dict[str, list[str]] = {}
+        for k in models:
+            if not has_glob(k):
+                model_lower.setdefault(k.lower(), []).append(k)
         entities = {m: {p: dict(o) for p, o in e.items()} for m, e in self.entities.items()}
+        entity_lower: dict[str, list[str]] = {}
+        for m in entities:
+            if not has_glob(m):
+                entity_lower.setdefault(m.lower(), []).append(m)
         for key, opts in user.items():
             if not isinstance(opts, Mapping):
                 continue
             model, sep, prop = str(key).partition(":")
             clean = _norm_opts(dict(opts))
             if sep:
+                if not has_glob(model):
+                    matches = entity_lower.get(model.lower(), [])
+                    if matches and (len(matches) > 1 or matches[0] != model):
+                        merged_e: dict[str, dict[str, Any]] = {}
+                        for old_m in matches:
+                            for ep, eo in entities.pop(old_m, {}).items():
+                                _merge_opts(merged_e.setdefault(ep, {}), eo)
+                        entities[model] = merged_e
+                    entity_lower[model.lower()] = [model]
                 _merge_opts(entities.setdefault(model, {}).setdefault(prop, {}), clean)
             else:
+                if not has_glob(model):
+                    matches = model_lower.get(model.lower(), [])
+                    if matches and (len(matches) > 1 or matches[0] != model):
+                        merged_m: dict[str, Any] = {}
+                        for old_k in matches:
+                            merged_m.update(models.pop(old_k, {}))
+                        models[model] = merged_m
+                    model_lower[model.lower()] = [model]
                 # user values replace shipped lists of the same key (explicit intent)
                 cur = models.setdefault(model, {})
                 cur.update(_clone(clean))
@@ -246,18 +292,25 @@ def get_user_customizes() -> dict[str, dict[str, Any]]:
 def shipped_summary() -> dict[str, Any]:
     """Return metadata & known shipped model list without cloning full tables."""
     base = _shipped()
+    known = base.known_models()
     return {
-        "model_count": len(base.known_models()),
+        "model_count": len(known),
         "pattern_count": len(base.models),
         "entity_pattern_count": len(base.entities),
         "meta": dict(base.meta),
-        "models": base.known_models(),
+        "models": known,
     }
 
 
 @lru_cache(maxsize=1)
 def _shipped_cached() -> Customizes:
-    return parse(json.loads(DATA_FILE.read_text(encoding="utf-8")))
+    doc = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    return Customizes(
+        models=doc.get("models") or {},
+        entities=doc.get("entities") or {},
+        global_converters=doc.get("global_converters") or [],
+        meta=doc.get("meta") or {},
+    )
 
 
 def _shipped() -> Customizes:
