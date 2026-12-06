@@ -42,10 +42,13 @@ PROP_LIST_PLATFORM: dict[str, Platform] = {
     "select_properties": Platform.SELECT,
     "number_properties": Platform.NUMBER,
     "number_select_properties": Platform.SELECT,
+    "text_properties": Platform.TEXT,
+    "time_properties": Platform.TIME,
+    "button_properties": Platform.BUTTON,
 }
 
 # keys we cannot map to a core platform (kept in Report.unsupported so nothing is silently lost)
-UNSUPPORTED_PROP_LISTS = ("text_properties", "time_properties", "button_properties", "scanner_properties")
+UNSUPPORTED_PROP_LISTS = ("scanner_properties",)
 
 # upstream converter class -> primary platform
 CLASS_PLATFORM: dict[str, Platform] = {
@@ -110,6 +113,7 @@ class _Plan:
     drop_roles: list[tuple[Platform, str]] = field(default_factory=list)
     binary_reverse: bool | None = None
     descs: set[tuple[int, int]] = field(default_factory=set)
+    curated: set[tuple[int, int]] = field(default_factory=set)
 
 
 def _ref(p: SpecProperty) -> tuple[int, int]:
@@ -128,6 +132,12 @@ def _forceable(p: SpecProperty, platform: Platform) -> bool:
         return bool(p.value_list)
     if platform is Platform.NUMBER:
         return p.is_numeric and not p.value_list
+    if platform is Platform.TEXT:
+        return p.format == "string" and not p.value_list
+    if platform is Platform.TIME:
+        return not p.value_list and (p.format == "string" or (p.is_numeric and bool(p.value_range)))
+    if platform is Platform.BUTTON:
+        return p.is_bool or p.is_numeric or bool(p.value_list)
     return False
 
 
@@ -140,6 +150,7 @@ def _force_props(
             key = f"{p.siid}:{p.piid}"
             plan.core.setdefault("prop_platform", {})[key] = platform.value
             rep.forced[key] = platform.value
+            plan.curated.add(_ref(p))
         elif not quiet:
             rep.notes.append(f"{label or platform.value}: {p.siid}.{p.piid} {p.name} not usable as {platform.value}")
 
@@ -174,8 +185,10 @@ def _plan_globals(spec: DeviceSpec, cz: Customizes, plan: _Plan, rep: Report) ->
             for p in props:
                 if cat:
                     plan.categories[_ref(p)] = cat
+                    plan.curated.add(_ref(p))
                 if conv.get("desc"):
                     plan.descs.add(_ref(p))
+                    plan.curated.add(_ref(p))
             if domain:
                 try:
                     plat = Platform(domain)
@@ -222,6 +235,7 @@ def _plan_model(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, rep: 
         hits = match_props(spec, names)
         for p in hits:
             plan.categories[_ref(p)] = cat
+            plan.curated.add(_ref(p))
         for s in match_services(spec, names):
             plan.service_categories[s.siid] = cat
 
@@ -261,7 +275,9 @@ def _plan_model(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, rep: 
             rep.unmatched.append(f"entity:{pattern}")
         keep = {k: v for k, v in eopts.items() if v is not None}
         if hits and keep:
-            plan.entity_opts.append(({_ref(p) for p in hits}, keep))
+            refs = {_ref(p) for p in hits}
+            plan.entity_opts.append((refs, keep))
+            plan.curated.update(refs)
         extra = _as_list(eopts.get("with_properties"))
         if hits and extra:
             hit2 = match_props(spec, extra)
@@ -305,6 +321,7 @@ def _clone_plan(p: _Plan) -> _Plan:
         drop_roles=list(p.drop_roles),
         binary_reverse=p.binary_reverse,
         descs=set(p.descs),
+        curated=set(p.curated),
     )
 
 
@@ -413,19 +430,22 @@ def _post(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, ents: list[
         if ent.platform is Platform.BINARY_SENSOR and plan.binary_reverse is not None:
             ent.options["reverse_state"] = plan.binary_reverse
 
-    # categories, descriptions
+    # categories, descriptions, and enabling curated/forced vendor properties
+    disabled_keys = set(plan.core.get("disabled") or ())
     for ent in ents:
         refs = _entity_refs(ent)
-        if not ent.primary or ent.props.get("value") is not None:
+        if not ent.primary or ent.props.get("value") is not None or set(ent.props) <= {"on", "value"}:
             for ref in refs:
                 cat = plan.categories.get(ref)
                 if cat is not None:
-                    ent.options.setdefault("entity_category", cat)
+                    ent.options["entity_category"] = cat
         cat = plan.service_categories.get(ent.siid)
         if cat and (ent.primary or ent.platform not in (Platform.SENSOR, Platform.BINARY_SENSOR)):
             ent.options.setdefault("entity_category", cat)
         if refs & plan.descs and ent.platform is Platform.SENSOR:
             ent.options["desc"] = True
+        if not ent.primary and ent.disabled and ent.key not in disabled_keys and (refs & plan.curated):
+            ent.disabled = False
 
     # per entity options (unit, device_class, ratio, ...)
     for refs, eopts in plan.entity_opts:

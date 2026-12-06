@@ -5,6 +5,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from homeassistant.components import climate as ha_climate
 from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import callback
@@ -69,6 +70,7 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     _mode_map: dict[HVACMode, Any] = {}
     _attr_hvac_modes: list[HVACMode] = []
     _swing_vlist: bool = False
+    _swing_h_vlist: bool = False
     _fan_range_items: tuple[tuple[int | float, str], ...] = ()
 
     _UNSET_TEMP = object()
@@ -92,6 +94,15 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         f = ClimateEntityFeature(0)
         if self.has("target_temperature"):
             f |= ClimateEntityFeature.TARGET_TEMPERATURE
+        if self.has("target_humidity"):
+            f |= ClimateEntityFeature.TARGET_HUMIDITY
+            hr = self.desc_opts.get("humidity_range") or self.prange("target_humidity")
+            if hr:
+                self._attr_min_humidity = float(hr[0])
+                self._attr_max_humidity = float(hr[1])
+        if self.has("preset") and self.vlist("preset"):
+            f |= ClimateEntityFeature.PRESET_MODE
+            self._attr_preset_modes = self.vlist_descriptions("preset")
         has_fan_vlist = bool(self.vlist("fan_level"))
         self._fan_range_items = (
             () if has_fan_vlist else _build_fan_range(self.desc_opts.get("fan_range"))
@@ -103,6 +114,14 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             f |= ClimateEntityFeature.SWING_MODE
             self._attr_swing_modes = (
                 self.vlist_descriptions("swing") if self._swing_vlist else [SWING_ON, SWING_OFF]
+            )
+        self._swing_h_vlist = bool(self.vlist("swing_horizontal"))
+        if self.has("swing_horizontal"):
+            sh_flag = getattr(ClimateEntityFeature, "SWING_HORIZONTAL_MODE", ClimateEntityFeature(0))
+            if sh_flag:
+                f |= sh_flag
+            self._attr_swing_horizontal_modes = (
+                self.vlist_descriptions("swing_horizontal") if self._swing_h_vlist else [SWING_ON, SWING_OFF]
             )
         if has_off:
             f |= ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
@@ -130,6 +149,43 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     @property
     def current_humidity(self) -> float | None:
         return safe_float(self.pv("current_humidity"))
+
+    @property
+    def target_humidity(self) -> float | None:
+        return safe_float(self.pv("target_humidity"))
+
+    @property
+    def preset_mode(self) -> str | None:
+        return self.pv_describe("preset") if self.has("preset") else None
+
+    @property
+    def hvac_action(self) -> Any:
+        act_cls = getattr(ha_climate, "HVACAction", None)
+        mode = self.hvac_mode
+        if mode is None:
+            return None
+
+        def _wrap(name: str) -> Any:
+            return act_cls(name) if act_cls is not None else name
+
+        if mode == HVACMode.OFF:
+            return _wrap("off")
+        if mode == HVACMode.DRY:
+            return _wrap("drying")
+        if mode == HVACMode.FAN_ONLY:
+            return _wrap("fan")
+        cur = self.native_current_temperature
+        tgt = self.native_target_temperature
+        if mode == HVACMode.COOL:
+            return _wrap("idle" if (cur is not None and tgt is not None and cur <= tgt) else "cooling")
+        if mode == HVACMode.HEAT:
+            return _wrap("idle" if (cur is not None and tgt is not None and cur >= tgt) else "heating")
+        if cur is not None and tgt is not None:
+            if cur > tgt:
+                return _wrap("cooling")
+            if cur < tgt:
+                return _wrap("heating")
+        return _wrap("idle")
 
     @property
     def native_current_temperature(self) -> float | None:
@@ -268,13 +324,42 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         b = safe_bool(self.pv("swing"))
         return None if b is None else (SWING_ON if b else SWING_OFF)
 
+    @property
+    def swing_horizontal_mode(self) -> str | None:
+        if not self.has("swing_horizontal"):
+            return None
+        if self._swing_h_vlist:
+            return self.pv_describe("swing_horizontal")
+        b = safe_bool(self.pv("swing_horizontal"))
+        return None if b is None else (SWING_ON if b else SWING_OFF)
+
+    def _turn_on_mode_value(self) -> Any | None:
+        want = self.desc_opts.get("turn_on_hvac")
+        if not want or not self.has("mode"):
+            return None
+        want_str = str(want).strip()
+        hm = hvac_for(want_str)
+        if hm is not None and hm in self._mode_map:
+            return self._mode_map[hm]
+        for val, desc in self.vlist("mode"):
+            if want_str.lower() in desc.strip().lower():
+                return val
+        return None
+
     async def async_turn_on(self) -> None:
+        mv = self._turn_on_mode_value()
         if self.has("on"):
-            await self.async_set_roles({"on": True})
+            values: dict[str, Any] = {"on": True}
+            if mv is not None:
+                values["mode"] = mv
+            await self.async_set_roles(values)
             return
-        for m, mv in self._mode_map.items():
+        if mv is not None:
+            await self.async_set_roles({"mode": mv})
+            return
+        for m, val in self._mode_map.items():
             if m != HVACMode.OFF:
-                await self.async_set_roles({"mode": mv})
+                await self.async_set_roles({"mode": val})
                 return
 
     async def async_turn_off(self) -> None:
@@ -303,6 +388,18 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             await self.async_set_roles({"swing": self.lookup("swing", swing_mode)})
         else:
             await self.async_set_roles({"swing": swing_mode == SWING_ON})
+
+    async def async_set_swing_horizontal_mode(self, swing_horizontal_mode: str) -> None:
+        if self._swing_h_vlist:
+            await self.async_set_roles({"swing_horizontal": self.lookup("swing_horizontal", swing_horizontal_mode)})
+        else:
+            await self.async_set_roles({"swing_horizontal": swing_horizontal_mode == SWING_ON})
+
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        await self.async_set_roles({"preset": self.lookup("preset", preset_mode)})
+
+    async def async_set_humidity(self, humidity: int) -> None:
+        await self.async_set_roles({"target_humidity": humidity})
 
 
 alias_legacy_temperature_props(UniHomeClimate, ClimateEntity)

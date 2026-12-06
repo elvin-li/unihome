@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from homeassistant.components.fan import FanEntity, FanEntityFeature
@@ -14,7 +15,9 @@ from ._platform_helpers import (
     make_platform_setup,
     set_role_arg_method,
 )
-from .entity import UniHomeEntity, role_ref
+from .entity import UniHomeEntity, _value_matches, role_ref
+
+_AUTO_LEVEL_RE = re.compile(r"[\s_-]+")
 
 _FORWARD_WORDS = ("forward", "fwd", "normal", "clockwise", "cw", "正转", "顺时针")
 _REVERSE_WORDS = ("reverse", "rev", "counter", "anticlockwise", "ccw", "backward", "back", "反转", "逆时针")
@@ -56,6 +59,7 @@ class UniHomeFan(UniHomeEntity, FanEntity):
     _enable_turn_on_off_backwards_compatibility = False
     _speed: tuple[int, int] | None = None
     _speed_step: int = 1
+    _levels: tuple[tuple[Any, str], ...] = ()
     _preset_role: str | None = None
 
     async_turn_off = const_role_method("on", False)
@@ -80,13 +84,34 @@ class UniHomeFan(UniHomeEntity, FanEntity):
         else:
             self._speed = None
             self._speed_step = 1
-        # presets: fan level list, else working mode list
-        self._preset_role = "fan_level" if self.vlist("fan_level") else ("mode" if self.vlist("mode") else None)
+        fl_vlist = self.vlist("fan_level") if not self._speed and not self.has("speed") else []
+        if fl_vlist:
+            levels = [
+                (val, label)
+                for val, label in fl_vlist
+                if _AUTO_LEVEL_RE.sub("", str(label)).lower() not in ("auto", "自动")
+            ]
+            levels.sort(
+                key=lambda item: (0, item[0])
+                if isinstance(item[0], (int, float)) and not isinstance(item[0], bool)
+                else (1, str(item[0]))
+            )
+            self._levels = tuple(levels)
+        else:
+            self._levels = ()
+        # Presets: fan_level when continuous speed drives percentage, else mode when discrete levels drive speed
+        if self._levels:
+            self._preset_role = "mode" if self.vlist("mode") else None
+        else:
+            self._preset_role = "fan_level" if self.vlist("fan_level") else ("mode" if self.vlist("mode") else None)
         f = FanEntityFeature.TURN_ON | FanEntityFeature.TURN_OFF
         if self._speed:
             f |= FanEntityFeature.SET_SPEED
             steps = max(1, (self._speed[1] - self._speed[0]) // self._speed_step + 1)
             self._attr_speed_count = min(100, steps)
+        elif self._levels:
+            f |= FanEntityFeature.SET_SPEED
+            self._attr_speed_count = len(self._levels)
         if self._preset_role:
             f |= FanEntityFeature.PRESET_MODE
         if self.has("swing"):
@@ -105,11 +130,19 @@ class UniHomeFan(UniHomeEntity, FanEntity):
 
     @property
     def percentage(self) -> int | None:
-        if not self._speed:
+        if not self._speed and not self._levels:
             return None
         if safe_bool(self.pv("on")) is False:
             return 0
-        return pct_from_speed(self.pv("speed"), *self._speed, self._speed_step)
+        if self._speed:
+            return pct_from_speed(self.pv("speed"), *self._speed, self._speed_step)
+        lv = self.pv("fan_level")
+        if lv is None:
+            return None
+        for idx, (val, _lbl) in enumerate(self._levels):
+            if val == lv or _value_matches(val, lv):
+                return round(100 * (idx + 1) / len(self._levels))
+        return None
 
     @property
     def current_direction(self) -> str | None:
@@ -193,12 +226,16 @@ class UniHomeFan(UniHomeEntity, FanEntity):
 
     async def async_turn_on(self, percentage: int | None = None, preset_mode: str | None = None,
                             **kwargs: Any) -> None:
-        values: dict[str, Any] = {"on": True}
-        if percentage is not None and self._speed:
-            if percentage == 0:
+        values: dict[str, Any] = {} if self.desc_opts.get("ignore_fan_switch") else {"on": True}
+        if percentage is not None and (self._speed or self._levels):
+            if percentage <= 0:
                 await self.async_turn_off()
                 return
-            values["speed"] = speed_from_pct(percentage, *self._speed, self._speed_step)
+            if self._speed:
+                values["speed"] = speed_from_pct(percentage, *self._speed, self._speed_step)
+            else:
+                idx = max(0, min(len(self._levels) - 1, math.ceil(percentage * len(self._levels) / 100) - 1))
+                values["fan_level"] = self._levels[idx][0]
         if preset_mode is not None and self._preset_role:
             values[self._preset_role] = self.lookup(self._preset_role, preset_mode)
         await self.async_set_roles(values)

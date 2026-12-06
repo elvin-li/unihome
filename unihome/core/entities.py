@@ -72,14 +72,14 @@ class EntityDesc:
 
     Roles used by primary platforms:
 
-    * light: on, brightness, color_temp, color, mode
+    * light: on, brightness, color_temp, color, mode, transition
     * switch: on
     * climate: on, mode, target_temperature, current_temperature,
-      current_humidity, fan_level, swing
+      current_humidity, target_humidity, fan_level, swing, swing_horizontal, preset
     * fan: on, fan_level, speed, mode, swing, direction
-    * cover: motor, position, target_position, status
+    * cover: motor, position, target_position, status, tilt_position, target_tilt_position
     * humidifier: on, target_humidity, current_humidity, mode
-    * vacuum: status, battery, fan_level, mode; actions start, stop, pause, dock
+    * vacuum: status, battery, fan_level; actions start, stop, pause, dock, locate
     * lock: state, locked; actions lock, unlock
     * media_player: volume, mute, playing_state; actions play, pause, next,
       previous, power_on, power_off
@@ -147,6 +147,51 @@ _SKIP_SERVICES = {"device-information", "virtual-service"}
 
 _PET_FEED_ACTIONS = frozenset({"pet-food-out", "pet-food-out-left", "pet-food-out-right"})
 _RAW_STEP_SENSORS = frozenset({"co2-density", "co2"})
+
+_CONFIG_PROPS = frozenset({
+    "default-power-on-state",
+    "power-on-state",
+    "flex-switch",
+    "wireless-switch",
+    "indicator-light",
+    "alarm",
+    "physical-controls-locked",
+    "physical-control-locked",
+    "motor-reverse",
+    "sensitivity",
+    "no-one-determine-time",
+    "off-delay-time",
+    "delay-time",
+    "no-disturb",
+    "device-time",
+})
+_CONFIG_PREFIXES = ("hand-pull", "reset-")
+_DIAGNOSTIC_PROPS = frozenset({
+    "fault",
+    "error-code",
+    "voltage",
+    "electric-current",
+    "rssi",
+    "signal-strength",
+    "wifi-ssid",
+    "ip-address",
+})
+_DIAGNOSTIC_SUFFIXES = ("-life-level", "-left-time", "-used-time")
+
+
+def _default_entity_category(svc: SpecService, p: SpecProperty) -> str | None:
+    """Return built-in default HA entity_category (config/diagnostic) for generic properties."""
+    p_norm = p.name.replace("_", "-").lower()
+    s_norm = svc.name.replace("_", "-").lower()
+    if p_norm in _DIAGNOSTIC_PROPS or p_norm.endswith(_DIAGNOSTIC_SUFFIXES):
+        return "diagnostic"
+    if (
+        p_norm in _CONFIG_PROPS
+        or p_norm.startswith(_CONFIG_PREFIXES)
+        or (s_norm == "indicator-light" and p_norm == "on")
+    ):
+        return "config"
+    return None
 
 # sensor device classes by property name
 _SENSOR_CLASS: dict[str, str] = {
@@ -476,7 +521,14 @@ class _Builder:
 
     def _p_switch(self, svc: SpecService, ent: EntityDesc) -> bool:
         p = self.take(svc, ent, "on", "on", "switch-status", "physical-controls-locked")
-        return p is not None and (p.writable or p.readable or p.notifiable)
+        if p is None or not (p.writable or p.readable or p.notifiable):
+            return False
+        if svc.name == "outlet":
+            ent.device_class = "outlet"
+            ent.options["device_class"] = "outlet"
+        elif svc.name == "physical-controls-locked" or p.name == "physical-controls-locked":
+            ent.options["entity_category"] = "config"
+        return True
 
     def _p_light(self, svc: SpecService, ent: EntityDesc) -> bool:
         on = self.take(svc, ent, "on", "on")
@@ -496,6 +548,7 @@ class _Builder:
         if m_prop and self.ok_prop(m_prop) and m_prop.value_list:
             self.take(svc, ent, "mode", "mode")
             ent.options["effects"] = [i.description for i in m_prop.value_list]
+        self.take(svc, ent, "transition", "gradual-duration", "transition-time", "transition", "fade-time")
         return True
 
     def _p_climate(self, svc: SpecService, ent: EntityDesc) -> bool:
@@ -514,6 +567,12 @@ class _Builder:
             self.take_sibling(ent, "current_temperature", ("environment", "temperature-humidity-sensor"),
                               "temperature", "indoor-temperature")
         self.take_sibling(ent, "current_humidity", ("environment",), "relative-humidity")
+        th = self.take(svc, ent, "target_humidity", "target-humidity")
+        if th and th.value_range:
+            ent.options["humidity_range"] = (th.value_range.min, th.value_range.max)
+        pr = self.take(svc, ent, "preset", "preset", "heat-level")
+        if pr and pr.value_list:
+            ent.options["preset_modes"] = [i.description for i in pr.value_list]
         fl = self.take(svc, ent, "fan_level", "fan-level")
         if not fl:
             self.take_sibling(ent, "fan_level", ("fan-control",), "fan-level")
@@ -523,14 +582,24 @@ class _Builder:
         if fl and fl.value_list:
             ent.options["fan_modes"] = [i.description for i in fl.value_list]
         elif fl is not None:
-            if fl.value_range:
+            if fl.value_range and fl.writable:
                 ent.options["fan_range"] = (fl.value_range.min, fl.value_range.max, fl.value_range.step)
-            # Release numeric/listless fan-level so it can expose a generic number entity
-            r = ent.props.pop("fan_level", None)
-            if r is not None:
-                self.used_props.discard((r.siid, r.piid))
+                r = ent.props.get("fan_level")
+                if r is not None:
+                    self.used_props.discard((r.siid, r.piid))
+            else:
+                # Release listless/non-writable fan-level so it exposes a generic entity
+                r = ent.props.pop("fan_level", None)
+                if r is not None:
+                    self.used_props.discard((r.siid, r.piid))
         if not self.take(svc, ent, "swing", "vertical-swing", "horizontal-swing"):
             self.take_sibling(ent, "swing", ("fan-control",), "vertical-swing", "horizontal-swing")
+        if "swing" in ent.props:
+            sw_r = ent.props["swing"]
+            sw_p = self.spec.prop(sw_r.siid, sw_r.piid)
+            if sw_p is None or sw_p.name != "horizontal-swing":
+                if not self.take(svc, ent, "swing_horizontal", "horizontal-swing"):
+                    self.take_sibling(ent, "swing_horizontal", ("fan-control",), "horizontal-swing")
         return True
 
     def _p_fan(self, svc: SpecService, ent: EntityDesc) -> bool:
@@ -539,7 +608,10 @@ class _Builder:
         sp = self.take(svc, ent, "speed", "speed-level", "stepless-fan-level")
         fl = self.take(svc, ent, "fan_level", "fan-level")
         if fl and fl.value_list:
-            ent.options["preset_modes"] = [i.description for i in fl.value_list]
+            if sp is not None:
+                ent.options["preset_modes"] = [i.description for i in fl.value_list]
+            else:
+                ent.options["fan_levels"] = [(i.value, i.description) for i in fl.value_list]
         elif fl and fl.value_range and sp is None and fl.writable:
             ent.props["speed"] = ent.props.pop("fan_level")
             sp = fl
@@ -548,6 +620,8 @@ class _Builder:
         m = self.take(svc, ent, "mode", "mode")
         if m and m.value_list:
             ent.options["modes"] = [i.description for i in m.value_list]
+            if "preset_modes" not in ent.options:
+                ent.options["preset_modes"] = [i.description for i in m.value_list]
         self.take(svc, ent, "swing", "horizontal-swing", "oscillating")
         for n in ("fan-direction", "direction"):
             dp = svc.prop(n)
@@ -561,13 +635,17 @@ class _Builder:
         motor = self.take(svc, ent, "motor", "motor-control")
         pos = self.take(svc, ent, "target_position", "target-position")
         cur = self.take(svc, ent, "position", "current-position")
-        if not (motor or pos):
-            return False
+        tilt_pos = self.take(
+            svc, ent, "tilt_position", "current-tilt-position", "tilt-position", "tilt-angle", "angle"
+        )
+        tilt_target = self.take(
+            svc, ent, "target_tilt_position", "target-tilt-position", "target-tilt-angle", "target-angle"
+        )
         cmds: dict[str, Any] = {}
         if motor and motor.value_list:
             exact = (
-                ("open", ("open", "up", "rise", "raise")),
-                ("close", ("close", "down", "lower", "drop", "fall")),
+                ("open", ("open", "up", "rise", "raise", "ascend")),
+                ("close", ("close", "down", "lower", "drop", "fall", "descend")),
                 ("stop", ("pause", "stop")),
             )
             for item in motor.value_list:
@@ -579,19 +657,32 @@ class _Builder:
                 d = item.description.strip().lower()
                 if "jog" in d:
                     continue
-                if any(w in d for w in ("open", "up", "rise", "raise")):
+                if any(w in d for w in ("open", "up", "rise", "raise", "ascend")):
                     cmds.setdefault("open", item.value)
-                elif any(w in d for w in ("close", "down", "lower", "drop", "fall")):
+                elif any(w in d for w in ("close", "down", "lower", "drop", "fall", "descend")):
                     cmds.setdefault("close", item.value)
                 elif any(w in d for w in ("pause", "stop")):
                     cmds.setdefault("stop", item.value)
             ent.options["motor_values"] = cmds
-        if svc.name == "motor-controller" and not cmds and not pos:
+        if svc.name in ("airer", "clothes-dryer"):
+            if "open" not in cmds:
+                self.take_action(svc, ent, "open", "up", "open", "rise")
+            if "close" not in cmds:
+                self.take_action(svc, ent, "close", "down", "close", "lower")
+            if "stop" not in cmds:
+                self.take_action(svc, ent, "stop", "stop", "pause")
+        if not (motor or pos or tilt_target or ent.actions):
+            return False
+        if svc.name == "motor-controller" and not cmds and not pos and not tilt_target:
             return False
         if pos and pos.value_range:
             ent.options["position_range"] = (pos.value_range.min, pos.value_range.max)
         elif cur and cur.value_range:
             ent.options["position_range"] = (cur.value_range.min, cur.value_range.max)
+        if tilt_target and tilt_target.value_range:
+            ent.options["tilt_range"] = (tilt_target.value_range.min, tilt_target.value_range.max)
+        elif tilt_pos and tilt_pos.value_range:
+            ent.options["tilt_range"] = (tilt_pos.value_range.min, tilt_pos.value_range.max)
         self.take(svc, ent, "status", "status")
         ent.device_class = {
             "curtain": "curtain",
@@ -644,8 +735,17 @@ class _Builder:
                     fl = self.take(svc, ent, "fan_level", "mode")
         if fl and fl.value_list:
             ent.options["fan_speeds"] = [i.description for i in fl.value_list]
-        self.take(svc, ent, "mode", "mode", "sweep-type")
-        self.take_sibling(ent, "battery", ("battery",), "battery-level")
+        self.take_action(svc, ent, "locate", "locate", "identify", "find-me", "find-device")
+        if "locate" not in ent.actions:
+            for s in self.spec.services_named("identify"):
+                if not self.excluded_service(s) and self.take_action(s, ent, "locate", "identify", "locate", "find-me"):
+                    break
+        for b in self.spec.services_named("battery"):
+            if not self.excluded_service(b):
+                bp = self._peek_prop(b, "battery-level")
+                if bp is not None:
+                    ent.props["battery"] = PropRef(bp.siid, bp.piid)
+                    break
         return True
 
     def _p_lock(self, svc: SpecService, ent: EntityDesc) -> bool:
@@ -758,12 +858,15 @@ class _Builder:
             if p.value_range:
                 ent.options["max_length"] = int(p.value_range.max)
         elif platform is Platform.TIME:
-            ent.options["time_format"] = self._time_format(p)
+            ent.options["time_format"] = self._time_format(p) or ("minutes" if p.is_numeric else "hhmm")
         elif platform is Platform.SELECT:
             ent.options["values"] = {i.value: i.description for i in p.value_list}
         elif platform is Platform.NUMBER and p.value_range:
             r = p.value_range
             ent.options.update(min=r.min, max=r.max, step=r.step or 1)
+        default_cat = _default_entity_category(svc, p)
+        if default_cat is not None:
+            ent.options["entity_category"] = default_cat
         if self.hide_non_standard and not (is_standard(p.urn) and is_standard(svc.urn)):
             ent.disabled = True
         self.used_props.add((p.siid, p.piid))
@@ -953,14 +1056,13 @@ class _Builder:
                 if is_router_dev and p.name in ("connected-device-list", "connect-device-ids", "device-inactive-config"):
                     continue
                 self.generic_prop(svc, p)
-            vendor_svc = not is_standard(svc.urn)
             dev_name = getattr(self.spec.urn, "name", "").lower()
             is_feeder = "feeder" in dev_name or "pet" in dev_name or "feeder" in svc.name.lower() or "pet" in svc.name.lower()
             for a in svc.actions.values():
                 if not self.ok_action(a):
                     continue
                 name = f"{self.svc_label(svc)} {a.description or a.name}".strip()
-                hidden = self.hide_non_standard and (vendor_svc or not is_standard(a.urn))
+                hidden = self.hide_non_standard and not is_standard(a.urn)
                 is_pet_feed = is_feeder and a.name in _PET_FEED_ACTIONS
                 if a.in_:
                     inputs = self.notify_inputs(svc, a)
@@ -999,7 +1101,7 @@ class _Builder:
                     siid=e.siid,
                     events={"event": EventRef(e.siid, e.eiid)},
                     options={"event_type": e.name, "arguments": list(e.arguments)},
-                    disabled=self.hide_non_standard and (vendor_svc or not is_standard(e.urn)),
+                    disabled=self.hide_non_standard and not is_standard(e.urn),
                 ))
         return self.entities
 

@@ -1,8 +1,10 @@
 """Light platform: on/off, brightness, colour temperature (kelvin), RGB, effects (MIoT mode)."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
+from homeassistant.components import light as ha_light
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
@@ -16,7 +18,6 @@ from homeassistant.components.light import (
 from unihome.core.values import safe_bool, safe_float
 
 from ._platform_helpers import (
-    const_role_method,
     linear_scale,
     make_platform_setup,
     role_describe_prop,
@@ -92,7 +93,6 @@ class UniHomeLight(UniHomeEntity, LightEntity):
 
     effect_list = role_vlist_prop("mode")
     effect = role_describe_prop("mode")
-    async_turn_off = const_role_method("on", False)
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
@@ -129,14 +129,23 @@ class UniHomeLight(UniHomeEntity, LightEntity):
                 self._attr_min_color_temp_kelvin = round(1_000_000 / hi)
                 self._attr_max_color_temp_kelvin = round(1_000_000 / lo)
             else:
+                if lo <= 0 and hi <= 0:
+                    lo, hi = 2700, 6500
+                elif lo <= 0:
+                    lo = min(2000, hi)
                 self._attr_min_color_temp_kelvin = lo
                 self._attr_max_color_temp_kelvin = max(lo, hi)
         if not modes:
             modes.add(ColorMode.BRIGHTNESS if self.has("brightness") else ColorMode.ONOFF)
         self._attr_supported_color_modes = modes
         self._last_mode = ColorMode.COLOR_TEMP if ColorMode.COLOR_TEMP in modes else next(iter(modes))
+        feat = LightEntityFeature(0)
         if self.has("mode") and self.vlist("mode"):
-            self._attr_supported_features = LightEntityFeature.EFFECT
+            feat |= LightEntityFeature.EFFECT
+        if self.has("transition"):
+            feat |= LightEntityFeature.TRANSITION
+        if feat:
+            self._attr_supported_features = feat
 
     @property
     def is_on(self) -> bool | None:
@@ -157,8 +166,10 @@ class UniHomeLight(UniHomeEntity, LightEntity):
             )
             return None if scaled is None else round(scaled)
         n = round(fv)
+        if n <= 0:
+            return None
         if self._ct_mired:
-            return round(1_000_000 / n) if n > 0 else None
+            return round(1_000_000 / n)
         return n
 
     @property
@@ -174,11 +185,11 @@ class UniHomeLight(UniHomeEntity, LightEntity):
             desc = self.pv_describe("mode")
             if isinstance(desc, str) and desc.strip():
                 low = desc.strip().lower()
-                if any(w in low for w in ("color temp", "color_temp", "colortemp")):
+                if any(w in low for w in ("color temp", "color_temp", "colortemp", "色温")):
                     return ColorMode.COLOR_TEMP
-                if any(w in low for w in ("color", "rgb", "rainbow", "colorful", "colour", "hue", "hsv")):
+                if any(w in low for w in ("color", "rgb", "rainbow", "colorful", "colour", "hue", "hsv", "彩", "炫彩", "彩虹")):
                     return ColorMode.RGB
-                if any(w in low for w in ("day", "temp", "cct", "sun", "night", "reading", "warm", "cool", "white", "moon")):
+                if any(w in low for w in ("day", "temp", "cct", "sun", "night", "reading", "warm", "cool", "white", "moon", "日光", "月光", "夜灯", "阅读", "白光", "暖光", "冷光")):
                     return ColorMode.COLOR_TEMP
         return self._last_mode
 
@@ -186,8 +197,27 @@ class UniHomeLight(UniHomeEntity, LightEntity):
     def rgb_color(self) -> tuple[int, int, int] | None:
         return int_to_rgb(self.pv("color")) if self.has("color") else None
 
+    def _transition_value(self, kwargs: Mapping[str, Any]) -> Any | None:
+        if not self.has("transition"):
+            return None
+        attr_t = getattr(ha_light, "ATTR_TRANSITION", "transition")
+        if attr_t not in kwargs:
+            return None
+        tf = safe_float(kwargs[attr_t])
+        if tf is None or tf < 0:
+            return None
+        ref = role_ref(self.desc, "transition")
+        spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
+        spec = spec_for(self.did) if callable(spec_for) else None
+        prop = spec.prop(*ref) if (spec is not None and ref is not None) else None
+        unit = str(getattr(prop, "unit", "") or "").strip().lower()
+        return tf * 1000.0 if unit in ("ms", "milliseconds") else tf
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         values: dict[str, Any] = {}
+        tv = self._transition_value(kwargs)
+        if tv is not None:
+            values["transition"] = tv
         if ATTR_BRIGHTNESS in kwargs and self.has("brightness"):
             bf = safe_float(kwargs[ATTR_BRIGHTNESS])
             if bf is not None:
@@ -222,6 +252,13 @@ class UniHomeLight(UniHomeEntity, LightEntity):
             values["mode"] = self.lookup("mode", kwargs[ATTR_EFFECT])
         if not values or self.is_on is not True:
             values["on"] = True
+        await self.async_set_roles(values)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        values: dict[str, Any] = {"on": False}
+        tv = self._transition_value(kwargs)
+        if tv is not None:
+            values["transition"] = tv
         await self.async_set_roles(values)
 
 
