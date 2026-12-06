@@ -1,6 +1,6 @@
 [project]
 name = "unihome"
-version = "0.1.45"
+version = "0.1.46"
 description = "Local-first, lowest-latency MIoT control: rooted gateways, local hubs (MQTT), miio LAN, central hub and cloud fallback"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
