@@ -740,7 +740,12 @@ class EspHomeManager:
                     except Exception as err:
                         _rt.last_error = str(err)
                         _rt.connected = False
-                        raise
+                        _rt.connected_event.clear()
+                        _LOG.debug("esphome %s populate failed on connect (%s): %s", _nid, type(err).__name__, err)
+                        self._emit_node(_nid, False)
+                        with contextlib.suppress(Exception):
+                            await _cli.disconnect()
+                        return
                 self._emit_node(_nid, True)
 
             async def _on_disconnect(_expected: bool, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:

@@ -34,9 +34,9 @@ class CachedStats(_metrics.PathStats):
         super().__post_init__()
         self._sorted: list[float] | None = None
 
-    def add_latency(self, ms: float) -> None:
+    def add_latency(self, ms: float, now: float | None = None) -> None:
         self._sorted = None
-        super().add_latency(ms)
+        super().add_latency(ms, now)
 
     def _pct(self, q: float) -> float | None:
         if not self.lat_ms:

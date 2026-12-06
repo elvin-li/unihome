@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -142,22 +143,26 @@ def make_ws_cmd(
         if pass_rt:
             if use_async:
 
-                @functools.wraps(fn)
                 async def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-                    rt = _need_rt(hass, connection, msg)
+                    mod = sys.modules.get(fn.__module__)
+                    need_rt = getattr(mod, "_need_rt", _need_rt) if mod is not None else _need_rt
+                    rt = need_rt(hass, connection, msg)
                     if rt is None:
                         return
                     await fn(hass, connection, msg, rt)
 
             else:
 
-                @functools.wraps(fn)
                 def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-                    rt = _need_rt(hass, connection, msg)
+                    mod = sys.modules.get(fn.__module__)
+                    need_rt = getattr(mod, "_need_rt", _need_rt) if mod is not None else _need_rt
+                    rt = need_rt(hass, connection, msg)
                     if rt is None:
                         return
                     fn(hass, connection, msg, rt)
 
+            functools.update_wrapper(_wrapped, fn)
+            _wrapped.__dict__.pop("__wrapped__", None)
         else:
             _wrapped = fn
         inner = websocket_api.async_response(_wrapped) if use_async else callback(_wrapped)

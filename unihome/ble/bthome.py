@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import struct
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -199,7 +200,7 @@ _NUMERIC_DECODERS: dict[int, tuple[str, int, Any, float, str]] = {
 def _get_ccm(key: bytes) -> Any:
     if len(key) != 16:
         raise BTHomeError(f"BTHome encryption requires 16-byte key, got {len(key)}")
-    if _AESCCM_CLS is None:
+    if _AESCCM_CLS is None or sys.modules.get("cryptography.hazmat.primitives.ciphers.aead", True) is None:
         raise BTHomeError("cryptography library unavailable")
     ccm = _CCM_CACHE.get(key)
     if ccm is None:
@@ -232,6 +233,13 @@ def _resolve_mac(mac: str) -> tuple[str, bytes]:
         _MAC_CACHE.pop(next(iter(_MAC_CACHE)))
     _MAC_CACHE[mac] = (norm, mac_be)
     return norm, mac_be
+
+
+def _mac_bytes_be(mac: str) -> bytes:
+    _, mac_be = _resolve_mac(mac)
+    if not mac_be:
+        raise BTHomeError("BTHome encrypted frame requires a valid MAC address")
+    return mac_be
 
 
 def _decode_v2_objects(buf: bytes) -> list[BTHomeMeasurement]:
@@ -363,7 +371,7 @@ def parse_bthome(
             if bindkey is None:
                 raise BTHomeError("encrypted BTHome frame requires bindkey")
             if not mac_be:
-                raise BTHomeError(f"valid MAC address required for encrypted BTHome: {clean_mac!r}")
+                raise BTHomeError(f"BTHome encrypted frame requires a valid MAC address: {clean_mac!r}")
             if len(payload) - idx < 9:
                 raise BTHomeError("truncated encrypted BTHome v2 payload")
             ciphertext = payload[idx:-8]
@@ -385,7 +393,7 @@ def parse_bthome(
             if bindkey is None:
                 raise BTHomeError("encrypted BTHome v1 frame requires bindkey")
             if not mac_be:
-                raise BTHomeError(f"valid MAC address required for encrypted BTHome: {clean_mac!r}")
+                raise BTHomeError(f"BTHome encrypted frame requires a valid MAC address: {clean_mac!r}")
             if len(payload) < 9:
                 raise BTHomeError("truncated encrypted BTHome v1 payload")
             ciphertext = payload[:-8]

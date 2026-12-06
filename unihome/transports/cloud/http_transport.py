@@ -130,12 +130,18 @@ class CloudHttpTransport(Transport):
         except TransportError as e:
             self._log_outage(what, e)
             now = self._clock()
-            self._record_error(e, disconnect=self._record_outage_failure(now))
+            disc = (not self.health.connected) or self._record_outage_failure(now)
+            self._record_error(e, disconnect=disc)
+            if self.health.state != "error":
+                self.health.state = "error"
             raise
         except Exception as e:  # unexpected: surface as TransportError for failover
             self._log_outage(what, e)
             now = self._clock()
-            self._record_error(type(e).__name__, disconnect=self._record_outage_failure(now))
+            disc = (not self.health.connected) or self._record_outage_failure(now)
+            self._record_error(type(e).__name__, disconnect=disc)
+            if self.health.state != "error":
+                self.health.state = "error"
             raise TransportError(f"cloud request failed: {type(e).__name__}") from e
         self._clear_outage(what)
         now = self._clock()

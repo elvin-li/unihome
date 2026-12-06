@@ -12,7 +12,14 @@ from homeassistant.core import HomeAssistant
 
 from .._util import update_entry_options
 from ..const import DOMAIN, ROOT_CONFIRM_WORD, fast_copy
-from .common import _fail, _is_valid_port, _resolve_masked_secret, _save_gateway_entry, make_ws_cmd
+from .common import (
+    _fail,
+    _is_valid_port,
+    _need_rt as _need_rt,
+    _resolve_masked_secret,
+    _save_gateway_entry,
+    make_ws_cmd,
+)
 
 
 @make_ws_cmd("unihome/root_detect", {

@@ -21,7 +21,7 @@ _LOG = logging.getLogger(__name__)
 
 # MIoT code used when the cloud answers but leaves a requested prop out.
 CODE_NO_RESULT = -1
-_PERMANENT_PROP_ERRORS = frozenset({-4001, -4004, -4005})
+_PERMANENT_PROP_ERRORS = frozenset({-4004, -4005})
 # MIoT spec profile suffix for BLE Mesh devices (e.g. :0000C801, :0000C802).
 _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _SPLIT_DID_RE = re.compile(r"^(.+)\.s(\d+)$")

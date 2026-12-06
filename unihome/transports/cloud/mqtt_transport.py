@@ -7,6 +7,7 @@ rejected CONNACK forces a token refresh before the next reconnect.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import secrets
@@ -273,13 +274,12 @@ class CloudMqttTransport(Transport):
         if not topic_list:
             return
         unsub_many = getattr(self.client, "unsubscribe_many", None)
-        if callable(unsub_many):
+        if callable(unsub_many) and inspect.iscoroutinefunction(unsub_many):
             try:
                 await unsub_many(topic_list)
                 return
             except Exception as exc:
                 _LOG.debug("cloud mqtt: batch unsubscribe failed (%s)", type(exc).__name__)
-                return
         for t in topic_list:
             try:
                 await self.client.unsubscribe(t)

@@ -144,9 +144,10 @@ class CentralMipsTransport(Transport):
         self._did_locks: dict[str, asyncio.Lock] = {}
         self._pending: dict[int, asyncio.Future] = {}
         self._inflight = asyncio.Semaphore(16)
-        self._read_inflight = asyncio.Semaphore(12)
+        self._read_inflight = asyncio.Semaphore(3)
         self._last_op_rtt_ms: dict[str, float] = {}
         self._rtt_seed = False
+        self._rtt_spike_pending: bool = False
         self._deferred_devices: tuple[dict[str, DeviceInfo], dict[str, DeviceInfo]] | None = None
         self._devices: dict[str, DeviceInfo] = {}
         self._subscribed: set[str] = set()
@@ -682,6 +683,7 @@ class CentralMipsTransport(Transport):
         self._subscribed.clear()
         self._deferred_devices = None
         self._last_op_rtt_ms.clear()
+        self._rtt_spike_pending = False
         for did in [d for d, lock in self._did_locks.items() if not lock.locked()]:
             self._did_locks.pop(did, None)
         # both are detached now: a cancelled wait must not leave the SSH child running
@@ -714,11 +716,17 @@ class CentralMipsTransport(Transport):
 
     def _on_ping_rtt(self, rtt_ms: float) -> None:
         if self._rtt_seed:
-            # The number shown so far came from a request (the device list takes seconds on
-            # a busy hub). Averaging a real ping into it left the path "spiky" for minutes
-            # after every reconnect; the first ping is the link RTT, so it replaces it.
             self._rtt_seed = False
+            self._rtt_spike_pending = False
             self.health.rtt_ms_ewma = None
+            self._record_rtt(rtt_ms)
+            return
+        cur = self.health.rtt_ms_ewma
+        if cur is not None and rtt_ms > max(cur * 5.0, 50.0) and not self._rtt_spike_pending:
+            self._rtt_spike_pending = True
+            self._record_rtt(min(rtt_ms, max(cur * 2.5, 25.0)))
+            return
+        self._rtt_spike_pending = False
         self._record_rtt(rtt_ms)
 
     # ------------------------------------------------------------------ requests

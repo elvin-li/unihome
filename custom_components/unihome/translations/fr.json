@@ -322,6 +322,18 @@
         "language": {
           "name": "Langue",
           "description": "Langue de la réponse, par ex. zh-Hans ou en ; vide = langue de Home Assistant"
+        },
+        "speaker": {
+          "name": "Haut-parleur",
+          "description": "Appareil ou entité haut-parleur facultatif pour lire la réponse"
+        },
+        "area": {
+          "name": "Pièce",
+          "description": "Pièce facultative pour résoudre les références relatives"
+        },
+        "speak": {
+          "name": "Lire la réponse",
+          "description": "Diffuser la réponse sur le haut-parleur cible ou le plus proche"
         }
       }
     }

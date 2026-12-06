@@ -322,6 +322,18 @@
         "language": {
           "name": "Sprache",
           "description": "Sprache der Antwort, z. B. zh-Hans oder en; leer = Sprache von Home Assistant"
+        },
+        "speaker": {
+          "name": "Lautsprecher",
+          "description": "Optionaler Lautsprecher oder Entitäts-ID für die Sprachausgabe"
+        },
+        "area": {
+          "name": "Bereich",
+          "description": "Optionaler Bereich zur Auflösung relativer Raum- oder Gerätenamen"
+        },
+        "speak": {
+          "name": "Antwort vorlesen",
+          "description": "Antwort auf dem gewählten oder nächstgelegenen Lautsprecher ausgeben"
         }
       }
     }

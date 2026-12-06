@@ -75,6 +75,7 @@ COMMANDS = (
     *AI_COMMANDS,
     *XIAOAI_COMMANDS,
     *CSG_COMMANDS,
+    *BRIDGE_COMMANDS,
 )
 
 
@@ -83,6 +84,6 @@ def async_register_commands(hass: HomeAssistant) -> None:
     data = hass.data.setdefault(DOMAIN, {})
     if data.get("ws_registered"):
         return
-    for cmd in (*COMMANDS, *BRIDGE_COMMANDS):
+    for cmd in COMMANDS:
         websocket_api.async_register_command(hass, cmd)
     data["ws_registered"] = True

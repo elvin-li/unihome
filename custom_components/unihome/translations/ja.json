@@ -322,6 +322,18 @@
         "language": {
           "name": "言語",
           "description": "回答の言語（例：zh-Hans、en）。空欄 = Home Assistant の言語"
+        },
+        "speaker": {
+          "name": "スピーカー",
+          "description": "応答を読み上げる任意のスピーカーデバイスまたはエンティティ ID"
+        },
+        "area": {
+          "name": "エリア",
+          "description": "部屋やデバイスの相対指定を解決するための任意のエリア範囲"
+        },
+        "speak": {
+          "name": "音声で応答",
+          "description": "指定したスピーカーまたは最寄りのスピーカーで応答を読み上げます"
         }
       }
     }

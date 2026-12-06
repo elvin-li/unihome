@@ -190,7 +190,9 @@ def test_store_atomic_write_cleans_up_on_failure(tmp_path: Path, monkeypatch: py
     def boom(*_a: object, **_k: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(sgcc_store.os, "replace", boom)
+    from unihome.core import _io as core_io
+
+    monkeypatch.setattr(core_io.os, "replace", boom)
     with pytest.raises(OSError, match="disk full"):
         sgcc_store.atomic_write_json(target, {"a": 2})
     assert list(target.parent.glob("*.tmp")) == [] and "1" in target.read_text(encoding="utf-8")

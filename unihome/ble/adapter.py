@@ -323,7 +323,7 @@ class BleAdapter:
             dev.reboot_hits = 0
             return True
         bwd = (dev.max_cnt - cnt) & 0xFFFFFFFF
-        if fwd != 0 and bwd < 64:
+        if fwd != 0 and bwd < 64 and cnt != 0 and dev.reboot_cnt is None:
             bit = 1 << bwd
             if dev.cnt_mask & bit:
                 return False
@@ -335,7 +335,7 @@ class BleAdapter:
             cnt < dev.max_cnt or cnt in (0, 1)
         ):
             reset_ok = True
-        elif fwd != 0 and dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
+        elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
             dev.reboot_hits += 1
             dev.reboot_cnt = cnt
             if dev.reboot_hits >= 2:

@@ -184,7 +184,7 @@ async def test_matter_bridge_collect_filters_areas_detect_and_quick_setup(
     net_mod = ModuleType("homeassistant.components.network")
 
     async def _fake_source_ip(_hass: Any) -> str:
-        return "192.168.10.50"
+        return "192.0.2.50"
 
     net_mod.async_get_source_ip = _fake_source_ip  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "homeassistant.components.network", net_mod)
@@ -221,9 +221,9 @@ async def test_matter_bridge_collect_filters_areas_detect_and_quick_setup(
                     }
                 },
             )
-        if url.startswith("http://192.168.10.50:8482/api/health"):
+        if url.startswith("http://192.0.2.50:8482/api/health"):
             return _FakeResp(200, {"version": "3.4.0", "matter": True})
-        if url.startswith("http://192.168.10.50:8482/api/matter/bridges") and method == "GET":
+        if url.startswith("http://192.0.2.50:8482/api/matter/bridges") and method == "GET":
             return _FakeResp(
                 200,
                 {
@@ -244,7 +244,7 @@ async def test_matter_bridge_collect_filters_areas_detect_and_quick_setup(
                 if created_payloads
                 else {"bridges": []},
             )
-        if url.startswith("http://192.168.10.50:8482/api/matter/bridges") and method == "POST":
+        if url.startswith("http://192.0.2.50:8482/api/matter/bridges") and method == "POST":
             body = json.loads((kw.get("data") or b"{}").decode("utf-8"))
             created_payloads.append(body)
             return _FakeResp(
@@ -265,11 +265,11 @@ async def test_matter_bridge_collect_filters_areas_detect_and_quick_setup(
 
     hass.data["_session"] = _FakeSession(handler)
     det = await mgr.async_detect_servers()
-    assert det["lan_ip"] == "192.168.10.50"
+    assert det["lan_ip"] == "192.0.2.50"
     urls = [s["url"] for s in det["servers"]]
     assert "http://localhost:8482" in urls
-    assert "http://192.168.10.50:8482" in urls
-    assert "http://192.168.10.50:8283" in urls
+    assert "http://192.0.2.50:8482" in urls
+    assert "http://192.0.2.50:8283" in urls
 
     addons = {a["slug"]: a for a in det["supervisor_addons"]}
     assert addons["t0bst4r_matter_hub"]["fork_warning"] == "archived_t0bst4r"
@@ -280,7 +280,7 @@ async def test_matter_bridge_collect_filters_areas_detect_and_quick_setup(
     # Quick setup enables, saves, creates live bridge, and returns real QR SVG + manual code.
     res = await async_quick_setup(hass, entry, preset="google_safe", areas=["Living Room"])
     assert res["ok"] is True
-    assert res["base_url"] == "http://192.168.10.50:8482"
+    assert res["base_url"] == "http://192.0.2.50:8482"
     assert res["bridge"]["id"] == "b-live"
     assert "<svg " in res["qr_svg"]
     assert res["manual_code_formatted"] == "3497-011-2332"

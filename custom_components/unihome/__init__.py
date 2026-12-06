@@ -90,14 +90,13 @@ async def _spec_loader(hass: HomeAssistant, options: Mapping[str, Any] | None = 
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
     session = async_get_clientsession(hass)
+    cache_dir = hass.config.path(".storage", "unihome_spec")
+    patch_file = hass.config.path("unihome_spec_patches.json")
     # Spec patch files are read while the loader is built off the event loop.
+    if options is None:
+        return await hass.async_add_executor_job(sa.default_spec_loader, session, cache_dir, patch_file)
     return await hass.async_add_executor_job(
-        lambda: sa.default_spec_loader(
-            session,
-            hass.config.path(".storage", "unihome_spec"),
-            hass.config.path("unihome_spec_patches.json"),
-            options=options,
-        )
+        lambda: sa.default_spec_loader(session, cache_dir, patch_file, options=options)
     )
 
 

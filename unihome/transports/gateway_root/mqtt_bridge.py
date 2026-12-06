@@ -408,7 +408,7 @@ class MqttBridge:
         if boot:
             backoff.failed()
         while not self._stopping:
-            if first_wait and not boot:
+            if first_wait and not boot and session_s > 0.0:
                 wait = after_session(backoff, session_s, stable_s=stable_s, settle_s=settle_s)
             else:
                 wait = extended_delay(backoff, fails)

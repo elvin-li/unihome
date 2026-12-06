@@ -183,7 +183,7 @@ async def test_refresh_skips_disabled_entities(hass, loaded):
     )
     assert active == [PropKey("1002", 3, 2)]
 
-    # Verify CentralMipsTransport semaphore capacities match low-latency fan-out bounds.
+    # Verify CentralMipsTransport semaphore capacities match low-latency fan-out & hub read bounds.
     t = CentralMipsTransport(rt.hub.bus)
     assert t._inflight._value == 16
-    assert t._read_inflight._value == 12
+    assert t._read_inflight._value == 3

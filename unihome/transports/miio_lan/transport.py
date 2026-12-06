@@ -761,9 +761,7 @@ class MiioLanTransport(Transport):
                 dev.last_hello = None
             dev.dev_stamp = dev_stamp
             dev.stamp_base = now
-            if dev.hdr_did and dev.last_hello is None:
-                dev.last_hello = now
-            elif dev.hdr_did:
+            if dev.hdr_did:
                 dev.last_hello = now
         dev.rpc_misses = 0
         if self.subscribe and PU.is_uplink(msg):

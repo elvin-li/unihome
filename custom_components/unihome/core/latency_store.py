@@ -26,11 +26,9 @@ def _valid_ms(ms_val: Any) -> float | None:
 
 
 def _reject_stale_path_seed(sname: str, did: str, ms: float) -> bool:
-    if sname.startswith("gateway_root") and ms >= 2500.0:
-        return True
-    if did.startswith("haier:") and ms >= 500.0:
-        return True
-    return False
+    return (sname.startswith("gateway_root") and ms >= 2500.0) or (
+        did.startswith("haier:") and ms >= 500.0
+    )
 
 
 def _make_store(hass: Any) -> Any | None:
