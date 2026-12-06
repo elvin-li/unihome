@@ -1,8 +1,10 @@
 """Base entity and the per-entry entity manager (push model, no coordinator)."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import lru_cache
@@ -24,6 +26,7 @@ EntityFactory = Callable[["UniHomeRuntime", Any, Any, bool], Entity]
 _V = TypeVar("_V")
 
 SPEC_MISSING_KEY = "spec_missing"
+_NUMERIC_SENSOR_COALESCE_S = 0.5
 _NONE_TYPE = type(None)
 _SNAP_AVAIL: tuple[bool] = (True,)
 _SNAP_UNAVAIL: tuple[bool] = (False,)
@@ -152,6 +155,26 @@ def _value_matches(a: Any, b: Any) -> bool:
     return False
 
 
+def _match_value_label(pairs: list[tuple[Any, str]], value: Any) -> str | None:
+    """Return the label matching *value* (exact first, then int/str fallback)."""
+    for v, d in pairs:
+        if v == value:
+            return d
+    for v, d in pairs:
+        if _value_matches(v, value):
+            return d
+    return None
+
+
+def _find_value_by_text(pairs: list[tuple[Any, str]], text: str) -> tuple[bool, Any]:
+    """Find ``(found, value)`` in *pairs* matching *text* case-insensitively."""
+    want = text.strip().lower()
+    for v, d in pairs:
+        if d.strip().lower() == want:
+            return True, v
+    return False, None
+
+
 def _disambiguate_labels(pairs: list[tuple[Any, str]]) -> list[tuple[Any, str]]:
     """Ensure option labels are non-empty and unique by appending ``(value)`` on collisions."""
     if not pairs:
@@ -236,6 +259,9 @@ class UniHomeEntity(Entity):
     _refs: frozenset[tuple[int, int]] = frozenset()
     _sorted_refs: tuple[tuple[int, int], ...] = ()
     _last_snap: tuple[Any, ...] | None = None
+    _throttle_numeric: bool = False
+    _last_write_ts: float | None = None
+    _coalesce_handle: Any = None
 
     def __init__(self, rt: UniHomeRuntime, info: Any, desc: Any, use_device_name: bool = False) -> None:
         self.rt = rt
@@ -249,6 +275,11 @@ class UniHomeEntity(Entity):
         if getattr(desc, "disabled", False):
             self._attr_entity_registry_enabled_default = False
         opts = getattr(desc, "options", None)
+        self._throttle_numeric = (
+            kind_str(getattr(desc, "platform", "")) == "sensor"
+            and not (opts or {}).get("binary_text")
+            and getattr(desc, "device_class", None) != "enum"
+        )
         if opts:
             icon = opts.get("icon")
             if isinstance(icon, str) and icon.strip():
@@ -366,15 +397,83 @@ class UniHomeEntity(Entity):
 
     async def async_added_to_hass(self) -> None:
         self._last_snap = self._state_snapshot()
+        self.async_on_remove(self._cancel_coalesce)
         sub_ent = getattr(self.rt, "_subscribe_entity", None)
         if callable(sub_ent):
             self.async_on_remove(sub_ent(self))
         else:
             self.async_on_remove(self.rt.subscribe(self.did, self._on_push))
 
+    async def async_will_remove_from_hass(self) -> None:
+        self._cancel_coalesce()
+        await super().async_will_remove_from_hass()
+
+    def _cancel_coalesce(self) -> None:
+        h = self._coalesce_handle
+        if h is not None:
+            self._coalesce_handle = None
+            h.cancel()
+
+    def _flush_coalesced_write(self) -> None:
+        self._coalesce_handle = None
+        if getattr(self, "hass", None) is None:
+            return
+        self._last_write_ts = time.monotonic()
+        self.async_write_ha_state()
+
+    def _is_numeric_snapshot(self, snap: tuple[Any, ...] | None) -> bool:
+        if not self._throttle_numeric or not snap or len(snap) < 3:
+            return False
+        if len(snap) == 3:
+            t = snap[1]
+            return t is float or t is int
+        return any(t is float or t is int for t in snap[1::2])
+
+    def _write_or_coalesce(self, kind: str, prev_snap: tuple[Any, ...] | None) -> None:
+        snap = self._last_snap
+        prev_avail = prev_snap[0] if prev_snap is not None else None
+        prev_is_none = (
+            prev_snap is None
+            or (len(prev_snap) == 3 and prev_snap[1] is _NONE_TYPE)
+        )
+        if (
+            kind != "prop"
+            or self._optimistic
+            or snap is None
+            or prev_avail is None
+            or snap[0] != prev_avail
+            or not self._is_numeric_snapshot(snap)
+        ):
+            self.async_write_ha_state()
+            return
+        if prev_is_none:
+            self.async_write_ha_state()
+            return
+        now = time.monotonic()
+        last_ts = self._last_write_ts
+        if last_ts is None or (now - last_ts) >= _NUMERIC_SENSOR_COALESCE_S:
+            self._cancel_coalesce()
+            self._last_write_ts = now
+            self.async_write_ha_state()
+            return
+        if self._coalesce_handle is not None:
+            return
+        loop = getattr(getattr(self, "hass", None), "loop", None)
+        call_later = getattr(loop, "call_later", None)
+        if not callable(call_later):
+            try:
+                call_later = asyncio.get_running_loop().call_later
+            except RuntimeError:
+                self._last_write_ts = now
+                self.async_write_ha_state()
+                return
+        delay = max(0.0, _NUMERIC_SENSOR_COALESCE_S - (now - last_ts))
+        self._coalesce_handle = call_later(delay, self._flush_coalesced_write)
+
     def async_write_ha_state(self) -> None:
         if getattr(self, "hass", None) is None:
             return
+        self._cancel_coalesce()
         super().async_write_ha_state()
 
     @callback
@@ -383,9 +482,10 @@ class UniHomeEntity(Entity):
             if payload not in self._refs:
                 return
             if not self._optimistic:
+                prev_snap = self._last_snap
                 if self._unchanged_or_update():
                     return
-                self.async_write_ha_state()
+                self._write_or_coalesce(kind, prev_snap)
                 return
         elif kind == "event":
             if self._handle_event(payload):
@@ -399,17 +499,19 @@ class UniHomeEntity(Entity):
             self.async_write_ha_state()
             return
         elif kind in ("avail", "device", "prop") and self._sorted_refs and not self._optimistic:
+            prev_snap = self._last_snap
             if self._unchanged_or_update():
                 return
-            self.async_write_ha_state()
+            self._write_or_coalesce(kind, prev_snap)
             return
+        prev_snap = self._last_snap
         snap = self._state_snapshot()
         # Forced full refresh (kind == "display") and ref-less diagnostic entities always write;
         # prop/avail/device pushes skip no-op writes.
         if kind in ("avail", "device", "prop") and self._last_snap is not None and snap == self._last_snap:
             return
         self._last_snap = snap
-        self.async_write_ha_state()
+        self._write_or_coalesce(kind, prev_snap)
 
     def _handle_event(self, ev: Any) -> bool:
         return False
@@ -506,37 +608,19 @@ class UniHomeEntity(Entity):
         return _disambiguate_labels(raw)
 
     def label_of(self, role: str, value: Any) -> str | None:
-        pairs = self.labels(role)
-        for v, d in pairs:
-            if v == value:
-                return d
-        for v, d in pairs:
-            if _value_matches(v, value):
-                return d
-        return None
+        return _match_value_label(self.labels(role), value)
 
     def lookup_label(self, role: str, label: str) -> Any:
-        want = label.strip().lower()
-        for v, d in self.labels(role):
-            if d.strip().lower() == want:
-                return v
-        return self.lookup(role, label)
+        found, v = _find_value_by_text(self.labels(role), label)
+        return v if found else self.lookup(role, label)
 
     def describe(self, role: str, value: Any) -> str | None:
-        pairs = self.vlist(role)
-        for v, d in pairs:
-            if v == value:
-                return d
-        for v, d in pairs:
-            if _value_matches(v, value):
-                return d
-        return None
+        return _match_value_label(self.vlist(role), value)
 
     def lookup(self, role: str, description: str) -> Any:
-        want = description.strip().lower()
-        for v, d in self.vlist(role):
-            if d.strip().lower() == want:
-                return v
+        found, v = _find_value_by_text(self.vlist(role), description)
+        if found:
+            return v
         raise ValueError(f"{description!r} is not a valid option")
 
     def _coerce_for_role_write(self, ref: tuple[int, int], value: Any) -> Any:

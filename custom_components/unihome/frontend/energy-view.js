@@ -67,6 +67,11 @@ const L = {
     pwd_saved: "已存",
     acct_more: "电价与实体详情",
     cfg_more: "账号与电价设置",
+    mask_btn: "隐私打码",
+    mask_tip: "隐藏户号、供电单位与统计 ID 中的敏感数字",
+    mask_unmask_tip: "当前已打码，点击显示原号",
+    acct_prefix: "户号",
+    org_masked: "供电单位已隐藏",
   },
   en: {
     title: "Utility Grid & Energy",
@@ -133,15 +138,60 @@ const L = {
     pwd_saved: "Saved",
     acct_more: "Tariff & Entities",
     cfg_more: "Account & Tariff Settings",
+    mask_btn: "Privacy Mask",
+    mask_tip: "Mask account numbers, utility name, and statistic IDs",
+    mask_unmask_tip: "Masked; click to reveal original values",
+    acct_prefix: "Account",
+    org_masked: "Utility masked",
   },
 };
 
+const MASK_KEY = "uh_energy_mask";
+
+function readMaskPref() {
+  try {
+    const v = typeof localStorage !== "undefined" ? localStorage.getItem(MASK_KEY) : null;
+    return v === null ? true : v !== "0" && v !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function writeMaskPref(on) {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(MASK_KEY, on ? "1" : "0");
+  } catch {
+    // Ignore storage errors in private mode or non-DOM runtimes.
+  }
+}
+
+function isMaskEnabled(draft, panel) {
+  if (draft && draft.mask_on !== undefined) return !!draft.mask_on;
+  if (panel && panel._s && panel._s.energyMask !== undefined) return !!panel._s.energyMask;
+  return readMaskPref();
+}
+
+function maskDigits(val) {
+  return String(val ?? "").replace(/\d{3,}/g, "••••");
+}
+
 const ENG_CSS = `
 .eng-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
-.eng-page .card,.eng-page .form-grid,.eng-page .field{min-inline-size:0;max-inline-size:100%}
-.eng-page .card{overflow:hidden}
+.eng-page .card,.eng-page .banner,.eng-page .row,.eng-page .form-grid,.eng-page .field{min-inline-size:0;max-inline-size:100%}
+.eng-page .card,.eng-page .sub-card,.eng-page .btn,.eng-page .pill,.eng-page .seg button.on,.eng-page .search input{box-shadow:none}
+.eng-page .card{overflow:hidden;background:var(--uh-s1);border:1px solid var(--uh-div)}
+.eng-page .card:hover,.eng-page .btn:hover:not([disabled]){box-shadow:none;transform:none}
+.eng-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
+.eng-page .banner{border:1px solid var(--uh-div)}
+.eng-page .banner.err{border-color:color-mix(in oklab,var(--uh-err) 28%,var(--uh-div))}
+.eng-page .pill{border:1px solid var(--uh-div)}
+.eng-page .pill.ok .dot{box-shadow:none}
+.eng-page .seg{background:var(--uh-s2);border:1px solid var(--uh-div)}
+.eng-page .seg button.on{background:var(--uh-s1);border-color:var(--uh-div)}
+.eng-mask-btn{border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec)}
+.eng-mask-btn.on{background:color-mix(in oklab,var(--uh-pri) 12%,var(--uh-s1));color:var(--uh-pri);border-color:color-mix(in oklab,var(--uh-pri) 42%,var(--uh-div))}
 .eng-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:2px 0 10px}
-.eng-kpi{padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 90%,transparent);display:grid;gap:3px;min-inline-size:0}
+.eng-kpi{padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid var(--uh-div);display:grid;gap:3px;min-inline-size:0}
 .eng-kpi small{font-size:11.5px;color:var(--uh-sec)}
 .eng-kpi b{font-size:18px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
 .eng-page .kv-rows .kv{grid-template-columns:auto minmax(0,1fr);align-items:baseline;padding:6px 0;gap:6px 10px;min-inline-size:0}
@@ -149,7 +199,7 @@ const ENG_CSS = `
 .eng-page .kv-rows .kv>span:last-child{min-inline-size:0;text-align:right;overflow-wrap:break-word;word-break:break-word}
 .eng-page .meta-line{gap:4px 10px}
 .eng-tou-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 8px;margin-top:2px}
-.eng-tou-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;border-radius:8px;background:color-mix(in oklab,var(--uh-s2) 45%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 85%,transparent);font-size:12px;min-inline-size:0}
+.eng-tou-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;border-radius:8px;background:color-mix(in oklab,var(--uh-s2) 45%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px;min-inline-size:0}
 .eng-tou-item>span{color:var(--uh-sec);white-space:nowrap}
 .eng-tou-item>b{font-variant-numeric:tabular-nums;white-space:nowrap}
 .eng-fold{margin-top:8px;border-top:1px solid var(--uh-div);padding-top:6px;min-inline-size:0}
@@ -161,8 +211,8 @@ const ENG_CSS = `
 .eng-fold-body{padding-top:6px;display:grid;gap:6px;min-inline-size:0}
 .eng-page .stat-foot{margin-top:2px;padding-top:6px;border-top:1px solid var(--uh-div);font-size:11px;color:var(--uh-sec);overflow-wrap:anywhere;word-break:break-all;line-height:1.45}
 .ha-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;padding-top:8px;border-top:1px solid var(--uh-div)}
-.ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-bdr);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
-.ha-chip:hover{border-color:var(--uh-pri);color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,transparent)}
+.ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
+.ha-chip:hover{border-color:color-mix(in oklab,var(--uh-pri) 42%,var(--uh-div));color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,var(--uh-s1))}
 @media (prefers-reduced-motion:no-preference){.eng-fold>summary::before{transition:transform .18s ease}.eng-fold::details-content{interpolate-size:allow-keywords;overflow:clip;transition:block-size .22s ease,content-visibility .22s ease allow-discrete}.eng-fold:not([open])::details-content{block-size:0}}
 @media (max-width:640px){.eng-page .gd,.eng-page .form-grid{grid-template-columns:minmax(0,1fr)}.eng-page .card>h2{flex-wrap:wrap;row-gap:6px}.eng-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eng-page .btn,.eng-page .pill{white-space:nowrap}.eng-page .card-foot{flex-wrap:wrap;gap:8px}}
 `;
@@ -295,28 +345,36 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   const isBusy = busy && busy.has("sgcc_sync");
   const isAuthBusy = busy && busy.has("csg_auth");
   const isFresh = !!(data.last_sync_at && (Date.now() / 1000 - Number(data.last_sync_at)) < (parseInt(fresh, 10) || 8) * 3600);
+  const maskOn = isMaskEnabled(d, panel);
+  const acctMasked = data.account_masked ? (maskOn ? "••••" : data.account_masked) : "";
 
   const acctsList = data.accounts || [];
   const sensorEids = acctsList.length && haStates && typeof haStates === "object"
     ? Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort()
     : [];
   const accts = acctsList.length
-    ? `<div class="grid gd">${acctsList.map((a) => {
+    ? `<div class="grid gd">${acctsList.map((a, idx) => {
       const m = a.month || {};
       const balNum = a.balance != null ? Number(a.balance) : NaN;
       const balPill = Number.isFinite(balNum)
         ? `<span class="pill num ${balNum >= 0 ? "ok" : "err"}"><span class="dot" aria-hidden="true"></span>¥${balNum.toFixed(2)}</span>`
         : "";
       const tariffTxt = fmtTariff(m.tariff, isZh);
-      const meta = [a.org_name || "95598", tariffTxt].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("");
-      const statIds = [a.statistic_usage_id, a.statistic_cost_id].filter(Boolean).map((id) => `<code>${esc(id)}</code>`).join(", ");
+      const orgLabel = maskOn ? s.org_masked : (a.org_name || "95598");
+      const meta = [orgLabel, tariffTxt].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("");
+      const statIds = [a.statistic_usage_id, a.statistic_cost_id]
+        .filter(Boolean)
+        .map((id) => `<code>${esc(maskOn ? maskDigits(id) : id)}</code>`)
+        .join(", ");
       const chips = findSgccSensors(haStates, a, acctsList.length === 1, sensorEids);
       const chipHtml = chips.length
         ? `<div class="ha-chips" aria-label="${esc(s.ha_sensors)}">${chips.map(({ eid, lblKey, st }) => {
           const raw = st && st.state != null ? String(st.state).trim() : "";
           const val = hasValState(raw) ? raw : "";
           const unit = val && st?.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
-          return `<button type="button" class="chip ha-chip" data-a="lazy" data-mod="energy" data-fn="more_info" data-eid="${esc(eid)}" title="${esc(eid)}">${icon("flash", 12)}<span>${esc(s[lblKey] || lblKey)}</span>${val ? `<b class="num">${esc(val)}${esc(unit)}</b>` : ""}</button>`;
+          const chipLabel = s[lblKey] || lblKey;
+          const chipTitle = maskOn ? chipLabel : eid;
+          return `<button type="button" class="chip ha-chip" data-a="lazy" data-mod="energy" data-fn="more_info" data-eid="${esc(eid)}" title="${esc(chipTitle)}">${icon("flash", 12)}<span>${esc(chipLabel)}</span>${val ? `<b class="num">${esc(val)}${esc(unit)}</b>` : ""}</button>`;
         }).join("")}</div>`
         : "";
       const tierTxt = fmtTier(m.tier_name, isZh);
@@ -324,8 +382,9 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
       const priceHtml = priceEntries.length
         ? `<div class="kv-rows" style="margin:0"><div class="kv"><span>${esc(s.tou_prices)}</span><span>${esc(tierTxt)}</span></div></div><div class="eng-tou-grid">${priceEntries.map(([k, v]) => `<span class="eng-tou-item"><span>${esc(k)}</span><b class="num">¥${esc(v)}</b></span>`).join("")}</div>`
         : `<div class="kv-rows" style="margin:0"><div class="kv"><span>${esc(s.tier)}</span><span>${esc(tierTxt)}</span></div></div>`;
+      const acctTitle = maskOn ? `${s.acct_prefix} #${idx + 1}` : (a.tag || "–");
       return `<article class="card">
-        <h2>${icon("flash", 20)}<span>${esc(a.tag || "–")}</span><span class="sp"></span>${balPill}</h2>
+        <h2>${icon("flash", 20)}<span>${esc(acctTitle)}</span><span class="sp"></span>${balPill}</h2>
         <div class="eng-kpis">
           <div class="eng-kpi"><small>${esc(s.month_kwh)}</small><b class="num">${esc(m.usage ?? "–")} <small class="muted" style="font-weight:500">kWh</small></b></div>
           <div class="eng-kpi"><small>${esc(s.month_cost)}</small><b class="num">¥${esc(m.cost ?? "–")}</b></div>
@@ -361,13 +420,14 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
       ${isFresh ? `<span class="pill ok">${esc(s.st_cached)}</span>` : ""}
       ${data.cooldown_active ? `<span class="pill warn">${esc(s.st_cooldown)}</span>` : ""}
       <span class="pill ${rem > 0 ? "pri" : "warn"} num">${esc(s.budget)}: ${Number.isFinite(rem) ? rem : 0}/${Number.isFinite(bud) ? bud : 2}</span>
+      <button type="button" class="btn sm eng-mask-btn${maskOn ? " on" : ""}" aria-pressed="${maskOn}" data-a="lazy" data-mod="energy" data-fn="toggle_mask" title="${esc(maskOn ? s.mask_unmask_tip : s.mask_tip)}">${icon(maskOn ? "lock" : "lock-open-variant", 14)}${esc(s.mask_btn)}</button>
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="sync" ${isBusy ? "disabled" : ""}>${icon("refresh", 14, isBusy ? "spin" : "")}${esc(s.sync)}</button>
     </span>
   </h2>
   <div class="muted num" style="font-size:12px;margin-top:2px">${esc(s.last_sync)}: ${esc(fmtTs(data.last_sync_at, s.never_sync))}</div>
   ${data.last_error ? `<div class="banner err" style="margin-top:10px">${icon("alert-circle-outline", 16)}<div>${esc(data.last_error)}</div></div>` : ""}
   <details class="eng-fold" ${cfgOpen ? "open" : ""}>
-    <summary><span>${esc(s.cfg_more)}</span><span class="sp"></span><span class="muted num" style="font-size:11.5px">${esc(isCsg ? s.prov_csg : s.prov_sgcc)}${data.account_masked && !isCsg ? ` · ${esc(data.account_masked)}` : ""}</span></summary>
+    <summary><span>${esc(s.cfg_more)}</span><span class="sp"></span><span class="muted num" style="font-size:11.5px">${esc(isCsg ? s.prov_csg : s.prov_sgcc)}${acctMasked && !isCsg ? ` · ${esc(acctMasked)}` : ""}</span></summary>
     <div class="eng-fold-body">
   <div class="seg" role="tablist" style="margin-bottom:8px">
     <button type="button" class="${!isCsg ? "on" : ""}" data-a="lazy" data-mod="energy" data-fn="prov" data-prov="sgcc">${esc(s.prov_sgcc)}</button>
@@ -400,7 +460,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   ${csgQr && csgQr.qr_url ? `<div class="banner" style="margin-bottom:10px;align-items:center">${icon("qrcode", 20)}<div style="flex:1"><div>${esc(s.csg_qr_wait)}</div><div class="mt8"><img src="${esc(csgQr.qr_url)}" alt="CSG QR" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:4px" referrerpolicy="no-referrer"></div></div><button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_qr_poll" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_qr_poll)}</button></div>` : ""}
   <div class="form-grid" style="margin-bottom:10px">${tariffSel(CSG_TARIFFS)}${freshFld}</div>` : `
   <div class="form-grid" style="margin-bottom:10px">
-    <label class="field"><span>${esc(s.account)}${data.account_masked ? ` <span class="pill num">${esc(data.account_masked)}</span>` : ""}</span>
+    <label class="field"><span>${esc(s.account)}${acctMasked ? ` <span class="pill num">${esc(acctMasked)}</span>` : ""}</span>
       <input data-bind="lazy.energy.account" value="${esc(account)}" placeholder="138..." autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false">
     </label>
     <label class="field"><span>${esc(s.password)}${data.has_password ? ` <span class="pill ok">✓ ${esc(s.pwd_saved)}</span>` : ""}</span>
@@ -427,6 +487,13 @@ export async function handleAction({ fn, ds, panel, WS }) {
   const d = lazyDraft(panel, "energy");
   const cur = s.energy || {};
   const locStr = loc(panel._effLang && panel._effLang());
+  if (fn === "toggle_mask") {
+    const next = !isMaskEnabled(d, panel);
+    s.energyMask = next;
+    d.mask_on = next;
+    writeMaskPref(next);
+    return panel._render();
+  }
   if (fn === "prov") {
     d.provider = ds.prov || "sgcc";
     return panel._render();

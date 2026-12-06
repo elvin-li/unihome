@@ -204,18 +204,31 @@ assert.match(ecoHtml, /BTHome Button/);
 assert.doesNotMatch(ecoHtml, /<b>x<\/b>/);
 assert(!ecoHtml.includes("undefined"), "ecosystems-view must not render literal undefined");
 const Eng = await import(pathToFileURL(`${dir}/energy-view.js`));
+const engRenderData = {
+  enabled: true, account_masked: "***9999", has_password: true, tariff_override: "fj_resident_tou",
+  daily_budget: { used: 0, budget: 2, remaining: 2 }, fresh_hours: 8, last_sync_at: 1700000000, last_error: "",
+  accounts: [{ tag: "···1234", org_name: "<b>x</b>", balance: 12.34, last_day_usage: 5.2, last_day_date: "2026-12-01",
+    month: { tariff: "T", usage: 100, cost: 50, projected_usage: 200, projected_cost: 100, tier_name: "第一档" },
+    statistic_usage_id: "sgcc:electricity_usage_1234", statistic_cost_id: "sgcc:electricity_cost_1234" }],
+};
 const engHtml = Eng.render({
-  data: {
-    enabled: true, account_masked: "***9999", has_password: true, tariff_override: "fj_resident_tou",
-    daily_budget: { used: 0, budget: 2, remaining: 2 }, fresh_hours: 8, last_sync_at: 1700000000, last_error: "",
-    accounts: [{ tag: "···1234", org_name: "<b>x</b>", balance: 12.34, last_day_usage: 5.2, last_day_date: "2026-12-01",
-      month: { tariff: "T", usage: 100, cost: 50, projected_usage: 200, projected_cost: 100, tier_name: "第一档" },
-      statistic_usage_id: "sgcc:electricity_usage_1234", statistic_cost_id: "sgcc:electricity_cost_1234" }],
-  },
+  data: engRenderData,
   busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: null,
 });
-assert.match(engHtml, /electricity_usage_1234/);
+assert.match(engHtml, /户号 #1/);
+assert.match(engHtml, /electricity_usage_••••/);
+assert.doesNotMatch(engHtml, /electricity_usage_1234/);
+assert.doesNotMatch(engHtml, /\*\*\*9999/);
 assert.doesNotMatch(engHtml, /<b>x<\/b>/);
+// Toggling Privacy Mask reveals original account & statistic IDs, then toggling again re-masks.
+const engPanelMock = { _s: { lazyDraft: {}, energy: engRenderData }, _effLang: () => "zh", _render() {} };
+await Eng.handleAction({ fn: "toggle_mask", ds: {}, panel: engPanelMock, WS: P.WS });
+const engUnmasked = Eng.render({ data: engRenderData, busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: null, panel: engPanelMock });
+assert.match(engUnmasked, /electricity_usage_1234/);
+assert.match(engUnmasked, /\*\*\*9999/);
+await Eng.handleAction({ fn: "toggle_mask", ds: {}, panel: engPanelMock, WS: P.WS });
+const engRemasked = Eng.render({ data: engRenderData, busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: null, panel: engPanelMock });
+assert.match(engRemasked, /electricity_usage_••••/);
 const Cus = await import(pathToFileURL(`${dir}/customizes-view.js`));
 const cusHtml = Cus.render({
   data: {
@@ -753,7 +766,8 @@ try {
   assert.match(whCardHeatZh, /加热中/);
   assert.match(whCardHeatZh, /data-a="wh_tog" data-mode="off"/);
   assert.match(whCardHeatZh, /value="55" data-ch="wh_temp"/);
-  assert.match(whCardHeatZh, />55°</);
+  assert.match(whCardHeatZh, /<span class="st">42°<\/span>/);
+  assert.match(whCardHeatZh, /title="加热中 55°"/);
 
   hass.states["sensor.wh1_status"] = { state: "keep_warm", attributes: {} };
   el._s.langPref = "en";
@@ -837,6 +851,102 @@ try {
   assert.deepEqual(inlineCalls[1], ["time", "set_value", { entity_id: "time.resn1", time: "08:15:00" }]);
   assert.deepEqual(inlineCalls[2], ["climate", "set_temperature", { entity_id: "climate.sub", temperature: 23 }]);
   assert.deepEqual(inlineCalls[3], ["climate", "set_hvac_mode", { entity_id: "climate.sub", hvac_mode: "heat" }]);
+
+  // Uniform-height water_heater bottom-edge slider (no 2nd row stretch), and hero selects sensor work_status over binary_sensor heating
+  assert.match(whCardHeatZh, /class="dev-edge"/);
+  assert.doesNotMatch(whCardHeatZh, /class="dev-ctl"/);
+  assert.match(whCardHeatZh, /has-edge/);
+
+  // Climate card renders inline single-row -/+ stepper without 2nd row
+  const climCardDev = {
+    did: "clim_row1", name: "客厅空调", model: "zhonghong.vrf.indoor", room: "客厅", protocol: "lan",
+    online: true, path: "miio_lan", kind: "miio_lan",
+    entities: [{ key: "clim", platform: "climate", name: "客厅空调", primary: true, entity_id: "climate.lr1" }],
+  };
+  hass.states["climate.lr1"] = { state: "cool", attributes: { temperature: 25, min_temp: 16, max_temp: 30, target_temp_step: 1 } };
+  const climCardHtml = el._devCard(climCardDev);
+  assert.match(climCardHtml, /class="clim-inline"/);
+  assert.match(climCardHtml, /data-a="clim_step"[^>]*data-val="24"/);
+  assert.match(climCardHtml, /data-a="clim_step"[^>]*data-val="26"/);
+  assert.doesNotMatch(climCardHtml, /class="dev-ctl"/);
+
+  // Compact passive sensor strip (.sens-strip / .sens-pill) vs 1-click sens_mode toggle back to full cards
+  const sensOnlyDev = {
+    did: "ble_ht_1", name: "客厅温湿度计", model: "cleargrass.sensor_ht.dk1", room: "传感器室", protocol: "ble",
+    online: true, path: "xiaomihub", kind: "xiaomihub",
+    entities: [
+      { key: "temp", platform: "sensor", name: "温度", device_class: "temperature", unit: "°C", entity_id: "sensor.ht1_t" },
+      { key: "bat", platform: "sensor", name: "电量", device_class: "battery", entity_category: "diagnostic", entity_id: "sensor.ht1_bat" },
+      { key: "cfg_ofs", platform: "number", name: "温度校准", entity_category: "config", siid: 3, piid: 1, vrange: [-5, 5, 0.5] },
+    ],
+  };
+  hass.states["sensor.ht1_t"] = { state: "24.6", attributes: { unit_of_measurement: "°C", device_class: "temperature" } };
+  hass.states["sensor.ht1_bat"] = { state: "95", attributes: { unit_of_measurement: "%" } };
+  el._s.devices.push(sensOnlyDev);
+  el._invalidateDevs();
+  el._s.langPref = "zh";
+  const compactPageHtml = el._p_devices();
+  assert.match(compactPageHtml, /class="sens-strip"/);
+  assert.match(compactPageHtml, /class="sens-pill /);
+  assert.match(compactPageHtml, /data-a="dev_open" data-did="ble_ht_1" data-tab="settings"/);
+  assert.match(compactPageHtml, /data-a="sens_mode"/);
+  await el._act("sens_mode", { dataset: {} });
+  assert.equal(el._s.sensCards, true);
+  const expandedPageHtml = el._p_devices();
+  assert.doesNotMatch(expandedPageHtml, /class="sens-strip"/);
+  assert.match(expandedPageHtml, /精简传感器[\s\S]*data-did="ble_ht_1"/);
+  await el._act("sens_mode", { dataset: {} });
+  assert.equal(el._s.sensCards, false);
+
+  // Passive sensor detail dialog defaults to "sensors" tab, omits empty "control" tab, and provides quick-adjust links
+  const sensDlgDefault = Dev.renderDeviceDialog({ dev: sensOnlyDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "", draft: {}, busy: new Set() });
+  assert.match(sensDlgDefault, /id="uh-tab-sensors" aria-selected="true"/);
+  assert.doesNotMatch(sensDlgDefault, /id="uh-tab-control"/);
+  assert.match(sensDlgDefault, /data-fn="tab" data-tab="settings"/);
+  assert.match(sensDlgDefault, /data-fn="tab" data-tab="link"/);
+  const heroCheckDev = {
+    did: "haier_wh_hero", name: "热水器", model: "LHPA200-1.0HU1", room: "阳台", protocol: "haier",
+    online: true, path: "haier", kind: "haier",
+    entities: [
+      { key: "water_heater", platform: "water_heater", name: "热水器", primary: true, entity_id: "water_heater.wh_real", siid: 2, piid: 1 },
+      { key: "heating", platform: "binary_sensor", name: "热水器 制热状态", entity_id: "binary_sensor.wh_heat", siid: 2, piid: 8 },
+      { key: "work_status", platform: "sensor", name: "热水器 工作状态", entity_id: "sensor.wh_status", siid: 2, piid: 14 },
+      { key: "dual_heater", platform: "switch", name: "热水器 双源速热", entity_id: "switch.wh_dual" },
+      { key: "dual_heater_lock", platform: "switch", name: "热水器 锁定禁止双源速热", entity_id: "switch.wh_lock" },
+      { key: "resn1_running", platform: "switch", name: "热水器 预约1启停", entity_id: "switch.wh_resn1" },
+    ],
+  };
+  hass.states["water_heater.wh_real"] = {
+    state: "heat_pump",
+    attributes: { current_temperature: 48, temperature: 48, min_temp: 35, max_temp: 75, target_temp_step: 1, operation_list: ["off", "heat_pump", "dual_heat"], supported_features: 11 },
+  };
+  hass.states["binary_sensor.wh_heat"] = { state: "off", attributes: {} };
+  hass.states["sensor.wh_status"] = { state: "保温", attributes: {} };
+  hass.states["switch.wh_dual"] = { state: "off", attributes: {} };
+  hass.states["switch.wh_lock"] = { state: "on", attributes: {} };
+  hass.states["switch.wh_resn1"] = { state: "off", attributes: {} };
+  const realHeroHtml = Dev.renderDeviceDialog({ dev: heroCheckDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "control", draft: {}, busy: new Set() });
+  assert.match(realHeroHtml, /保温中/);
+  assert.doesNotMatch(realHeroHtml, /当前水温 48°C · 已关闭/);
+  assert.match(realHeroHtml, /热泵（普通）/);
+  assert.match(realHeroHtml, /双源速热/);
+  assert.match(realHeroHtml, /仅热泵节能运行/);
+  assert.match(realHeroHtml, /已锁定：自动拦截并关闭双源速热/);
+  assert.match(realHeroHtml, /定时与预约/);
+
+  // BLE event ISO-8601 timestamp formatting in sensors tab (no raw UTC string overflow)
+  const bleBtnDev = {
+    did: "ble_ev_1", name: "厨房开关", model: "linp.switch.sw", room: "厨房", protocol: "ble",
+    online: true, path: "central_mips", kind: "central_mips",
+    entities: [
+      { key: "ev_click", platform: "event", name: "BLE 单击", entity_id: "event.kitchen_click" },
+    ],
+  };
+  hass.states["event.kitchen_click"] = { state: "2026-12-06T05:40:52.110+00:00", attributes: { event_type: "click" } };
+  const bleSensorsHtml = Dev.renderDeviceDialog({ dev: bleBtnDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.doesNotMatch(bleSensorsHtml, /2026-12-06T05:40:52\.110\+00:00/);
+  assert.match(bleSensorsHtml, /class="bento-tile"/);
+  assert.match(bleSensorsHtml, /data-fn="tab" data-tab="link"/);
 }
 
 console.log("panel smoke ok");

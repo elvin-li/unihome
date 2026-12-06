@@ -55,8 +55,10 @@ def test_ai_commands_stay_admin_only():
     from custom_components.unihome.ws.ai import AI_COMMANDS
 
     src = (CC / "ws" / "ai.py").read_text(encoding="utf-8")
-    # every handler is decorated with require_admin (17 commands, 3 built by one factory)
-    assert src.count("@websocket_api.require_admin") == len(AI_COMMANDS) - 2
+    # Every handler uses @websocket_api.require_admin directly or via _ai_async_cmd / _rule_cmd factories.
+    assert "@websocket_api.require_admin" in src.split("def _ai_async_cmd(", 1)[1].split("def ws_", 1)[0]
+    assert "@websocket_api.require_admin" in src.split("def _rule_cmd(", 1)[1].split("def handler(", 1)[0]
+    assert src.count("@websocket_api.require_admin") + src.count("@_ai_async_cmd(") == len(AI_COMMANDS) - 1
 
 
 def test_ai_page_is_lazy_and_versioned():

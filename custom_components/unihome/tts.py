@@ -8,15 +8,14 @@ from homeassistant.components import tts
 from homeassistant.core import HomeAssistant
 
 from unihome.ai.presets import voices_for_endpoint
+from unihome.ai.speech import SUPPORTED_LANGUAGES as _SUPPORTED_LANGUAGES
 
 from .const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
 _ATTR_VOICE = getattr(tts, "ATTR_VOICE", "voice")
 
-SUPPORTED_LANGUAGES: list[str] = [
-    "zh-CN", "zh-Hans", "zh-Hant", "en", "de", "es", "fr", "it", "ja", "nl", "pt", "ru", "tr",
-]
+SUPPORTED_LANGUAGES: list[str] = list(_SUPPORTED_LANGUAGES)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: Any, async_add_entities: Any) -> None:

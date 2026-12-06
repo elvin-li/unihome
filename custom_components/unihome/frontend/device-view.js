@@ -1,5 +1,5 @@
 // Lazy-loaded device control and settings dialog view.
-import { ensureStyle, esc as _esc, fmtUnit, hasValState, isZhLang, lazyDraft, openMoreInfo } from "./view-utils.js";
+import { ensureStyle, esc as _esc, fmtEventTime, fmtLocalFullTime, fmtUnit, hasValState, isZhLang, lazyDraft, openMoreInfo } from "./view-utils.js";
 
 export { fmtUnit };
 
@@ -66,6 +66,7 @@ const L = {
     speaker_send: "发送指令",
     speaker_ok: "已发送到小爱音箱",
     other_ctl: "更多控制项",
+    sched_title: "定时与预约",
     no_controls: "该设备为传感/联动设备，请查看「状态与日志」或「功能设置」。",
     paddles_hint: "轻触开关按键即可切换通断",
     cfg_title: "功能设置",
@@ -195,6 +196,7 @@ const L = {
     speaker_send: "Send",
     speaker_ok: "Sent to XiaoAI speaker",
     other_ctl: "Additional Controls",
+    sched_title: "Schedules",
     no_controls: "Sensor or automation device. View Status & Logs or Settings.",
     paddles_hint: "Tap a switch paddle to toggle",
     cfg_title: "Function Settings",
@@ -464,9 +466,39 @@ function connLabel(proto, isZh) {
   if (!isZh) return String(proto);
   return CONN_ZH[String(proto).toLowerCase()] || CONN_ZH[proto] || String(proto);
 }
-function cleanEntName(e, isZh) {
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/;
+const isIsoTimestamp = (v) => ISO_TS_RE.test(String(v ?? "").trim());
+const EVENT_TYPE_ZH = {
+  click: "单击", single: "单击", single_click: "单击", press: "按压", short_press: "短按",
+  double: "双击", double_click: "双击", double_press: "双击",
+  hold: "长按", long_press: "长按", long_click: "长按", long_click_press: "长按",
+  ring: "响铃", doorbell: "门铃", motion: "移动触发", detected: "检测到", cleared: "已恢复",
+  opened: "已打开", closed: "已关闭", rotate: "旋转", shake: "摇一摇", flip: "翻转",
+  locked: "已上锁", unlocked: "已解锁", alarm: "告警",
+};
+function fmtEventType(et, isZh) {
+  const s = String(et ?? "").trim();
+  if (!s) return "";
+  if (!isZh) return s.replace(/[_-]+/g, " ");
+  const k = s.toLowerCase().replace(/[-\s]+/g, "_");
+  return EVENT_TYPE_ZH[k] || EVENT_TYPE_ZH[s.toLowerCase()] || fmtState(s, isZh);
+}
+function stripDevPrefix(raw, devName) {
+  const dn = String(devName || "").trim();
+  if (!dn || !raw) return raw;
+  const escRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let out = raw.replace(new RegExp(`^${escRx(dn)}[\\s\\-·_:：]+`, "i"), "").trim();
+  if (out === raw) {
+    const m = raw.match(/^([^\s\-·_:：]{2,12})[\s\-·_:：]+(.+)$/);
+    if (m && dn.toLowerCase().endsWith(m[1].toLowerCase())) out = m[2].trim();
+  }
+  return out || raw;
+}
+function cleanEntName(e, isZh, devName) {
   let raw = String((e && (e.name || e.key)) || "").trim();
-  if (!isZh || !raw) return raw;
+  if (!raw) return raw;
+  if (devName) raw = stripDevPrefix(raw, devName);
+  if (!isZh) return raw;
   raw = raw.replace(/^[A-Z]\d+\.\s+/, "");
   const mBit = raw.match(/^(.{2,24}?)\s*[（(](?:bitmask|位掩码|0\s*[:：]|default|默认)[^）)]*[）)]$/i);
   if (mBit) raw = mBit[1].trim();
@@ -550,11 +582,22 @@ export function fmtWhMode(val, isZh) {
   if (!s) return "";
   const k = s.toLowerCase().replace(/[_-]+/g, " ");
   const zhMap = {
-    off: "关闭", on: "开启", normal: "常规", eco: "节能", smart: "智能",
+    off: "关闭", on: "开启", normal: "普通", eco: "节能", smart: "智能",
     heat: "速热", fast_heat: "速热", "fast heat": "速热", performance: "强力", high_demand: "强力",
-    "high demand": "强力", vacation: "度假", electric: "电加热", heat_pump: "热泵", "heat pump": "热泵", gas: "燃气",
+    "high demand": "强力", vacation: "度假", electric: "电加热",
+    heat_pump: "热泵（普通）", "heat pump": "热泵（普通）",
+    dual_heat: "双源速热", "dual heat": "双源速热",
+    dual_heater: "双源速热", "dual heater": "双源速热",
+    gas: "燃气",
+  };
+  const enMap = {
+    normal: "Normal",
+    heat_pump: "Heat Pump", "heat pump": "Heat Pump",
+    dual_heat: "Dual Heat", "dual heat": "Dual Heat",
+    dual_heater: "Dual Heat", "dual heater": "Dual Heat",
   };
   if (isZh) return zhMap[k] || zhMap[s.toLowerCase()] || fmtState(s, isZh);
+  if (enMap[k] || enMap[s.toLowerCase()]) return enMap[k] || enMap[s.toLowerCase()];
   if (/^[a-z0-9_ -]+$/.test(s)) return k.replace(/\b[a-z]/g, (c) => c.toUpperCase());
   return fmtState(s, isZh);
 }
@@ -595,22 +638,22 @@ const RGB_SWATCHES = [
 ];
 
 export const STYLES = `
-.dlg-scrim{position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,.46);touch-action:none}
+.dlg-scrim{position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,.38);touch-action:none}
 .dlg-scrim[hidden]{display:none !important}
-dialog.dev-dlg{padding:0;border:1px solid color-mix(in oklab,var(--uh-div) 88%,rgba(255,255,255,.16));border-radius:24px;background:#f4f6f9;background:var(--primary-background-color,var(--uh-s0,#f4f6f9));color:#1a202c;color:var(--primary-text-color,var(--uh-pt,#1a202c));width:min(94vw,544px);max-width:544px;max-height:min(90dvh,860px);box-shadow:0 28px 72px -12px rgba(0,0,0,.38),0 4px 16px rgba(0,0,0,.14);margin:auto;overflow:hidden}
+dialog.dev-dlg{padding:0;border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:24px;background:#f4f6f9;background:var(--primary-background-color,var(--uh-s0,#f4f6f9));color:#1a202c;color:var(--primary-text-color,var(--uh-pt,#1a202c));width:min(94vw,544px);max-width:544px;max-height:min(90dvh,860px);box-shadow:0 8px 24px rgba(15,23,42,.14);margin:auto;overflow:hidden}
 dialog.dev-dlg[open]{display:flex;flex-direction:column;opacity:1;transform:none;animation:uhDlgIn .18s cubic-bezier(.22,1,.36,1)}
 dialog.dev-dlg[open]:not(:modal){position:fixed;inset:0;z-index:9999;margin:auto}
-dialog.dev-dlg.ios-sheet[open]{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:9999;width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:0;border-radius:24px 24px 0 0;border-bottom:0;box-shadow:0 -12px 40px rgba(15,23,42,.22);display:flex !important;flex-direction:column !important;opacity:1 !important;transform:none !important;animation:none !important;visibility:visible !important;-webkit-transform:translateZ(0)}
+dialog.dev-dlg.ios-sheet[open]{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:9999;width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:0;border-radius:24px 24px 0 0;border-bottom:0;box-shadow:none;display:flex !important;flex-direction:column !important;opacity:1 !important;transform:none !important;animation:none !important;visibility:visible !important;-webkit-transform:translateZ(0)}
 dialog.dev-dlg.ios-sheet .dlg-grab{display:block;width:40px;height:4px;margin:10px auto 0}
 @keyframes uhDlgIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 dialog.dev-dlg:modal{overscroll-behavior:contain}
-dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px) saturate(1.16);overflow:hidden;overscroll-behavior:contain}
+dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px);overflow:hidden;overscroll-behavior:contain}
 .dlg-shell{--dlg-acc:var(--uh-pri);display:flex;flex-direction:column;flex:1 1 auto;min-height:0;max-height:100%;width:100%;font-variant-numeric:tabular-nums}
 .dlg-grab{display:none;width:36px;height:4px;border-radius:999px;background:color-mix(in oklab,var(--uh-sec) 30%,transparent);margin:8px auto -2px;flex:none}
 .mi-topbar{display:flex;align-items:center;gap:12px;padding:15px 16px 12px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border-bottom:1px solid var(--uh-div);flex:none}
-.dlg-shell.lit .mi-topbar{background:radial-gradient(125% 185% at 0% 0%,color-mix(in oklab,var(--dlg-acc) 17%,transparent),transparent 66%),color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2))}
-.dlg-ic{width:44px;height:44px;border-radius:14px;display:flex;align-items:center;justify-content:center;background:color-mix(in oklab,var(--dlg-acc) 13%,transparent);color:var(--dlg-acc);border:1px solid color-mix(in oklab,var(--dlg-acc) 20%,transparent);flex:none;transition:background .2s,color .2s,box-shadow .2s,border-color .2s}
-.dlg-ic.act{background:var(--dlg-acc);color:#fff;border-color:transparent;box-shadow:inset 0 1px 0 rgba(255,255,255,.32),0 8px 18px -5px color-mix(in oklab,var(--dlg-acc) 52%,transparent)}
+.dlg-shell.lit .mi-topbar{background:color-mix(in oklab,var(--dlg-acc) 6%,var(--uh-s1))}
+.dlg-ic{width:44px;height:44px;border-radius:14px;display:flex;align-items:center;justify-content:center;background:color-mix(in oklab,var(--dlg-acc) 13%,transparent);color:var(--dlg-acc);border:1px solid color-mix(in oklab,var(--dlg-acc) 22%,transparent);flex:none;transition:background .2s,color .2s,border-color .2s}
+.dlg-ic.act{background:var(--dlg-acc);color:#fff;border-color:transparent;box-shadow:none}
 .dlg-hd-txt{flex:1;min-inline-size:0}
 .dlg-hd-txt h1{font-size:17px;font-weight:650;margin:0;line-height:1.22;letter-spacing:-.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlg-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:11.5px;color:var(--uh-sec);font-variant-numeric:tabular-nums}
@@ -624,50 +667,50 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px)
 .dev-tabs [role="tab"][aria-selected="true"]::after{content:"";position:absolute;left:10px;right:10px;bottom:0;border-block-end:2.5px solid currentColor;border-radius:2px}
 .dev-tabs .tcnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:color-mix(in oklab,currentColor 12%,transparent);font-variant-numeric:tabular-nums}
 .dlg-body{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:15px 16px calc(22px + env(safe-area-inset-bottom,0px));display:grid;gap:12px;align-content:start;overscroll-behavior:contain}
-.mi-stage{position:relative;overflow:hidden;border-radius:20px;padding:18px;background:color-mix(in oklab,var(--uh-s1) 95%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06));box-shadow:0 2px 10px -2px rgba(0,0,0,.06);display:grid;gap:14px}
-.mi-stage.lit{background:radial-gradient(95% 95% at 50% 0%,color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 16%,transparent),transparent 72%),color-mix(in oklab,var(--uh-s1) 95%,var(--uh-s2));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 28%,var(--uh-div))}
+.mi-stage{position:relative;overflow:hidden;border-radius:20px;padding:18px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);box-shadow:none;display:grid;gap:14px}
+.mi-stage.lit{background:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 6%,var(--uh-s1));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 28%,var(--uh-div))}
 .mi-stage-top{display:flex;align-items:center;gap:15px}
-.mi-lamp-orb{width:74px;height:74px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 35% 30%,color-mix(in oklab,var(--uh-s2) 86%,#fff),color-mix(in oklab,var(--uh-sec) 12%,var(--uh-s1)));color:var(--uh-sec);border:1px solid color-mix(in oklab,var(--uh-div) 90%,transparent);box-shadow:inset 0 1px 0 rgba(255,255,255,.16);flex:none;transition:all .26s cubic-bezier(.22,1,.36,1)}
-.mi-lamp-orb.on{background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.94),var(--orb-c,var(--dlg-acc)) 66%);color:#fff;border-color:transparent;box-shadow:inset 0 1px 2px rgba(255,255,255,.46),0 8px 22px -4px color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 46%,transparent),0 0 34px -6px color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 34%,transparent)}
+.mi-lamp-orb{width:68px;height:68px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:color-mix(in oklab,var(--uh-sec) 10%,var(--uh-s1));color:var(--uh-sec);border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);box-shadow:none;flex:none;transition:background .2s,color .2s,border-color .2s}
+.mi-lamp-orb.on{background:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 16%,var(--uh-s1));color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 80%,var(--primary-text-color));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 36%,var(--uh-div));box-shadow:none}
 .mi-stage-kpi{flex:1;min-inline-size:0}
 .mi-stage-kpi .big{font-size:28px;font-weight:700;letter-spacing:-.025em;line-height:1.1;font-variant-numeric:tabular-nums}
 .mi-stage-kpi .sub{font-size:12.5px;color:var(--uh-sec);margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
-.mi-pwr{width:46px;height:46px;border-radius:50%;border:1px solid var(--uh-div);background:var(--uh-s2);color:var(--uh-sec);font-size:18px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:all .18s ease}
+.mi-pwr{width:46px;height:46px;border-radius:50%;border:1px solid var(--uh-div);background:var(--uh-s2);color:var(--uh-sec);font-size:18px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:background .15s,color .15s,border-color .15s}
 .mi-pwr:hover:not([disabled]){border-color:color-mix(in oklab,var(--dlg-acc) 45%,var(--uh-div));color:var(--primary-text-color)}
-.mi-pwr.on{background:var(--dlg-acc);border-color:transparent;color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 6px 16px -3px color-mix(in oklab,var(--dlg-acc) 52%,transparent)}
+.mi-pwr.on{background:var(--dlg-acc);border-color:transparent;color:#fff;box-shadow:none}
 .mi-scenes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.mi-scene{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 6px;border-radius:14px;border:1px solid var(--uh-div);background:color-mix(in oklab,var(--uh-s0) 78%,var(--uh-s1));color:var(--primary-text-color);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:all .15s}
+.mi-scene{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 6px;border-radius:14px;border:1px solid var(--uh-div);background:color-mix(in oklab,var(--uh-s0) 78%,var(--uh-s1));color:var(--primary-text-color);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
 .mi-scene:hover{border-color:color-mix(in oklab,var(--dlg-acc) 45%,var(--uh-div));background:color-mix(in oklab,var(--dlg-acc) 9%,var(--uh-s1))}
-.mi-scene.on{border-color:var(--dlg-acc);background:color-mix(in oklab,var(--dlg-acc) 15%,var(--uh-s1));color:var(--dlg-acc);font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
+.mi-scene.on{border-color:var(--dlg-acc);background:color-mix(in oklab,var(--dlg-acc) 14%,var(--uh-s1));color:var(--dlg-acc);font-weight:600;box-shadow:none}
 .uh-ctl-block{display:grid;gap:7px}
 .uh-ctl-hd{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:var(--primary-text-color)}
 .uh-ctl-hd output{margin-inline-start:auto;font-weight:600;font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--dlg-acc)}
-.uh-slider{-webkit-appearance:none;appearance:none;box-sizing:border-box;width:100%;height:34px;min-height:0;padding:0 5px;border-radius:12px;border:1px solid color-mix(in oklab,var(--uh-div) 82%,transparent);background-origin:padding-box;background-clip:padding-box;background-repeat:no-repeat;overflow:hidden;background-image:linear-gradient(90deg,color-mix(in oklab,var(--dlg-acc) 78%,transparent) calc(16px + (100% - 32px) * var(--p,.5)),color-mix(in oklab,var(--uh-sec) 13%,transparent) calc(16px + (100% - 32px) * var(--p,.5)));cursor:pointer}
+.uh-slider{-webkit-appearance:none;appearance:none;box-sizing:border-box;width:100%;height:34px;min-height:0;padding:0 5px;border-radius:12px;border:1px solid color-mix(in oklab,var(--uh-div) 86%,transparent);background-origin:padding-box;background-clip:padding-box;background-repeat:no-repeat;overflow:hidden;background-image:linear-gradient(90deg,color-mix(in oklab,var(--dlg-acc) 76%,transparent) calc(16px + (100% - 32px) * var(--p,.5)),color-mix(in oklab,var(--uh-sec) 12%,transparent) calc(16px + (100% - 32px) * var(--p,.5)));cursor:pointer}
 .uh-slider.kt{background-image:linear-gradient(90deg,hsl(30 95% 68%),hsl(42 85% 95%) 50%,hsl(206 92% 76%))}
-.uh-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.32);border:1px solid rgba(15,23,42,.15)}
+.uh-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:none;border:1.5px solid color-mix(in oklab,var(--uh-div) 75%,var(--primary-text-color))}
 .uh-slider::-moz-range-track{background:transparent;border:none}
-.uh-slider::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.32);border:1px solid rgba(15,23,42,.15)}
+.uh-slider::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:none;border:1.5px solid color-mix(in oklab,var(--uh-div) 75%,var(--primary-text-color))}
 .uh-slider:focus-visible{outline:2px solid var(--dlg-acc);outline-offset:2px}
 .swatches{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.swatch{width:28px;height:28px;border-radius:50%;border:2px solid rgba(255,255,255,.75);box-shadow:0 1px 4px rgba(0,0,0,.22);cursor:pointer;padding:0;transition:transform .14s}
-.swatch:hover{transform:scale(1.12)}
+.swatch{width:28px;height:28px;border-radius:50%;border:2px solid color-mix(in oklab,var(--uh-div) 82%,transparent);box-shadow:none;cursor:pointer;padding:0;transition:transform .14s}
+.swatch:hover{transform:scale(1.1)}
 .dev-color{width:34px;height:28px;min-height:0;padding:2px;border-radius:8px;cursor:pointer}
 .mi-curtain-box{position:relative;height:84px;border-radius:14px;background:color-mix(in oklab,var(--uh-sec) 10%,transparent);border:1px solid var(--uh-div);overflow:hidden;display:flex;justify-content:space-between;align-items:stretch}
 .mi-curt-l,.mi-curt-r{height:100%;background:repeating-linear-gradient(90deg,color-mix(in oklab,var(--dlg-acc) 26%,var(--uh-s1)) 0 10px,color-mix(in oklab,var(--dlg-acc) 40%,var(--uh-s1)) 10px 18px);transition:width .25s ease}
 .mi-curt-val{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none}
 .mi-paddles{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:10px}
-.mi-paddle{display:flex;flex-direction:column;align-items:center;justify-content:space-between;min-height:112px;padding:12px 10px;border-radius:16px;border:1px solid var(--uh-div);background:color-mix(in oklab,var(--uh-s0) 75%,var(--uh-s1));cursor:pointer;transition:all .16s}
+.mi-paddle{display:flex;flex-direction:column;align-items:center;justify-content:space-between;min-height:112px;padding:12px 10px;border-radius:16px;border:1px solid var(--uh-div);background:color-mix(in oklab,var(--uh-s0) 75%,var(--uh-s1));cursor:pointer;transition:background .15s,border-color .15s}
 .mi-paddle.on{border-color:color-mix(in oklab,var(--dlg-acc) 55%,var(--uh-div));background:color-mix(in oklab,var(--dlg-acc) 11%,var(--uh-s1))}
 .mi-paddle-led{width:28px;height:4px;border-radius:999px;background:color-mix(in oklab,var(--uh-sec) 26%,transparent)}
-.mi-paddle.on .mi-paddle-led{background:var(--dlg-acc);box-shadow:0 0 8px var(--dlg-acc)}
+.mi-paddle.on .mi-paddle-led{background:var(--dlg-acc);box-shadow:none}
 .mi-metric-strip{display:flex;flex-wrap:wrap;gap:8px}
 .mi-metric{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:11px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px;font-variant-numeric:tabular-nums}
 .mi-seg-grid{display:flex;flex-wrap:wrap;gap:6px}
 .mi-seg-btn{border-radius:999px;padding:5px 12px;min-height:30px;font-size:12.5px;font-weight:500;font-variant-numeric:tabular-nums;border-color:color-mix(in oklab,var(--uh-div) 92%,var(--uh-bdr));background:color-mix(in oklab,var(--uh-s0) 72%,var(--uh-s2));color:var(--primary-text-color)}
 .mi-seg-btn:hover:not([disabled]){border-color:color-mix(in oklab,var(--dlg-acc) 50%,var(--uh-div));background:color-mix(in oklab,var(--dlg-acc) 12%,var(--uh-s1));color:var(--dlg-acc)}
-.mi-seg-btn.on,.mi-seg-btn.pri{background:var(--dlg-acc);color:#fff;border-color:transparent;font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.24),0 3px 10px -2px color-mix(in oklab,var(--dlg-acc) 45%,transparent)}
+.mi-seg-btn.on,.mi-seg-btn.pri{background:var(--dlg-acc);color:#fff;border-color:transparent;font-weight:600;box-shadow:none}
 .mi-seg-btn.on:hover:not([disabled]),.mi-seg-btn.pri:hover:not([disabled]){background:var(--dlg-acc);color:#fff;filter:brightness(1.06)}
-.ios-group{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06));border-radius:18px;box-shadow:0 1px 4px rgba(0,0,0,.04);overflow:hidden}
+.ios-group{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:18px;box-shadow:none;overflow:hidden}
 .ios-hd{padding:12px 16px 6px;font-size:12px;font-weight:600;color:var(--uh-sec);letter-spacing:.02em;display:flex;align-items:center;gap:6px}
 .ios-row{display:grid;gap:8px;padding:11px 16px;border-top:1px solid color-mix(in oklab,var(--uh-div) 84%,transparent);transition:background .14s ease}
 .ios-row[data-a]:hover{background:color-mix(in oklab,var(--dlg-acc) 6%,transparent)}
@@ -678,15 +721,15 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.46);backdrop-filter:blur(9px)
 .ios-info b{font-size:13.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ios-info small{font-size:11.5px;color:var(--uh-sec);display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
 .bento-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.bento-tile{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06));border-radius:16px;padding:12px 14px;display:grid;gap:8px;box-shadow:0 1px 4px rgba(0,0,0,.04)}
-.bento-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.bento-lbl{font-size:12px;color:var(--uh-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-.bento-val{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bento-tile{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:16px;padding:12px 14px;display:grid;gap:8px;box-shadow:none;min-width:0;overflow:hidden}
+.bento-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.bento-lbl{font-size:12px;color:var(--uh-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.bento-val{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere}
 .route-flow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-radius:14px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px;font-variant-numeric:tabular-nums}
 .route-flow>span:first-child,.route-flow>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:34%}
 .route-flow .pill{max-width:56%;overflow:hidden;text-overflow:ellipsis}
 .route-flow .line{flex:1;height:2px;background:color-mix(in oklab,var(--uh-ok) 55%,var(--uh-div));position:relative}
-.dev-fold{border:1px solid color-mix(in oklab,var(--uh-div) 92%,rgba(255,255,255,.06));border-radius:16px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));overflow:hidden}
+.dev-fold{border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:16px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));overflow:hidden}
 .dev-fold summary{list-style:none;cursor:pointer;padding:12px 16px;font-size:13px;font-weight:500;display:flex;align-items:center;gap:8px}
 .dev-fold summary::-webkit-details-marker{display:none}
 .dev-fold-body{padding:12px 16px 16px;border-top:1px solid var(--uh-div);display:grid;gap:10px}
@@ -840,19 +883,40 @@ function haInfoBtn(e, esc, icon, s) {
   return `<button type="button" class="icb" data-a="lazy" data-mod="device" data-fn="more_info" data-eid="${esc(e.entity_id)}" title="${esc(s.ha_more)}" aria-label="${esc(s.ha_more)}">${icon("information-outline", 14)}</button>`;
 }
 
+function entHint(e, st, activeInHa, isZh) {
+  const txt = `${e.key || ""} ${e.entity_id || ""} ${e.name || ""}`;
+  const on = activeInHa ? st.state === "on" : (e.cur_val === true || e.cur_val === 1 || st.state === "on");
+  const off = activeInHa ? st.state === "off" : (e.cur_val === false || e.cur_val === 0 || st.state === "off");
+  if (!on && !off) return "";
+  if (/\bdual_heater_lock\b|锁定禁止双源速热|禁止双源速热/i.test(txt)) {
+    if (on) return isZh ? "已锁定：自动拦截并关闭双源速热" : "Locked: blocks dual heat";
+    return isZh ? "未锁定：允许开启双源速热" : "Unlocked: dual heat allowed";
+  }
+  if (/\bdual_heater\b|双源速热/i.test(txt)) {
+    if (on) return isZh ? "热泵 + 电辅热协同" : "Heat pump + electric assist";
+    return isZh ? "仅热泵节能运行" : "Heat pump only";
+  }
+  return "";
+}
+
 function renderControlRow(dev, e, st, s, esc, icon, isZh) {
   const a = st.attributes || {}, eid = e.entity_id || "", did = dev.did;
   const activeInHa = !!eid && !e.disabled && st.state !== "unavailable";
   const disHa = !eid ? "disabled" : "", tag = miotTag(e);
-  const labelName = cleanEntName(e, isZh);
+  const labelName = cleanEntName(e, isZh, dev && dev.name);
   const isFanSel = /fan|wind|风速|风量|风档/i.test(`${e.key || ""} ${e.name || ""}`);
   const optFmt = isFanSel ? fmtFanMode : fmtState;
+  const hint = entHint(e, st, activeInHa, isZh);
+  const metaHtml = [
+    !activeInHa && e.siid != null ? `<span class="pill pri">${esc(s.miot_direct)}</span>${tag ? `<code>${esc(tag)}</code>` : ""}` : "",
+    hint ? `<span>${esc(hint)}</span>` : "",
+  ].filter(Boolean).join("");
 
   const wrap = (rightCtrl, extraHtml = "") => `<div class="ios-row">
     <div class="ios-row-top">
       <div class="ios-ic">${icon(entIcon(e), 17)}</div>
       <div class="ios-info"><b title="${esc(e.name)}">${esc(labelName)}</b>
-        ${!activeInHa && e.siid != null ? `<small><span class="pill pri">${esc(s.miot_direct)}</span>${tag ? `<code>${esc(tag)}</code>` : ""}</small>` : ""}
+        ${metaHtml ? `<small>${metaHtml}</small>` : ""}
       </div>
       ${rightCtrl}
       ${e.disabled && eid ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="enable_ent" data-eid="${esc(eid)}">${esc(s.enable_ent)}</button>` : ""}
@@ -993,13 +1057,17 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang) {
     const ss = entState(panel, se), sa = ss.attributes || {};
     const val = hasValState(ss.state) ? ss.state : se.cur_val;
     if (!hasValState(val)) return "";
+    const seName = cleanEntName(se, isZh, dev && dev.name);
     if (isFaultEnt(se)) {
       const fp = renderFaultPill(val, isZh, esc);
-      if (fp) return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(cleanEntName(se, isZh))}</span>${fp}</span>`;
+      if (fp) return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span>${fp}</span>`;
+    }
+    if (se.platform === "event" || isIsoTimestamp(val)) {
+      return `<span class="mi-metric" title="${esc(fmtLocalFullTime(val))}">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span><b>${esc(fmtEventTime(val, isZh) || fmtState(val, isZh))}</b></span>`;
     }
     const unit = fmtUnit(sa.unit_of_measurement || se.unit || "", isZh);
     const sep = unit && /^[\u4e00-\u9fffA-Za-z]/.test(unit) ? " " : "";
-    return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(cleanEntName(se, isZh))}</span><b>${esc(fmtState(val, isZh))}${sep}${esc(unit)}</b></span>`;
+    return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span><b>${esc(fmtState(val, isZh))}${sep}${esc(unit)}</b></span>`;
   }).filter(Boolean).join("");
   const stripHtml = metricPills ? `<div class="mi-metric-strip">${metricPills}</div>` : "";
 
@@ -1044,7 +1112,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang) {
     return `<section class="mi-stage ${on ? "lit" : ""}">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${on ? "on" : ""}" style="--orb-c:${orbCss}">${icon("lightbulb", 34)}</div>
-        <div class="mi-stage-kpi"><div class="big">${esc(summaryParts[0])}</div><div class="sub">${esc(summaryParts.slice(1).join(" · ") || cleanEntName(prim, isZh))}</div></div>
+        <div class="mi-stage-kpi"><div class="big">${esc(summaryParts[0])}</div><div class="sub">${esc(summaryParts.slice(1).join(" · ") || cleanEntName(prim, isZh, dev && dev.name))}</div></div>
         <button type="button" class="mi-pwr ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="light" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}" aria-label="${esc(on ? s.power_off : s.power_on)}">⏻</button>
       </div>
       ${sceneHtml}${brHtml}${ktHtml}${rgbHtml}${fxHtml}${stripHtml}
@@ -1098,10 +1166,11 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang) {
     const canTemp = a.supported_features == null || Boolean(a.supported_features & 1);
     const canOp = opList.length > 0 && (a.supported_features == null || Boolean(a.supported_features & 2));
     const canOnOff = a.supported_features == null || Boolean(a.supported_features & 8);
-    const isStSensor = (se) => !se.disabled && se.entity_id && !isFaultEnt(se)
+    const isStSensor = (se) => se.platform === "sensor" && !se.disabled && se.entity_id && !isFaultEnt(se)
       && (/\bstatus\b|状态/i.test(se.name || "") || se.device_class === "enum");
-    const whStEnt = sensEnts.find((se) => se.siid === prim.siid && isStSensor(se))
-      || sensEnts.find((se) => isStSensor(se) && !/appoint|预约/i.test(se.name || ""));
+    const whStEnt = sensEnts.find((se) => isStSensor(se) && se.key === "work_status")
+      || sensEnts.find((se) => se.siid != null && se.siid === prim.siid && isStSensor(se))
+      || sensEnts.find((se) => isStSensor(se) && !/appoint|预约|resn/i.test(`${se.name || ""} ${se.key || ""}`));
     const ssWh = whStEnt ? entState(panel, whStEnt) : null;
     const rawWhSt = ssWh && hasValState(ssWh.state) ? ssWh.state : (whStEnt && hasValState(whStEnt.cur_val) ? whStEnt.cur_val : "");
     const whStText = rawWhSt !== "" ? fmtWhStatus(rawWhSt, isZh) : "";
@@ -1196,7 +1265,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang) {
     return `<section class="mi-stage lit">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${locked ? "on" : ""}">${icon(locked ? "lock" : "lock-open-variant", 34)}</div>
-        <div class="mi-stage-kpi"><div class="big">${esc(locked ? s.locked : s.unlocked)}</div><div class="sub">${esc(cleanEntName(prim, isZh))}</div></div>
+        <div class="mi-stage-kpi"><div class="big">${esc(locked ? s.locked : s.unlocked)}</div><div class="sub">${esc(cleanEntName(prim, isZh, dev && dev.name))}</div></div>
         <button type="button" class="btn ${locked ? "" : "pri"} sm" ${disHa} data-a="svc" data-domain="lock" data-svc="${locked ? "unlock" : "lock"}" data-eid="${esc(eid)}" ${locked ? 'data-confirm="confirm_unlock"' : ""}>${esc(locked ? s.unlock : s.lock)}</button>
       </div>
       ${stripHtml}
@@ -1209,7 +1278,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang) {
     return `<section class="mi-stage ${playing ? "lit" : ""}">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${playing ? "on" : ""}">${icon("speaker", 34)}</div>
-        <div class="mi-stage-kpi"><div class="big">${esc(fmtState(st.state, isZh))}</div><div class="sub">${esc(a.media_title || cleanEntName(prim, isZh))}</div></div>
+        <div class="mi-stage-kpi"><div class="big">${esc(fmtState(st.state, isZh))}</div><div class="sub">${esc(a.media_title || cleanEntName(prim, isZh, dev && dev.name))}</div></div>
         <button type="button" class="btn pri sm" ${disHa} data-a="svc" data-domain="media_player" data-svc="media_play_pause" data-eid="${esc(eid)}">${icon(playing ? "pause" : "play", 15)}${esc(s.play_pause)}</button>
       </div>
       ${vol != null ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.volume)}</span><output>${vol}%</output></div><input class="uh-slider" type="range" min="0" max="100" value="${vol}" style="${sliderStyle(sliderPct(vol, 0, 100))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="mp_vol" data-eid="${esc(eid)}"></div>` : ""}
@@ -1221,7 +1290,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang) {
     return `<section class="mi-stage ${on ? "lit" : ""}">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${on ? "on" : ""}">${icon("power-socket-eu", 32)}</div>
-        <div class="mi-stage-kpi"><div class="big">${esc(on ? s.power_on : s.power_off)}</div><div class="sub">${esc(cleanEntName(prim, isZh))}</div></div>
+        <div class="mi-stage-kpi"><div class="big">${esc(on ? s.power_on : s.power_off)}</div><div class="sub">${esc(cleanEntName(prim, isZh, dev && dev.name))}</div></div>
         <button type="button" class="mi-pwr ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="switch" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}">⏻</button>
       </div>
       ${stripHtml}
@@ -1257,12 +1326,12 @@ function renderDispBlock(dev, s, esc, icon, isZh, panel) {
         const cur = v.temp_sensor || "";
         const opts = cur && !tempChoices.some((x) => x.eid === cur)
           ? [{ eid: cur, label: cur }, ...tempChoices] : tempChoices;
-        return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(s.disp_temp_sensor)}</b><small>${esc(cleanEntName(e, isZh))}</small></div><select ${attrs(e, "temp_sensor")} style="max-width:240px"><option value="">${esc(s.disp_temp_self)}</option>${opts.map((o) => `<option value="${esc(o.eid)}" ${cur === o.eid ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></div><small class="muted">${esc(s.disp_temp_hint)}</small></div>`;
+        return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(s.disp_temp_sensor)}</b><small>${esc(cleanEntName(e, isZh, dev && dev.name))}</small></div><select ${attrs(e, "temp_sensor")} style="max-width:240px"><option value="">${esc(s.disp_temp_self)}</option>${opts.map((o) => `<option value="${esc(o.eid)}" ${cur === o.eid ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></div><small class="muted">${esc(s.disp_temp_hint)}</small></div>`;
       }
       const ctl = e.platform === "binary_sensor"
         ? `<select ${attrs(e, "binary")}>${["bool", "text", "both"].map((m) => `<option value="${m}" ${v.binary === m ? "selected" : ""}>${esc(s["disp_" + m])}</option>`).join("")}</select>`
         : `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><label style="font-size:12.5px">${esc(s.disp_dead_zone)} <input type="number" min="0" max="5" value="${esc(v.dead_zone)}" ${attrs(e, "dead_zone")} style="width:60px">%</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px"><input type="checkbox" ${v.reverse ? "checked" : ""} ${attrs(e, "reverse")}>${esc(s.disp_reverse)}</label></div>`;
-      return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(cleanEntName(e, isZh))}</b></div>${ctl}</div></div>`;
+      return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(cleanEntName(e, isZh, dev && dev.name))}</b></div>${ctl}</div></div>`;
     }).join("")}</div>`;
 }
 
@@ -1294,17 +1363,27 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   const whyText = panel && typeof panel._why === "function" ? panel._why(dev) : "";
   const pathLabel = (n) => (panel && typeof panel._pathLabel === "function" ? panel._pathLabel(n) : n);
 
-  let activeTab = tab || (ctlEnts.length || isSpeaker || children.length ? "control" : (cfgEnts.length || dispCount ? "settings" : "sensors"));
-  if (!["control", "settings", "sensors", "link"].includes(activeTab)) activeTab = "control";
+  const hasControls = Boolean(ctlEnts.length || isSpeaker || children.length);
+  const sensCount = sensEnts.length + diagEnts.length;
+  let activeTab = tab || (hasControls ? "control" : (sensCount ? "sensors" : (cfgEnts.length || dispCount ? "settings" : "link")));
+  if (!["control", "settings", "sensors", "link"].includes(activeTab)) activeTab = hasControls ? "control" : "sensors";
 
-  const tabs = [
-    ["control", "tune", s.tab_control, ctlEnts.length + children.length],
-    ["settings", "cog-outline", s.tab_settings, cfgEnts.length + dispCount],
-    ["sensors", "thermometer", s.tab_sensors, sensEnts.length + diagEnts.length],
-    ["link", "lan-connect", s.tab_link, (dev.paths || []).length],
-  ];
+  const tabs = hasControls || activeTab === "control"
+    ? [
+        ["control", "tune", s.tab_control, ctlEnts.length + children.length],
+        ["settings", "cog-outline", s.tab_settings, cfgEnts.length + dispCount],
+        ["sensors", "thermometer", s.tab_sensors, sensCount],
+        ["link", "lan-connect", s.tab_link, (dev.paths || []).length],
+      ]
+    : [
+        ["sensors", "thermometer", s.tab_sensors, sensCount],
+        ["settings", "cog-outline", s.tab_settings, cfgEnts.length + dispCount],
+        ["link", "lan-connect", s.tab_link, (dev.paths || []).length],
+      ];
 
   const disabledFold = (list, ic, rowFn) => (list.length ? `<details class="dev-fold"><summary>${icon(ic, 15)}<span>${esc(s.hidden_disabled)} (${list.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${list.map(rowFn).join("")}</div></details>` : "");
+  const isSchedEnt = (e) => /预约\d|resn\d|schedule|timer/i.test(`${e.name || ""} ${e.key || ""} ${e.entity_id || ""}`);
+  const schedFold = (list) => (list.length ? `<details class="dev-fold"><summary>${icon("timer-outline", 15)}<span>${esc(s.sched_title)}</span><span class="pill" style="font-size:11px;padding:1px 7px">${list.length}</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${list.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("")}</div></details>` : "");
   let activeBody = "";
 
   if (activeTab === "control") {
@@ -1313,7 +1392,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       activeBody += `<section class="mi-stage lit">
         <div class="mi-paddles">${ctlEnts.map((sw) => {
           const sst = entState(panel, sw), on = sst.state === "on";
-          return `<button type="button" class="mi-paddle ${on ? "on" : ""}" ${sw.entity_id ? "" : "disabled"} data-a="svc" data-domain="switch" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(sw.entity_id || "")}"><span class="mi-paddle-led"></span><b>${esc(cleanEntName(sw, isZh))}</b><span class="muted" style="font-size:12px">${esc(on ? s.power_on : s.power_off)}</span></button>`;
+          return `<button type="button" class="mi-paddle ${on ? "on" : ""}" ${sw.entity_id ? "" : "disabled"} data-a="svc" data-domain="switch" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(sw.entity_id || "")}"><span class="mi-paddle-led"></span><b>${esc(cleanEntName(sw, isZh, dev.name))}</b><span class="muted" style="font-size:12px">${esc(on ? s.power_on : s.power_off)}</span></button>`;
         }).join("")}</div>
         <div class="muted" style="text-align:center;font-size:11.5px">${esc(s.paddles_hint)}</div>
       </section>`;
@@ -1322,10 +1401,13 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       if (heroHtml) activeBody += heroHtml;
       const restCtl = heroHtml ? ctlEnts.filter((e) => e !== prim) : ctlEnts;
       const restActive = restCtl.filter((e) => !e.disabled);
+      const restMain = restActive.filter((e) => !isSchedEnt(e));
+      const restSched = restActive.filter(isSchedEnt);
       const restDisabled = restCtl.filter((e) => e.disabled);
-      if (restActive.length) {
-        activeBody += `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.other_ctl)}</div>${restActive.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("")}</div>`;
+      if (restMain.length) {
+        activeBody += `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.other_ctl)}</div>${restMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("")}</div>`;
       }
+      activeBody += schedFold(restSched);
       activeBody += disabledFold(restDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh));
     }
     if (isSpeaker) {
@@ -1351,11 +1433,13 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   } else if (activeTab === "settings") {
     const specBusy = busy && busy.has("spec:" + dev.did);
     const cfgActive = cfgEnts.filter((e) => !e.disabled);
+    const cfgMain = cfgActive.filter((e) => !isSchedEnt(e));
+    const cfgSched = cfgActive.filter(isSchedEnt);
     const cfgDisabled = cfgEnts.filter((e) => e.disabled);
     const cfgGroup = `<div class="ios-group"><div class="ios-hd">${icon("cog-outline", 15)}${esc(s.cfg_title)}</div>
       <div class="ios-row" style="padding-top:4px;padding-bottom:8px"><small class="muted">${esc(s.cfg_hint)}</small></div>
-      ${cfgActive.length ? cfgActive.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("") : (!cfgDisabled.length ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}
-    </div>${disabledFold(cfgDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh))}`;
+      ${cfgMain.length ? cfgMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("") : (!cfgSched.length && !cfgDisabled.length ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}
+    </div>${schedFold(cfgSched)}${disabledFold(cfgDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh))}`;
     const toolsGroup = `<div class="ios-group"><div class="ios-hd">${icon("swap-horizontal", 15)}${esc(s.tools_title)}</div>
       <div class="ios-row"><div class="acts">
         <button type="button" class="btn sm" data-a="spec_refresh" data-did="${esc(dev.did)}" ${specBusy ? "disabled" : ""}>${icon("refresh", 15, specBusy ? "spin" : "")}${esc(s.spec_refresh)}</button>
@@ -1385,12 +1469,22 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     const tileHtml = (e) => {
       const ss = entState(panel, e), sa = ss.attributes || {};
       const rawVal = ss.state !== "unknown" && ss.state !== "unavailable" ? ss.state : (e.cur_val != null ? String(e.cur_val) : ss.state);
-      const lbl = cleanEntName(e, isZh);
+      const lbl = cleanEntName(e, isZh, dev.name);
       const faultPill = isFaultEnt(e) ? renderFaultPill(rawVal, isZh, esc) : "";
       if (faultPill) {
         return `<div class="bento-tile">
         <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
         <div class="bento-val">${faultPill}</div>
+      </div>`;
+      }
+      if (e.platform === "event" || isIsoTimestamp(rawVal)) {
+        const valid = hasValState(rawVal);
+        const evTxt = valid ? (fmtEventTime(rawVal, isZh) || fmtState(rawVal, isZh)) : (fmtState(rawVal, isZh) || "–");
+        const fullTitle = valid ? fmtLocalFullTime(rawVal) : "";
+        const evBadge = valid && sa.event_type ? `<span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(fmtEventType(sa.event_type, isZh))}</span>` : "";
+        return `<div class="bento-tile">
+        <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
+        <div class="bento-val"><span style="font-size:15px;font-weight:600;line-height:1.3"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>${evBadge}</div>
       </div>`;
       }
       const isFan = /fan|wind|风速|风量|风档/i.test(`${e.key || ""} ${e.name || ""}`);
@@ -1406,14 +1500,28 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       const rawVal = hasValState(ss.state) ? ss.state : (e.cur_val != null ? String(e.cur_val) : ss.state);
       const unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
       const faultPill = isFaultEnt(e) ? renderFaultPill(rawVal, isZh, esc) : "";
-      const rightVal = faultPill || `<span class="dev-val num">${esc(fmtState(rawVal, isZh))}${unit ? ` ${esc(unit)}` : ""}</span>`;
-      return `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon(entIcon(e), 16)}</div><div class="ios-info"><b title="${esc(e.name)}">${esc(cleanEntName(e, isZh))}</b></div>${rightVal}${haInfoBtn(e, esc, icon, s)}</div></div>`;
+      let rightVal = "";
+      if (faultPill) {
+        rightVal = faultPill;
+      } else if (e.platform === "event" || isIsoTimestamp(rawVal)) {
+        const valid = hasValState(rawVal);
+        const evTxt = valid ? (fmtEventTime(rawVal, isZh) || fmtState(rawVal, isZh)) : (fmtState(rawVal, isZh) || "–");
+        const fullTitle = valid ? fmtLocalFullTime(rawVal) : "";
+        const evBadge = valid && sa.event_type ? `<span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(fmtEventType(sa.event_type, isZh))}</span>` : "";
+        rightVal = `${evBadge}<span class="dev-val num" style="font-size:15px;font-weight:600;line-height:1.3"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>`;
+      } else {
+        rightVal = `<span class="dev-val num">${esc(fmtState(rawVal, isZh))}${unit ? ` ${esc(unit)}` : ""}</span>`;
+      }
+      return `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon(entIcon(e), 16)}</div><div class="ios-info"><b title="${esc(e.name)}">${esc(cleanEntName(e, isZh, dev.name))}</b></div>${rightVal}${haInfoBtn(e, esc, icon, s)}</div></div>`;
     };
     const sensGrid = sensActive.length ? `<div class="bento-grid">${sensActive.map(tileHtml).join("")}</div>` : "";
     const diagGroup = diagActive.length ? `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.diag_title)}</div>${diagActive.map(diagRow).join("")}</div>` : "";
     const disSensList = [...sensDisabled, ...diagDisabled];
     const sensFold = disabledFold(disSensList, "information-outline", diagRow);
-    activeBody = sensGrid || diagGroup || sensFold ? `${sensGrid}${diagGroup}${sensFold}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>`;
+    const quickActs = !hasControls
+      ? `<div class="acts" style="margin-top:12px">${cfgEnts.length + dispCount > 0 ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="settings">${icon("cog-outline", 14)}${esc(s.tab_settings)} (${cfgEnts.length + dispCount})</button>` : ""}<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="link">${icon("home-import-outline", 14)}${esc(s.general_title)}</button></div>`
+      : "";
+    activeBody = sensGrid || diagGroup || sensFold ? `${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
   } else {
     const roomsList = (panel && panel._s && panel._s.rooms) || [];
     const genGroup = `<div class="ios-group"><div class="ios-hd">${icon("home-import-outline", 15)}${esc(s.general_title)}</div>

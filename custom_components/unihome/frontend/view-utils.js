@@ -68,6 +68,45 @@ export function fmtTs(ts, neverLabel = "–", opts = { hour12: false }) {
   return isNaN(d) ? neverLabel : d.toLocaleString(undefined, opts);
 }
 
+const ISO_DT_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+const pad2 = (n) => String(n).padStart(2, "0");
+
+function parseIsoDate(raw) {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!ISO_DT_RE.test(s)) return null;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function fmtEventTime(raw, isZh) {
+  const d = parseIsoDate(raw);
+  if (!d) return "";
+  const diff = (Date.now() - d.getTime()) / 1000;
+  if (diff >= -5 && diff < 60) return isZh ? "刚刚" : "Just now";
+  if (diff >= 60 && diff < 3600) {
+    const m = Math.floor(diff / 60);
+    return isZh ? `${m}分钟前` : `${m}m ago`;
+  }
+  const now = new Date();
+  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return isZh ? `今天 ${hhmm}` : `Today ${hhmm}`;
+  }
+  const mmdd = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hhmm}`;
+  return d.getFullYear() === now.getFullYear() ? mmdd : `${d.getFullYear()}-${mmdd}`;
+}
+
+export function fmtLocalFullTime(raw) {
+  const d = parseIsoDate(raw);
+  if (!d) return "";
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
 export function openMoreInfo(panel, eid) {
   if (eid && panel && typeof panel.dispatchEvent === "function") {
     panel.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: eid }, bubbles: true, composed: true }));

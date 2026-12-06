@@ -59,7 +59,11 @@ Object.assign(el._s, {
 await el._needLang();                         // language is already loaded; no-op
 let cards = 0;
 const realCard = el._devCard;
-el._devCard = function (d) { cards++; return realCard.call(this, d); };
+el._devCard = function (...a) { cards++; return realCard.apply(this, a); };
+if (typeof el._sensPill === "function") {
+  const realSens = el._sensPill;
+  el._sensPill = function (...a) { cards++; return realSens.apply(this, a); };
+}
 
 const ms = (t0) => Number(process.hrtime.bigint() - t0) / 1e6;
 const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];

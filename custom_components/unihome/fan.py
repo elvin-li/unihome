@@ -6,6 +6,7 @@ from typing import Any
 
 from homeassistant.components.fan import FanEntity, FanEntityFeature
 
+from unihome.core.spec import INT_FORMATS
 from unihome.core.values import safe_bool, safe_float
 
 from ._platform_helpers import (
@@ -17,7 +18,6 @@ from .entity import UniHomeEntity, role_ref
 
 _FORWARD_WORDS = ("forward", "fwd", "normal", "clockwise", "cw", "正转", "顺时针")
 _REVERSE_WORDS = ("reverse", "rev", "counter", "anticlockwise", "ccw", "backward", "back", "反转", "逆时针")
-_INT_FORMATS = frozenset({"uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64"})
 
 
 def pct_from_speed(v: Any, lo: int, hi: int, step: int = 1) -> int | None:
@@ -185,7 +185,7 @@ class UniHomeFan(UniHomeEntity, FanEntity):
         fmt = getattr(prop, "format", None)
         if fmt == "string":
             out: Any = want
-        elif fmt in _INT_FORMATS:
+        elif fmt in INT_FORMATS:
             out = 1 if want == "reverse" else 0
         else:
             out = want == "reverse"

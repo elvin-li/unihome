@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 
 const [dir, schemaFile] = process.argv.slice(2);
 const P = await import(pathToFileURL(`${dir}/unihome-panel.js`));
+const Root = await import(pathToFileURL(`${dir}/root-view.js`));
 const { loadAllLangs, LANGS } = await import(pathToFileURL(`${dir}/i18n.js`));
 await loadAllLangs();
 const schema = JSON.parse(readFileSync(schemaFile, "utf8"));
@@ -15,6 +16,7 @@ for (const f of schema) settings[f.key] = f.default;
 const out = {};
 for (const [lang] of LANGS) {
   const el = new P.UniHomePanel();
+  el._mods = { root: Root };
   el._hass = { language: "en", states: {}, connection: conn };
   Object.assign(el._s, { status: { counts: {}, transports: [], cloud: {}, hubs: {} }, hist: {}, settings, schema, draft: {}, logs: [], langPref: lang });
   const html = el._p_settings();

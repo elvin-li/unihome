@@ -5,6 +5,40 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.45] - 2026-12-06
+
+### Added
+- **Haier All-Appliances & Dual-Heater Lock (`profiles.py`, `uss.py`, `haier/transport.py`, `haier_cloud.py`, `stack_adapter.py`)**:
+  - Aligned `LHPA200-1.0HU1` operation modes to real hardware capabilities (`off`, `heat_pump`, `dual_heat`) synced across LAN uSS v2 and Cloud WSS.
+  - Added persisted `dual_heater_lock` ("锁定禁止双源速热") switch with outbound write blocking and a 5s debounced inbound auto-off watchdog.
+  - Extended dynamic MIoT URN synthesis & digital-model mapping across Haier appliance categories (`climate`, electric/gas/heat-pump `water_heater`, `cover`, `washer`, `dryer`, `dishwasher`, `fridge`, `humidifier`/`dehumidifier`, `fan`, `air_purifier`, and `range_hood`).
+- **Energy Privacy Mask (`energy-view.js`)**:
+  - Added a default-ON one-click Privacy Mask toggle (`uh_energy_mask`) hiding masked account tails, utility organization names, card titles (`户号 #1..#N`), and energy statistic entity digit sequences.
+- **Compact Sensor Status Strip & Quick Adjust (`unihome-panel.js`, `device-view.js`)**:
+  - Grouped passive sensor/binary_sensor/event devices into a compact horizontal status strip (`.sens-strip` / `.sens-pill`) with active/alert highlighting, a direct `Settings` gear button, and a persisted `Cards` / `Compact` (`展开卡片` / `精简传感器`) toggle.
+  - Updated pure sensor detail dialogs to open directly on the `Status & Logs` tab with one-click shortcuts to `Function Settings` and `General & Net`.
+- **Local Gateway Device Support (`converters/semantics.py`, `converters/catalog.py`)**:
+  - Expanded Zigbee and BLE device catalog entries and normalized multi-scale battery voltage decoders (`V` / `dV` / `mV`).
+
+### Changed
+- **Flat Uniform Cards & Core Bundle Split (`unihome-panel.js`, `root-view.js`, lazy views)**:
+  - Flattened cards and lazy views to hairline borders and uniform `68px` single-row height using bottom-edge interactive sliders (`.dev-edge`) on dimmable lights & water heaters and single-row inline steppers (`.clim-inline`) on climate cards.
+  - Offloaded secondary pages (`import`, `settings`, `keys`, `cloud`) into `root-view.js`, keeping core `PANEL_FILES` well inside bundle budgets (`148,863 B` raw / `52,081 B` gz9).
+- **Codebase Cleanup & Present-Tense Docs**:
+  - Consolidated duplicated helper utilities across backend/frontend modules and updated comments for clarity and consistency.
+
+### Fixed
+- **`miio_lan` Latency & Push Reliability (`miio_lan/transport.py`, `stack_adapter.py`)**:
+  - Tracked per-device RTT with median (p50) transport aggregation so sleeping appliances do not skew overall LAN latency, and added a single awake follow-up 32-byte probe (`40ms` threshold) inside the already-awake radio window (zero extra Wi-Fi wakeups).
+  - Refreshed `hdr_did`, `dev_stamp`, `stamp_base`, and `last_hello` from valid decrypted replies & uplinks (`HELLO_MAX_AGE = 300s`), isolated slow-UART `rpc_rtt_ms_ewma` for safe adaptive attempt-0 timeouts, implemented 32-byte `ping()`, enabled `max_inflight=2` pipelined chunk reads in HA options, and replaced permanent `sub_unsupported` lockout on transient `miIO.sub` timeouts with a 60s retry cooldown.
+- **Haier uSS v2 Watchdog & Connection Stability (`uss.py`, `haier/transport.py`)**:
+  - Lowered default keepalive interval to `9.0s` with cycle-time compensation and `SO_KEEPALIVE` (`configure_tcp_socket`) to stay ahead of the 17s `INFO_BIZ` hardware watchdog, and added fast `0.2s` silent reconnect on routine transient peer TCP recycles.
+- **Gateway & Entity Throttling (`entity.py`, `shell.py`, `root.py`, `mqtt_bridge.py`, `runtime.py`)**:
+  - Added `0.5s` trailing-edge coalescing for high-frequency numeric sensor state writes while keeping instant writes for controls, binary sensors, events, and availability changes.
+  - Hardened custom Telnet login prompts, duplicate daemon launch guards, and BLE Mesh group `-30013` per-member fallback with empty `template_id` guards, and removed legacy `via_device` shims.
+- **Panel UI Fixes (`device-view.js`, `view-utils.js`, `ecosystems-view.js`)**:
+  - Formatted ISO-8601 BLE event timestamps in `Status & Logs`, removed duplicate water heater card temperature readouts, and matched `sensor` work-status entities for the water heater detail hero.
+
 ## [0.1.44] - 2026-12-06
 
 ### Fixed

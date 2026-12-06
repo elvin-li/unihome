@@ -229,10 +229,12 @@ def test_esphome_bridge_cleans_stale_duplicate_unihome_entities(hass, monkeypatc
 def test_ios_non_modal_sheet_scrim_and_mobile_beauty_css() -> None:
     fe = ROOT / "custom_components" / "unihome" / "frontend"
     panel_js = (fe / "unihome-panel.js").read_text(encoding="utf-8")
+    root_js = (fe / "root-view.js").read_text(encoding="utf-8")
     dev_js = (fe / "device-view.js").read_text(encoding="utf-8")
 
-    # Fixed Lane 4 merge typo: .row:first-of-type only resets border-top, not width:20px
-    assert ".kv-rows .kv:first-child,:is(.row,.set):first-of-type{border-top:0}" in panel_js
+    # .row and .set first-of-type rules reset only border-top, without width:20px bleed
+    assert ".kv-rows .kv:first-child,.row:first-of-type{border-top:0}" in panel_js
+    assert ".set:first-of-type{border-top:0}" in root_js
     assert ".kv-rows .kv:first-child,.row:first-of-type,.set input[type=checkbox]" not in panel_js
 
     # Mobile & desktop clean beautification CSS checks

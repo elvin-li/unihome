@@ -35,6 +35,9 @@ MAX_TTS_BYTES = 10 * 1024 * 1024
 MAX_KEY_LEN = 256
 DEFAULT_SPEECH_TIMEOUT = 30.0
 TTS_FORMATS: tuple[str, ...] = ("mp3", "wav", "opus", "aac", "flac")
+SUPPORTED_LANGUAGES: tuple[str, ...] = (
+    "zh-CN", "zh-Hans", "zh-Hant", "en", "de", "es", "fr", "it", "ja", "nl", "pt", "ru", "tr",
+)
 
 
 class SpeechError(ValueError):

@@ -20,7 +20,9 @@ the API key, a prompt or a model reply beyond the validated plan's short ``reply
 """
 from __future__ import annotations
 
+import functools
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import voluptuous as vol
@@ -84,6 +86,36 @@ def _ai_settings(ai: Any) -> dict[str, Any]:
             "privacy": ai.status()["privacy"]}
 
 
+def _ai_async_cmd(
+    cmd_type: str,
+    schema_fields: dict[Any, Any] | None = None,
+) -> Callable[[Callable[..., Awaitable[dict[str, Any] | None]]], Any]:
+    schema_def: dict[Any, Any] = {vol.Required("type"): cmd_type}
+    if schema_fields:
+        schema_def.update(schema_fields)
+
+    def decorator(fn: Callable[..., Awaitable[dict[str, Any] | None]]) -> Any:
+        @websocket_api.websocket_command(schema_def)
+        @websocket_api.require_admin
+        @websocket_api.async_response
+        @functools.wraps(fn)
+        async def wrapper(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+            ai = _ai(hass, connection, msg)
+            if ai is None:
+                return
+            try:
+                res = await fn(hass, connection, msg, ai)
+            except Exception as e:
+                _fail(connection, msg, e)
+                return
+            if res is not None:
+                connection.send_result(msg["id"], res)
+
+        return wrapper
+
+    return decorator
+
+
 @websocket_api.websocket_command({vol.Required("type"): "unihome/ai_status"})
 @websocket_api.require_admin
 @callback
@@ -128,34 +160,15 @@ def ws_ai_settings_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], _ai_settings(ai))
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/ai_detect"})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ai_detect(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    ai = _ai(hass, connection, msg)
-    if ai is None:
-        return
-    try:
-        found = await ai.async_detect(force=True)
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], {"found": found})
+@_ai_async_cmd("unihome/ai_detect")
+async def ws_ai_detect(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any]:
+    return {"found": await ai.async_detect(force=True)}
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/ai_models"})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ai_models(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    ai = _ai(hass, connection, msg)
-    if ai is None:
-        return
-    try:
-        models = await ai.async_models()
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], {"models": models, "model": ai.endpoint()[1]})
+@_ai_async_cmd("unihome/ai_models")
+async def ws_ai_models(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any]:
+    models = await ai.async_models()
+    return {"models": models, "model": ai.endpoint()[1]}
 
 
 @websocket_api.websocket_command({
@@ -197,60 +210,39 @@ def ws_ai_allow(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], {"allowed": ai.set_allowed(did, allowed)})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/ai_plan",
+@_ai_async_cmd("unihome/ai_plan", {
     vol.Required("text"): str,
     vol.Optional("language"): str,
 })
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ai_plan(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    ai = _ai(hass, connection, msg)
-    if ai is None:
-        return
+async def ws_ai_plan(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
     text = _text(connection, msg)
     if text is None:
-        return
-    try:
-        res = await ai.command(text, lang=_lang(ai, msg), source="panel", dry_run=True)
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], res)
+        return None
+    return await ai.command(text, lang=_lang(ai, msg), source="panel", dry_run=True)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/ai_run",
+@_ai_async_cmd("unihome/ai_run", {
     vol.Required("plan_id"): str,
     vol.Required("confirm"): bool,
     vol.Optional("indices"): [int],
 })
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ai_run(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    ai = _ai(hass, connection, msg)
-    if ai is None:
-        return
+async def ws_ai_run(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
     pid = _ident(connection, msg, "plan_id")
     if pid is None:
-        return
+        return None
     if msg.get("confirm") is not True:
         connection.send_error(msg["id"], "confirm_required", "running a plan needs confirm: true")
-        return
+        return None
     idx = msg.get("indices")
     if idx is not None and (not isinstance(idx, list) or len(idx) > 20
                             or any(type(i) is not int for i in idx)):
         connection.send_error(msg["id"], "invalid_format", "indices must be a list of numbers")
-        return
+        return None
     try:
-        res = await ai.service.confirm(pid, indices=idx)
+        return await ai.service.confirm(pid, indices=idx)
     except KeyError:
         connection.send_error(msg["id"], "not_found", "unknown or expired plan")
-        return
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], res)
+        return None
 
 
 @websocket_api.websocket_command({
@@ -284,26 +276,14 @@ def ws_ai_audit(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], {"audit": ai.executor.audit(limit)})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/ai_undo",
-    vol.Optional("batch"): int,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ai_undo(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    ai = _ai(hass, connection, msg)
-    if ai is None:
-        return
+@_ai_async_cmd("unihome/ai_undo", {vol.Optional("batch"): int})
+async def ws_ai_undo(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
     batch = msg.get("batch")
     if batch is not None and type(batch) is not int:
         connection.send_error(msg["id"], "invalid_format", "batch must be a number")
-        return
-    try:
-        res = await ai.executor.undo(batch)
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], res.to_dict())
+        return None
+    res = await ai.executor.undo(batch)
+    return res.to_dict()
 
 
 @websocket_api.websocket_command({vol.Required("type"): "unihome/ai_stop"})
@@ -325,31 +305,22 @@ def ws_ai_rules(hass: HomeAssistant, connection: Any, msg: dict) -> None:
         connection.send_result(msg["id"], {"rules": ai.book.rows()})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/ai_rule_compile",
+@_ai_async_cmd("unihome/ai_rule_compile", {
     vol.Required("text"): str,
     vol.Optional("language"): str,
 })
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ai_rule_compile(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+async def ws_ai_rule_compile(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
     from unihome.ai.rules import RuleError
 
-    ai = _ai(hass, connection, msg)
-    if ai is None:
-        return
     text = _text(connection, msg)
     if text is None:
-        return
+        return None
     try:
         rule = await ai.compile_rule(text, _lang(ai, msg))
     except RuleError as e:
         connection.send_error(msg["id"], "invalid_rule", str(e)[:200])
-        return
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], {"rule": rule})
+        return None
+    return {"rule": rule}
 
 
 def _rule_cmd(name: str, fn_name: str) -> Any:
@@ -433,49 +404,28 @@ def ws_ai_voice_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     connection.send_result(msg["id"], ai.voice.payload())
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/ai_voice_test",
-    vol.Optional("target"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ai_voice_test(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    ai = _ai(hass, connection, msg)
-    if ai is None:
-        return
+@_ai_async_cmd("unihome/ai_voice_test", {vol.Optional("target"): str})
+async def ws_ai_voice_test(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
     target = msg.get("target")
     if target is not None and (not isinstance(target, str) or not 0 < len(target) <= MAX_ID):
         connection.send_error(msg["id"], "invalid_format", "target must be a saved target id")
-        return
+        return None
     try:
-        res = await ai.voice.test(target)
+        return await ai.voice.test(target)
     except KeyError:
         connection.send_error(msg["id"], "not_found", "unknown target; save the targets first")
-        return
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], res)
+        return None
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/ai_pipeline_create"})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_ai_pipeline_create(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@_ai_async_cmd("unihome/ai_pipeline_create")
+async def ws_ai_pipeline_create(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
     from ..ai.pipeline import PipelineError
 
-    ai = _ai(hass, connection, msg)
-    if ai is None:
-        return
     try:
-        res = await ai.pipeline.create()
+        return await ai.pipeline.create()
     except PipelineError as e:
         connection.send_error(msg["id"], e.code, str(e)[:200])
-        return
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], res)
+        return None
 
 
 AI_COMMANDS = (

@@ -59,12 +59,9 @@ from ..const import DOMAIN
 
 _ESP_BACKUP_RE = re.compile(r"^(.+?)_esphome_backup(?:_\d+)?$")
 _ESP_SUFFIX_RE = re.compile(r"^(.+)_(\d+)$")
-_PAREN_SLUG_RE = re.compile(r"^(.*?)\s*\(([^()]+)\)\s*$")
-_HOST_SUFFIX_RE = re.compile(r"\.(?:local|lan)\.?$", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _NON_HEX_RE = re.compile(r"[^0-9a-f]")
 _SPACE_SEP_RE = re.compile(r"[\s_\-]+")
-_COMPACT_ALNUM_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
 _LEGACY_SUBDEV_TAIL_RE = re.compile(r"@\d+$")
 _UNLOADING_ENTRY_STATES = frozenset({"loaded", "unload_in_progress", "setup_in_progress"})
 
@@ -760,16 +757,19 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
         st = self._raw_state()
         return None if st is None else _finite_float(getattr(st, "target_humidity", None))
 
-    @property
-    def fan_mode(self) -> str | None:
+    def _mode_with_custom(self, custom_attr: str, raw_attr: str, table: Mapping[int, str]) -> str | None:
         st = self._raw_state()
         if st is None:
             return None
-        cf = str(getattr(st, "custom_fan_mode", "") or "").strip()
-        if cf:
-            return cf
-        raw = getattr(st, "fan_mode", None)
-        return _FAN_MODE_INT_TO_STR.get(_esp_int(raw))
+        custom = str(getattr(st, custom_attr, "") or "").strip()
+        if custom:
+            return custom
+        raw = getattr(st, raw_attr, None)
+        return table.get(_esp_int(raw))
+
+    @property
+    def fan_mode(self) -> str | None:
+        return self._mode_with_custom("custom_fan_mode", "fan_mode", _FAN_MODE_INT_TO_STR)
 
     @property
     def swing_mode(self) -> str | None:
@@ -781,14 +781,7 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
 
     @property
     def preset_mode(self) -> str | None:
-        st = self._raw_state()
-        if st is None:
-            return None
-        cp = str(getattr(st, "custom_preset", "") or "").strip()
-        if cp:
-            return cp
-        raw = getattr(st, "preset", None)
-        return _PRESET_INT_TO_STR.get(_esp_int(raw))
+        return self._mode_with_custom("custom_preset", "preset", _PRESET_INT_TO_STR)
 
     def _encode_hvac_mode(self, mode: HVACMode | str) -> Any:
         hm = mode if isinstance(mode, HVACMode) else _CLIMATE_NAME_TO_HVAC.get(str(mode).upper())
@@ -1263,31 +1256,11 @@ def _clean_hex_mac(raw: str) -> str:
 
 
 def _norm_host(raw: Any) -> str:
-    h = str(raw or "").strip().lower().rstrip(".")
-    return _HOST_SUFFIX_RE.sub("", h)
+    return _util.norm_host(raw)
 
 
 def _entry_name_variants(*raws: Any) -> set[str]:
-    out: set[str] = set()
-    for raw in raws:
-        text = str(raw or "").strip()
-        if not text:
-            continue
-        cands = [text]
-        m = _PAREN_SLUG_RE.match(text)
-        if m:
-            if m.group(1).strip():
-                cands.append(m.group(1).strip())
-            if m.group(2).strip():
-                cands.append(m.group(2).strip())
-        for cand in cands:
-            norm = _SPACE_SEP_RE.sub("_", cand.lower()).strip("_")
-            if norm:
-                out.add(norm)
-            compact = _COMPACT_ALNUM_RE.sub("", cand.lower())
-            if compact:
-                out.add(compact)
-    return out
+    return _util.name_variants(*raws, sep="_", include_compact=True)
 
 
 def _entry_state_str(entry: Any) -> str:
@@ -1931,19 +1904,11 @@ class EspHomeHaBridge:
             return False
         return self._schedule_disable_handover(entry, node_id)
 
-    def _has_pending_suffix_reclaim(self, domain: str | None = None) -> bool:
-        hass = getattr(self._rt, "hass", None)
-        if hass is None:
-            return False
-        try:
-            from homeassistant.helpers import entity_registry as er
-
-            ent_reg = er.async_get(hass)
-        except Exception:
-            return False
-        active_official_cids = _active_official_esphome_cids(hass)
+    @staticmethod
+    def _suffixed_esphome_entries(ent_reg: Any, domain: str | None) -> list[tuple[Any, str, str, str]]:
         dom_prefix = f"{domain}." if domain else None
-        for ent_entry in _util.iter_entity_entries(ent_reg):
+        matches: list[tuple[Any, str, str, str]] = []
+        for ent_entry in list(_util.iter_entity_entries(ent_reg)):
             if getattr(ent_entry, "platform", None) != DOMAIN:
                 continue
             uid = str(getattr(ent_entry, "unique_id", "") or "")
@@ -1961,6 +1926,21 @@ class EspHomeHaBridge:
                 eid, base_eid, m_num.group(2), uid_name, getattr(ent_entry, "original_name", None)
             ):
                 continue
+            matches.append((ent_entry, uid, eid, base_eid))
+        return matches
+
+    def _has_pending_suffix_reclaim(self, domain: str | None = None) -> bool:
+        hass = getattr(self._rt, "hass", None)
+        if hass is None:
+            return False
+        try:
+            from homeassistant.helpers import entity_registry as er
+
+            ent_reg = er.async_get(hass)
+        except Exception:
+            return False
+        active_official_cids = _active_official_esphome_cids(hass)
+        for _ent_entry, _uid, _eid, base_eid in self._suffixed_esphome_entries(ent_reg, domain):
             holder = _util.get_entity_entry(ent_reg, base_eid)
             if holder is None:
                 if _is_eid_available(hass, base_eid):
@@ -2241,27 +2221,9 @@ class EspHomeHaBridge:
 
         active_official_cids = _active_official_esphome_cids(hass)
         entry = getattr(self._rt, "entry", None)
-        dom_prefix = f"{domain}." if domain else None
         reclaimed = 0
 
-        for ent_entry in list(_util.iter_entity_entries(ent_reg)):
-            if getattr(ent_entry, "platform", None) != DOMAIN:
-                continue
-            uid = str(getattr(ent_entry, "unique_id", "") or "")
-            if not uid.startswith("esphome:"):
-                continue
-            eid = str(getattr(ent_entry, "entity_id", "") or "")
-            if dom_prefix and not eid.startswith(dom_prefix):
-                continue
-            m_num = _ESP_SUFFIX_RE.match(eid)
-            if not m_num:
-                continue
-            base_eid = m_num.group(1)
-            uid_name = uid.split(":", 3)[-1] if uid.count(":") >= 3 else ""
-            if not _looks_like_collision_suffix(
-                eid, base_eid, m_num.group(2), uid_name, getattr(ent_entry, "original_name", None)
-            ):
-                continue
+        for ent_entry, uid, eid, base_eid in self._suffixed_esphome_entries(ent_reg, domain):
             is_live = any(
                 getattr(m, "unique_id", None) == uid and getattr(m, "hass", None) is not None
                 for node_ents in self._entities_by_node.values()

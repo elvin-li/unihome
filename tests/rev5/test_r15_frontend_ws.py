@@ -188,6 +188,7 @@ globalThis.HTMLElement = class {
 };
 
 const { UniHomePanel } = await import(pathToFileURL(`${feDir}/unihome-panel.js`).href);
+const rootMod = await import(pathToFileURL(`${feDir}/root-view.js`).href);
 const devMod = await import(pathToFileURL(`${feDir}/device-view.js`).href);
 const energyMod = await import(pathToFileURL(`${feDir}/energy-view.js`).href);
 const ecoMod = await import(pathToFileURL(`${feDir}/ecosystems-view.js`).href);
@@ -281,6 +282,7 @@ assert.equal(panel._toastEl.hidden, false);
 assert.equal(panel._mount.innerHTML, prevMountHtml);
 
 panel._mods = {
+  root: rootMod,
   device: {
     handleChange: async () => { throw new Error("boom-ctl"); },
     renderDeviceDialog: () => '<input data-bind="dev.name" value="abc">',

@@ -550,6 +550,7 @@ class HaierCloudWsSession:
         device_ids: list[str],
         *,
         on_attrs: Callable[[str, dict[str, Any]], None] | None = None,
+        on_schema: Callable[[str, list[dict[str, Any]]], None] | None = None,
         on_online: Callable[[str, bool], None] | None = None,
         heartbeat_s: float = 60.0,
     ) -> None:
@@ -562,6 +563,7 @@ class HaierCloudWsSession:
             )
         )
         self._on_attrs = on_attrs
+        self._on_schema = on_schema
         self._on_online = on_online
         self._heartbeat_s = max(5.0, float(heartbeat_s))
         self._stopped = False
@@ -742,6 +744,9 @@ class HaierCloudWsSession:
             for did in self._device_ids:
                 with contextlib.suppress(Exception):
                     raw_attrs = await client.fetch_digital_model(upd, did)
+                    if raw_attrs and self._on_schema is not None:
+                        with contextlib.suppress(Exception):
+                            self._on_schema(did, raw_attrs)
                     self._emit_raw_attrs(did, raw_attrs)
                     if self._on_online is not None and raw_attrs:
                         self._on_online(did, True)

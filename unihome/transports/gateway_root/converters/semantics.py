@@ -112,12 +112,26 @@ def _cube(value: Any) -> dict[str, Any]:
     return {}
 
 
+def _norm_mv(x: float | int) -> float | int:
+    """Normalize volts (1.5..5.0) and decivolts (15..50) to millivolts."""
+    if 1.5 <= x <= 5.0:
+        return round(x * 1000)
+    if 15 <= x <= 50:
+        return round(x * 100)
+    return x
+
+
 def _bat_volt(conv: Conv, value: Any) -> dict[str, Any]:
     v = _num(value)
-    if v is None:
+    if v is None or (isinstance(v, float) and not math.isfinite(v)):
         return {}
-    lo, hi = conv.params.get("min", 2700), conv.params.get("max", 3200)
-    pct = 0 if v <= lo else 100 if v >= hi else int(100.0 * (v - lo) / (hi - lo))
+    v = _norm_mv(v)
+    lo = _norm_mv(conv.params.get("min", 2700))
+    hi = _norm_mv(conv.params.get("max", 3200))
+    if hi <= lo:
+        pct = 0
+    else:
+        pct = 0 if v <= lo else 100 if v >= hi else int(100.0 * (v - lo) / (hi - lo))
     return {"battery_voltage": v, conv.attr: pct}
 
 
@@ -211,11 +225,43 @@ def _lock_action(conv: Conv, value: Any) -> dict[str, Any]:
     return {a: value}
 
 
+def _ble_map(conv: Conv, value: Any) -> dict[str, Any]:
+    m = conv.params.get("map") or {}
+    if value in m:
+        return {conv.attr: m[value]}
+    if isinstance(value, str) and len(value) > 2 and value[:2] in m:
+        return {conv.attr: m[value[:2]]}
+    return {}
+
+
+def _z_ias_zone(conv: Conv, value: Any) -> dict[str, Any]:
+    v = _num(value)
+    if v is not None:
+        return {conv.attr: bool(int(v) & 1)}
+    return {conv.attr: bool(value)} if value is not None else {}
+
+
+def _z_bat_perc(conv: Conv, value: Any) -> dict[str, Any]:
+    v = _num(value)
+    if v is None or (isinstance(v, float) and not math.isfinite(v)):
+        return {}
+    return {conv.attr: max(0, min(100, int(round(v))))}
+
+
+def _z_magnet_bat(conv: Conv, value: Any) -> dict[str, Any]:
+    v = _num(value)
+    if v is None or (isinstance(v, float) and not math.isfinite(v)):
+        return {}
+    if v > 500 or 1.5 <= v <= 5.0:
+        return _bat_volt(conv, v)
+    return {conv.attr: max(0, min(100, int(round(v))))}
+
+
 _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "BoolConv": lambda c, v: {c.attr: bool(v)},
     "ConstConv": lambda c, v: {c.attr: c.params.get("value")},
     "MapConv": lambda c, v: {c.attr: c.params["map"][v]} if v in (c.params.get("map") or {}) else {},
-    "BLEMapConv": lambda c, v: {c.attr: c.params["map"][v]} if v in (c.params.get("map") or {}) else {},
+    "BLEMapConv": _ble_map,
     "MathConv": _math,
     "MaskConv": lambda c, v: {c.attr: bool(int(v) & int(c.params.get("mask", 0)))},
     "BrightnessConv": lambda c, v: {c.attr: v / float(c.params.get("max", 100.0)) * 255.0},
@@ -248,6 +294,15 @@ _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "BLELockAction": _ble_lock_action,
     "BLELockError": lambda c, v: {"action": "error"},
     "BLELockDoorbell": lambda c, v: {"action": "doorbell"},
+    "ZIASZoneConv": _z_ias_zone,
+    "ZLumiMagnetTamperConv": lambda c, v: {c.attr: bool(v)},
+    "ZLumiMagnetBatteryConv": _z_magnet_bat,
+    "ZLumiMagnetDetectionDistanceConv": lambda c, v: {
+        c.attr: {1: "low", 2: "middle", 3: "high"}.get(_num(v), str(v))
+    } if v is not None else {},
+    "ZBatteryPercConv": _z_bat_perc,
+    "ZBatteryVoltConv": _bat_volt,
+    "NotifyConv": lambda c, v: {c.attr: v} if v is not None else {},
 }
 
 
@@ -394,6 +449,8 @@ SENSOR_CLASSES: dict[str, tuple[str | None, str | None, str | None]] = {
     "smoke_density": (None, None, "measurement"),
     "gas_density": (None, None, "measurement"),
     "heart_rate": (None, "bpm", "measurement"),
+    "pm25": ("pm25", "µg/m³", "measurement"),
+    "voc_index": (None, None, "measurement"),
 }
 BINARY_CLASSES: dict[str, tuple[str | None, bool]] = {
     # attr: (device_class, invert)  -- upstream convention: on = open / wet / detected

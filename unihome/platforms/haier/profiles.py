@@ -29,6 +29,22 @@ class HaierAttrSpec:
     int_value: bool = False
 
 
+_CATEGORY_MIOT: dict[str, tuple[str, str, str, str]] = {
+    "water_heater": ("water-heater", "0000A02A", "water-heater", "0000783E"),
+    "climate": ("air-conditioner", "0000A004", "air-conditioner", "00007818"),
+    "cover": ("curtain", "0000A00C", "curtain", "00007810"),
+    "washer": ("washer", "0000A01F", "washer", "00007833"),
+    "dryer": ("dryer", "0000A020", "dryer", "00007834"),
+    "fridge": ("fridge", "0000A00F", "fridge", "00007819"),
+    "humidifier": ("humidifier", "0000A00E", "humidifier", "00007816"),
+    "dehumidifier": ("dehumidifier", "0000A02D", "dehumidifier", "00007841"),
+    "fan": ("fan", "0000A005", "fan", "00007815"),
+    "air_purifier": ("air-purifier", "0000A007", "air-purifier", "0000781D"),
+    "dishwasher": ("dishwasher", "0000A034", "dishwasher", "0000784D"),
+    "range_hood": ("hood", "0000A01B", "hood", "0000782B"),
+}
+
+
 @dataclass(frozen=True, slots=True)
 class HaierProfile:
     """Attribute and action map for a Haier LAN + cloud appliance model."""
@@ -45,7 +61,10 @@ class HaierProfile:
 
     @property
     def urn(self) -> str:
-        return f"urn:miot-spec-v2:device:water-heater:0000A02A:haier-{self.slug}:1"
+        dev_name, dev_code, _, _ = _CATEGORY_MIOT.get(
+            self.category, ("water-heater", "0000A02A", "water-heater", "0000783E")
+        )
+        return f"urn:miot-spec-v2:device:{dev_name}:{dev_code}:haier-{self.slug}:1"
 
 
 LHPA200_PROFILE = HaierProfile(
@@ -58,8 +77,10 @@ LHPA200_PROFILE = HaierProfile(
             "mode",
             "运行模式",
             "select",
-            options=("eco", "smart", "fast_heat", "vacation"),
+            options=("heat_pump", "dual_heat"),
             writable=True,
+            cloud_key="dualHeaterMode",
+            value_map=(("false", "heat_pump"), ("true", "dual_heat")),
         ),
         HaierAttrSpec(
             "target_temp",
@@ -220,6 +241,7 @@ LHPA200_PROFILE = HaierProfile(
             ),
         ),
         HaierAttrSpec("device_time", "当前时间", "time", writable=True, cloud_key="time"),
+        HaierAttrSpec("dual_heater_lock", "锁定禁止双源速热", "switch", writable=True),
     ),
     actions=(("stop_alarm", "停止报警", "stopCurrentAlarm"),),
 )
@@ -229,6 +251,16 @@ HAIER_PROFILES: dict[str, HaierProfile] = {
 }
 
 _SKIP_CLOUD_ATTRS = frozenset({"getAllProperty", "getAllAlarm"})
+_PROGRAM_SELECT_CLOUD_KEYS = frozenset(
+    {"washProg", "partitionWashStatus", "runningMode", "dryCycle"}
+)
+
+
+def register_profile(profile: HaierProfile) -> HaierProfile:
+    """Register *profile* in :data:`HAIER_PROFILES` for model lookup."""
+    if profile.model and profile.model != LHPA200_PROFILE.model:
+        HAIER_PROFILES[profile.model] = profile
+    return profile
 
 
 def decode_cloud_value(spec: HaierAttrSpec, raw: Any) -> Any:
@@ -240,7 +272,14 @@ def decode_cloud_value(spec: HaierAttrSpec, raw: Any) -> Any:
         return bool(b) if b is not None else None
     if spec.value_map:
         sraw = str(raw).strip()
-        return dict(spec.value_map).get(sraw, sraw)
+        vmap = dict(spec.value_map)
+        if sraw in vmap:
+            return vmap[sraw]
+        if {"true", "false"} <= {k.lower() for k in vmap}:
+            b = safe_bool(raw)
+            if b is not None:
+                return vmap.get("true" if b else "false", sraw)
+        return vmap.get(sraw, sraw)
     if spec.platform in ("sensor", "number") and not spec.options:
         fv = safe_float(raw)
         if fv is not None:
@@ -254,8 +293,19 @@ def encode_cloud_value(spec: HaierAttrSpec, value: Any) -> Any:
         return bool(value)
     if spec.value_map:
         sval = str(value).strip()
+        if spec.cloud_key == "dualHeaterMode" and spec.key == "mode":
+            low = sval.lower()
+            if low in ("dual_heat", "fast_heat", "performance", "1", "true"):
+                return True
+            if low in ("heat_pump", "normal", "eco", "smart", "0", "false"):
+                return False
         rev = {lbl: code for code, lbl in spec.value_map}
-        return rev.get(sval, sval)
+        mapped = rev.get(sval, sval)
+        if {"true", "false"} == {k.lower() for k, _ in spec.value_map}:
+            b = safe_bool(mapped)
+            if b is not None:
+                return b
+        return mapped
     if spec.int_value and not isinstance(value, bool):
         fv = safe_float(value)
         if fv is not None:
@@ -272,6 +322,150 @@ def _camel_to_snake(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]+", "_", s1).strip("_").lower()
 
 
+def _detect_category(names: set[str], model: str, title: str) -> str:
+    ml = (model or "").lower()
+    tl = (title or "").lower()
+    if "openDegree" in names or "motorControl" in names or "curtainState" in names:
+        return "cover"
+    if {"washProg", "partitionWashStatus", "spinSpeed", "washTemp"} & names:
+        return "washer"
+    if "dryCycle" in names or "dryLevel" in names or (
+        "dryMode" in names and "targetTemperature" not in names and "operationMode" not in names
+    ):
+        return "dryer"
+    if "dishWashProg" in names or (
+        "runningMode" in names
+        and ("dish" in ml or "洗碗" in tl or "rinseAidStatus" in names or "saltLackStatus" in names)
+    ):
+        return "dishwasher"
+    if "runningMode" in names and "targetTemperature" not in names and "operationMode" not in names:
+        if "dry" in ml or "干衣" in tl or "烘" in tl:
+            return "dryer"
+        if "dish" in ml or "洗碗" in tl:
+            return "dishwasher"
+        return "washer"
+    if {
+        "refrigeratorTemperature",
+        "freezerTemperature",
+        "freshRoomTemperature",
+        "varTempZoneTemperature",
+        "quickCoolMode",
+        "quickFreezeMode",
+        "refrigeratorMode",
+    } & names:
+        return "fridge"
+    if "operationMode" in names and (
+        {"windSpeed", "windSpeedL", "windSpeedR"} & names
+        or ("targetTemperature" in names and "indoorTemperature" in names)
+    ):
+        return "climate"
+    if "targetHumidity" in names or (
+        "humidity" in names and "targetTemperature" not in names and "operationMode" not in names
+    ) or "dehumidMode" in names:
+        return "humidifier"
+    if {"pm25", "indoorPM25", "filterLife", "purifyMode"} & names and "targetTemperature" not in names:
+        return "air_purifier"
+    if "smokeWindSpeed" in names or "hoodLight" in names or (
+        "windSpeed" in names and "lightStatus" in names and "operationMode" not in names
+    ) or "油烟机" in tl or "hood" in ml:
+        return "range_hood"
+    if (
+        {"windSpeed", "fanSpeed"} & names
+        and "targetTemperature" not in names
+        and "operationMode" not in names
+        and "openDegree" not in names
+    ):
+        return "fan"
+    if "outWaterTemp" in names and "targetTemp" in names:
+        return "water_heater"
+    if "targetTemperature" in names and "currentTemperature" in names and "heatingMode" in names:
+        return "water_heater"
+    return "water_heater"
+
+
+def _normalize_ac_mode_label(code: str, desc: str) -> str:
+    d = (desc or "").strip().lower()
+    if any(w in d for w in ("自动", "智能", "auto")):
+        return "auto"
+    if any(w in d for w in ("制冷", "冷风", "cool")):
+        return "cool"
+    if any(w in d for w in ("除湿", "抽湿", "干燥", "dry", "dehumid")):
+        return "dry"
+    if any(w in d for w in ("制热", "暖", "heat", "warm")):
+        return "heat"
+    if any(w in d for w in ("送风", "通风", "吹风", "fan", "wind", "ventilat")):
+        return "fan_only"
+    if any(w in d for w in ("关闭", "关机", "off")):
+        return "off"
+    return (desc or code).strip()
+
+
+def _infer_unit_and_class(
+    ckey: str,
+    desc: str,
+    step_m: Mapping[str, Any],
+) -> tuple[str | None, str | None]:
+    low = ckey.lower()
+    raw_unit = str(step_m.get("unit") or "").strip()
+    if "温度" in desc or (("temp" in low) and "unit" not in low and "mode" not in low):
+        return "°C", "temperature"
+    if "湿度" in desc or "humidity" in low:
+        return "%", "humidity"
+    if low == "opendegree" or "开度" in desc or "position" in low:
+        return "%", None
+    if "电池" in desc or "battery" in low:
+        return "%", "battery"
+    if "转速" in desc or "spinspeed" in low or raw_unit.lower() == "rpm":
+        return "rpm", None
+    if "燃气" in desc or "用气" in desc or "气量" in desc or "gas" in low:
+        if raw_unit in ("m³", "m3", "立方", "方") or ("m³" in desc or "立方" in desc):
+            return "m³", "gas"
+        if ckey.endswith("L") or "升" in desc or raw_unit == "L":
+            return "L", "gas"
+        return "m³", "gas"
+    if (
+        any(w in desc for w in ("用电", "耗电", "电能", "电度数", "节电", "能耗"))
+        or any(w in low for w in ("energy", "powerconsumption", "electricquantity", "electricity"))
+    ):
+        return "kWh", "energy"
+    if "功率" in desc or (
+        "power" in low
+        and "consumption" not in low
+        and "saved" not in low
+        and "onoff" not in low
+        and "status" not in low
+    ):
+        return "W", "power"
+    if (
+        any(w in desc for w in ("水量", "容积", "水箱容量", "升"))
+        or any(w in low for w in ("waterl", "watervolume", "tankcapacity", "hotwater", "usewater"))
+    ):
+        return "L", "volume"
+    if (
+        ckey.endswith(("SS", "Sec"))
+        or "秒" in desc
+        or "second" in low
+        or raw_unit.lower() in ("s", "sec", "seconds")
+    ):
+        return "s", "duration"
+    if (
+        ckey.endswith(("MM", "Min"))
+        or any(w in desc for w in ("分钟", "剩余时间", "时长", "定时", "时间"))
+        or any(w in low for w in ("remaintime", "lefttime", "duration"))
+        or raw_unit.lower() in ("min", "mins", "minute", "minutes")
+    ):
+        return "min", "duration"
+    if ckey.endswith("HH") or "小时" in desc or raw_unit.lower() in ("h", "hr", "hour", "hours"):
+        return "h", "duration"
+    if raw_unit in ("°C", "℃"):
+        return "°C", "temperature"
+    if raw_unit == "%":
+        return "%", None
+    if raw_unit in ("W", "kWh", "L", "m³", "min", "s", "h"):
+        return raw_unit, None
+    return None, None
+
+
 def profile_from_digital_model(
     model: str,
     title: str,
@@ -284,6 +478,13 @@ def profile_from_digital_model(
     actions: list[tuple[str, str, str]] = list(base.actions) if base is not None else []
     known_cloud = {a.cloud_key for a in attrs if a.cloud_key} | {act[2] for act in actions if act[2]}
     known_keys = {a.key for a in attrs} | {act[0] for act in actions}
+
+    raw_names = {
+        str(r.get("name") or "").strip()
+        for r in raw_attrs
+        if isinstance(r, Mapping) and r.get("name")
+    }
+    category = base.category if base is not None else _detect_category(raw_names, model, title)
 
     for raw in raw_attrs:
         if not isinstance(raw, Mapping):
@@ -303,27 +504,34 @@ def profile_from_digital_model(
 
         if vtype == "LIST":
             dlist = [x for x in (vr_map.get("dataList") or ()) if isinstance(x, Mapping)]
-            if (
-                writable
-                and len(dlist) == 1
-                and str(dlist[0].get("data")).lower() in ("true", "false")
-            ):
+            is_bool = len(dlist) in (1, 2) and {
+                str(dlist[i].get("data")).lower() for i in range(len(dlist))
+            } <= {"true", "false"}
+            if writable and is_bool and (len(dlist) == 1 or not readable):
                 actions.append((key, desc, ckey))
                 known_cloud.add(ckey)
                 known_keys.add(key)
                 continue
-            is_bool = len(dlist) == 2 and {
-                str(dlist[0].get("data")).lower(),
-                str(dlist[1].get("data")).lower(),
-            } <= {"true", "false"}
-            if is_bool:
+            if is_bool and len(dlist) == 2:
                 plat = "switch" if writable else "binary_sensor"
                 attrs.append(HaierAttrSpec(key, desc, plat, writable=writable, cloud_key=ckey))
             else:
-                pairs = tuple(
+                raw_pairs = [
                     (str(it.get("data", "")), str(it.get("desc") or it.get("data", "")))
                     for it in dlist
-                )
+                ]
+                if category == "climate" and ckey == "operationMode":
+                    seen_lbl: set[str] = set()
+                    norm_pairs: list[tuple[str, str]] = []
+                    for code, lbl in raw_pairs:
+                        nlbl = _normalize_ac_mode_label(code, lbl)
+                        if nlbl in seen_lbl:
+                            nlbl = f"{nlbl}_{code}"
+                        seen_lbl.add(nlbl)
+                        norm_pairs.append((code, nlbl))
+                    pairs = tuple(norm_pairs)
+                else:
+                    pairs = tuple(raw_pairs)
                 opts = tuple(lbl for _, lbl in pairs)
                 plat = "select" if writable else "sensor"
                 attrs.append(
@@ -331,6 +539,27 @@ def profile_from_digital_model(
                         key, desc, plat, options=opts, writable=writable, cloud_key=ckey, value_map=pairs
                     )
                 )
+                if (
+                    not writable
+                    and readable
+                    and len(pairs) > 1
+                    and (category in ("washer", "dryer", "dishwasher") or ckey in _PROGRAM_SELECT_CLOUD_KEYS)
+                    and ckey in _PROGRAM_SELECT_CLOUD_KEYS
+                ):
+                    sel_key = f"{key}_sel"
+                    if sel_key not in known_keys:
+                        attrs.append(
+                            HaierAttrSpec(
+                                sel_key,
+                                f"{desc}选择",
+                                "select",
+                                options=opts,
+                                writable=True,
+                                cloud_key=ckey,
+                                value_map=pairs,
+                            )
+                        )
+                        known_keys.add(sel_key)
         elif vtype == "STEP":
             step_m = vr_map.get("dataStep") if isinstance(vr_map.get("dataStep"), Mapping) else {}
             mn = safe_float(step_m.get("minValue"))
@@ -338,9 +567,7 @@ def profile_from_digital_model(
             st = safe_float(step_m.get("step")) or 1.0
             dtype = str(step_m.get("dataType") or "").lower()
             is_int = "int" in dtype
-            is_temp = "温度" in desc
-            unit = "°C" if is_temp else None
-            dc = "temperature" if is_temp else None
+            unit, dc = _infer_unit_and_class(ckey, desc, step_m)
             if writable and readable:
                 attrs.append(
                     HaierAttrSpec(
@@ -369,7 +596,7 @@ def profile_from_digital_model(
     return HaierProfile(
         model=model,
         title=title or (base.title if base else model),
-        category=base.category if base else "water_heater",
+        category=category,
         attrs=tuple(attrs),
         actions=tuple(actions),
     )
@@ -402,9 +629,45 @@ def profile_descriptors(model: str) -> list[dict[str, Any]]:
 
 _MIOT_PROP_MAP: dict[str, tuple[str, str]] = {
     "power": ("on", "00000006"),
+    "on": ("on", "00000006"),
+    "on_off_status": ("on", "00000006"),
     "mode": ("mode", "00000008"),
+    "operation_mode": ("mode", "00000008"),
+    "heating_mode": ("mode", "00000008"),
     "target_temp": ("target-temperature", "00000021"),
+    "target_temperature": ("target-temperature", "00000021"),
     "current_temp": ("temperature", "00000020"),
+    "current_temperature": ("temperature", "00000020"),
+    "indoor_temp": ("temperature", "00000020"),
+    "indoor_temperature": ("temperature", "00000020"),
+    "out_water_temp": ("temperature", "00000020"),
+    "outdoor_temperature": ("outdoor-temperature", "00000020"),
+    "fan_level": ("fan-level", "00000016"),
+    "wind_speed": ("fan-level", "00000016"),
+    "wind_speed_l": ("fan-level", "00000016"),
+    "fan_speed": ("fan-level", "00000016"),
+    "speed": ("speed-level", "0000001B"),
+    "swing": ("vertical-swing", "00000032"),
+    "vertical_swing": ("vertical-swing", "00000032"),
+    "wind_direction_vertical": ("vertical-swing", "00000032"),
+    "horizontal_swing": ("horizontal-swing", "00000033"),
+    "wind_direction_horizontal": ("horizontal-swing", "00000033"),
+    "oscillating": ("oscillating", "00000034"),
+    "target_position": ("target-position", "00000041"),
+    "open_degree": ("target-position", "00000041"),
+    "current_position": ("current-position", "0000003A"),
+    "motor_control": ("motor-control", "00000040"),
+    "status": ("status", "00000007"),
+    "work_status": ("status", "00000007"),
+    "left_time": ("left-time", "0000003C"),
+    "remain_time": ("left-time", "0000003C"),
+    "remain_time_mm": ("left-time", "0000003C"),
+    "target_humidity": ("target-humidity", "00000022"),
+    "current_humidity": ("relative-humidity", "00000007"),
+    "relative_humidity": ("relative-humidity", "00000007"),
+    "humidity": ("relative-humidity", "00000007"),
+    "child_lock": ("physical-controls-locked", "0000001D"),
+    "child_lock_status": ("physical-controls-locked", "0000001D"),
     "power_w": ("electric-power", "00000090"),
     "energy_kwh": ("power-consumption", "00000091"),
     "device_time": ("device-time", "0000101F"),
@@ -419,6 +682,11 @@ _UNIT_TO_MIOT: dict[str, str] = {
     "Wh": "wh",
     "kWh": "kwh",
     "L": "L",
+    "m³": "m³",
+    "min": "minutes",
+    "s": "seconds",
+    "h": "hours",
+    "rpm": "rpm",
 }
 
 
@@ -426,11 +694,21 @@ def profile_spec_doc(model_or_profile: str | HaierProfile) -> dict[str, Any]:
     """Synthesize a valid MIoT v2 instance spec document for *model_or_profile*."""
     prof = model_or_profile if isinstance(model_or_profile, HaierProfile) else profile_for(model_or_profile)
     slug = prof.slug
+    _, _, svc_name, svc_code = _CATEGORY_MIOT.get(
+        prof.category, ("water-heater", "0000A02A", "water-heater", "0000783E")
+    )
+    used_prop_names: set[str] = set()
     props: list[dict[str, Any]] = []
     for idx, attr in enumerate(prof.attrs):
         prop_name, prop_code = _MIOT_PROP_MAP.get(
             attr.key, (attr.key.replace("_", "-"), f"{0x00001000 + idx:08X}")
         )
+        if prop_name in used_prop_names:
+            prop_name = attr.key.replace("_", "-")
+            prop_code = f"{0x00001000 + idx:08X}"
+        if attr.platform == "time" and not prop_name.endswith("-time"):
+            prop_name = f"{prop_name}-time"
+        used_prop_names.add(prop_name)
         if attr.platform in ("switch", "binary_sensor"):
             fmt = "bool"
         elif attr.platform in ("select", "time") or (attr.platform == "sensor" and attr.options):
@@ -476,7 +754,7 @@ def profile_spec_doc(model_or_profile: str | HaierProfile) -> dict[str, Any]:
             },
             {
                 "iid": 2,
-                "type": f"urn:miot-spec-v2:service:water-heater:0000783E:haier-{slug}:1",
+                "type": f"urn:miot-spec-v2:service:{svc_name}:{svc_code}:haier-{slug}:1",
                 "description": prof.title,
                 "properties": props,
                 **({"actions": actions} if actions else {}),

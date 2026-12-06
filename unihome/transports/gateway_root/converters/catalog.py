@@ -155,20 +155,155 @@ def _plain(v: Any) -> Any:
     return v
 
 
+def _is_model_token(val: Any) -> bool:
+    return (
+        isinstance(val, str)
+        and "." in val
+        and " " not in val
+        and "/" not in val
+        and not val.startswith(".")
+    )
+
+
+def _supplemental_entries() -> list[dict[str, Any]]:
+    """Extra converter profiles and aliases missing from the base catalog JSON."""
+    return [
+        {
+            "section": "ble",
+            "models": [
+                {
+                    "model": 8179,
+                    "kind": "ble",
+                    "brand": "Xiaomi",
+                    "name": "Toothbrush T501",
+                    "market": "MES608",
+                    "alias": ["xiaomi.toothbrush.t501", "soocare.toothbrush.t501"],
+                },
+            ],
+            "spec": [
+                {"conv": "BaseConv", "attr": "action", "domain": "sensor", "mi": None},
+                {"conv": "BLEByteConv", "attr": "battery", "domain": "sensor", "mi": 4106},
+                {"conv": "BLEByteConv", "attr": "supply", "domain": "sensor", "mi": 4115},
+                {"conv": "BLEToothbrush", "attr": "toothbrush", "domain": None, "mi": 16},
+                {"conv": "BLEToothbrush", "attr": "toothbrush", "domain": None, "mi": 12291},
+            ],
+        },
+        {
+            "section": "mesh",
+            "models": [
+                {
+                    "model": "xiaomi.switch.w2b",
+                    "kind": "mesh",
+                    "brand": "Xiaomi",
+                    "name": "Xiaomi Smart Wall Switch 2B (2 Gang)",
+                    "market": "xiaomi.switch.w2b",
+                    "alias": [],
+                },
+            ],
+            "spec": [
+                {"conv": "BaseConv", "attr": "channel_1", "domain": "switch", "mi": "2.p.1"},
+                {"conv": "BaseConv", "attr": "channel_2", "domain": "switch", "mi": "3.p.1"},
+                {"conv": "BaseConv", "attr": "action", "domain": "sensor", "mi": None, "entity": {"enabled": False}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "4.e.1", "params": {"value": "button_1_single"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "4.e.2", "params": {"value": "button_1_double"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "4.e.3", "params": {"value": "button_1_hold"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "5.e.1", "params": {"value": "button_2_single"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "5.e.2", "params": {"value": "button_2_double"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "5.e.3", "params": {"value": "button_2_hold"}},
+                {"conv": "MapConv", "attr": "switch_mode_1", "domain": "select", "mi": "2.p.2", "params": {"map": {"$map": [[0, "Wired And Wireless"], [1, "Wireless"]]}}},
+                {"conv": "MapConv", "attr": "switch_mode_2", "domain": "select", "mi": "3.p.2", "params": {"map": {"$map": [[0, "Wired And Wireless"], [1, "Wireless"]]}}},
+                {"conv": "BaseConv", "attr": "led", "domain": "switch", "mi": "7.p.1"},
+            ],
+        },
+        {
+            "section": "mesh",
+            "models": [
+                {
+                    "model": "xiaomi.switch.w3",
+                    "kind": "mesh",
+                    "brand": "Xiaomi",
+                    "name": "Xiaomi Smart Wall Switch (3 Gang)",
+                    "market": "xiaomi.switch.w3",
+                    "alias": [],
+                },
+            ],
+            "spec": [
+                {"conv": "BaseConv", "attr": "channel_1", "domain": "switch", "mi": "2.p.1"},
+                {"conv": "BaseConv", "attr": "channel_2", "domain": "switch", "mi": "3.p.1"},
+                {"conv": "BaseConv", "attr": "channel_3", "domain": "switch", "mi": "4.p.1"},
+                {"conv": "BaseConv", "attr": "action", "domain": "sensor", "mi": None, "entity": {"enabled": False}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "5.e.1", "params": {"value": "button_1_single"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "5.e.2", "params": {"value": "button_1_double"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "5.e.3", "params": {"value": "button_1_hold"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "6.e.1", "params": {"value": "button_2_single"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "6.e.2", "params": {"value": "button_2_double"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "6.e.3", "params": {"value": "button_2_hold"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "7.e.1", "params": {"value": "button_3_single"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "7.e.2", "params": {"value": "button_3_double"}},
+                {"conv": "ConstConv", "attr": "action", "domain": None, "mi": "7.e.3", "params": {"value": "button_3_hold"}},
+                {"conv": "BaseConv", "attr": "led", "domain": "switch", "mi": "9.p.1"},
+            ],
+        },
+        {
+            "section": "zigbee_3rd",
+            "models": [
+                {
+                    "model": "VINDSTYRKA",
+                    "kind": "zigbee",
+                    "brand": "IKEA",
+                    "name": "VINDSTYRKA air quality sensor",
+                    "market": "E2112",
+                    "alias": ["ikea.airmonitor.e2112", "E2112", "VINDSTYRKA air quality sensor"],
+                },
+            ],
+            "spec": [
+                {"conv": "MathConv", "attr": "temperature", "domain": "sensor", "mi": "0.1.85", "params": {"round": 1}},
+                {"conv": "MathConv", "attr": "humidity", "domain": "sensor", "mi": "0.2.85", "params": {"round": 1}},
+                {"conv": "MathConv", "attr": "pm25", "domain": "sensor", "mi": "0.3.85", "params": {"min": 0, "max": 1000, "round": 0}},
+                {"conv": "MathConv", "attr": "voc_index", "domain": "sensor", "mi": "0.4.85", "params": {"min": 0, "max": 500, "round": 0}},
+            ],
+        },
+        {
+            "section": "zigbee_3rd",
+            "models": [
+                {
+                    "model": "TRADFRI SHORTCUT Button",
+                    "kind": "zigbee",
+                    "brand": "IKEA",
+                    "name": "TRADFRI shortcut button",
+                    "market": "E1812",
+                    "alias": ["TRADFRI shortcut button", "ikea.remote.e1812", "E1812"],
+                },
+            ],
+            "spec": [
+                {"conv": "ButtonConv", "attr": "button", "domain": None, "mi": "13.1.85"},
+                {"conv": "BatVoltConv", "attr": "battery", "domain": "sensor", "mi": "8.0.2008"},
+            ],
+        },
+    ]
+
+
+_EXTRA_ALIASES: dict[str | int, tuple[str, ...]] = {
+    17768: ("xiaomi.switch.2wpro2",),
+    "lumi.magnet.ac01": ("MCCGQ13LM", "lumi.magnet.agl02", "lumi.magnet.ac02"),
+}
+
+
 class Catalog:
     def __init__(self, doc: dict[str, Any]) -> None:
         self.meta: dict[str, Any] = dict(doc.get("meta") or {})
         self.profiles: list[Profile] = []
         self._by_model: dict[str | int, tuple[Profile, ModelInfo]] = {}
         self._by_alias: dict[str, tuple[Profile, ModelInfo]] = {}
+        self._by_lower: dict[str, tuple[Profile, ModelInfo]] = {}
         self._defaults: dict[str, Profile] = {}
-        for raw in doc.get("devices") or []:
+        for raw in [*(doc.get("devices") or []), *_supplemental_entries()]:
             models = tuple(
                 ModelInfo(m["model"], m.get("kind", ""), m.get("brand"), m.get("name"),
                           m.get("market"), tuple(m.get("alias") or ()))
                 for m in raw.get("models") or []
             )
-            spec = tuple(
+            spec_items = [
                 Conv(
                     c["conv"],
                     c.get("attr") or "",
@@ -178,7 +313,19 @@ class Catalog:
                     _plain(c.get("entity")) if c.get("entity") else {},
                 )
                 for c in raw.get("spec") or []
-            )
+            ]
+            # Backfill missing MIoT addresses on Aqara Door/Window Sensor P1 when ZCL entries lack them.
+            if any(m.model == "lumi.magnet.ac01" for m in models):
+                patched: list[Conv] = []
+                for c in spec_items:
+                    if c.mi is None and c.conv == "ZIASZoneConv" and c.attr == "contact":
+                        patched.append(Conv("MapConv", "contact", "binary_sensor", "2.p.1", {"map": {0: True, 1: False}}, c.entity))
+                    elif c.mi is None and c.conv == "ZLumiMagnetBatteryConv" and c.attr == "battery":
+                        patched.append(Conv("BatVoltConv", "battery", "sensor", "3.p.2", c.params, c.entity))
+                    else:
+                        patched.append(c)
+                spec_items = patched
+            spec = tuple(spec_items)
             p = Profile(raw.get("section", ""), models, spec, raw.get("ttl"), raw.get("support"),
                         raw.get("default"))
             self.profiles.append(p)
@@ -186,8 +333,18 @@ class Catalog:
                 self._defaults.setdefault(p.default, p)
             for mi in models:
                 self._by_model.setdefault(mi.model, (p, mi))
+                if isinstance(mi.model, str):
+                    self._by_lower.setdefault(mi.model.lower(), (p, mi))
                 for a in mi.alias:
                     self._by_alias.setdefault(a, (p, mi))
+                    self._by_lower.setdefault(a.lower(), (p, mi))
+                if _is_model_token(mi.market):
+                    assert isinstance(mi.market, str)
+                    self._by_alias.setdefault(mi.market, (p, mi))
+                    self._by_lower.setdefault(mi.market.lower(), (p, mi))
+                for extra_a in _EXTRA_ALIASES.get(mi.model, ()):
+                    self._by_alias.setdefault(extra_a, (p, mi))
+                    self._by_lower.setdefault(extra_a.lower(), (p, mi))
 
     def __len__(self) -> int:
         return len(self._by_model)
@@ -203,6 +360,8 @@ class Catalog:
                 hit = self._by_model.get(int(model))
             if hit is None:
                 hit = self._by_alias.get(model)
+            if hit is None:
+                hit = self._by_lower.get(model.lower())
             if hit is None and model.startswith(("lumi.", "aqara.")):
                 base = _V_SUFFIX_RE.sub("", model)
                 if base != model:

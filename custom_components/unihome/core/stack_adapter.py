@@ -62,6 +62,44 @@ def central_ssh_known_hosts(config_dir: str | None) -> str:
     return os.path.join(str(config_dir), ".storage", CENTRAL_SSH_KNOWN_HOSTS)
 
 
+def _apply_haier_locks_to_platforms(platforms: dict[str, Any], raw_locks: Any) -> None:
+    if not isinstance(raw_locks, Mapping) or not raw_locks:
+        return
+    haier_plat = platforms.get("haier")
+    if not isinstance(haier_plat, Mapping):
+        return
+    trans = haier_plat.get("transports")
+    if not isinstance(trans, Mapping):
+        return
+    lan_list = trans.get("lan")
+    if not isinstance(lan_list, list):
+        return
+    norm_locks: dict[str, bool] = {}
+    for k, v in raw_locks.items():
+        s = str(k or "").strip()
+        if not s:
+            continue
+        norm_locks[s] = bool(v)
+        norm_locks[s.upper()] = bool(v)
+        norm_locks[s.replace(":", "").replace("-", "").upper()] = bool(v)
+    for dev_opt in lan_list:
+        if not isinstance(dev_opt, dict):
+            continue
+        mac = str(dev_opt.get("mac") or "").strip()
+        mac_u = mac.replace(":", "").replace("-", "").upper()
+        host = str(dev_opt.get("host") or "").strip()
+        did_mac = f"haier:{mac}" if mac else ""
+        did_mac_u = f"haier:{mac_u}" if mac_u else ""
+        did_host = f"haier:{host}" if host else ""
+        for cand in (did_mac, did_mac_u, did_host, mac, mac_u, host):
+            if cand and cand in norm_locks:
+                dev_opt["dual_heater_lock"] = norm_locks[cand]
+                break
+            if cand and cand.upper() in norm_locks:
+                dev_opt["dual_heater_lock"] = norm_locks[cand.upper()]
+                break
+
+
 def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = None) -> dict[str, Any]:
     """HA config-entry options (see const.DEFAULT_OPTIONS) -> ``build_stack`` options."""
     from unihome.stack import DEFAULT_XIAOMIHUB_HOST, DEFAULT_XIAOMIHUB_PORT
@@ -85,6 +123,7 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
     lan = transports.setdefault("miio_lan", {"enabled": None})
     lan_opts = dict(lan.get("options") or {})
     lan_opts["subscribe"] = bool(options.get("lan_subscribe", True))
+    lan_opts.setdefault("max_inflight", 2)
     if options.get("central_client_id"):
         lan_opts["client_id"] = str(options["central_client_id"])
     lan["options"] = lan_opts
@@ -124,6 +163,8 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
     ):
         if f"ble_{k}" in options:
             ble_opts[k] = options[f"ble_{k}"]
+    platforms = platform_options(options)
+    _apply_haier_locks_to_platforms(platforms, options.get("haier_locks"))
     return {
         "transports": transports,
         "xiaomihub": {"host": str(xh.get("host") or DEFAULT_XIAOMIHUB_HOST),
@@ -132,7 +173,7 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
         "central": {"pins": central_pins},
         "ble": ble_opts,
         "router": router_overrides(dict(options)),
-        "platforms": platform_options(options),
+        "platforms": platforms,
     }
 
 
@@ -360,20 +401,36 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
                 aqara_cloud = cand2
 
     def _persist(key: str, value: Any) -> None:
-        if key != "central_pins" or hass is None or entry is None:
+        if hass is None or entry is None:
             return
-        pins_copy = (
-            {str(k): dict(v) for k, v in value.items() if isinstance(v, Mapping)}
-            if isinstance(value, Mapping)
-            else {}
-        )
         rt = getattr(entry, "runtime_data", None)
-        if rt is not None and isinstance(getattr(rt, "applied_options", None), dict):
-            rt.applied_options["central_pins"] = dict(pins_copy)
         cfg = getattr(hass, "config_entries", None)
         upd = getattr(cfg, "async_update_entry", None) if cfg is not None else None
-        if callable(upd):
-            upd(entry, options={**dict(getattr(entry, "options", None) or {}), "central_pins": pins_copy})
+        if key == "central_pins":
+            pins_copy = (
+                {str(k): dict(v) for k, v in value.items() if isinstance(v, Mapping)}
+                if isinstance(value, Mapping)
+                else {}
+            )
+            if rt is not None and isinstance(getattr(rt, "applied_options", None), dict):
+                rt.applied_options["central_pins"] = dict(pins_copy)
+            if callable(upd):
+                upd(entry, options={**dict(getattr(entry, "options", None) or {}), "central_pins": pins_copy})
+        elif key == "haier_locks":
+            existing_opts = dict(getattr(entry, "options", None) or {})
+            raw_cur = existing_opts.get("haier_locks")
+            merged_locks = (
+                {str(k): bool(v) for k, v in raw_cur.items()}
+                if isinstance(raw_cur, Mapping)
+                else {}
+            )
+            if isinstance(value, Mapping):
+                for k, v in value.items():
+                    merged_locks[str(k)] = bool(v)
+            if rt is not None and isinstance(getattr(rt, "applied_options", None), dict):
+                rt.applied_options["haier_locks"] = dict(merged_locks)
+            if callable(upd):
+                upd(entry, options={**existing_opts, "haier_locks": merged_locks})
 
     haier_getter = None
     haier_cloud_ctx = None
