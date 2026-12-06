@@ -21,6 +21,7 @@ _LOG = logging.getLogger(__name__)
 
 # MIoT code used when the cloud answers but leaves a requested prop out.
 CODE_NO_RESULT = -1
+_PERMANENT_PROP_ERRORS = frozenset({-4001, -4004, -4005})
 # MIoT spec profile suffix for BLE Mesh devices (e.g. :0000C801, :0000C802).
 _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _SPLIT_DID_RE = re.compile(r"^(.+)\.s(\d+)$")
@@ -366,9 +367,23 @@ class CloudApi(abc.ABC):
 
     async def prop_get(self, keys: Iterable[PropKey], source: TransportKind) -> list[PropValue]:
         keys = list(keys)
-        out: list[PropValue] = []
-        for i in range(0, len(keys), self.max_batch):
-            chunk = keys[i:i + self.max_batch]
+        non_readable: dict[tuple[str, int, int], int] | None = getattr(self, "_non_readable_props", None)
+        if non_readable is None:
+            non_readable = {}
+            self._non_readable_props = non_readable
+        cached_codes: dict[tuple[str, int, int], int] = {}
+        query_keys: list[PropKey] = []
+        for k in keys:
+            kt = (k.did, k.siid, k.piid)
+            c_err = non_readable.get(kt)
+            if c_err is not None:
+                cached_codes[kt] = c_err
+            else:
+                query_keys.append(k)
+        by_key: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
+        offline_by_key: dict[tuple[str, int, int], int] = {}
+        for i in range(0, len(query_keys), self.max_batch):
+            chunk = query_keys[i:i + self.max_batch]
             params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in chunk]
             try:
                 res = _result(await self._call(self.path_prop_get, {"datasource": 1, "params": params}),
@@ -377,18 +392,22 @@ class CloudApi(abc.ABC):
                 raise
             except DeviceOffline as e:
                 # the cloud reached us and says the device is offline: a per-prop answer
-                out.extend(PropValue(k, None, code=e.code or CODE_NO_RESULT, source=source)
-                           for k in chunk)
+                for k in chunk:
+                    offline_by_key[(k.did, k.siid, k.piid)] = e.code or CODE_NO_RESULT
                 continue
-            by_key = self._parse_prop_rows(res)
+            chunk_by_key = self._parse_prop_rows(res)
             retry_keys = (
                 [
                     k
                     for k in chunk
-                    if (got := by_key.get((k.did, k.siid, k.piid))) is None
-                    or (got[1] != 0 and got[1] not in DEVICE_OFFLINE_CODES)
+                    if (got := chunk_by_key.get((k.did, k.siid, k.piid))) is None
+                    or (
+                        got[1] != 0
+                        and got[1] not in DEVICE_OFFLINE_CODES
+                        and got[1] not in _PERMANENT_PROP_ERRORS
+                    )
                 ]
-                if by_key
+                if chunk_by_key
                 else []
             )
             if retry_keys:
@@ -407,35 +426,47 @@ class CloudApi(abc.ABC):
                     for k in retry_keys:
                         key_tuple = (k.did, k.siid, k.piid)
                         got2 = by_key2.get(key_tuple)
-                        if got2 is not None and (got2[1] == 0 or by_key.get(key_tuple) is None):
-                            by_key[key_tuple] = got2
-            now_wall = time.time()
-            seen_ut: dict[tuple[str, int, int], float] = getattr(self, "_motion_ut", None) or {}
-            self._motion_ut = seen_ut
-            did_models: dict[str, str] = getattr(self, "_did_models", None) or {}
-            for k in chunk:
-                got = by_key.get((k.did, k.siid, k.piid))
-                if got is None:
-                    out.append(PropValue(k, None, code=CODE_NO_RESULT, source=source))
-                else:
-                    val, code, ut = got
-                    # Upstream MIoT-Spec-V2 bug on lumi.sensor_motion.* (ha_xiaomi_home #1167):
-                    # siid=2, piid=1 stays stuck at True forever with a stale updateTime.
-                    # Strictly scope to PIR motion models so door/window sensors (True == closed),
-                    # leak/smoke/gas sensors, mmWave presence, and switches/plugs are never flipped.
-                    if (
-                        k.did.startswith("lumi.")
-                        and k.siid == 2
-                        and k.piid == 1
-                        and val is True
-                        and ut is not None
-                        and is_lumi_motion_model(did_models.get(k.did))
-                    ):
-                        prev_ut = seen_ut.get((k.did, 2, 1))
-                        seen_ut[(k.did, 2, 1)] = ut
-                        if (now_wall - ut) > 90.0 or (prev_ut is not None and ut <= prev_ut and (now_wall - ut) > 5.0):
-                            val = False
-                    out.append(PropValue(k, val, code=code, source=source))
+                        if got2 is not None and (got2[1] == 0 or chunk_by_key.get(key_tuple) is None):
+                            chunk_by_key[key_tuple] = got2
+            for kt, got in chunk_by_key.items():
+                if got[1] in _PERMANENT_PROP_ERRORS and len(non_readable) < 4096:
+                    non_readable[kt] = got[1]
+            by_key.update(chunk_by_key)
+        now_wall = time.time()
+        seen_ut: dict[tuple[str, int, int], float] = getattr(self, "_motion_ut", None) or {}
+        self._motion_ut = seen_ut
+        did_models: dict[str, str] = getattr(self, "_did_models", None) or {}
+        out: list[PropValue] = []
+        for k in keys:
+            kt = (k.did, k.siid, k.piid)
+            if kt in cached_codes:
+                out.append(PropValue(k, None, code=cached_codes[kt], source=source))
+                continue
+            if kt in offline_by_key:
+                out.append(PropValue(k, None, code=offline_by_key[kt], source=source))
+                continue
+            got = by_key.get(kt)
+            if got is None:
+                out.append(PropValue(k, None, code=CODE_NO_RESULT, source=source))
+            else:
+                val, code, ut = got
+                # Upstream MIoT-Spec-V2 bug on lumi.sensor_motion.* (ha_xiaomi_home #1167):
+                # siid=2, piid=1 stays stuck at True forever with a stale updateTime.
+                # Strictly scope to PIR motion models so door/window sensors (True == closed),
+                # leak/smoke/gas sensors, mmWave presence, and switches/plugs are never flipped.
+                if (
+                    k.did.startswith("lumi.")
+                    and k.siid == 2
+                    and k.piid == 1
+                    and val is True
+                    and ut is not None
+                    and is_lumi_motion_model(did_models.get(k.did))
+                ):
+                    prev_ut = seen_ut.get((k.did, 2, 1))
+                    seen_ut[(k.did, 2, 1)] = ut
+                    if (now_wall - ut) > 90.0 or (prev_ut is not None and ut <= prev_ut and (now_wall - ut) > 5.0):
+                        val = False
+                out.append(PropValue(k, val, code=code, source=source))
         return out
 
     async def prop_set(self, values: Iterable[PropValue], source: TransportKind) -> list[PropValue]:
@@ -474,6 +505,10 @@ class CloudApi(abc.ABC):
     path_scenes_list = "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList"
     path_scene_run = "/appgateway/miot/appsceneservice/AppSceneService/RunScene"
     path_statistics = "/v2/user/statistics"
+    path_blemesh_ctl_info = "/v2/blemesh/ctl_info"
+    path_blemesh_dev_ctl_info = "/v2/blemesh/get_dev_mesh_ctl_info"
+    path_blemesh_query_dev = "/v2/blemesh/query_dev"
+    path_blemesh_query_model = "/v2/blemesh/query_model"
 
     def account_uid(self) -> str:
         """Xiaomi user id if the auth style knows it without a request."""
@@ -572,6 +607,56 @@ class CloudApi(abc.ABC):
         res = _result(await self._call(self.path_beaconkey, {"did": did, "pdid": 1}), "beaconkey")
         key = res.get("beaconkey") if isinstance(res, dict) else None
         return str(key) if key else None
+
+    async def blemesh_ctl_info(
+        self,
+        did: str | Iterable[str] | None = None,
+        *,
+        home_id: str = "",
+    ) -> Any:
+        """Fetch BLE Mesh controller / group control metadata via ``/v2/blemesh/ctl_info``."""
+        payload: dict[str, Any] = {}
+        if isinstance(did, str) and did:
+            payload["did"] = did
+        elif did is not None:
+            dids = [str(d) for d in did if d]
+            if dids:
+                payload["dids"] = dids
+        if home_id:
+            payload["home_id"] = str(home_id)
+        return _result(await self._call(self.path_blemesh_ctl_info, payload), "blemesh_ctl_info")
+
+    async def blemesh_query_dev(self, dids: Iterable[str]) -> list[dict[str, Any]]:
+        """Query BLE Mesh device details via ``/v2/blemesh/query_dev``."""
+        res = _result(
+            await self._call(self.path_blemesh_query_dev, {"dids": [str(d) for d in dids if d]}),
+            "blemesh_query_dev",
+        )
+        if isinstance(res, list):
+            return _rows(res)
+        if isinstance(res, dict):
+            for k in ("list", "devs", "devices"):
+                if isinstance(res.get(k), list):
+                    return _rows(res[k])
+        return []
+
+    async def blemesh_query_model(self, models: Iterable[str] | str) -> Any:
+        """Query BLE Mesh model definitions via ``/v2/blemesh/query_model``."""
+        payload = {"model": models} if isinstance(models, str) else {"models": [str(m) for m in models if m]}
+        return _result(await self._call(self.path_blemesh_query_model, payload), "blemesh_query_model")
+
+    async def ble_mesh_keys(self, dids: Iterable[str] = (), *, home_id: str = "") -> Any:
+        """Fetch BLE Mesh provisioning/control keys via ``/v2/blemesh/get_dev_mesh_ctl_info``."""
+        payload: dict[str, Any] = {}
+        did_list = [str(d) for d in dids if d]
+        if did_list:
+            payload["dids"] = did_list
+        if home_id:
+            payload["home_id"] = str(home_id)
+        return _result(
+            await self._call(self.path_blemesh_dev_ctl_info, payload),
+            "ble_mesh_keys",
+        )
 
     async def central_cert(self, csr_pem: bytes) -> str | None:
         """Sign a central-hub client CSR. Only the OAuth API supports it."""

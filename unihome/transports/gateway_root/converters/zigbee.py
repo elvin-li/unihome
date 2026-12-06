@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 from typing import Any
 
 from unihome.core.types import ActionCall, Event, PropKey, PropValue, TransportKind
@@ -112,7 +113,7 @@ def _lumi_items(data: dict) -> list[dict]:
 
 
 def _lumi_convs(prof: _catalog.Profile, res_name: str) -> list[_catalog.Conv]:
-    return [c for c in prof.spec if _sem.effective_mi(c) == res_name]
+    return prof.by_mi(res_name)
 
 
 def _lumi_props(did: str, prof: _catalog.Profile, items: list[dict]) -> list[PropValue]:
@@ -223,6 +224,7 @@ _READ_ONLY_MIOT_MODES = frozenset({
 })
 
 
+@lru_cache(maxsize=256)
 def lumi_miot_prop_map(model: str | None) -> dict[tuple[int, int], tuple[str, str]]:
     """Map MIoT-Spec-V2 ``(siid, piid)`` -> ``(lumi_res_name, codec_mode)`` for ``zigbee_lumi`` devices."""
     prof = _catalog.profile(model) if model else None

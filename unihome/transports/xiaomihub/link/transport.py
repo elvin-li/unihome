@@ -77,6 +77,8 @@ class LinkedXiaomiHubTransport(Transport):
         self._bridge_online: bool | None = None
         self._online: dict[str, bool] = {}   # availability as last published on the outer bus
         self._grace: asyncio.TimerHandle | None = None
+        self._buffering_pushes = False
+        self._early_pushes: list[tuple[int, Any, float]] = []
         self._tasks: list[asyncio.Task] = []
         self._unsub: Any = None
         self._stopping = False
@@ -132,6 +134,8 @@ class LinkedXiaomiHubTransport(Transport):
         if client:
             await client.close()
         self._link_ready.clear()
+        self._buffering_pushes = False
+        self._early_pushes.clear()
         await self._stop_fallback()
         self._online.clear()
         self._known_dids.clear()
@@ -199,7 +203,8 @@ class LinkedXiaomiHubTransport(Transport):
         lc = self.link_cfg
         for ep in self._endpoints():
             client = LinkClient(ep, key=lc.key_bytes, connect_timeout=lc.connect_timeout_s,
-                                keepalive=lc.keepalive_s, on_push=self._on_push)
+                                keepalive=lc.keepalive_s, on_push=self._on_push,
+                                on_ping=self._record_rtt)
             try:
                 await client.connect()
             except LinkAuthError as exc:
@@ -207,15 +212,21 @@ class LinkedXiaomiHubTransport(Transport):
                 continue
             except LinkError:
                 continue
+            self._early_pushes.clear()
+            self._buffering_pushes = True
             try:
                 snap = await client.request(C.SUB, None, lc.request_timeout_s)
                 # A malformed snapshot fails the attempt cleanly without aborting the retry loop.
                 self._apply_snapshot(snap)
             except LinkError as exc:
+                self._buffering_pushes = False
+                self._early_pushes.clear()
                 self._note_error(f"link subscribe: {type(exc).__name__}")
                 await client.close()
                 continue
             except BaseException:            # cancelled: nothing else holds this client
+                self._buffering_pushes = False
+                self._early_pushes.clear()
                 await finish_cleanup(client.close())
                 raise
             self._client = client
@@ -270,6 +281,11 @@ class LinkedXiaomiHubTransport(Transport):
             if not self._is_excluded(did):
                 self.bus.publish(busmod.PROP, PropValue(PropKey(did, siid, piid), val, 0, ts, self.kind))
         self._retire_missing()
+        self._buffering_pushes = False
+        if self._early_pushes:
+            early, self._early_pushes = self._early_pushes, []
+            for ftype, body, ts in early:
+                self._dispatch_push(ftype, body, ts)
 
     def _retire_missing(self) -> None:
         """Devices that vanished go offline; ``xh_<hash>`` aliases of known DIDs are just dropped."""
@@ -293,7 +309,7 @@ class LinkedXiaomiHubTransport(Transport):
 
     def _grace_expired(self) -> None:
         self._grace = None
-        if self._active == "link":
+        if self._stopping or self._active == "link":
             return
         fb = self._fallback
         for did, online in list(self._online.items()):
@@ -319,6 +335,9 @@ class LinkedXiaomiHubTransport(Transport):
             if dids_seed:  # teach the fallback the real DIDs the link or Hub already knows
                 fb.register_dids(dids_seed)
             await fb.start()
+            if self._stopping or self._link_ready.is_set() or self._fallback is not fb:
+                await fb.stop()
+                return
             if self._active == "mqtt" and fb.health.connected:
                 self._state = "connected"
                 self.health.connected, self.health.state = True, "connected"
@@ -346,6 +365,8 @@ class LinkedXiaomiHubTransport(Transport):
         return did if P.NODE_ID_RE.fullmatch(did) else P.node_id_for_did(did)
 
     def _is_excluded(self, did: str) -> bool:
+        if not self._excluded:
+            return False
         return did in self._excluded or self._nid_for(did) in self._excluded_nids
 
     # fallback private bus -> outer bus, only while MQTT is the active channel
@@ -393,7 +414,7 @@ class LinkedXiaomiHubTransport(Transport):
         if self._online.get(did) is online:
             return
         self._online[did] = online
-        self.bus.publish(busmod.AVAILABILITY, (did, online, self.kind))
+        self.bus.publish(busmod.AVAILABILITY, busmod.AvailEvent(did, online, self.kind, origin=self))
 
     def _note_error(self, msg: str) -> None:
         mark_error(self, msg)
@@ -452,10 +473,16 @@ class LinkedXiaomiHubTransport(Transport):
 
     def _on_push(self, ftype: int, body: Any) -> None:
         if self._active != "link":
+            if self._buffering_pushes:
+                if len(self._early_pushes) < 1024:
+                    self._early_pushes.append((ftype, body, time.monotonic()))
+                return
             if ftype == C.DEVICES:
                 self._set_devices(body)
             return
-        now = time.monotonic()
+        self._dispatch_push(ftype, body, time.monotonic())
+
+    def _dispatch_push(self, ftype: int, body: Any, now: float) -> None:
         if ftype == C.PROPS and isinstance(body, list):
             for rec in body:
                 if not (isinstance(rec, list) and len(rec) >= 4 and isinstance(rec[1], int)

@@ -11,6 +11,7 @@ capped, and malformed input raises :class:`CodecError` (never anything else).
 """
 from __future__ import annotations
 
+import codecs
 import struct
 from typing import Any
 
@@ -41,7 +42,9 @@ FRAME_NAMES = {
 E_PROTOCOL, E_AUTH, E_VERSION, E_UNKNOWN_TYPE, E_BAD_REQUEST, E_BUSY, E_INTERNAL = 1, 2, 3, 4, 5, 6, 7
 
 _F64 = struct.Struct(">d")
+_utf8_decode = codecs.utf_8_decode
 _EMPTY = object()
+_NONETYPE = type(None)
 
 
 class CodecError(ValueError):
@@ -65,6 +68,9 @@ def enc_uvarint(n: int) -> bytes:
 def _enc_uvarint_into(n: int, out: bytearray) -> None:
     if n < 0:
         raise CodecError("negative uvarint")
+    if n <= 0x7F:
+        out.append(n)
+        return
     while n > 0x7F:
         out.append((n & 0x7F) | 0x80)
         n >>= 7
@@ -72,6 +78,10 @@ def _enc_uvarint_into(n: int, out: bytearray) -> None:
 
 
 def dec_uvarint(buf: bytes | memoryview, pos: int) -> tuple[int, int]:
+    if pos < len(buf):
+        b = buf[pos]
+        if b < 0x80:
+            return b, pos + 1
     n = shift = 0
     while True:
         if pos >= len(buf):
@@ -104,12 +114,82 @@ def encode_value(v: Any) -> bytes:
 def _enc(v: Any, out: bytearray, depth: int) -> None:
     if depth > MAX_DEPTH:
         raise CodecError("value nested too deep")
-    if v is None:
+    tv = type(v)
+    if tv is _NONETYPE:
         out.append(T_NONE)
-    elif v is True:
-        out.append(T_TRUE)
-    elif v is False:
-        out.append(T_FALSE)
+    elif tv is bool:
+        out.append(T_TRUE if v else T_FALSE)
+    elif tv is int:
+        if 0 <= v <= _FIXINT_MAX:
+            out.append(T_FIXINT | v)
+        else:
+            if not -(1 << 63) <= v < (1 << 63):
+                raise CodecError("int out of 64-bit range")
+            out.append(T_INT)
+            zz = (v << 1) if v >= 0 else ((-v) << 1) - 1
+            if zz <= 0x7F:
+                out.append(zz)
+            else:
+                _enc_uvarint_into(zz, out)
+    elif tv is float:
+        out.append(T_FLOAT)
+        out += _F64.pack(v)
+    elif tv is str:
+        raw = v.encode("utf-8")
+        out.append(T_STR)
+        n = len(raw)
+        if n <= 0x7F:
+            out.append(n)
+        else:
+            _enc_uvarint_into(n, out)
+        out += raw
+    elif tv is bytes or tv is bytearray or tv is memoryview:
+        out.append(T_BYTES)
+        n = len(v)
+        if n <= 0x7F:
+            out.append(n)
+        else:
+            _enc_uvarint_into(n, out)
+        out += v
+    elif tv is list or tv is tuple:
+        n = len(v)
+        if n > MAX_ITEMS:
+            raise CodecError("list too long")
+        out.append(T_LIST)
+        if n <= 0x7F:
+            out.append(n)
+        else:
+            _enc_uvarint_into(n, out)
+        next_depth = depth + 1
+        for x in v:
+            _enc(x, out, next_depth)
+    elif tv is dict:
+        n = len(v)
+        if n > MAX_ITEMS:
+            raise CodecError("map too long")
+        out.append(T_MAP)
+        if n <= 0x7F:
+            out.append(n)
+        else:
+            _enc_uvarint_into(n, out)
+        next_depth = depth + 1
+        for k, x in v.items():
+            if type(k) is str:
+                raw_k = k.encode("utf-8")
+                out.append(T_STR)
+                nk = len(raw_k)
+                if nk <= 0x7F:
+                    out.append(nk)
+                else:
+                    _enc_uvarint_into(nk, out)
+                out += raw_k
+            elif isinstance(k, str):
+                _enc(k, out, next_depth)
+            else:
+                raise CodecError("map keys must be str")
+            _enc(x, out, next_depth)
+    elif isinstance(v, bool):
+        out.append(T_TRUE if v else T_FALSE)
     elif isinstance(v, int):
         if 0 <= v <= _FIXINT_MAX:
             out.append(T_FIXINT | v)
@@ -122,7 +202,7 @@ def _enc(v: Any, out: bytearray, depth: int) -> None:
         out.append(T_FLOAT)
         out += _F64.pack(v)
     elif isinstance(v, str):
-        raw = v.encode("utf-8")
+        raw = str(v).encode("utf-8")
         out.append(T_STR)
         _enc_uvarint_into(len(raw), out)
         out += raw
@@ -148,7 +228,7 @@ def _enc(v: Any, out: bytearray, depth: int) -> None:
             _enc(k, out, depth + 1)
             _enc(x, out, depth + 1)
     else:
-        raise CodecError(f"cannot encode {type(v).__name__}")
+        raise CodecError(f"cannot encode {tv.__name__}")
 
 
 def decode_value(buf: bytes | bytearray | memoryview) -> Any:
@@ -181,17 +261,29 @@ def _dec(buf: memoryview, pos: int, depth: int) -> tuple[Any, int]:
         if pos + 8 > len(buf):
             raise CodecError("truncated float")
         return _F64.unpack_from(buf, pos)[0], pos + 8
-    if tag in (T_STR, T_BYTES):
-        n, pos = dec_uvarint(buf, pos)
-        if pos + n > len(buf):
+    if tag == T_STR:
+        if pos < len(buf) and buf[pos] < 0x80:
+            n = buf[pos]
+            pos += 1
+        else:
+            n, pos = dec_uvarint(buf, pos)
+        end = pos + n
+        if end > len(buf):
             raise CodecError("truncated string")
-        raw = bytes(buf[pos:pos + n])
-        if tag == T_BYTES:
-            return raw, pos + n
         try:
-            return raw.decode("utf-8"), pos + n
+            return _utf8_decode(buf[pos:end], "strict", True)[0], end
         except UnicodeDecodeError as exc:
             raise CodecError("invalid utf-8") from exc
+    if tag == T_BYTES:
+        if pos < len(buf) and buf[pos] < 0x80:
+            n = buf[pos]
+            pos += 1
+        else:
+            n, pos = dec_uvarint(buf, pos)
+        end = pos + n
+        if end > len(buf):
+            raise CodecError("truncated string")
+        return bytes(buf[pos:end]), end
     if tag == T_LIST:
         n, pos = dec_uvarint(buf, pos)
         if n > MAX_ITEMS or n > len(buf) - pos:
@@ -219,13 +311,21 @@ def _dec(buf: memoryview, pos: int, depth: int) -> tuple[Any, int]:
 def encode_frame(ftype: int, seq: int = 0, body: Any = _EMPTY) -> bytes:
     if not 0 < ftype < 0x80:
         raise CodecError("bad frame type")
-    inner = bytearray((ftype,))
-    _enc_uvarint_into(seq, inner)
+    # Reserve 1 byte for the common 1-byte frame length varint.
+    buf = bytearray((0, ftype))
+    if 0 <= seq <= 0x7F:
+        buf.append(seq)
+    else:
+        _enc_uvarint_into(seq, buf)
     if body is not _EMPTY:
-        _enc(body, inner, 0)
-    if len(inner) > MAX_FRAME:
+        _enc(body, buf, 0)
+    length = len(buf) - 1
+    if length > MAX_FRAME:
         raise CodecError("frame too large")
-    return enc_uvarint(len(inner)) + inner
+    if length <= 0x7F:
+        buf[0] = length
+        return bytes(buf)
+    return enc_uvarint(length) + memoryview(buf)[1:]
 
 
 def decode_frame_inner(inner: bytes | memoryview) -> tuple[int, int, Any]:
@@ -234,9 +334,13 @@ def decode_frame_inner(inner: bytes | memoryview) -> tuple[int, int, Any]:
         raise CodecError("empty frame")
     ftype = inner[0]
     seq, pos = dec_uvarint(inner, 1)
+    if pos == len(inner):
+        return ftype, seq, None
     mv = inner if isinstance(inner, memoryview) else memoryview(inner)
-    body = None if pos == len(mv) else decode_value(mv[pos:])
-    return ftype, seq, body
+    v, end = _dec(mv, pos, 0)
+    if end != len(mv):
+        raise CodecError("trailing bytes after value")
+    return ftype, seq, v
 
 
 class FrameDecoder:

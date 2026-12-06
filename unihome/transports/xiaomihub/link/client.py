@@ -6,15 +6,19 @@ import contextlib
 import hashlib
 import hmac
 import logging
-import os
 import secrets
-import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from unihome.net.engine import cancel_tasks, configure_tcp_socket, finish_cleanup, safe_close_writer
+from unihome.net.engine import (
+    cancel_tasks,
+    configure_tcp_socket,
+    finish_cleanup,
+    safe_close_writer,
+    unix_socket_present,
+)
 
 from . import codec as C
 
@@ -70,18 +74,23 @@ PushHandler = Callable[[int, Any], None]
 class LinkClient:
     def __init__(self, endpoint: Endpoint, *, key: bytes = b"", client_name: str = "unihome",
                  connect_timeout: float = 1.0, keepalive: float = 15.0,
-                 on_push: PushHandler | None = None) -> None:
+                 write_timeout: float = 5.0,
+                 on_push: PushHandler | None = None,
+                 on_ping: Callable[[float], None] | None = None) -> None:
         self.endpoint = endpoint
         self._key = key
         self._name = client_name
         self._connect_timeout = connect_timeout
         self._keepalive = keepalive
+        self._write_timeout = write_timeout
         self._on_push = on_push
+        self._on_ping = on_ping
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._write_lock = asyncio.Lock()
         self._seq = 0
         self._pending: dict[int, asyncio.Future] = {}
+        self._ping_t0: dict[int, float] = {}
         self._tasks: list[asyncio.Task] = []
         self._last_rx = 0.0
         self.closed = asyncio.Event()
@@ -159,12 +168,19 @@ class LinkClient:
         return self._seq
 
     async def _send(self, frame: bytes) -> None:
+        timed_out = False
         async with self._write_lock:
             w = self._writer
             if w is None or self.closed.is_set():
                 raise LinkError("link not open")
             w.write(frame)
-            await w.drain()
+            try:
+                await asyncio.wait_for(w.drain(), timeout=self._write_timeout)
+            except TimeoutError:
+                timed_out = True
+        if timed_out:
+            await self._abort(LinkError("write timeout"))
+            raise LinkError("write timeout")
 
     async def request(self, ftype: int, body: Any, timeout: float) -> Any:
         if not self.is_open:
@@ -212,6 +228,7 @@ class LinkClient:
             if not fut.done():
                 fut.set_exception(LinkError("link closed"))
         self._pending.clear()
+        self._ping_t0.clear()
         w, self._writer = self._writer, None
         await safe_close_writer(w, timeout=0.5)
         await cancel_tasks(others, exclude_current=True)
@@ -224,6 +241,10 @@ class LinkClient:
                 ftype, seq, body = await C.read_frame(self._reader)
                 self._last_rx = time.monotonic()
                 if ftype in (C.RESULT, C.PONG):
+                    if ftype == C.PONG:
+                        t0 = self._ping_t0.pop(seq, None)
+                        if t0 is not None and self._on_ping is not None:
+                            self._on_ping((time.perf_counter() - t0) * 1000)
                     fut = self._pending.get(seq)
                     if fut is not None and not fut.done():
                         fut.set_result(body)
@@ -242,7 +263,7 @@ class LinkClient:
                 elif self._on_push is not None:
                     try:
                         self._on_push(ftype, body)
-                    except Exception:  # noqa: BLE001 - a bad push must not kill the link
+                    except Exception:  # a bad push must not kill the link
                         _LOG.exception("link push handler failed")
         except asyncio.CancelledError:
             raise
@@ -258,20 +279,26 @@ class LinkClient:
 
     async def _ping_loop(self) -> None:
         half = self._keepalive / 2
+        dead_after = self._keepalive * 1.5
         wait = half
         while True:
             await asyncio.sleep(wait)
             idle = time.monotonic() - self._last_rx
-            if idle > self._keepalive * 2:
+            if idle > dead_after:
                 await self._abort(LinkError("keepalive timeout"))
                 return
             if idle >= half:
+                seq = self._next_seq()
+                if len(self._ping_t0) > 64:
+                    self._ping_t0.clear()
+                self._ping_t0[seq] = time.perf_counter()
                 try:
                     await asyncio.wait_for(
-                        self._send(C.encode_frame(C.PING, self._next_seq())),
+                        self._send(C.encode_frame(C.PING, seq)),
                         timeout=self._keepalive,
                     )
                 except (TimeoutError, LinkError, OSError, RuntimeError):
+                    self._ping_t0.pop(seq, None)
                     if not self.is_open:
                         return
                 wait = half
@@ -287,8 +314,14 @@ def _remote(body: Any, _cls: type | None = None) -> LinkRemoteError:
     return LinkRemoteError(code, msg)
 
 
-def unix_socket_present(path: str) -> bool:
-    try:
-        return stat.S_ISSOCK(os.stat(path).st_mode)
-    except OSError:
-        return False
+__all__ = [
+    "Endpoint",
+    "LinkAuthError",
+    "LinkClient",
+    "LinkError",
+    "LinkRemoteError",
+    "PushHandler",
+    "client_proof",
+    "server_proof",
+    "unix_socket_present",
+]

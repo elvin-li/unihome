@@ -157,14 +157,61 @@ def _ble_math(conv: Conv, value: Any) -> dict[str, Any]:
     return {conv.attr: _round(v, conv.params.get("round"))}
 
 
+_F32_LE = struct.Struct("<f")
+
+_ENABLED_CONFIG_ATTRS = frozenset({
+    "flex_switch",
+    "night_light",
+    "led",
+    "night_mode",
+    "key_mode",
+    "power_on_state",
+    "save_state",
+    "wireless_1",
+    "wireless_2",
+    "sensitivity",
+    "occupancy_timeout",
+    "motor_reverse",
+    "speed_level",
+    "light_on_gradient_time",
+    "light_off_gradient_time",
+    "has_someone_duration",
+    "no_one_duration",
+})
+
+
 def _ble_float(conv: Conv, value: Any) -> dict[str, Any]:
     b = _hexbytes(value)
     if b is None or len(b) != 4:
         return {}
-    f = struct.unpack("<f", b)[0]
+    f = _F32_LE.unpack(b)[0]
     if not math.isfinite(f):
         return {}
     return {conv.attr: _round(f, conv.params.get("round"))}
+
+
+def _ble_temp_humi(_conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if not b or len(b) != 4:
+        return {}
+    return {
+        "temperature": int.from_bytes(b[:2], "little", signed=True) / 10.0,
+        "humidity": int.from_bytes(b[2:], "little") / 10.0,
+    }
+
+
+def _ble_toothbrush(_conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if not b or len(b) < 2:
+        return {}
+    return {"action": "start", "counter": b[1]} if b[0] == 0 else {"action": "finish", "score": b[1]}
+
+
+def _ble_kettle(_conv: Conv, value: Any) -> dict[str, Any]:
+    b = _hexbytes(value)
+    if not b or len(b) < 2:
+        return {}
+    return {"power": bool(b[0]), "state": KETTLE_STATES.get(b[0], UNKNOWN), "temperature": b[1]}
 
 
 def _ble_door(conv: Conv, value: Any) -> dict[str, Any]:
@@ -280,14 +327,9 @@ _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "BLEByteConv": lambda c, v: {c.attr: int(v[:2], 16)} if isinstance(v, str) and len(v) >= 2 else {},
     "BLEMathConv": _ble_math,
     "BLEFloatConv": _ble_float,
-    "BLETempHumi": lambda c, v: (lambda b: {
-        "temperature": int.from_bytes(b[:2], "little", signed=True) / 10.0,
-        "humidity": int.from_bytes(b[2:], "little") / 10.0} if b and len(b) == 4 else {})(_hexbytes(v)),
-    "BLEToothbrush": lambda c, v: (lambda b: ({"action": "start", "counter": b[1]} if b[0] == 0 else
-                                              {"action": "finish", "score": b[1]}) if b and len(b) >= 2
-                                   else {})(_hexbytes(v)),
-    "BLEKettle": lambda c, v: (lambda b: {"power": bool(b[0]), "state": KETTLE_STATES.get(b[0], UNKNOWN),
-                                          "temperature": b[1]} if b and len(b) >= 2 else {})(_hexbytes(v)),
+    "BLETempHumi": _ble_temp_humi,
+    "BLEToothbrush": _ble_toothbrush,
+    "BLEKettle": _ble_kettle,
     "BLEDoor": _ble_door,
     "BLEFinger": _ble_finger,
     "BLELock": _ble_lock,
@@ -510,7 +552,10 @@ def _entity_opts(conv: Conv) -> tuple[dict[str, Any], bool]:
         opts["lazy"] = True
     if e.get("icon"):
         opts["icon"] = e["icon"]
-    return opts, e.get("enabled") is False
+    disabled = (e.get("enabled") is False) and not (
+        conv.attr in _ENABLED_CONFIG_ATTRS and not (conv.domain == "sensor" and conv.attr == "action")
+    )
+    return opts, disabled
 
 
 def action_entity(profile: Profile, key: str = "action") -> EntityDesc | None:

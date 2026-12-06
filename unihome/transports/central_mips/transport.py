@@ -9,7 +9,7 @@ import random
 import statistics
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 from unihome.core import bus as B
@@ -23,7 +23,7 @@ from unihome.core.types import (
     TransportKind,
     is_write_ok,
 )
-from unihome.net.backoff import Backoff, capped_doubling, extended_delay
+from unihome.net.backoff import Backoff, capped_doubling, extended_delay, stable_after
 from unihome.net.engine import cancel_tasks, chunked, finish_cleanup, record_connected
 from unihome.transports._common import normalize_excluded
 from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
@@ -43,7 +43,7 @@ from .certs import (
 )
 from .mqtt import MqttClient, MqttError
 from .renew import cert_not_after
-from .ssh_bridge import CentralSshBridge, CentralSshConfig, CentralSshError
+from .ssh_bridge import CentralSshBridge, CentralSshConfig, CentralSshError, probe_central_ssh
 
 _LOG = logging.getLogger(__name__)
 
@@ -78,8 +78,11 @@ class CentralMipsConfig:
     discover_timeout: float = 2.0
     rediscover_interval: float = 30.0
     cert_check_interval: float = 300.0  # while connected: pick up a renewed cert this often
+    ssh_upgrade_interval: float = 60.0  # background SSH fast-link upgrade probe while on mTLS
     devlist_timeout: float | None = None
     ssh: dict[str, Any] | None = None   # optional CentralSshConfig dict for SSH fast-link
+    hubs: list[dict[str, Any]] = field(default_factory=list)
+    _hubs_seeded: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> CentralMipsConfig:
@@ -141,7 +144,7 @@ class CentralMipsTransport(Transport):
         self._did_locks: dict[str, asyncio.Lock] = {}
         self._pending: dict[int, asyncio.Future] = {}
         self._inflight = asyncio.Semaphore(16)
-        self._read_inflight = asyncio.Semaphore(3)
+        self._read_inflight = asyncio.Semaphore(12)
         self._last_op_rtt_ms: dict[str, float] = {}
         self._rtt_seed = False
         self._deferred_devices: tuple[dict[str, DeviceInfo], dict[str, DeviceInfo]] | None = None
@@ -159,6 +162,17 @@ class CentralMipsTransport(Transport):
         self.idle_hub: bool = False
         self.endpoint: tuple[str, int] | None = None
         self._last_good_endpoint: tuple[str, int] | None = None
+        self._last_failed_endpoint: tuple[str, int] | None = None
+        self._hubs_seeded: bool = bool(cfg._hubs_seeded)
+        self._hub_pool: list[tuple[str, int]] = []
+        for h in cfg.hubs:
+            if isinstance(h, dict) and h.get("host"):
+                ep = (str(h["host"]), int(h.get("port") or mdns.DEFAULT_PORT))
+                if ep not in self._hub_pool:
+                    self._hub_pool.append(ep)
+        if self._host and (self._host, self._port or mdns.DEFAULT_PORT) not in self._hub_pool and self._hubs_seeded:
+            self._hub_pool.insert(0, (self._host, self._port or mdns.DEFAULT_PORT))
+        self._connected_at: float = 0.0
         if self._host:
             self.health.instance_id = f"{self._host}:{self._port or 18883}"
         elif cfg.ssh and cfg.ssh.get("host"):
@@ -214,6 +228,7 @@ class CentralMipsTransport(Transport):
             return
         try:
             await self._connect_once()
+            self._connected_at = time.monotonic()
             self._on_connect_success()
         except (TransportError, MqttError, TimeoutError, OSError) as exc:
             self._on_connect_failure("first connect failed", exc)
@@ -233,19 +248,27 @@ class CentralMipsTransport(Transport):
 
     async def _supervise(self) -> None:
         backoff = Backoff(self._rmin, self._rmax, jitter="spread")
+        stable_s = stable_after(self._rmax)
         while not self._stopping:
             if self.connected:
-                if await self._wait_lost_or_cert():
-                    # renewed cert: reconnect at once with the new identity
-                    await self._drop("certificate renewed", publish=False)
+                upgrade = await self._wait_lost_or_cert()
+                if upgrade:
+                    label = "SSH fast-link ready" if upgrade == "ssh" else "certificate renewed"
+                    await self._drop(label, publish=False)
                     self.state = "idle"
                     try:
                         await self._connect_once()
+                        self._connected_at = time.monotonic()
                         self._on_connect_success()
                     except (TransportError, MqttError, TimeoutError, OSError) as exc:
-                        self._on_connect_failure("reconnect with renewed cert failed", exc)
+                        self._on_connect_failure(f"reconnect ({label}) failed", exc)
+                        backoff.failed()
                     continue
-                backoff.reset()
+                session_s = max(0.0, time.monotonic() - self._connected_at) if self._connected_at else 0.0
+                if session_s >= stable_s:
+                    backoff.reset()
+                elif session_s > 0.0:
+                    backoff.failed()
                 continue
             wait_cert = True
             if self.state in ("waiting_certs", "no_hub", "cert_rejected"):
@@ -264,14 +287,38 @@ class CentralMipsTransport(Transport):
                 await asyncio.sleep(wait if wait is not None else self._rmax)
             try:
                 await self._connect_once()
-                backoff.reset()
+                self._connected_at = time.monotonic()
                 self._on_connect_success()
             except (TransportError, MqttError, TimeoutError, OSError) as exc:
                 self._on_connect_failure("reconnect failed", exc)
                 backoff.failed()
 
-    async def _wait_lost_or_cert(self) -> bool:
-        """Wait while connected. True when the provider now has a different cert."""
+    async def _probe_ssh_upgrade(self) -> bool:
+        """Check whether a configured SSH fast-link has become reachable while connected on mTLS."""
+        if not self._ssh_enabled() or self._ssh_bridge is not None:
+            return False
+        ssh_cfg = CentralSshConfig.from_dict(self.config.ssh) if self.config.ssh else None
+        if ssh_cfg is None or not ssh_cfg.host:
+            return False
+        if self._ssh_bridge_factory is not None:
+            bridge = self._ssh_bridge_factory(ssh_cfg)
+            try:
+                await bridge.start()
+                return True
+            except (CentralSshError, TimeoutError, ValueError, OSError):
+                return False
+            finally:
+                with contextlib.suppress(Exception):
+                    await bridge.stop()
+        try:
+            probe = await probe_central_ssh(ssh_cfg)
+            return bool(probe.ssh_ok and probe.recommended_mode)
+        except (CentralSshError, TimeoutError, ValueError, OSError):
+            return False
+
+    async def _wait_lost_or_cert(self) -> str | bool:
+        """Wait while connected. Returns truthy reason when cert changed or SSH fast-link is ready."""
+        last_ssh_probe = time.monotonic()
         while not self._lost.is_set() and not self._stopping:
             lost = asyncio.ensure_future(self._lost.wait())
             poke = asyncio.ensure_future(self._cert_poke.wait())
@@ -279,9 +326,16 @@ class CentralMipsTransport(Transport):
             slot_wait = getattr(self.cert_provider, "wait_changed", None)
             if slot_wait is not None:
                 waiters.add(asyncio.ensure_future(slot_wait(None, since=self._cert_gen)))
+            wait_s = self.config.cert_check_interval
+            can_probe_ssh = (
+                self._ssh_bridge is None
+                and self._ssh_enabled()
+                and self.config.ssh_upgrade_interval > 0
+            )
+            if can_probe_ssh:
+                wait_s = min(wait_s, self.config.ssh_upgrade_interval)
             try:
-                await asyncio.wait(waiters, timeout=self.config.cert_check_interval,
-                                   return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait(waiters, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for w in waiters:
                     w.cancel()
@@ -291,6 +345,10 @@ class CentralMipsTransport(Transport):
                 return False
             if await self._cert_changed():
                 return True
+            if can_probe_ssh and (time.monotonic() - last_ssh_probe) >= self.config.ssh_upgrade_interval:
+                last_ssh_probe = time.monotonic()
+                if await self._probe_ssh_upgrade():
+                    return "ssh"
         return False
 
     async def _cert_changed(self) -> bool:
@@ -317,26 +375,50 @@ class CentralMipsTransport(Transport):
         except Exception:
             _LOG.exception("central_mips: cert provider auth-failure hook failed")
 
+    def _rotate_hub_pool(self, failed_ep: tuple[str, int]) -> None:
+        self._last_failed_endpoint = failed_ep
+        if failed_ep in self._hub_pool and len(self._hub_pool) > 1:
+            self._hub_pool = [ep for ep in self._hub_pool if ep != failed_ep] + [failed_ep]
+
     async def _resolve(self) -> tuple[str, int]:
-        if self._host:
+        if self._host and not self._hubs_seeded:
             return self._host, self._port or mdns.DEFAULT_PORT
+        if (
+            self._hubs_seeded
+            and not self._ever_connected
+            and self._last_failed_endpoint is None
+            and self._hub_pool
+        ):
+            return self._hub_pool[0]
+        services: list[mdns.CentralService] = []
+        discover_exc: Exception | None = None
         try:
             services = await mdns.discover(self._browser, self._discover_timeout)
         except Exception as exc:  # injected browser failure
+            discover_exc = exc
+        hub = mdns.pick_hub(services, uid_mid=self._home_mid, group_id=self.config.group_id) if services else None
+        if hub is not None:
+            cand = (hub.address, self._port or hub.port if self._host and not self._hubs_seeded else hub.port)
+            if cand != self._last_failed_endpoint:
+                self._hub_pool = [cand] + [ep for ep in self._hub_pool if ep != cand]
+                return cand
+        if self._hub_pool:
+            for ep in self._hub_pool:
+                if ep != self._last_failed_endpoint:
+                    return ep
+            return self._hub_pool[0]
+        if discover_exc is not None:
             self.state = "no_hub"
-            raise TransportError(f"mDNS browse failed: {type(exc).__name__}") from exc
-        hub = mdns.pick_hub(services, uid_mid=self._home_mid, group_id=self.config.group_id)
-        if hub is None:
-            if self._ever_connected and self._last_good_endpoint is not None:
-                _LOG.debug(
-                    "central_mips: mDNS returned no hub; keeping last known endpoint %s:%d",
-                    self._last_good_endpoint[0],
-                    self._last_good_endpoint[1],
-                )
-                return self._last_good_endpoint
-            self.state = "no_hub"
-            raise TransportError("no _miot-central._tcp hub found")
-        return hub.address, self._port or hub.port
+            raise TransportError(f"mDNS browse failed: {type(discover_exc).__name__}") from discover_exc
+        if self._ever_connected and self._last_good_endpoint is not None:
+            _LOG.debug(
+                "central_mips: mDNS returned no hub; keeping last known endpoint %s:%d",
+                self._last_good_endpoint[0],
+                self._last_good_endpoint[1],
+            )
+            return self._last_good_endpoint
+        self.state = "no_hub"
+        raise TransportError("no _miot-central._tcp hub found")
 
     async def _connect_once(self) -> None:
         """One connection attempt. Stops any SSH fast-link started here if the attempt
@@ -481,6 +563,8 @@ class CentralMipsTransport(Transport):
         if client is None:
             if self._last_good_endpoint == (host, port):
                 self._last_good_endpoint = None
+            if bridge is None:
+                self._rotate_hub_pool((host, port))
             exc = last_exc or MqttError("connect failed")
             if bridge is not None:
                 await bridge.stop()
@@ -493,7 +577,8 @@ class CentralMipsTransport(Transport):
                 self.state = "idle"
                 self._note_error(str(exc))
             raise TransportError(str(exc)) from exc
-        if bridge is None and (self._host is not None or connected_port != port):
+        self._last_failed_endpoint = None
+        if bridge is None and self._host is not None and not self._hubs_seeded:
             self._port = connected_port
         port = connected_port
         if use_tls and bundle is not None:
@@ -934,6 +1019,7 @@ class CentralMipsTransport(Transport):
             self._check(v.key.did)
 
         rtt_by_did: dict[str, list[float]] = {}
+        batch_rids: set[int] = set()
 
         async def one(v: PropValue) -> PropValue:
             k = v.key
@@ -944,6 +1030,7 @@ class CentralMipsTransport(Transport):
                     P.set_payload(k.did, k.siid, k.piid, v.value, self._next_rpc_id(),
                                   local_bus=self._local_bus),
                     rtt_out=rtt_box,
+                    rid_sink=batch_rids,
                 )
             except TransportError:
                 return PropValue(key=k, value=v.value, code=CODE_TIMEOUT, source=self.kind)
@@ -952,7 +1039,10 @@ class CentralMipsTransport(Transport):
                 rtt_by_did.setdefault(k.did, []).append(rtt_box[0])
             return PropValue(key=k, value=v.value, code=code, source=self.kind)
 
-        out = list(await asyncio.gather(*(one(v) for v in values)))
+        try:
+            out = list(await asyncio.gather(*(one(v) for v in values)))
+        finally:
+            self._drain_stale_pending(batch_rids)
         for did, samples in rtt_by_did.items():
             self._last_op_rtt_ms[did] = statistics.median(samples)
         if out and all(o.code in (-4003, -4004) for o in out):
