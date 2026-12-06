@@ -12,10 +12,16 @@ from types import SimpleNamespace
 from typing import Any
 
 from homeassistant.components import button as ha_button
+from homeassistant.components import climate as ha_climate
+from homeassistant.components import cover as ha_cover
+from homeassistant.components import lock as ha_lock
 from homeassistant.components import number as ha_number
 from homeassistant.components import switch as ha_switch
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.components.button import ButtonEntity
+from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
+from homeassistant.components.cover import ATTR_POSITION, CoverDeviceClass, CoverEntity, CoverEntityFeature
+from homeassistant.components.fan import FanEntity, FanEntityFeature
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
@@ -25,12 +31,15 @@ from homeassistant.components.light import (
     LightEntity,
     LightEntityFeature,
 )
+from homeassistant.components.lock import LockEntity
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.components.select import SelectEntity
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.components.switch import SwitchEntity
+from homeassistant.components.text import TextEntity, TextMode
 from homeassistant.components.update import UpdateDeviceClass, UpdateEntity, UpdateEntityFeature
-from homeassistant.const import EntityCategory
+from homeassistant.components.water_heater import WaterHeaterEntity, WaterHeaterEntityFeature
+from homeassistant.const import ATTR_TEMPERATURE, EntityCategory, STATE_OFF, UnitOfTemperature
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -45,6 +54,7 @@ from unihome.platforms.esphome import (
 )
 
 from . import _util
+from ._platform_helpers import alias_legacy_temperature_props
 from .const import DOMAIN
 
 _ESP_BACKUP_RE = re.compile(r"^(.+?)_esphome_backup(?:_\d+)?$")
@@ -62,12 +72,18 @@ __all__ = [
     "EspHomeHaBridge",
     "UniHomeEspBinarySensor",
     "UniHomeEspButton",
+    "UniHomeEspClimate",
+    "UniHomeEspCover",
+    "UniHomeEspFan",
     "UniHomeEspLight",
+    "UniHomeEspLock",
     "UniHomeEspNumber",
     "UniHomeEspSelect",
     "UniHomeEspSensor",
     "UniHomeEspSwitch",
+    "UniHomeEspText",
     "UniHomeEspUpdate",
+    "UniHomeEspWaterHeater",
     "async_setup_esphome_entities",
     "esphome_kind_for_info",
     "esphome_unique_id",
@@ -85,7 +101,87 @@ _INFO_KIND_MAP: dict[str, tuple[str, str]] = {
     "ButtonInfo": ("button", "button"),
     "LightInfo": ("light", "light"),
     "SelectInfo": ("select", "select"),
+    "ClimateInfo": ("climate", "climate"),
+    "CoverInfo": ("cover", "cover"),
+    "FanInfo": ("fan", "fan"),
+    "LockInfo": ("lock", "lock"),
+    "TextInfo": ("text", "text"),
+    "WaterHeaterInfo": ("water_heater", "water_heater"),
 }
+
+_CLIMATE_INT_TO_HVAC: dict[int, HVACMode] = {
+    0: HVACMode.OFF,
+    1: HVACMode.HEAT_COOL,
+    2: HVACMode.COOL,
+    3: HVACMode.HEAT,
+    4: HVACMode.FAN_ONLY,
+    5: HVACMode.DRY,
+    6: HVACMode.AUTO,
+}
+_CLIMATE_NAME_TO_HVAC: dict[str, HVACMode] = {m.name: m for m in HVACMode}
+_HVAC_TO_CLIMATE_INT: dict[HVACMode, int] = {v: k for k, v in _CLIMATE_INT_TO_HVAC.items()}
+
+_CLIMATE_ACTION_MAP: dict[int | str, str] = {
+    0: "off",
+    "OFF": "off",
+    2: "cooling",
+    "COOLING": "cooling",
+    3: "heating",
+    "HEATING": "heating",
+    4: "idle",
+    "IDLE": "idle",
+    5: "drying",
+    "DRYING": "drying",
+    6: "fan",
+    "FAN": "fan",
+    7: "defrosting",
+    "DEFROSTING": "defrosting",
+}
+
+_FAN_MODE_INT_TO_STR: dict[int, str] = {
+    0: "on",
+    1: "off",
+    2: "auto",
+    3: "low",
+    4: "medium",
+    5: "high",
+    6: "middle",
+    7: "focus",
+    8: "diffuse",
+    9: "quiet",
+}
+_FAN_MODE_STR_TO_INT: dict[str, int] = {v: k for k, v in _FAN_MODE_INT_TO_STR.items()}
+
+_SWING_MODE_INT_TO_STR: dict[int, str] = {
+    0: "off",
+    1: "both",
+    2: "vertical",
+    3: "horizontal",
+}
+_SWING_MODE_STR_TO_INT: dict[str, int] = {v: k for k, v in _SWING_MODE_INT_TO_STR.items()}
+
+_PRESET_INT_TO_STR: dict[int, str] = {
+    0: "none",
+    1: "home",
+    2: "away",
+    3: "boost",
+    4: "comfort",
+    5: "eco",
+    6: "sleep",
+    7: "activity",
+}
+_PRESET_STR_TO_INT: dict[str, int] = {v: k for k, v in _PRESET_INT_TO_STR.items()}
+
+_WH_MODE_INT_TO_STR: dict[int, str] = {
+    0: "off",
+    1: "eco",
+    2: "electric",
+    3: "performance",
+    4: "high_demand",
+    5: "heat_pump",
+    6: "gas",
+}
+_WH_MODE_STR_TO_INT: dict[str, int] = {v: k for k, v in _WH_MODE_INT_TO_STR.items()}
 
 _STATE_CLASS_INT_MAP: dict[int, str] = {
     1: "measurement",
@@ -153,6 +249,44 @@ def _kelvin_to_mireds(kelvin: float | None) -> float | None:
     if not kelvin or kelvin <= 0:
         return None
     return round(1_000_000.0 / float(kelvin), 2)
+
+
+def _finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(f) or math.isinf(f) else f
+
+
+def _ratio_to_pct(val: Any) -> int | None:
+    f = _finite_float(val)
+    if f is None:
+        return None
+    return max(0, min(100, int(round(f * 100.0))))
+
+
+def _esp_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    val = getattr(raw, "value", None)
+    return int(val) if isinstance(val, int) else None
+
+
+def _esp_model_enum(cls_name: str, code: int) -> Any:
+    try:
+        from aioesphomeapi import model as api_model
+
+        cls = getattr(api_model, cls_name, None)
+        if cls is not None:
+            return cls(code)
+    except Exception:
+        pass
+    return code
 
 
 class _UniHomeEspEntity(Entity):
@@ -488,6 +622,544 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
         await self._bridge.manager.send_light(self._node_id, self._key, state=False)
 
 
+class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
+    """Bridged ESPHome climate entity (including custom external_components)."""
+
+    _enable_turn_on_off_backwards_compatibility = False
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        raw_unit = str(getattr(getattr(info, "temperature_unit", None), "name", getattr(info, "temperature_unit", "")) or "")
+        unit = UnitOfTemperature.FAHRENHEIT if "FAHRENHEIT" in raw_unit.upper() or raw_unit == "1" else UnitOfTemperature.CELSIUS
+        self._attr_native_temperature_unit = unit
+
+        min_t = _finite_float(getattr(info, "visual_min_temperature", None))
+        max_t = _finite_float(getattr(info, "visual_max_temperature", None))
+        step_t = _finite_float(getattr(info, "visual_target_temperature_step", None))
+        prec_t = _finite_float(getattr(info, "visual_current_temperature_step", None))
+        if min_t is not None and max_t is not None and max_t > min_t:
+            self._attr_min_temp = min_t
+            self._attr_max_temp = max_t
+        if step_t is not None and step_t > 0:
+            self._attr_target_temperature_step = step_t
+        if prec_t is not None and prec_t > 0:
+            self._attr_precision = prec_t
+
+        modes: list[HVACMode] = []
+        for raw_m in getattr(info, "supported_modes", None) or ():
+            hm = _CLIMATE_INT_TO_HVAC.get(_esp_int(raw_m)) or _CLIMATE_NAME_TO_HVAC.get(
+                str(getattr(raw_m, "name", raw_m) or "").upper()
+            )
+            if hm is not None and hm not in modes:
+                modes.append(hm)
+        if not modes:
+            modes = [HVACMode.OFF, HVACMode.HEAT]
+        self._attr_hvac_modes = modes
+
+        fan_builtin = [
+            _FAN_MODE_INT_TO_STR.get(_esp_int(m)) or str(getattr(m, "name", m) or "").lower()
+            for m in (getattr(info, "supported_fan_modes", None) or ())
+        ]
+        self._builtin_fan_modes = {s for s in fan_builtin if s}
+        self._custom_fan_modes = [
+            str(m) for m in (getattr(info, "supported_custom_fan_modes", None) or ()) if str(m)
+        ]
+        all_fans = list(dict.fromkeys([*(m for m in fan_builtin if m), *self._custom_fan_modes]))
+        self._attr_fan_modes = all_fans or None
+
+        swing_list = [
+            _SWING_MODE_INT_TO_STR.get(_esp_int(m)) or str(getattr(m, "name", m) or "").lower()
+            for m in (getattr(info, "supported_swing_modes", None) or ())
+        ]
+        self._attr_swing_modes = list(dict.fromkeys(s for s in swing_list if s)) or None
+
+        preset_builtin = [
+            _PRESET_INT_TO_STR.get(_esp_int(p)) or str(getattr(p, "name", p) or "").lower()
+            for p in (getattr(info, "supported_presets", None) or ())
+        ]
+        self._builtin_presets = {s for s in preset_builtin if s}
+        self._custom_presets = [
+            str(p) for p in (getattr(info, "supported_custom_presets", None) or ()) if str(p)
+        ]
+        all_presets = list(dict.fromkeys([*(p for p in preset_builtin if p), *self._custom_presets]))
+        self._attr_preset_modes = all_presets or None
+
+        min_h = _finite_float(getattr(info, "visual_min_humidity", None))
+        max_h = _finite_float(getattr(info, "visual_max_humidity", None))
+        if min_h is not None and max_h is not None and max_h > min_h:
+            self._attr_min_humidity = min_h
+            self._attr_max_humidity = max_h
+
+        flags = int(getattr(info, "feature_flags", 0) or 0)
+        two_pt = bool(getattr(info, "supports_two_point_target_temperature", False) or (flags & 2))
+        tgt_hum = bool(getattr(info, "supports_target_humidity", False) or (flags & 16))
+        feat = ClimateEntityFeature.TARGET_TEMPERATURE_RANGE if two_pt else ClimateEntityFeature.TARGET_TEMPERATURE
+        if tgt_hum:
+            feat |= ClimateEntityFeature.TARGET_HUMIDITY
+        if all_fans:
+            feat |= ClimateEntityFeature.FAN_MODE
+        if self._attr_swing_modes:
+            feat |= ClimateEntityFeature.SWING_MODE
+        if all_presets:
+            feat |= ClimateEntityFeature.PRESET_MODE
+        if HVACMode.OFF in modes:
+            feat |= getattr(ClimateEntityFeature, "TURN_OFF", 0)
+        if any(m != HVACMode.OFF for m in modes):
+            feat |= getattr(ClimateEntityFeature, "TURN_ON", 0)
+        self._attr_supported_features = feat
+
+    @property
+    def hvac_mode(self) -> HVACMode | None:
+        st = self._raw_state()
+        if st is None or bool(getattr(st, "missing_state", False)):
+            return None
+        raw = getattr(st, "mode", None)
+        return _CLIMATE_INT_TO_HVAC.get(_esp_int(raw)) or _CLIMATE_NAME_TO_HVAC.get(
+            str(getattr(raw, "name", raw) or "").upper()
+        )
+
+    @property
+    def hvac_action(self) -> Any:
+        st = self._raw_state()
+        if st is None or bool(getattr(st, "missing_state", False)):
+            return None
+        raw = getattr(st, "action", None)
+        mapped = _CLIMATE_ACTION_MAP.get(_esp_int(raw)) or _CLIMATE_ACTION_MAP.get(
+            str(getattr(raw, "name", raw) or "").upper()
+        )
+        if mapped is None:
+            return None
+        act_cls = getattr(ha_climate, "HVACAction", None)
+        return _coerce_enum(act_cls, mapped) or mapped if act_cls is not None else mapped
+
+    @property
+    def native_current_temperature(self) -> float | None:
+        st = self._raw_state()
+        return None if st is None else _finite_float(getattr(st, "current_temperature", None))
+
+    @property
+    def native_target_temperature(self) -> float | None:
+        st = self._raw_state()
+        return None if st is None else _finite_float(getattr(st, "target_temperature", None))
+
+    @property
+    def native_target_temperature_low(self) -> float | None:
+        st = self._raw_state()
+        return None if st is None else _finite_float(getattr(st, "target_temperature_low", None))
+
+    @property
+    def native_target_temperature_high(self) -> float | None:
+        st = self._raw_state()
+        return None if st is None else _finite_float(getattr(st, "target_temperature_high", None))
+
+    @property
+    def current_humidity(self) -> float | None:
+        st = self._raw_state()
+        return None if st is None else _finite_float(getattr(st, "current_humidity", None))
+
+    @property
+    def target_humidity(self) -> float | None:
+        st = self._raw_state()
+        return None if st is None else _finite_float(getattr(st, "target_humidity", None))
+
+    @property
+    def fan_mode(self) -> str | None:
+        st = self._raw_state()
+        if st is None:
+            return None
+        cf = str(getattr(st, "custom_fan_mode", "") or "").strip()
+        if cf:
+            return cf
+        raw = getattr(st, "fan_mode", None)
+        return _FAN_MODE_INT_TO_STR.get(_esp_int(raw))
+
+    @property
+    def swing_mode(self) -> str | None:
+        st = self._raw_state()
+        if st is None:
+            return None
+        raw = getattr(st, "swing_mode", None)
+        return _SWING_MODE_INT_TO_STR.get(_esp_int(raw))
+
+    @property
+    def preset_mode(self) -> str | None:
+        st = self._raw_state()
+        if st is None:
+            return None
+        cp = str(getattr(st, "custom_preset", "") or "").strip()
+        if cp:
+            return cp
+        raw = getattr(st, "preset", None)
+        return _PRESET_INT_TO_STR.get(_esp_int(raw))
+
+    def _encode_hvac_mode(self, mode: HVACMode | str) -> Any:
+        hm = mode if isinstance(mode, HVACMode) else _CLIMATE_NAME_TO_HVAC.get(str(mode).upper())
+        if hm is None:
+            hm = _coerce_enum(HVACMode, str(mode).lower())
+        code = _HVAC_TO_CLIMATE_INT.get(hm, 0)
+        return _esp_model_enum("ClimateMode", code)
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        await self._bridge.manager.send_climate(
+            self._node_id, self._key, mode=self._encode_hvac_mode(hvac_mode)
+        )
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        cmd: dict[str, Any] = {}
+        if kwargs.get("hvac_mode") is not None:
+            cmd["mode"] = self._encode_hvac_mode(kwargs["hvac_mode"])
+        if ATTR_TEMPERATURE in kwargs and kwargs[ATTR_TEMPERATURE] is not None:
+            cmd["target_temperature"] = float(kwargs[ATTR_TEMPERATURE])
+        if kwargs.get("target_temp_low") is not None:
+            cmd["target_temperature_low"] = float(kwargs["target_temp_low"])
+        if kwargs.get("target_temp_high") is not None:
+            cmd["target_temperature_high"] = float(kwargs["target_temp_high"])
+        if cmd:
+            await self._bridge.manager.send_climate(self._node_id, self._key, **cmd)
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        low = str(fan_mode).strip().lower()
+        if low in self._builtin_fan_modes and low in _FAN_MODE_STR_TO_INT:
+            await self._bridge.manager.send_climate(
+                self._node_id, self._key, fan_mode=_esp_model_enum("ClimateFanMode", _FAN_MODE_STR_TO_INT[low])
+            )
+        else:
+            await self._bridge.manager.send_climate(self._node_id, self._key, custom_fan_mode=str(fan_mode))
+
+    async def async_set_swing_mode(self, swing_mode: str) -> None:
+        code = _SWING_MODE_STR_TO_INT.get(str(swing_mode).strip().lower(), 0)
+        await self._bridge.manager.send_climate(
+            self._node_id, self._key, swing_mode=_esp_model_enum("ClimateSwingMode", code)
+        )
+
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        low = str(preset_mode).strip().lower()
+        if low in self._builtin_presets and low in _PRESET_STR_TO_INT:
+            await self._bridge.manager.send_climate(
+                self._node_id, self._key, preset=_esp_model_enum("ClimatePreset", _PRESET_STR_TO_INT[low])
+            )
+        else:
+            await self._bridge.manager.send_climate(self._node_id, self._key, custom_preset=str(preset_mode))
+
+    async def async_set_humidity(self, humidity: int) -> None:
+        await self._bridge.manager.send_climate(self._node_id, self._key, target_humidity=float(humidity))
+
+    async def async_turn_on(self) -> None:
+        for cand in (HVACMode.AUTO, HVACMode.HEAT_COOL, HVACMode.HEAT, HVACMode.COOL):
+            if cand in self._attr_hvac_modes:
+                await self.async_set_hvac_mode(cand)
+                return
+        non_off = [m for m in self._attr_hvac_modes if m != HVACMode.OFF]
+        if non_off:
+            await self.async_set_hvac_mode(non_off[0])
+
+    async def async_turn_off(self) -> None:
+        await self.async_set_hvac_mode(HVACMode.OFF)
+
+
+alias_legacy_temperature_props(UniHomeEspClimate, ClimateEntity)
+
+
+class UniHomeEspCover(_UniHomeEspEntity, CoverEntity):
+    """Bridged ESPHome cover entity."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        self._attr_device_class = _coerce_enum(CoverDeviceClass, getattr(info, "device_class", None))
+        self._attr_assumed_state = bool(getattr(info, "assumed_state", False))
+        feat = CoverEntityFeature.OPEN | CoverEntityFeature.CLOSE
+        if getattr(info, "supports_position", False):
+            feat |= CoverEntityFeature.SET_POSITION
+        if getattr(info, "supports_stop", True):
+            feat |= CoverEntityFeature.STOP
+        if getattr(info, "supports_tilt", False):
+            feat |= getattr(CoverEntityFeature, "SET_TILT_POSITION", 0)
+        self._attr_supported_features = feat
+
+    @property
+    def current_cover_position(self) -> int | None:
+        st = self._raw_state()
+        return None if st is None else _ratio_to_pct(getattr(st, "position", None))
+
+    @property
+    def current_cover_tilt_position(self) -> int | None:
+        st = self._raw_state()
+        return None if st is None else _ratio_to_pct(getattr(st, "tilt", None))
+
+    @property
+    def is_closed(self) -> bool | None:
+        pos = self.current_cover_position
+        return None if pos is None else pos == 0
+
+    @property
+    def is_opening(self) -> bool:
+        st = self._raw_state()
+        return _esp_int(getattr(st, "current_operation", None)) == 1 if st is not None else False
+
+    @property
+    def is_closing(self) -> bool:
+        st = self._raw_state()
+        return _esp_int(getattr(st, "current_operation", None)) == 2 if st is not None else False
+
+    async def async_open_cover(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_cover(self._node_id, self._key, position=1.0)
+
+    async def async_close_cover(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_cover(self._node_id, self._key, position=0.0)
+
+    async def async_stop_cover(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_cover(self._node_id, self._key, stop=True)
+
+    async def async_set_cover_position(self, **kwargs: Any) -> None:
+        pos = _finite_float(kwargs.get(ATTR_POSITION))
+        if pos is not None:
+            await self._bridge.manager.send_cover(
+                self._node_id, self._key, position=max(0.0, min(1.0, pos / 100.0))
+            )
+
+    async def async_set_cover_tilt_position(self, **kwargs: Any) -> None:
+        tilt = _finite_float(kwargs.get(getattr(ha_cover, "ATTR_TILT_POSITION", "tilt_position")))
+        if tilt is not None:
+            await self._bridge.manager.send_cover(
+                self._node_id, self._key, tilt=max(0.0, min(1.0, tilt / 100.0))
+            )
+
+
+class UniHomeEspFan(_UniHomeEspEntity, FanEntity):
+    """Bridged ESPHome fan entity."""
+
+    _enable_turn_on_off_backwards_compatibility = False
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        sc = int(getattr(info, "supported_speed_count", 0) or 0)
+        self._attr_speed_count = max(1, sc) if sc > 0 else 100
+        presets = [str(p) for p in (getattr(info, "supported_preset_modes", None) or ()) if str(p)]
+        self._attr_preset_modes = presets or None
+        feat = getattr(FanEntityFeature, "TURN_ON", 0) | getattr(FanEntityFeature, "TURN_OFF", 0)
+        if getattr(info, "supports_speed", False):
+            feat |= FanEntityFeature.SET_SPEED
+        if getattr(info, "supports_oscillation", False):
+            feat |= FanEntityFeature.OSCILLATE
+        if getattr(info, "supports_direction", False):
+            feat |= FanEntityFeature.DIRECTION
+        if presets:
+            feat |= FanEntityFeature.PRESET_MODE
+        self._attr_supported_features = feat
+
+    @property
+    def is_on(self) -> bool | None:
+        st = self._raw_state()
+        val = getattr(st, "state", None) if st is not None else None
+        return None if val is None else bool(val)
+
+    @property
+    def oscillating(self) -> bool | None:
+        st = self._raw_state()
+        val = getattr(st, "oscillating", None) if st is not None else None
+        return None if val is None else bool(val)
+
+    @property
+    def percentage(self) -> int | None:
+        st = self._raw_state()
+        if st is None:
+            return None
+        if not bool(getattr(st, "state", False)):
+            return 0
+        lvl = _esp_int(getattr(st, "speed_level", None))
+        if lvl is None:
+            return None
+        return max(0, min(100, int(round(lvl * 100.0 / float(self._attr_speed_count)))))
+
+    @property
+    def current_direction(self) -> str | None:
+        st = self._raw_state()
+        if st is None:
+            return None
+        d = _esp_int(getattr(st, "direction", None))
+        return "reverse" if d == 1 else ("forward" if d == 0 else None)
+
+    @property
+    def preset_mode(self) -> str | None:
+        st = self._raw_state()
+        p = str(getattr(st, "preset_mode", "") or "").strip() if st is not None else ""
+        return p or None
+
+    async def async_turn_on(
+        self,
+        percentage: int | None = None,
+        preset_mode: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        cmd: dict[str, Any] = {"state": True}
+        if percentage is not None:
+            if percentage <= 0:
+                await self.async_turn_off()
+                return
+            cmd["speed_level"] = max(1, min(self._attr_speed_count, int(round(percentage * self._attr_speed_count / 100.0))))
+        if preset_mode is not None:
+            cmd["preset_mode"] = str(preset_mode)
+        await self._bridge.manager.send_fan(self._node_id, self._key, **cmd)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_fan(self._node_id, self._key, state=False)
+
+    async def async_set_percentage(self, percentage: int) -> None:
+        await self.async_turn_on(percentage=percentage)
+
+    async def async_oscillate(self, oscillating: bool) -> None:
+        await self._bridge.manager.send_fan(self._node_id, self._key, oscillating=bool(oscillating))
+
+    async def async_set_direction(self, direction: str) -> None:
+        code = 1 if str(direction).lower() == "reverse" else 0
+        await self._bridge.manager.send_fan(
+            self._node_id, self._key, direction=_esp_model_enum("FanDirection", code)
+        )
+
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        await self._bridge.manager.send_fan(self._node_id, self._key, preset_mode=str(preset_mode))
+
+
+class UniHomeEspLock(_UniHomeEspEntity, LockEntity):
+    """Bridged ESPHome lock entity."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        self._attr_assumed_state = bool(getattr(info, "assumed_state", False))
+        cf = str(getattr(info, "code_format", "") or "").strip()
+        if cf:
+            self._attr_code_format = cf
+        lf_cls = getattr(ha_lock, "LockEntityFeature", None)
+        if lf_cls is not None and getattr(info, "supports_open", False):
+            self._attr_supported_features = getattr(lf_cls, "OPEN", 0)
+
+    @property
+    def is_locked(self) -> bool | None:
+        st = self._raw_state()
+        code = _esp_int(getattr(st, "state", None)) if st is not None else None
+        return True if code == 1 else (False if code == 2 else None)
+
+    @property
+    def is_locking(self) -> bool:
+        st = self._raw_state()
+        return _esp_int(getattr(st, "state", None)) == 4 if st is not None else False
+
+    @property
+    def is_unlocking(self) -> bool:
+        st = self._raw_state()
+        return _esp_int(getattr(st, "state", None)) == 5 if st is not None else False
+
+    @property
+    def is_jammed(self) -> bool:
+        st = self._raw_state()
+        return _esp_int(getattr(st, "state", None)) == 3 if st is not None else False
+
+    async def async_lock(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_lock(
+            self._node_id, self._key, _esp_model_enum("LockCommand", 1), code=kwargs.get("code")
+        )
+
+    async def async_unlock(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_lock(
+            self._node_id, self._key, _esp_model_enum("LockCommand", 0), code=kwargs.get("code")
+        )
+
+    async def async_open(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_lock(
+            self._node_id, self._key, _esp_model_enum("LockCommand", 2), code=kwargs.get("code")
+        )
+
+
+class UniHomeEspText(_UniHomeEspEntity, TextEntity):
+    """Bridged ESPHome text entity."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        self._attr_native_min = max(0, int(getattr(info, "min_length", 0) or 0))
+        max_len = int(getattr(info, "max_length", 255) or 255)
+        self._attr_native_max = max(max(1, self._attr_native_min), min(255, max_len))
+        pat = str(getattr(info, "pattern", "") or "").strip()
+        if pat:
+            self._attr_pattern = pat
+        raw_mode = getattr(info, "mode", 0)
+        self._attr_mode = TextMode.PASSWORD if _esp_int(raw_mode) == 1 else TextMode.TEXT
+
+    @property
+    def native_value(self) -> str | None:
+        val = self._valid_state()
+        return None if val is None else str(val)
+
+    async def async_set_value(self, value: str) -> None:
+        await self._bridge.manager.send_text(
+            self._node_id, self._key, str(value)[: self._attr_native_max]
+        )
+
+
+class UniHomeEspWaterHeater(_UniHomeEspEntity, WaterHeaterEntity):
+    """Bridged ESPHome water_heater entity."""
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
+        super().__init__(bridge, node_id, mac, info, esp_kind)
+        self._attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+        min_t = _finite_float(getattr(info, "min_temperature", None))
+        max_t = _finite_float(getattr(info, "max_temperature", None))
+        step_t = _finite_float(getattr(info, "target_temperature_step", None))
+        if min_t is not None and max_t is not None and max_t > min_t:
+            self._attr_min_temp = min_t
+            self._attr_max_temp = max_t
+        if step_t is not None and step_t > 0:
+            self._attr_target_temperature_step = step_t
+        modes = [
+            _WH_MODE_INT_TO_STR.get(_esp_int(m)) or str(getattr(m, "name", m) or "").lower()
+            for m in (getattr(info, "supported_modes", None) or ())
+        ]
+        self._attr_operation_list = list(dict.fromkeys(m for m in modes if m)) or [STATE_OFF, "eco"]
+        feat = WaterHeaterEntityFeature.TARGET_TEMPERATURE | WaterHeaterEntityFeature.OPERATION_MODE
+        if getattr(WaterHeaterEntityFeature, "ON_OFF", 0):
+            feat |= WaterHeaterEntityFeature.ON_OFF
+        self._attr_supported_features = feat
+
+    @property
+    def native_current_temperature(self) -> float | None:
+        st = self._raw_state()
+        return None if st is None else _finite_float(getattr(st, "current_temperature", None))
+
+    @property
+    def native_target_temperature(self) -> float | None:
+        st = self._raw_state()
+        return None if st is None else _finite_float(getattr(st, "target_temperature", None))
+
+    @property
+    def current_operation(self) -> str | None:
+        st = self._raw_state()
+        if st is None:
+            return None
+        code = _esp_int(getattr(st, "mode", None))
+        return _WH_MODE_INT_TO_STR.get(code) if code is not None else None
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        cmd: dict[str, Any] = {}
+        if ATTR_TEMPERATURE in kwargs and kwargs[ATTR_TEMPERATURE] is not None:
+            cmd["target_temperature"] = float(kwargs[ATTR_TEMPERATURE])
+        if kwargs.get("operation_mode") is not None:
+            cmd["mode"] = _WH_MODE_STR_TO_INT.get(str(kwargs["operation_mode"]).lower(), 0)
+        if cmd:
+            await self._bridge.manager.send_water_heater(self._node_id, self._key, **cmd)
+
+    async def async_set_operation_mode(self, operation_mode: str) -> None:
+        code = _WH_MODE_STR_TO_INT.get(str(operation_mode).lower(), 0)
+        await self._bridge.manager.send_water_heater(self._node_id, self._key, mode=code)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_water_heater(self._node_id, self._key, on=True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._bridge.manager.send_water_heater(self._node_id, self._key, on=False)
+
+
+alias_legacy_temperature_props(UniHomeEspWaterHeater, WaterHeaterEntity)
+
+
 class UniHomeEspUpdate(UpdateEntity):
     """Firmware OTA update entity for an ESPHome node."""
 
@@ -574,6 +1246,12 @@ _ENTITY_CLASS_MAP: dict[str, type[_UniHomeEspEntity]] = {
     "button": UniHomeEspButton,
     "light": UniHomeEspLight,
     "select": UniHomeEspSelect,
+    "climate": UniHomeEspClimate,
+    "cover": UniHomeEspCover,
+    "fan": UniHomeEspFan,
+    "lock": UniHomeEspLock,
+    "text": UniHomeEspText,
+    "water_heater": UniHomeEspWaterHeater,
 }
 
 
@@ -845,6 +1523,43 @@ def _next_esphome_backup_id(ent_reg: Any, eid: str) -> str:
         if _util.get_entity_entry(ent_reg, cand) is None:
             return cand
     return f"{base}_{id(eid)}"
+
+
+def _remove_hass_state(hass: Any, entity_id: str) -> None:
+    if not entity_id or hass is None:
+        return
+    states = getattr(hass, "states", None)
+    rm_fn = getattr(states, "async_remove", None) if states is not None else None
+    if callable(rm_fn):
+        with contextlib.suppress(Exception):
+            rm_fn(entity_id)
+
+
+def _release_official_esphome_entity(ent_reg: Any, old_eid: str, *, log_ctx: str = "") -> bool:
+    """Release an inactive official ESPHome entity ID via ``async_remove`` tombstone.
+
+    Removing the disabled registry entry preserves its ``entity_id``, metadata, and
+    disabler in HA Core's ``deleted_entities`` so re-enabling the official entry restores
+    the exact ID with zero Recorder history migration conflicts.
+    """
+    rm_fn = getattr(ent_reg, "async_remove", None)
+    if callable(rm_fn):
+        try:
+            rm_fn(old_eid)
+            return True
+        except Exception as err:
+            _LOG.warning("Failed to release official ESPHome entity %s%s: %s", old_eid, log_ctx, err)
+            return False
+    upd_fn = getattr(ent_reg, "async_update_entity", None)
+    if not callable(upd_fn):
+        return False
+    parked_id = _next_esphome_backup_id(ent_reg, old_eid)
+    try:
+        upd_fn(old_eid, new_entity_id=parked_id)
+        return True
+    except Exception as err:
+        _LOG.warning("Failed to park official ESPHome entity %s -> %s: %s", old_eid, parked_id, err)
+        return False
 
 
 def _collect_official_esphome_entries(
@@ -1260,16 +1975,35 @@ class EspHomeHaBridge:
 
 
     def _cleanup_stale_duplicate_entities(self, node_id: str, spec: Any) -> int:
-        """Remove stale UniHome-owned ``esphome:{MAC}:*`` entities and restore backed-up official IDs."""
+        """Remove UniHome-owned ``esphome:{MAC}:*`` entities and clear node cache for clean re-enable."""
         if node_id in self._cleaned_dup_nodes:
             return 0
         self._cleaned_dup_nodes.add(node_id)
         hass = getattr(self._rt, "hass", None)
-        if hass is None:
-            return 0
         dinfo = self._manager.device_info(node_id)
-        mac = ((spec.mac if spec else "") or str(dinfo.get("mac_address") or "")).strip().upper()
-        if not mac:
+        mac = ((spec.mac if spec else "") or str(dinfo.get("mac_address") or "") or node_id).strip().upper()
+        prefix = f"ESPHOME:{mac}:"
+
+        old_ents = self._entities_by_node.pop(node_id, [])
+        old_upd = self._update_entities.pop(node_id, None)
+        for key_tup in [kt for kt in self._entities_by_key if kt[0] == node_id]:
+            self._entities_by_key.pop(key_tup, None)
+        mem_items = list(old_ents)
+        if old_upd is not None and old_upd not in mem_items:
+            mem_items.append(old_upd)
+        for mem_ent in mem_items:
+            uid = str(getattr(mem_ent, "unique_id", "") or "")
+            if uid:
+                self._added_uids.discard(uid)
+            eid = str(getattr(mem_ent, "entity_id", "") or "")
+            if eid:
+                _remove_hass_state(hass, eid)
+            if getattr(mem_ent, "hass", None) is not None and callable(getattr(mem_ent, "async_remove", None)):
+                _schedule_hass_task(hass, lambda e=mem_ent: e.async_remove())
+        for uid in [u for u in self._added_uids if u.upper().startswith(prefix)]:
+            self._added_uids.discard(uid)
+
+        if hass is None or not mac:
             return 0
         unihome_entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip()
         try:
@@ -1279,7 +2013,6 @@ class EspHomeHaBridge:
         except Exception:
             return 0
 
-        prefix = f"ESPHOME:{mac}:"
         removed = 0
         for ent in list(_util.iter_entity_entries(ent_reg)):
             uid = str(getattr(ent, "unique_id", "") or "").upper()
@@ -1289,7 +2022,9 @@ class EspHomeHaBridge:
                 unihome_entry_id and getattr(ent, "config_entry_id", None) == unihome_entry_id
             ):
                 try:
-                    ent_reg.async_remove(ent.entity_id)
+                    eid = str(getattr(ent, "entity_id", "") or "")
+                    ent_reg.async_remove(eid)
+                    _remove_hass_state(hass, eid)
                     removed += 1
                 except Exception:
                     pass
@@ -1337,11 +2072,7 @@ class EspHomeHaBridge:
             if not _is_eid_available(hass, base_eid):
                 return False
         elif _can_park_official_esphome_entity(hass, holder, active_official_cids):
-            parked_id = _next_esphome_backup_id(ent_reg, base_eid)
-            try:
-                upd_fn(base_eid, new_entity_id=parked_id)
-            except Exception as err:
-                _LOG.warning("Failed to park official ESPHome entity %s -> %s: %s", base_eid, parked_id, err)
+            if not _release_official_esphome_entity(ent_reg, base_eid):
                 return False
         else:
             return False
@@ -1467,6 +2198,12 @@ class EspHomeHaBridge:
                 "button",
                 "light",
                 "select",
+                "climate",
+                "cover",
+                "fan",
+                "lock",
+                "text",
+                "water_heater",
                 "text_sensor",
                 "update",
             ):
@@ -1589,22 +2326,14 @@ class EspHomeHaBridge:
                     if occupant is not None and str(getattr(occupant, "entity_id", "")) != str(existing_eid or ""):
                         if _can_park_official_esphome_entity(hass, occupant, active_official_cids):
                             occ_eid = str(occupant.entity_id)
-                            parked_occ = _next_esphome_backup_id(ent_reg, occ_eid)
-                            try:
-                                upd_fn(occ_eid, new_entity_id=parked_occ)
-                            except Exception as err:
-                                _LOG.warning("Failed to park official ESPHome entity %s -> %s: %s", occ_eid, parked_occ, err)
+                            if not _release_official_esphome_entity(ent_reg, occ_eid):
                                 continue
                         else:
                             continue
                 else:
                     if not _can_park_official_esphome_entity(hass, cand, active_official_cids):
                         continue
-                    parked_id = _next_esphome_backup_id(ent_reg, target_eid)
-                    try:
-                        upd_fn(raw_old_eid, new_entity_id=parked_id)
-                    except Exception as err:
-                        _LOG.warning("Failed to park official ESPHome entity %s -> %s: %s", raw_old_eid, parked_id, err)
+                    if not _release_official_esphome_entity(ent_reg, raw_old_eid):
                         continue
                 claimed.add(raw_old_eid)
 

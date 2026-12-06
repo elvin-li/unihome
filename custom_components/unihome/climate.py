@@ -241,4 +241,4 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
 
 alias_legacy_temperature_props(UniHomeClimate, ClimateEntity)
 
-async_setup_entry = make_platform_setup("climate", UniHomeClimate)
+async_setup_entry = make_platform_setup("climate", UniHomeClimate, esphome=True)

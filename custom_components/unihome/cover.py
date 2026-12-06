@@ -165,4 +165,4 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         await self.async_set_roles({"target_position": scale_from_ha(pos, *self._range)})
 
 
-async_setup_entry = make_platform_setup("cover", UniHomeCover)
+async_setup_entry = make_platform_setup("cover", UniHomeCover, esphome=True)

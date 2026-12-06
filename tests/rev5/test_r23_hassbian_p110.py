@@ -84,7 +84,7 @@ def test_esphome_adopts_disabled_official_entity_ids_and_restores_on_reenable(ha
         suggested_object_id="main_current",
         device_id=dev.id,
         original_name="Main Current",
-        disabled_by="user",
+        disabled_by="config_entry",
     )
     ent_reg.async_update_entity(
         old_ent.entity_id,
@@ -119,7 +119,8 @@ def test_esphome_adopts_disabled_official_entity_ids_and_restores_on_reenable(ha
     bridge.register_platform("sensor", lambda ents: added.extend(ents))
 
     assert len(added) == 1
-    assert ent_reg.async_get("sensor.main_current_esphome_backup") is old_ent
+    assert ent_reg.async_get("sensor.main_current_esphome_backup") is None
+    assert ("sensor", "esphome", "aabbccddee02-sensor-main_current") in ent_reg.deleted_entities
     new_reg = ent_reg.async_get("sensor.main_current")
     assert new_reg is not None and new_reg.platform == DOMAIN
     assert new_reg.name == "客厅总电流"
@@ -128,13 +129,20 @@ def test_esphome_adopts_disabled_official_entity_ids_and_restores_on_reenable(ha
     assert new_reg.aliases == {"主电流"}
     assert new_reg.labels == {"energy"}
 
-    # Re-enabling official esphome cleans UniHome entity & restores official ID
+    # Re-enabling official esphome cleans UniHome entity & allows official entry to restore its exact ID
     official_entry.disabled_by = None
     bridge._cleaned_dup_nodes.clear()
     removed = bridge._cleanup_stale_duplicate_entities("pm", spec)
     assert removed >= 1
-    restored = ent_reg.async_get("sensor.main_current")
-    assert restored is old_ent
+    restored = ent_reg.async_get_or_create(
+        "sensor",
+        "esphome",
+        "aabbccddee02-sensor-main_current",
+        config_entry=official_entry,
+        suggested_object_id="main_current",
+    )
+    assert restored.entity_id == "sensor.main_current"
+    assert restored.disabled_by is None
     assert ent_reg.async_get("sensor.main_current_esphome_backup") is None
 
 

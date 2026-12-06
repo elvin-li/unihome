@@ -118,7 +118,8 @@ def test_esphome_sync_specs_extracts_entry_mac_and_adopts_v3_chinese_and_existin
     added: list[Any] = []
     bridge.register_platform("sensor", lambda ents: added.extend(ents))
 
-    assert ent_reg.async_get("sensor.living_meter_zong_gong_lu_esphome_backup") is old_ent
+    assert ent_reg.async_get("sensor.living_meter_zong_gong_lu_esphome_backup") is None
+    assert ("sensor", "esphome", "aa:bb:cc:dd:ee:77/0/sensor/总功率") in ent_reg.deleted_entities
     adopted = ent_reg.async_get("sensor.living_meter_zong_gong_lu")
     assert adopted is not None and adopted.platform == DOMAIN and adopted.unique_id == unihome_uid
     assert adopted.name == "客厅总功率"

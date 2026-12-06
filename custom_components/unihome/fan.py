@@ -129,4 +129,4 @@ class UniHomeFan(UniHomeEntity, FanEntity):
         await self.async_turn_on(preset_mode=preset_mode)
 
 
-async_setup_entry = make_platform_setup("fan", UniHomeFan)
+async_setup_entry = make_platform_setup("fan", UniHomeFan, esphome=True)

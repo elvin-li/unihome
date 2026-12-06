@@ -193,13 +193,24 @@ async def test_esphome_live_disable_waits_for_unload_and_avoids_suffix_2(hass) -
     assert adopted.aliases == {"出水量"}
     assert adopted.labels == {"water"}
     assert ent_reg.async_get("number.noritzcontroller_set_water_volume_2") is None
-    assert ent_reg.async_get("number.noritzcontroller_set_water_volume_esphome_backup") is old_ent
+    assert ent_reg.async_get("number.noritzcontroller_set_water_volume_esphome_backup") is None
+    assert ("number", "esphome", "11:22:33:44:55:66/0/number/set_water_volume") in ent_reg.deleted_entities
 
-    # Re-enabling official esphome cleans UniHome entity & restores official ID cleanly.
+    # Re-enabling official esphome cleans UniHome entity & lets official entry restore seamlessly.
     official_entry.disabled_by = None
     official_entry.state = "loaded"
     bridge._on_config_entry_changed("updated", official_entry)
-    assert ent_reg.async_get("number.noritzcontroller_set_water_volume") is old_ent
+    assert ent_reg.async_get("number.noritzcontroller_set_water_volume") is None
+    restored = ent_reg.async_get_or_create(
+        "number",
+        "esphome",
+        "11:22:33:44:55:66/0/number/set_water_volume",
+        config_entry=official_entry,
+        suggested_object_id="noritzcontroller_set_water_volume",
+    )
+    assert restored.entity_id == "number.noritzcontroller_set_water_volume"
+    assert restored.name == "设定水量"
+    assert restored.disabled_by is None
     assert ent_reg.async_get("number.noritzcontroller_set_water_volume_esphome_backup") is None
     bridge.close()
 
@@ -237,7 +248,7 @@ async def test_esphome_localized_name_with_object_id_and_async_suffix_reclaim(ha
         original_name="设定水量",
         disabled_by=None,
     )
-    old_upd = ent_reg.async_get_or_create(
+    ent_reg.async_get_or_create(
         "update",
         "esphome",
         "aabbccddee99-update-firmware",
@@ -324,10 +335,12 @@ async def test_esphome_localized_name_with_object_id_and_async_suffix_reclaim(ha
     num_ent = ent_reg.async_get("number.noritzcontroller_set_water_volume")
     assert num_ent is not None and num_ent.platform == DOMAIN
     assert ent_reg.async_get("number.noritzcontroller_set_water_volume_2") is None
-    assert ent_reg.async_get("number.noritzcontroller_set_water_volume_esphome_backup") is old_num
+    assert ent_reg.async_get("number.noritzcontroller_set_water_volume_esphome_backup") is None
+    assert ("number", "esphome", "aabbccddee99-number-set_water_volume") in ent_reg.deleted_entities
 
     upd_ent = ent_reg.async_get("update.noritzcontroller_firmware")
     assert upd_ent is not None and upd_ent.platform == DOMAIN
     assert ent_reg.async_get("update.noritzcontroller_firmware_2") is None
-    assert ent_reg.async_get("update.noritzcontroller_firmware_esphome_backup") is old_upd
+    assert ent_reg.async_get("update.noritzcontroller_firmware_esphome_backup") is None
+    assert ("update", "esphome", "aabbccddee99-update-firmware") in ent_reg.deleted_entities
     bridge.close()

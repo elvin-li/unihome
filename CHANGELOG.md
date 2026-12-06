@@ -5,6 +5,16 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.1.43] - 2026-12-06
+
+### Fixed & Added
+
+* **ESPHome Native Tombstone Handover & Repeated Disable/Enable/Disable Fix (`esphome_bridge.py`)**:
+  - Replaced `*_esphome_backup` entity renaming with HA Core's native `async_remove()` (`deleted_entities`) handover when taking over disabled official ESPHome entities, preserving continuous Recorder history and eliminating `Cannot migrate history ... because the new entity_id is already in use` warnings.
+  - Cleared per-node in-memory bridge entity caches (`_entities_by_node`, `_entities_by_key`, `_update_entities`, `_added_uids`) and `hass.states` during `_cleanup_stale_duplicate_entities()`, ensuring repeated official ESPHome `disable -> re-enable -> disable` cycles always recreate and seamlessly re-adopt exact original entity IDs without `_2` suffixes.
+* **ESPHome `climate`, `cover`, `fan`, `lock`, `text`, and `water_heater` Entity Bridges (`esphome_bridge.py`, `manager.py`, platform setups)**:
+  - Added full ESPHome Native API entity bridging for `ClimateInfo`/`ClimateState` (including custom `external_components` `climate:` platforms such as `noritz_waterheater`), `CoverInfo`, `FanInfo`, `LockInfo`, `TextInfo`, and `WaterHeaterInfo`, with `esphome=True` enabled across all corresponding HA platform setups.
+
 ## [0.1.42] - 2026-12-06
 
 ### Fixed

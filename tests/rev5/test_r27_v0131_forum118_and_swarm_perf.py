@@ -136,7 +136,8 @@ def test_esphome_reclaims_suffixed_entities_across_disabled_backup_deleted_and_c
     assert reclaimed_bin is not None and reclaimed_bin.unique_id == uh_uid_1
     assert reclaimed_bin.name == "燃烧状态"
     assert ent_reg.async_get("binary_sensor.noritzcontroller_burning_state_2") is None
-    assert ent_reg.async_get("binary_sensor.noritzcontroller_burning_state_esphome_backup") is old_ent
+    assert ent_reg.async_get("binary_sensor.noritzcontroller_burning_state_esphome_backup") is None
+    assert ("binary_sensor", "esphome", "11:22:33:44:55:66/0/binary_sensor/Burning State") in ent_reg.deleted_entities
 
     reclaimed_flow = ent_reg.async_get("sensor.noritzcontroller_water_flow")
     assert reclaimed_flow is not None and reclaimed_flow.unique_id == uh_uid_2

@@ -165,7 +165,11 @@ async def test_refactored_platform_exports_and_setup(
     entry = SimpleNamespace(runtime_data=SimpleNamespace(manager=mgr))
     await mod.async_setup_entry(None, entry, lambda _ents: None)
     assert registered == {"platform": mod_name, "factory": cls}
-    assert esphome_calls == ([mod_name] if mod_name in {"light", "number", "select"} else [])
+    assert esphome_calls == (
+        [mod_name]
+        if mod_name in {"climate", "cover", "fan", "light", "lock", "number", "select", "text", "water_heater"}
+        else []
+    )
 
 
 async def test_platform_entities_round_trip_via_helpers() -> None:

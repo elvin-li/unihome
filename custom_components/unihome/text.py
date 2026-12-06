@@ -21,4 +21,4 @@ class UniHomeText(UniHomeEntity, TextEntity):
         await self.async_set_roles({"value": str(value)[: self._attr_native_max]})
 
 
-async_setup_entry = make_platform_setup("text", UniHomeText)
+async_setup_entry = make_platform_setup("text", UniHomeText, esphome=True)

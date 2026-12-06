@@ -463,7 +463,7 @@ class EspHomeManager:
             if key is not None:
                 ikey = int(key)
                 rt.raw_states[ikey] = state
-                rt.states[ikey] = getattr(state, "state", None)
+                rt.states[ikey] = getattr(state, "state", getattr(state, "mode", None))
                 rt.last_active = time.monotonic()
                 self._emit_state(node_id, ikey, state)
 
@@ -749,6 +749,24 @@ class EspHomeManager:
 
     async def send_select(self, node_id: str, key: int, option: str) -> None:
         await self._run_client_cmd(node_id, lambda c: c.select_command(int(key), str(option)))
+
+    async def send_climate(self, node_id: str, key: int, **kwargs: Any) -> None:
+        await self._run_client_cmd(node_id, lambda c: c.climate_command(int(key), **kwargs))
+
+    async def send_cover(self, node_id: str, key: int, **kwargs: Any) -> None:
+        await self._run_client_cmd(node_id, lambda c: c.cover_command(int(key), **kwargs))
+
+    async def send_fan(self, node_id: str, key: int, **kwargs: Any) -> None:
+        await self._run_client_cmd(node_id, lambda c: c.fan_command(int(key), **kwargs))
+
+    async def send_lock(self, node_id: str, key: int, command: Any, *, code: str | None = None) -> None:
+        await self._run_client_cmd(node_id, lambda c: c.lock_command(int(key), command, code=code))
+
+    async def send_text(self, node_id: str, key: int, state: str) -> None:
+        await self._run_client_cmd(node_id, lambda c: c.text_command(int(key), str(state)))
+
+    async def send_water_heater(self, node_id: str, key: int, **kwargs: Any) -> None:
+        await self._run_client_cmd(node_id, lambda c: c.water_heater_command(int(key), **kwargs))
 
     async def sweep_idle(self, now: float | None = None) -> list[str]:
         """Disconnect any node whose last_active exceeds idle_ttl_s (unless persistent)."""

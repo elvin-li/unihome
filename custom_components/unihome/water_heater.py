@@ -80,4 +80,4 @@ class UniHomeWaterHeater(UniHomeEntity, WaterHeaterEntity):
 
 alias_legacy_temperature_props(UniHomeWaterHeater, WaterHeaterEntity)
 
-async_setup_entry = make_platform_setup("water_heater", UniHomeWaterHeater)
+async_setup_entry = make_platform_setup("water_heater", UniHomeWaterHeater, esphome=True)

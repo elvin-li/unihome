@@ -48,6 +48,7 @@ class RegistryEntry:
 class EntityRegistry:
     def __init__(self) -> None:
         self.entities: dict[str, RegistryEntry] = {}
+        self.deleted_entities: dict[tuple[str, str, str], RegistryEntry] = {}
 
     def async_get(self, entity_id: str) -> RegistryEntry | None:
         return self.entities.get(entity_id)
@@ -71,6 +72,41 @@ class EntityRegistry:
         eid = self.async_get_entity_id(domain, platform, unique_id)
         if eid is not None:
             return self.entities[eid]
+        deleted = self.deleted_entities.pop((domain, platform, unique_id), None)
+        if deleted is not None:
+            target_eid = (
+                deleted.entity_id
+                if deleted.entity_id not in self.entities
+                else f"{domain}.{suggested_object_id or unique_id}"
+            )
+            eff_disabled = deleted.disabled_by if disabled_by is None else disabled_by
+            if eff_disabled in (RegistryEntryDisabler.CONFIG_ENTRY, RegistryEntryDisabler.DEVICE, None):
+                ce_disabled = getattr(config_entry, "disabled_by", None) if config_entry is not None else None
+                eff_disabled = RegistryEntryDisabler.CONFIG_ENTRY if ce_disabled is not None else None
+            e = RegistryEntry(
+                target_eid,
+                unique_id,
+                platform,
+                getattr(config_entry, "entry_id", deleted.config_entry_id),
+                name=deleted.name,
+                device_id=device_id if device_id is not None else deleted.device_id,
+                area_id=deleted.area_id,
+                original_name=original_name if original_name is not None else deleted.original_name,
+                icon=deleted.icon,
+                original_icon=original_icon if original_icon is not None else deleted.original_icon,
+                disabled_by=eff_disabled,
+                hidden_by=deleted.hidden_by if hidden_by is None else hidden_by,
+                aliases=set(deleted.aliases),
+                labels=set(deleted.labels),
+                options=dict(deleted.options),
+                entity_category=entity_category if entity_category is not None else deleted.entity_category,
+                device_class=deleted.device_class,
+                original_device_class=(
+                    original_device_class if original_device_class is not None else deleted.original_device_class
+                ),
+            )
+            self.entities[target_eid] = e
+            return e
         eid = f"{domain}.{suggested_object_id or unique_id}"
         e = RegistryEntry(
             eid,
@@ -138,7 +174,9 @@ class EntityRegistry:
         return e
 
     def async_remove(self, entity_id: str) -> None:
-        self.entities.pop(entity_id, None)
+        entry = self.entities.pop(entity_id, None)
+        if entry is not None:
+            self.deleted_entities[(entry.domain, entry.platform, entry.unique_id)] = entry
 
 
 def async_get(hass: Any) -> EntityRegistry:

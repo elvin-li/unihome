@@ -30,4 +30,4 @@ class UniHomeLock(UniHomeEntity, LockEntity):
         return None
 
 
-async_setup_entry = make_platform_setup("lock", UniHomeLock)
+async_setup_entry = make_platform_setup("lock", UniHomeLock, esphome=True)
