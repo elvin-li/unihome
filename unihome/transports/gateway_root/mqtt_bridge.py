@@ -123,6 +123,7 @@ class GatewayRootConfig:
     res_map: ResMap | None = None
     get_timeout: float = 3.0
     set_timeout: float = 3.0
+    partial_grace: float = 0.25
     cache_ttl: float = 30.0          # cached props older than this are re-read
     reconnect_min: float = 1.0       # backoff bounds after a lost broker connection
     reconnect_max: float = 60.0
@@ -149,6 +150,7 @@ class MqttBridge:
         self._recent_events: dict[tuple[str, int, int], tuple[float, str]] = {}
         self.heard: set[str] = set()
         self.pending_miio_ids: set[int] = set()
+        self.pending_miio_reads: set[int] = set()
         self.pending_miio_targets: dict[int, list[tuple[str, int, int]]] = {}
         self.mesh_group_members: dict[str, list[str]] = {}
         self._write_ack_cbs: list[Callable[[str, int, int, int], None]] = []
@@ -737,16 +739,36 @@ class MqttBridge:
             # gateway internal basic_app polls to sleepy Zigbee devices return default values on ack.
             if not (isinstance(req_id, int) and not isinstance(req_id, bool) and req_id in self.pending_miio_ids):
                 return
-            for pv in mgl03_conv.decode_miio_props(data, default_did=gw_did):
+            props = mgl03_conv.decode_miio_props(data, default_did=gw_did)
+            seen_keys: set[tuple[str, int, int]] = set()
+            for pv in props:
                 if pv.key.did in self._excluded or pv.key.did.startswith("lumi."):
                     continue
+                seen_keys.add((pv.key.did, pv.key.siid, pv.key.piid))
                 self._emit_prop(pv)
             acks = mgl03_conv.decode_miio_write_acks(data, default_did=gw_did)
-            if not acks and isinstance(data, dict):
+            raw_code: int | None = None
+            if isinstance(data, dict):
                 err = data.get("error")
-                raw_code = err.get("code") if isinstance(err, dict) else data.get("code")
-                if isinstance(raw_code, int) and not isinstance(raw_code, bool) and raw_code != 0:
-                    acks = [(d, s, p, raw_code) for d, s, p in self.pending_miio_targets.get(req_id, ())]
+                cand = err.get("code") if isinstance(err, dict) else data.get("code")
+                if isinstance(cand, int) and not isinstance(cand, bool) and cand != 0:
+                    raw_code = cand
+            is_read = req_id in self.pending_miio_reads
+            if is_read and isinstance(data, dict) and (isinstance(data.get("result"), list) or raw_code is not None):
+                miss_code = raw_code if raw_code is not None else -4004
+                for tdid, tsiid, tpiid in self.pending_miio_targets.get(req_id, ()):
+                    if tdid in self._excluded or tdid.startswith("lumi."):
+                        continue
+                    tup = (tdid, tsiid, tpiid)
+                    if tup not in seen_keys:
+                        self._emit_prop(PropValue(
+                            key=PropKey(tdid, tsiid, tpiid),
+                            value=None,
+                            code=miss_code,
+                            source=TransportKind.GATEWAY_ROOT,
+                        ))
+            if not acks and not is_read and raw_code is not None:
+                acks = [(d, s, p, raw_code) for d, s, p in self.pending_miio_targets.get(req_id, ())]
             for did, siid, piid, code in acks:
                 if did in self._excluded:
                     continue
@@ -874,14 +896,56 @@ class GatewayRootTransport(Transport):
         self._excluded: set[str] = set()
         self._miio_req_id = 1000
         self._last_op_rtt_ms: dict[str, float] = {}
+        self._has_ping_rtt = False
+        self._rtt_from_op = False
+        on_ping_reg = getattr(getattr(self.bridge, "client", None), "on_ping", None)
+        if callable(on_ping_reg):
+            on_ping_reg(self._on_ping_rtt)
+
+    def _on_ping_rtt(self, rtt_ms: float) -> None:
+        if self._rtt_from_op:
+            # Drop the initial op-level RTT estimate once real broker PINGRESP arrives.
+            self._rtt_from_op = False
+            self.health.rtt_ms_ewma = None
+        self._has_ping_rtt = True
+        self._record_rtt(rtt_ms, clock=None)
+
+    async def ping(self, timeout: float = 5.0) -> float:
+        """Measure MQTT broker link RTT via PINGREQ/PINGRESP."""
+        self._require_connected()
+        fn = getattr(getattr(self.bridge, "client", None), "ping", None)
+        if callable(fn):
+            rtt = float(await fn(timeout=timeout))
+            if self.health.rtt_ms_ewma is None:
+                self._on_ping_rtt(rtt)
+            return rtt
+        return float(self.health.rtt_ms_ewma or 0.0)
+
+    def _schedule_ping_probe(self) -> None:
+        if not callable(getattr(getattr(self.bridge, "client", None), "ping", None)):
+            return
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+
+            async def _probe() -> None:
+                with contextlib.suppress(Exception):
+                    await self.ping(timeout=2.0)
+
+            task = loop.create_task(_probe(), name="gwroot-ping-probe")
+            bg_tasks = getattr(self.bridge, "_bg_tasks", None)
+            if isinstance(bg_tasks, set):
+                bg_tasks.add(task)
+                task.add_done_callback(bg_tasks.discard)
 
     def _on_bridge_state(self, connected: bool) -> None:
         if connected:
             record_connected(self.health, state="connected", clock=None)
+            self._schedule_ping_probe()
         else:
             record_error(self.health, "broker connection lost", count=False, disconnect=False)
             self.health.connected = False
             self.health.state = "connecting"
+            self._has_ping_rtt = False
         gw_did = self.bridge._gateway_did()
         if gw_did:
             self.bridge._emit_avail(gw_did, connected)
@@ -961,12 +1025,14 @@ class GatewayRootTransport(Transport):
         self._require_connected()
         pending = [k for k in keys if not self.bridge.fresh((k.did, k.siid, k.piid))]
         t0 = time.monotonic()
-        collected = await self._request_and_collect(pending, self.config.get_timeout) if pending else {}
+        hit_ts: dict[tuple[str, int, int], float] = {}
+        collected = (
+            await self._request_and_collect(pending, self.config.get_timeout, hit_ts=hit_ts)
+            if pending
+            else {}
+        )
         if collected:
-            rtt_ms = (time.monotonic() - t0) * 1000.0
-            self._record_rtt(rtt_ms, clock=None)
-            for did_hit in {k[0] for k in collected}:
-                self._last_op_rtt_ms[did_hit] = rtt_ms
+            self._record_arrival_rtt(collected, hit_ts, t0)
         out: list[PropValue] = []
         cached_hit = False
         for k in keys:
@@ -1004,6 +1070,7 @@ class GatewayRootTransport(Transport):
             model = (dev.model or None) if dev is not None else None
             return zigbee_conv.encode_set(did, items, model=model)
 
+        hit_ts: dict[tuple[str, int, int], float] = {}
         echoes = await self._publish_and_collect(
             set(want),
             self.config.set_timeout,
@@ -1011,12 +1078,10 @@ class GatewayRootTransport(Transport):
             mgl03_conv.encode_miio_set,
             _encode_zigbee_set,
             write_values=want,
+            hit_ts=hit_ts,
         )
         if echoes:
-            rtt_ms = (time.monotonic() - t0) * 1000.0
-            self._record_rtt(rtt_ms, clock=None)
-            for did_hit in {k[0] for k in echoes}:
-                self._last_op_rtt_ms[did_hit] = rtt_ms
+            self._record_arrival_rtt(echoes, hit_ts, t0)
         out: list[PropValue] = []
         fallback_items: list[tuple[int, PropValue, list[str]]] = []
         for idx, v in enumerate(values):
@@ -1151,12 +1216,29 @@ class GatewayRootTransport(Transport):
             return True
         return _catalog_kind(dev.model) == "mesh"
 
+    def _record_arrival_rtt(
+        self,
+        items: Mapping[tuple[str, int, int], Any],
+        hit_ts: Mapping[tuple[str, int, int], float],
+        t0: float,
+    ) -> None:
+        now = time.monotonic()
+        op_rtts: list[float] = []
+        for did_hit in {k[0] for k in items}:
+            ts_vals = [hit_ts[k] for k in items if k[0] == did_hit and k in hit_ts]
+            did_rtt = max(0.0, ((min(ts_vals) if ts_vals else now) - t0) * 1000.0)
+            self._last_op_rtt_ms[did_hit] = did_rtt
+            op_rtts.append(did_rtt)
+        if op_rtts and not self._has_ping_rtt:
+            self._rtt_from_op = True
+            self._record_rtt(min(op_rtts), clock=None)
+
     def _is_sleepy_zigbee(self, did: str) -> bool:
         dev = self.bridge.devices.get(did)
         if dev is None:
             return False
         m = (dev.model or "").strip().lower()
-        return m == "lumi.weather" or m.startswith((
+        return m in ("lumi.weather", "lumi.remote", "lumi.sen_ill", "lumi.vibration") or m.startswith((
             "lumi.sensor_",
             "lumi.weather.",
             "lumi.magnet.",
@@ -1170,6 +1252,11 @@ class GatewayRootTransport(Transport):
             "lumi.smoke.",
             "lumi.natgas.",
             "lumi.cube.",
+            "lumi.ctrl_86sw",
+            "lumi.86sw",
+            "lumi.button.",
+            "lumi.knob.",
+            "lumi.airrtc.",
         ))
 
     def _is_push_only_read(self, did: str) -> bool:
@@ -1200,7 +1287,11 @@ class GatewayRootTransport(Transport):
         return did.isdigit() and not did.startswith("lumi.")
 
     async def _request_and_collect(
-        self, keys: list[PropKey], timeout: float
+        self,
+        keys: list[PropKey],
+        timeout: float,
+        *,
+        hit_ts: dict[tuple[str, int, int], float] | None = None,
     ) -> dict[tuple[str, int, int], PropValue]:
         by_did: dict[str, list[PropKey]] = {}
         for k in keys:
@@ -1209,23 +1300,30 @@ class GatewayRootTransport(Transport):
             by_did.setdefault(k.did, []).append(k)
         # Never block 3s waiting for a reply that cannot come
         want = {(k.did, k.siid, k.piid) for ks in by_did.values() for k in ks}
+        grace = min(self.config.partial_grace, timeout) if self.config.partial_grace > 0 else None
 
         def _encode_zigbee_get(did: str, items: list[PropKey]) -> bytes:
             dev = self.bridge.devices.get(did)
             model = (dev.model or None) if dev is not None else None
             return zigbee_conv.encode_get(did, items, model=model)
 
-        return await self._publish_and_collect(want, timeout, by_did,
-                                               mgl03_conv.encode_miio_get, _encode_zigbee_get)
+        return await self._publish_and_collect(
+            want, timeout, by_did, mgl03_conv.encode_miio_get, _encode_zigbee_get,
+            partial_grace=grace, hit_ts=hit_ts,
+        )
 
     async def _publish_and_collect(
         self, want: set[tuple[str, int, int]], timeout: float, by_did: dict[str, list[Any]],
         miio_encode: Callable[..., Any], zigbee_encode: Callable[[str, list[Any]], Any],
         *, write_values: Mapping[tuple[str, int, int], PropValue] | None = None,
+        partial_grace: float | None = None,
+        hit_ts: dict[tuple[str, int, int], float] | None = None,
     ) -> dict[tuple[str, int, int], PropValue]:
         """Listen for ``want`` first (so no reply is missed), publish one request per device
         (miio topic for the gateway itself, zigbee topic otherwise), return what came back."""
-        collector, unsub = self._start_collect(want, timeout, write_values=write_values)
+        collector, unsub = self._start_collect(
+            want, timeout, write_values=write_values, partial_grace=partial_grace, hit_ts=hit_ts,
+        )
         sent_ids: list[int] = []
         try:
             for did, items in by_did.items():
@@ -1234,10 +1332,13 @@ class GatewayRootTransport(Transport):
                     rid = self._miio_req_id
                     sent_ids.append(rid)
                     self.bridge.pending_miio_ids.add(rid)
+                    if write_values is None:
+                        self.bridge.pending_miio_reads.add(rid)
                     self.bridge.pending_miio_targets[rid] = [
                         (did, int(item.key.siid), int(item.key.piid))
-                        for item in items
                         if hasattr(item, "key")
+                        else (did, int(item.siid), int(item.piid))
+                        for item in items
                     ]
                     await self.bridge.publish(
                         self.config.miio_send_topic, miio_encode(did, items, req_id=rid))
@@ -1247,6 +1348,7 @@ class GatewayRootTransport(Transport):
         finally:
             for rid in sent_ids:
                 self.bridge.pending_miio_ids.discard(rid)
+                self.bridge.pending_miio_reads.discard(rid)
                 self.bridge.pending_miio_targets.pop(rid, None)
             unsub()
             if not collector.done():
@@ -1258,9 +1360,11 @@ class GatewayRootTransport(Transport):
         timeout: float,
         *,
         write_values: Mapping[tuple[str, int, int], PropValue] | None = None,
+        partial_grace: float | None = None,
+        hit_ts: dict[tuple[str, int, int], float] | None = None,
     ) -> tuple[asyncio.Future[dict[tuple[str, int, int], PropValue]], Callable[[], None]]:
         """Subscribe to PROP *now* (synchronously) and return a task that
-        resolves with the matching values once all arrived or on timeout."""
+        resolves with the matching values once all arrived, after partial_grace, or on timeout."""
         got: dict[tuple[str, int, int], PropValue] = {}
         loop = asyncio.get_running_loop()
         if not want:
@@ -1268,13 +1372,28 @@ class GatewayRootTransport(Transport):
             f.set_result(got)
             return f, lambda: None
         done = loop.create_future()
+        grace_handle: asyncio.TimerHandle | None = None
+
+        def _arm_grace() -> None:
+            nonlocal grace_handle
+            if partial_grace is None or partial_grace <= 0 or partial_grace >= timeout or done.done():
+                return
+            if grace_handle is not None:
+                grace_handle.cancel()
+            grace_handle = loop.call_later(
+                partial_grace, lambda: done.set_result(None) if not done.done() else None
+            )
 
         def _h(pv: PropValue) -> None:
             tup = (pv.key.did, pv.key.siid, pv.key.piid)
             if tup in want:
+                if hit_ts is not None and tup not in hit_ts:
+                    hit_ts[tup] = time.monotonic()
                 got[tup] = pv
                 if want <= set(got) and not done.done():
                     done.set_result(None)
+                else:
+                    _arm_grace()
 
         unsub_prop = self.bus.subscribe(PROP, _h)
         unsub_ack: Callable[[], None] | None = None
@@ -1282,15 +1401,23 @@ class GatewayRootTransport(Transport):
             def _ack_h(did: str, siid: int, piid: int, code: int) -> None:
                 tup = (did, siid, piid)
                 if tup in want and tup not in got:
+                    if hit_ts is not None and tup not in hit_ts:
+                        hit_ts[tup] = time.monotonic()
                     orig = write_values.get(tup)
                     val = orig.value if orig is not None else None
                     got[tup] = PropValue(key=PropKey(did, siid, piid), value=val, code=code, source=self.kind)
                     if want <= set(got) and not done.done():
                         done.set_result(None)
+                    else:
+                        _arm_grace()
 
             unsub_ack = self.bridge.on_write_ack(_ack_h)
 
         def _unsub_all() -> None:
+            nonlocal grace_handle
+            if grace_handle is not None:
+                grace_handle.cancel()
+                grace_handle = None
             unsub_prop()
             if unsub_ack is not None:
                 unsub_ack()

@@ -943,6 +943,8 @@ try {
   // In-flow .dev-more inside .sub (never overlapping .tog), stable sig on p50_ms ticks, >=1% brightness clamp
   const panelSrc = readFileSync(`${dir}/unihome-panel.js`, "utf8");
   assert.doesNotMatch(panelSrc, /\.dev-more\{position:absolute/);
+  assert.match(panelSrc, /\*,::before,::after\{box-sizing:border-box\}/);
+  assert.match(panelSrc, /\.tog::after,\.sw::before\{[^}]*top:50%[^}]*transform:translateY\(-50%\)\}/);
   const minBrightDev = {
     did: "dim_min_light", name: "主卧背景灯", model: "yeelink.light.strip1", room: "主卧", protocol: "wifi",
     online: true, path: "miio_lan", kind: "miio_lan", p50_ms: 12.3,
