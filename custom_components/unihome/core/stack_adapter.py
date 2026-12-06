@@ -313,15 +313,11 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
             "unihome.platforms.zhonghong",
             "unihome.transports.esphome_mesh",
         ))
-        load_xg3 = True
         load_esphome_api = True
     else:
         esp = options.get("esphome")
         esp_on = isinstance(esp, Mapping) and bool(esp.get("enabled", True))
         tr = options.get("transports") if isinstance(options.get("transports"), Mapping) else {}
-        gw_on = bool(options.get("gateways")) or (
-            isinstance(tr.get("gateway_root"), Mapping) and tr["gateway_root"].get("enabled") is True
-        )
         aq = options.get("aqara")
         aq_on = bool(options.get("aqara_hubs")) or (
             isinstance(aq, Mapping) and (aq.get("enabled") is True or bool(aq.get("hosts") or aq.get("lan_password")))
@@ -354,7 +350,6 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
             core_mods.append("unihome.platforms.sgcc")
         if zh_on:
             core_mods.append("unihome.platforms.zhonghong")
-        load_xg3 = gw_on
         load_esphome_api = esp_on
 
     for mod in core_mods:
@@ -378,12 +373,11 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
         load_product_names()
     except Exception:
         pass
-    if load_xg3:
-        try:
-            from unihome.transports.gateway_root.converters.catalog import load as load_xg3_catalog
-            load_xg3_catalog()
-        except Exception:
-            pass
+    try:
+        from unihome.transports.gateway_root.converters.catalog import load as load_xg3_catalog
+        load_xg3_catalog()
+    except Exception:
+        pass
     try:
         from ..runtime import integration_version
         integration_version()
