@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os  # noqa: F401
 import threading
 from pathlib import Path
 from typing import Any

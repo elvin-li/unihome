@@ -21,7 +21,8 @@ from .._util import (
 )
 from .aqara import hub_rows
 from .config import (
-    _MAX_PROTO_DEVICES, is_protocol_enabled, normalize_ecosystems_config, PROTOCOL_IDS,
+    _MAX_PROTO_DEVICES, homekit_direction, is_protocol_enabled, normalize_ecosystems_config,
+    PROTOCOL_IDS,
 )
 from .collect import _collect_ha_ecosystem_data, _dev_mac
 
@@ -180,6 +181,80 @@ def _ha_esp_score(rec: Mapping[str, Any] | None) -> tuple[int, int]:
     return (avail, int(rec.get("entity_count") or len(ents)))
 
 
+def _mesh_pool_status(hass: Any) -> dict[str, Any]:
+    """Read optional BLE Mesh proxy pool status defensively (zero network I/O)."""
+    default: dict[str, Any] = {
+        "available": False,
+        "connected": False,
+        "proxy_count": 0,
+        "proxies": [],
+        "active_proxy": "",
+    }
+    if hass is None or not hasattr(hass, "config_entries"):
+        return default
+    try:
+        entries = list(hass.config_entries.async_entries("unihome") or ())
+    except Exception:
+        return default
+    for entry in entries:
+        rt = getattr(entry, "runtime_data", None)
+        if rt is None:
+            continue
+        stack = getattr(rt, "stack", None)
+        pool = getattr(rt, "mesh_pool", None) or getattr(stack, "mesh_pool", None)
+        if pool is None and stack is not None:
+            transports = getattr(stack, "transports", None)
+            t_iter = transports.values() if isinstance(transports, Mapping) else (transports or ())
+            for tr in t_iter:
+                cand = getattr(tr, "mesh_pool", None) or getattr(tr, "pool", None)
+                if cand is not None:
+                    pool = cand
+                    break
+        if pool is None:
+            continue
+        snap_fn = getattr(pool, "snapshot", None) or getattr(pool, "status", None)
+        if callable(snap_fn):
+            try:
+                snap = snap_fn()
+                if isinstance(snap, Mapping):
+                    return {**default, "available": True, **dict(snap)}
+            except Exception:
+                pass
+        raw_proxies = getattr(pool, "proxies", None)
+        proxies_list = (
+            list(raw_proxies.keys())
+            if isinstance(raw_proxies, Mapping)
+            else (list(raw_proxies) if isinstance(raw_proxies, (list, tuple, set)) else [])
+        )
+        return {
+            "available": True,
+            "connected": bool(getattr(pool, "connected", bool(proxies_list))),
+            "proxy_count": len(proxies_list),
+            "proxies": [str(getattr(p, "node_id", p)) for p in proxies_list],
+            "active_proxy": str(getattr(pool, "active_proxy", "") or ""),
+        }
+    return default
+
+
+def _safe_bridges_summary(hass: Any) -> dict[str, Any]:
+    if hass is None:
+        return {
+            "homekit": {"count": 0, "paired": 0, "total_accessories": 0, "over_budget": False, "bridges": []},
+            "exposure": {},
+            "overlap_count": 0,
+        }
+    try:
+        from .bridges import bridges_summary
+
+        return bridges_summary(hass)
+    except Exception:
+        return {
+            "homekit": {"count": 0, "paired": 0, "total_accessories": 0, "over_budget": False, "bridges": []},
+            "exposure": {},
+            "overlap_count": 0,
+        }
+
+
 def build_ecosystems_payload(
     hass: Any,
     esphome_manager: EspHomeManager,
@@ -261,6 +336,17 @@ def build_ecosystems_payload(
         }
         if pid == "aqara":
             rec["hubs"] = aq_hubs
+        elif pid == "homekit":
+            inbound_entries = [e for e in ents if homekit_direction(str(e.get("domain") or "")) == "inbound"]
+            outbound_entries = [e for e in ents if homekit_direction(str(e.get("domain") or "")) == "outbound"]
+            inbound_devs = [d for d in devs if homekit_direction(str(d.get("domain") or "")) == "inbound"]
+            outbound_devs = [d for d in devs if homekit_direction(str(d.get("domain") or "")) == "outbound"]
+            rec["inbound_entries"] = inbound_entries
+            rec["outbound_entries"] = outbound_entries
+            rec["inbound_devices"] = inbound_devs[:_MAX_PROTO_DEVICES]
+            rec["outbound_devices"] = outbound_devs[:_MAX_PROTO_DEVICES]
+            rec["inbound_count"] = len(inbound_devs)
+            rec["outbound_count"] = len(outbound_entries)
         protocols[pid] = rec
 
     haier_lan = redact_haier_devices(haier_cfg.get("devices"))
@@ -279,6 +365,8 @@ def build_ecosystems_payload(
         "haier_lan": haier_lan,
         "haier_account": dict(haier_account or {"logged_in": False}),
         "matter_bridge": dict(matter_bridge or {"enabled": False}),
+        "bridges_summary": _safe_bridges_summary(hass),
+        "mesh_pool": _mesh_pool_status(hass),
         "cameras": ha_groups["cameras"],
         "counts": {
             "esphome": len(nodes),

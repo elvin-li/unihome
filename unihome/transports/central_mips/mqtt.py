@@ -65,6 +65,7 @@ class MqttClient:
             client_id, keepalive=keepalive, version=version, on_message=self._deliver,
             on_close=lambda exc: self.on_close(exc) if self.on_close else None,
             on_ping=on_ping, ping_tick=ping_tick,
+            dead_after=keepalive * 1.5 if keepalive > 0 else None,
             ack_timeout=ack_timeout, max_packet=MAX_PACKET, name="mips-mqtt")
         self.on_close = on_close
 

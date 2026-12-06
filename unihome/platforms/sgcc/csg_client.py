@@ -9,6 +9,7 @@ from __future__ import annotations
 from base64 import b64decode, b64encode
 from collections.abc import Callable
 import datetime as dt
+import functools
 import json
 from pathlib import Path
 import time
@@ -16,6 +17,10 @@ from typing import Any
 import urllib.error
 import urllib.request
 import uuid
+
+from cryptography.hazmat.primitives import padding as sym_padding, serialization
+from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .client import ApiAuthError, ApiError, ApiSessionDead
 
@@ -53,25 +58,28 @@ _UA = (
 )
 
 
+@functools.lru_cache(maxsize=1)
+def _param_cipher() -> Cipher:
+    return Cipher(algorithms.AES(PARAM_KEY), modes.CBC(PARAM_IV))
+
+
+@functools.lru_cache(maxsize=1)
+def _credential_pubkey() -> Any:
+    return serialization.load_der_public_key(b64decode(CREDENTIAL_PUBKEY))
+
+
 def encrypt_params(payload: dict[str, Any]) -> str:
     """Encrypt CSG login parameter payload with AES-128-CBC (PKCS7 padding)."""
-    from cryptography.hazmat.primitives import padding as sym_padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     padder = sym_padding.PKCS7(128).padder()
     padded = padder.update(raw) + padder.finalize()
-    cipher = Cipher(algorithms.AES(PARAM_KEY), modes.CBC(PARAM_IV))
-    enc = cipher.encryptor()
+    enc = _param_cipher().encryptor()
     return b64encode(enc.update(padded) + enc.finalize()).decode("ascii")
 
 
 def encrypt_credential(password: str) -> str:
     """Encrypt password with CSG's RSA public key using PKCS#1 v1.5."""
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
-
-    pub = serialization.load_der_public_key(b64decode(CREDENTIAL_PUBKEY))
+    pub = _credential_pubkey()
     ct = pub.encrypt(password.encode("utf-8"), asym_padding.PKCS1v15())  # type: ignore[union-attr]
     return b64encode(ct).decode("ascii")
 

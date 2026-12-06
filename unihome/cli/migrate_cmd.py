@@ -4,7 +4,7 @@ The engine is split by concern: ``migrate_model`` (constants, snapshots),
 ``migrate_match`` (device/entity matching), ``migrate_refs`` (YAML/dashboard
 reference scan), ``migrate_plan`` (plan plus apply/restore steps shared with the
 HA integration), ``migrate_offline`` (``.storage`` scan/backup/apply/restore) and
-``migrate_backup``. Every name keeps its old import path through this module.
+``migrate_backup``. Every symbol is re-exported through this module.
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ from .migrate_refs import (
     scan_references, scan_references_report,
 )
 
-# The engine lives in the migrate_* modules; this module keeps every old name.
+# The engine lives in the migrate_* modules; this module re-exports every symbol.
 __all__ = [
     "_name_map", "_park_entity_row", "_read_core_registries", "_reassign_entity_id",
     "_record_mac", "_restore_indexed_rows", "_rows_by",

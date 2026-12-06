@@ -5,37 +5,23 @@ import logging
 from typing import Any
 
 from homeassistant.components import tts
-from homeassistant.core import HomeAssistant
+from homeassistant.core import callback
 
 from unihome.ai.presets import voices_for_endpoint
 from unihome.ai.speech import SUPPORTED_LANGUAGES as _SUPPORTED_LANGUAGES
 
-from .const import DOMAIN
+from .ai.entity_base import _UniHomeAiEntityMixin, make_setup_entry
 
 _LOG = logging.getLogger(__name__)
-_ATTR_VOICE = getattr(tts, "ATTR_VOICE", "voice")
 
 SUPPORTED_LANGUAGES: list[str] = list(_SUPPORTED_LANGUAGES)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: Any, async_add_entities: Any) -> None:
-    async_add_entities([UniHomeTtsEntity(entry)])
-
-
-class UniHomeTtsEntity(tts.TextToSpeechEntity):
+class UniHomeTtsEntity(_UniHomeAiEntityMixin, tts.TextToSpeechEntity):
     """OpenAI-compatible TTS entity backed by :class:`unihome.ai.speech.TtsClient`."""
 
-    _attr_has_entity_name = False
     _attr_name = "UniHome TTS"
-    _attr_should_poll = False
-
-    def __init__(self, entry: Any) -> None:
-        self._entry = entry
-        self._attr_unique_id = f"{getattr(entry, 'entry_id', DOMAIN)}_ai_tts"
-
-    def _ai(self) -> Any:
-        rt = getattr(self._entry, "runtime_data", None)
-        return getattr(rt, "ai", None) if rt is not None else None
+    _unique_suffix = "_ai_tts"
 
     @property
     def default_language(self) -> str:
@@ -47,15 +33,16 @@ class UniHomeTtsEntity(tts.TextToSpeechEntity):
 
     @property
     def supported_options(self) -> list[str]:
-        return [_ATTR_VOICE]
+        return [tts.ATTR_VOICE]
 
     @property
     def default_options(self) -> dict[str, Any]:
         ai = self._ai()
         voice = ai.tts_cfg.voice if ai is not None else ""
-        return {_ATTR_VOICE: voice} if voice else {}
+        return {tts.ATTR_VOICE: voice} if voice else {}
 
-    async def async_get_supported_voices(self, language: str) -> list[tts.Voice] | None:
+    @callback
+    def async_get_supported_voices(self, language: str) -> list[tts.Voice] | None:
         ai = self._ai()
         base = ""
         model = ""
@@ -85,9 +72,12 @@ class UniHomeTtsEntity(tts.TextToSpeechEntity):
         ai = self._ai()
         if ai is None or not ai.enabled or not ai.tts_cfg.enabled:
             return None, None
-        voice = (options or {}).get(_ATTR_VOICE)
+        voice = (options or {}).get(tts.ATTR_VOICE)
         try:
             return await ai.synthesize_speech(message, voice=voice, language=language)
         except Exception as e:
             _LOG.debug("UniHome TTS request failed: %s", type(e).__name__)
             return None, None
+
+
+async_setup_entry = make_setup_entry(UniHomeTtsEntity)

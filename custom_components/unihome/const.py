@@ -138,19 +138,19 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "hide_non_standard": True,                  # vendor-namespace entities start disabled
     "log_level": "info",
     "pins": {},                                 # did -> router path name (panel "Switch path")
-    # Import filters + home picker, see filters.py (edited in the panel only)
+    # Import filters + home picker, see core/filters.py (edited in the panel only)
     "filters": {},
-    # Per-entity display options {unique_id: {...}}, see display.py
+    # Per-entity display options {unique_id: {...}}, see core/display.py
     "display": {},
     # Link statistics: per-device diagnostic sensors (last seen, path, latency,
     # failed requests, RSSI where known). Off by default: 4-5 extra entities per device.
     "link_stats": False,
     # router tuning, RouterConfig field overrides (panel "Routing"; only non-default values)
     "router": {},
-    # Aqara hubs (panel "Local hubs"); detected ones land in aqara_hubs, see aqara.py
+    # Aqara hubs (panel "Local hubs"); detected ones land in aqara_hubs, see ecosystems/aqara.py
     "aqara": {"enabled": None, "hosts": [], "lan_password": ""},
     "aqara_hubs": [],                           # filled by HA zeroconf discovery (browse only)
-    "esphome": {"enabled": True, "yaml_dir": "", "idle_ttl_s": 120, "persistent": True},
+    "esphome": {"enabled": True, "yaml_dir": "", "idle_ttl_s": 120, "persistent": True, "proxies": []},
     "sgcc": {
         "enabled": False,
         "account": "",

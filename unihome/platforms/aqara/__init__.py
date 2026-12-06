@@ -24,11 +24,17 @@ from unihome.core.types import DeviceInfo, TransportKind
 from unihome.platforms.base import DeviceCatalog, Platform, TransportSpec
 from unihome.transports.base import Transport
 
-from .catalog import build_catalog, lan_model_index
-from .cloud import AqaraCloudApi, AqaraCloudTransport, UnconfiguredAqaraCloud
-from .converters import LumiLanConverter, LumiZigbeeConverter
-from .discovery import ConfiguredDiscovery, LanWhoisDiscovery, ZeroconfDiscovery
-from .lan import AqaraLanConfig, AqaraLanTransport, UdpLanSocket, lan_key
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "AqaraCloudApi": (".cloud", "AqaraCloudApi"),
+    "AqaraCloudTransport": (".cloud", "AqaraCloudTransport"),
+    "UnconfiguredAqaraCloud": (".cloud", "UnconfiguredAqaraCloud"),
+    "LumiLanConverter": (".converters", "LumiLanConverter"),
+    "LumiZigbeeConverter": (".converters", "LumiZigbeeConverter"),
+    "AqaraLanConfig": (".lan", "AqaraLanConfig"),
+    "AqaraLanTransport": (".lan", "AqaraLanTransport"),
+    "UdpLanSocket": (".lan", "UdpLanSocket"),
+    "lan_key": (".lan", "lan_key"),
+}
 
 __all__ = [
     "AqaraCloudApi",
@@ -71,6 +77,10 @@ class AqaraPlatform(Platform):
     version = "1"
 
     def __init__(self) -> None:
+        from .catalog import build_catalog, lan_model_index
+        from .converters import LumiLanConverter, LumiZigbeeConverter
+        from .discovery import ConfiguredDiscovery, LanWhoisDiscovery, ZeroconfDiscovery
+
         self._catalog = build_catalog()
         self._lan_models = lan_model_index(self._catalog)
         self._converters = {
@@ -128,6 +138,8 @@ class AqaraPlatform(Platform):
         return GatewayRootTransport(bus, cfg, mqtt_client=opts.get("mqtt_client"))
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
+        from .lan import AqaraLanConfig, AqaraLanTransport
+
         host = str(opts["host"])
         password = opts.get("password")
         getter = _provider(providers, "aqara_lan_password")
@@ -141,6 +153,8 @@ class AqaraPlatform(Platform):
                                  sock=opts.get("socket"))
 
     def _make_cloud(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
+        from .cloud import AqaraCloudTransport
+
         api = opts.get("api")
         if api is None:
             getter = _provider(providers, "aqara_cloud")
@@ -148,4 +162,27 @@ class AqaraPlatform(Platform):
         return AqaraCloudTransport(bus, api, res_maps=opts.get("res_maps"))
 
 
-platform = AqaraPlatform()
+def __getattr__(name: str) -> Any:
+    if name == "platform":
+        val = AqaraPlatform()
+        globals()["platform"] = val
+        return val
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    sub = target[0]
+    if sub == ".cloud":
+        from . import cloud as mod
+    elif sub == ".converters":
+        from . import converters as mod
+    elif sub == ".lan":
+        from . import lan as mod
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    val = getattr(mod, target[1])
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

@@ -322,6 +322,18 @@
         "language": {
           "name": "Lingua",
           "description": "Lingua della risposta, ad es. zh-Hans o en; vuoto = lingua di Home Assistant"
+        },
+        "speaker": {
+          "name": "Altoparlante",
+          "description": "Dispositivo o entità altoparlante opzionale per leggere la risposta"
+        },
+        "area": {
+          "name": "Area",
+          "description": "Area opzionale per risolvere stanze o dispositivi relativi"
+        },
+        "speak": {
+          "name": "Leggi risposta",
+          "description": "Pronuncia la risposta sull'altoparlante scelto o più vicino"
         }
       }
     }

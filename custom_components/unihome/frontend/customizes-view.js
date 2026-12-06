@@ -1,5 +1,5 @@
 // Lazy-loaded device catalog and customizes editor (hass-xiaomi-miot compatible).
-import { busyCall, esc as _esc, isZhLang, lazyDraft, loadingMarkup } from "./view-utils.js";
+import { busyCall, esc as _esc, isZhLang, lazyDraft, loadingMarkup, pickLocale } from "./view-utils.js";
 
 const L = {
   zh: {
@@ -113,9 +113,7 @@ const CUS_CSS = `
 @media (max-width:640px){.cus-page .card>h2{flex-wrap:wrap;row-gap:6px}.cus-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.cus-page .row{flex-wrap:wrap;gap:8px}.cus-page .row .acts{width:100%}.cus-page .btn,.cus-page .pill{white-space:nowrap}.cus-page .form-grid{grid-template-columns:minmax(0,1fr)}}
 `;
 
-function loc(lang) {
-  return isZhLang(lang) ? L.zh : L.en;
-}
+const loc = (lang) => pickLocale(L, lang);
 
 export function fmtCategory(cat, isZh) {
   const s = String(cat ?? "").trim();

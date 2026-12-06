@@ -4,10 +4,13 @@
   ["9001_sensor_2_2", "sensor", "chuangmi.plug.v3"],
   ["9001_sensor_3_1", "sensor", "chuangmi.plug.v3"],
   ["9001_switch_2", "switch", "chuangmi.plug.v3"],
+  ["9002_power_cost_month", "sensor", "cuco.plug.v3"],
+  ["9002_power_cost_today", "sensor", "cuco.plug.v3"],
   ["9002_sensor_11_1", "sensor", "cuco.plug.v3"],
   ["9002_sensor_11_2", "sensor", "cuco.plug.v3"],
   ["9002_switch_2", "switch", "cuco.plug.v3"],
   ["9003_humidifier_2", "humidifier", "deerma.humidifier.jsq"],
+  ["9004_sensor_3_1", "sensor", "dreame.vacuum.p2008"],
   ["9004_vacuum_2", "vacuum", "dreame.vacuum.p2008"],
   ["9005_water_heater_2", "water_heater", "viomi.waterheater.e1"],
   ["9006_cover_2", "cover", "xa.airer.a1"],
@@ -70,5 +73,7 @@
   ["9030_select_2_2", "select", "xa.washer.w1"],
   ["9030_sensor_2_1", "sensor", "xa.washer.w1"],
   ["9031_climate_2", "climate", "xiaomi.aircondition.mc1"],
+  ["9031_power_cost_month", "sensor", "xiaomi.aircondition.mc1"],
+  ["9031_power_cost_today", "sensor", "xiaomi.aircondition.mc1"],
   ["9032_fan_2", "fan", "zhimi.fan.za4"]
  ]}

@@ -1,9 +1,11 @@
 """Cover platform: curtains, window openers, airers."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
+from homeassistant.components import cover as ha_cover
 from homeassistant.components.cover import ATTR_POSITION, CoverDeviceClass, CoverEntity, CoverEntityFeature
 
 from unihome.core.values import safe_float
@@ -27,10 +29,29 @@ def scale_from_ha(p: int, lo: float, hi: float) -> int:
     return round(scaled)
 
 
+def _find_motor_cmd(vlist: list[tuple[Any, str]], texts: list[str]) -> Any | None:
+    """Resolve the first motor value-list item matching any text in *texts*."""
+    if not vlist or not texts:
+        return None
+    for t in texts:
+        want = str(t).strip().lower()
+        for val, desc in vlist:
+            if desc.strip().lower() == want:
+                return val
+    for t in texts:
+        pat = re.compile(rf"(?<![a-z]){re.escape(str(t).strip().lower())}(?![a-z])")
+        for val, desc in vlist:
+            if pat.search(desc.strip().lower()):
+                return val
+    return None
+
+
 class UniHomeCover(UniHomeEntity, CoverEntity):
     _motor: dict[str, Any] = {}
     _range: tuple[float, float] = (0.0, 100.0)
     _cur_range: tuple[float, float] = (0.0, 100.0)
+    _tilt_range: tuple[float, float] = (0.0, 100.0)
+    _cur_tilt_range: tuple[float, float] = (0.0, 100.0)
     _motor_reverse: bool = False
     _pos_reverse: bool = False
     _pos_map: dict[int, Any] = {}
@@ -42,6 +63,14 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         o = self.desc_opts
         self._attr_device_class = coerce_device_class(CoverDeviceClass, desc.device_class)
         self._motor = dict(o.get("motor_values") or {})
+        motor_vlist = self.vlist("motor") if self.has("motor") else []
+        if motor_vlist:
+            for role, opt_key in (("open", "open_texts"), ("close", "close_texts")):
+                texts = o.get(opt_key)
+                if isinstance(texts, (list, tuple)) and texts:
+                    found = _find_motor_cmd(motor_vlist, list(texts))
+                    if found is not None:
+                        self._motor[role] = found
         self._motor_reverse = bool(o.get("motor_reverse"))
         self._pos_reverse = bool(o.get("position_reverse"))
         raw_map = o.get("cover_position_mapping") or {}
@@ -59,15 +88,23 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         self._range = (float(pr[0]), float(pr[1]))
         pr_pos = self.prange("position")
         self._cur_range = (pr_pos[0], pr_pos[1]) if pr_pos and pr_pos[1] > pr_pos[0] else self._range
+        tr = o.get("tilt_range") or (0, 100)
+        self._tilt_range = (float(tr[0]), float(tr[1]))
+        pr_tilt = self.prange("tilt_position")
+        self._cur_tilt_range = (pr_tilt[0], pr_tilt[1]) if pr_tilt and pr_tilt[1] > pr_tilt[0] else self._tilt_range
         f = CoverEntityFeature(0)
-        if "open" in self._motor:
+        if "open" in self._motor or self.has_action("open"):
             f |= CoverEntityFeature.OPEN
-        if "close" in self._motor:
+        if "close" in self._motor or self.has_action("close"):
             f |= CoverEntityFeature.CLOSE
-        if "stop" in self._motor:
+        if "stop" in self._motor or self.has_action("stop"):
             f |= CoverEntityFeature.STOP
         if self.has("target_position"):
             f |= CoverEntityFeature.SET_POSITION | CoverEntityFeature.OPEN | CoverEntityFeature.CLOSE
+        if self.has("target_tilt_position"):
+            set_tilt_flag = getattr(CoverEntityFeature, "SET_TILT_POSITION", CoverEntityFeature(0))
+            if set_tilt_flag:
+                f |= set_tilt_flag
         self._attr_supported_features = f
 
     @property
@@ -96,6 +133,18 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         return cover_position(scale_to_ha(fv, *rng), dead, rev)
 
     @property
+    def current_cover_tilt_position(self) -> int | None:
+        use_target = not self.has("tilt_position")
+        if use_target and not self.has("target_tilt_position"):
+            return None
+        v = self.pv("target_tilt_position") if use_target else self.pv("tilt_position")
+        fv = safe_float(v)
+        if fv is None:
+            return None
+        rng = self._tilt_range if use_target else self._cur_tilt_range
+        return scale_to_ha(fv, *rng)
+
+    @property
     def is_closed(self) -> bool | None:
         rev = bool(self._pos_reverse) ^ bool(self._view.get("reverse"))
         s = self._status_word()
@@ -104,9 +153,9 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
                 return not rev
             if "opened" in s or s == "open":
                 return rev
-            if any(w in s for w in ("lower limit", "lowest", "floor")):
+            if any(w in s for w in ("lower limit", "lowest", "floor", "bottom")):
                 return not rev
-            if any(w in s for w in ("upper limit", "highest", "ceiling")):
+            if any(w in s for w in ("upper limit", "highest", "ceiling", "top")):
                 return rev
         p = self.current_cover_position
         return None if p is None else p == 0
@@ -122,9 +171,9 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         if bool(self._pos_reverse) ^ bool(self._view.get("reverse")):
             opening = not opening
         if opening:
-            return any(w in s for w in ("opening", "rising", "going up"))
+            return any(w in s for w in ("opening", "rising", "going up", "ascending"))
         return any(
-            w in s for w in ("closing", "lowering", "going down", "falling", "dropping", "declining")
+            w in s for w in ("closing", "lowering", "going down", "falling", "dropping", "declining", "descending")
         ) or s == "down"
 
     @property
@@ -142,6 +191,8 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         motor_cmd = {"open": "close", "close": "open"}.get(cmd, cmd) if motor_rev else cmd
         if motor_cmd in self._motor:
             await self.async_set_roles({"motor": self._motor[motor_cmd]})
+        elif self.has_action(motor_cmd):
+            await self.async_run_action(motor_cmd)
         elif self.has("target_position"):
             pos = (100 - fallback_pos) if pos_rev else fallback_pos
             await self.async_set_roles({"target_position": scale_from_ha(pos, *self._range)})
@@ -155,6 +206,8 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
     async def async_stop_cover(self, **kwargs: Any) -> None:
         if "stop" in self._motor:
             await self.async_set_roles({"motor": self._motor["stop"]})
+        elif self.has_action("stop"):
+            await self.async_run_action("stop")
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         fv = safe_float(kwargs.get(ATTR_POSITION))
@@ -163,6 +216,12 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         pos_rev = bool(self._pos_reverse) ^ bool(self._view.get("reverse"))
         pos = cover_target(round(fv), pos_rev)
         await self.async_set_roles({"target_position": scale_from_ha(pos, *self._range)})
+
+    async def async_set_cover_tilt_position(self, **kwargs: Any) -> None:
+        fv = safe_float(kwargs.get(getattr(ha_cover, "ATTR_TILT_POSITION", "tilt_position")))
+        if fv is None or not self.has("target_tilt_position"):
+            return
+        await self.async_set_roles({"target_tilt_position": scale_from_ha(round(fv), *self._tilt_range)})
 
 
 async_setup_entry = make_platform_setup("cover", UniHomeCover, esphome=True)

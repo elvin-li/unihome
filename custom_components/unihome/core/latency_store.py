@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -11,6 +13,22 @@ _LOG = logging.getLogger(__name__)
 
 STORE_VERSION = 1
 STORE_KEY = f"{DOMAIN}.latency_seeds"
+DEFAULT_SEED_TTL_S = 7 * 86400.0
+
+
+def _valid_ms(ms_val: Any) -> float | None:
+    if isinstance(ms_val, bool) or not isinstance(ms_val, (int, float)):
+        return None
+    ms = float(ms_val)
+    if not math.isfinite(ms) or ms <= 0.0 or ms > 5000.0:
+        return None
+    return ms
+
+
+def _reject_stale_path_seed(sname: str, did: str, ms: float) -> bool:
+    return (sname.startswith("gateway_root") and ms >= 2500.0) or (
+        did.startswith("haier:") and ms >= 500.0
+    )
 
 
 def _make_store(hass: Any) -> Any | None:
@@ -25,10 +43,64 @@ def _make_store(hass: Any) -> Any | None:
         return None
 
 
-async def async_load_seeds(hass: Any, router: Any) -> int:
-    """Load persisted latency seeds from HA storage into ``router``."""
+def _apply_op_seeds(router: Any, op_seeds: Mapping[str, Mapping[str, Mapping[str, float]]]) -> int:
+    """Apply per-(stats_name, did, op) latency seeds onto *router* without inflating ok counters."""
+    custom_fn = getattr(router, "seed_op_latencies", None)
+    if callable(custom_fn):
+        return int(custom_fn(op_seeds))
+
+    ostats_fn = getattr(router, "_ostats", None)
+    stats_fn = getattr(router, "_stats", None)
+    if callable(ostats_fn) and callable(stats_fn):
+        cfg = getattr(router, "config", None)
+        min_samples = int(getattr(cfg, "min_samples", 1) or 1) if cfg is not None else 1
+        n_samples = max(1, min(min_samples, 3))
+        path_stats_map = getattr(router, "_path_stats", None)
+        op_stats_map = getattr(router, "_op_stats", None)
+        seeded = 0
+        for did, by_path in op_seeds.items():
+            for sname, by_op in by_path.items():
+                for op, ms in by_op.items():
+                    if isinstance(op_stats_map, Mapping):
+                        cur_op = op_stats_map.get((sname, did, op))
+                        if cur_op is not None and getattr(cur_op, "samples", 0) > 0:
+                            continue
+                    ops = ostats_fn(sname, did, op)
+                    for _ in range(n_samples):
+                        ops.add_latency(ms)
+                    if op == "read":
+                        cur_p = path_stats_map.get((sname, did)) if isinstance(path_stats_map, Mapping) else None
+                        if cur_p is None or getattr(cur_p, "samples", 0) == 0:
+                            ps = stats_fn(sname, did)
+                            for _ in range(n_samples):
+                                ps.add_latency(ms)
+                    seeded += 1
+        return seeded
+
     seed_fn = getattr(router, "seed_latencies", None)
-    if not callable(seed_fn):
+    if callable(seed_fn):
+        flat: dict[str, dict[str, float]] = {}
+        for did, by_path in op_seeds.items():
+            for sname, by_op in by_path.items():
+                val = by_op.get("read")
+                if val is None and by_op:
+                    val = next(iter(by_op.values()))
+                if val is not None:
+                    flat.setdefault(did, {})[sname] = val
+        return int(seed_fn(flat)) if flat else 0
+    return 0
+
+
+async def async_load_seeds(
+    hass: Any,
+    router: Any,
+    *,
+    ttl_s: float = DEFAULT_SEED_TTL_S,
+    now: float | None = None,
+) -> int:
+    """Load persisted latency seeds (flat or per-(stats_name, did, op) with TTL) into ``router``."""
+    seed_fn = getattr(router, "seed_latencies", None)
+    if not callable(seed_fn) and not callable(getattr(router, "seed_op_latencies", None)):
         return 0
     store = _make_store(hass)
     if store is None:
@@ -38,46 +110,109 @@ async def async_load_seeds(hass: Any, router: Any) -> int:
     except Exception as err:
         _LOG.debug("latency seed load failed: %s", type(err).__name__)
         return 0
-    seeds = data.get("seeds") if isinstance(data, Mapping) else None
-    if not isinstance(seeds, Mapping) or not seeds:
+    if not isinstance(data, Mapping):
         return 0
-    filtered: dict[str, dict[str, Any]] = {}
-    for did, by_path in seeds.items():
-        if not isinstance(by_path, Mapping):
-            continue
-        kept: dict[str, Any] = {}
-        for sname, ms_val in by_path.items():
-            if (
-                isinstance(sname, str)
-                and sname.startswith("gateway_root")
-                and not isinstance(ms_val, bool)
-                and isinstance(ms_val, (int, float))
-                and float(ms_val) >= 2500.0
-            ):
+
+    saved_at = data.get("saved_at")
+    if (
+        ttl_s > 0
+        and not isinstance(saved_at, bool)
+        and isinstance(saved_at, (int, float))
+        and math.isfinite(float(saved_at))
+    ):
+        now_ts = time.time() if now is None else float(now)
+        if now_ts - float(saved_at) > ttl_s:
+            _LOG.debug("ignoring expired router latency seeds (age=%.1fs)", now_ts - float(saved_at))
+            return 0
+
+    flat_filtered: dict[str, dict[str, float]] = {}
+    op_filtered: dict[str, dict[str, dict[str, float]]] = {}
+
+    seeds = data.get("seeds")
+    if isinstance(seeds, Mapping):
+        for did, by_path in seeds.items():
+            if not isinstance(did, str) or not did or not isinstance(by_path, Mapping):
                 continue
-            if (
-                isinstance(did, str)
-                and did.startswith("haier:")
-                and not isinstance(ms_val, bool)
-                and isinstance(ms_val, (int, float))
-                and float(ms_val) >= 500.0
-            ):
+            for sname, val in by_path.items():
+                if not isinstance(sname, str) or not sname:
+                    continue
+                if isinstance(val, Mapping):
+                    for op, op_ms_raw in val.items():
+                        if not isinstance(op, str) or not op:
+                            continue
+                        ms = _valid_ms(op_ms_raw)
+                        if ms is None or _reject_stale_path_seed(sname, did, ms):
+                            continue
+                        op_filtered.setdefault(did, {}).setdefault(sname, {})[op] = ms
+                else:
+                    ms = _valid_ms(val)
+                    if ms is None or _reject_stale_path_seed(sname, did, ms):
+                        continue
+                    flat_filtered.setdefault(did, {})[sname] = ms
+
+    raw_op_seeds = data.get("op_seeds")
+    if isinstance(raw_op_seeds, Mapping):
+        for did, by_path in raw_op_seeds.items():
+            if not isinstance(did, str) or not did or not isinstance(by_path, Mapping):
                 continue
-            kept[sname] = ms_val
-        if kept:
-            filtered[did] = kept
-    if not filtered:
+            for sname, by_op in by_path.items():
+                if not isinstance(sname, str) or not sname or not isinstance(by_op, Mapping):
+                    continue
+                for op, op_ms_raw in by_op.items():
+                    if not isinstance(op, str) or not op:
+                        continue
+                    ms = _valid_ms(op_ms_raw)
+                    if ms is None or _reject_stale_path_seed(sname, did, ms):
+                        continue
+                    op_filtered.setdefault(did, {}).setdefault(sname, {})[op] = ms
+
+    if not flat_filtered and not op_filtered:
         return 0
-    try:
-        count = int(seed_fn(filtered))
-    except Exception as err:
-        _LOG.debug("latency seed apply failed: %s", type(err).__name__)
-        return 0
+
+    count = 0
+    if op_filtered:
+        try:
+            count += _apply_op_seeds(router, op_filtered)
+        except Exception as err:
+            _LOG.debug("op latency seed apply failed: %s", type(err).__name__)
+    if flat_filtered and callable(seed_fn):
+        try:
+            count += int(seed_fn(flat_filtered))
+        except Exception as err:
+            _LOG.debug("latency seed apply failed: %s", type(err).__name__)
     _LOG.debug("loaded %d router latency seed(s)", count)
     return count
 
 
-async def async_save_seeds(hass: Any, router: Any) -> int:
+def _export_router_op_seeds(router: Any) -> dict[str, dict[str, dict[str, float]]]:
+    custom_fn = getattr(router, "export_op_latency_seeds", None)
+    if callable(custom_fn):
+        res = custom_fn()
+        return dict(res) if isinstance(res, Mapping) else {}
+    op_stats = getattr(router, "_op_stats", None)
+    if not isinstance(op_stats, Mapping):
+        return {}
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for key, ps in op_stats.items():
+        if not isinstance(key, tuple) or len(key) != 3:
+            continue
+        sname, did, op = key
+        if not did or not sname or not op or getattr(ps, "samples", 0) < 1:
+            continue
+        p50 = ps.p50() if callable(getattr(ps, "p50", None)) else None
+        ms = _valid_ms(p50)
+        if ms is not None:
+            out.setdefault(str(did), {}).setdefault(str(sname), {})[str(op)] = max(0.01, round(ms, 2))
+    return out
+
+
+async def async_save_seeds(
+    hass: Any,
+    router: Any,
+    *,
+    include_op_seeds: bool = False,
+    saved_at: float | None = None,
+) -> int:
     """Export measured router p50 latencies and persist non-empty seeds to HA storage."""
     export_fn = getattr(router, "export_latency_seeds", None)
     if not callable(export_fn):
@@ -87,16 +222,29 @@ async def async_save_seeds(hass: Any, router: Any) -> int:
     except Exception as err:
         _LOG.debug("latency seed export failed: %s", type(err).__name__)
         return 0
-    if not isinstance(seeds, Mapping) or not seeds:
+    op_seeds: dict[str, dict[str, dict[str, float]]] = {}
+    if include_op_seeds or callable(getattr(router, "export_op_latency_seeds", None)):
+        try:
+            op_seeds = _export_router_op_seeds(router)
+        except Exception as err:
+            _LOG.debug("op latency seed export failed: %s", type(err).__name__)
+            op_seeds = {}
+    if (not isinstance(seeds, Mapping) or not seeds) and not op_seeds:
         return 0
     store = _make_store(hass)
     if store is None:
         return 0
+
+    payload: dict[str, Any] = {"seeds": dict(seeds) if isinstance(seeds, Mapping) else {}}
+    if op_seeds:
+        payload["op_seeds"] = op_seeds
+    if saved_at is not None or op_seeds or include_op_seeds:
+        payload["saved_at"] = time.time() if saved_at is None else float(saved_at)
     try:
-        await store.async_save({"seeds": dict(seeds)})
+        await store.async_save(payload)
     except Exception as err:
         _LOG.debug("latency seed save failed: %s", type(err).__name__)
         return 0
-    count = sum(len(v) for v in seeds.values() if isinstance(v, Mapping))
-    _LOG.debug("saved %d router latency seed(s) across %d device(s)", count, len(seeds))
+    count = sum(len(v) for v in payload["seeds"].values() if isinstance(v, Mapping))
+    _LOG.debug("saved %d router latency seed(s) across %d device(s)", count, len(payload["seeds"]))
     return count

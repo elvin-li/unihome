@@ -7,12 +7,16 @@ from pathlib import Path
 from typing import Any
 
 from homeassistant.components import ai_task
-from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from unihome.ai.client import extract_json, strip_thinking
 
-from .const import DOMAIN
+from .ai.entity_base import (
+    _UniHomeAiEntityMixin,
+    conversation_id_for,
+    make_setup_entry,
+    record_assistant,
+)
 
 _LOG = logging.getLogger(__name__)
 MAX_ATTACHMENTS = 4
@@ -37,40 +41,11 @@ def _read_attachments(attachments: Any) -> list[tuple[str, str]]:
     return out
 
 
-def _conversation_id_for(chat_log: Any) -> str:
-    cid = getattr(chat_log, "conversation_id", None)
-    if cid:
-        return str(cid)
-    sess = getattr(chat_log, "session", None)
-    return str(getattr(sess, "conversation_id", "") or "")
-
-
-def _record_assistant(chat_log: Any, agent_id: str, content: str) -> None:
-    try:
-        from homeassistant.components.conversation import chat_log as cl_mod
-
-        fn = getattr(chat_log, "async_add_assistant_content_without_tools", None)
-        cls = getattr(cl_mod, "AssistantContent", None)
-        if callable(fn) and cls is not None:
-            fn(cls(agent_id=agent_id, content=content))
-    except Exception:
-        pass
-
-
-class UniHomeAiTaskEntity(ai_task.AITaskEntity):
+class UniHomeAiTaskEntity(_UniHomeAiEntityMixin, ai_task.AITaskEntity):
     """AI Task entity providing structured data generation, vision input, and image creation."""
 
-    _attr_has_entity_name = False
     _attr_name = "UniHome AI Task"
-    _attr_should_poll = False
-
-    def __init__(self, entry: Any) -> None:
-        self._entry = entry
-        self._attr_unique_id = f"{getattr(entry, 'entry_id', DOMAIN)}_ai_task"
-
-    def _ai(self) -> Any:
-        rt = getattr(self._entry, "runtime_data", None)
-        return getattr(rt, "ai", None) if rt is not None else None
+    _unique_suffix = "_ai_task"
 
     @property
     def supported_features(self) -> ai_task.AITaskEntityFeature:
@@ -133,9 +108,9 @@ class UniHomeAiTaskEntity(ai_task.AITaskEntity):
                 raise HomeAssistantError("AI Task did not return valid JSON") from None
         else:
             data = cleaned or raw
-        _record_assistant(chat_log, getattr(self, "entity_id", self._attr_unique_id), cleaned or str(data))
+        record_assistant(chat_log, getattr(self, "entity_id", self._attr_unique_id), cleaned or str(data))
         return ai_task.GenDataTaskResult(
-            conversation_id=_conversation_id_for(chat_log),
+            conversation_id=conversation_id_for(chat_log),
             data=data,
         )
 
@@ -156,12 +131,11 @@ class UniHomeAiTaskEntity(ai_task.AITaskEntity):
             raise HomeAssistantError(f"Image generation failed: {type(e).__name__}") from None
         return ai_task.GenImageTaskResult(
             image_data=img_bytes,
-            conversation_id=_conversation_id_for(chat_log),
+            conversation_id=conversation_id_for(chat_log),
             mime_type=mime,
             model=client.model,
             revised_prompt=revised or None,
         )
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: Any, async_add_entities: Any) -> None:
-    async_add_entities([UniHomeAiTaskEntity(entry)])
+async_setup_entry = make_setup_entry(UniHomeAiTaskEntity)

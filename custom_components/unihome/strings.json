@@ -295,6 +295,18 @@
         "language": {
           "name": "Language",
           "description": "Answer language, e.g. zh-Hans or en; empty = Home Assistant's language"
+        },
+        "speaker": {
+          "name": "Speaker",
+          "description": "Optional speaker device or entity ID to read back the response"
+        },
+        "area": {
+          "name": "Area",
+          "description": "Optional area scope to resolve relative rooms or devices"
+        },
+        "speak": {
+          "name": "Speak reply",
+          "description": "Read the reply aloud on the target or nearest speaker"
         }
       }
     }

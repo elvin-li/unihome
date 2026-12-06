@@ -295,6 +295,18 @@
         "language": {
           "name": "语言",
           "description": "回答语言,例如 zh-Hans 或 en;留空 = Home Assistant 的语言"
+        },
+        "speaker": {
+          "name": "音箱",
+          "description": "可选的语音播报音箱设备或实体"
+        },
+        "area": {
+          "name": "房间区域",
+          "description": "可选的房间范围，用于解析相对房间或设备指代"
+        },
+        "speak": {
+          "name": "语音播报",
+          "description": "通过指定或就近音箱播报执行结果"
         }
       }
     }

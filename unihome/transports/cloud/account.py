@@ -84,7 +84,7 @@ class AccountSnapshot:
 
 
 def _is_ble(d: DeviceInfo) -> bool:
-    return d.did.startswith("blt.") or d.protocol in ("ble", "bt")
+    return d.did.startswith("blt.") or d.protocol in ("ble", "bt", "mesh", "ble_mesh")
 
 
 def _parse_scenes(raw: list[dict[str, Any]], *, default_home_id: str = "") -> list[CloudScene]:

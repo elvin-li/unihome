@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, EventBus
+from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, AvailEvent, EventBus
 from unihome.core.codes import ACTION_AMBIGUOUS_CODES, ACTION_UNSUPPORTED_CODES
 from unihome.core.types import (
     ActionCall,
@@ -26,7 +26,7 @@ from unihome.core.types import (
 )
 from unihome.net.backoff import capped_doubling
 from unihome.net.engine import cancel_tasks, finish_cleanup
-from unihome.net.jsonwire import dumps_bytes, dumps_compact
+from unihome.net.jsonwire import dumps_compact
 from unihome.transports._common import normalize_excluded, parse_devices_bus_payload
 from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
 
@@ -39,6 +39,7 @@ from .protocol import (
     decode_json,
     encode_request,
     parse_hello_reply,
+    token_bytes,
 )
 from . import push as PU
 from .roborock import (
@@ -107,6 +108,7 @@ class _Dev:
     last_seen: float = 0.0
     dead_until: float = 0.0      # cooldown after repeated initial timeouts (non-miio host)
     rpc_fails: int = 0
+    rpc_misses: int = 0
     rpc_backoff_until: float = 0.0
     rpc_ok: int = 0
     rpc_unsupported: bool = False
@@ -134,6 +136,7 @@ class _ChildDev:
     parent_did: str
     rpc_ok: int = 0
     rpc_fails: int = 0
+    rpc_misses: int = 0
     rpc_backoff_until: float = 0.0
     rpc_unsupported: bool = False
     rpc_unsupported_until: float = 0.0
@@ -146,10 +149,7 @@ _CHILD_UNSUPPORTED_CODES = frozenset((*METHOD_NOT_FOUND, -4001, -4004))
 
 
 def _loop_time() -> float:
-    try:
-        return asyncio.get_running_loop().time()
-    except RuntimeError:
-        return time.monotonic()
+    return time.monotonic()
 
 
 def _norm_ip(ip: str | None) -> str | None:
@@ -279,8 +279,8 @@ class MiioLanTransport(Transport):
         self.health.connected = True
         self.health.state = "connected"
         if self.subscribe:
-            for dev in self._devs.values():
-                self._start_keepalive(dev)
+            for idx, dev in enumerate(self._devs.values()):
+                self._start_keepalive(dev, delay=min(0.5, idx * 0.02))
         if self._ip_missing:
             self._spawn(self.rediscover_stale())
 
@@ -337,7 +337,7 @@ class MiioLanTransport(Transport):
         if ip is None:
             if info.token and info.did.isdigit():
                 try:
-                    Codec(info.token)
+                    token_bytes(info.token)
                 except ValueError:
                     _LOG.warning("miio %s: invalid token (redacted)", info.did)
                     return False
@@ -688,7 +688,7 @@ class MiioLanTransport(Transport):
             reply = parse_hello_reply(data)
             if reply is None:
                 return
-            now = self._loop.time() if self._loop is not None else _loop_time()
+            now = time.monotonic()
             dev: _Dev | None = None
             if reply.did in self._ip_missing and _norm_ip(addr[0]) is not None:
                 pending_info = self._ip_missing.pop(reply.did)
@@ -707,7 +707,7 @@ class MiioLanTransport(Transport):
                         dev.seen_ev.set()
                         self.bus.publish(DEVICES, (self.kind, [discovered]))
                         if discovered.did not in self._excluded:
-                            self.bus.publish(AVAILABILITY, (discovered.did, True, self.kind))
+                            self.bus.publish(AVAILABILITY, AvailEvent(discovered.did, True, self.kind, origin=self))
             else:
                 dev = self._match_dev(addr, reply.did)
                 if dev is None:
@@ -743,19 +743,27 @@ class MiioLanTransport(Transport):
             hdr_did, dev_stamp, plain = dev.codec.unpack(data)
             msg = decode_json(plain)
         except FrameError as exc:
+            dev.rpc_misses += 1
+            if dev.rpc_misses >= 2:
+                dev.last_hello = None
             _LOG.debug("miio %s: dropped frame (%s)", dev.info.did, exc)
             return
         mid = msg.get("id")
         if type(mid) is not int:
             return  # ids are ints we chose; anything else is noise or spoofed
-        now = self._loop.time() if self._loop is not None else _loop_time()
+        now = time.monotonic()
         if hdr_did:
+            if dev.hdr_did and hdr_did != dev.hdr_did:
+                dev.last_hello = None
             dev.hdr_did = hdr_did
         if dev_stamp > 0:
+            if dev.dev_stamp and dev_stamp < dev.dev_stamp:
+                dev.last_hello = None
             dev.dev_stamp = dev_stamp
             dev.stamp_base = now
             if dev.hdr_did:
                 dev.last_hello = now
+        dev.rpc_misses = 0
         if self.subscribe and PU.is_uplink(msg):
             self._on_uplink(dev, mid, msg)
             return
@@ -776,12 +784,12 @@ class MiioLanTransport(Transport):
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
 
-    def _start_keepalive(self, dev: _Dev) -> None:
+    def _start_keepalive(self, dev: _Dev, *, delay: float = 0.0) -> None:
         if dev.ka_task is None or dev.ka_task.done():
-            dev.ka_task = asyncio.get_running_loop().create_task(self._keepalive(dev))
+            dev.ka_task = asyncio.get_running_loop().create_task(self._keepalive(dev, initial_delay=delay))
 
     def _on_probe_reply(self, dev: _Dev, data: bytes, reply: Any) -> None:
-        now = _loop_time()
+        now = time.monotonic()
         dev.last_seen = now
         dev.seen_ev.set()
         # keep the stamp fresh for the next request (the device clock moves on)
@@ -817,7 +825,7 @@ class MiioLanTransport(Transport):
                 return False
             except TransportError as exc:
                 _LOG.debug("miio %s: subscribe temporary failure (%s); retrying later", dev.info.did, exc)
-                dev.sub_retry_after = _loop_time() + 60.0
+                dev.sub_retry_after = time.monotonic() + 60.0
                 return False
             if not PU.sub_ok(res):
                 _LOG.debug("miio %s: subscribe refused", dev.info.did)
@@ -852,7 +860,7 @@ class MiioLanTransport(Transport):
         while len(self._seen_uplink) > UPLINK_DEDUP_MAX:
             del self._seen_uplink[next(iter(self._seen_uplink))]
         try:
-            pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), dumps_bytes(PU.ack(mid)))
+            pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), f'{{"id":{mid},"result":{{"code":0}}}}'.encode())
             self._send(pkt, dev.addr)
         except (TransportError, OSError):
             pass
@@ -865,18 +873,18 @@ class MiioLanTransport(Transport):
             self.bus.publish(EVENT, ev)
 
     async def _wait_probe_wake(
-        self, dev: _Dev, limit_s: float, *, loop: asyncio.AbstractEventLoop
+        self, dev: _Dev, limit_s: float, *, loop: asyncio.AbstractEventLoop | None = None
     ) -> float | None:
         """Send one 32-byte probe and return probe RTT in seconds, -1.0 if woken by other traffic, or None on timeout."""
         before = dev.last_seen
         prev_hello = dev.last_hello
-        t_probe = loop.time()
+        t_probe = time.monotonic()
         dev.seen_ev.clear()
         with contextlib.suppress(TransportError, OSError):
             self._send(self._probe, dev.addr)
         deadline = t_probe + limit_s
         while dev.last_seen == before:
-            remaining = deadline - loop.time()
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             with contextlib.suppress(TimeoutError):
@@ -891,18 +899,19 @@ class MiioLanTransport(Transport):
                 return rtt_s
         return -1.0
 
-    async def _keepalive(self, dev: _Dev) -> None:
+    async def _keepalive(self, dev: _Dev, *, initial_delay: float = 0.0) -> None:
         """Probe the device; mark it offline (subscription lapsed) after 1 + 3 silent probes."""
-        loop = asyncio.get_running_loop()
+        if initial_delay > 0.0:
+            await asyncio.sleep(initial_delay)
         interval = PU.KA_MIN / 2
         while dev.info.did not in self._excluded:
             answered = False
             for probe_try in range(1 + PU.FAST_PINGS):
-                rtt_s = await self._wait_probe_wake(dev, PU.FAST_PING, loop=loop)
+                rtt_s = await self._wait_probe_wake(dev, PU.FAST_PING)
                 if rtt_s is not None:
                     if probe_try == 0 and rtt_s >= 0.0:
                         if rtt_s > _WAKE_PROBE_THRESHOLD_S:
-                            warm_s = await self._wait_probe_wake(dev, min(self.timeout, 0.5), loop=loop)
+                            warm_s = await self._wait_probe_wake(dev, min(self.timeout, 0.5))
                             if warm_s is not None and warm_s >= 0.0:
                                 rtt_s = warm_s
                         self._rtt(rtt_s, dev)
@@ -915,7 +924,7 @@ class MiioLanTransport(Transport):
                 interval = PU.next_keepalive(interval)
                 # uplink traffic also proves liveness: wait from the last packet seen
                 while True:
-                    wait = dev.last_seen + interval - loop.time()
+                    wait = dev.last_seen + interval - time.monotonic()
                     if wait <= 0:
                         break
                     await asyncio.sleep(wait)
@@ -929,7 +938,7 @@ class MiioLanTransport(Transport):
                     dev.fails = max(dev.fails, self.offline_after)
                     if not was_offline:
                         dev.online = False
-                        self.bus.publish(AVAILABILITY, (dev.info.did, False, self.kind))
+                        self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, False, self.kind, origin=self))
                     if (time.monotonic() - self._last_rediscover) >= 30.0:
                         self._spawn(self.rediscover_stale(min_interval=30.0))
                 else:
@@ -953,13 +962,13 @@ class MiioLanTransport(Transport):
         fut = loop.create_future()
         self._hello_wait[key] = fut
         try:
-            t0 = loop.time()
+            t0 = time.monotonic()
             self._send(self._probe, dev.addr)
             reply = await asyncio.wait_for(fut, timeout)
         finally:
             if self._hello_wait.get(key) is fut:
                 del self._hello_wait[key]
-        now = loop.time()
+        now = time.monotonic()
         elapsed = now - t0
         dev.hdr_did = reply.did
         dev.dev_stamp = reply.stamp
@@ -971,9 +980,7 @@ class MiioLanTransport(Transport):
 
     async def _hello(self, dev: _Dev, timeout: float, *, loop: asyncio.AbstractEventLoop | None = None) -> None:
         async with dev.hello_lock:
-            if loop is None:
-                loop = self._loop or asyncio.get_running_loop()
-            if dev.last_hello is not None and loop.time() - dev.last_hello < HELLO_MAX_AGE:
+            if dev.last_hello is not None and time.monotonic() - dev.last_hello < HELLO_MAX_AGE:
                 return
             await self._probe_dev(
                 dev,
@@ -1060,7 +1067,7 @@ class MiioLanTransport(Transport):
                 self.health.last_error = ""
             if dev.online is not True:
                 dev.online = True
-                self.bus.publish(AVAILABILITY, (dev.info.did, True, self.kind))
+                self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
                 if dev.rtt_ms_ewma is not None:
                     self._refresh_transport_rtt()
             return
@@ -1071,7 +1078,7 @@ class MiioLanTransport(Transport):
                 dev.dead_until = time.monotonic() + 300.0
             if dev.online is not False:
                 dev.online = False
-                self.bus.publish(AVAILABILITY, (dev.info.did, False, self.kind))
+                self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, False, self.kind, origin=self))
                 self._refresh_transport_rtt()
                 if self._udp is not None and (time.monotonic() - self._last_rediscover) >= 60.0:
                     try:
@@ -1095,12 +1102,24 @@ class MiioLanTransport(Transport):
         actions) the RPC itself is sent at most once; only the handshake that
         precedes it may be retried, because nothing reached the device then."""
         loop = self._loop or asyncio.get_running_loop()
-        adaptive = retry and self.retries > 0 and dev.rpc_ok >= 2 and dev.rpc_rtt_ms_ewma is not None
-        timeout = (
-            min(self.timeout, max(0.30, dev.rpc_rtt_ms_ewma * 3.5 / 1000.0))
-            if adaptive
-            else self.timeout
+        budget_schedule = (
+            (0.25, 0.5, min(0.8, self.max_timeout))
+            if (retry and self.retries > 0 and self.timeout >= 0.8)
+            else None
         )
+        adaptive = retry and self.retries > 0 and dev.rpc_ok >= 2 and dev.rpc_rtt_ms_ewma is not None
+        if budget_schedule is not None:
+            timeout = (
+                min(budget_schedule[0], max(0.15, dev.rpc_rtt_ms_ewma * 3.5 / 1000.0))
+                if adaptive
+                else budget_schedule[0]
+            )
+        else:
+            timeout = (
+                min(self.timeout, max(0.30, dev.rpc_rtt_ms_ewma * 3.5 / 1000.0))
+                if adaptive
+                else self.timeout
+            )
         last = "timeout"
         quiet_probe = False
         ambiguous = False
@@ -1117,12 +1136,13 @@ class MiioLanTransport(Transport):
                         else capped_doubling(self.retry_delay, float("inf"), attempt - 1)
                     )
                     await asyncio.sleep(delay)
-                    dev.last_hello = None  # device may have rebooted: resync stamp
+                    if dev.rpc_ok == 0 or dev.rpc_misses >= 2:
+                        dev.last_hello = None
                 try:
-                    now = loop.time()
+                    now = time.monotonic()
                     if dev.last_hello is None or (now - dev.last_hello) >= HELLO_MAX_AGE:
                         await self._hello(dev, timeout, loop=loop)
-                        now = loop.time()
+                        now = time.monotonic()
                     mid = next(dev.ids) % 2_000_000_000 or 1
                     if get_keys is not None:
                         did_q = dev.did_json
@@ -1135,7 +1155,7 @@ class MiioLanTransport(Transport):
                     fut = loop.create_future()
                     self._pending[key] = fut
                     try:
-                        t0 = loop.time()
+                        t0 = time.monotonic()
                         self._send(pkt, dev.addr)
                         sent = True
                         any_sent = True
@@ -1149,8 +1169,9 @@ class MiioLanTransport(Transport):
                     finally:
                         self._pending.pop(key, None)
                     if count_error:
-                        self._record_rpc_rtt(loop.time() - t0, dev)
+                        self._record_rpc_rtt(time.monotonic() - t0, dev)
                 except (TimeoutError, OSError) as exc:
+                    dev.rpc_misses += 1
                     if sent:
                         last = f"{method}: {type(exc).__name__}"
                     else:
@@ -1159,14 +1180,18 @@ class MiioLanTransport(Transport):
                     quiet_probe = self.subscribe and count_error and dev.rpc_ok == 0 and dev.last_hello is not None
                     if count_error and not quiet_probe and not self.subscribe:
                         self._record_error(last, err_type=type(exc).__name__)
-                    next_to = min(timeout * 2, self.max_timeout)
-                    timeout = max(min(self.timeout, self.max_timeout), next_to) if attempt == 0 else next_to
+                    if budget_schedule is not None:
+                        timeout = budget_schedule[min(attempt + 1, len(budget_schedule) - 1)]
+                    else:
+                        next_to = min(timeout * 2, self.max_timeout)
+                        timeout = max(min(self.timeout, self.max_timeout), next_to) if attempt == 0 else next_to
                     if sent and not retry:
                         ambiguous = True
                         break  # the device may have run it already: never resend
                     continue
                 dev.rpc_ok += 1
                 dev.rpc_fails = 0
+                dev.rpc_misses = 0
                 dev.rpc_backoff_until = 0.0
                 dev.rpc_unsupported = False
                 if count_error:

@@ -204,15 +204,9 @@ def resolve_protocol(protocol: str, base_url: str) -> str:
         port = None
     if "anthropic.com" in host or path.endswith("/messages"):
         return "anthropic"
-    if (port == 11434 and not path.endswith("/v1")) or path.endswith("/api/chat") or path.endswith("/api/tags"):
+    if (port == 11434 and not path.endswith("/v1")) or path.endswith(("/api/chat", "/api/tags")):
         return "ollama"
     return "openai"
-
-
-def preset_by_id(preset_id: str) -> dict[str, Any] | None:
-    """Return a copy of the named provider preset, or ``None``."""
-    hit = _PRESET_MAP.get(str(preset_id or "").strip().lower())
-    return dict(hit) if hit is not None else None
 
 
 def preset_payload() -> list[dict[str, Any]]:
@@ -249,7 +243,6 @@ __all__ = [
     "AI_PROTOCOLS",
     "PROVIDER_PRESETS",
     "REASONING_EFFORTS",
-    "preset_by_id",
     "preset_payload",
     "resolve_protocol",
     "voices_for_endpoint",

@@ -267,7 +267,8 @@ class DiscoveredCentralHubs:
                         for ip in addrs:
                             if not ip.startswith("127."):
                                 standby.add(ip)
-                        continue  # skip secondary/standby hubs when a primary is present
+                        # Skip standby hubs during initial discovery; reconnect re-browses Zeroconf on promotion.
+                        continue
                 port = int(info.port or 8883)
                 for ip in addrs:
                     if ip.startswith("127."):
@@ -283,25 +284,16 @@ class DiscoveredCentralHubs:
             return []
 
 
-def _preload_sync_resources() -> None:
-    """Warm shipped JSON data files & lazy modules off the HA event loop."""
+def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
+    """Warm shipped JSON data files and enabled ecosystem modules off the HA event loop."""
     import importlib
 
-    for mod in (
+    core_mods = [
         "unihome.router",
         "unihome.core.hub",
         "unihome.ble",
         "unihome.platforms",
-        "unihome.platforms.aqara",
-        "unihome.platforms.esphome",
-        "unihome.platforms.haier",
-        "unihome.platforms.matter_bridge",
-        "unihome.platforms.sgcc",
-        "unihome.platforms.xiaoai",
-        "unihome.platforms.zhonghong",
         "unihome.core.customizes.converters",
-        "unihome.core.customizes.entities",
-        "unihome.core.customizes.hints",
         "unihome.core.customizes.miio2miot",
         "unihome.core.customizes.spec_patch",
         "unihome.core.customizes.store",
@@ -310,11 +302,62 @@ def _preload_sync_resources() -> None:
         "unihome.transports.central_mips",
         "unihome.transports.miio_lan",
         "unihome.transports.cloud",
-    ):
+    ]
+    if options is None:
+        core_mods.extend((
+            "unihome.platforms.aqara",
+            "unihome.platforms.esphome",
+            "unihome.platforms.haier",
+            "unihome.platforms.matter_bridge",
+            "unihome.platforms.sgcc",
+            "unihome.platforms.zhonghong",
+            "unihome.transports.esphome_mesh",
+        ))
+        load_esphome_api = True
+    else:
+        esp = options.get("esphome")
+        esp_on = isinstance(esp, Mapping) and bool(esp.get("enabled", True))
+        tr = options.get("transports") if isinstance(options.get("transports"), Mapping) else {}
+        aq = options.get("aqara")
+        aq_on = bool(options.get("aqara_hubs")) or (
+            isinstance(aq, Mapping) and (aq.get("enabled") is True or bool(aq.get("hosts") or aq.get("lan_password")))
+        )
+        haier = options.get("haier")
+        haier_on = isinstance(haier, Mapping) and (bool(haier.get("enabled")) or bool(haier.get("devices")))
+        zh = options.get("zhonghong")
+        zh_on = isinstance(zh, Mapping) and bool(zh.get("enabled") or zh.get("host"))
+        sgcc = options.get("sgcc")
+        sgcc_on = isinstance(sgcc, Mapping) and bool(sgcc.get("enabled") or sgcc.get("account"))
+        eco = options.get("ecosystems")
+        mb = eco.get("matter_bridge") if isinstance(eco, Mapping) else None
+        mb_on = isinstance(mb, Mapping) and bool(mb.get("enabled"))
+        mesh_tr = tr.get("esphome_mesh") if isinstance(tr, Mapping) else None
+        mesh_on = esp_on and (
+            (isinstance(esp, Mapping) and bool(esp.get("proxies")))
+            or (isinstance(mesh_tr, Mapping) and mesh_tr.get("enabled") is True)
+        )
+        if aq_on:
+            core_mods.append("unihome.platforms.aqara")
+        if esp_on:
+            core_mods.append("unihome.platforms.esphome")
+        if mesh_on:
+            core_mods.append("unihome.transports.esphome_mesh")
+        if haier_on:
+            core_mods.append("unihome.platforms.haier")
+        if mb_on:
+            core_mods.append("unihome.platforms.matter_bridge")
+        if sgcc_on:
+            core_mods.append("unihome.platforms.sgcc")
+        if zh_on:
+            core_mods.append("unihome.platforms.zhonghong")
+        load_esphome_api = esp_on
+
+    for mod in core_mods:
         with contextlib.suppress(Exception):
             importlib.import_module(mod)
-    with contextlib.suppress(ImportError):
-        importlib.import_module("aioesphomeapi")
+    if load_esphome_api:
+        with contextlib.suppress(ImportError):
+            importlib.import_module("aioesphomeapi")
     try:
         from unihome.core.customizes.store import load_customizes
         load_customizes()
@@ -342,10 +385,16 @@ def _preload_sync_resources() -> None:
         pass
 
 
-def default_spec_loader(session: Any, cache_dir: str | None, patch_file: str | None = None) -> Any:
+def default_spec_loader(
+    session: Any,
+    cache_dir: str | None,
+    patch_file: str | None = None,
+    *,
+    options: Mapping[str, Any] | None = None,
+) -> Any:
     from unihome.core.spec import HttpSpecFetcher, SpecLoader
 
-    _preload_sync_resources()
+    _preload_sync_resources(options)
     loader = SpecLoader(HttpSpecFetcher(session) if session is not None else None, cache_dir)
     # Apply shipped MIoT spec patches together with any user-provided patch file.
     loader.patch_paths = (patch_file,) if patch_file else ()
@@ -477,13 +526,14 @@ def kind_str(kind: Any) -> str:
 
 
 def health_rows(stack: Any) -> list[dict[str, Any]]:
-    """One row per transport kind: decision (enabled/source/reason) + live health."""
+    """One row per transport kind: decision (enabled/source/reason) + aggregated live health."""
     live: dict[str, dict[str, Any]] = {}
     for t in getattr(stack, "transports", None) or []:
         h = getattr(t, "health", None)
         if h is None:
             continue
-        live[kind_str(getattr(t, "kind", getattr(h, "kind", "?")))] = {
+        k = kind_str(getattr(t, "kind", getattr(h, "kind", "?")))
+        item = {
             "connected": bool(getattr(h, "connected", False)),
             "rtt_ms": getattr(h, "rtt_ms_ewma", None),
             "errors": int(getattr(h, "errors", 0) or 0),
@@ -492,6 +542,20 @@ def health_rows(stack: Any) -> list[dict[str, Any]]:
             "state": str(getattr(h, "state", "") or ""),
             "push": bool(getattr(t, "supports_push", False)),
         }
+        prev = live.get(k)
+        if prev is None:
+            live[k] = item
+        else:
+            prev["connected"] = prev["connected"] or item["connected"]
+            rtts = [r for r in (prev["rtt_ms"], item["rtt_ms"]) if r is not None]
+            prev["rtt_ms"] = min(rtts) if rtts else None
+            prev["errors"] += item["errors"]
+            prev["push"] = prev["push"] or item["push"]
+            if not prev["last_error"] and item["last_error"]:
+                prev["last_error"] = item["last_error"]
+                prev["last_error_type"] = item["last_error_type"]
+            if prev["state"] != "connected" and item["state"] == "connected":
+                prev["state"] = "connected"
     rows: list[dict[str, Any]] = []
     status_rows = getattr(stack, "status_rows", None)
     seen: set[str] = set()

@@ -5,6 +5,9 @@ from __future__ import annotations
 import base64
 import secrets
 
+from cryptography.hazmat.primitives import hashes, padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
 _P = int("FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFF", 16)
 _A = int("FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFC", 16)
 _B = int("28E9FA9E9D9F5E344D5A9E4BCF6509A7F39789F515AB8F92DDBCBD414D940E93", 16)
@@ -20,14 +23,17 @@ if (_A + 3) % _P != 0:
 _G_TABLE: list[list[tuple[int, int] | None]] | None = None
 
 
-def sm3_hex(data: bytes | str) -> str:
-    """Return lowercase hexadecimal SM3 digest."""
-    from cryptography.hazmat.primitives import hashes
-
+def sm3_digest(data: bytes | str) -> bytes:
+    """Return raw 32-byte SM3 digest."""
     raw = data.encode("utf-8") if isinstance(data, str) else data
     h = hashes.Hash(hashes.SM3())
     h.update(raw)
-    return h.finalize().hex()
+    return h.finalize()
+
+
+def sm3_hex(data: bytes | str) -> str:
+    """Return lowercase hexadecimal SM3 digest."""
+    return sm3_digest(data).hex()
 
 
 def _sm4_parts(key: str) -> tuple[bytes, bytes]:
@@ -39,9 +45,6 @@ def _sm4_parts(key: str) -> tuple[bytes, bytes]:
 
 def sm4_encrypt_b64(plain: str, key: str) -> str:
     """Encrypt UTF-8 *plain* with SM4-CBC + PKCS7 and encode as base64."""
-    from cryptography.hazmat.primitives import padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
     k, iv = _sm4_parts(key)
     padder = padding.PKCS7(128).padder()
     padded = padder.update(plain.encode("utf-8")) + padder.finalize()
@@ -51,9 +54,6 @@ def sm4_encrypt_b64(plain: str, key: str) -> str:
 
 def sm4_decrypt_b64(blob: str, key: str) -> str:
     """Inverse of :func:`sm4_encrypt_b64`."""
-    from cryptography.hazmat.primitives import padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
     k, iv = _sm4_parts(key)
     dec = Cipher(algorithms.SM4(k), modes.CBC(iv)).decryptor()
     data = dec.update(base64.b64decode(blob)) + dec.finalize()
@@ -215,7 +215,7 @@ def _kdf(z: bytes, klen: int) -> bytes:
     out = b""
     ct = 1
     while len(out) < klen:
-        out += bytes.fromhex(sm3_hex(z + ct.to_bytes(4, "big")))
+        out += sm3_digest(z + ct.to_bytes(4, "big"))
         ct += 1
     return out[:klen]
 
@@ -249,7 +249,7 @@ def sm2_encrypt_raw(message: bytes, public_key: str, k: int | None = None) -> by
         if k is not None:
             raise ValueError("SM2 KDF produced all zeroes")
     c2 = bytes(m ^ s for m, s in zip(message, t))
-    c3 = bytes.fromhex(sm3_hex(xb + message + yb))
+    c3 = sm3_digest(xb + message + yb)
     return c1[0].to_bytes(32, "big") + c1[1].to_bytes(32, "big") + c3 + c2
 
 
@@ -269,7 +269,7 @@ def sm2_decrypt_raw(cipher: bytes, private_key: int) -> bytes:
     x2, y2 = shared
     xb, yb = x2.to_bytes(32, "big"), y2.to_bytes(32, "big")
     message = bytes(c ^ s for c, s in zip(c2, _kdf(xb + yb, len(c2))))
-    if bytes.fromhex(sm3_hex(xb + message + yb)) != c3:
+    if sm3_digest(xb + message + yb) != c3:
         raise ValueError("SM2 decrypt MAC check failed")
     return message
 

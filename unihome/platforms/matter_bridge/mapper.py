@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+import json
 from typing import Any
 
 
@@ -403,12 +404,7 @@ def map_entity_to_matter(entity: EntitySnapshot) -> MatterClusterSpec | None:
         info = _SENSOR_DEVICE_CLASSES.get(dclass)
         if info is not None:
             return MatterClusterSpec(*info)
-        return MatterClusterSpec(
-            0x0302,
-            "TemperatureSensor",
-            ("TemperatureMeasurement",),
-            "SensorState",
-        )
+        return None
 
     if dom == "binary_sensor":
         info = _BINARY_DEVICE_CLASSES.get(dclass)
@@ -558,21 +554,26 @@ def build_filter_preview(
 
 
 def _filter_rules_for_hamh(flt: BridgeFilter) -> dict[str, Any]:
-    include: list[dict[str, str]] = []
-    exclude: list[dict[str, str]] = []
+    scope: list[dict[str, str]] = []
     for d in flt.domains:
-        include.append({"type": "domain", "value": d})
+        scope.append({"type": "domain", "value": d})
     for a in flt.areas:
-        include.append({"type": "area", "value": a})
+        scope.append({"type": "area", "value": a})
     for lbl in flt.labels:
-        include.append({"type": "label", "value": lbl})
+        scope.append({"type": "label", "value": lbl})
+    exclude = [{"type": "pattern", "value": eid} for eid in flt.exclude_entities]
+    if flt.mode == "exclude":
+        return {"include": [], "exclude": scope + exclude}
+    include = list(scope)
     for eid in flt.include_entities:
         include.append({"type": "pattern", "value": eid})
-    for eid in flt.exclude_entities:
-        exclude.append({"type": "pattern", "value": eid})
-    if flt.mode == "exclude":
-        return {"include": [], "exclude": include + exclude}
-    return {"include": include, "exclude": exclude}
+    if flt.mode == "include" and not include:
+        include.append({"type": "pattern", "value": "__unihome_none__"})
+    scope_axes = sum(1 for x in (flt.domains, flt.areas, flt.labels) if x)
+    out: dict[str, Any] = {"include": include, "exclude": exclude}
+    if scope_axes > 1:
+        out["includeMode"] = "all"
+    return out
 
 
 def export_hamh_bridge_config(
@@ -623,50 +624,102 @@ def export_matterbridge_config(
     }
 
 
+_DEFAULT_GA_DOMAINS: tuple[str, ...] = (
+    "light",
+    "switch",
+    "climate",
+    "cover",
+    "fan",
+    "scene",
+    "script",
+    "vacuum",
+)
+_YAML_SPECIAL_CHARS = frozenset(":#{}[],&*?|<>=!%@`\"'\\\n\r")
+_YAML_RESERVED = frozenset({"true", "false", "yes", "no", "on", "off", "null", "~"})
+
+
+def _yaml_scalar(value: str) -> str:
+    text = str(value).strip()
+    if not text or text.lower() in _YAML_RESERVED or any(c in _YAML_SPECIAL_CHARS for c in text):
+        return json.dumps(text, ensure_ascii=False)
+    if text[0] in "-?:@`|>!&*#%{}[]\"'":
+        return json.dumps(text, ensure_ascii=False)
+    return text
+
+
 def export_google_assistant_yaml(
     flt: BridgeFilter | Mapping[str, Any] | None = None,
     *,
     project_id: str = "<your-gcp-project-id>",
     endpoints: Iterable[MappedEndpoint] | None = None,
+    report_state: bool = False,
+    include_locks: bool = False,
 ) -> str:
     """Render Home Assistant ``google_assistant:`` configuration YAML snippet."""
     bf = flt if isinstance(flt, BridgeFilter) else BridgeFilter.from_mapping(flt)
-    domains = list(bf.domains) or [
-        "light",
-        "switch",
-        "climate",
-        "cover",
-        "fan",
-        "lock",
-        "scene",
-        "script",
-        "vacuum",
-    ]
+    ep_list = list(endpoints) if endpoints is not None else []
+    ep_by_eid = {ep.entity_id: ep for ep in ep_list}
+    lock_explicit = bool(
+        include_locks
+        or "lock" in bf.domains
+        or any(eid.startswith("lock.") for eid in bf.include_entities)
+    )
+    domains = list(bf.domains) if bf.domains else list(_DEFAULT_GA_DOMAINS)
+    if include_locks and "lock" not in domains:
+        domains.append("lock")
+
     lines = [
         "google_assistant:",
         f"  project_id: {project_id or '<your-gcp-project-id>'}",
-        "  report_state: true",
-        f"  expose_by_default: {'true' if bf.mode != 'include' else 'false'}",
-        "  exposed_domains:",
+        f"  report_state: {'true' if report_state else 'false'}",
     ]
+    if report_state:
+        lines.append("  service_account: !include SERVICE_ACCOUNT.JSON")
+    else:
+        lines.extend([
+            "  # Uncomment to enable proactive state reporting with a GCP service account JSON:",
+            "  # service_account: !include SERVICE_ACCOUNT.JSON",
+        ])
+    lines.append(f"  expose_by_default: {'true' if bf.mode != 'include' else 'false'}")
+    lines.append("  exposed_domains:")
     for dom in domains:
         lines.append(f"    - {dom}")
-    if bf.include_entities or bf.exclude_entities or endpoints is not None:
+    if lock_explicit:
+        lines.append('  # secure_devices_pin: "1234"  # required by Google Assistant to unlock locks')
+
+    def _append_entity_meta(ep: MappedEndpoint | None) -> None:
+        if ep is None:
+            return
+        if ep.area_id:
+            lines.append(f"      room: {_yaml_scalar(ep.area_id)}")
+        if ep.name and ep.name != ep.entity_id:
+            lines.append("      aliases:")
+            lines.append(f"        - {_yaml_scalar(ep.name)}")
+
+    exposed_eps = [
+        ep
+        for ep in ep_list
+        if ep.domain != "lock" or lock_explicit
+    ]
+    if bf.include_entities or bf.exclude_entities or exposed_eps:
         lines.append("  entity_config:")
         seen_eids: set[str] = set()
         for eid in bf.include_entities:
             seen_eids.add(eid)
             lines.append(f"    {eid}:")
             lines.append("      expose: true")
+            _append_entity_meta(ep_by_eid.get(eid))
         for eid in bf.exclude_entities:
             seen_eids.add(eid)
             lines.append(f"    {eid}:")
             lines.append("      expose: false")
-        if endpoints is not None and bf.mode == "include" and not bf.include_entities:
-            for ep in list(endpoints)[:40]:
-                if ep.entity_id not in seen_eids:
-                    lines.append(f"    {ep.entity_id}:")
+        for ep in exposed_eps:
+            if ep.entity_id not in seen_eids:
+                seen_eids.add(ep.entity_id)
+                lines.append(f"    {ep.entity_id}:")
+                if bf.mode == "include":
                     lines.append("      expose: true")
+                _append_entity_meta(ep)
     return "\n".join(lines) + "\n"
 
 

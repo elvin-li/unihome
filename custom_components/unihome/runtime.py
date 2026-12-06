@@ -32,7 +32,7 @@ HISTORY = 60                 # latency samples kept per path (panel sparkline)
 SAMPLE_S = 10.0              # how often a latency sample is taken while the panel is open
 HEAVY_PROP_TTL_S = 300.0     # min refresh interval (s) for cached heavy router/diagnostic props
 _ROUTER_HEAVY_PROPS = frozenset({(2, 20), (2, 24)})
-LOCAL_KINDS = frozenset({"xiaomihub", "gateway_root", "central_mips", "miio_lan", "ble"})
+LOCAL_KINDS = frozenset({"xiaomihub", "gateway_root", "central_mips", "miio_lan", "esphome_mesh", "ble"})
 _MIGRATION_SOURCE_DOMAINS = frozenset({"xiaomi_home", "xiaomi_miot", "xiaomi_gateway3"})
 _CONFIGURATION_URL = f"homeassistant://{PANEL_URL_PATH}"
 
@@ -203,6 +203,13 @@ class UniHomeRuntime:
         set_ble_cb = getattr(self.esphome, "set_ble_adv_callback", None)
         if callable(ingest) and callable(set_ble_cb):
             set_ble_cb(ingest)
+        self.mesh_pool: Any = getattr(stack, "mesh_pool", None)
+        if self.mesh_pool is None:
+            for tr in getattr(stack, "transports", None) or ():
+                if getattr(tr, "pool", None) is not None and sa.kind_str(getattr(tr, "kind", "")) == "esphome_mesh":
+                    self.mesh_pool = tr.pool
+                    break
+        self._mesh_mgr_detach: Callable[[], None] | None = None
         self._esphome_bridge: Any = None
         from .ecosystems.sgcc_hub import SgccHub
 
@@ -501,6 +508,10 @@ class UniHomeRuntime:
                 await self.esphome.start_persistent()
             if nids:
                 self._spawn(self.esphome_bridge.async_refresh_versions())
+            if self.mesh_pool is not None and self._mesh_mgr_detach is None:
+                attach = getattr(self.mesh_pool, "attach_esphome_manager", None)
+                if callable(attach):
+                    self._mesh_mgr_detach = attach(self.esphome)
         except Exception as err:
             _LOG.warning("ESPHome startup failed: %s", err)
 
@@ -520,9 +531,18 @@ class UniHomeRuntime:
             except Exception:
                 _LOG.exception("could not start the reauth flow")
 
+    def invalidate_ble_cache(self) -> None:
+        """Clear cached BLE bindkeys and MiBeacon cipher state after settings/account updates."""
+        ble = getattr(getattr(self, "stack", None), "ble", None)
+        fn = getattr(ble, "forget_cache", None)
+        if callable(fn):
+            with contextlib.suppress(Exception):
+                fn()
+
     @callback
     def _on_auth_ok(self) -> None:
         self.reauth_started = False
+        self.invalidate_ble_cache()
         self.supervisor.issues.clear(ISSUE_LOGIN)
         self._spawn(self.async_cloud_resumed())
 
@@ -876,6 +896,9 @@ class UniHomeRuntime:
         except Exception:
             _LOG.debug("esphome bridge did not close cleanly")
         try:
+            detach_mesh, self._mesh_mgr_detach = getattr(self, "_mesh_mgr_detach", None), None
+            if callable(detach_mesh):
+                detach_mesh()
             set_ble_cb = getattr(self.esphome, "set_ble_adv_callback", None)
             if callable(set_ble_cb):
                 set_ble_cb(None)
@@ -2984,7 +3007,7 @@ def integration_version() -> str:
 
 
 def get_device_by_did(dev_reg: Any, did: str, config_entry_id: str | None = None) -> Any:
-    """Resolve a HA DeviceEntry for ``(DOMAIN, did)`` without calling deprecated ``async_get_device``."""
+    """Resolve a HA DeviceEntry for ``(DOMAIN, did)`` by identifier."""
     if dev_reg is None or not did:
         return None
     by_ident = getattr(dev_reg, "async_get_device_by_identifier", None)

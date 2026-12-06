@@ -8,11 +8,13 @@ Properties (service id, property id)::
 
     2 environment : 1 temperature C, 2 humidity %, 3 illuminance lx,
                     4 soil_moisture %, 5 conductivity uS/cm, 6 formaldehyde mg/m3,
-                    7 body_temperature C
+                    7 body_temperature C, 8 co2 ppm
     3 battery     : 1 battery %
     4 state       : 1 door_open, 2 motion, 3 moisture_leak, 4 smoke, 5 gas,
-                    6 bright, 7 locked, 8 switch, 9 armed, 11 sleep
-    5 misc        : 1 no_motion_seconds, 2 consumable %, 3 light_raw, 4 rssi
+                    6 bright, 7 locked, 8 switch, 9 armed, 11 sleep,
+                    12 occupancy_close_range, 13 door_left_open
+    5 misc        : 1 no_motion_seconds, 2 consumable %, 3 light_raw, 4 rssi,
+                    5 occupancy_zones_mask, 6 occupancy_distance_m
 
 Events (service id, event id; args are ``{"piid": n, "value": v}``)::
 
@@ -40,6 +42,7 @@ PROPS: dict[str, tuple[int, int]] = {
     "conductivity": (2, 5),
     "formaldehyde": (2, 6),
     "body_temperature": (2, 7),
+    "co2": (2, 8),
     "battery": (3, 1),
     "door_open": (4, 1),
     "motion": (4, 2),
@@ -51,10 +54,14 @@ PROPS: dict[str, tuple[int, int]] = {
     "switch": (4, 8),
     "armed": (4, 9),
     "sleep": (4, 11),
+    "occupancy_close_range": (4, 12),
+    "door_left_open": (4, 13),
     "no_motion_seconds": (5, 1),
     "consumable": (5, 2),
     "light_raw": (5, 3),
     "rssi": (5, 4),
+    "occupancy_zones_mask": (5, 5),
+    "occupancy_distance_m": (5, 6),
 }
 
 EVENTS: dict[str, tuple[int, int]] = {
@@ -65,7 +72,7 @@ EVENTS: dict[str, tuple[int, int]] = {
     "action": (6, 2),
 }
 
-BUTTON_PRESS = {0: "single", 1: "double", 2: "long", 3: "triple"}
+BUTTON_PRESS = {0: "single", 1: "double", 2: "long", 3: "triple", 4: "rotate", 5: "hold"}
 LOCK_METHODS = {
     0: "bluetooth", 1: "password", 2: "biometrics", 3: "key", 4: "turntable",
     5: "nfc", 6: "one_time_password", 7: "two_step", 8: "coercion",
@@ -91,8 +98,23 @@ class Reading:
         return (PROPS if self.kind == "prop" else EVENTS)[self.key]
 
 
+_I16_LE = struct.Struct("<h")
+_U16_LE = struct.Struct("<H")
+_TH_LE = struct.Struct("<hH")
+_U32_LE = struct.Struct("<I")
+_F32_LE = struct.Struct("<f")
+
+_EVENT_ARG_ORDER: dict[str, tuple[str, ...]] = {
+    "button": ("button", "value", "press"),
+    "lock": ("action", "method", "key_id", "device_time"),
+    "fingerprint": ("key_id", "result"),
+    "door_alert": ("kind",),
+    "action": ("action",),
+}
+
+
 def _f32(data: bytes) -> float:
-    return struct.unpack_from("<f", data, 0)[0]
+    return _F32_LE.unpack_from(data, 0)[0]
 
 
 def _prop(key: str, value: Any) -> Reading:
@@ -119,11 +141,11 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     n = len(d)
     out: list[Reading] = []
     if eid == 0x1004 and n == 2:
-        out.append(_prop("temperature", round(struct.unpack("<h", d)[0] / 10.0, 1)))
+        out.append(_prop("temperature", round(_I16_LE.unpack_from(d, 0)[0] / 10.0, 1)))
     elif eid == 0x1006 and n == 2:
-        out.append(_prop("humidity", round(struct.unpack("<H", d)[0] / 10.0, 1)))
+        out.append(_prop("humidity", round(_U16_LE.unpack_from(d, 0)[0] / 10.0, 1)))
     elif eid == 0x100D and n == 4:
-        t, h = struct.unpack("<hH", d)
+        t, h = _TH_LE.unpack_from(d, 0)
         out.append(_prop("temperature", round(t / 10.0, 1)))
         out.append(_prop("humidity", round(h / 10.0, 1)))
     elif eid == 0x4C01 and n == 4:
@@ -152,13 +174,13 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     elif eid == 0x1008 and n == 1:
         out.append(_prop("soil_moisture", d[0]))
     elif eid == 0x1009 and n == 2:
-        out.append(_prop("conductivity", struct.unpack("<H", d)[0]))
+        out.append(_prop("conductivity", _U16_LE.unpack_from(d, 0)[0]))
     elif eid in (0x100A, 0x4803) and n >= 1:
         out.append(_prop("battery", min(100, d[0])))
     elif eid == 0x000A and n == 2:
-        out.append(_prop("body_temperature", round(struct.unpack("<h", d)[0] / 100.0, 2)))
+        out.append(_prop("body_temperature", round(_I16_LE.unpack_from(d, 0)[0] / 100.0, 2)))
     elif eid == 0x1010 and n == 2:
-        out.append(_prop("formaldehyde", round(struct.unpack("<H", d)[0] / 100.0, 2)))
+        out.append(_prop("formaldehyde", round(_U16_LE.unpack_from(d, 0)[0] / 100.0, 2)))
     elif eid == 0x1012 and n >= 1:
         out.append(_prop("switch", bool(d[0])))
     elif eid == 0x1013 and n >= 1:
@@ -170,18 +192,37 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     elif eid == 0x1016 and n >= 1:
         out.append(_prop("gas", d[0] != 0))
     elif eid == 0x1017 and n == 4:
-        idle = struct.unpack("<I", d)[0]
+        idle = _U32_LE.unpack_from(d, 0)[0]
         out.append(_prop("no_motion_seconds", idle))
         if idle > 0:
             out.append(_prop("motion", False))
     elif eid == 0x1018 and n >= 1:
         out.append(_prop("bright", d[0] != 0))
     elif eid == 0x1019 and n >= 1:
-        # 0 open, 1 closed, 2 open for too long, 3 device reset (ignored)
-        if d[0] in (0, 2):
+        # 0 open, 1 closed, 2 open too long, >2 reset/unknown (ignored)
+        if d[0] == 0:
             out.append(_prop("door_open", True))
         elif d[0] == 1:
             out.append(_prop("door_open", False))
+            out.append(_prop("door_left_open", False))
+        elif d[0] == 2:
+            out.append(_prop("door_open", True))
+            out.append(_prop("door_left_open", True))
+    elif eid == 0x484E and n >= 1:
+        mask = d[0]
+        out.append(_prop("motion", mask > 0))
+        out.append(_prop("occupancy_zones_mask", mask))
+        if mask > 0:
+            low_bit = (mask & -mask).bit_length() - 1
+            dist_m = round((low_bit + 1) * 0.75, 2)
+            if math.isfinite(dist_m) and 0.0 < dist_m <= 10.0:
+                out.append(_prop("occupancy_distance_m", dist_m))
+    elif eid == 0x5413 and n >= 1:
+        out.append(_prop("occupancy_close_range", d[0] > 0))
+    elif eid == 0x4C1D and n >= 2:
+        co2 = _U16_LE.unpack_from(d, 0)[0]
+        if 200 <= co2 <= 10000:
+            out.append(_prop("co2", co2))
     elif eid == 0x100F and n == 1 and d[0] in (0, 1):
         out.append(_prop("door_open", d[0] == 0))
     elif eid == 0x0003:
@@ -205,7 +246,7 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         if action in LOCK_ACTIONS and method in LOCK_METHODS:
             out.append(_event(
                 "lock", action=LOCK_ACTIONS[action], method=LOCK_METHODS[method],
-                key_id=_key_id(d[1:5]), device_time=struct.unpack("<I", d[5:9])[0],
+                key_id=_key_id(d[1:5]), device_time=_U32_LE.unpack_from(d, 5)[0],
             ))
             if action in (0, 4):
                 out.append(_prop("locked", False))
@@ -232,11 +273,5 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
 
 def event_args(args: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """Convert an event args dict into MIoT style ``[{"piid", "value"}]`` using the fixed order."""
-    order = {
-        "button": ("button", "value", "press"),
-        "lock": ("action", "method", "key_id", "device_time"),
-        "fingerprint": ("key_id", "result"),
-        "door_alert": ("kind",),
-        "action": ("action",),
-    }[key]
+    order = _EVENT_ARG_ORDER[key]
     return [{"piid": i + 1, "value": args[name]} for i, name in enumerate(order) if name in args]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import time
 from bisect import bisect_left, insort
 from dataclasses import dataclass, field
 from typing import Any
@@ -55,6 +56,8 @@ class Window(list):
 @dataclass(slots=True)
 class PathStats:
     window: int = 512
+    fast_window: int = 16
+    half_life_s: float = 30.0
     ok: int = 0
     error: int = 0
     timeout: int = 0
@@ -65,21 +68,28 @@ class PathStats:
     cancelled: int = 0         # lost a hedge race
     explored: int = 0          # read sent here first to measure this path
     lat_ms: Window = field(init=False)
+    fast_ms: Window = field(init=False)
     # (monotonic ts, ok) of recent attempts; feeds fail_rate() for path demotion
     outcomes: Window = field(init=False)
     last_fail: float | None = None   # ts of the newest failed outcome (fast "no recent failure")
     last_ok: float | None = None     # ts of the newest successful outcome
+    ewma_ms: float | None = None     # time-decayed EWMA latency (ms)
+    _ewma_ts: float = 0.0
+    gen: int = 0                     # monotonic generation bumped on demote/clear changes
     outcomes_window: int = 32
     # Sorted copy of lat_ms, rebuilt on the first read after a new sample.
     _sorted: list | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.window = max(0, int(self.window))
+        self.fast_window = max(0, int(self.fast_window))
+        self.half_life_s = max(0.1, float(self.half_life_s))
         self.outcomes_window = max(1, int(self.outcomes_window))
         self.lat_ms = Window(self.window)
+        self.fast_ms = Window(self.fast_window)
         self.outcomes = Window(self.outcomes_window)
 
-    def add_latency(self, ms: float) -> None:
+    def add_latency(self, ms: float, now: float | None = None) -> None:
         if not math.isfinite(ms):
             return
         v = 0.0 if ms < 0.0 else ms
@@ -101,6 +111,15 @@ class PathStats:
                 insort(srt, v)
         lat.append(v)
         self._sorted = srt
+        self.fast_ms.append(v)
+        ts = time.monotonic() if now is None else float(now)
+        if self.ewma_ms is None:
+            self.ewma_ms = v
+        else:
+            dt = max(0.0, ts - self._ewma_ts)
+            alpha = 1.0 - 0.7 * math.exp(-dt / self.half_life_s)
+            self.ewma_ms = (1.0 - alpha) * self.ewma_ms + alpha * v
+        self._ewma_ts = ts
 
     def clear(self) -> None:
         """Reset all counters and bounded sample/outcome windows."""
@@ -114,10 +133,14 @@ class PathStats:
         self.cancelled = 0
         self.explored = 0
         self.lat_ms.clear()
+        self.fast_ms.clear()
         self.outcomes.clear()
         self.last_fail = None
         self.last_ok = None
+        self.ewma_ms = None
+        self._ewma_ts = 0.0
         self._sorted = None
+        self.gen += 1
 
     def _pct(self, q: float) -> float | None:
         if not self.lat_ms:
@@ -140,12 +163,26 @@ class PathStats:
     def p99(self) -> float | None:
         return self._pct(99)
 
+    def fast_p50(self) -> float | None:
+        """Median of the short recent sliding window."""
+        if not self.fast_ms:
+            return None
+        return _ranked(sorted(self.fast_ms), 50)
+
+    def decayed_ewma(self) -> float | None:
+        """Current time-decayed EWMA latency (ms)."""
+        return self.ewma_ms
+
     def add_outcome(self, ok: bool, now: float) -> None:
+        evicting_fail = len(self.outcomes) == self.outcomes.maxlen and not self.outcomes[0][1]
+        had_fail = self.last_fail is not None
         self.outcomes.append((now, ok))
         if ok:
             self.last_ok = now
         else:
             self.last_fail = now
+        if not ok or had_fail or evicting_fail:
+            self.gen += 1
 
     def fail_rate(self, now: float, memory: float, min_n: int) -> float | None:
         """Share of failed attempts in the last ``memory`` seconds, or None below ``min_n``."""

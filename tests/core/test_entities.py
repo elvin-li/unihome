@@ -78,7 +78,7 @@ def test_vacuum(spec):
     assert v.actions == {"start": ActionRef(2, 1), "stop": ActionRef(2, 2), "dock": ActionRef(3, 1)}
     assert v.props["battery"] == PropRef(3, 1)
     assert v.options["fan_speeds"] == ["Silent", "Standard", "Strong"]
-    assert set(ents) == {"vacuum_2"}
+    assert set(ents) == {"vacuum_2", "sensor_3_1"}
 
 
 def test_overrides(spec):

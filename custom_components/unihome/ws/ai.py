@@ -17,6 +17,8 @@ the API key, a prompt or a model reply beyond the validated plan's short ``reply
 * ``unihome/ai_voice_get`` / ``unihome/ai_voice_set`` / ``unihome/ai_voice_test``: spoken answers
   and steward alerts on chosen speakers, with a test button.
 * ``unihome/ai_pipeline_create``: one click "UniHome AI voice pipeline" in HA's Assist.
+* ``unihome/ai_voice_audit`` / ``unihome/ai_voice_fix`` / ``unihome/ai_shortcut_recipes``:
+  voice readiness audit with entity IDs & HA aliases, one-click alias fixes, and Shortcut recipes.
 """
 from __future__ import annotations
 
@@ -417,15 +419,72 @@ async def ws_ai_voice_test(hass: HomeAssistant, connection: Any, msg: dict, ai: 
         return None
 
 
-@_ai_async_cmd("unihome/ai_pipeline_create")
+@_ai_async_cmd("unihome/ai_pipeline_create", {vol.Optional("set_preferred", default=False): bool})
 async def ws_ai_pipeline_create(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
     from ..ai.pipeline import PipelineError
 
     try:
-        return await ai.pipeline.create()
+        return await ai.pipeline.create(set_preferred=msg.get("set_preferred") is True)
     except PipelineError as e:
         connection.send_error(msg["id"], e.code, str(e)[:200])
         return None
+
+
+@websocket_api.websocket_command({vol.Required("type"): "unihome/ai_voice_audit"})
+@websocket_api.require_admin
+@callback
+def ws_ai_voice_audit(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    from ..ai.voice_audit import audit_voice_readiness
+
+    ai = _ai(hass, connection, msg)
+    if ai is not None:
+        connection.send_result(msg["id"], audit_voice_readiness(ai.rt, include_entities=True))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/ai_voice_fix",
+    vol.Optional("items"): list,
+})
+@websocket_api.require_admin
+@callback
+def ws_ai_voice_fix(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    from ..ai.voice_audit import apply_voice_alias_fixes, audit_voice_readiness
+
+    ai = _ai(hass, connection, msg)
+    if ai is None:
+        return
+    items = msg.get("items")
+    if items is not None and (not isinstance(items, list) or len(items) > 200):
+        connection.send_error(msg["id"], "invalid_format", "items must be a list of alias fixes")
+        return
+    try:
+        res = apply_voice_alias_fixes(hass, ai.rt, items)
+    except ValueError as e:
+        connection.send_error(msg["id"], "invalid_format", str(e)[:200])
+        return
+    res["audit"] = audit_voice_readiness(ai.rt, include_entities=True)
+    connection.send_result(msg["id"], res)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "unihome/ai_shortcut_recipes",
+    vol.Optional("room"): str,
+    vol.Optional("speaker"): str,
+})
+@websocket_api.require_admin
+@callback
+def ws_ai_shortcut_recipes(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    from ..ai.voice_audit import build_shortcut_recipes
+
+    ai = _ai(hass, connection, msg)
+    if ai is None:
+        return
+    room = msg.get("room") or ""
+    speaker = msg.get("speaker") or ""
+    if not isinstance(room, str) or len(room) > 64 or not isinstance(speaker, str) or len(speaker) > 80:
+        connection.send_error(msg["id"], "invalid_format", "room or speaker is invalid")
+        return
+    connection.send_result(msg["id"], build_shortcut_recipes(hass, ai.rt, room=room, speaker=speaker))
 
 
 AI_COMMANDS = (
@@ -433,4 +492,5 @@ AI_COMMANDS = (
     ws_ai_allow, ws_ai_plan, ws_ai_run, ws_ai_discard, ws_ai_audit, ws_ai_undo, ws_ai_stop,
     ws_ai_rules, ws_ai_rule_compile, ws_ai_rule_approve, ws_ai_rule_disable, ws_ai_rule_delete,
     ws_ai_voice_get, ws_ai_voice_set, ws_ai_voice_test, ws_ai_pipeline_create,
+    ws_ai_voice_audit, ws_ai_voice_fix, ws_ai_shortcut_recipes,
 )

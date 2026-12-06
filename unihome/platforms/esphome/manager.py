@@ -21,6 +21,38 @@ DEFAULT_IDLE_TTL_S = 120.0
 CONNECT_TIMEOUT_S = 10.0
 
 SWITCH_ALLOWED: tuple[str, ...] = ("A1.开关",)
+_BLOCKED_SWITCH_TOKENS: tuple[str, ...] = (
+    "restart",
+    "reboot",
+    "factory",
+    "reset",
+    "safe_mode",
+    "shutdown",
+    "ota",
+    "diagnostic",
+)
+
+
+def _is_switch_blocked(entity_name: str, meta: dict[str, Any] | None) -> bool:
+    low_name = entity_name.strip().lower()
+    low_oid = str((meta or {}).get("object_id") or "").strip().lower()
+    if any(tok in low_name or tok in low_oid for tok in _BLOCKED_SWITCH_TOKENS):
+        return True
+    if meta is not None:
+        ecat = meta.get("entity_category")
+        if ecat in (1, 2, "config", "diagnostic"):
+            return True
+        if str(meta.get("device_class") or "").strip().lower() == "restart":
+            return True
+    return False
+
+
+def _is_switch_allowed(entity_name: str, meta: dict[str, Any] | None) -> bool:
+    if _is_switch_blocked(entity_name, meta):
+        return False
+    if entity_name in SWITCH_ALLOWED:
+        return True
+    return meta is not None and meta.get("kind") == "SwitchInfo"
 
 ESP_FIELDS: tuple[tuple[str, str, str, int], ...] = (
     ("B1.功率", "power", "W", 1),
@@ -172,6 +204,7 @@ class _NodeRuntime:
     client: Any = None
     entities: dict[int, dict[str, Any]] = field(default_factory=dict)
     raw_infos: dict[int, Any] = field(default_factory=dict)
+    services: dict[str, Any] = field(default_factory=dict)
     states: dict[int, Any] = field(default_factory=dict)
     raw_states: dict[int, Any] = field(default_factory=dict)
     device_info: dict[str, Any] = field(default_factory=dict)
@@ -181,6 +214,13 @@ class _NodeRuntime:
     reconnect_logic: Any = None
     unsubs: list[Callable[[], Any]] = field(default_factory=list)
     ble_unsub: Callable[[], Any] | None = None
+    ble_conn_unsub: Callable[[], Any] | None = None
+    ble_slots_free: int = 0
+    ble_slots_limit: int = 0
+    adv_rx_count: int = 0
+    adv_rx_window_start: float = 0.0
+    adv_rx_per_s: float = 0.0
+    supports_mesh_service: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     connected_event: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -208,7 +248,7 @@ class _SimpleReconnectLoop:
         self._retry_delay_s = delay
         self._runner = ReconnectingRunner(
             self._session,
-            backoff=Backoff(delay, delay, jitter="none"),
+            backoff=Backoff(delay, max(delay, min(60.0, delay * 12.0)), jitter="spread"),
             name="esphome_reconnect",
             on_error=self._handle_error,
         )
@@ -265,6 +305,7 @@ class EspHomeManager:
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._state_listeners: set[Callable[[str, int, Any], Any]] = set()
         self._node_listeners: set[Callable[[str, bool], Any]] = set()
+        self._ble_adv_listeners: set[Callable[[Any], Any]] = set()
 
     @property
     def idle_ttl_s(self) -> float:
@@ -288,6 +329,14 @@ class EspHomeManager:
             for node_id, rt in list(self._nodes.items()):
                 if rt.connected and rt.client is not None and rt.ble_unsub is None:
                     self._subscribe_ble_proxy(node_id, rt, rt.client)
+
+    def add_ble_adv_listener(self, cb: Callable[[Any], Any]) -> Callable[[], None]:
+        """Register an additional listener receiving parsed BLE ``Advertisement`` frames."""
+        self._ble_adv_listeners.add(cb)
+        for node_id, rt in list(self._nodes.items()):
+            if rt.connected and rt.client is not None and rt.ble_unsub is None:
+                self._subscribe_ble_proxy(node_id, rt, rt.client)
+        return lambda: self._ble_adv_listeners.discard(cb)
 
     def add_state_listener(self, cb: Callable[[str, int, Any], Any]) -> Callable[[], None]:
         """Register callback(node_id, key, raw_state) invoked on incoming ESPHome frames."""
@@ -328,6 +377,10 @@ class EspHomeManager:
         if callable(ble_unsub):
             with contextlib.suppress(Exception):
                 ble_unsub()
+        ble_conn_unsub, rt.ble_conn_unsub = rt.ble_conn_unsub, None
+        if callable(ble_conn_unsub):
+            with contextlib.suppress(Exception):
+                ble_conn_unsub()
 
     def _emit_state(self, node_id: str, key: int, state: Any) -> None:
         for cb in list(self._state_listeners):
@@ -392,6 +445,36 @@ class EspHomeManager:
         rt = self._nodes.get(node_id)
         return rt.spec if rt is not None else None
 
+    def get_client(self, node_id: str) -> Any | None:
+        """Return the active connected client for *node_id*, or None if disconnected."""
+        rt = self._nodes.get(node_id)
+        if rt is None or not rt.connected or rt.client is None:
+            return None
+        return rt.client
+
+    def list_services(self, node_id: str) -> dict[str, Any]:
+        """Return discovered ESPHome user services keyed by service name."""
+        rt = self._nodes.get(node_id)
+        return dict(rt.services) if rt is not None else {}
+
+    def node_health(self, node_id: str) -> dict[str, Any]:
+        """Return Bluetooth proxy and connection health telemetry for *node_id*."""
+        rt = self._nodes.get(node_id)
+        if rt is None:
+            return {}
+        return {
+            "node_id": node_id,
+            "connected": rt.connected,
+            "bluetooth_proxy_feature_flags": int(
+                rt.device_info.get("bluetooth_proxy_feature_flags") or 0
+            ),
+            "ble_slots_free": rt.ble_slots_free,
+            "ble_slots_limit": rt.ble_slots_limit,
+            "adv_rx_per_s": round(rt.adv_rx_per_s, 2),
+            "supports_mesh_service": rt.supports_mesh_service,
+            "last_error": rt.last_error,
+        }
+
     def _resolve_client(self, spec: EspHomeNodeSpec) -> Any:
         if self._client_factory is not None:
             return self._client_factory(spec)
@@ -432,7 +515,7 @@ class EspHomeManager:
             except Exception as err:
                 _LOG.debug("device_info failed for %s: %s", node_id, err)
 
-        infos, _services = await asyncio.wait_for(
+        infos, services = await asyncio.wait_for(
             client.list_entities_services(),
             timeout=CONNECT_TIMEOUT_S,
         )
@@ -440,9 +523,24 @@ class EspHomeManager:
         rt.connected = True
         rt.last_error = ""
         rt.last_active = time.monotonic()
+        rt.adv_rx_window_start = rt.last_active
+        rt.adv_rx_count = 0
+        rt.adv_rx_per_s = 0.0
         rt.connected_event.set()
         rt.entities.clear()
         rt.raw_infos.clear()
+        rt.services.clear()
+        for svc in services or ():
+            sname = str(getattr(svc, "name", "") or "")
+            if sname:
+                rt.services[sname] = svc
+        client_svcs = getattr(client, "services", None)
+        if isinstance(client_svcs, dict):
+            for sname, svc in client_svcs.items():
+                if sname:
+                    rt.services.setdefault(str(sname), svc)
+        rt.supports_mesh_service = "send_mesh_pdu" in rt.services
+
         for info in infos:
             key = getattr(info, "key", None)
             if key is None:
@@ -456,6 +554,8 @@ class EspHomeManager:
                 "kind": type(info).__name__,
                 "unit": str(getattr(info, "unit_of_measurement", "") or "").strip(),
                 "accuracy_decimals": getattr(info, "accuracy_decimals", None),
+                "entity_category": getattr(info, "entity_category", 0),
+                "device_class": str(getattr(info, "device_class", "") or ""),
             }
 
         def _on_state(state: Any) -> None:
@@ -475,10 +575,47 @@ class EspHomeManager:
         except Exception as err:
             _LOG.debug("subscribe_states failed for %s: %s", node_id, err)
 
+        self._subscribe_ble_slots(node_id, rt, client)
         self._subscribe_ble_proxy(node_id, rt, client)
 
+    def _subscribe_ble_slots(self, node_id: str, rt: _NodeRuntime, client: Any) -> None:
+        proxy_flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
+        if proxy_flags <= 0 or rt.ble_conn_unsub is not None:
+            return
+        if hasattr(client, "connections_free"):
+            with contextlib.suppress(TypeError, ValueError):
+                rt.ble_slots_free = max(0, int(client.connections_free or 0))
+        if hasattr(client, "connections_limit"):
+            with contextlib.suppress(TypeError, ValueError):
+                rt.ble_slots_limit = max(0, int(client.connections_limit or 0))
+        sub_free = getattr(client, "subscribe_bluetooth_connections_free", None)
+        if not callable(sub_free):
+            return
+
+        def _on_free(*args: Any) -> None:
+            try:
+                if len(args) >= 2:
+                    free, limit = int(args[0]), int(args[1])
+                elif len(args) == 1:
+                    obj = args[0]
+                    free = int(getattr(obj, "free", getattr(obj, "connections_free", 0)) or 0)
+                    limit = int(getattr(obj, "limit", getattr(obj, "connections_limit", 0)) or 0)
+                else:
+                    return
+                rt.ble_slots_free = max(0, free)
+                rt.ble_slots_limit = max(0, limit)
+            except (TypeError, ValueError):
+                return
+
+        try:
+            unsub = sub_free(_on_free)
+            if callable(unsub):
+                rt.ble_conn_unsub = unsub
+        except Exception as err:
+            _LOG.debug("subscribe_bluetooth_connections_free failed for %s: %s", node_id, err)
+
     def _subscribe_ble_proxy(self, node_id: str, rt: _NodeRuntime, client: Any) -> None:
-        if self._ble_adv_callback is None or rt.ble_unsub is not None:
+        if (self._ble_adv_callback is None and not self._ble_adv_listeners) or rt.ble_unsub is not None:
             return
         proxy_flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
         if proxy_flags <= 0:
@@ -493,10 +630,20 @@ class EspHomeManager:
             except (TypeError, ValueError):
                 return default
 
-        def _on_ble_raw(resp: Any) -> None:
+        def _emit_ble_adv(adv: Advertisement) -> None:
             cb_ble = self._ble_adv_callback
-            if cb_ble is None:
+            if cb_ble is not None:
+                cb_ble(adv)
+            for listener in list(self._ble_adv_listeners):
+                try:
+                    listener(adv)
+                except Exception as err:
+                    _LOG.debug("ble adv listener error for %s: %s", node_id, err)
+
+        def _on_ble_raw(resp: Any) -> None:
+            if self._ble_adv_callback is None and not self._ble_adv_listeners:
                 return
+            now = time.monotonic()
             raw_advs = getattr(resp, "advertisements", None)
             advs = raw_advs if raw_advs is not None else (resp if isinstance(resp, (list, tuple)) else [resp])
             for item in advs:
@@ -509,7 +656,14 @@ class EspHomeManager:
                     rssi = _safe_int(getattr(item, "rssi", -75), -75)
                     atype = _safe_int(getattr(item, "address_type", 0), 0)
                     if raw_data is not None:
-                        adv = parse_ad_structures(mac, rssi, bytes(raw_data), address_type=atype)
+                        adv = parse_ad_structures(
+                            mac,
+                            rssi,
+                            bytes(raw_data),
+                            address_type=atype,
+                            source_node=node_id,
+                            rx_mono=now,
+                        )
                     else:
                         raw_sdata = getattr(item, "service_data", None) or {}
                         sdata: dict[int, bytes] = {}
@@ -521,8 +675,22 @@ class EspHomeManager:
                                 if u16 is not None:
                                     sdata[u16] = bytes(v)
                         name = str(getattr(item, "name", "") or "")
-                        adv = Advertisement(mac=mac.upper(), rssi=rssi, address_type=atype, name=name, service_data=sdata)
-                    cb_ble(adv)
+                        adv = Advertisement(
+                            mac=mac.upper(),
+                            rssi=rssi,
+                            address_type=atype,
+                            name=name,
+                            service_data=sdata,
+                            source_node=node_id,
+                            rx_mono=now,
+                        )
+                    rt.adv_rx_count += 1
+                    elapsed = max(0.001, now - rt.adv_rx_window_start)
+                    rt.adv_rx_per_s = rt.adv_rx_count / elapsed
+                    if elapsed >= 5.0:
+                        rt.adv_rx_window_start = now
+                        rt.adv_rx_count = 0
+                    _emit_ble_adv(adv)
                 except Exception:
                     continue
 
@@ -572,7 +740,12 @@ class EspHomeManager:
                     except Exception as err:
                         _rt.last_error = str(err)
                         _rt.connected = False
-                        raise
+                        _rt.connected_event.clear()
+                        _LOG.debug("esphome %s populate failed on connect (%s): %s", _nid, type(err).__name__, err)
+                        self._emit_node(_nid, False)
+                        with contextlib.suppress(Exception):
+                            await _cli.disconnect()
+                        return
                 self._emit_node(_nid, True)
 
             async def _on_disconnect(_expected: bool, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
@@ -716,17 +889,24 @@ class EspHomeManager:
             fn(rt.client)
 
     async def set_switch(self, node_id: str, entity_name: str, state: bool) -> dict[str, Any]:
-        """Toggle an allowed switch on *node_id* (auto-connecting on demand)."""
-        if entity_name not in SWITCH_ALLOWED:
+        """Toggle a discovered or allowlisted switch on *node_id* while blocking diagnostic/restart switches."""
+        if _is_switch_blocked(entity_name, None):
             raise PermissionError(f"switch_not_allowed:{entity_name}")
         await self.connect(node_id)
         rt = self._nodes[node_id]
         async with rt.lock:
             rt.last_active = time.monotonic()
             target_key = next(
-                (k for k, meta in rt.entities.items() if meta.get("name") == entity_name),
+                (
+                    k
+                    for k, meta in rt.entities.items()
+                    if meta.get("name") == entity_name or meta.get("object_id") == entity_name
+                ),
                 None,
             )
+            target_meta = rt.entities.get(target_key) if target_key is not None else None
+            if not _is_switch_allowed(entity_name, target_meta):
+                raise PermissionError(f"switch_not_allowed:{entity_name}")
             if target_key is None:
                 raise KeyError(f"switch_entity_missing:{entity_name}")
             if rt.client is None or not rt.connected:
@@ -734,6 +914,37 @@ class EspHomeManager:
             rt.client.switch_command(target_key, bool(state))
             rt.states[target_key] = bool(state)
             return self.snapshot_node(node_id)
+
+    async def execute_service(
+        self,
+        node_id: str,
+        service_name: str,
+        data: dict[str, Any] | None = None,
+    ) -> bool:
+        """Invoke a discovered ESPHome user service on *node_id* over the shared client."""
+        rt = await self._ensure_connected_for_cmd(node_id)
+        async with rt.lock:
+            if rt.client is None or not rt.connected:
+                raise RuntimeError(f"esphome_node_disconnected:{node_id}")
+            svc = rt.services.get(service_name)
+            if svc is None:
+                return False
+            rt.last_active = time.monotonic()
+            payload = dict(data or {})
+            if service_name == "send_mesh_pdu" and callable(getattr(rt.client, "send_adv_mesh_pdu", None)):
+                pdu_raw = payload.get("net_pdu")
+                if isinstance(pdu_raw, (bytes, bytearray)):
+                    return bool(await rt.client.send_adv_mesh_pdu(bytes(pdu_raw)))
+                pdu_hex = str(payload.get("pdu_hex") or "")
+                if pdu_hex:
+                    return bool(await rt.client.send_adv_mesh_pdu(bytes.fromhex(pdu_hex)))
+            exec_fn = getattr(rt.client, "execute_service", None)
+            if callable(exec_fn):
+                res = exec_fn(svc, payload)
+                if asyncio.iscoroutine(res):
+                    await res
+                return True
+            return False
 
     async def send_switch(self, node_id: str, key: int, state: bool) -> None:
         await self._run_client_cmd(node_id, lambda c: c.switch_command(int(key), bool(state)))
@@ -837,9 +1048,18 @@ class EspHomeManager:
                 val = round(float(val), precision) if precision > 0 else int(round(float(val)))
             metrics[metric_key] = {"name": raw_name, "value": val, "unit": unit}
 
+        seen_sw_keys: set[int] = set()
         for sw_name in SWITCH_ALLOWED:
             key = by_name.get(sw_name)
             if key is not None:
+                seen_sw_keys.add(key)
+                switches.append({"name": sw_name, "state": bool(rt.states.get(key, False))})
+        for key, meta in rt.entities.items():
+            if key in seen_sw_keys:
+                continue
+            sw_name = meta.get("name") or meta.get("object_id") or ""
+            if sw_name and _is_switch_allowed(sw_name, meta):
+                seen_sw_keys.add(key)
                 switches.append({"name": sw_name, "state": bool(rt.states.get(key, False))})
 
         live_entities: list[dict[str, Any]] = []
@@ -891,6 +1111,14 @@ class EspHomeManager:
             "connected": rt.connected,
             "last_error": rt.last_error,
             "entity_count": len(rt.entities),
+            "services": sorted(rt.services),
+            "bluetooth_proxy_feature_flags": int(
+                dinfo.get("bluetooth_proxy_feature_flags") or 0
+            ),
+            "ble_slots_free": rt.ble_slots_free,
+            "ble_slots_limit": rt.ble_slots_limit,
+            "adv_rx_per_s": round(rt.adv_rx_per_s, 2),
+            "supports_mesh_service": rt.supports_mesh_service,
             "metrics": metrics,
             "switches": switches,
             "live_entities": live_entities,

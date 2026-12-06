@@ -212,6 +212,7 @@ class HaierLanClient:
             self.cfg.key,
             port=self.cfg.port,
             timeout=self.cfg.timeout,
+            model=self.cfg.model,
         )
         self._proto = "uss"
         self._uss_attrs = dict(attrs)
@@ -284,6 +285,7 @@ class HaierLanClient:
                 self.cfg.key,
                 port=self.cfg.port,
                 timeout=self.cfg.timeout,
+                model=self.cfg.model,
             )
             self._uss_attrs = dict(attrs)
             self._localkey_version = kv
@@ -314,6 +316,7 @@ class HaierLanClient:
                 value,
                 port=self.cfg.port,
                 timeout=self.cfg.timeout,
+                model=self.cfg.model,
             )
             self._uss_attrs.update(attrs)
             self._localkey_version = kv
@@ -336,7 +339,7 @@ class HaierLanClient:
         while True:
             if self._recv_buf:
                 try:
-                    frame, consumed = unpack_frame(bytes(self._recv_buf), aes_key=self._aes_key)
+                    frame, consumed = unpack_frame(self._recv_buf, aes_key=self._aes_key)
                 except HaierProtocolError as err:
                     if "incomplete" not in str(err) and "truncated" not in str(err):
                         self._recv_buf.clear()
@@ -557,6 +560,7 @@ class HaierLanTransport(Transport):
                         False,
                         port=dev.cfg.port,
                         timeout=dev.cfg.timeout,
+                        model=dev.cfg.model,
                     )
                     dev.attrs.update(attrs)
                     sent = True
@@ -825,6 +829,8 @@ class HaierLanTransport(Transport):
                         timeout=dev.cfg.timeout,
                         keepalive_s=self._keepalive_s,
                         expected_version=dev.cfg.localkey_version,
+                        model=dev.cfg.model,
+                        category=self._profile_for_dev(dev).category,
                         on_status=lambda attrs, ft, d=dev: self._on_session_status(d, attrs, ft),
                         on_state=lambda up, err, d=dev: self._on_session_state(d, up, err),
                         on_rtt=self._on_session_rtt,
@@ -1167,6 +1173,7 @@ class HaierLanTransport(Transport):
                                 value,
                                 port=dev.cfg.port,
                                 timeout=dev.cfg.timeout,
+                                model=dev.cfg.model,
                             )
                             dev.attrs.update(attrs)
                             final_val = dev.attrs.get(attr_name, norm_val)

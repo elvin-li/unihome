@@ -2,17 +2,24 @@
 
 Backends:
 
-* ``media_player``: ``tts.speak`` on the chosen player (works for HomePod through ``apple_tv`` or
-  Music Assistant, and for Nest / cast), then ``media_player.play_media`` with a TTS media
-  source as the second method. Services are called with ``blocking=True`` so a failure is seen.
+* ``media_player``:
+  1. Music Assistant AirPlay 2 (``via == "music_assistant"`` + ``music_assistant.play_announcement``)
+  2. Pre-warmed cached local-file ``apple_tv`` HomePod TTS (chunked + ``media_player.play_media``
+     with top-level ``announce=True``)
+  3. Standard ``tts.speak(..., cache=True)`` for Cast / Sonos / DLNA / ESPHome, with
+     ``media_player.play_media`` fallback
 * ``xiaoai``: the speaker's own ``play-text`` action (the same call as ``unihome.intelligent_speaker``).
 
 Nothing is logged except debug lines without the text. Voice is off until the user turns it on.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import logging
+import time
+from collections.abc import Iterator, Mapping
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote
 
@@ -32,7 +39,9 @@ from unihome.ai.voice import (
     Speaker,
     VoiceConfig,
     VoiceTarget,
+    airplay_access_hint,
     parse_voice,
+    split_tts_chunks,
 )
 from unihome.core.types import is_write_ok
 
@@ -41,9 +50,72 @@ from ..const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
 _MISSING = object()
+_SPEAK_OVERRIDE: ContextVar[tuple[bool | None, VoiceTarget | None] | None] = ContextVar(
+    "unihome_speak_override",
+    default=None,
+)
 
 MAX_CANDIDATES = 60
 SPEAK_SOURCES = frozenset({"panel", "service"})   # typed commands; Assist voice already speaks itself
+
+
+@contextlib.contextmanager
+def speak_override(speak: bool | None, target: VoiceTarget | None = None) -> Iterator[None]:
+    """Temporarily override spoken answer routing for the current coroutine task."""
+    token = _SPEAK_OVERRIDE.set((speak, target))
+    try:
+        yield
+    finally:
+        _SPEAK_OVERRIDE.reset(token)
+
+
+def _kind_hint(eid: str, via: str, name: str, attrs: Mapping[str, Any]) -> str:
+    via_low = via.lower()
+    hay = f"{eid} {name} {attrs.get('model_name', '')} {attrs.get('manufacturer', '')}".lower()
+    if via_low == "esphome" or "assist_satellite" in hay or ("voice" in hay and via_low == "esphome"):
+        return "esphome_voice"
+    if via_low == "cast" or any(k in hay for k in ("nest", "chromecast", "google")):
+        return "nest_cast"
+    if via_low == "music_assistant":
+        return "homepod_ma"
+    if via_low == "apple_tv" or "homepod" in hay or "airplay" in hay:
+        return "homepod_atv"
+    return "other"
+
+
+def _generate_tts_media_source_id(
+    hass: Any,
+    tts_entity: str,
+    text: str,
+    lang: str,
+    *,
+    cache: bool = True,
+) -> str:
+    from homeassistant.components import tts as tts_mod
+
+    gen = getattr(tts_mod, "generate_media_source_id", None)
+    if callable(gen):
+        try:
+            tts_lang = "zh-CN" if lang == "zh" else ("en" if lang == "en" else lang)
+            return str(gen(hass, text, engine=tts_entity, language=tts_lang or None, cache=cache))
+        except (KeyError, AttributeError, Exception):
+            pass
+    suffix = "&cache=true" if cache else ""
+    return f"media-source://tts/{tts_entity}?message={quote(text, safe='')}{suffix}"
+
+
+async def _prewarm_tts_audio(hass: Any, ms_id: str) -> None:
+    from homeassistant.components import tts as tts_mod
+
+    get_audio = getattr(tts_mod, "async_get_media_source_audio", None)
+    if not callable(get_audio):
+        return
+    data_key = str(getattr(tts_mod, "DATA_TTS_MANAGER", "tts_manager"))
+    try:
+        await get_audio(hass, ms_id)
+    except KeyError as e:
+        if str(e).strip("'") != data_key:
+            raise
 
 
 def _now_hhmm() -> str:
@@ -97,7 +169,23 @@ class AiVoice:
                 out.append(str(s.entity_id))
         return sorted(out)
 
-    async def _media_player(self, t: VoiceTarget, text: str, lang: str) -> str:
+    def _player_via(self, entity_id: str) -> str:
+        try:
+            from homeassistant.helpers import entity_registry as er
+
+            ent = er.async_get(self.hass).async_get(entity_id)
+            return str(getattr(ent, "platform", "") or "")
+        except Exception:
+            return ""
+
+    def _is_airplay_target(self, target: VoiceTarget) -> bool:
+        if target.kind != KIND_MEDIA_PLAYER:
+            return False
+        via = self._player_via(target.id).lower()
+        hay = f"{target.id} {target.name}".lower()
+        return via == "apple_tv" or "homepod" in hay or "airplay" in hay
+
+    async def _media_player(self, t: VoiceTarget, text: str, lang: str) -> dict[str, Any]:
         st = self._states()
         state = st.get(t.id) if st is not None else None
         if state is None:
@@ -107,29 +195,90 @@ class AiVoice:
         tts = self.cfg.tts_entity or next(iter(self._tts_entities()), "")
         if not tts:
             raise SpeakError("no_tts")
+        via = self._player_via(t.id).lower()
+        is_airplay = via == "apple_tv" or "homepod" in f"{t.id} {t.name}".lower()
         svc = self.hass.services
         first: Exception | None = None
+
+        # Route 1: Music Assistant AirPlay 2 announcement with cached media source.
+        if via == "music_assistant" and svc.has_service("music_assistant", "play_announcement"):
+            try:
+                t0 = time.monotonic()
+                ms_id = _generate_tts_media_source_id(self.hass, tts, text, lang, cache=True)
+                tts_ms = round((time.monotonic() - t0) * 1000)
+                t1 = time.monotonic()
+                await svc.async_call(
+                    "music_assistant",
+                    "play_announcement",
+                    {"entity_id": t.id, "url": ms_id},
+                    blocking=True,
+                )
+                play_ms = round((time.monotonic() - t1) * 1000)
+                return {"method": "music_assistant.play_announcement", "tts_ms": tts_ms, "play_ms": play_ms}
+            except Exception as e:
+                first = e
+                _LOG.debug("music_assistant.play_announcement on %s failed: %s", t.id, type(e).__name__)
+
+        # Route 2: Pre-warmed cached local-file apple_tv HomePod TTS (chunked, top-level announce=True).
+        if via == "apple_tv" and svc.has_service("media_player", "play_media"):
+            chunks = split_tts_chunks(text) or [text]
+            tts_s = 0.0
+            play_s = 0.0
+            try:
+                for chunk in chunks:
+                    t0 = time.monotonic()
+                    ms_id = _generate_tts_media_source_id(self.hass, tts, chunk, lang, cache=True)
+                    await _prewarm_tts_audio(self.hass, ms_id)
+                    tts_s += time.monotonic() - t0
+                    t1 = time.monotonic()
+                    await svc.async_call(
+                        "media_player",
+                        "play_media",
+                        {
+                            "entity_id": t.id,
+                            "media_content_id": ms_id,
+                            "media_content_type": "music",
+                            "announce": True,
+                        },
+                        blocking=True,
+                    )
+                    play_s += time.monotonic() - t1
+                return {
+                    "method": "apple_tv.local_file",
+                    "tts_ms": round(tts_s * 1000),
+                    "play_ms": round(play_s * 1000),
+                }
+            except Exception as e:
+                first = e
+                _LOG.debug("apple_tv local_file play_media on %s failed: %s", t.id, type(e).__name__)
+                hint = airplay_access_hint(type(e).__name__, str(e))
+                raise SpeakError("tts_failed").with_hint(hint) from None
+
+        # Route 3: Standard tts.speak with cache=True for Cast/Sonos/DLNA/ESPHome.
         if svc.has_service("tts", "speak"):
             try:
+                t0 = time.monotonic()
                 await svc.async_call("tts", "speak", {
                     "entity_id": tts, "media_player_entity_id": t.id, "message": text,
-                    "cache": False}, blocking=True)
-                return "tts.speak"
+                    "cache": True}, blocking=True)
+                return {"method": "tts.speak", "tts_ms": 0, "play_ms": round((time.monotonic() - t0) * 1000)}
             except Exception as e:
                 first = e
                 _LOG.debug("tts.speak on %s failed: %s", t.id, type(e).__name__)
         if svc.has_service("media_player", "play_media"):
             try:
+                t0 = time.monotonic()
                 await svc.async_call("media_player", "play_media", {
                     "entity_id": t.id, "media_content_type": "music",
                     "media_content_id": f"media-source://tts/{tts}?message={quote(text, safe='')}",
                     "extra": {"announce": True}}, blocking=True)
-                return "play_media"
+                return {"method": "play_media", "tts_ms": 0, "play_ms": round((time.monotonic() - t0) * 1000)}
             except Exception as e:
                 first = first or e
                 _LOG.debug("play_media on %s failed: %s", t.id, type(e).__name__)
         if first is not None:
-            raise SpeakError("tts_failed")
+            hint = airplay_access_hint(type(first).__name__, str(first)) if is_airplay else ""
+            raise SpeakError("tts_failed").with_hint(hint)
         raise SpeakError("no_service")
 
     async def _xiaoai(self, t: VoiceTarget, text: str, lang: str) -> str:
@@ -150,22 +299,48 @@ class AiVoice:
         return "play-text"
 
     async def speak(self, text: str, *, kind: str = KIND_ANSWER, lang: str | None = None,
-                    only: VoiceTarget | None = None) -> dict[str, Any]:
+                    only: VoiceTarget | None = None, force: bool = False) -> dict[str, Any]:
         spoken = strip_emoji(text) if self.mgr.cfg.get("strip_emoji") else text
-        return await self.speaker.say(self.cfg, spoken, lang or self.lang, kind=kind, only=only)
+        return await self.speaker.say(
+            self.cfg, spoken, lang or self.lang, kind=kind, only=only, force=force
+        )
 
     def spawn_answer(self, text: str, lang: str | None) -> None:
         """Speak an AI answer in the background (typed commands only; never delays the answer)."""
-        if text and self.cfg.enabled:
+        if not text:
+            return
+        ov = _SPEAK_OVERRIDE.get()
+        if ov is not None:
+            speak_flag, only_target = ov
+            if speak_flag is False:
+                return
+            if only_target is not None:
+                if speak_flag is True or self.cfg.enabled:
+                    self.mgr._spawn(self._safe(
+                        text, KIND_ANSWER, lang, only=only_target, force=(speak_flag is True)
+                    ))
+                return
+            if speak_flag is True:
+                self.mgr._spawn(self._safe(text, KIND_ANSWER, lang, force=True))
+                return
+        if self.cfg.enabled:
             self.mgr._spawn(self._safe(text, KIND_ANSWER, lang))
 
     async def speak_alert(self, text: str) -> None:
         if text and self.cfg.enabled:
             await self._safe(text, KIND_ALERT, None)
 
-    async def _safe(self, text: str, kind: str, lang: str | None) -> None:
+    async def _safe(
+        self,
+        text: str,
+        kind: str,
+        lang: str | None,
+        *,
+        only: VoiceTarget | None = None,
+        force: bool = False,
+    ) -> None:
         try:
-            await self.speak(text, kind=kind, lang=lang)
+            await self.speak(text, kind=kind, lang=lang, only=only, force=force)
         except Exception as e:                      # speaking must never break a command
             _LOG.debug("spoken %s failed: %s", kind, type(e).__name__)
 
@@ -177,7 +352,23 @@ class AiVoice:
             if only is None:
                 raise KeyError(target_id)
         text = TEST_TEXT["zh" if self.lang == "zh" else "en"]
-        return await self.speaker.say(cfg, text, self.lang, kind=KIND_TEST, only=only)
+        res = await self.speaker.say(cfg, text, self.lang, kind=KIND_TEST, only=only)
+        attempts = res.get("attempts") or []
+        chosen = next((a for a in attempts if a.get("ok")), None) or (attempts[0] if attempts else {})
+        err = "" if res.get("ok") else str(chosen.get("error") or res.get("skipped") or "failed")
+        hint = str(chosen.get("hint") or next((a.get("hint") for a in attempts if a.get("hint")), "") or "")
+        if not res.get("ok") and not hint:
+            checked = [only] if only is not None else list(cfg.targets)
+            if any(self._is_airplay_target(tg) for tg in checked):
+                hint = airplay_access_hint(err)
+        return {
+            **res,
+            "method": str(chosen.get("method") or ""),
+            "tts_ms": int(chosen.get("tts_ms") or 0),
+            "play_ms": int(chosen.get("play_ms") or 0),
+            "error": err,
+            "hint": hint,
+        }
 
     # ----------------------------------------------------------- settings
 
@@ -192,7 +383,7 @@ class AiVoice:
 
     def candidates(self) -> dict[str, Any]:
         """What the page can offer: media players (with their integration), XiaoAI speakers, TTS."""
-        players: list[dict[str, str]] = []
+        players: list[dict[str, Any]] = []
         st = self._states()
         if st is not None:
             try:
@@ -208,10 +399,23 @@ class AiVoice:
                 if via == DOMAIN:
                     continue                        # UniHome's own speakers: use the XiaoAI list
                 attrs = getattr(s, "attributes", None) or {}
-                players.append({"id": eid, "name": clean_text(attrs.get("friendly_name") or eid, 40),
-                                "via": clean_text(via, 30), "state": str(getattr(s, "state", ""))})
+                name = clean_text(attrs.get("friendly_name") or eid, 40)
+                hint = _kind_hint(eid, via, name, attrs)
+                players.append({
+                    "id": eid,
+                    "name": name,
+                    "via": clean_text(via, 30),
+                    "state": str(getattr(s, "state", "")),
+                    "kind_hint": hint,
+                    "recommended": hint == "homepod_ma",
+                })
                 if len(players) >= MAX_CANDIDATES:
                     break
+            if any(p["kind_hint"] == "homepod_ma" for p in players):
+                players.sort(key=lambda p: (
+                    0 if p["kind_hint"] == "homepod_ma" else (2 if p["kind_hint"] == "homepod_atv" else 1),
+                    p["id"],
+                ))
         xiaoai = []
         hub = self.mgr.hub
         for did, info in hub.devices.items():
@@ -235,4 +439,4 @@ class AiVoice:
         }
 
 
-__all__ = ["AiVoice", "SPEAK_SOURCES"]
+__all__ = ["AiVoice", "SPEAK_SOURCES", "speak_override"]

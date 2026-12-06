@@ -85,7 +85,9 @@ class AsyncMqttClient:
         self._s = _n.MqttSession(
             client_id, keepalive=keepalive, on_message=self._deliver, on_close=self._lost,
             on_ping=self._handle_ping, max_packet=MAX_PACKET,
-            ping_tick=max(keepalive - 5, 5), name="gwroot-mqtt")
+            ping_tick=max(keepalive - 5, 5),
+            dead_after=keepalive * 1.5 if keepalive > 0 else None,
+            name="gwroot-mqtt")
 
     @property
     def client_id(self) -> str:

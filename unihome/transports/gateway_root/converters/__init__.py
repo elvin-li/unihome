@@ -6,7 +6,7 @@
 * :mod:`.semantics` - what each catalog converter means: values, actions, HA entity sets.
 
 These turn raw broker payloads into :class:`unihome.core.types.PropValue` /
-:class:`~unihome.core.types.Event`. Protocol facts were learned clean-room from
+:class:`~unihome.core.types.Event`. Protocol facts derive clean-room from
 AlexxIT/XiaomiGateway3; the code here is original to UniHome.
 """
 from __future__ import annotations

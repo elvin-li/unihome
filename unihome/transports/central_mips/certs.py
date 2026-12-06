@@ -15,7 +15,6 @@ import shutil
 import ssl
 import tempfile
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Protocol
 
 # Well-known Xiaomi central-hub CA DER SHA-256 fingerprints ("Mijia Root" and
@@ -68,10 +67,6 @@ class CertSlot:
                 fut.set_result(None)
         self._waiters.clear()
 
-    @property
-    def has_certs(self) -> bool:
-        return self._bundle is not None
-
     async def get_certs(self) -> CertBundle:
         if self._bundle is None:
             raise CertsUnavailable("central hub client cert not provisioned yet")
@@ -106,20 +101,6 @@ class StaticCertProvider:
 
     async def get_certs(self) -> CertBundle:
         return self._bundle
-
-
-class FileCertProvider:
-    """Reads PEM files on every call (so a renewed cert is picked up on reconnect)."""
-
-    __slots__ = ("_paths",)
-
-    def __init__(self, ca: str | Path, cert: str | Path, key: str | Path) -> None:
-        self._paths = (Path(ca), Path(cert), Path(key))
-
-    async def get_certs(self) -> CertBundle:
-        import asyncio
-        ca, cert, key = await asyncio.to_thread(lambda: [p.read_bytes() for p in self._paths])
-        return CertBundle(ca, cert, key)
 
 
 def _der_read_tlv(buf: bytes, off: int) -> tuple[int, int, int]:

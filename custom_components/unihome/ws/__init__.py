@@ -14,7 +14,7 @@ from .ai import AI_COMMANDS
 from .xiaoai import XIAOAI_COMMANDS
 from .common import (
     _activate_cloud_after_login, _fail, _LOG, _need_cloud_flow, _need_rt, _resolve_masked_secret,
-    _runtime, _save_gateway_entry, MAX_DID,
+    _runtime, _save_gateway_entry, make_ws_cmd, MAX_DID,
 )
 from .panel import (
     _filters_body, ws_customizes_get, ws_customizes_search, ws_customizes_set, ws_devices,
@@ -30,30 +30,33 @@ from .gateway import (
     ws_root_plan,
 )
 from .ecosystems import (
-    CSG_COMMANDS, ws_csg_qr_poll, ws_csg_qr_start, ws_csg_sms_login, ws_csg_sms_send,
-    ws_ecosystem_action, ws_ecosystems, ws_esphome_action, ws_haier_probe, ws_haier_save,
-    ws_sgcc_save, ws_sgcc_status, ws_sgcc_sync,
+    BRIDGE_COMMANDS, CSG_COMMANDS, ws_bridge_overview, ws_csg_qr_poll, ws_csg_qr_start,
+    ws_csg_sms_login, ws_csg_sms_send, ws_ecosystem_action, ws_ecosystems, ws_esphome_action,
+    ws_expose_apply, ws_haier_probe, ws_haier_save, ws_homekit_action, ws_sgcc_save,
+    ws_sgcc_status, ws_sgcc_sync,
 )
 from .migration import (
     ws_migration_apply, ws_migration_backup, ws_migration_backups, ws_migration_delete,
     ws_migration_export, ws_migration_import, ws_migration_restore, ws_migration_scan,
 )
 
-# Re-export WebSocket command handlers and helpers from ws_* modules.
+# Re-export WebSocket command handlers and helpers from subpackage modules.
 __all__ = [
-    "_activate_cloud_after_login", "async_register_commands", "COMMANDS", "_fail", "_filters_body",
-    "_LOG", "MAX_DID", "_need_cloud_flow", "_need_rt", "_resolve_masked_secret", "_runtime",
-    "_save_gateway_entry", "ws_central_host_clear", "ws_central_host_save", "ws_central_ssh_clear",
-    "ws_central_ssh_probe", "ws_central_ssh_save", "ws_cloud_login_poll", "ws_cloud_login_start",
-    "ws_cloud_oauth_submit", "ws_csg_qr_poll", "ws_csg_qr_start", "ws_csg_sms_login",
-    "ws_csg_sms_send", "ws_customizes_get", "ws_customizes_search", "ws_customizes_set",
-    "ws_devices", "ws_display_set", "ws_ecosystem_action", "ws_ecosystems", "ws_esphome_action",
-    "ws_filters_get", "ws_filters_preview", "ws_filters_set", "ws_gateway_control",
-    "ws_haier_probe", "ws_haier_save", "ws_logs", "ws_migration_apply", "ws_migration_backup",
-    "ws_migration_backups", "ws_migration_delete", "ws_migration_export", "ws_migration_import",
-    "ws_migration_restore", "ws_migration_scan", "ws_path_set", "ws_root_attach", "ws_root_detect",
-    "ws_root_execute", "ws_root_plan", "ws_settings_get", "ws_settings_set", "ws_sgcc_save",
-    "ws_sgcc_status", "ws_sgcc_sync", "ws_spec_refresh", "ws_status", "ws_subscribe",
+    "_activate_cloud_after_login", "async_register_commands", "BRIDGE_COMMANDS", "COMMANDS",
+    "_fail", "_filters_body", "_LOG", "make_ws_cmd", "MAX_DID", "_need_cloud_flow", "_need_rt",
+    "_resolve_masked_secret", "_runtime", "_save_gateway_entry", "ws_bridge_overview",
+    "ws_central_host_clear", "ws_central_host_save", "ws_central_ssh_clear", "ws_central_ssh_probe",
+    "ws_central_ssh_save", "ws_cloud_login_poll", "ws_cloud_login_start", "ws_cloud_oauth_submit",
+    "ws_csg_qr_poll", "ws_csg_qr_start", "ws_csg_sms_login", "ws_csg_sms_send",
+    "ws_customizes_get", "ws_customizes_search", "ws_customizes_set", "ws_devices",
+    "ws_display_set", "ws_ecosystem_action", "ws_ecosystems", "ws_esphome_action",
+    "ws_expose_apply", "ws_filters_get", "ws_filters_preview", "ws_filters_set",
+    "ws_gateway_control", "ws_haier_probe", "ws_haier_save", "ws_homekit_action", "ws_logs",
+    "ws_migration_apply", "ws_migration_backup", "ws_migration_backups", "ws_migration_delete",
+    "ws_migration_export", "ws_migration_import", "ws_migration_restore", "ws_migration_scan",
+    "ws_path_set", "ws_root_attach", "ws_root_detect", "ws_root_execute", "ws_root_plan",
+    "ws_settings_get", "ws_settings_set", "ws_sgcc_save", "ws_sgcc_status", "ws_sgcc_sync",
+    "ws_spec_refresh", "ws_status", "ws_subscribe",
 ]
 
 COMMANDS = (
@@ -72,6 +75,7 @@ COMMANDS = (
     *AI_COMMANDS,
     *XIAOAI_COMMANDS,
     *CSG_COMMANDS,
+    *BRIDGE_COMMANDS,
 )
 
 

@@ -322,6 +322,18 @@
         "language": {
           "name": "Taal",
           "description": "Taal van het antwoord, bijv. zh-Hans of en; leeg = taal van Home Assistant"
+        },
+        "speaker": {
+          "name": "Luidspreker",
+          "description": "Optioneel luidsprekerapparaat of entiteits-ID om het antwoord voor te lezen"
+        },
+        "area": {
+          "name": "Ruimte",
+          "description": "Optioneel ruimtebereik om relatieve kamers of apparaten te bepalen"
+        },
+        "speak": {
+          "name": "Antwoord uitspreken",
+          "description": "Lees het antwoord voor op de gekozen of dichtstbijzijnde luidspreker"
         }
       }
     }

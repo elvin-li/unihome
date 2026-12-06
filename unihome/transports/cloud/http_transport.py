@@ -21,6 +21,8 @@ _LOG = logging.getLogger(__name__)
 
 T = TypeVar("T")
 _EWMA = 0.2
+_OUTAGE_CONSEC_FAILS = 3
+_OUTAGE_WINDOW_S = 30.0
 SLOW_S = 3.0   # one cloud call slower than this is logged (once per window) with what it was
 
 
@@ -43,6 +45,8 @@ class CloudHttpTransport(Transport):
         self._stopping = False
         self._clock = clock
         self._outage_reason: str | None = None
+        self._sem = asyncio.Semaphore(12)
+        self._consec_fail_times: list[float] = []
         self._devices: dict[str, DeviceInfo] = {
             d.did: d for d in initial_devices if getattr(d, "did", None)
         }
@@ -98,14 +102,22 @@ class CloudHttpTransport(Transport):
             _LOG.debug("cloud HTTP still unavailable during %s: %s", what, reason)
 
     def _clear_outage(self, what: str) -> None:
+        self._consec_fail_times.clear()
         if self._outage_reason is not None:
-            _LOG.info("cloud HTTP recovered during %s (was: %s)", what, self._outage_reason)
+            _LOG.info("cloud HTTP recovered during %s (previous: %s)", what, self._outage_reason)
             self._outage_reason = None
+
+    def _record_outage_failure(self, now: float) -> bool:
+        cutoff = now - _OUTAGE_WINDOW_S
+        self._consec_fail_times = [ts for ts in self._consec_fail_times if ts >= cutoff]
+        self._consec_fail_times.append(now)
+        return self.health.connected and len(self._consec_fail_times) >= _OUTAGE_CONSEC_FAILS
 
     async def _timed(self, coro: Awaitable[T], what: str = "request") -> T:
         t0 = self._clock()
         try:
-            res = await coro
+            async with self._sem:
+                res = await coro
         except asyncio.CancelledError:
             raise
         except DeviceOffline:
@@ -117,11 +129,19 @@ class CloudHttpTransport(Transport):
             raise
         except TransportError as e:
             self._log_outage(what, e)
-            self._record_error(e, disconnect=True)
+            now = self._clock()
+            disc = (not self.health.connected) or self._record_outage_failure(now)
+            self._record_error(e, disconnect=disc)
+            if self.health.state != "error":
+                self.health.state = "error"
             raise
         except Exception as e:  # unexpected: surface as TransportError for failover
             self._log_outage(what, e)
-            self._record_error(type(e).__name__, disconnect=True)
+            now = self._clock()
+            disc = (not self.health.connected) or self._record_outage_failure(now)
+            self._record_error(type(e).__name__, disconnect=disc)
+            if self.health.state != "error":
+                self.health.state = "error"
             raise TransportError(f"cloud request failed: {type(e).__name__}") from e
         self._clear_outage(what)
         now = self._clock()
@@ -145,7 +165,10 @@ class CloudHttpTransport(Transport):
         self.bus.publish(topics.DEVICES, (self.kind, list(devs)))
         for d in devs:
             if d.online is not None:
-                self.bus.publish(topics.AVAILABILITY, (d.did, d.online, self.kind))
+                self.bus.publish(
+                    topics.AVAILABILITY,
+                    topics.AvailEvent(d.did, d.online, self.kind, origin=self),
+                )
         return devs
 
     def can_reach(self, did: str) -> bool:

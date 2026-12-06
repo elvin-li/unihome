@@ -83,6 +83,7 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
                 ("stop", VacuumEntityFeature.STOP),
                 ("pause", VacuumEntityFeature.PAUSE),
                 ("dock", VacuumEntityFeature.RETURN_HOME),
+                ("locate", getattr(VacuumEntityFeature, "LOCATE", VacuumEntityFeature(0))),
             ),
         )
         if self._status_writable:
@@ -127,6 +128,9 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
 
     async def async_return_to_base(self, **kwargs: Any) -> None:
         await self._run_or_status("dock")
+
+    async def async_locate(self, **kwargs: Any) -> None:
+        await self.async_run_action("locate")
 
     def _word(self) -> str | None:
         v = self.pv("status")

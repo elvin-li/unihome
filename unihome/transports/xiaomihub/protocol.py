@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from unihome.net.jsonwire import dumps_bytes, loads_object
@@ -45,6 +46,7 @@ ERR_TIMEOUT = -4002         # command published, no state push within confirm ti
 ERR_INVALID = -4005         # prop/value cannot be encoded as a hub command
 
 
+@lru_cache(maxsize=2048)
 def node_id_for_did(did: str) -> str:
     return "xh_" + hashlib.sha1(did.strip().encode("utf-8")).hexdigest()[:10]
 
@@ -176,11 +178,12 @@ def parse_state(payload: bytes) -> StateUpdate | None:
                     if clean:
                         upd.event_args[(siid, eiid)] = clean
     for key, val in doc.items():
-        m = _PROP_KEY_RE.fullmatch(key)
-        if m:
-            upd.props.append((int(m.group(1)), int(m.group(2)), val))
-            upd.mesh = True
-            continue
+        if key.startswith("s") and "_p" in key:
+            m = _PROP_KEY_RE.fullmatch(key)
+            if m:
+                upd.props.append((int(m.group(1)), int(m.group(2)), val))
+                upd.mesh = True
+                continue
         if key == "event" and isinstance(val, str):
             if not upd.events:
                 em = _EVENT_RE.fullmatch(val)

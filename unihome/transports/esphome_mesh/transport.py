@@ -1,0 +1,560 @@
+"""UniHome Transport implementation for ESPHome Bluetooth Mesh (GATT Proxy + 0x2A ADV + passive RX)."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import struct
+import time
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from unihome.ble import mesh as meshmod
+from unihome.ble.adapter import BleAdapter, MeshNode
+from unihome.core.bus import AVAILABILITY, DEVICES, AvailEvent, DevicesEvent, EventBus
+from unihome.core.types import (
+    ActionCall,
+    DeviceInfo,
+    PropKey,
+    PropValue,
+    TransportKind,
+)
+from unihome.transports._common import mark_connected, mark_error
+from unihome.transports.base import DeviceOffline, NotSupported, Transport, TransportError
+
+from .pool import ActiveGattSession, EspHomeProxyPool, ProxyConfig
+from .state import MeshDeviceSpec, MeshRule, MeshStateStore
+
+DEFAULT_ACK_TIMEOUT_S = 3.0
+_ST_HB_LE = struct.Struct("<HB")
+_ST_HhB_LE = struct.Struct("<HhB")
+_ST_HHhB_LE = struct.Struct("<HHhB")
+
+
+def _pct_to_lightness(pct: int) -> int:
+    val = max(0, min(100, int(pct)))
+    return 0 if val == 0 else max(1, min(65535, int(round(val * 65535 / 100))))
+
+
+def _encode_set_access(
+    dev: MeshDeviceSpec,
+    siid: int,
+    piid: int,
+    value: Any,
+    tid: int,
+) -> tuple[int, bytes, str]:
+    """Encode a property write into ``(dst_unicast_or_group, access_bytes, notify_tag)``."""
+    is_grp = meshmod.is_group_address(dev.pri_address)
+    is_curtain = dev.category in ("curtain", "cover")
+    rule = dev.learned_rules.get((siid, piid))
+    notify = rule.notify.upper() if rule is not None else "C5"
+    fmt = rule.fmt if rule is not None else dev.formats.get((siid, piid), "")
+    idx = rule.index if rule is not None else 0
+
+    if is_curtain:
+        notify, idx = "C5", 0
+        if not fmt:
+            fmt = "uint8"
+    elif rule is None and dev.proto in ("auto", "sig"):
+        if dev.category in ("switch", "plug") and piid == 1 and 2 <= siid < 2 + max(1, dev.ele_num):
+            notify, idx = "8204", 0 if is_grp else (siid - 2)
+        elif dev.category in ("light", "dimmer", "cct_light") and siid == 2:
+            if piid == 1:
+                notify = "8204"
+            elif piid == 2:
+                notify = "824E"
+            elif piid == 3:
+                notify = "8266"
+    if dev.proto == "miot":
+        notify, idx = "C5", 0
+
+    dst = dev.pri_address if is_grp else (dev.pri_address + idx)
+    t = tid & 0xFF
+    if notify == "8204":
+        op = meshmod.OP_ONOFF_SET_UNACK if is_grp else meshmod.OP_ONOFF_SET
+        return dst, op + bytes([1 if bool(value) else 0, t]), "8204"
+    if notify == "824E":
+        op = meshmod.OP_LIGHTNESS_SET_UNACK if is_grp else meshmod.OP_LIGHTNESS_SET
+        return dst, op + meshmod._U16_LE.pack(_pct_to_lightness(int(value))) + bytes([t]), "824E"
+    if notify in ("8266", "8260"):
+        kelvin = max(800, min(20000, int(value)))
+        op = meshmod.OP_CTL_TEMP_SET_UNACK if is_grp else meshmod.OP_CTL_TEMP_SET
+        return dst, op + meshmod._HH_LE.pack(kelvin, 0) + bytes([t]), notify
+
+    if not fmt:
+        if isinstance(value, bool):
+            fmt = "bool"
+        elif isinstance(value, float):
+            fmt = "float"
+        elif isinstance(value, int):
+            fmt = "uint8" if 0 <= value <= 255 else ("uint16" if 0 <= value <= 65535 else "uint32")
+        else:
+            fmt = "string"
+    encoded = meshmod.encode_miot_value(fmt, value)
+    return dst, meshmod.encode_miot_set(siid, piid, encoded, ack=not is_grp, tid=t), "C5"
+
+
+def _encode_get_access(dev: MeshDeviceSpec, siid: int, piid: int) -> tuple[int, bytes]:
+    is_curtain = dev.category in ("curtain", "cover")
+    rule = dev.learned_rules.get((siid, piid))
+    notify = "C5" if is_curtain else (rule.notify.upper() if rule is not None else "C5")
+    idx = 0 if is_curtain else (rule.index if rule is not None else 0)
+    if not is_curtain and rule is None and dev.proto in ("auto", "sig"):
+        if dev.category in ("switch", "plug") and piid == 1 and 2 <= siid < 2 + max(1, dev.ele_num):
+            notify, idx = "8204", siid - 2
+    if dev.proto == "miot":
+        notify, idx = "C5", 0
+    dst = dev.pri_address if meshmod.is_group_address(dev.pri_address) else (dev.pri_address + idx)
+    if notify == "8204":
+        return dst, meshmod.OP_ONOFF_GET
+    if notify == "824E":
+        return dst, meshmod.OP_LIGHTNESS_GET
+    if notify == "8266":
+        return dst, meshmod.OP_CTL_TEMP_GET
+    if notify == "8260":
+        return dst, meshmod.OP_CTL_GET
+    return dst, meshmod.encode_miot_get(siid, piid)
+
+
+class EspHomeMeshTransport(Transport):
+    """BLE Mesh 2.0 / 1.0 transport backed by ESPHome Bluetooth proxies."""
+
+    kind: TransportKind = TransportKind.ESPHOME_MESH
+
+    def __init__(
+        self,
+        bus: EventBus,
+        state: MeshStateStore,
+        *,
+        adapter: BleAdapter | None = None,
+        proxies: list[ProxyConfig] | None = None,
+        esphome_manager: Any | None = None,
+        external_gatt_active: Callable[[], bool] | None = None,
+        ack_timeout_s: float = DEFAULT_ACK_TIMEOUT_S,
+        client_factory: Callable[[ProxyConfig], Any] | None = None,
+    ) -> None:
+        super().__init__(bus)
+        self.state = state
+        self.adapter = adapter or BleAdapter(bus)
+        self.ack_timeout_s = max(0.05, float(ack_timeout_s))
+        self.decoder: meshmod.MeshDecoder | None = None
+        if self.state.keys_ready:
+            self.state.ensure_rpl_isolation()
+            self.decoder = self._build_decoder()
+        self.correlator = meshmod.TxCorrelator()
+        self.pool = EspHomeProxyPool(
+            self.adapter,
+            self.state,
+            decoder=self.decoder,
+            correlator=self.correlator,
+            external_gatt_active=external_gatt_active,
+            source=self.kind,
+            client_factory=client_factory,
+            on_gatt_connected=self._on_gatt_connected,
+            on_gatt_disconnected=self._on_gatt_disconnected,
+        )
+        self.mesh_pool = self.pool
+        if proxies:
+            self.pool.set_proxies(proxies)
+        self._esphome_manager = esphome_manager
+        self._mgr_detach: Callable[[], None] | None = None
+        self._sync_mesh_to_adapter()
+        self._unsub_mesh_learn = self.adapter.add_mesh_listener(self._learn_from_message)
+
+    def _build_decoder(self) -> meshmod.MeshDecoder:
+        dev_keys = {
+            d.pri_address: d.dev_key
+            for d in self.state.devices.values()
+            if d.pri_address > 0 and d.dev_key and len(d.dev_key) == 16
+        }
+        return meshmod.MeshDecoder(
+            self.state.net_key,
+            self.state.app_key,
+            iv_index=self.state.iv_index,
+            device_keys=dev_keys,
+            own_address=self.state.unicast_address,
+            controller_addr=self.state.unicast_address,
+            next_seq=self.state.next_seq,
+        )
+
+    def _sync_mesh_to_adapter(self) -> None:
+        if self.decoder is None:
+            return
+        nodes = [
+            MeshNode(did=d.did, address=d.pri_address, formats=dict(d.formats))
+            for d in self.state.devices.values()
+            if d.pri_address > 0
+        ]
+        self.adapter.set_mesh(self.decoder, nodes)
+
+    def _learn_from_message(self, msg: meshmod.MeshMessage, _source_node: str) -> None:
+        hit = self.state.device_by_address(msg.src)
+        if hit is None:
+            return
+        dev, elem_idx = hit
+        if msg.kind == "miot_status":
+            siid = int(msg.data["siid"])
+            piid = int(msg.data["piid"])
+            raw = bytes(msg.data.get("raw") or b"")
+            fmt = dev.formats.get((siid, piid), "")
+            if not fmt:
+                if dev.category in ("curtain", "cover"):
+                    fmt = "uint8" if len(raw) == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
+                else:
+                    fmt = "bool" if len(raw) == 1 and piid == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
+            self.state.record_learned_rule(
+                dev.did,
+                MeshRule(siid=siid, piid=piid, fmt=fmt, index=0, notify="C5"),
+                learned_proto="miot",
+            )
+        elif msg.kind == "onoff":
+            self.state.record_learned_rule(
+                dev.did,
+                MeshRule(siid=2 + elem_idx, piid=1, fmt="bool", index=elem_idx, notify="8204"),
+                learned_proto="sig",
+            )
+        self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
+
+    def _on_gatt_connected(self, _sess: ActiveGattSession) -> None:
+        mark_connected(self)
+        for d in self.state.devices.values():
+            if d.pri_address > 0:
+                self.bus.publish(AVAILABILITY, AvailEvent(d.did, True, self.kind, origin=self))
+
+    def _on_gatt_disconnected(self) -> None:
+        if not self.pool.has_connected_proxy and not self.pool.has_adv_tx:
+            for d in self.state.devices.values():
+                self.bus.publish(AVAILABILITY, AvailEvent(d.did, False, self.kind, origin=self))
+
+    @property
+    def supports_push(self) -> bool:
+        return True
+
+    @property
+    def channel(self) -> str:
+        """Current active Mesh bearer: ``'gatt_proxy'``, ``'adv_0x2a'``, or ``'passive'``."""
+        if self.pool.active_session is not None:
+            return "gatt_proxy"
+        if self.pool.has_adv_tx:
+            return "adv_0x2a"
+        return "passive"
+
+    async def start(self) -> None:
+        if self.state.keys_ready:
+            self.state.ensure_rpl_isolation()
+            self.state.apply_startup_stride()
+            if self.decoder is None:
+                self.decoder = self._build_decoder()
+                self.pool.decoder = self.decoder
+            self._sync_mesh_to_adapter()
+        if self._esphome_manager is not None and self._mgr_detach is None:
+            self._mgr_detach = self.pool.attach_esphome_manager(self._esphome_manager)
+        await self.pool.start()
+        mark_connected(self)
+        infos = await self.list_devices()
+        self.bus.publish(DEVICES, DevicesEvent(self.kind, infos, origin=self))
+        for info in infos:
+            self.bus.publish(AVAILABILITY, AvailEvent(info.did, True, self.kind, origin=self))
+
+    async def stop(self) -> None:
+        if self._mgr_detach is not None:
+            with contextlib.suppress(Exception):
+                self._mgr_detach()
+            self._mgr_detach = None
+        await self.pool.stop()
+        self.health.connected = False
+        self.health.state = "idle"
+        for d in self.state.devices.values():
+            self.bus.publish(AVAILABILITY, AvailEvent(d.did, False, self.kind, origin=self))
+
+    async def list_devices(self) -> list[DeviceInfo]:
+        online = self.pool.has_connected_proxy or self.channel != "passive"
+        return [
+            DeviceInfo(
+                did=d.did,
+                model=d.model,
+                name=d.did,
+                mac=d.mac or None,
+                protocol="mesh",
+                online=online,
+            )
+            for d in self.state.devices.values()
+        ]
+
+    def can_reach(self, did: str) -> bool:
+        dev = self.state.devices.get(did)
+        return dev is not None and dev.pri_address > 0 and self.state.keys_ready
+
+    def _build_pdus(self, dst: int, access: bytes) -> list[bytes]:
+        if self.decoder is None:
+            return []
+        est_len = len(access) + 4
+        seg_cnt = 1 if est_len <= 15 else (est_len + 11) // 12
+        seq = self.state.next_seq(seg_cnt)
+        pdus, _used = self.decoder.build_access_pdus(
+            dst,
+            access,
+            seq=seq,
+            iv_index=self.state.tx_iv_index,
+        )
+        return pdus
+
+    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+        if not self.state.keys_ready or self.decoder is None:
+            raise TransportError("mesh keys not configured")
+        out: list[PropValue] = []
+        for k in keys:
+            dev = self.state.devices.get(k.did)
+            if dev is None or dev.pri_address <= 0:
+                raise NotSupported(f"unknown mesh device: {k.did}")
+            if meshmod.is_group_address(dev.pri_address):
+                raise NotSupported(f"mesh group address does not support get_props: {k.did}")
+            dst, access = _encode_get_access(dev, k.siid, k.piid)
+            pdus = self._build_pdus(dst, access)
+            fut = self.correlator.register(dst, k.siid, k.piid)
+            t0 = time.monotonic()
+            ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+            if not ok:
+                fut.cancel()
+                mark_error(self, detail)
+                raise TransportError(detail)
+            try:
+                reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
+            except TimeoutError as exc:
+                raise DeviceOffline(f"mesh get timeout for {k.did} {k.siid}:{k.piid}", code=-704083036) from exc
+            rtt_ms = (time.monotonic() - t0) * 1000.0
+            self._record_rtt(rtt_ms, update_state=True)
+            val = self._extract_reply_value(dev, k.siid, k.piid, reply)
+            out.append(PropValue(key=k, value=val, code=0, source=self.kind))
+        return out
+
+    @staticmethod
+    def _extract_reply_value(dev: MeshDeviceSpec, siid: int, piid: int, msg: meshmod.MeshMessage) -> Any:
+        if msg.kind == "onoff":
+            return bool(msg.data.get("on"))
+        if msg.kind == "miot_status":
+            fmt = dev.formats.get((siid, piid), "")
+            return meshmod.decode_miot_value(fmt, bytes(msg.data.get("raw") or b""))
+        return msg.data
+
+    def build_group_command_pdus(
+        self,
+        group_addr: int,
+        *,
+        siid: int = 2,
+        piid: int = 1,
+        value: Any = True,
+        props: list[tuple[int, int, Any]] | None = None,
+        onoff: bool | None = None,
+        brightness_pct: int | None = None,
+        color_temp_k: int | None = None,
+    ) -> list[bytes]:
+        """Build unacknowledged AppKey-encrypted Mesh Network PDUs for a group address (``0xC000..0xFEFF``)."""
+        if self.decoder is None or not self.state.keys_ready or not meshmod.is_group_address(group_addr):
+            return []
+        pdus: list[bytes] = []
+        used_explicit = False
+        if onoff is not None:
+            used_explicit = True
+            access = meshmod.OP_ONOFF_SET_UNACK + bytes([1 if bool(onoff) else 0, self.state.next_tid()])
+            pdus.extend(self._build_pdus(group_addr, access))
+        if brightness_pct is not None and color_temp_k is not None:
+            used_explicit = True
+            lightness_u16 = _pct_to_lightness(int(brightness_pct))
+            kelvin = max(800, min(20000, int(color_temp_k)))
+            access = meshmod.OP_CTL_SET_UNACK + _ST_HHhB_LE.pack(lightness_u16, kelvin, 0, self.state.next_tid())
+            pdus.extend(self._build_pdus(group_addr, access))
+        elif brightness_pct is not None:
+            used_explicit = True
+            lightness_u16 = _pct_to_lightness(int(brightness_pct))
+            access = meshmod.OP_LIGHTNESS_SET_UNACK + _ST_HB_LE.pack(lightness_u16, self.state.next_tid())
+            pdus.extend(self._build_pdus(group_addr, access))
+        elif color_temp_k is not None:
+            used_explicit = True
+            kelvin = max(800, min(20000, int(color_temp_k)))
+            access = meshmod.OP_CTL_TEMP_SET_UNACK + _ST_HhB_LE.pack(kelvin, 0, self.state.next_tid())
+            pdus.extend(self._build_pdus(group_addr, access))
+        if props is not None:
+            used_explicit = True
+            for p_siid, p_piid, p_val in props:
+                fmt = "bool" if isinstance(p_val, bool) else ("uint8" if isinstance(p_val, int) else "string")
+                encoded = meshmod.encode_miot_value(fmt, p_val)
+                access = meshmod.encode_miot_set(int(p_siid), int(p_piid), encoded, ack=False, tid=self.state.next_tid())
+                pdus.extend(self._build_pdus(group_addr, access))
+        if not used_explicit:
+            fmt = "bool" if isinstance(value, bool) else ("uint8" if isinstance(value, int) else "string")
+            encoded = meshmod.encode_miot_value(fmt, value)
+            access = meshmod.encode_miot_set(int(siid), int(piid), encoded, ack=False, tid=self.state.next_tid())
+            pdus.extend(self._build_pdus(group_addr, access))
+        return pdus
+
+    async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
+        if not self.state.keys_ready or self.decoder is None:
+            raise TransportError("mesh keys not configured")
+        out: list[PropValue] = []
+        for pv in values:
+            dev = self.state.devices.get(pv.key.did)
+            if dev is None or dev.pri_address <= 0:
+                raise NotSupported(f"unknown mesh device: {pv.key.did}")
+            is_grp = meshmod.is_group_address(dev.pri_address)
+            dst, access, _notify = _encode_set_access(
+                dev, pv.key.siid, pv.key.piid, pv.value, self.state.next_tid()
+            )
+            pdus = self._build_pdus(dst, access)
+            t0 = time.monotonic()
+            if is_grp:
+                ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+                if not ok:
+                    mark_error(self, detail)
+                    raise TransportError(detail)
+                self._record_rtt((time.monotonic() - t0) * 1000.0, update_state=True)
+                out.append(PropValue(key=pv.key, value=pv.value, code=0, source=self.kind))
+                continue
+            fut = self.correlator.register(dst, pv.key.siid, pv.key.piid)
+            ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+            if not ok:
+                fut.cancel()
+                mark_error(self, detail)
+                raise TransportError(detail)
+            code = 1
+            try:
+                await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
+                code = 0
+            except TimeoutError:
+                code = 1  # Accepted asynchronously over Mesh bearer
+            rtt_ms = (time.monotonic() - t0) * 1000.0
+            self._record_rtt(rtt_ms, update_state=True)
+            out.append(PropValue(key=pv.key, value=pv.value, code=code, source=self.kind))
+        return out
+
+    async def call_action(self, call: ActionCall) -> dict:
+        if not self.state.keys_ready or self.decoder is None:
+            raise TransportError("mesh keys not configured")
+        dev = self.state.devices.get(call.did)
+        if dev is None or dev.pri_address <= 0:
+            raise NotSupported(f"unknown mesh device: {call.did}")
+        in_bytes = b""
+        for param in call.params:
+            if isinstance(param, (bytes, bytearray)):
+                in_bytes += bytes(param)
+            elif isinstance(param, bool):
+                in_bytes += b"\x01" if param else b"\x00"
+            elif isinstance(param, int):
+                in_bytes += meshmod.encode_miot_value("uint8" if 0 <= param <= 255 else "uint16", param)
+            else:
+                in_bytes += meshmod.encode_miot_value("string", param)
+        access = meshmod.encode_miot_action(call.siid, call.aiid, self.state.next_tid(), in_bytes)
+        pdus = self._build_pdus(dev.pri_address, access)
+        fut = self.correlator.register(dev.pri_address, call.siid, call.aiid)
+        t0 = time.monotonic()
+        ok, bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+        if not ok:
+            fut.cancel()
+            mark_error(self, detail)
+            raise TransportError(detail)
+        ack_data: dict[str, Any] = {}
+        code = 1
+        try:
+            reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
+            ack_data = dict(reply.data)
+            code = 0
+        except TimeoutError:
+            code = 1
+        rtt_ms = (time.monotonic() - t0) * 1000.0
+        self._record_rtt(rtt_ms, update_state=True)
+        return {
+            "code": code,
+            "did": call.did,
+            "siid": call.siid,
+            "aiid": call.aiid,
+            "bearer": bearer,
+            "ack": ack_data,
+        }
+
+    async def ping(self, did: str | None = None) -> float:
+        if did is not None:
+            dev = self.state.devices.get(did)
+            if dev is None or dev.pri_address <= 0:
+                raise NotSupported(f"unknown mesh device: {did}")
+            await self.get_props([PropKey(did, 2, 1)])
+            return float(self.health.rtt_ms_ewma or 0.0)
+        if not self.pool.has_connected_proxy:
+            raise TransportError("no connected ESPHome proxy")
+        t0 = time.monotonic()
+        await asyncio.sleep(0)
+        rtt_ms = (time.monotonic() - t0) * 1000.0
+        return self._record_rtt(rtt_ms, update_state=True)
+
+    def rotate_src_addr(self) -> dict[str, Any]:
+        """Rotate controller source unicast address for RPL isolation and rebuild decoder."""
+        prev = self.state.unicast_address
+        self.state.unicast_address = 0
+        new_addr = self.state.ensure_rpl_isolation(extra_used={prev} if prev else None)
+        if self.state.keys_ready:
+            self.decoder = self._build_decoder()
+            self.pool.decoder = self.decoder
+            self._sync_mesh_to_adapter()
+        return {"unicast_address": f"0x{new_addr:04X}", "seq": self.state.seq}
+
+    def sync_keys(
+        self,
+        *,
+        net_key: bytes | None = None,
+        app_key: bytes | None = None,
+        iv_index: int | None = None,
+    ) -> None:
+        """Update Mesh network/app keys and refresh the decoder and adapter nodes."""
+        changed = False
+        if net_key is not None:
+            self.state.net_key = bytes(net_key)
+            changed = True
+        if app_key is not None:
+            self.state.app_key = bytes(app_key)
+            changed = True
+        if iv_index is not None:
+            self.state.update_iv_index(iv_index)
+        if changed:
+            self.state.save()
+        if self.state.keys_ready:
+            self.state.ensure_rpl_isolation()
+            self.decoder = self._build_decoder()
+            self.pool.decoder = self.decoder
+            self._sync_mesh_to_adapter()
+
+
+def create_transport(
+    kind: TransportKind,
+    bus: EventBus,
+    options: dict[str, Any] | None = None,
+    providers: Any | None = None,
+) -> EspHomeMeshTransport:
+    """Factory entry point used by ``unihome.stack.default_factory``."""
+    opts = dict(options or {})
+    state_path = opts.get("state_path")
+    state = opts.get("state")
+    if state is None:
+        state = MeshStateStore(
+            state_path,
+            net_key=bytes.fromhex(str(opts["net_key"])) if opts.get("net_key") else b"",
+            app_key=bytes.fromhex(str(opts["app_key"])) if opts.get("app_key") else b"",
+            iv_index=int(opts.get("iv_index") or 0),
+        )
+    proxies = [
+        ProxyConfig(
+            host=str(p["host"]),
+            port=int(p.get("port") or 6053),
+            noise_psk=str(p.get("noise_psk") or ""),
+            name=str(p.get("proxy_id") or p.get("name") or ""),
+            enabled=bool(p.get("enabled", True)),
+        )
+        for p in (opts.get("proxies") or ())
+        if isinstance(p, dict) and p.get("host")
+    ]
+    return EspHomeMeshTransport(
+        bus,
+        state,
+        adapter=opts.get("adapter"),
+        proxies=proxies,
+        esphome_manager=opts.get("esphome_manager"),
+        external_gatt_active=opts.get("external_gatt_active"),
+        ack_timeout_s=float(opts.get("ack_timeout_s") or DEFAULT_ACK_TIMEOUT_S),
+    )

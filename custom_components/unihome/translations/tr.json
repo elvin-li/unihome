@@ -322,6 +322,18 @@
         "language": {
           "name": "Dil",
           "description": "Yanıt dili, örn. zh-Hans veya en; boş = Home Assistant'ın dili"
+        },
+        "speaker": {
+          "name": "Hoparlör",
+          "description": "Yanıtı sesli okumak için isteğe bağlı hoparlör cihazı veya varlık kimliği"
+        },
+        "area": {
+          "name": "Alan",
+          "description": "Göreli oda veya cihazları çözümlemek için isteğe bağlı alan kapsamı"
+        },
+        "speak": {
+          "name": "Yanıtı seslendir",
+          "description": "Yanıtı hedef veya en yakın hoparlörden sesli oku"
         }
       }
     }

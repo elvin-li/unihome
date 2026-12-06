@@ -30,11 +30,10 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-from unihome.net.engine import finish_cleanup, kill_process
+from unihome.net.engine import finish_cleanup, kill_process, validate_host
 
 _LOG = logging.getLogger(__name__)
 
-_HOST_RE = re.compile(r"^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9._-]{0,252})$")
 _USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 _VALID_MODES = ("ssh_tunnel", "lan_direct")
 _MIPS_LOOPBACK_CANDIDATES = (1883, 8884, 18883, 8883)
@@ -54,13 +53,6 @@ _PROBE_CMD = (
 
 class CentralSshError(Exception):
     """SSH fast-link configuration, probe, or tunnel failure."""
-
-
-def validate_host(host: str) -> str:
-    h = str(host or "").strip()
-    if not h or h.startswith("-") or not _HOST_RE.fullmatch(h):
-        raise ValueError("invalid ssh host")
-    return h
 
 
 def validate_user(user: str) -> str:

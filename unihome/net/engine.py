@@ -8,10 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
+import inspect
+import ipaddress
+import os
 import re
 import socket
+import stat
 import time
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from typing import Any, TypeVar
 
 from .backoff import Backoff
@@ -61,6 +66,8 @@ def record_rtt(
     if not (preserve_existing and health.rtt_ms_ewma is not None):
         old = health.rtt_ms_ewma
         health.rtt_ms_ewma = ms if old is None else (1.0 - alpha) * old + alpha * ms
+        with contextlib.suppress(AttributeError):
+            health.last_rtt_mono = time.monotonic()
     if clock is not None:
         health.last_ok = clock()
     if update_state:
@@ -224,6 +231,72 @@ async def kill_process(proc: Any, *, terminate_timeout: float = 1.5) -> None:
     if callable(wait_fn):
         with contextlib.suppress(Exception):
             await wait_fn()
+
+
+_HOSTNAME_RE = re.compile(
+    r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+)
+
+
+async def maybe_await(value: Any) -> Any:
+    """Await *value* if awaitable, otherwise return it directly."""
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+def unix_socket_present(path: str) -> bool:
+    """Return True when *path* exists and is a Unix domain socket."""
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def validate_host(host: str) -> str:
+    """Accept an IPv4/IPv6 literal (with optional brackets) or plain hostname; reject option injection."""
+    if not isinstance(host, str):
+        raise ValueError("bad host")
+    raw = host.strip()
+    if not raw or raw.startswith("-"):
+        raise ValueError("bad host")
+    if raw.startswith("[") and raw.endswith("]"):
+        inner = raw[1:-1]
+        try:
+            addr = ipaddress.ip_address(inner)
+        except ValueError as exc:
+            raise ValueError("bad bracketed IPv6 host") from exc
+        if addr.version != 6:
+            raise ValueError("bracketed host must be IPv6")
+        return str(addr)
+    try:
+        return str(ipaddress.ip_address(raw))
+    except ValueError:
+        pass
+    if not _HOSTNAME_RE.fullmatch(raw):
+        raise ValueError("bad host: expected an IP literal or hostname")
+    return raw
+
+
+def make_lazy_getattr(
+    pkg_name: str,
+    pkg_globals: dict[str, Any],
+    exports: Mapping[str, tuple[str, str]],
+) -> Callable[[str], Any]:
+    """Create a package ``__getattr__`` that lazily imports and caches *exports*."""
+
+    def _getattr(name: str) -> Any:
+        spec = exports.get(name)
+        if spec is None:
+            raise AttributeError(f"module {pkg_name!r} has no attribute {name!r}")
+        mod_name, attr_name = spec
+        mod = importlib.import_module(mod_name, pkg_name)
+        val = getattr(mod, attr_name)
+        pkg_globals[name] = val
+        return val
+
+    return _getattr
 
 
 class ReconnectingRunner:

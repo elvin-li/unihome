@@ -10,6 +10,8 @@ Stored in the entry options as ``display = {unique_id: {...}}``:
   way round. Defaults 0 and false.
 * climate: ``{"temp_sensor": entity_id}``. Optional external temperature sensor entity id to use
   as ``current_temperature`` (for AC companions without an indoor temp probe). Defaults ``""``.
+* switch: ``{"expose_as_light": bool}``. Optional flag to expose a switch as a light in voice/bridge
+  integrations. Defaults ``False``.
 """
 from __future__ import annotations
 
@@ -28,6 +30,9 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "cover": {"dead_zone": 0, "reverse": False},
     "climate": {"temp_sensor": ""},
 }
+OPTIONAL_DEFAULTS: dict[str, dict[str, Any]] = {
+    "switch": {"expose_as_light": False},
+}
 
 
 class DisplayError(ValueError):
@@ -36,14 +41,18 @@ class DisplayError(ValueError):
 
 def normalize_one(platform: str, body: Any) -> dict[str, Any]:
     """Validate the options of one entity; returns only the non-default values."""
-    if platform not in DEFAULTS:
-        raise DisplayError("this entity has no display options")
+    defaults = DEFAULTS.get(platform)
+    if defaults is None:
+        if platform in OPTIONAL_DEFAULTS and isinstance(body, Mapping) and body:
+            defaults = OPTIONAL_DEFAULTS[platform]
+        else:
+            raise DisplayError("this entity has no display options")
     if not isinstance(body, Mapping):
         raise DisplayError("display options must be an object")
-    allowed = set(DEFAULTS[platform])
+    allowed = set(defaults)
     unknown = set(body) - allowed
     if unknown:
-        raise DisplayError(f"unknown display option {sorted(unknown)[0]}")
+        raise DisplayError(f"unknown display option {min(unknown)}")
     out: dict[str, Any] = {}
     if "binary" in body:
         if body["binary"] not in BINARY_MODES:
@@ -66,7 +75,16 @@ def normalize_one(platform: str, body: Any) -> dict[str, Any]:
         if val and (len(val) > 255 or not _ENTITY_ID_RE.fullmatch(val)):
             raise DisplayError("temp_sensor must be a valid entity_id")
         out["temp_sensor"] = val
-    return {k: v for k, v in out.items() if DEFAULTS[platform][k] != v}
+    if "expose_as_light" in body:
+        if not isinstance(body["expose_as_light"], bool):
+            raise DisplayError("expose_as_light must be true or false")
+        out["expose_as_light"] = body["expose_as_light"]
+    return {k: v for k, v in out.items() if defaults[k] != v}
+
+
+def expose_as_light(stored_body: Mapping[str, Any] | None) -> bool:
+    """Return True when ``stored_body`` enables ``expose_as_light``."""
+    return bool((stored_body or {}).get("expose_as_light", False))
 
 
 def stored(options: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -77,7 +95,8 @@ def stored(options: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
 
 
 def effective(platform: str, stored_body: Mapping[str, Any] | None) -> dict[str, Any]:
-    return {**DEFAULTS.get(platform, {}), **(stored_body or {})}
+    base = DEFAULTS.get(platform) or OPTIONAL_DEFAULTS.get(platform) or {}
+    return {**base, **(stored_body or {})}
 
 
 # ------------------------------------------------------------------ cover maths
@@ -146,5 +165,6 @@ def words(device_class: str | None, lang: str | None) -> tuple[str, str]:
     return table.get(device_class or "", table[""])
 
 
-__all__ = ["BINARY_MODES", "DEFAULTS", "DisplayError", "TEXT_SUFFIX", "cover_position", "cover_target",
-           "effective", "normalize_one", "stored", "words"]
+__all__ = ["BINARY_MODES", "DEFAULTS", "DisplayError", "OPTIONAL_DEFAULTS", "TEXT_SUFFIX",
+           "cover_position", "cover_target", "effective", "expose_as_light", "normalize_one",
+           "stored", "words"]

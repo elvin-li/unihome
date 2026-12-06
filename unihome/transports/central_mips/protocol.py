@@ -1,6 +1,6 @@
 """Central hub local MIPS topics and payloads (original code; protocol facts only).
 
-Facts were cross-checked against the hub behaviour that ha_xiaomi_home relies
+Facts are cross-checked against the hub behaviour that ha_xiaomi_home relies
 on; every one is listed in docs/central-protocol.md. Summary:
 
 * MQTT 5, clean start, keepalive 60 s, QoS 2, client id = the integration's
@@ -21,8 +21,10 @@ on; every one is listed in docs/central-protocol.md. Summary:
 """
 from __future__ import annotations
 
+import codecs
 import struct
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from unihome.net.jsonwire import dumps_compact, loads, loads_object
@@ -68,6 +70,13 @@ U32_MAX = 0xFFFFFFFF
 
 _HDR_ID = struct.Struct("<IBI")
 _HDR_STR = struct.Struct("<IB")
+_U32_LE = struct.Struct("<I")
+_utf8_decode = codecs.utf_8_decode
+_SENDER_LOCAL_BYTES = SENDER.encode("utf-8")
+_SENDER_LOCAL_TLV = _HDR_STR.pack(len(_SENDER_LOCAL_BYTES) + 1, F_FROM) + _SENDER_LOCAL_BYTES + b"\x00"
+_LOCAL_NOTIFY_PREFIX = f"{LOCAL_PREFIX}{NOTIFY}/"
+_LOCAL_DEVLIST_TOPIC = f"{LOCAL_PREFIX}{DEVLIST_CHANGE}"
+_REQ_DEVLIST_TOPIC = f"{REQUEST_PREFIX}{DEVLIST_CHANGE}"
 
 
 @dataclass(slots=True)
@@ -83,7 +92,9 @@ def pack_frame(mid: int, payload: str, *, sender: str | None = SENDER,
     if not 0 <= mid <= U32_MAX:
         raise ValueError("frame id out of range")
     out = bytearray(_HDR_ID.pack(4, F_ID, mid))
-    if sender:
+    if sender == SENDER:
+        out += _SENDER_LOCAL_TLV
+    elif sender:
         raw = sender.encode("utf-8")
         out += _HDR_STR.pack(len(raw) + 1, F_FROM)
         out += raw
@@ -101,7 +112,7 @@ def pack_frame(mid: int, payload: str, *, sender: str | None = SENDER,
 
 
 def unpack_frame(raw: bytes) -> Frame | None:
-    """Decode a MIPS frame; None when the bytes are not one."""
+    """Decode a MIPS frame; None when the bytes are malformed or non-UTF-8."""
     fr = Frame()
     off, seen = 0, False
     rlen = len(raw)
@@ -115,12 +126,21 @@ def unpack_frame(raw: bytes) -> Frame | None:
             if off + ln > rlen:
                 return None
             if rtype == F_ID:
-                fr.mid = int.from_bytes(mv[off:off + ln], "little")
+                fr.mid = (
+                    _U32_LE.unpack_from(raw, off)[0]
+                    if ln == 4
+                    else int.from_bytes(mv[off:off + ln], "little")
+                )
             elif rtype in (F_RET_TOPIC, F_PAYLOAD, F_FROM):
                 end = off + ln
-                while end > off and raw[end - 1] == 0:
+                if end > off and raw[end - 1] == 0:
                     end -= 1
-                text = bytes(mv[off:end]).decode("utf-8", "replace")
+                    while end > off and raw[end - 1] == 0:
+                        end -= 1
+                try:
+                    text = _utf8_decode(mv[off:end], "strict", True)[0]
+                except UnicodeDecodeError:
+                    return None
                 if rtype == F_PAYLOAD:
                     fr.payload = text
                 elif rtype == F_RET_TOPIC:
@@ -134,27 +154,29 @@ def unpack_frame(raw: bytes) -> Frame | None:
         del mv
 
 
+@lru_cache(maxsize=64)
 def request_topic(method: str, *, local_bus: bool = False) -> str:
     if local_bus:
         return LOCAL_PREFIX + _LOCAL_METHODS.get(method, method)
     return REQUEST_PREFIX + method
 
 
+@lru_cache(maxsize=64)
 def reply_topic(client_id: str) -> str:
     return f"{client_id}/reply"
 
 
+@lru_cache(maxsize=64)
 def devlist_change_topic(client_id: str, *, local_bus: bool = False) -> str:
     """Topic the hub delivers device-list changes on."""
     if local_bus:
-        return LOCAL_PREFIX + DEVLIST_CHANGE
+        return _LOCAL_DEVLIST_TOPIC
     return f"{client_id}/{DEVLIST_CHANGE}"
 
 
 def base_filters(client_id: str, *, local_bus: bool = False) -> list[str]:
     """Subscribed once per connection."""
-    prefix = LOCAL_PREFIX if local_bus else REQUEST_PREFIX
-    return [f"{client_id}/#", prefix + DEVLIST_CHANGE]
+    return [f"{client_id}/#", _LOCAL_DEVLIST_TOPIC if local_bus else _REQ_DEVLIST_TOPIC]
 
 
 def prop_filter(did: str, *, local_bus: bool = False) -> str:
@@ -248,8 +270,14 @@ _PROP_KINDS = ("property", "properties_changed")
 _EVENT_KINDS = ("event", "event_occured", "event_occurred")
 
 
+@lru_cache(maxsize=64)
+def _notify_prefixes(client_id: str, local_bus: bool) -> tuple[str, ...]:
+    base = f"{client_id}/{NOTIFY}/"
+    return (base, _LOCAL_NOTIFY_PREFIX) if local_bus else (base,)
+
+
 def _notify_topic_parts(client_id: str, topic: str, *, local_bus: bool) -> tuple[str, str, str | None] | None:
-    prefixes = (f"{client_id}/{NOTIFY}/", f"{LOCAL_PREFIX}{NOTIFY}/") if local_bus else (f"{client_id}/{NOTIFY}/",)
+    prefixes = _notify_prefixes(client_id, local_bus)
     rest: str | None = None
     for pfx in prefixes:
         if topic.startswith(pfx):

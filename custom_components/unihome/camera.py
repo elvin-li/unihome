@@ -67,9 +67,9 @@ class UniHomeCamera(UniHomeEntity, Camera):
         super().__init__(rt, info, desc, use_device_name)
         f = CameraEntityFeature(0)
         if self.has("on"):
-            f |= getattr(CameraEntityFeature, "ON_OFF", CameraEntityFeature(0))
+            f |= CameraEntityFeature.ON_OFF
         if self.has("stream_url") or self._raw_stream_url() is not None:
-            f |= getattr(CameraEntityFeature, "STREAM", CameraEntityFeature(0))
+            f |= CameraEntityFeature.STREAM
         self._attr_supported_features = f
 
     def _raw_stream_url(self) -> str | None:
@@ -115,6 +115,8 @@ class UniHomeCamera(UniHomeEntity, Camera):
 
     @property
     def is_streaming(self) -> bool:
+        if self.is_on is False:
+            return False
         return bool(self._raw_stream_url())
 
     @property

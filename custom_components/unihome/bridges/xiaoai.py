@@ -60,9 +60,6 @@ class _BridgeMinaClient(MinaClient):
         super().__init__(*args, **kwargs)
         self._last_records: dict[str, list[Record]] = {}
 
-    def last_records(self, device_id: str) -> list[Record]:
-        return list(self._last_records.get(device_id, ()))
-
     async def conversations(self, dev: MinaDevice, *, limit: int = 2) -> list[Record]:
         try:
             recs = await super().conversations(dev, limit=limit)
@@ -81,7 +78,7 @@ class _BridgeMinaClient(MinaClient):
         cached = self._last_records.get(dev.device_id)
         if cached:
             return list(cached[-limit:])
-        return recs
+        return list(recs) if recs is not None else []
 
 
 class XiaoAiSettingsError(BridgeSettingsError):
@@ -258,7 +255,7 @@ class XiaoAiManager:
         allowed = {"enabled", "triggers", "interval_s", "stop_xiaoai"}
         extra = set(changes) - allowed
         if extra:
-            raise XiaoAiSettingsError(f"unknown setting {sorted(extra)[0]}")
+            raise XiaoAiSettingsError(f"unknown setting {min(extra)}")
         s = parse_settings({**self.settings.to_store(), **dict(changes)}, strict=True)
         await self._save(s)
         return s

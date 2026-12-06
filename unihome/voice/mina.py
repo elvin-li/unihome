@@ -115,8 +115,7 @@ def _rand_id(n: int) -> str:
 
 
 def _strip_prefix(text: str) -> dict[str, Any]:
-    if text.startswith(_JSON_PREFIX):
-        text = text[len(_JSON_PREFIX):]
+    text = text.removeprefix(_JSON_PREFIX)
     try:
         v = json.loads(text)
     except ValueError as e:

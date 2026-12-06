@@ -19,8 +19,9 @@ HERE = Path(__file__).resolve().parent
 PANEL_FILES = ["unihome-panel.js", "i18n.js", "mdi-icons.js"]
 LAZY_FILES = ["view-utils.js", "device-view.js", "ecosystems-view.js", "energy-view.js", "customizes-view.js", "migration-view.js",
               "root-view.js", "ai-view.js", "ai-i18n.js"]
-# zh and en are inside i18n.js; every other UI language is fetched when it is chosen (perf4)
+# zh and en are inside i18n.js / ai-i18n.js; every other UI language is fetched when it is chosen (perf4)
 LANG_FILES = [f"i18n-{c}.js" for c in ("de", "es", "fr", "it", "ja", "nl", "pt", "pt-BR", "ru", "tr", "zh-Hant")]
+AI_LANG_FILES = [f"ai-i18n-{c}.js" for c in ("de", "es", "fr", "it", "ja", "nl", "pt", "pt-BR", "ru", "tr", "zh-Hant")]
 WS_COMMANDS = {
     "unihome/devices", "unihome/status", "unihome/cloud_login_start", "unihome/cloud_login_poll", "unihome/cloud_oauth_submit",
     "unihome/root_detect", "unihome/root_attach", "unihome/root_plan", "unihome/root_execute", "unihome/settings_get",
@@ -29,6 +30,7 @@ WS_COMMANDS = {
     "unihome/gateway_control", "unihome/central_ssh_probe", "unihome/central_ssh_save", "unihome/central_ssh_clear",
     "unihome/central_host_save", "unihome/central_host_clear",
     "unihome/ecosystems", "unihome/ecosystem_action", "unihome/esphome_action",
+    "unihome/bridge_overview", "unihome/homekit_action", "unihome/expose_apply",
     "unihome/sgcc_status", "unihome/sgcc_save", "unihome/sgcc_sync",
     "unihome/csg_qr_start", "unihome/csg_qr_poll", "unihome/csg_sms_send", "unihome/csg_sms_login",
     "unihome/haier_probe", "unihome/haier_save",
@@ -42,6 +44,7 @@ WS_COMMANDS = {
     "unihome/ai_audit", "unihome/ai_undo", "unihome/ai_stop", "unihome/ai_rules", "unihome/ai_rule_compile",
     "unihome/ai_rule_approve", "unihome/ai_rule_disable", "unihome/ai_rule_delete",
     "unihome/ai_voice_get", "unihome/ai_voice_set", "unihome/ai_voice_test", "unihome/ai_pipeline_create",  # R12 voice2
+    "unihome/ai_voice_audit", "unihome/ai_voice_fix", "unihome/ai_shortcut_recipes",
     "unihome/xiaoai_status", "unihome/xiaoai_speakers", "unihome/xiaoai_settings_set", "unihome/xiaoai_speaker_set",
 }
 
@@ -74,7 +77,7 @@ def test_every_other_ui_language_is_its_own_file_and_is_versioned():
     langs = set(re.findall(r'\["([A-Za-z-]+)", "', block))
     assert langs - {"zh", "en"} == {f[5:-3] for f in LANG_FILES}
     panel_py = (CC / "panel.py").read_text()
-    for name in LANG_FILES + LAZY_FILES:
+    for name in LANG_FILES + LAZY_FILES + AI_LANG_FILES:
         assert (FE / name).is_file(), name
         assert f'"{name}"' in panel_py, name           # part of the asset version hash
 
@@ -145,7 +148,7 @@ def test_node_smoke():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-@pytest.mark.parametrize("name", PANEL_FILES + LAZY_FILES + LANG_FILES)
+@pytest.mark.parametrize("name", PANEL_FILES + LAZY_FILES + LANG_FILES + AI_LANG_FILES)
 def test_js_syntax(name):
     r = subprocess.run(["node", "--check", str(FE / name)], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr

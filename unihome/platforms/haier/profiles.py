@@ -27,6 +27,7 @@ class HaierAttrSpec:
     cloud_key: str = ""
     value_map: tuple[tuple[str, str], ...] = ()
     int_value: bool = False
+    entity_category: str | None = None
 
 
 _CATEGORY_MIOT: dict[str, tuple[str, str, str, str]] = {
@@ -103,9 +104,30 @@ LHPA200_PROFILE = HaierProfile(
             device_class="temperature",
             cloud_key="currentTemperature",
         ),
-        HaierAttrSpec("tank_temp", "水箱温度", "sensor", unit="°C", device_class="temperature"),
-        HaierAttrSpec("coil_temp", "盘管温度", "sensor", unit="°C", device_class="temperature"),
-        HaierAttrSpec("ambient_temp", "环境温度", "sensor", unit="°C", device_class="temperature"),
+        HaierAttrSpec(
+            "tank_temp",
+            "水箱温度",
+            "sensor",
+            unit="°C",
+            device_class="temperature",
+            entity_category="diagnostic",
+        ),
+        HaierAttrSpec(
+            "coil_temp",
+            "盘管温度",
+            "sensor",
+            unit="°C",
+            device_class="temperature",
+            entity_category="diagnostic",
+        ),
+        HaierAttrSpec(
+            "ambient_temp",
+            "环境温度",
+            "sensor",
+            unit="°C",
+            device_class="temperature",
+            entity_category="diagnostic",
+        ),
         HaierAttrSpec("heating", "制热状态", "binary_sensor", device_class="heat"),
         HaierAttrSpec("defrost", "化霜状态", "binary_sensor"),
         HaierAttrSpec("power_w", "实时功率", "sensor", unit="W", device_class="power"),
@@ -135,7 +157,14 @@ LHPA200_PROFILE = HaierProfile(
         ),
         # Cloud digital-model reservation, limit, and clock attributes (piids 15..31).
         HaierAttrSpec("resn1_running", "预约1启停", "switch", writable=True, cloud_key="resn1RunningStatus"),
-        HaierAttrSpec("resn1_cycle", "预约1循环", "switch", writable=True, cloud_key="resn1CycleStatus"),
+        HaierAttrSpec(
+            "resn1_cycle",
+            "预约1循环",
+            "switch",
+            writable=True,
+            cloud_key="resn1CycleStatus",
+            entity_category="config",
+        ),
         HaierAttrSpec(
             "resn1_hour",
             "预约1小时",
@@ -173,7 +202,14 @@ LHPA200_PROFILE = HaierProfile(
         ),
         HaierAttrSpec("resn1_result", "预约1执行结果", "binary_sensor", cloud_key="resn1Result"),
         HaierAttrSpec("resn2_running", "预约2启停", "switch", writable=True, cloud_key="resn2RunningStatus"),
-        HaierAttrSpec("resn2_cycle", "预约2循环", "switch", writable=True, cloud_key="resn2CycleStatus"),
+        HaierAttrSpec(
+            "resn2_cycle",
+            "预约2循环",
+            "switch",
+            writable=True,
+            cloud_key="resn2CycleStatus",
+            entity_category="config",
+        ),
         HaierAttrSpec(
             "resn2_hour",
             "预约2小时",
@@ -217,6 +253,7 @@ LHPA200_PROFILE = HaierProfile(
             options=("80℃", "75℃", "65℃", "55℃"),
             cloud_key="heatModeMaxTemp",
             value_map=(("0", "80℃"), ("1", "75℃"), ("2", "65℃"), ("3", "55℃")),
+            entity_category="diagnostic",
         ),
         HaierAttrSpec(
             "pump_mode_max_temp",
@@ -225,8 +262,15 @@ LHPA200_PROFILE = HaierProfile(
             options=("80℃", "75℃", "65℃", "55℃"),
             cloud_key="pumpModeMaxTemp",
             value_map=(("0", "80℃"), ("1", "75℃"), ("2", "65℃"), ("3", "55℃")),
+            entity_category="diagnostic",
         ),
-        HaierAttrSpec("pump_state", "热泵工作状态", "sensor", cloud_key="pumpState"),
+        HaierAttrSpec(
+            "pump_state",
+            "热泵工作状态",
+            "sensor",
+            cloud_key="pumpState",
+            entity_category="diagnostic",
+        ),
         HaierAttrSpec(
             "resn_supported",
             "预约功能支持",
@@ -239,9 +283,23 @@ LHPA200_PROFILE = HaierProfile(
                 ("2", "有预约2功能"),
                 ("3", "有预约1、2功能"),
             ),
+            entity_category="diagnostic",
         ),
-        HaierAttrSpec("device_time", "当前时间", "time", writable=True, cloud_key="time"),
-        HaierAttrSpec("dual_heater_lock", "锁定禁止双源速热", "switch", writable=True),
+        HaierAttrSpec(
+            "device_time",
+            "当前时间",
+            "time",
+            writable=True,
+            cloud_key="time",
+            entity_category="config",
+        ),
+        HaierAttrSpec(
+            "dual_heater_lock",
+            "锁定禁止双源速热",
+            "switch",
+            writable=True,
+            entity_category="config",
+        ),
     ),
     actions=(("stop_alarm", "停止报警", "stopCurrentAlarm"),),
 )
@@ -622,6 +680,7 @@ def profile_descriptors(model: str) -> list[dict[str, Any]]:
             "min": a.min_value,
             "max": a.max_value,
             "step": a.step,
+            "entity_category": a.entity_category,
         }
         for a in prof.attrs
     ]
@@ -731,6 +790,8 @@ def profile_spec_doc(model_or_profile: str | HaierProfile) -> dict[str, Any]:
             pdoc["value-range"] = [float(attr.min_value), float(attr.max_value), float(step)]
         if attr.options:
             pdoc["value-list"] = [{"value": opt, "description": opt} for opt in attr.options]
+        if attr.entity_category:
+            pdoc["x-unihome-entity-category"] = attr.entity_category
         props.append(pdoc)
     actions = [
         {

@@ -962,6 +962,56 @@ try {
   const mockBadge = { title: "" };
   leafB.apply({ querySelector: (sel) => (sel === ".badge" ? mockBadge : null) });
   assert.match(mockBadge.title, /25 毫秒|25 ms|24\.8/);
+
+  // demo.html mock WS contract for the 6 new bridge/voice commands and rich telemetry/commissioning mocks
+  const demoSrc = readFileSync(`${dir}/demo.html`, "utf8");
+  assert.equal(demoSrc.includes("fetch("), false, "demo.html must never call fetch(");
+  for (const cmd of [
+    "unihome/bridge_overview",
+    "unihome/homekit_action",
+    "unihome/expose_apply",
+    "unihome/ai_voice_audit",
+    "unihome/ai_voice_fix",
+    "unihome/ai_shortcut_recipes",
+  ]) {
+    assert.ok(demoSrc.includes(`"${cmd}":`), `demo.html missing mock handler for ${cmd}`);
+  }
+  assert.match(demoSrc, /"unihome\/bridge_overview"[\s\S]*homekit[\s\S]*matter_bridge[\s\S]*exposure[\s\S]*overlaps[\s\S]*available_areas/);
+  assert.match(demoSrc, /"unihome\/homekit_action"[\s\S]*reset_accessory[\s\S]*setup_sheet/);
+  assert.match(demoSrc, /"unihome\/expose_apply"[\s\S]*unihome_primary_safe/);
+  assert.match(demoSrc, /aiVoiceAudit[\s\S]*homekit_budget[\s\S]*alias_fixes/);
+  assert.match(demoSrc, /"unihome\/ai_voice_audit":\s*\(\)\s*=>\s*aiVoiceAudit\(\)/);
+  assert.match(demoSrc, /"unihome\/ai_voice_fix"[\s\S]*applied:\s*1[\s\S]*audit:/);
+  assert.match(demoSrc, /"unihome\/ai_shortcut_recipes"[\s\S]*iphone_assist[\s\S]*homepod_personal_request[\s\S]*homekit_local_yaml/);
+  assert.match(demoSrc, /quick_setup[\s\S]*commissioning[\s\S]*qr_svg/);
+  assert.match(demoSrc, /scan_proxies[\s\S]*proxies/);
+  assert.match(demoSrc, /"unihome\/ai_voice_test"[\s\S]*method:[\s\S]*tts_ms:[\s\S]*play_ms:/);
+
+  // Light Hero must hide diagnostic telemetry (work-time, on-count, MAC remote-list) and idle 0-min countdown
+  const lightHeroDev = {
+    did: "light_hero_diag_1", name: "吸顶灯", model: "yeelink.light.ceiling1", room: "客厅", protocol: "wifi",
+    online: true, path: "miio_lan", kind: "miio_lan",
+    entities: [
+      { key: "light_2", platform: "light", name: "主灯", primary: true, entity_id: "light.hero_ceil" },
+      { key: "sensor_work", platform: "sensor", name: "灯已工作时间", unit: "min", entity_id: "sensor.hero_work" },
+      { key: "sensor_cnt", platform: "sensor", name: "开灯次数", entity_id: "sensor.hero_cnt" },
+      { key: "sensor_delay", platform: "sensor", name: "延时剩余时间", unit: "min", entity_id: "sensor.hero_delay" },
+      { key: "sensor_rem", platform: "sensor", name: "遥控器列表", entity_id: "sensor.hero_rem" },
+    ],
+  };
+  hass.states["light.hero_ceil"] = { state: "on", attributes: { supported_color_modes: ["color_temp"], brightness: 200, color_temp_kelvin: 4000, min_color_temp_kelvin: 2700, max_color_temp_kelvin: 6500 } };
+  hass.states["sensor.hero_work"] = { state: "4", attributes: { unit_of_measurement: "minutes" } };
+  hass.states["sensor.hero_cnt"] = { state: "1", attributes: {} };
+  hass.states["sensor.hero_delay"] = { state: "0", attributes: { unit_of_measurement: "minutes" } };
+  hass.states["sensor.hero_rem"] = { state: "AA:BB:CC:DD:EE:FF", attributes: {} };
+  const lightCtlIdle = Dev.renderDeviceDialog({ dev: lightHeroDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "control", draft: {}, busy: new Set() });
+  assert.doesNotMatch(lightCtlIdle, /mi-metric-strip/);
+  assert.doesNotMatch(lightCtlIdle, /灯已工作时间|开灯次数|延时剩余时间|遥控器列表|AA:BB:CC:DD:EE:FF/);
+  hass.states["sensor.hero_delay"] = { state: "15", attributes: { unit_of_measurement: "minutes" } };
+  const lightCtlActiveDelay = Dev.renderDeviceDialog({ dev: lightHeroDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "control", draft: {}, busy: new Set() });
+  assert.match(lightCtlActiveDelay, /mi-metric-strip[\s\S]*延时剩余时间[\s\S]*15/);
+  const lightSensTab = Dev.renderDeviceDialog({ dev: lightHeroDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.match(lightSensTab, /灯已工作时间[\s\S]*开灯次数[\s\S]*遥控器列表/);
 }
 
 console.log("panel smoke ok");

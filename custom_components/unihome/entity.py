@@ -1040,23 +1040,23 @@ class EntityManager:
                     device_class="connectivity",
                     options={"diagnostic": "gateway_mqtt", "entity_category": "diagnostic"},
                 ))
-            if model == "chuangmi.plug.212a01" or model.startswith("lumi.acpartner."):
+            if model:
                 try:
                     from unihome.core.customizes.store import load_customizes
 
                     cz = load_customizes()
                     mopts = cz.model_options(model)
                     stat_key = mopts.get("stat_power_cost_key")
-                    attrs = mopts.get("sensor_attributes") or ()
-                    if isinstance(attrs, str):
-                        attrs = [x.strip() for x in attrs.split(",") if x.strip()]
                     if isinstance(stat_key, str) and stat_key.strip():
+                        attrs = mopts.get("sensor_attributes") or ()
+                        if isinstance(attrs, str):
+                            attrs = [x.strip() for x in attrs.split(",") if x.strip()]
                         skey = stat_key.split(",", 1)[0].strip()
                         stype = str(mopts.get("stat_power_cost_type") or ("stat_day" if skey == "powerCost" else "stat_day_v3"))
                         eopts = cz.entity_options(model)
                         existing_keys = {d.key for d in descs}
                         for attr_key, label in (("power_cost_today", "Today Power Cost"), ("power_cost_month", "Month Power Cost")):
-                            if attr_key in attrs and attr_key not in existing_keys:
+                            if (not attrs or attr_key in attrs) and attr_key not in existing_keys:
                                 ratio = (eopts.get(attr_key) or {}).get("value_ratio")
                                 if ratio is None:
                                     ratio = 0.01 if stype == "stat_day_v3" else 0.001

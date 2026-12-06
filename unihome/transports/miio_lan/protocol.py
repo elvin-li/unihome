@@ -16,6 +16,7 @@ Nothing in this module logs or returns token material.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -35,6 +36,7 @@ _ZERO16 = b"\x00" * 16
 
 _HDR16_STRUCT = struct.Struct(">HHQI")
 _HDR_UNPACK = struct.Struct(">HQI")
+_QQ = struct.Struct(">QQ")
 _PAD_BYTES = tuple(bytes((i,)) * i for i in range(17))
 _md5_new = hashlib.md5
 
@@ -97,32 +99,53 @@ def token_bytes(token: str | bytes) -> bytes:
 class Codec:
     """Per-device crypto. Holds derived key material only in memory."""
 
-    __slots__ = ("_token", "_key", "_iv", "_cipher")
+    __slots__ = (
+        "_token", "_key", "_iv", "_iv_h", "_iv_l", "_cipher",
+        "_enc", "_eh", "_el", "_dec", "_dh", "_dl",
+    )
 
     def __init__(self, token: str | bytes) -> None:
         self._token = token_bytes(token)
         self._key = _md5(self._token)
         self._iv = _md5(self._key + self._token)
+        self._iv_h, self._iv_l = _QQ.unpack(self._iv)
         self._cipher = Cipher(algorithms.AES(self._key), modes.CBC(self._iv))
+        self._enc = self._cipher.encryptor()
+        self._eh, self._el = self._iv_h, self._iv_l
+        self._dec = self._cipher.decryptor()
+        self._dh, self._dl = self._iv_h, self._iv_l
 
     def __repr__(self) -> str:
         return "Codec(<redacted>)"
 
     def encrypt(self, plain: bytes) -> bytes:
-        pad_len = 16 - (len(plain) & 15)
-        data = plain + _PAD_BYTES[pad_len]
-        enc = self._cipher.encryptor()
-        return enc.update(data)
+        plen = len(plain)
+        pad_len = 16 - (plen & 15)
+        buf = bytearray(plen + pad_len)
+        buf[:plen] = plain
+        buf[plen:] = _PAD_BYTES[pad_len]
+        if self._eh != self._iv_h or self._el != self._iv_l:
+            p0, p1 = _QQ.unpack_from(buf, 0)
+            _QQ.pack_into(buf, 0, p0 ^ self._iv_h ^ self._eh, p1 ^ self._iv_l ^ self._el)
+        ct = self._enc.update(buf)
+        self._eh, self._el = _QQ.unpack_from(ct, len(ct) - 16)
+        return ct
 
     def decrypt(self, cipher: bytes | bytearray | memoryview) -> bytes:
-        if not cipher or len(cipher) & 15:
+        clen = len(cipher)
+        if not clen or clen & 15:
             raise FrameError("ciphertext not block aligned")
-        dec = self._cipher.decryptor()
-        data = dec.update(cipher)
-        pad_len = data[-1]
-        if pad_len < 1 or pad_len > 16 or data[-pad_len:] != _PAD_BYTES[pad_len]:
+        dh, dl = self._dh, self._dl
+        out = bytearray(self._dec.update(cipher))
+        # Update decryptor chaining state immediately before padding validation.
+        self._dh, self._dl = _QQ.unpack_from(cipher, clen - 16)
+        if dh != self._iv_h or dl != self._iv_l:
+            o0, o1 = _QQ.unpack_from(out, 0)
+            _QQ.pack_into(out, 0, o0 ^ dh ^ self._iv_h, o1 ^ dl ^ self._iv_l)
+        pad_len = out[-1]
+        if pad_len < 1 or pad_len > 16 or out[-pad_len:] != _PAD_BYTES[pad_len]:
             raise FrameError("bad padding")
-        return data[:-pad_len]
+        return bytes(out[:-pad_len])
 
     def pack(self, did: int, stamp: int, plain: bytes) -> bytes:
         payload = self.encrypt(plain)
@@ -145,15 +168,18 @@ class Codec:
         if length == HEADER_LEN:
             raise FrameError("empty payload")
         mv = memoryview(frame)
+        payload = mv[HEADER_LEN:]
         h = _md5_new(mv[:16])
         h.update(self._token)
-        h.update(mv[HEADER_LEN:])
-        if h.digest() != mv[16:32]:
+        h.update(payload)
+        if not hmac.compare_digest(h.digest(), mv[16:32]):
+            del payload
             del mv
             raise FrameError("checksum mismatch")
         try:
-            return did, stamp, self.decrypt(mv[HEADER_LEN:])
+            return did, stamp, self.decrypt(payload)
         finally:
+            del payload
             del mv
 
 

@@ -128,6 +128,13 @@ _DOMAIN_LABELS: dict[str, str] = {
 }
 
 _ZIGBEE_BACKENDS = frozenset({"auto", "zha", "zigbee2mqtt", "deconz"})
+HOMEKIT_INBOUND_DOMAINS = frozenset({"homekit_controller"})
+HOMEKIT_OUTBOUND_DOMAINS = frozenset({"homekit"})
+
+
+def homekit_direction(domain: str) -> str:
+    """Return ``'inbound'`` for ``homekit_controller`` and ``'outbound'`` for ``homekit`` bridge."""
+    return "inbound" if str(domain or "").strip().lower() in HOMEKIT_INBOUND_DOMAINS else "outbound"
 _HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$"
 )

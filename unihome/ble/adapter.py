@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, fields
 from typing import Any, Protocol
 
@@ -52,7 +52,23 @@ from .sources import hub_node_id, parse_xiaomihub_datagram, parse_xiaomihub_stat
 
 _LOG = logging.getLogger(__name__)
 _MAX_DEVS = 4096
+_MAX_PROXIES_PER_DEV = 32
 _REBOOT_SILENCE_S = 600.0
+_RSSI_EWMA_ALPHA = 0.3
+_U64_MASK = 0xFFFFFFFFFFFFFFFF
+_U32_HALF = 0x7FFFFFFF
+
+
+@dataclass(slots=True)
+class ProxyObs:
+    """Per-proxy RSSI and deduplication observation for a BLE or Mesh device."""
+
+    rssi_ewma: float
+    last_rssi: int
+    ttl: int = 0
+    last_seen: float = 0.0
+    pkt_count: int = 0
+    dedup_wins: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,9 +146,11 @@ class _Dev:
     hub_did: str
     recent: deque[int]
     max_cnt: int | None = None
+    cnt_mask: int = 0
     last_seen: float = 0.0
     reboot_cnt: int | None = None
     reboot_hits: int = 0
+    proxy_obs: dict[str, ProxyObs] = field(default_factory=dict)
 
 
 class BleAdapter:
@@ -146,8 +164,10 @@ class BleAdapter:
         self._devs: dict[str, _Dev] = {}
         self._by_did: set[str] = set()
         self._by_hub_node: dict[str, str] = {}
+        self._proxy_obs: dict[str, dict[str, ProxyObs]] = {}
         self._mesh: meshmod.MeshDecoder | None = None
         self._mesh_nodes: dict[int, MeshNode] = {}
+        self._mesh_listeners: list[Callable[[meshmod.MeshMessage, str], None]] = []
         self.stats: dict[str, int] = {
             "frames": 0, "published": 0, "duplicate": 0, "unknown_device": 0,
             "no_key": 0, "decrypt_failed": 0, "bad_frame": 0, "mesh_messages": 0,
@@ -203,6 +223,76 @@ class BleAdapter:
         self._devs.clear()
         self._by_did.clear()
         self._by_hub_node.clear()
+        self._proxy_obs.clear()
+
+    def add_mesh_listener(self, cb: Callable[[meshmod.MeshMessage, str], None]) -> Callable[[], None]:
+        """Register callback invoked for each decoded :class:`MeshMessage` with ``source_node``."""
+        self._mesh_listeners.append(cb)
+        return lambda: self._mesh_listeners.remove(cb) if cb in self._mesh_listeners else None
+
+    def _record_proxy_obs(
+        self,
+        key: str,
+        source_node: str,
+        rssi: int | None,
+        ttl: int = 0,
+        now: float | None = None,
+        *,
+        won_dedup: bool = False,
+        table: dict[str, ProxyObs] | None = None,
+    ) -> None:
+        if not source_node:
+            return
+        ts = time.monotonic() if now is None else now
+        rval = int(rssi) if rssi is not None else -75
+        if table is None:
+            table = self._proxy_obs.get(key)
+            if table is None:
+                if len(self._proxy_obs) >= _MAX_DEVS:
+                    self._proxy_obs.pop(next(iter(self._proxy_obs)))
+                table = {}
+                self._proxy_obs[key] = table
+        obs = table.get(source_node)
+        if obs is None:
+            if len(table) >= _MAX_PROXIES_PER_DEV:
+                oldest = min(table.items(), key=lambda kv: kv[1].last_seen)[0]
+                del table[oldest]
+            table[source_node] = ProxyObs(
+                rssi_ewma=float(rval),
+                last_rssi=rval,
+                ttl=ttl,
+                last_seen=ts,
+                pkt_count=1,
+                dedup_wins=1 if won_dedup else 0,
+            )
+            return
+        obs.rssi_ewma = (1.0 - _RSSI_EWMA_ALPHA) * obs.rssi_ewma + _RSSI_EWMA_ALPHA * float(rval)
+        obs.last_rssi = rval
+        if ttl > obs.ttl:
+            obs.ttl = ttl
+        obs.last_seen = ts
+        obs.pkt_count += 1
+        if won_dedup:
+            obs.dedup_wins += 1
+
+    def proxy_observations(self, mac_or_did: str) -> dict[str, ProxyObs]:
+        """Return per-proxy RSSI/TTL observations for a MAC address or device id."""
+        dev = self._devs.get(mac_or_did)
+        if dev is not None:
+            return dict(dev.proxy_obs)
+        return dict(self._proxy_obs.get(mac_or_did, {}))
+
+    def best_proxy(self, mac_or_did: str, *, max_age_s: float = 60.0) -> tuple[str, ProxyObs] | None:
+        """Return the highest-EWMA-RSSI fresh proxy observation for *mac_or_did*."""
+        obs_map = self.proxy_observations(mac_or_did)
+        if not obs_map:
+            return None
+        cutoff = time.monotonic() - max(0.0, float(max_age_s))
+        fresh = [(k, o) for k, o in obs_map.items() if o.last_seen >= cutoff]
+        if not fresh:
+            return None
+        fresh.sort(key=lambda item: item[1].rssi_ewma, reverse=True)
+        return fresh[0]
 
     async def list_devices(self) -> list[DeviceInfo]:
         return [
@@ -215,8 +305,63 @@ class BleAdapter:
 
     # ---- ingestion ---------------------------------------------------------
 
-    def ingest_mibeacon(self, raw: bytes, rssi: int = -75, *, fallback_mac: str = "",
-                        source: TransportKind | None = None) -> int:
+    def _accept_v4_counter(self, dev: _Dev, cnt: int, now: float) -> bool:
+        """Wrap-safe 64-bit sliding replay window for multi-proxy MiBeacon v4/v5."""
+        if dev.max_cnt is None:
+            dev.max_cnt = cnt
+            dev.cnt_mask = 1
+            dev.last_seen = now
+            dev.reboot_cnt = None
+            dev.reboot_hits = 0
+            return True
+        fwd = (cnt - dev.max_cnt) & 0xFFFFFFFF
+        if 1 <= fwd <= _U32_HALF:
+            dev.cnt_mask = ((dev.cnt_mask << fwd) | 1) & _U64_MASK if fwd < 64 else 1
+            dev.max_cnt = cnt
+            dev.last_seen = now
+            dev.reboot_cnt = None
+            dev.reboot_hits = 0
+            return True
+        bwd = (dev.max_cnt - cnt) & 0xFFFFFFFF
+        if fwd != 0 and bwd < 64 and cnt != 0 and dev.reboot_cnt is None:
+            bit = 1 << bwd
+            if dev.cnt_mask & bit:
+                return False
+            dev.cnt_mask |= bit
+            dev.last_seen = now
+            return True
+        reset_ok = False
+        if dev.last_seen > 0.0 and (now - dev.last_seen) >= _REBOOT_SILENCE_S and (
+            cnt < dev.max_cnt or cnt in (0, 1)
+        ):
+            reset_ok = True
+        elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
+            dev.reboot_hits += 1
+            dev.reboot_cnt = cnt
+            if dev.reboot_hits >= 2:
+                reset_ok = True
+        elif fwd != 0 and cnt < dev.max_cnt:
+            dev.reboot_cnt = cnt
+            dev.reboot_hits = 1
+        if not reset_ok:
+            return False
+        dev.recent.clear()
+        dev.reboot_cnt = None
+        dev.reboot_hits = 0
+        dev.max_cnt = cnt
+        dev.cnt_mask = 1
+        dev.last_seen = now
+        return True
+
+    def ingest_mibeacon(
+        self,
+        raw: bytes,
+        rssi: int = -75,
+        *,
+        fallback_mac: str = "",
+        source: TransportKind | None = None,
+        source_node: str = "",
+    ) -> int:
         """Handle FE95 service data. Returns the number of bus messages published."""
         if not self.settings.enabled:
             return 0
@@ -241,35 +386,20 @@ class BleAdapter:
         except MiBeaconError:
             self.stats["decrypt_failed"] += 1
             return 0
+        now = time.monotonic()
         if frame.encrypted and frame.version >= 4:
-            now = time.monotonic()
-            if dev.max_cnt is not None and cnt <= dev.max_cnt:
-                reset_ok = False
-                if dev.last_seen > 0.0 and (now - dev.last_seen) >= _REBOOT_SILENCE_S and (
-                    cnt < dev.max_cnt or cnt in (0, 1)
-                ):
-                    reset_ok = True
-                elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
-                    dev.reboot_hits += 1
-                    dev.reboot_cnt = cnt
-                    if dev.reboot_hits >= 2:
-                        reset_ok = True
-                elif cnt < dev.max_cnt:
-                    dev.reboot_cnt = cnt
-                    dev.reboot_hits = 1
-                if not reset_ok:
-                    self.stats["duplicate"] += 1
-                    return 0
-                dev.recent.clear()
-            dev.reboot_cnt = None
-            dev.reboot_hits = 0
-            dev.max_cnt = cnt
-            dev.last_seen = now
+            if not self._accept_v4_counter(dev, cnt, now):
+                self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
+                self.stats["duplicate"] += 1
+                return 0
+            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
             dev.recent.append(cnt)
             return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if cnt in dev.recent:
+            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
             self.stats["duplicate"] += 1
             return 0
+        self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
         n = self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if n > 0:
             dev.recent.append(cnt)
@@ -325,12 +455,15 @@ class BleAdapter:
         mac: str = "",
         name: str = "",
         source: TransportKind | None = None,
+        source_node: str = "",
     ) -> int:
         """Handle BTHome v1 (0x181C/0x181E) or v2 (0xFCD2) service data."""
         if not self.settings.enabled:
             return 0
         self.stats["frames"] += 1
         norm_mac = normalize_mac(mac) if mac else ""
+        if not norm_mac and uuid16 == BTHOME_V2_UUID16 and len(raw) >= 7 and (raw[0] & 0x02):
+            norm_mac = raw[1:7][::-1].hex(":").upper()
         info = self.keys.lookup(norm_mac) if norm_mac else None
         try:
             frame = parse_bthome(uuid16, raw, mac=norm_mac, bindkey=info.bindkey if info else None)
@@ -360,12 +493,15 @@ class BleAdapter:
         if dev is None:
             return 0
         cnt = frame.counter if frame.counter is not None else frame.packet_id
+        now = time.monotonic()
         if cnt is not None:
             dedup_key: Any = ("bt", cnt)
             if dedup_key in dev.recent:
+                self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
                 self.stats["duplicate"] += 1
                 return 0
             dev.recent.append(dedup_key)
+        self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
 
         src = source if source is not None else TransportKind.BLE
         props, events = bthome_to_updates(dev.did, frame, src)
@@ -381,32 +517,76 @@ class BleAdapter:
         self.stats["published"] += n
         return n
 
-    def ingest_advertisement(self, adv: Advertisement, source: TransportKind | None = None) -> int:
+    def ingest_advertisement(
+        self,
+        adv: Advertisement,
+        source: TransportKind | None = None,
+        *,
+        source_node: str = "",
+    ) -> int:
         n = 0
+        snode = source_node or adv.source_node
         raw = adv.mibeacon
         if raw is not None:
-            n += self.ingest_mibeacon(raw, adv.rssi, fallback_mac=adv.mac, source=source)
+            n += self.ingest_mibeacon(
+                raw, adv.rssi, fallback_mac=adv.mac, source=source, source_node=snode
+            )
         for uuid16, bth_raw in (
             (BTHOME_V2_UUID16, adv.bthome_v2),
             (BTHOME_V1_UUID16, adv.bthome_v1),
             (BTHOME_V1_ENC_UUID16, adv.bthome_v1_enc),
         ):
             if bth_raw is not None:
-                n += self.ingest_bthome(uuid16, bth_raw, adv.rssi, mac=adv.mac, name=adv.name, source=source)
+                n += self.ingest_bthome(
+                    uuid16,
+                    bth_raw,
+                    adv.rssi,
+                    mac=adv.mac,
+                    name=adv.name,
+                    source=source,
+                    source_node=snode,
+                )
         if self._mesh is not None:
             for b in adv.mesh_beacons:
-                self._mesh.ingest_beacon(b)
+                if self._mesh.ingest_beacon(b) is None and len(b) >= 14:
+                    n += self.ingest_mesh_pdu(
+                        b, source=source, source_node=snode, rssi=adv.rssi, adv_mac=adv.mac
+                    )
             for p in adv.mesh_messages:
-                n += self.ingest_mesh_pdu(p, source=source)
+                if len(p) >= 22 and p[0] == 0x01 and p[1] <= 0x03 and self._mesh.ingest_beacon(p) is not None:
+                    continue
+                n += self.ingest_mesh_pdu(
+                    p, source=source, source_node=snode, rssi=adv.rssi, adv_mac=adv.mac
+                )
         return n
 
-    def ingest_raw_adv(self, mac: str, rssi: int, raw: bytes,
-                       source: TransportKind | None = None) -> int:
-        return self.ingest_advertisement(parse_ad_structures(mac, rssi, raw), source)
+    def ingest_raw_adv(
+        self,
+        mac: str,
+        rssi: int,
+        raw: bytes,
+        source: TransportKind | None = None,
+        *,
+        source_node: str = "",
+    ) -> int:
+        return self.ingest_advertisement(
+            parse_ad_structures(mac, rssi, raw, source_node=source_node),
+            source,
+            source_node=source_node,
+        )
 
-    def ingest_esphome_message(self, msg_type: int, payload: bytes) -> int:
+    def ingest_esphome_message(
+        self,
+        msg_type: int,
+        payload: bytes,
+        *,
+        source_node: str = "",
+    ) -> int:
         """Feed an ESPHome Bluetooth proxy advertisement message (ids 67 and 93)."""
-        return sum(self.ingest_advertisement(a) for a in parse_esphome_message(msg_type, payload))
+        return sum(
+            self.ingest_advertisement(a, source_node=source_node)
+            for a in parse_esphome_message(msg_type, payload, source_node=source_node)
+        )
 
     def ingest_xiaomihub_state(self, topic: str, payload: bytes | str) -> int:
         """Feed a ``<prefix>/<node>/state`` MQTT message from xiaomihub."""
@@ -435,16 +615,34 @@ class BleAdapter:
         self._mesh = decoder
         self._mesh_nodes = {n.address: n for n in nodes}
 
-    def ingest_mesh_pdu(self, pdu: bytes, source: TransportKind | None = None) -> int:
+    def ingest_mesh_pdu(
+        self,
+        pdu: bytes,
+        source: TransportKind | None = None,
+        *,
+        source_node: str = "",
+        rssi: int | None = None,
+        adv_mac: str = "",
+    ) -> int:
         if self._mesh is None or not self.settings.enabled:
             return 0
         n = 0
-        for m in self._mesh.ingest_network_pdu(pdu):
+        msgs = self._mesh.ingest_network_pdu(pdu)
+        if not msgs and adv_mac and source_node:
+            self._record_proxy_obs(adv_mac, source_node, rssi, won_dedup=False)
+        for m in msgs:
             self.stats["mesh_messages"] += 1
+            for cb in tuple(self._mesh_listeners):
+                try:
+                    cb(m, source_node)
+                except Exception:
+                    _LOG.exception("mesh listener failed")
             node = self._mesh_nodes.get(m.src)
             if node is None:
                 self.stats["unknown_device"] += 1
                 continue
+            obs_key = adv_mac or node.did
+            self._record_proxy_obs(obs_key, source_node, rssi, ttl=m.ttl, won_dedup=True)
             n += self._publish_mesh(node, m, source)
         return n
 

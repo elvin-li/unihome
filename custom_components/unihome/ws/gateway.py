@@ -8,25 +8,25 @@ from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 
 from .._util import update_entry_options
 from ..const import DOMAIN, ROOT_CONFIRM_WORD, fast_copy
-from .common import _fail, _is_valid_port, _need_rt, _resolve_masked_secret, _save_gateway_entry
+from .common import (
+    _fail,
+    _is_valid_port,
+    _need_rt as _need_rt,
+    _resolve_masked_secret,
+    _save_gateway_entry,
+    make_ws_cmd,
+)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/root_detect",
+@make_ws_cmd("unihome/root_detect", {
     vol.Required("host"): str,
     vol.Optional("model"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_root_detect(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
+}, pass_rt=True)
+async def ws_root_detect(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     try:
         connection.send_result(
             msg["id"],
@@ -36,18 +36,12 @@ async def ws_root_detect(hass: HomeAssistant, connection: Any, msg: dict) -> Non
         _fail(connection, msg, e)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/root_attach",
+@make_ws_cmd("unihome/root_attach", {
     vol.Required("host"): str,
     vol.Optional("model"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_root_attach(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_root_attach(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Directly register an already-rooted gateway whose MQTT port 1883 is open."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     try:
         row = await rt.wizard.attach_existing(msg.get("host"), msg.get("model"))
     except Exception as e:
@@ -58,36 +52,24 @@ async def ws_root_attach(hass: HomeAssistant, connection: Any, msg: dict) -> Non
     connection.send_result(msg["id"], {"ok": True, "gateway": row})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/root_plan",
+@make_ws_cmd("unihome/root_plan", {
     vol.Required("host"): str,
     vol.Optional("profile"): object,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_root_plan(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
+}, pass_rt=True)
+async def ws_root_plan(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     try:
         connection.send_result(msg["id"], await rt.wizard.plan(msg.get("host"), msg.get("profile")))
     except Exception as e:
         _fail(connection, msg, e)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/root_execute",
+@make_ws_cmd("unihome/root_execute", {
     vol.Required("plan"): dict,
     vol.Required("confirm"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_root_execute(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_root_execute(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Run a rooting plan. The confirm word is checked here, and the plan is rebuilt server side
     from its host/model: commands in the client's ``plan`` are never used."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     if msg.get("confirm") != ROOT_CONFIRM_WORD:
         connection.send_error(msg["id"], "confirm_required",
                               f"type {ROOT_CONFIRM_WORD} to run the plan on the gateway")
@@ -110,8 +92,7 @@ async def ws_root_execute(hass: HomeAssistant, connection: Any, msg: dict) -> No
         _save_gateway_entry(hass, rt, saved_host, gateway_entry(saved_host, res.get("plan") or {}))
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/gateway_control",
+@make_ws_cmd("unihome/gateway_control", {
     vol.Required("action"): vol.In(("pair", "pair_stop", "force_pair", "parent_scan", "remove", "reboot")),
     vol.Optional("gateway"): str,
     vol.Optional("device"): str,
@@ -119,14 +100,9 @@ async def ws_root_execute(hass: HomeAssistant, connection: Any, msg: dict) -> No
     vol.Optional("dry_run", default=True): bool,
     vol.Optional("confirm"): str,
     vol.Optional("root_word"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_gateway_control(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_gateway_control(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Preview (dry_run=True default) or run a rooted-gateway Zigbee command from the Hubs page."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from unihome.transports.gateway_root.control import ControlError
 
     from ..services import _gateway_transport, _shell_factory
@@ -169,22 +145,16 @@ def _strict_port(raw: Any, default: int, *, allow_zero: bool = False) -> int:
     return val
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/central_ssh_probe",
+@make_ws_cmd("unihome/central_ssh_probe", {
     vol.Required("host"): str,
     vol.Optional("port", default=22): int,
     vol.Optional("lan_port", default=18889): int,
     vol.Optional("user", default="root"): str,
     vol.Optional("key_path", default=""): str,
     vol.Optional("password", default=""): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_central_ssh_probe(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_central_ssh_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Read-only SSH probe of a Xiaomi hardware central hub router."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from unihome.transports.central_mips.ssh_bridge import CentralSshConfig, probe_central_ssh
 
     from ..core.redact import MASK
@@ -220,8 +190,7 @@ async def ws_central_ssh_probe(hass: HomeAssistant, connection: Any, msg: dict) 
     connection.send_result(msg["id"], res.to_dict())
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/central_ssh_save",
+@make_ws_cmd("unihome/central_ssh_save", {
     vol.Optional("enabled", default=True): bool,
     vol.Required("host"): str,
     vol.Optional("port", default=22): int,
@@ -233,14 +202,9 @@ async def ws_central_ssh_probe(hass: HomeAssistant, connection: Any, msg: dict) 
     vol.Optional("remote_port", default=0): int,
     vol.Optional("lan_port", default=18889): int,
     vol.Optional("plaintext", default=True): bool,
-})
-@websocket_api.require_admin
-@callback
-def ws_central_ssh_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+def ws_central_ssh_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Validate and save hardware central hub SSH fast-link settings (never echoes password)."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from unihome.transports.central_mips.ssh_bridge import CentralSshConfig
 
     stored = rt.option("central_ssh") or {}
@@ -280,14 +244,9 @@ def ws_central_ssh_save(hass: HomeAssistant, connection: Any, msg: dict) -> None
     connection.send_result(msg["id"], {"central_ssh": rt.central_ssh_payload({"central_ssh": saved})})
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/central_ssh_clear"})
-@websocket_api.require_admin
-@callback
-def ws_central_ssh_clear(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/central_ssh_clear", pass_rt=True)
+def ws_central_ssh_clear(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Disable and remove saved hardware central hub SSH fast-link credentials."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from ..const import DEFAULT_OPTIONS
 
     blank = fast_copy(DEFAULT_OPTIONS["central_ssh"])
@@ -309,19 +268,13 @@ async def _tcp_port_open(host: str, port: int, timeout: float = 0.8, hass: HomeA
     return (await _engine_tcp_probe(host, port, timeout=timeout)) is not None
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/central_host_save",
+@make_ws_cmd("unihome/central_host_save", {
     vol.Required("host"): str,
     vol.Optional("port", default=18883): int,
     vol.Optional("name"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Save a manual non-SSH Xiaomi central hub host/port (auto-probing 8883/18883)."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     import ipaddress
     from ..core.settings import _HOSTNAME
 
@@ -355,18 +308,12 @@ async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict) 
     connection.send_result(msg["id"], {"ok": True, "central_hosts": hosts, "probed_port": port})
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/central_host_clear",
+@make_ws_cmd("unihome/central_host_clear", {
     vol.Optional("host"): str,
     vol.Optional("retrust", default=False): bool,
-})
-@websocket_api.require_admin
-@callback
-def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Remove saved central hub host entries and optionally clear stored TLS pins for re-trust."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     target = str(msg.get("host") or "").strip()
     if target:
         hosts = [dict(h) for h in (rt.option("central_hosts") or []) if isinstance(h, dict) and h.get("host") != target]

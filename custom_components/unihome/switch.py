@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.components import switch as ha_switch
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import STATE_ON
 from homeassistant.helpers.restore_state import RestoreEntity
@@ -10,11 +11,18 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from unihome.core.values import safe_bool
 
 from ._platform_helpers import make_platform_setup
-from .entity import UniHomeEntity
+from .entity import UniHomeEntity, coerce_device_class
 
 
 class UniHomeSwitch(UniHomeEntity, RestoreEntity, SwitchEntity):
     _restored: bool | None = None
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, use_device_name)
+        dc_cls = getattr(ha_switch, "SwitchDeviceClass", None)
+        raw_dc = getattr(desc, "device_class", None) or self.desc_opts.get("device_class")
+        if dc_cls is not None and raw_dc:
+            self._attr_device_class = coerce_device_class(dc_cls, raw_dc)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

@@ -158,7 +158,7 @@ def _stub_runtime(
 
 
 async def test_poll_only_if_no_local_skips_local_and_polls_cloud_only(monkeypatch):
-    assert {"xiaomihub", "gateway_root", "central_mips", "miio_lan", "ble"} == LOCAL_KINDS
+    assert {"xiaomihub", "gateway_root", "central_mips", "miio_lan", "ble", "esphome_mesh"} == LOCAL_KINDS
     now_wall = 30_000.0
     monkeypatch.setattr(rt_mod, "time", _WallClock(lambda: now_wall))
 

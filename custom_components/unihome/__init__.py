@@ -86,14 +86,18 @@ def _poke_central(stack: Any) -> None:
             poke()
 
 
-async def _spec_loader(hass: HomeAssistant) -> Any:
+async def _spec_loader(hass: HomeAssistant, options: Mapping[str, Any] | None = None) -> Any:
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
     session = async_get_clientsession(hass)
-    # the spec patch files are read while the loader is built: off the event loop
+    cache_dir = hass.config.path(".storage", "unihome_spec")
+    patch_file = hass.config.path("unihome_spec_patches.json")
+    # Spec patch files are read while the loader is built off the event loop.
+    if options is None:
+        return await hass.async_add_executor_job(sa.default_spec_loader, session, cache_dir, patch_file)
     return await hass.async_add_executor_job(
-        sa.default_spec_loader, session, hass.config.path(".storage", "unihome_spec"),
-        hass.config.path("unihome_spec_patches.json"))
+        lambda: sa.default_spec_loader(session, cache_dir, patch_file, options=options)
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -134,7 +138,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if acc_cid and acc_cid != str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or ""):
             update_entry_options(hass, entry, **{CONF_CENTRAL_CLIENT_ID: acc_cid})
             options[CONF_CENTRAL_CLIENT_ID] = acc_cid
-        spec_loader = data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass)
+        spec_loader = data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass, options)
         from . import _util, runtime as rt_mod
 
         exec_job = getattr(hass, "async_add_executor_job", None)
@@ -265,6 +269,10 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
         old, rt.applied_options = rt.applied_options, dict(entry.options)
+        if (old.get("ble_bindkeys") or old.get("bindkeys")) != (
+            entry.options.get("ble_bindkeys") or entry.options.get("bindkeys")
+        ):
+            rt.invalidate_ble_cache()
         rt.apply_pins()          # live changes (pins, import filters, display): no stack rebuild
         await rt.async_apply_filters()
         await rt.async_apply_display(old)

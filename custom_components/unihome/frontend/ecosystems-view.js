@@ -1,6 +1,7 @@
 // Lazy-loaded multi-protocol hub, ESPHome, appliances, Haier, cameras, and Matter/Google bridge view.
 import {
   busyCall,
+  COMMON_STATE_ZH,
   esc as _esc,
   fmtUnit,
   hasValState,
@@ -9,6 +10,7 @@ import {
   loadingMarkup,
   openMoreInfo,
   opt,
+  pickLocale,
   swRow,
 } from "./view-utils.js";
 
@@ -25,7 +27,7 @@ const L = {
     tab_esphome: "ESPHome",
     tab_appliances: "大家电",
     tab_cameras: "安防摄像",
-    tab_bridge: "Google Home / Matter 桥接",
+    tab_bridge: "Apple / Google / Matter 桥接",
     proto_title: "多协议零开销接入中心",
     proto_hint: "统一纳管 Thread / Zigbee / Aqara / Matter / HomeKit / BLE / 局域网开放协议，按需配置、即时生效、不重启 MIoT 主栈。",
     enabled_on: "已启用",
@@ -158,6 +160,59 @@ const L = {
     mb_export_title: "配置导出（HAMH / Matterbridge / Google Assistant YAML）",
     mb_copy: "复制配置",
     mb_copied: "已复制",
+    br_refresh: "刷新桥接概览",
+    br_status_apple: "Apple Home",
+    br_status_google: "Google Home",
+    br_status_alexa: "Alexa",
+    br_paired: "已配对",
+    br_unpaired: "未配对",
+    br_not_configured: "未配置",
+    br_quick_title: "快速接入与 Matter 配对",
+    br_quick_btn: "一键扫描并接入",
+    br_quick_ok: "已完成扫描并连接 Matter 桥接",
+    br_quick_fail: "未发现可用的 HAMH / Matterbridge 服务，请先安装或启动插件",
+    br_t0bst4r_warn: "检测到已归档的 t0bst4r Matter Hub 插件，建议迁移至持续维护的 RiDDiX/home-assistant-matter-hub。",
+    br_preset_lbl: "暴露预设",
+    br_preset_google: "Google 安全设备",
+    br_preset_non_hk: "排除 HomeKit 已有设备",
+    br_preset_custom: "自定义",
+    br_areas_lbl: "按房间快速筛选（HA 区域）",
+    br_areas_empty: "暂无可点击区域，可在下方高级选项中手动输入。",
+    br_live_qr: "实时桥接配对码",
+    br_preview_qr: "本地草稿预览（尚未建桥）",
+    br_overlap_warn: "跨桥接 Apple Home 重复磁贴提醒：以下实体同时出现在 HomeKit 与 Matter 桥接中，可能导致家庭 App 出现重复卡片。",
+    br_expose_btn: "一键安全写入 HA 暴露列表",
+    br_expose_ok: "已安全暴露实体：",
+    br_expose_skip: "已跳过安全/诊断实体：",
+    br_adv_summary: "高级桥接参数与配置导出",
+    hk_card_title: "Apple Home / HomeKit 桥接",
+    hk_card_hint: "查看 HomeKit Bridge 配对状态、150 配件上限、强制配件模式实体与一键配置清单。",
+    hk_none: "未检测到 HA HomeKit Bridge 条目。",
+    hk_acc_budget: "配件额度",
+    hk_need_acc_mode: "建议独立配件模式 (Accessory Mode)",
+    hk_setup_sheet: "复制 Apple Home 房间配置清单",
+    hk_sheet_copied: "已复制 Apple Home 房间配置清单",
+    hk_reset_acc: "重置改名设备缓存",
+    hk_reset_ok: "已发送 homekit.reset_accessory 重置指令",
+    mp_card_title: "ESPHome 蓝牙 Mesh 代理池",
+    mp_card_hint: "多节点 0x1828 GATT 代理漫游、0x2A 广播发送级联与 Voice PE 语音卫星节点状态。",
+    mp_scan: "扫描代理节点",
+    mp_sync_keys: "同步云端 Mesh 密钥",
+    mp_rotate_addr: "轮换单播地址",
+    mp_reconnect_gatt: "重连 GATT",
+    mp_add_proxy: "添加代理",
+    mp_remove: "移除",
+    mp_test: "探测",
+    mp_host_ph: "代理主机 IP / 域名",
+    mp_name_ph: "节点名称（可选）",
+    mp_psk_ph: "Noise PSK（可选）",
+    mp_slots: "空闲槽位",
+    mp_rssi: "RSSI",
+    mp_bearer_gatt: "0x1828 GATT",
+    mp_bearer_adv: "0x2A ADV-TX",
+    mp_voice_pe: "assist_satellite",
+    mp_none: "暂无已知 ESPHome BLE Mesh 代理节点，点击「扫描代理节点」或在下方手动添加。",
+    mp_action_ok: "操作已执行",
     protos: {
       thread: { name: "Thread / OTBR", desc: "OpenThread 边界路由器与 Mesh 凭证协同（复用 HA Thread/OTBR 集成）。" },
       zigbee: { name: "Zigbee (ZHA / Z2M / deCONZ)", desc: "统一纳管 ZHA 协调器、Zigbee2MQTT 与 deCONZ 子设备。" },
@@ -199,7 +254,7 @@ const L = {
     tab_esphome: "ESPHome",
     tab_appliances: "Appliances",
     tab_cameras: "Cameras",
-    tab_bridge: "Google Home / Matter Bridge",
+    tab_bridge: "Home Bridges",
     proto_title: "Multi-Protocol Zero-Overhead Hub",
     proto_hint: "Configure Thread, Zigbee, Aqara, Matter, HomeKit, BLE, and Local LAN protocols with zero idle overhead.",
     enabled_on: "Enabled",
@@ -332,6 +387,59 @@ const L = {
     mb_export_title: "Export Config (HAMH / Matterbridge / Google Assistant YAML)",
     mb_copy: "Copy",
     mb_copied: "Copied",
+    br_refresh: "Refresh overview",
+    br_status_apple: "Apple Home",
+    br_status_google: "Google Home",
+    br_status_alexa: "Alexa",
+    br_paired: "Paired",
+    br_unpaired: "Unpaired",
+    br_not_configured: "Not configured",
+    br_quick_title: "Quick Connect & Matter Pairing",
+    br_quick_btn: "Quick Detect & Connect",
+    br_quick_ok: "Detected and connected live Matter bridge",
+    br_quick_fail: "No reachable HAMH / Matterbridge server detected",
+    br_t0bst4r_warn: "Archived t0bst4r Matter Hub add-on detected — consider migrating to maintained RiDDiX/home-assistant-matter-hub.",
+    br_preset_lbl: "Exposure preset",
+    br_preset_google: "Google Safe",
+    br_preset_non_hk: "Non-HomeKit",
+    br_preset_custom: "Custom",
+    br_areas_lbl: "HA Area filter chips",
+    br_areas_empty: "No areas discovered yet; enter area IDs in advanced settings below.",
+    br_live_qr: "Live Bridge Pairing",
+    br_preview_qr: "Draft Preview (not commissioned)",
+    br_overlap_warn: "Duplicate Apple Home tile warning: these entities appear in both HomeKit and Matter bridges.",
+    br_expose_btn: "Apply safe HA exposure",
+    br_expose_ok: "Exposed safely: ",
+    br_expose_skip: "Skipped sensitive/diag: ",
+    br_adv_summary: "Advanced bridge settings & export",
+    hk_card_title: "Apple Home / HomeKit Bridges",
+    hk_card_hint: "Inspect paired status, 150-accessory budget, Accessory Mode candidates, and room setup sheets.",
+    hk_none: "No HomeKit Bridge entries found in Home Assistant.",
+    hk_acc_budget: "Accessories",
+    hk_need_acc_mode: "Needs Accessory Mode",
+    hk_setup_sheet: "Copy Apple Home Room Sheet",
+    hk_sheet_copied: "Apple Home room setup sheet copied",
+    hk_reset_acc: "Reset renamed accessories",
+    hk_reset_ok: "Triggered homekit.reset_accessory",
+    mp_card_title: "ESPHome BLE Mesh Proxy Pool",
+    mp_card_hint: "Multi-node 0x1828 GATT proxy roaming, 0x2A ADV-TX cascade, and Voice PE satellite status.",
+    mp_scan: "Scan Proxies",
+    mp_sync_keys: "Sync Mesh Keys",
+    mp_rotate_addr: "Rotate Unicast Addr",
+    mp_reconnect_gatt: "Reconnect GATT",
+    mp_add_proxy: "Add Proxy",
+    mp_remove: "Remove",
+    mp_test: "Test",
+    mp_host_ph: "Proxy host / IP",
+    mp_name_ph: "Node name (optional)",
+    mp_psk_ph: "Noise PSK (optional)",
+    mp_slots: "Free slots",
+    mp_rssi: "RSSI",
+    mp_bearer_gatt: "0x1828 GATT",
+    mp_bearer_adv: "0x2A ADV-TX",
+    mp_voice_pe: "assist_satellite",
+    mp_none: "No BLE Mesh proxies found yet. Click Scan Proxies or add one below.",
+    mp_action_ok: "Action completed",
     protos: {
       thread: { name: "Thread / OTBR", desc: "OpenThread Border Router state and Mesh integration via HA Thread/OTBR." },
       zigbee: { name: "Zigbee (ZHA / Z2M / deCONZ)", desc: "Unified view & on-demand check for ZHA, Zigbee2MQTT, and deCONZ." },
@@ -369,42 +477,11 @@ const L = {
 };
 
 const ECO_STATE_ZH = {
-  online: "在线",
-  offline: "离线",
-  on: "开启",
-  off: "关闭",
-  idle: "空闲",
-  standby: "待机",
-  running: "运行中",
-  active: "运行中",
+  ...COMMON_STATE_ZH,
   streaming: "推流中",
   recording: "录像中",
-  playing: "播放中",
-  paused: "已暂停",
   buffering: "缓冲中",
-  connected: "已连接",
-  disconnected: "未连接",
-  available: "可用",
-  unavailable: "不可用",
-  unknown: "未知",
   cached: "已缓存",
-  open: "已打开",
-  closed: "已关闭",
-  opening: "正在打开",
-  closing: "正在关闭",
-  locked: "已上锁",
-  unlocked: "已解锁",
-  cool: "制冷",
-  cooling: "制冷中",
-  heat: "制热",
-  heating: "制热中",
-  dry: "除湿",
-  drying: "除湿中",
-  fan_only: "送风",
-  auto: "自动",
-  cleaning: "清扫中",
-  docked: "回充待命",
-  returning: "回充中",
   normal: "正常",
   ok: "正常",
   "no faults": "正常",
@@ -460,6 +537,21 @@ const ECO_CSS = `
 .mb-qr{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 38%,var(--uh-s1));border:1px solid var(--uh-div)}
 .mb-qr-svg{width:136px;height:136px;padding:6px;border-radius:10px;background:#fff;border:1px solid var(--uh-div);flex:none;display:flex;align-items:center;justify-content:center}
 .mb-qr-svg svg{width:100%;height:100%;display:block}
+.eco-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:12px}
+.eco-strip-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--uh-s2);border:1px solid var(--uh-div);font-size:12.5px}
+.eco-meter{height:6px;border-radius:999px;background:var(--uh-s2);overflow:hidden;border:1px solid var(--uh-div);margin:6px 0}
+.eco-meter>i{display:block;height:100%;background:var(--uh-pri);border-radius:999px}
+.eco-meter.warn>i{background:var(--uh-warn)}
+.eco-meter.err>i{background:var(--uh-err)}
+.eco-details{margin-top:12px;border:1px solid var(--uh-div);border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 28%,var(--uh-s1))}
+.eco-details>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:13.5px;font-weight:600}
+.eco-details>summary::-webkit-details-marker{display:none}
+.eco-details>summary .chev{transition:rotate .2s}
+.eco-details[open]>summary .chev{rotate:180deg}
+.eco-details-body{padding:0 12px 12px;border-top:1px solid var(--uh-div)}
+details.eco-details::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout}
+details.eco-details:not([open])::details-content{block-size:0}
+@media (prefers-reduced-motion: no-preference){details.eco-details::details-content{transition:block-size,content-visibility,display;transition-duration:.25s;transition-timing-function:ease-in-out;transition-behavior:allow-discrete}}
 @media (max-width:640px){.eco-page .gd,.eco-cam-grid,.eco-node-grid,.eco-page .proto-grid,.eco-page .form-grid{grid-template-columns:minmax(0,1fr)}.eco-page .card>h2{flex-wrap:wrap;row-gap:6px}.eco-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eco-page .row{flex-wrap:wrap;gap:8px}.eco-page .row .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eco-page .btn,.eco-page .pill{white-space:nowrap}.eco-page code{overflow-wrap:anywhere}}
 `;
 
@@ -476,7 +568,7 @@ const PROTO_ICONS = {
 const PROTO_ORDER = ["thread", "zigbee", "aqara", "matter", "homekit", "ble", "lan_iot"];
 
 function loc(lang) {
-  return isZhLang(lang) ? L.zh : L.en;
+  return pickLocale(L, lang);
 }
 
 export function fmtEcoState(val, isZh) {
@@ -789,19 +881,155 @@ function mbCurrentFilter(cfg, d) {
   };
 }
 
+function collectAvailableAreas(data, d, ov) {
+  const raw = (ov && ov.matter_bridge && ov.matter_bridge.summary && ov.matter_bridge.summary.available_areas)
+    || (data.matter_bridge && data.matter_bridge.summary && data.matter_bridge.summary.available_areas)
+    || (data.matter_bridge && data.matter_bridge.available_areas)
+    || data.available_areas
+    || (d.hk_sheet && d.hk_sheet.rooms)
+    || [];
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const id = typeof item === "string" ? item.trim() : String(item && (item.area_id || item.id || item.name) || "").trim();
+    const name = typeof item === "string" ? item.trim() : String(item && (item.area_name || item.name || item.area_id || item.id) || id).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name });
+  }
+  return out;
+}
+
+function renderHomeKitCard(ov, d, busy, s, esc, icon) {
+  const hk = (ov && ov.homekit) || {};
+  const bridges = Array.isArray(hk.bridges) ? hk.bridges : [];
+  const hkBusy = busy && busy.has("homekit_action");
+  const sheet = d.hk_sheet || null;
+  const resetRes = d.hk_reset_res || null;
+
+  const rows = bridges.length ? bridges.map((b) => {
+    const accCount = Number(b.accessory_count || 0);
+    const pct = Math.min(100, Math.round((accCount / 150) * 100));
+    const meterCls = accCount >= 150 ? "err" : (accCount >= 120 ? "warn" : "");
+    const needAcc = Array.isArray(b.needs_accessory_mode) ? b.needs_accessory_mode : [];
+    const eids = Array.isArray(b.entity_ids) ? b.entity_ids : [];
+    return `<div class="sub-card" style="margin-top:8px"><div class="sub-card-body">
+      <div class="row">
+        <div class="name">
+          <b>${esc(b.title || b.entry_id || "HomeKit")}</b>
+          <small><code>:${esc(b.port ?? 21063)}</code> · ${esc(b.mode || "bridge")} · <span class="num">${esc(accCount)} / 150</span> ${esc(s.hk_acc_budget)}</small>
+        </div>
+        <span class="pill ${b.paired ? "ok" : "warn"}"><span class="dot" aria-hidden="true"></span>${esc(b.paired ? s.br_paired : s.br_unpaired)}</span>
+      </div>
+      <div class="eco-meter ${meterCls}" aria-label="${esc(s.hk_acc_budget)} ${esc(accCount)} / 150"><i style="width:${pct}%"></i></div>
+      ${!b.paired && (b.xhm_uri || b.pincode) ? `<div class="meta-line" style="margin:4px 0">
+        ${b.pincode ? `<span>PIN: <code>${esc(b.pincode)}</code></span>` : ""}
+        ${b.xhm_uri ? `<span>URI: <code>${esc(b.xhm_uri)}</code></span>` : ""}
+      </div>` : ""}
+      ${needAcc.length ? `<div class="banner warn" style="margin:6px 0">${icon("alert-outline", 16)}<div><b>${esc(s.hk_need_acc_mode)} (${needAcc.length}):</b> <code>${esc(needAcc.slice(0, 6).join(", "))}${needAcc.length > 6 ? "…" : ""}</code></div></div>` : ""}
+      <div class="acts" style="margin-top:6px">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hk_setup_sheet" data-entry="${esc(b.entry_id || "")}" ${hkBusy ? "disabled" : ""}>${icon("text-box-outline", 14)}${esc(s.hk_setup_sheet)}</button>
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hk_reset_accessory" data-entry="${esc(b.entry_id || "")}" ${hkBusy || !eids.length ? "disabled" : ""}>${icon("refresh", 14, hkBusy ? "spin" : "")}${esc(s.hk_reset_acc)} (<code>homekit.reset_accessory</code>)</button>
+      </div>
+    </div></div>`;
+  }).join("") : `<p class="muted" style="margin:6px 0">${esc(s.hk_none)}</p>`;
+
+  const sheetHtml = sheet && Array.isArray(sheet.rooms) && sheet.rooms.length ? `<details class="eco-details" open><summary>${icon("text-box-outline", 15)}<span>${esc(s.hk_setup_sheet)} (${esc(sheet.total_entities ?? 0)})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="eco-details-body">
+    ${sheet.rooms.map((rm) => `<div class="kv"><span><b>${esc(rm.area_name || rm.area_id || "Unassigned")}</b></span><span class="num muted">${esc((rm.entities || []).length)} ${esc(s.entities)}</span></div>`).join("")}
+  </div></details>` : "";
+
+  return `<article class="card mt">
+    <h2>${icon("home-automation", 20)}<span>${esc(s.hk_card_title)}</span><span class="sp"></span>
+      <span class="pill pri num">${esc(bridges.length)}</span>
+    </h2>
+    <p class="muted" style="margin:0 0 8px;font-size:13px">${esc(s.hk_card_hint)}</p>
+    ${rows}
+    ${resetRes ? `<div class="banner ${resetRes.ok ? "ok" : "err"}" style="margin:8px 0 0">${icon(resetRes.ok ? "check" : "alert-circle-outline", 16)}<div>${esc(resetRes.ok ? `${s.hk_reset_ok} (${(resetRes.entity_ids || []).length})` : (resetRes.error || s.probe_fail))}</div></div>` : ""}
+    ${sheetHtml}
+  </article>`;
+}
+
+function renderMeshPoolCard(data, d, busy, s, esc, icon) {
+  const pool = data.mesh_pool || {};
+  const mpBusy = busy && busy.has("mesh_pool");
+  const proxies = Array.isArray(d.mesh_proxies) ? d.mesh_proxies : (Array.isArray(pool.proxies) ? pool.proxies : []);
+  const activeProxy = String(pool.active_proxy || "");
+  const testRes = d.mesh_test || null;
+  const actionRes = d.mesh_res || null;
+  const noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
+
+  const proxyRows = proxies.length ? proxies.map((raw) => {
+    const p = typeof raw === "string" ? { proxy_id: raw, node_id: raw, name: raw } : (raw || {});
+    const pid = String(p.proxy_id || p.node_id || p.host || "");
+    const label = String(p.name || p.friendly_name || pid || "–");
+    const isActive = !!(activeProxy && (activeProxy === pid || activeProxy === p.node_id || activeProxy === p.host));
+    const isVoicePe = !!(p.assist_satellite || p.kind_hint === "esphome" || /voice|satellite|pe\b/i.test(`${label} ${pid}`));
+    const freeSlots = p.connections_free ?? p.free_slots;
+    const rssi = p.rssi ?? p.wifi_rssi;
+    return `<div class="row">
+      <div class="name">
+        <b>${esc(label)}</b>
+        ${isVoicePe ? ` <span class="pill pri">${esc(s.mp_voice_pe)}</span>` : ""}
+        <span class="pill ${isActive || p.connected ? "ok" : ""}">${esc(s.mp_bearer_gatt)}</span>
+        ${p.supports_adv_tx || pool.adv_tx ? `<span class="pill">${esc(s.mp_bearer_adv)}</span>` : ""}
+        <small>${p.host ? `<code>${esc(p.host)}:${esc(p.port ?? 6053)}</code>` : `<code>${esc(pid)}</code>`}${rssi != null ? ` · ${esc(s.mp_rssi)} <span class="num">${esc(rssi)} dBm</span>` : ""}${freeSlots != null ? ` · ${esc(s.mp_slots)} <span class="num">${esc(freeSlots)}</span>` : ""}</small>
+      </div>
+      <div class="acts">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_test" data-pid="${esc(pid)}" data-host="${esc(p.host || "")}" data-port="${esc(p.port ?? 6053)}" ${mpBusy ? "disabled" : ""}>${icon("magnify", 14)}${esc(s.mp_test)}</button>
+        <button type="button" class="btn sm danger-ghost" data-a="lazy" data-mod="ecosystems" data-fn="mp_remove" data-pid="${esc(pid)}" data-host="${esc(p.host || "")}" ${mpBusy ? "disabled" : ""}>${esc(s.mp_remove)}</button>
+      </div>
+    </div>`;
+  }).join("") : `<p class="muted" style="margin:6px 0">${esc(s.mp_none)}</p>`;
+
+  return `<article class="card mt">
+    <h2>${icon("bluetooth", 20)}<span>${esc(s.mp_card_title)}</span><span class="sp"></span>
+      <span class="pill ${pool.connected ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(pool.connected ? s.connected : s.idle)} (${esc(proxies.length || pool.proxy_count || 0)})</span>
+    </h2>
+    <p class="muted" style="margin:0 0 8px;font-size:13px">${esc(s.mp_card_hint)}</p>
+    <div class="acts" style="margin-bottom:10px">
+      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mp_scan" ${mpBusy ? "disabled" : ""}>${mpBusy ? icon("refresh", 14, "spin") : icon("magnify", 14)}${esc(s.mp_scan)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_sync_keys" ${mpBusy ? "disabled" : ""}>${icon("shield-key-outline", 14)}${esc(s.mp_sync_keys)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_rotate_addr" ${mpBusy ? "disabled" : ""}>${icon("swap-horizontal", 14)}${esc(s.mp_rotate_addr)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_reconnect_gatt" ${mpBusy ? "disabled" : ""}>${icon("lan-connect", 14)}${esc(s.mp_reconnect_gatt)}</button>
+    </div>
+    ${pool.last_gatt_error ? `<div class="banner warn" style="margin:0 0 8px">${icon("alert-outline", 16)}<div class="eco-err-msg">${esc(pool.last_gatt_error)}</div></div>` : ""}
+    ${testRes ? `<div class="banner ${testRes.reachable ? "ok" : "err"}" style="margin:0 0 8px">${icon(testRes.reachable ? "check" : "alert-circle-outline", 16)}<div><b>${esc(testRes.reachable ? s.probe_ok : s.probe_fail)}</b>${testRes.host ? ` <code>${esc(testRes.host)}:${esc(testRes.port ?? 6053)}</code>` : ""}${testRes.rtt_ms != null ? ` · <span class="num">${esc(testRes.rtt_ms)} ms</span>` : ""}</div></div>` : ""}
+    ${actionRes ? `<div class="banner ok" style="margin:0 0 8px">${icon("check", 16)}<div>${esc(s.mp_action_ok)}: <code>${esc(actionRes.label || "ok")}</code></div></div>` : ""}
+    ${proxyRows}
+    <div class="form-grid" style="margin-top:10px">
+      <label class="field"><span>${esc(s.mp_host_ph)}</span><input data-bind="lazy.ecosystems.mp_host" value="${esc(d.mp_host || "")}" placeholder="10.0.0.50" ${noAuto} inputmode="decimal"></label>
+      <label class="field"><span>${esc(s.haier_port)}</span><input type="number" data-bind="lazy.ecosystems.mp_port" value="${esc(d.mp_port !== undefined ? d.mp_port : 6053)}" min="1" max="65535" inputmode="numeric"></label>
+      <label class="field"><span>${esc(s.mp_name_ph)}</span><input data-bind="lazy.ecosystems.mp_name" value="${esc(d.mp_name || "")}" autocomplete="off"></label>
+      <label class="field"><span>${esc(s.mp_psk_ph)}</span><input type="password" data-bind="lazy.ecosystems.mp_psk" value="${esc(d.mp_psk || "")}" autocomplete="new-password"></label>
+    </div>
+    <div class="card-foot" style="margin-top:8px">
+      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mp_add" ${mpBusy ? "disabled" : ""}>${icon("plus", 14)}${esc(s.mp_add_proxy)}</button>
+    </div>
+  </article>`;
+}
+
 function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
   const mb = data.matter_bridge || {};
   const cfg = mb.config || {};
   const pairing = mb.pairing || {};
   const native = mb.native_ha || {};
   const enabled = !!cfg.enabled;
-  const mbBusy = busy && busy.has("matter_bridge");
+  const mbBusy = busy && (busy.has("matter_bridge") || busy.has("bridge_overview") || busy.has("expose_apply"));
   const spin = mbBusy ? icon("refresh", 14, "spin") : "";
+  const ov = d.bridge_overview || data.bridges_summary || {};
+  const hkOv = ov.homekit || {};
+  const hkBridges = Array.isArray(hkOv.bridges) ? hkOv.bridges : [];
+  const expOv = ov.exposure || {};
+  const overlaps = Array.isArray(d.bridge_overview && d.bridge_overview.overlaps)
+    ? d.bridge_overview.overlaps
+    : (Array.isArray(ov.overlaps) ? ov.overlaps : []);
+  const overlapCount = overlaps.length || Number(ov.overlap_count || 0);
 
   const detectRes = d.mb_detect || null;
+  const addons = (detectRes && Array.isArray(detectRes.supervisor_addons)) ? detectRes.supervisor_addons : [];
+  const hasArchivedT0bst4r = addons.some((ad) => ad && ad.fork_warning === "archived_t0bst4r");
   const detectHtml = detectRes ? (() => {
     const servers = Array.isArray(detectRes.servers) ? detectRes.servers : [];
-    const addons = Array.isArray(detectRes.supervisor_addons) ? detectRes.supervisor_addons : [];
     if (!servers.length && !addons.length) return `<div class="banner" style="margin:8px 0">${icon("information-outline", 16)}<div>${esc(s.mb_detect_none)}</div></div>`;
     return `<div class="sub-card" style="margin:8px 0"><div class="sub-card-body">
       ${servers.map((sv) => `<div class="row">
@@ -810,7 +1038,7 @@ function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
         <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_apply_url" data-url="${esc(sv.url)}" data-backend="${esc(sv.backend || "auto")}">${esc(s.haier_apply)}</button>
       </div>`).join("")}
       ${addons.map((ad) => `<div class="row">
-        <div class="name"><b>${esc(ad.name || ad.slug)}</b><small><code>${esc(ad.slug)}</code> · ${esc(ad.state || "–")}</small></div>
+        <div class="name"><b>${esc(ad.name || ad.slug)}</b><small><code>${esc(ad.slug)}</code> · ${esc(ad.state || "–")}${ad.fork_warning === "archived_t0bst4r" ? ` · <span class="err">archived t0bst4r</span>` : ""}</small></div>
         ${(ad.candidate_urls || [])[0] ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_apply_url" data-url="${esc(ad.candidate_urls[0])}" data-backend="auto">${esc(s.haier_apply)}</button>` : ""}
       </div>`).join("")}
     </div></div>`;
@@ -827,26 +1055,53 @@ function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
 
   const flt = mbCurrentFilter(cfg, d);
   const domSet = new Set(flt.domains);
+  const areaSet = new Set(flt.areas);
   const csv = (xs) => (Array.isArray(xs) ? xs.join(", ") : "");
   const noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
 
   const probeData = d.mb_probe || null;
   const probeInfo = probeData && probeData.probe ? probeData.probe : null;
   const bridges = (probeInfo && Array.isArray(probeInfo.bridges) ? probeInfo.bridges : d.mb_bridges) || [];
-  const rawQrSvg = String(pairing.qr_svg || "");
-  const safeQrSvg = rawQrSvg.trim().startsWith("<svg") ? rawQrSvg : "";
+  const quickRes = d.mb_quick || null;
+  const liveBridge = bridges.find((b) => b && b.commissioning && (b.commissioning.qr_svg || b.commissioning.manual_code_formatted))
+    || (quickRes && quickRes.bridge && quickRes.bridge.commissioning ? quickRes.bridge : null);
+  const liveComm = (liveBridge && liveBridge.commissioning) || (quickRes && quickRes.commissioning) || {};
+  const liveQrRaw = String(liveComm.qr_svg || (quickRes && quickRes.qr_svg) || "");
+  const liveManual = String(liveComm.manual_code_formatted || (quickRes && quickRes.manual_code_formatted) || "");
+  const livePayload = String(liveComm.qr_payload || liveComm.qrPairingCode || "");
+  const hasLiveQr = liveQrRaw.trim().startsWith("<svg") || !!liveManual;
+  const staticQrRaw = String(pairing.qr_svg || "");
+  const activeQrRaw = hasLiveQr ? liveQrRaw : staticQrRaw;
+  const safeQrSvg = activeQrRaw.trim().startsWith("<svg") ? activeQrRaw : "";
+  const activeManual = hasLiveQr ? liveManual : String(pairing.manual_code_formatted || "");
+  const activePayload = hasLiveQr ? livePayload : String(pairing.qr_payload || "");
+
+  const preset = d.mb_preset || "google_safe";
+  const areas = collectAvailableAreas(data, d, ov);
+  const pv = d.mb_preview || null;
+  const expApplyRes = d.br_expose_res || null;
+
+  const statusStrip = `<div class="eco-strip">
+    <div class="eco-strip-item"><span>${esc(s.br_status_apple)}</span><span class="pill ${hkOv.paired ? "ok" : ""}">${esc(hkBridges.length ? `${hkOv.paired || 0}/${hkBridges.length} · ${hkOv.total_accessories || 0}/150` : s.br_not_configured)}</span></div>
+    <div class="eco-strip-item"><span>${esc(s.br_status_google)}</span><span class="pill ${enabled || native.google_assistant?.configured || expOv.cloud?.logged_in ? "ok" : ""}">${esc(enabled ? s.enabled_on : (expOv.cloud?.logged_in || native.google_assistant?.configured ? s.ha_detected : s.enabled_off))}</span></div>
+    <div class="eco-strip-item"><span>${esc(s.br_status_alexa)}</span><span class="pill ${expOv.alexa?.configured || expOv.cloud?.logged_in ? "ok" : ""}">${esc(expOv.alexa?.configured || expOv.cloud?.logged_in ? s.enabled_on : s.br_not_configured)}</span></div>
+  </div>`;
+
+  const qrBox = (activePayload || activeManual || safeQrSvg) ? `<div class="mb-qr" style="margin:10px 0">
+    ${safeQrSvg ? `<div class="mb-qr-svg">${safeQrSvg}</div>` : ""}
+    <div class="kv-rows" style="flex:1;min-inline-size:200px">
+      <div class="kv"><span>${esc(s.mb_pair_title)}</span><span class="pill ${hasLiveQr ? "ok" : ""}">${esc(hasLiveQr ? s.br_live_qr : s.br_preview_qr)}</span></div>
+      ${activeManual ? `<div class="kv"><span>${esc(s.mb_manual_code)}</span><span><code class="num" style="font-size:15px;font-weight:700">${esc(activeManual)}</code></span></div>` : ""}
+      ${activePayload ? `<div class="kv"><span>${esc(s.mb_qr_payload)}</span><span><code>${esc(activePayload)}</code></span></div>` : ""}
+    </div>
+  </div>` : "";
+
+  const overlapBanner = overlapCount > 0 ? `<div class="banner warn" style="margin:10px 0">${icon("alert-outline", 16)}<div><b>${esc(s.br_overlap_warn)} (${esc(overlapCount)})</b>${overlaps.length ? `<div style="margin-top:4px;font-size:12px"><code>${esc(overlaps.slice(0, 6).map((x) => x.entity_id || x.name).join(", "))}${overlaps.length > 6 ? "…" : ""}</code></div>` : ""}</div></div>` : "";
 
   const commHtml = enabled ? `<fieldset class="fg-fs" style="margin:14px 0 0;padding-top:14px;border-top:1px solid var(--uh-div)">
     <legend style="display:flex;align-items:center;gap:8px;width:100%;font-size:14px;color:var(--primary-text-color)">${icon("qrcode", 16)}<span>${esc(s.mb_pair_title)}</span><span class="sp"></span>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_create" ${mbBusy ? "disabled" : ""}>${icon("plus", 14)}${esc(s.mb_create)}</button>
     </legend>
-    ${pairing.qr_payload || pairing.manual_code_formatted ? `<div class="mb-qr" style="margin-bottom:10px">
-      ${safeQrSvg ? `<div class="mb-qr-svg">${safeQrSvg}</div>` : ""}
-      <div class="kv-rows" style="flex:1;min-inline-size:200px">
-        ${pairing.manual_code_formatted ? `<div class="kv"><span>${esc(s.mb_manual_code)}</span><span><code class="num" style="font-size:15px;font-weight:700">${esc(pairing.manual_code_formatted)}</code></span></div>` : ""}
-        ${pairing.qr_payload ? `<div class="kv"><span>${esc(s.mb_qr_payload)}</span><span><code>${esc(pairing.qr_payload)}</code></span></div>` : ""}
-      </div>
-    </div>` : ""}
     ${probeInfo ? `<div class="banner ${probeInfo.reachable ? "ok" : "err"}" style="margin:0 0 10px">${icon(probeInfo.reachable ? "check" : "alert-circle-outline", 16)}<div class="${probeInfo.reachable ? "" : "eco-err-msg"}" title="${probeInfo.error ? esc(probeInfo.error) : ""}"><b>${esc(probeInfo.reachable ? s.probe_ok : s.probe_fail)}</b>${probeInfo.backend ? ` · <code>${esc(probeInfo.backend)}</code>` : ""}${probeInfo.version ? ` v${esc(probeInfo.version)}` : ""}${probeInfo.latency_ms != null ? ` · <span class="num">${esc(probeInfo.latency_ms)} ms</span>` : ""}${probeInfo.error ? ` · ${esc(probeInfo.error)}` : ""}</div></div>` : ""}
     ${bridges.map((b) => {
       const bSt = b.status || "running";
@@ -864,7 +1119,6 @@ function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
     }).join("")}
   </fieldset>` : "";
 
-  const pv = d.mb_preview || null;
   const filterHtml = `<fieldset class="fg-fs" style="margin:14px 0 0;padding-top:14px;border-top:1px solid var(--uh-div)">
     <legend style="display:flex;align-items:center;gap:8px;width:100%;font-size:14px;color:var(--primary-text-color)">${icon("tune", 16)}<span>${esc(s.mb_filter_title)}</span></legend>
     <div class="chips" style="margin-bottom:10px">${MB_DOMAINS.map((dom) => `<button type="button" class="chip ${domSet.has(dom) ? "on" : ""}" aria-pressed="${domSet.has(dom)}" data-a="lazy" data-mod="ecosystems" data-fn="mb_dom" data-dom="${esc(dom)}">${esc(dom)}</button>`).join("")}</div>
@@ -881,14 +1135,6 @@ function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
       ${swRow('data-bind="lazy.ecosystems.mb_merge_comp"', flt.merge_companion_sensors, s.mb_merge_comp, esc)}
       ${swRow('data-bind="lazy.ecosystems.mb_expose_unavail"', flt.expose_unavailable, s.mb_expose_unavail, esc)}
     </div>
-    <div class="acts" style="margin-bottom:10px">
-      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_preview" ${mbBusy ? "disabled" : ""}>${spin || icon("magnify", 15)}${esc(s.mb_preview)}</button>
-      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mb_save" ${mbBusy ? "disabled" : ""}>${icon("check", 15)}${esc(s.save)}</button>
-    </div>
-    ${pv ? `<div class="sub-card" style="margin:0"><div class="sub-card-body">
-      <div class="meta-line"><span class="pill ok num">${esc(s.mb_matched)}: ${esc(pv.matched_count ?? 0)}</span><span class="pill pri num">${esc(s.mb_endpoints)}: ${esc(pv.endpoint_count ?? 0)}</span><span class="pill num">${esc(s.mb_merged)}: ${esc(pv.merged_count ?? 0)}</span></div>
-      ${(pv.endpoints || []).slice(0, 20).map((ep) => `<div class="row"><div class="name"><b>${esc(ep.name || ep.entity_id)}</b><small><code>${esc(ep.entity_id)}</code> · <code>${esc(ep.device_type_hex || "")} ${esc(ep.device_type_name || "")}</code></small></div><span class="pill">${esc((ep.clusters || []).join(", "))}</span></div>`).join("")}
-    </div></div>` : ""}
   </fieldset>`;
 
   const mNat = native.matter || {};
@@ -919,33 +1165,66 @@ function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
     ${expText ? `<pre>${esc(expText)}</pre>` : ""}
   </fieldset>`;
 
-  return `<article class="card ${tab ? "" : "mt"}">
-    <h2>${icon("hub", 20)}<span>${esc(s.mb_title)}</span><span class="sp"></span>
+  const advDetails = `<details class="eco-details" data-bind="lazy.ecosystems.mb_adv" ${d.mb_adv || preset === "custom" ? "open" : ""}>
+    <summary>${icon("tune", 16)}<span>${esc(s.br_adv_summary)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
+    <div class="eco-details-body">
+      ${swRow('data-ch="lazy" data-mod="ecosystems" data-fn="mb_toggle"', enabled, s.mb_enable, esc)}
+      ${!enabled ? `<div class="banner" style="margin:10px 0 0">${icon("information-outline", 16)}<div>${esc(s.mb_zero_hint)}</div></div>` : ""}
+      <div class="form-grid" style="margin-top:12px">
+        <label class="field"><span>${esc(s.mb_backend)}</span><select data-bind="lazy.ecosystems.mb_backend">${[["auto", "Auto"], ["hamh", "HAMH"], ["matterbridge", "Matterbridge"]].map(([v, l]) => opt(v, l, backend === v, false, esc)).join("")}</select></label>
+        <label class="field"><span>${esc(s.mb_url)}</span><input data-bind="lazy.ecosystems.mb_base_url" value="${esc(baseUrl)}" placeholder="http://127.0.0.1:8482" ${noAuto}></label>
+        <label class="field"><span>${esc(s.mb_token)}${cfg.has_auth_token ? ` <span class="pill ok">${esc(s.mb_token_saved)}</span>` : ""}</span><input type="password" data-bind="lazy.ecosystems.mb_auth_token" value="${esc(d.mb_auth_token || "")}" autocomplete="new-password"></label>
+        <label class="field"><span>${esc(s.mb_name)}</span><input data-bind="lazy.ecosystems.mb_bridge_name" value="${esc(bridgeName)}" autocomplete="off"></label>
+        <label class="field"><span>${esc(s.mb_port)}</span><input type="number" data-bind="lazy.ecosystems.mb_bridge_port" value="${esc(bridgePort)}" min="1024" max="65535" inputmode="numeric"></label>
+        <label class="field"><span>${esc(s.mb_country)}</span><input data-bind="lazy.ecosystems.mb_country_code" value="${esc(countryCode)}" maxlength="2" ${noAuto}></label>
+        <label class="field"><span>${esc(s.mb_passcode)}</span><input type="number" data-bind="lazy.ecosystems.mb_passcode" value="${esc(passcode)}" inputmode="numeric"></label>
+        <label class="field"><span>${esc(s.mb_disc)}</span><input type="number" data-bind="lazy.ecosystems.mb_discriminator" value="${esc(discriminator)}" min="0" max="4095" inputmode="numeric"></label>
+        <label class="field span2"><span>${esc(s.mb_project)}</span><input data-bind="lazy.ecosystems.mb_project_id" value="${esc(projectId)}" placeholder="my-gcp-project-id" ${noAuto}></label>
+      </div>
+      ${cfg.has_auth_token ? `<div style="margin-top:8px">${swRow('data-bind="lazy.ecosystems.mb_clear_token"', !!d.mb_clear_token, s.mb_token_clear, esc)}</div>` : ""}
+      <div class="card-foot" style="margin-top:10px">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_probe" ${mbBusy ? "disabled" : ""}>${spin || icon("magnify", 15)}${esc(s.mb_probe)}</button>
+        <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mb_save" ${mbBusy ? "disabled" : ""}>${icon("check", 15)}${esc(s.save)}</button>
+      </div>
+      ${commHtml}${filterHtml}${nativeHtml}${exportHtml}
+    </div>
+  </details>`;
+
+  const quickConnectCard = `<article class="card ${tab ? "" : "mt"}">
+    <h2>${icon("hub", 20)}<span>${esc(s.br_quick_title)}</span><span class="sp"></span>
       <span class="pill ${enabled ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(enabled ? s.enabled_on : s.enabled_off)}</span>
-      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_detect" ${mbBusy ? "disabled" : ""}>${spin || icon("magnify", 15)}${esc(s.mb_detect)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="br_overview" ${mbBusy ? "disabled" : ""}>${icon("refresh", 14, mbBusy ? "spin" : "")}${esc(s.br_refresh)}</button>
     </h2>
     <p class="muted" style="margin:0 0 10px;font-size:13px">${esc(s.mb_hint)}</p>
-    ${swRow('data-ch="lazy" data-mod="ecosystems" data-fn="mb_toggle"', enabled, s.mb_enable, esc)}
+    ${statusStrip}
+    <div class="acts" style="margin-bottom:10px">
+      <button type="button" class="btn pri" data-a="lazy" data-mod="ecosystems" data-fn="mb_quick_setup" ${mbBusy ? "disabled" : ""}>${spin || icon("flash", 15)}${esc(s.br_quick_btn)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_detect" ${mbBusy ? "disabled" : ""}>${icon("magnify", 15)}${esc(s.mb_detect)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_preview" ${mbBusy ? "disabled" : ""}>${icon("tune", 15)}${esc(s.mb_preview)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="br_expose_apply" ${mbBusy ? "disabled" : ""}>${icon("check", 15)}${esc(s.br_expose_btn)}</button>
+    </div>
+    ${hasArchivedT0bst4r ? `<div class="banner warn" style="margin:8px 0">${icon("alert-outline", 16)}<div>${esc(s.br_t0bst4r_warn)}</div></div>` : ""}
+    ${quickRes && !quickRes.ok ? `<div class="banner err" style="margin:8px 0">${icon("alert-circle-outline", 16)}<div>${esc(s.br_quick_fail)}${quickRes.error ? ` (<code>${esc(quickRes.error)}</code>)` : ""}</div></div>` : ""}
     ${detectHtml}
-    ${!enabled ? `<div class="banner" style="margin:10px 0 0">${icon("information-outline", 16)}<div>${esc(s.mb_zero_hint)}</div></div>` : `
-    <div class="form-grid" style="margin-top:12px">
-      <label class="field"><span>${esc(s.mb_backend)}</span><select data-bind="lazy.ecosystems.mb_backend">${[["auto", "Auto"], ["hamh", "HAMH"], ["matterbridge", "Matterbridge"]].map(([v, l]) => opt(v, l, backend === v, false, esc)).join("")}</select></label>
-      <label class="field"><span>${esc(s.mb_url)}</span><input data-bind="lazy.ecosystems.mb_base_url" value="${esc(baseUrl)}" placeholder="http://127.0.0.1:8482" ${noAuto}></label>
-      <label class="field"><span>${esc(s.mb_token)}${cfg.has_auth_token ? ` <span class="pill ok">${esc(s.mb_token_saved)}</span>` : ""}</span><input type="password" data-bind="lazy.ecosystems.mb_auth_token" value="${esc(d.mb_auth_token || "")}" autocomplete="new-password"></label>
-      <label class="field"><span>${esc(s.mb_name)}</span><input data-bind="lazy.ecosystems.mb_bridge_name" value="${esc(bridgeName)}" autocomplete="off"></label>
-      <label class="field"><span>${esc(s.mb_port)}</span><input type="number" data-bind="lazy.ecosystems.mb_bridge_port" value="${esc(bridgePort)}" min="1024" max="65535" inputmode="numeric"></label>
-      <label class="field"><span>${esc(s.mb_country)}</span><input data-bind="lazy.ecosystems.mb_country_code" value="${esc(countryCode)}" maxlength="2" ${noAuto}></label>
-      <label class="field"><span>${esc(s.mb_passcode)}</span><input type="number" data-bind="lazy.ecosystems.mb_passcode" value="${esc(passcode)}" inputmode="numeric"></label>
-      <label class="field"><span>${esc(s.mb_disc)}</span><input type="number" data-bind="lazy.ecosystems.mb_discriminator" value="${esc(discriminator)}" min="0" max="4095" inputmode="numeric"></label>
-      <label class="field span2"><span>${esc(s.mb_project)}</span><input data-bind="lazy.ecosystems.mb_project_id" value="${esc(projectId)}" placeholder="my-gcp-project-id" ${noAuto}></label>
+    <div style="margin:8px 0">
+      <div class="muted" style="font-size:12px;margin-bottom:6px">${esc(s.br_preset_lbl)}</div>
+      <div class="chips">${[["google_safe", s.br_preset_google], ["non_homekit", s.br_preset_non_hk], ["custom", s.br_preset_custom]].map(([k, lbl]) => `<button type="button" class="chip ${preset === k ? "on" : ""}" aria-pressed="${preset === k}" data-a="lazy" data-mod="ecosystems" data-fn="mb_preset" data-preset="${esc(k)}">${esc(lbl)}</button>`).join("")}</div>
     </div>
-    ${cfg.has_auth_token ? `<div style="margin-top:8px">${swRow('data-bind="lazy.ecosystems.mb_clear_token"', !!d.mb_clear_token, s.mb_token_clear, esc)}</div>` : ""}
-    <div class="card-foot" style="margin-top:10px">
-      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mb_probe" ${mbBusy ? "disabled" : ""}>${spin || icon("magnify", 15)}${esc(s.mb_probe)}</button>
-      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mb_save" ${mbBusy ? "disabled" : ""}>${icon("check", 15)}${esc(s.save)}</button>
+    <div style="margin:8px 0">
+      <div class="muted" style="font-size:12px;margin-bottom:6px">${esc(s.br_areas_lbl)}</div>
+      ${areas.length ? `<div class="chips">${areas.map((a) => `<button type="button" class="chip ${areaSet.has(a.id) ? "on" : ""}" aria-pressed="${areaSet.has(a.id)}" data-a="lazy" data-mod="ecosystems" data-fn="mb_area_chip" data-area="${esc(a.id)}">${esc(a.name)}</button>`).join("")}</div>` : `<p class="muted" style="margin:0;font-size:12px">${esc(s.br_areas_empty)}</p>`}
     </div>
-    ${commHtml}${filterHtml}${nativeHtml}${exportHtml}`}
+    ${qrBox}
+    ${overlapBanner}
+    ${expApplyRes ? `<div class="banner ${expApplyRes.ok ? "ok" : "warn"}" style="margin:8px 0">${icon(expApplyRes.ok ? "check" : "alert-outline", 16)}<div>${esc(expApplyRes.ok ? `${s.br_expose_ok}${expApplyRes.counts?.exposed ?? 0} · ${s.br_expose_skip}${expApplyRes.counts?.skipped ?? 0}` : (expApplyRes.reason || s.probe_fail))}</div></div>` : ""}
+    ${pv ? `<div class="sub-card" style="margin:8px 0"><div class="sub-card-body">
+      <div class="meta-line"><span class="pill ok num">${esc(s.mb_matched)}: ${esc(pv.matched_count ?? 0)}</span><span class="pill pri num">${esc(s.mb_endpoints)}: ${esc(pv.endpoint_count ?? 0)}</span><span class="pill num">${esc(s.mb_merged)}: ${esc(pv.merged_count ?? 0)}</span></div>
+      ${(pv.endpoints || []).slice(0, 20).map((ep) => `<div class="row"><div class="name"><b>${esc(ep.name || ep.entity_id)}</b><small><code>${esc(ep.entity_id)}</code> · <code>${esc(ep.device_type_hex || "")} ${esc(ep.device_type_name || "")}</code></small></div><span class="pill">${esc((ep.clusters || []).join(", "))}</span></div>`).join("")}
+    </div></div>` : ""}
+    ${advDetails}
   </article>`;
+
+  return `${quickConnectCard}${renderHomeKitCard(ov, d, busy, s, esc, icon)}${renderMeshPoolCard(data, d, busy, s, esc, icon)}`;
 }
 
 export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft, draft, haierProbe, protoProbe, ecoTab }) {
@@ -1234,12 +1513,109 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     });
   }
 
+  // Bridge Overview / Exposure / HomeKit / Mesh Pool actions
+  if (fn === "br_overview") {
+    return busyCall(panel, "bridge_overview", async () => {
+      const cmd = (WS && WS.BRIDGE_OVERVIEW) || "unihome/bridge_overview";
+      const ov = await panel._ws(cmd);
+      d.bridge_overview = ov;
+      if (ov && ov.matter_bridge) (s.eco = s.eco || {}).matter_bridge = ov.matter_bridge;
+    });
+  }
+  if (fn === "br_expose_apply") {
+    return busyCall(panel, "expose_apply", async () => {
+      const cmd = (WS && WS.EXPOSE_APPLY) || "unihome/expose_apply";
+      d.br_expose_res = await panel._ws(cmd, { preset: "unihome_primary_safe" });
+      if (d.br_expose_res && d.br_expose_res.ok) panel._toast(`${locStr.br_expose_ok}${d.br_expose_res.counts?.exposed ?? 0}`);
+    });
+  }
+  if (fn === "hk_setup_sheet" || fn === "hk_reset_accessory") {
+    const entryId = (ds && ds.entry) || "";
+    const ov = d.bridge_overview || eco.bridges_summary || {};
+    const hkBridges = (ov.homekit && Array.isArray(ov.homekit.bridges)) ? ov.homekit.bridges : [];
+    const targetBr = hkBridges.find((b) => b.entry_id === entryId) || hkBridges[0] || {};
+    return busyCall(panel, "homekit_action", async () => {
+      const cmd = (WS && WS.HOMEKIT_ACTION) || "unihome/homekit_action";
+      if (fn === "hk_setup_sheet") {
+        const res = await panel._ws(cmd, { action: "setup_sheet", ...(entryId ? { entry_id: entryId } : {}) });
+        d.hk_sheet = res;
+        if (res && Array.isArray(res.rooms) && typeof navigator !== "undefined" && navigator.clipboard) {
+          const lines = res.rooms.map((r) => `## ${r.area_name || r.area_id || "Unassigned"}\n${(r.entities || []).map((e) => `- ${e.name} (${e.entity_id})${e.needs_accessory_mode ? " [Accessory Mode]" : ""}`).join("\n")}`);
+          await navigator.clipboard.writeText(lines.join("\n\n"));
+          panel._toast(locStr.hk_sheet_copied);
+        }
+      } else {
+        const entityIds = Array.isArray(targetBr.entity_ids) ? targetBr.entity_ids : [];
+        if (!entityIds.length) return;
+        const res = await panel._ws(cmd, { action: "reset_accessory", ...(entryId ? { entry_id: entryId } : {}), entity_ids: entityIds });
+        d.hk_reset_res = res;
+        if (res && res.ok) panel._toast(locStr.hk_reset_ok);
+      }
+    });
+  }
+  if (fn.startsWith("mp_")) {
+    return busyCall(panel, "mesh_pool", async () => {
+      if (fn === "mp_scan") {
+        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "scan_proxies" });
+        if (r && Array.isArray(r.proxies)) d.mesh_proxies = r.proxies;
+        d.mesh_res = { label: "scan_proxies" };
+      } else if (fn === "mp_add") {
+        const host = String(d.mp_host || "").trim();
+        if (!host) return;
+        const port = parseInt(d.mp_port !== undefined ? d.mp_port : 6053, 10) || 6053;
+        const payload = { action: "add_proxy", host, port };
+        if (String(d.mp_name || "").trim()) payload.name = String(d.mp_name).trim();
+        if (String(d.mp_psk || "").trim()) payload.noise_psk = String(d.mp_psk).trim();
+        const r = await panel._ws(WS.ESPHOME_ACTION, payload);
+        if (r && Array.isArray(r.proxies)) d.mesh_proxies = r.proxies;
+        d.mp_host = ""; d.mp_name = ""; d.mp_psk = "";
+        panel._toast(panel.t.saved);
+      } else if (fn === "mp_remove") {
+        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "remove_proxy", proxy_id: ds.pid || "", host: ds.host || "" });
+        if (r && Array.isArray(r.proxies)) d.mesh_proxies = r.proxies;
+        panel._toast(panel.t.saved);
+      } else if (fn === "mp_test") {
+        d.mesh_test = await panel._ws(WS.ESPHOME_ACTION, { action: "test_proxy", proxy_id: ds.pid || "", host: ds.host || "", port: parseInt(ds.port || 6053, 10) || 6053 });
+      } else if (fn === "mp_sync_keys" || fn === "mp_rotate_addr" || fn === "mp_reconnect_gatt") {
+        const act = fn === "mp_sync_keys" ? "mesh_sync_keys" : fn === "mp_rotate_addr" ? "mesh_rotate_addr" : "mesh_reconnect_gatt";
+        await panel._ws(WS.ESPHOME_ACTION, { action: act });
+        d.mesh_res = { label: act };
+        panel._toast(locStr.mp_action_ok);
+      }
+    });
+  }
+
   // Matter / Google Home bridge actions
   if (fn.startsWith("mb_")) {
     const cfg = (eco.matter_bridge && eco.matter_bridge.config) || {};
     if (fn === "mb_apply_url") {
       d.mb_base_url = ds.url || "";
       if (ds.backend && ds.backend !== "auto") d.mb_backend = ds.backend;
+      return panel._render();
+    }
+    if (fn === "mb_preset") {
+      const nextPreset = (ds && ds.preset) || "google_safe";
+      d.mb_preset = nextPreset;
+      if (nextPreset === "google_safe") {
+        d.mb_domains = ["light", "switch", "climate", "cover", "fan"];
+      } else if (nextPreset === "non_homekit") {
+        const ov = d.bridge_overview || eco.bridges_summary || {};
+        const hkBridges = (ov.homekit && Array.isArray(ov.homekit.bridges)) ? ov.homekit.bridges : [];
+        const hkEids = [...new Set(hkBridges.flatMap((b) => Array.isArray(b.entity_ids) ? b.entity_ids : []))];
+        d.mb_exc_ents = hkEids.join(", ");
+      } else if (nextPreset === "custom") {
+        d.mb_adv = true;
+      }
+      return panel._render();
+    }
+    if (fn === "mb_area_chip") {
+      const aid = String((ds && ds.area) || "").trim();
+      if (!aid) return;
+      const flt = mbCurrentFilter(cfg, d);
+      const set = new Set(flt.areas);
+      if (set.has(aid)) set.delete(aid);
+      else set.add(aid);
+      d.mb_areas = [...set].join(", ");
       return panel._render();
     }
     if (fn === "mb_dom") {
@@ -1262,7 +1638,34 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       return;
     }
     return busyCall(panel, "matter_bridge", async () => {
-      if (fn === "mb_toggle") {
+      if (fn === "mb_quick_setup") {
+        const flt = mbCurrentFilter(cfg, d);
+        const uiPreset = d.mb_preset || "google_safe";
+        const reqPreset = uiPreset === "custom" ? "all_safe" : (uiPreset === "non_homekit" ? "google_safe" : uiPreset);
+        const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
+          protocol: "matter_bridge",
+          action: "quick_setup",
+          preset: reqPreset,
+          areas: flt.areas,
+        });
+        d.mb_quick = r;
+        if (r && r.detected) d.mb_detect = r.detected;
+        if (r && r.summary) (s.eco = s.eco || {}).matter_bridge = r.summary;
+        if (r && r.ok) {
+          if (uiPreset === "non_homekit" && flt.exclude_entities.length) {
+            await panel._ws(WS.ECOSYSTEM_ACTION, {
+              protocol: "matter_bridge",
+              action: "save",
+              config: { filter: { ...flt, domains: ["light", "switch", "climate", "cover", "fan"] } },
+            });
+          }
+          try {
+            const ov = await panel._ws((WS && WS.BRIDGE_OVERVIEW) || "unihome/bridge_overview");
+            if (ov) d.bridge_overview = ov;
+          } catch {}
+          panel._toast(locStr.br_quick_ok);
+        }
+      } else if (fn === "mb_toggle") {
         const nextEn = el && typeof el.checked === "boolean" ? el.checked : !cfg.enabled;
         const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "matter_bridge", action: "toggle", enabled: nextEn });
         if (r) s.eco = r;

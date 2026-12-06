@@ -137,16 +137,12 @@ def _config_disabler_user() -> Any:
         return "user"
 
 
-def _coerce_enum(module: str, cls_name: str, val: Any) -> Any:
+def _coerce_enum_cls(cls: type[Any], val: Any) -> Any:
     """Turn a snapshot string (``"user"``) back into HA's enum; HA rejects plain strings.
 
     Unknown values fall back to the enum's ``USER`` member so a restore never fails half way."""
     if val is None:
         return None
-    try:
-        cls = getattr(__import__(module, fromlist=[cls_name]), cls_name)
-    except (ImportError, AttributeError):
-        return str(val)
     if isinstance(val, cls):
         return val
     try:
@@ -156,21 +152,31 @@ def _coerce_enum(module: str, cls_name: str, val: Any) -> Any:
 
 
 def _entity_disabler(val: Any) -> Any:
-    return _coerce_enum("homeassistant.helpers.entity_registry", "RegistryEntryDisabler", val)
+    try:
+        from homeassistant.helpers.entity_registry import RegistryEntryDisabler
+    except ImportError:
+        return str(val) if val is not None else None
+    return _coerce_enum_cls(RegistryEntryDisabler, val)
 
 
 def _entity_hider(val: Any) -> Any:
-    return _coerce_enum("homeassistant.helpers.entity_registry", "RegistryEntryHider", val)
+    try:
+        from homeassistant.helpers.entity_registry import RegistryEntryHider
+    except ImportError:
+        return str(val) if val is not None else None
+    return _coerce_enum_cls(RegistryEntryHider, val)
 
 
 def _entry_disabler(val: Any) -> Any:
-    return _coerce_enum("homeassistant.config_entries", "ConfigEntryDisabler", val)
-
-
-def _optional_registry_map(hass: Any, module_name: str, attr_plural: str, id_attr: str) -> dict[str, str]:
-    """Read optional HA registry (label/floor) without failing when unavailable."""
     try:
-        mod = __import__(f"homeassistant.helpers.{module_name}", fromlist=["async_get"])
+        from homeassistant.config_entries import ConfigEntryDisabler
+    except ImportError:
+        return str(val) if val is not None else None
+    return _coerce_enum_cls(ConfigEntryDisabler, val)
+
+
+def _registry_name_map(hass: Any, mod: Any, attr_plural: str, id_attr: str) -> dict[str, str]:
+    try:
         reg = mod.async_get(hass)
         container = getattr(reg, attr_plural, None)
         if isinstance(container, Mapping):
@@ -181,6 +187,22 @@ def _optional_registry_map(hass: Any, module_name: str, attr_plural: str, id_att
     except Exception:
         pass
     return {}
+
+
+def _label_registry_map(hass: Any) -> dict[str, str]:
+    try:
+        from homeassistant.helpers import label_registry as lr
+    except ImportError:
+        return {}
+    return _registry_name_map(hass, lr, "labels", "label_id")
+
+
+def _floor_registry_map(hass: Any) -> dict[str, str]:
+    try:
+        from homeassistant.helpers import floor_registry as fr
+    except ImportError:
+        return {}
+    return _registry_name_map(hass, fr, "floors", "floor_id")
 
 
 def _runtime_hints(hass: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -326,8 +348,8 @@ def _snapshot_hass_state(
         str(a.id): str(a.name)
         for a in (getattr(area_reg, "areas", None) or {}).values()
     }
-    labels = _optional_registry_map(hass, "label_registry", "labels", "label_id")
-    floors = _optional_registry_map(hass, "floor_registry", "floors", "floor_id")
+    labels = _label_registry_map(hass)
+    floors = _floor_registry_map(hass)
 
     return {
         "config_dir": config_dir,

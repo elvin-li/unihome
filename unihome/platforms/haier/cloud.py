@@ -21,7 +21,6 @@ from unihome.platforms.haier.protocol import HaierProtocolError
 from unihome.platforms.haier.uss import CHINA_GW_HOST, CHINA_GW_PORT, fetch_china_local_key
 
 HAIER_ZJ_HOST = "https://zj.haier.net"
-HAIER_ACCOUNT_HOST = HAIER_ZJ_HOST
 HAIER_OAUTH_HOST = "https://ha.haier.net"
 HAIER_UWS_HOST = "https://uws.haier.net"
 
@@ -793,7 +792,6 @@ __all__ = [
     "APP_SOURCE_WXAPP",
     "DEFAULT_APP_ID",
     "DEFAULT_APP_SOURCE",
-    "HAIER_ACCOUNT_HOST",
     "HAIER_OAUTH_HOST",
     "HAIER_UWS_HOST",
     "HAIER_ZJ_HOST",

@@ -7,6 +7,7 @@ rejected CONNACK forces a token refresh before the next reconnect.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import secrets
@@ -111,10 +112,14 @@ class CloudMqttTransport(Transport):
             on_connect=self._on_connect,
             on_disconnect=self._on_disconnect,
             on_auth_failed=self._on_auth_failed,
+            on_ping=self._on_ping_rtt,
             subscribe_chunk=chunk,
             version=version,
             **client_kw,
         )
+
+    def _on_ping_rtt(self, rtt_ms: float) -> None:
+        self._record_rtt(rtt_ms)
 
     @property
     def supports_push(self) -> bool:
@@ -266,6 +271,15 @@ class CloudMqttTransport(Transport):
             await self.watch(add_back)
 
     async def _unsubscribe_topics(self, topic_list: list[str]) -> None:
+        if not topic_list:
+            return
+        unsub_many = getattr(self.client, "unsubscribe_many", None)
+        if callable(unsub_many) and inspect.iscoroutinefunction(unsub_many):
+            try:
+                await unsub_many(topic_list)
+                return
+            except Exception as exc:
+                _LOG.debug("cloud mqtt: batch unsubscribe failed (%s)", type(exc).__name__)
         for t in topic_list:
             try:
                 await self.client.unsubscribe(t)
@@ -278,6 +292,7 @@ class CloudMqttTransport(Transport):
         did_list = [did for did in raw_dids if did not in self._excluded]
         if not did_list:
             return
+        batch_dids: list[str] = []
         new_subs: dict[str, int] = {}
         add_sub = getattr(self.client, "add_subscription", None)
         try:
@@ -286,7 +301,7 @@ class CloudMqttTransport(Transport):
                     continue
                 self._pending_watch.discard(did)
                 if callable(add_sub):
-                    self._watched.add(did)
+                    batch_dids.append(did)
                     for t in device_topics(did):
                         new_subs[t] = 1
                         add_sub(t, qos=1)
@@ -296,11 +311,16 @@ class CloudMqttTransport(Transport):
                     self._watched.add(did)
         finally:
             self._pending_watch.difference_update(did_list)
-        if new_subs and callable(add_sub) and self.client.connected:
-            try:
-                await self.client.subscribe_many(new_subs)
-            except Exception as exc:
-                _LOG.debug("cloud mqtt: batch subscribe deferred to reconnect (%s)", type(exc).__name__)
+        if batch_dids and new_subs and callable(add_sub):
+            if self.client.connected:
+                try:
+                    await self.client.subscribe_many(new_subs)
+                except Exception as exc:
+                    _LOG.debug("cloud mqtt: batch subscribe deferred to reconnect (%s)", type(exc).__name__)
+                else:
+                    self._watched.update(batch_dids)
+            else:
+                self._watched.update(batch_dids)
 
     async def unwatch(self, did: str) -> None:
         self._pending_watch.discard(did)
@@ -413,7 +433,7 @@ class CloudMqttTransport(Transport):
     def _state(self, did: str, msg: dict[str, Any]) -> None:
         ev = str(msg.get("event", "")).lower()
         if ev in ("online", "offline"):
-            self.bus.publish(topics.AVAILABILITY, (did, ev == "online", self.kind))
+            self.bus.publish(topics.AVAILABILITY, topics.AvailEvent(did, ev == "online", self.kind, origin=self))
 
     # ---- Transport contract: push only ----
     async def list_devices(self) -> list[DeviceInfo]:

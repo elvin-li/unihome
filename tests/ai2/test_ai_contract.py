@@ -116,10 +116,12 @@ def test_page_labels_every_risk_class_in_13_languages():
 
     from unihome.ai.catalog import RISK_CLASSES
 
-    src = (Path(__file__).resolve().parents[2]
-           / "custom_components/unihome/frontend/ai-i18n.js").read_text(encoding="utf-8")
+    import re
+
+    fe = Path(__file__).resolve().parents[2] / "custom_components/unihome/frontend"
+    src = "\n".join(p.read_text(encoding="utf-8") for p in sorted(fe.glob("ai-i18n*.js")))
     for risk in RISK_CLASSES:
-        assert src.count(f"risk_{risk}:") == 13, risk
+        assert len(re.findall(rf"""["']?risk_{re.escape(risk)}["']?:""", src)) == 13, risk
 
 
 @pytest.mark.parametrize("cmd,payload", [

@@ -502,8 +502,7 @@ async def test_start_persistent_uses_aioesphomeapi_reconnect_logic_when_availabl
         raise OSError("list failed")
 
     rt.client.list_entities_services = bad_list
-    with pytest.raises(OSError):
-        await kw["on_connect"]()
+    await kw["on_connect"]()
     assert rt.last_error == "list failed" and rt.connected is False
 
 
@@ -587,6 +586,36 @@ async def test_populate_runtime_failure_is_visible_to_callers_and_close_cancels_
     await started.wait()
     await mgr.async_close()
     assert mgr._bg_tasks == set()
+
+
+async def test_on_connect_populate_error_records_state_and_disconnects() -> None:
+    class FailingPopulateClient(FakeClient):
+        async def list_entities_services(self) -> tuple[list[Any], list[Any]]:
+            raise ConnectionResetError(54, "Connection reset by peer")
+
+    client = FailingPopulateClient()
+    events: list[bool] = []
+    mgr = EspHomeManager(
+        client_factory=lambda s: client,
+        persistent=True,
+        reconnect_retry_s=0.05,
+    )
+    mgr.add_node_listener(lambda nid, ok: events.append(ok))
+    mgr.set_specs([_spec("n1", host="192.0.2.10")])
+    await mgr.start_persistent()
+    try:
+        for _ in range(30):
+            snap = mgr.snapshot_node("n1")
+            if client.disconnects >= 1 and snap.get("last_error"):
+                break
+            await asyncio.sleep(0.02)
+        snap = mgr.snapshot_node("n1")
+        assert snap["connected"] is False
+        assert "Connection reset by peer" in snap["last_error"]
+        assert client.disconnects >= 1
+        assert events and events[-1] is False
+    finally:
+        await mgr.async_close()
 
 
 def test_merge_specs_fills_gaps_from_yaml_and_skips_junk() -> None:

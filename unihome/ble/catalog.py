@@ -51,14 +51,17 @@ ATTR_KEYS: dict[str, str] = {
     "rssi": "rssi",
     "power": "switch",
     "sleep": "sleep",
+    "co2": "co2",
+    "occupancy_close_range": "occupancy_close_range",
+    "door_left_open": "door_left_open",
 }
 # upstream convention is "on = unlocked"; the virtual spec says "locked"
 INVERTED = {"lock"}
 BINARY_KEYS = {"moisture_leak", "smoke", "gas", "bright", "door_open", "locked", "motion",
-               "switch", "sleep", "armed"}
+               "switch", "sleep", "armed", "occupancy_close_range", "door_left_open"}
 BINARY_CLASS = {"moisture_leak": "moisture", "smoke": "smoke", "gas": "gas", "bright": "light",
                 "door_open": "door", "locked": "lock", "motion": "motion", "switch": "power",
-                "sleep": None}
+                "sleep": None, "occupancy_close_range": "occupancy", "door_left_open": "problem"}
 SENSOR_ATTR = {"soil_moisture": "moisture", "consumable": "supply", "no_motion_seconds": "idle_time"}
 
 
@@ -99,8 +102,37 @@ def mesh_models(*, groups: bool = True) -> Iterator[_cat.ModelInfo]:
 
 # ------------------------------------------------------------------ decoding
 
-def _convs_for(prof: _cat.Profile, eid: int) -> list[_cat.Conv]:
-    return [c for c in prof.spec if c.mi == eid]
+_EID_INDEX_CACHE: dict[int, tuple[_cat.Profile, dict[int, tuple[_cat.Conv, ...]]]] = {}
+_BYTES_SAFE_CONVS = frozenset({
+    "BLEMathConv",
+    "BLEFloatConv",
+    "BLETempHumi",
+    "BLEToothbrush",
+    "BLEKettle",
+    "BLEDoor",
+    "BLEFinger",
+    "BLELock",
+    "BLELockAction",
+    "BLELockError",
+    "BLELockDoorbell",
+})
+
+
+def _convs_for(prof: _cat.Profile, eid: int) -> tuple[_cat.Conv, ...]:
+    pid = id(prof)
+    cached = _EID_INDEX_CACHE.get(pid)
+    if cached is None or cached[0] is not prof:
+        idx: dict[int, list[_cat.Conv]] = {}
+        for c in prof.spec:
+            if isinstance(c.mi, int) and not isinstance(c.mi, bool):
+                idx.setdefault(c.mi, []).append(c)
+        by_eid = {k: tuple(v) for k, v in idx.items()}
+        if len(_EID_INDEX_CACHE) >= 1024:
+            _EID_INDEX_CACHE.pop(next(iter(_EID_INDEX_CACHE)))
+        _EID_INDEX_CACHE[pid] = (prof, by_eid)
+    else:
+        by_eid = cached[1]
+    return by_eid.get(eid, ())
 
 
 def decode_for_model(model: str | int | None, eid: int, data: bytes) -> list[Reading] | None:
@@ -113,19 +145,23 @@ def decode_for_model(model: str | int | None, eid: int, data: bytes) -> list[Rea
         return None
     out: list[Reading] = []
     seen: set[str] = set()
-    hexdata = data.hex()
+    hexdata: str | None = None
     for conv in convs:
         if conv.conv == "BLEBattery2691":
-            if len(hexdata) >= 2:
-                try:
-                    bat = int(hexdata[:2], 16)
-                except ValueError:
-                    continue
+            if data:
+                bat = data[0]
                 if 0 <= bat <= 100 and "battery" not in seen:
                     seen.add("battery")
                     out.append(Reading("battery", bat, "prop"))
             continue
-        attrs = _sem.decode(conv, hexdata)
+        if conv.conv == "BLEByteConv":
+            attrs = {conv.attr: data[0]} if data else {}
+        elif conv.conv in _BYTES_SAFE_CONVS:
+            attrs = _sem.decode(conv, data)
+        else:
+            if hexdata is None:
+                hexdata = data.hex()
+            attrs = _sem.decode(conv, hexdata)
         action = attrs.pop("action", None)
         if action is not None:
             out.append(Reading("action", {"action": str(action)}, "event"))

@@ -43,9 +43,6 @@ class HubHttp:
         except (aiohttp.ClientError, OSError, TimeoutError) as exc:
             _LOG.debug("hubhttp GET %s failed: %s", path, type(exc).__name__)
             return None
-        except Exception as exc:  # noqa: BLE001 - asyncio.TimeoutError on <3.11 variants
-            _LOG.debug("hubhttp GET %s failed: %s", path, type(exc).__name__)
-            return None
         if len(raw) > MAX_BODY:
             return None
         return loads_object(raw, lossy=False)

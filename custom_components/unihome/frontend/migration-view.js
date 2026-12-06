@@ -1,5 +1,5 @@
 // Lazy-loaded migration and rollback assistant view.
-import { busyCall, esc as _esc, isZhLang, lazyDraft, swRow } from "./view-utils.js";
+import { busyCall, esc as _esc, isZhLang, lazyDraft, pickLocale, swRow } from "./view-utils.js";
 
 const SOURCES = [
   "xiaomi_home",
@@ -105,9 +105,7 @@ const L = {
   },
 };
 
-function loc(lang) {
-  return isZhLang(lang) ? L.zh : L.en;
-}
+const loc = (lang) => pickLocale(L, lang);
 
 function boolOpt(draft, key, fallback) {
   return draft && draft[key] !== undefined ? !!draft[key] : fallback;

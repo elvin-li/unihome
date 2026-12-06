@@ -120,6 +120,18 @@ class Conv:
         return parse_mi(self.mi)
 
 
+_CUBE_MAIN_RES = "13.1.85"
+_CUBE_ROTATE_RES = "0.3.85"
+
+
+def _conv_effective_mi(conv: Conv) -> Any:
+    if conv.mi is None and conv.conv == "ZLumiCubeMain":
+        return _CUBE_MAIN_RES
+    if conv.mi is None and conv.conv == "ZLumiCubeRotate":
+        return _CUBE_ROTATE_RES
+    return conv.mi
+
+
 @dataclass(frozen=True, slots=True)
 class Profile:
     """One upstream entry: models that share one converter list."""
@@ -130,9 +142,20 @@ class Profile:
     ttl: str | None = None
     support: int | None = None
     default: str | None = None   # fallback profile for a whole kind ("zigbee", "mesh")
+    _by_mi: dict[Any, tuple[Conv, ...]] = field(init=False, repr=False, hash=False, compare=False)
+
+    def __post_init__(self) -> None:
+        idx: dict[Any, list[Conv]] = {}
+        for c in self.spec:
+            mi = _conv_effective_mi(c)
+            if isinstance(mi, (str, int, bytes, tuple)):
+                idx.setdefault(mi, []).append(c)
+        object.__setattr__(self, "_by_mi", {k: tuple(v) for k, v in idx.items()})
 
     def by_mi(self, mi: Any) -> list[Conv]:
-        return [c for c in self.spec if c.mi == mi]
+        if isinstance(mi, (str, int, bytes, tuple)):
+            return list(self._by_mi.get(mi, ()))
+        return []
 
 
 def _plain(v: Any) -> Any:
@@ -186,6 +209,47 @@ def _supplemental_entries() -> list[dict[str, Any]]:
                 {"conv": "BLEByteConv", "attr": "supply", "domain": "sensor", "mi": 4115},
                 {"conv": "BLEToothbrush", "attr": "toothbrush", "domain": None, "mi": 16},
                 {"conv": "BLEToothbrush", "attr": "toothbrush", "domain": None, "mi": 12291},
+            ],
+        },
+        {
+            "section": "ble",
+            "models": [
+                {
+                    "model": 23985,
+                    "kind": "ble",
+                    "brand": "Vchon",
+                    "name": "MBS-17",
+                    "market": "MBS-17",
+                    "alias": ["vchon.sensor_ht.mbs17"],
+                },
+            ],
+            "spec": [
+                {"conv": "BLEMathConv", "attr": "temperature", "domain": "sensor", "mi": 4100,
+                 "params": {"multiply": 0.1, "round": 1, "signed": True}},
+                {"conv": "BLEMathConv", "attr": "humidity", "domain": "sensor", "mi": 4102,
+                 "params": {"multiply": 0.1}},
+                {"conv": "BLEByteConv", "attr": "battery", "domain": "sensor", "mi": 4106},
+                {"conv": "BLETempHumi", "attr": "th", "domain": None, "mi": 4109},
+            ],
+        },
+        {
+            "section": "ble",
+            "models": [
+                {
+                    "model": "yeeloc.etool.m09",
+                    "kind": "ble",
+                    "brand": "Yeelock",
+                    "name": "Drawer Cabinet Switch Pro",
+                    "market": "yeeloc.etool.m09",
+                    "alias": [],
+                },
+            ],
+            "spec": [
+                {"conv": "BaseConv", "attr": "action", "domain": "sensor", "mi": None, "entity": {"enabled": False}},
+                {"conv": "BLELock", "attr": "lock", "domain": None, "mi": 11},
+                {"conv": "BLEByteConv", "attr": "battery", "domain": "sensor", "mi": 4106},
+                {"conv": "BLEMapConv", "attr": "lock", "domain": "binary_sensor", "mi": 4110,
+                 "params": {"map": {"00": True, "01": False}}},
             ],
         },
         {

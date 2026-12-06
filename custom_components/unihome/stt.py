@@ -3,34 +3,23 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterable
-from typing import Any
 
 from homeassistant.components import stt
-from homeassistant.core import HomeAssistant
 
 from unihome.ai.speech import MAX_STT_BYTES, SUPPORTED_LANGUAGES as _SUPPORTED_LANGUAGES
 
-from .const import DOMAIN
+from .ai.entity_base import _UniHomeAiEntityMixin, make_setup_entry
 
 _LOG = logging.getLogger(__name__)
 
 SUPPORTED_LANGUAGES: list[str] = list(_SUPPORTED_LANGUAGES)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: Any, async_add_entities: Any) -> None:
-    async_add_entities([UniHomeSttEntity(entry)])
-
-
-class UniHomeSttEntity(stt.SpeechToTextEntity):
+class UniHomeSttEntity(_UniHomeAiEntityMixin, stt.SpeechToTextEntity):
     """OpenAI-compatible STT entity backed by :class:`unihome.ai.speech.SttClient`."""
 
-    _attr_has_entity_name = False
     _attr_name = "UniHome STT"
-    _attr_should_poll = False
-
-    def __init__(self, entry: Any) -> None:
-        self._entry = entry
-        self._attr_unique_id = f"{getattr(entry, 'entry_id', DOMAIN)}_ai_stt"
+    _unique_suffix = "_ai_stt"
 
     @property
     def supported_languages(self) -> list[str]:
@@ -67,8 +56,7 @@ class UniHomeSttEntity(stt.SpeechToTextEntity):
         metadata: stt.SpeechMetadata,
         stream: AsyncIterable[bytes],
     ) -> stt.SpeechResult:
-        rt = getattr(self._entry, "runtime_data", None)
-        ai = getattr(rt, "ai", None) if rt is not None else None
+        ai = self._ai()
         if ai is None or not ai.enabled or not ai.stt_cfg.enabled:
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
         buf = bytearray()
@@ -96,3 +84,6 @@ class UniHomeSttEntity(stt.SpeechToTextEntity):
         if not text:
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
         return stt.SpeechResult(text, stt.SpeechResultState.SUCCESS)
+
+
+async_setup_entry = make_setup_entry(UniHomeSttEntity)

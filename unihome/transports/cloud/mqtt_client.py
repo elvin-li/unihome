@@ -48,7 +48,7 @@ def encode_connect(client_id: str, username: str | None, password: str | None,
 
 def encode_publish(topic: str, payload: bytes, qos: int, retain: bool, pid: int | None,
                    dup: bool = False, *, version: int = 4) -> bytes:
-    # a QoS 1/2 publish without an id is a caller error (struct.error), as it always was
+    # a QoS 1/2 publish without an id raises struct.error as a caller error
     return _n.build_publish(topic, payload, qos, pid if qos else 0, retain, dup=dup, version=version)
 
 

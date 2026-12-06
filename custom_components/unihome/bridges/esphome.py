@@ -8,6 +8,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Mapping
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -284,6 +285,51 @@ def _esp_model_enum(cls_name: str, code: int) -> Any:
     except Exception:
         pass
     return code
+
+
+def _map_esp_modes(raw_modes: Any, table: Mapping[int, str]) -> list[str]:
+    """Decode ESPHome enum/int mode items using *table* with lowercase name fallback."""
+    return [
+        table.get(_esp_int(m)) or str(getattr(m, "name", m) or "").lower()
+        for m in (raw_modes or ())
+    ]
+
+
+def _collect_esp_modes(
+    info: Any,
+    builtin_attr: str,
+    custom_attr: str,
+    table: Mapping[int, str],
+) -> tuple[set[str], list[str], list[str]]:
+    """Return ``(builtin_set, custom_list, combined_unique_list)`` for climate mode fields."""
+    builtin = _map_esp_modes(getattr(info, builtin_attr, None), table)
+    custom = [str(m) for m in (getattr(info, custom_attr, None) or ()) if str(m)]
+    combined = list(dict.fromkeys([*(m for m in builtin if m), *custom]))
+    return {s for s in builtin if s}, custom, combined
+
+
+def _apply_esp_temp_range(
+    entity: Any,
+    info: Any,
+    *,
+    min_attr: str,
+    max_attr: str,
+    step_attr: str,
+    prec_attr: str | None = None,
+) -> None:
+    """Apply finite min/max temperature bounds, step, and optional display precision."""
+    min_t = _finite_float(getattr(info, min_attr, None))
+    max_t = _finite_float(getattr(info, max_attr, None))
+    step_t = _finite_float(getattr(info, step_attr, None))
+    if min_t is not None and max_t is not None and max_t > min_t:
+        entity._attr_min_temp = min_t
+        entity._attr_max_temp = max_t
+    if step_t is not None and step_t > 0:
+        entity._attr_target_temperature_step = step_t
+    if prec_attr:
+        prec_t = _finite_float(getattr(info, prec_attr, None))
+        if prec_t is not None and prec_t > 0:
+            entity._attr_precision = prec_t
 
 
 class _UniHomeEspEntity(Entity):
@@ -627,18 +673,14 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
         raw_unit = str(getattr(getattr(info, "temperature_unit", None), "name", getattr(info, "temperature_unit", "")) or "")
         unit = UnitOfTemperature.FAHRENHEIT if "FAHRENHEIT" in raw_unit.upper() or raw_unit == "1" else UnitOfTemperature.CELSIUS
         set_temperature_unit(self, ClimateEntity, unit)
-
-        min_t = _finite_float(getattr(info, "visual_min_temperature", None))
-        max_t = _finite_float(getattr(info, "visual_max_temperature", None))
-        step_t = _finite_float(getattr(info, "visual_target_temperature_step", None))
-        prec_t = _finite_float(getattr(info, "visual_current_temperature_step", None))
-        if min_t is not None and max_t is not None and max_t > min_t:
-            self._attr_min_temp = min_t
-            self._attr_max_temp = max_t
-        if step_t is not None and step_t > 0:
-            self._attr_target_temperature_step = step_t
-        if prec_t is not None and prec_t > 0:
-            self._attr_precision = prec_t
+        _apply_esp_temp_range(
+            self,
+            info,
+            min_attr="visual_min_temperature",
+            max_attr="visual_max_temperature",
+            step_attr="visual_target_temperature_step",
+            prec_attr="visual_current_temperature_step",
+        )
 
         modes: list[HVACMode] = []
         for raw_m in getattr(info, "supported_modes", None) or ():
@@ -651,32 +693,17 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
             modes = [HVACMode.OFF, HVACMode.HEAT]
         self._attr_hvac_modes = modes
 
-        fan_builtin = [
-            _FAN_MODE_INT_TO_STR.get(_esp_int(m)) or str(getattr(m, "name", m) or "").lower()
-            for m in (getattr(info, "supported_fan_modes", None) or ())
-        ]
-        self._builtin_fan_modes = {s for s in fan_builtin if s}
-        self._custom_fan_modes = [
-            str(m) for m in (getattr(info, "supported_custom_fan_modes", None) or ()) if str(m)
-        ]
-        all_fans = list(dict.fromkeys([*(m for m in fan_builtin if m), *self._custom_fan_modes]))
+        self._builtin_fan_modes, self._custom_fan_modes, all_fans = _collect_esp_modes(
+            info, "supported_fan_modes", "supported_custom_fan_modes", _FAN_MODE_INT_TO_STR
+        )
         self._attr_fan_modes = all_fans or None
 
-        swing_list = [
-            _SWING_MODE_INT_TO_STR.get(_esp_int(m)) or str(getattr(m, "name", m) or "").lower()
-            for m in (getattr(info, "supported_swing_modes", None) or ())
-        ]
+        swing_list = _map_esp_modes(getattr(info, "supported_swing_modes", None), _SWING_MODE_INT_TO_STR)
         self._attr_swing_modes = list(dict.fromkeys(s for s in swing_list if s)) or None
 
-        preset_builtin = [
-            _PRESET_INT_TO_STR.get(_esp_int(p)) or str(getattr(p, "name", p) or "").lower()
-            for p in (getattr(info, "supported_presets", None) or ())
-        ]
-        self._builtin_presets = {s for s in preset_builtin if s}
-        self._custom_presets = [
-            str(p) for p in (getattr(info, "supported_custom_presets", None) or ()) if str(p)
-        ]
-        all_presets = list(dict.fromkeys([*(p for p in preset_builtin if p), *self._custom_presets]))
+        self._builtin_presets, self._custom_presets, all_presets = _collect_esp_modes(
+            info, "supported_presets", "supported_custom_presets", _PRESET_INT_TO_STR
+        )
         self._attr_preset_modes = all_presets or None
 
         min_h = _finite_float(getattr(info, "visual_min_humidity", None))
@@ -698,9 +725,9 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
         if all_presets:
             feat |= ClimateEntityFeature.PRESET_MODE
         if HVACMode.OFF in modes:
-            feat |= getattr(ClimateEntityFeature, "TURN_OFF", 0)
+            feat |= ClimateEntityFeature.TURN_OFF
         if any(m != HVACMode.OFF for m in modes):
-            feat |= getattr(ClimateEntityFeature, "TURN_ON", 0)
+            feat |= ClimateEntityFeature.TURN_ON
         self._attr_supported_features = feat
 
     @property
@@ -864,7 +891,7 @@ class UniHomeEspCover(_UniHomeEspEntity, CoverEntity):
         if getattr(info, "supports_stop", True):
             feat |= CoverEntityFeature.STOP
         if getattr(info, "supports_tilt", False):
-            feat |= getattr(CoverEntityFeature, "SET_TILT_POSITION", 0)
+            feat |= CoverEntityFeature.SET_TILT_POSITION
         self._attr_supported_features = feat
 
     @property
@@ -1092,23 +1119,20 @@ class UniHomeEspWaterHeater(_UniHomeEspEntity, WaterHeaterEntity):
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
         set_temperature_unit(self, WaterHeaterEntity, UnitOfTemperature.CELSIUS)
-        min_t = _finite_float(getattr(info, "min_temperature", None))
-        max_t = _finite_float(getattr(info, "max_temperature", None))
-        step_t = _finite_float(getattr(info, "target_temperature_step", None))
-        if min_t is not None and max_t is not None and max_t > min_t:
-            self._attr_min_temp = min_t
-            self._attr_max_temp = max_t
-        if step_t is not None and step_t > 0:
-            self._attr_target_temperature_step = step_t
-        modes = [
-            _WH_MODE_INT_TO_STR.get(_esp_int(m)) or str(getattr(m, "name", m) or "").lower()
-            for m in (getattr(info, "supported_modes", None) or ())
-        ]
+        _apply_esp_temp_range(
+            self,
+            info,
+            min_attr="min_temperature",
+            max_attr="max_temperature",
+            step_attr="target_temperature_step",
+        )
+        modes = _map_esp_modes(getattr(info, "supported_modes", None), _WH_MODE_INT_TO_STR)
         self._attr_operation_list = list(dict.fromkeys(m for m in modes if m)) or [STATE_OFF, "eco"]
-        feat = WaterHeaterEntityFeature.TARGET_TEMPERATURE | WaterHeaterEntityFeature.OPERATION_MODE
-        if getattr(WaterHeaterEntityFeature, "ON_OFF", 0):
-            feat |= WaterHeaterEntityFeature.ON_OFF
-        self._attr_supported_features = feat
+        self._attr_supported_features = (
+            WaterHeaterEntityFeature.TARGET_TEMPERATURE
+            | WaterHeaterEntityFeature.OPERATION_MODE
+            | WaterHeaterEntityFeature.ON_OFF
+        )
 
     @property
     def native_current_temperature(self) -> float | None:
@@ -1255,12 +1279,7 @@ def _clean_hex_mac(raw: str) -> str:
     return h if len(h) == 12 else ""
 
 
-def _norm_host(raw: Any) -> str:
-    return _util.norm_host(raw)
-
-
-def _entry_name_variants(*raws: Any) -> set[str]:
-    return _util.name_variants(*raws, sep="_", include_compact=True)
+_entry_name_variants = partial(_util.name_variants, sep="_", include_compact=True)
 
 
 def _entry_state_str(entry: Any) -> str:
@@ -1471,11 +1490,13 @@ def _official_entry_matches(
 ) -> bool:
     """Return True when an official HA ``esphome`` entry matches by host, MAC, or name variants."""
     edata = getattr(entry, "data", None) or {}
-    ehost = _norm_host(edata.get("host") if isinstance(edata, Mapping) else "")
+    ehost = _util.norm_host(edata.get("host") if isinstance(edata, Mapping) else "")
     euid_hex = _clean_hex_mac(str(getattr(entry, "unique_id", "") or ""))
-    ename_variants = _entry_name_variants(
+    ename_variants = _util.name_variants(
         edata.get("device_name") if isinstance(edata, Mapping) else "",
         getattr(entry, "title", ""),
+        sep="_",
+        include_compact=True,
     )
     return (
         bool(spec_host and ehost and ehost == spec_host)
@@ -1660,12 +1681,14 @@ def _collect_official_esphome_entries(
     extra_names: tuple[Any, ...] = (),
 ) -> list[Any]:
     ha_entry_id = str(getattr(spec, "ha_entry_id", "") or "").strip() if spec is not None else ""
-    spec_host = _norm_host(getattr(spec, "host", "")) if spec is not None else ""
-    spec_names = _entry_name_variants(
+    spec_host = _util.norm_host(getattr(spec, "host", "")) if spec is not None else ""
+    spec_names = _util.name_variants(
         getattr(spec, "node_id", "") if spec is not None else "",
         getattr(spec, "name", "") if spec is not None else "",
         getattr(spec, "friendly_name", "") if spec is not None else "",
         *extra_names,
+        sep="_",
+        include_compact=True,
     )
     hex_mac = _clean_hex_mac(mac)
     active_official_cids = _active_official_esphome_cids(hass) if disabled_only else set()
@@ -1773,11 +1796,13 @@ class EspHomeHaBridge:
                 continue
             dinfo = self._manager.device_info(node_id)
             spec_hex = _clean_hex_mac(spec.mac or str(dinfo.get("mac_address") or ""))
-            spec_host = _norm_host(getattr(spec, "host", ""))
-            spec_names = _entry_name_variants(
+            spec_host = _util.norm_host(getattr(spec, "host", ""))
+            spec_names = _util.name_variants(
                 node_id,
                 getattr(spec, "name", ""),
                 getattr(spec, "friendly_name", ""),
+                sep="_",
+                include_compact=True,
             )
             matched = (
                 str(getattr(spec, "ha_entry_id", "") or "").strip() == eid
@@ -1872,16 +1897,18 @@ class EspHomeHaBridge:
         entries_fn = getattr(ce, "async_entries", None) if ce is not None else None
         if not callable(entries_fn):
             return None
-        spec_host = _norm_host(getattr(spec, "host", ""))
+        spec_host = _util.norm_host(getattr(spec, "host", ""))
         spec_hex = _clean_hex_mac(
             (getattr(spec, "mac", "") or "") or str((dinfo or {}).get("mac_address") or "")
         )
-        spec_names = _entry_name_variants(
+        spec_names = _util.name_variants(
             getattr(spec, "node_id", ""),
             getattr(spec, "name", ""),
             getattr(spec, "friendly_name", ""),
             (dinfo or {}).get("name", ""),
             (dinfo or {}).get("friendly_name", ""),
+            sep="_",
+            include_compact=True,
         )
         try:
             esp_entries = entries_fn("esphome") or ()

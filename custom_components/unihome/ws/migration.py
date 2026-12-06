@@ -8,12 +8,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
 from .._util import run_blocking as _run_blocking
 from .._util import update_entry_options
-from .common import _fail, _need_rt
+from .common import _fail, make_ws_cmd
 
 _APPLY_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
 _FALLBACK_APPLY_LOCKS: dict[int, asyncio.Lock] = {}
@@ -59,16 +58,11 @@ async def _answer(
     connection.send_result(msg["id"], res)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/migration_scan",
+@make_ws_cmd("unihome/migration_scan", {
     vol.Optional("sources"): vol.Any(None, [str]),
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_migration_scan(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_migration_scan(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Scan existing Xiaomi/Aqara integrations and build a UniHome migration plan."""
-    if _need_rt(hass, connection, msg) is None:
-        return
     from ..migration import MigrationError, async_scan_migration
 
     await _answer(
@@ -77,31 +71,22 @@ async def ws_migration_scan(hass: HomeAssistant, connection: Any, msg: dict) -> 
     )
 
 
-@websocket_api.websocket_command({vol.Required("type"): "unihome/migration_backups"})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_migration_backups(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/migration_backups", pass_rt=True)
+async def ws_migration_backups(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """List SHA-256 verified migration backups."""
-    if _need_rt(hass, connection, msg) is None:
-        return
     from ..migration import async_list_backups
 
     res = await async_list_backups(hass)
     connection.send_result(msg["id"], res)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/migration_backup",
+@make_ws_cmd("unihome/migration_backup", {
     vol.Optional("plan"): vol.Any(None, dict),
     vol.Optional("tag"): vol.Any(None, str),
     vol.Optional("sources"): vol.Any(None, [str]),
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_migration_backup(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_migration_backup(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Create and persist a SHA-256 verified migration snapshot."""
-    if _need_rt(hass, connection, msg) is None:
-        return
     from ..migration import MigrationError, async_create_backup, async_scan_migration
 
     async def _work() -> Any:
@@ -113,8 +98,7 @@ async def ws_migration_backup(hass: HomeAssistant, connection: Any, msg: dict) -
     await _answer(connection, msg, _work, ((MigrationError, "invalid_args"),))
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/migration_apply",
+@make_ws_cmd("unihome/migration_apply", {
     vol.Optional("plan"): vol.Any(None, dict),
     vol.Optional("sources"): vol.Any(None, [str]),
     vol.Optional("backup", default=True): bool,
@@ -124,14 +108,9 @@ async def ws_migration_backup(hass: HomeAssistant, connection: Any, msg: dict) -
     vol.Optional("disable_source_entries", default=False): bool,
     vol.Optional("dry_run", default=False): bool,
     vol.Optional("tag"): vol.Any(None, str),
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+}, pass_rt=True)
+async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Preview (dry_run) or apply lossless UniHome migration takeover."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from ..migration import MigrationError, MigrationStalePlanError, async_apply_migration, async_scan_migration
 
     async def _work() -> Any:
@@ -183,16 +162,9 @@ async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict) ->
     )
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/migration_restore",
-    vol.Required("backup_id"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_migration_restore(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/migration_restore", {vol.Required("backup_id"): str}, pass_rt=True)
+async def ws_migration_restore(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Losslessly restore registries and config entries from a verified backup."""
-    if _need_rt(hass, connection, msg) is None:
-        return
     from ..migration import MigrationError, async_restore_backup
 
     await _answer(
@@ -201,16 +173,9 @@ async def ws_migration_restore(hass: HomeAssistant, connection: Any, msg: dict) 
     )
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/migration_export",
-    vol.Required("backup_id"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_migration_export(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/migration_export", {vol.Required("backup_id"): str}, pass_rt=True)
+async def ws_migration_export(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Verify and return the JSON payload of a stored migration backup."""
-    if _need_rt(hass, connection, msg) is None:
-        return
     from ..migration import MigrationError, export_backup
 
     await _answer(
@@ -219,16 +184,9 @@ async def ws_migration_export(hass: HomeAssistant, connection: Any, msg: dict) -
     )
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/migration_delete",
-    vol.Required("backup_id"): str,
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_migration_delete(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/migration_delete", {vol.Required("backup_id"): str}, pass_rt=True)
+async def ws_migration_delete(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Delete a migration backup file."""
-    if _need_rt(hass, connection, msg) is None:
-        return
     from ..migration import MigrationError, delete_backup
 
     async def _work() -> dict[str, Any]:
@@ -238,16 +196,9 @@ async def ws_migration_delete(hass: HomeAssistant, connection: Any, msg: dict) -
     await _answer(connection, msg, _work, ((MigrationError, "invalid_args"),), catch_all=False)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "unihome/migration_import",
-    vol.Required("data"): vol.Any(str, dict),
-})
-@websocket_api.require_admin
-@websocket_api.async_response
-async def ws_migration_import(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/migration_import", {vol.Required("data"): vol.Any(str, dict)}, pass_rt=True)
+async def ws_migration_import(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Verify SHA-256 and store an uploaded migration backup JSON payload."""
-    if _need_rt(hass, connection, msg) is None:
-        return
     from ..migration import MigrationError, import_backup
 
     raw = msg["data"]
