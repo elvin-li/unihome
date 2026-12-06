@@ -5,6 +5,57 @@ export { esc };
 
 export const isZhLang = (lang) => !!(lang && String(lang).toLowerCase().startsWith("zh"));
 
+export function pickLocale(table, lang) {
+  const l = String(lang || "").trim();
+  return (l && (table[l] || table[l.toLowerCase()] || table[l.toLowerCase().split(/[-_]/)[0]])) || table.en;
+}
+
+export const fmtMs = (v) => (v == null || isNaN(v) ? "–" : v < 10 ? Number(v).toFixed(1) : Math.round(v));
+
+export const COMMON_STATE_ZH = {
+  on: "开启",
+  off: "关闭",
+  open: "打开",
+  closed: "关闭",
+  opening: "正在打开",
+  closing: "正在关闭",
+  unknown: "未知",
+  unavailable: "不可用",
+  idle: "空闲",
+  standby: "待机",
+  playing: "播放中",
+  paused: "已暂停",
+  cleaning: "清扫中",
+  docked: "回充待命",
+  returning: "返回充电座",
+  error: "异常",
+  charging: "充电中",
+  full: "已充满",
+  otaing: "固件升级中",
+  updating: "更新中",
+  busy: "忙碌",
+  ready: "就绪",
+  normal: "正常",
+  none: "无",
+  home: "在家",
+  not_home: "离家",
+  online: "在线",
+  offline: "离线",
+  streaming: "推流中",
+  recording: "录像中",
+  locked: "已上锁",
+  unlocked: "已解锁",
+  disarmed: "已撤防",
+  armed_home: "在家布防",
+  armed_away: "离家布防",
+  armed_night: "夜间布防",
+  armed_vacation: "度假布防",
+  armed_custom_bypass: "自定义布防",
+  arming: "布防倒计时",
+  pending: "触发缓冲",
+  triggered: "告警触发中",
+};
+
 export async function busyCall(panel, key, fn) {
   if (panel._busy?.has(key)) return undefined;
   panel._busy?.add(key);
