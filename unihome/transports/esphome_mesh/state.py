@@ -1,0 +1,349 @@
+"""Persisted Mesh state: SEQ/IV tracking, learned rules, 0x7E88 RPL isolation & +64 stride."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import secrets
+import stat
+import tempfile
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from unihome.ble.mibeacon import normalize_mac
+
+CONTROLLER_RPL_DEFAULT = 0x7E88
+STARTUP_SEQ_STRIDE = 64
+SEQ_PERSIST_STEP = 32
+_MAX_STATE_BYTES = 256 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class MeshRule:
+    """One MIoT-Spec property to Mesh opcode mapping rule."""
+
+    siid: int
+    piid: int
+    fmt: str = "bool"
+    index: int = 0
+    notify: str = "C5"
+
+
+@dataclass(slots=True)
+class MeshDeviceSpec:
+    """Persisted metadata and learned rules for one Mesh node."""
+
+    did: str
+    mac: str = ""
+    pri_address: int = 0
+    ele_num: int = 1
+    pdid: int = 0
+    model: str = ""
+    category: str = "switch"
+    proto: str = "auto"
+    learned_proto: str = ""
+    dev_key: bytes | None = field(default=None, repr=False)
+    learned_rules: dict[tuple[int, int], MeshRule] = field(default_factory=dict)
+    formats: dict[tuple[int, int], str] = field(default_factory=dict)
+
+
+def _read_json_capped(path: Path) -> dict[str, Any] | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        raw = os.read(fd, _MAX_STATE_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    if not raw or len(raw) > _MAX_STATE_BYTES:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _atomic_write_0600(path: Path, payload: dict[str, Any]) -> None:
+    if path.is_symlink():
+        raise OSError(f"refusing to write symlink: {path.name}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=str(path.parent))
+    fd_owned = True
+    try:
+        os.fchmod(fd, 0o600)
+        fd_owned = False
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if fd_owned:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+class MeshStateStore:
+    """Thread-safe persistent Mesh state with ``0x7E88`` RPL isolation and ``+64`` startup stride."""
+
+    def __init__(
+        self,
+        path: str | Path | None = None,
+        *,
+        net_key: bytes = b"",
+        app_key: bytes = b"",
+        iv_index: int = 0,
+        unicast_address: int = CONTROLLER_RPL_DEFAULT,
+        seq: int = 1,
+        devices: dict[str, MeshDeviceSpec] | None = None,
+    ) -> None:
+        self.path = Path(path) if path is not None else None
+        self._lock = threading.RLock()
+        self.net_key = bytes(net_key)
+        self.app_key = bytes(app_key)
+        self.iv_index = max(0, int(iv_index)) & 0xFFFFFFFF
+        self.iv_update_in_progress = False
+        self.unicast_address = int(unicast_address) & 0x7FFF or CONTROLLER_RPL_DEFAULT
+        self.seq = max(1, int(seq) & 0xFFFFFF)
+        self.devices: dict[str, MeshDeviceSpec] = dict(devices or {})
+        self._tid = 1
+        self._persisted_seq = self.seq
+        self._persisted_iv = self.iv_index
+        if self.path is not None and self.path.exists():
+            self.load()
+
+    @property
+    def keys_ready(self) -> bool:
+        return len(self.net_key) == 16 and len(self.app_key) == 16
+
+    @property
+    def tx_iv_index(self) -> int:
+        if self.iv_update_in_progress and self.iv_index > 0:
+            return self.iv_index - 1
+        return self.iv_index
+
+    def _used_unicast_locked(self, extra_used: set[int] | None = None) -> set[int]:
+        used = set(extra_used or ())
+        for dev in self.devices.values():
+            if 1 <= dev.pri_address <= 0x7FFF:
+                span = max(1, min(16, dev.ele_num))
+                used.update(range(dev.pri_address, min(0x8000, dev.pri_address + span)))
+        return used
+
+    def ensure_rpl_isolation(self, *, extra_used: set[int] | None = None) -> int:
+        """Rotate controller address away from ``0x0001`` or colliding addresses onto ``0x7E88``."""
+        with self._lock:
+            used = self._used_unicast_locked(extra_used)
+            cur = self.unicast_address
+            if cur != 1 and cur not in used and 1 <= cur <= 0x7FFF:
+                return cur
+            avoid = used | {cur, 1}
+            if CONTROLLER_RPL_DEFAULT not in avoid:
+                chosen = CONTROLLER_RPL_DEFAULT
+            else:
+                chosen = 0
+                for _ in range(32):
+                    cand = 0x7E00 + secrets.randbelow(0xEF)
+                    if cand not in avoid:
+                        chosen = cand
+                        break
+                if chosen == 0:
+                    for cand in range(0x7E00, 0x7EFF):
+                        if cand not in avoid:
+                            chosen = cand
+                            break
+                if chosen == 0:
+                    chosen = 0x7EFE
+            self.unicast_address = chosen
+            self.seq = 1
+            self.save()
+            return chosen
+
+    def apply_startup_stride(self, stride: int = STARTUP_SEQ_STRIDE) -> int:
+        """Advance SEQ by ``+stride`` at startup so unclean restarts never trigger node RPL drops."""
+        with self._lock:
+            if not self.keys_ready:
+                return self.seq
+            step = max(1, int(stride))
+            bumped = (self.seq + step) & 0xFFFFFF
+            if bumped == 0:
+                bumped = 1
+            self.seq = bumped
+            self.save()
+            return bumped
+
+    def next_seq(self, count: int = 1) -> int:
+        """Allocate *count* contiguous 24-bit SEQ numbers and persist periodically."""
+        with self._lock:
+            n = max(1, int(count))
+            val = self.seq & 0xFFFFFF
+            if val == 0:
+                val = 1
+            if val + n > 0xFFFFFF:
+                val = max(1, 0xFFFFFF - n)
+            self.seq = min(0xFFFFFF, val + n)
+            if ((self.seq - self._persisted_seq) & 0xFFFFFF) >= SEQ_PERSIST_STEP or self.iv_index != self._persisted_iv:
+                self.save()
+            return val
+
+    def next_tid(self) -> int:
+        with self._lock:
+            val = self._tid & 0xFF
+            self._tid = (val + 1) & 0xFF or 1
+            return val
+
+    def update_iv_index(self, iv_index: int, *, iv_update: bool = False) -> None:
+        with self._lock:
+            new_iv = int(iv_index) & 0xFFFFFFFF
+            if new_iv < self.iv_index or new_iv > self.iv_index + 42:
+                return
+            if new_iv > self.iv_index:
+                self.iv_index = new_iv
+                self.iv_update_in_progress = iv_update
+                if not iv_update:
+                    self.seq = 1
+                self.save()
+            elif self.iv_update_in_progress and not iv_update:
+                self.iv_update_in_progress = False
+                self.seq = 1
+                self.save()
+            elif iv_update and not self.iv_update_in_progress:
+                self.iv_update_in_progress = True
+
+    def record_learned_rule(self, did: str, rule: MeshRule, *, learned_proto: str = "") -> None:
+        with self._lock:
+            dev = self.devices.get(did)
+            if dev is None:
+                return
+            changed = dev.learned_rules.get((rule.siid, rule.piid)) != rule
+            dev.learned_rules[(rule.siid, rule.piid)] = rule
+            dev.formats[(rule.siid, rule.piid)] = rule.fmt
+            if learned_proto and dev.learned_proto != learned_proto:
+                dev.learned_proto = learned_proto
+                changed = True
+            if changed:
+                self.save()
+
+    def register_device(self, spec: MeshDeviceSpec) -> None:
+        with self._lock:
+            if spec.mac:
+                with contextlib.suppress(ValueError):
+                    spec.mac = normalize_mac(spec.mac)
+            self.devices[spec.did] = spec
+
+    def device_by_address(self, addr: int) -> tuple[MeshDeviceSpec, int] | None:
+        with self._lock:
+            for dev in self.devices.values():
+                if dev.pri_address > 0:
+                    span = max(1, min(16, dev.ele_num))
+                    if dev.pri_address <= addr < dev.pri_address + span:
+                        return dev, addr - dev.pri_address
+            return None
+
+    def save(self) -> None:
+        if self.path is None:
+            return
+        with self._lock:
+            payload = {
+                "iv_index": self.iv_index,
+                "iv_update_in_progress": self.iv_update_in_progress,
+                "unicast_address": self.unicast_address,
+                "seq": self.seq,
+                "devices": [
+                    {
+                        "did": d.did,
+                        "mac": d.mac,
+                        "pri_address": d.pri_address,
+                        "ele_num": d.ele_num,
+                        "pdid": d.pdid,
+                        "model": d.model,
+                        "category": d.category,
+                        "proto": d.proto,
+                        "learned_proto": d.learned_proto,
+                        "learned_rules": [
+                            {
+                                "siid": r.siid,
+                                "piid": r.piid,
+                                "fmt": r.fmt,
+                                "index": r.index,
+                                "notify": r.notify,
+                            }
+                            for r in d.learned_rules.values()
+                        ],
+                    }
+                    for d in self.devices.values()
+                ],
+            }
+            _atomic_write_0600(self.path, payload)
+            self._persisted_seq = self.seq
+            self._persisted_iv = self.iv_index
+
+    def load(self) -> None:
+        if self.path is None:
+            return
+        doc = _read_json_capped(self.path)
+        if doc is None:
+            return
+        with self._lock:
+            if isinstance(doc.get("iv_index"), int):
+                self.iv_index = max(0, int(doc["iv_index"])) & 0xFFFFFFFF
+            if isinstance(doc.get("iv_update_in_progress"), bool):
+                self.iv_update_in_progress = bool(doc["iv_update_in_progress"])
+            if isinstance(doc.get("unicast_address"), int) and 1 <= int(doc["unicast_address"]) <= 0x7FFF:
+                self.unicast_address = int(doc["unicast_address"])
+            if isinstance(doc.get("seq"), int):
+                self.seq = max(1, int(doc["seq"]) & 0xFFFFFF)
+            for item in doc.get("devices") or ():
+                if not isinstance(item, dict) or not item.get("did"):
+                    continue
+                did = str(item["did"])
+                rules: dict[tuple[int, int], MeshRule] = {}
+                formats: dict[tuple[int, int], str] = {}
+                for raw_r in item.get("learned_rules") or ():
+                    if not isinstance(raw_r, dict):
+                        continue
+                    siid = int(raw_r.get("siid", 0))
+                    piid = int(raw_r.get("piid", 0))
+                    fmt = str(raw_r.get("fmt") or "bool")
+                    idx = int(raw_r.get("index", 0))
+                    notify = str(raw_r.get("notify") or "C5")
+                    if siid > 0 and piid > 0:
+                        rules[(siid, piid)] = MeshRule(siid=siid, piid=piid, fmt=fmt, index=idx, notify=notify)
+                        formats[(siid, piid)] = fmt
+                existing = self.devices.get(did)
+                if existing is not None:
+                    existing.learned_rules.update(rules)
+                    existing.formats.update(formats)
+                    if not existing.learned_proto and item.get("learned_proto"):
+                        existing.learned_proto = str(item["learned_proto"])
+                else:
+                    self.devices[did] = MeshDeviceSpec(
+                        did=did,
+                        mac=str(item.get("mac") or ""),
+                        pri_address=int(item.get("pri_address") or 0),
+                        ele_num=max(1, min(16, int(item.get("ele_num") or 1))),
+                        pdid=int(item.get("pdid") or 0),
+                        model=str(item.get("model") or ""),
+                        category=str(item.get("category") or "switch"),
+                        proto=str(item.get("proto") or "auto"),
+                        learned_proto=str(item.get("learned_proto") or ""),
+                        learned_rules=rules,
+                        formats=formats,
+                    )
+            self._persisted_seq = self.seq
+            self._persisted_iv = self.iv_index

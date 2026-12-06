@@ -14,13 +14,14 @@ import contextlib
 import hashlib
 import logging
 import re
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from unihome.net.engine import finish_cleanup
 from unihome.net.jsonwire import loads, loads_object
 
-from .ad import Advertisement
+from .ad import Advertisement, parse_ad_structures
 from .bthome import BTHOME_UUID128_TO_16
 from .mibeacon import FE95_UUID128, is_mac, normalize_mac
 
@@ -128,37 +129,69 @@ class HaBluetoothSource:
                 svc = getattr(service_info, "service_data", None) or {}
                 mac = str(getattr(service_info, "address", "") or "")
                 rssi = getattr(service_info, "rssi", -75)
+                rssi_val = rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else -75
                 name = str(getattr(service_info, "name", "") or "")
+                source_node = str(getattr(service_info, "source", "") or "")
+                rx_mono = time.monotonic()
+                norm_mac = mac.upper() if is_mac(mac) else ""
                 sdata: dict[int, bytes] = {}
                 for k, v in svc.items():
-                    if k == 0xFE95 or "fe95" in str(k).lower():
+                    ks = str(k).lower()
+                    if k == 0xFE95 or "fe95" in ks:
                         sdata[0xFE95] = bytes(v)
+                    elif k == 0x1828 or "00001828-" in ks:
+                        sdata[0x1828] = bytes(v)
                     else:
-                        u16 = BTHOME_UUID128_TO_16.get(str(k).lower())
+                        u16 = BTHOME_UUID128_TO_16.get(ks)
                         if u16 is not None:
                             sdata[u16] = bytes(v)
+                mesh_msgs: list[bytes] = list(getattr(service_info, "mesh_messages", ()) or ())
+                mesh_bcns: list[bytes] = list(getattr(service_info, "mesh_beacons", ()) or ())
+                raw = getattr(service_info, "raw", None)
+                if raw is None:
+                    raw = getattr(getattr(service_info, "advertisement", None), "raw", None)
+                if isinstance(raw, (bytes, bytearray, memoryview)) and raw:
+                    parsed = parse_ad_structures(
+                        norm_mac, rssi_val, bytes(raw), source_node=source_node, rx_mono=rx_mono
+                    )
+                    for uk, uv in parsed.service_data.items():
+                        sdata.setdefault(uk, uv)
+                    if not mesh_msgs:
+                        mesh_msgs = parsed.mesh_messages
+                    if not mesh_bcns:
+                        mesh_bcns = parsed.mesh_beacons
+                    if not name:
+                        name = parsed.name
                 adv = Advertisement(
-                    mac=mac.upper() if is_mac(mac) else "",
-                    rssi=rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else -75,
+                    mac=norm_mac,
+                    rssi=rssi_val,
                     name=name,
                     service_data=sdata,
+                    mesh_messages=mesh_msgs,
+                    mesh_beacons=mesh_bcns,
+                    source_node=source_node,
+                    rx_mono=rx_mono,
                 )
-                self.adapter.ingest_advertisement(adv)
+                self.adapter.ingest_advertisement(adv, source_node=source_node)
             except Exception:  # a bluetooth callback must never raise into HA
                 _LOG.exception("HA bluetooth callback failed")
 
-        for uuid128 in (FE95_UUID128, *BTHOME_UUID128_TO_16):
+        for matcher in (
+            *({"service_data_uuid": u} for u in (FE95_UUID128, *BTHOME_UUID128_TO_16)),
+            {"service_data_uuid": "00001828-0000-1000-8000-00805f9b34fb"},
+            {"connectable": False},
+        ):
             try:
                 unsubs.append(
                     bluetooth.async_register_callback(
                         self.hass,
                         _cb,
-                        {"service_data_uuid": uuid128},
+                        matcher,
                         bluetooth.BluetoothScanningMode.PASSIVE,
                     )
                 )
             except Exception as err:
-                _LOG.debug("HA bluetooth register %s skipped: %s", uuid128, err)
+                _LOG.debug("HA bluetooth register %s skipped: %s", matcher, err)
         if not unsubs:
             return False
 

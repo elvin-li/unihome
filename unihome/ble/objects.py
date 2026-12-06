@@ -91,8 +91,23 @@ class Reading:
         return (PROPS if self.kind == "prop" else EVENTS)[self.key]
 
 
+_I16_LE = struct.Struct("<h")
+_U16_LE = struct.Struct("<H")
+_TH_LE = struct.Struct("<hH")
+_U32_LE = struct.Struct("<I")
+_F32_LE = struct.Struct("<f")
+
+_EVENT_ARG_ORDER: dict[str, tuple[str, ...]] = {
+    "button": ("button", "value", "press"),
+    "lock": ("action", "method", "key_id", "device_time"),
+    "fingerprint": ("key_id", "result"),
+    "door_alert": ("kind",),
+    "action": ("action",),
+}
+
+
 def _f32(data: bytes) -> float:
-    return struct.unpack_from("<f", data, 0)[0]
+    return _F32_LE.unpack_from(data, 0)[0]
 
 
 def _prop(key: str, value: Any) -> Reading:
@@ -119,11 +134,11 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     n = len(d)
     out: list[Reading] = []
     if eid == 0x1004 and n == 2:
-        out.append(_prop("temperature", round(struct.unpack("<h", d)[0] / 10.0, 1)))
+        out.append(_prop("temperature", round(_I16_LE.unpack_from(d, 0)[0] / 10.0, 1)))
     elif eid == 0x1006 and n == 2:
-        out.append(_prop("humidity", round(struct.unpack("<H", d)[0] / 10.0, 1)))
+        out.append(_prop("humidity", round(_U16_LE.unpack_from(d, 0)[0] / 10.0, 1)))
     elif eid == 0x100D and n == 4:
-        t, h = struct.unpack("<hH", d)
+        t, h = _TH_LE.unpack_from(d, 0)
         out.append(_prop("temperature", round(t / 10.0, 1)))
         out.append(_prop("humidity", round(h / 10.0, 1)))
     elif eid == 0x4C01 and n == 4:
@@ -152,13 +167,13 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     elif eid == 0x1008 and n == 1:
         out.append(_prop("soil_moisture", d[0]))
     elif eid == 0x1009 and n == 2:
-        out.append(_prop("conductivity", struct.unpack("<H", d)[0]))
+        out.append(_prop("conductivity", _U16_LE.unpack_from(d, 0)[0]))
     elif eid in (0x100A, 0x4803) and n >= 1:
         out.append(_prop("battery", min(100, d[0])))
     elif eid == 0x000A and n == 2:
-        out.append(_prop("body_temperature", round(struct.unpack("<h", d)[0] / 100.0, 2)))
+        out.append(_prop("body_temperature", round(_I16_LE.unpack_from(d, 0)[0] / 100.0, 2)))
     elif eid == 0x1010 and n == 2:
-        out.append(_prop("formaldehyde", round(struct.unpack("<H", d)[0] / 100.0, 2)))
+        out.append(_prop("formaldehyde", round(_U16_LE.unpack_from(d, 0)[0] / 100.0, 2)))
     elif eid == 0x1012 and n >= 1:
         out.append(_prop("switch", bool(d[0])))
     elif eid == 0x1013 and n >= 1:
@@ -170,7 +185,7 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     elif eid == 0x1016 and n >= 1:
         out.append(_prop("gas", d[0] != 0))
     elif eid == 0x1017 and n == 4:
-        idle = struct.unpack("<I", d)[0]
+        idle = _U32_LE.unpack_from(d, 0)[0]
         out.append(_prop("no_motion_seconds", idle))
         if idle > 0:
             out.append(_prop("motion", False))
@@ -205,7 +220,7 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         if action in LOCK_ACTIONS and method in LOCK_METHODS:
             out.append(_event(
                 "lock", action=LOCK_ACTIONS[action], method=LOCK_METHODS[method],
-                key_id=_key_id(d[1:5]), device_time=struct.unpack("<I", d[5:9])[0],
+                key_id=_key_id(d[1:5]), device_time=_U32_LE.unpack_from(d, 5)[0],
             ))
             if action in (0, 4):
                 out.append(_prop("locked", False))
@@ -232,11 +247,5 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
 
 def event_args(args: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """Convert an event args dict into MIoT style ``[{"piid", "value"}]`` using the fixed order."""
-    order = {
-        "button": ("button", "value", "press"),
-        "lock": ("action", "method", "key_id", "device_time"),
-        "fingerprint": ("key_id", "result"),
-        "door_alert": ("kind",),
-        "action": ("action",),
-    }[key]
+    order = _EVENT_ARG_ORDER[key]
     return [{"piid": i + 1, "value": args[name]} for i, name in enumerate(order) if name in args]
