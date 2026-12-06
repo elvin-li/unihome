@@ -67,11 +67,6 @@ const L = {
     pwd_saved: "已存",
     acct_more: "电价与实体详情",
     cfg_more: "账号与电价设置",
-    mask_btn: "隐私打码",
-    mask_tip: "隐藏户号、供电单位与统计 ID 中的敏感数字",
-    mask_unmask_tip: "当前已打码，点击显示原号",
-    acct_prefix: "户号",
-    org_masked: "供电单位已隐藏",
   },
   en: {
     title: "Utility Grid & Energy",
@@ -138,42 +133,8 @@ const L = {
     pwd_saved: "Saved",
     acct_more: "Tariff & Entities",
     cfg_more: "Account & Tariff Settings",
-    mask_btn: "Privacy Mask",
-    mask_tip: "Mask account numbers, utility name, and statistic IDs",
-    mask_unmask_tip: "Masked; click to reveal original values",
-    acct_prefix: "Account",
-    org_masked: "Utility masked",
   },
 };
-
-const MASK_KEY = "uh_energy_mask";
-
-function readMaskPref() {
-  try {
-    const v = typeof localStorage !== "undefined" ? localStorage.getItem(MASK_KEY) : null;
-    return v === null ? true : v !== "0" && v !== "false";
-  } catch {
-    return true;
-  }
-}
-
-function writeMaskPref(on) {
-  try {
-    if (typeof localStorage !== "undefined") localStorage.setItem(MASK_KEY, on ? "1" : "0");
-  } catch {
-    // Ignore storage errors in private mode or non-DOM runtimes.
-  }
-}
-
-function isMaskEnabled(draft, panel) {
-  if (draft && draft.mask_on !== undefined) return !!draft.mask_on;
-  if (panel && panel._s && panel._s.energyMask !== undefined) return !!panel._s.energyMask;
-  return readMaskPref();
-}
-
-function maskDigits(val) {
-  return String(val ?? "").replace(/\d{3,}/g, "••••");
-}
 
 const ENG_CSS = `
 .eng-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
@@ -188,8 +149,6 @@ const ENG_CSS = `
 .eng-page .pill.ok .dot{box-shadow:none}
 .eng-page .seg{background:var(--uh-s2);border:1px solid var(--uh-div)}
 .eng-page .seg button.on{background:var(--uh-s1);border-color:var(--uh-div)}
-.eng-mask-btn{border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec)}
-.eng-mask-btn.on{background:color-mix(in oklab,var(--uh-pri) 12%,var(--uh-s1));color:var(--uh-pri);border-color:color-mix(in oklab,var(--uh-pri) 42%,var(--uh-div))}
 .eng-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:2px 0 10px}
 .eng-kpi{padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid var(--uh-div);display:grid;gap:3px;min-inline-size:0}
 .eng-kpi small{font-size:11.5px;color:var(--uh-sec)}
@@ -345,27 +304,22 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   const isBusy = busy && busy.has("sgcc_sync");
   const isAuthBusy = busy && busy.has("csg_auth");
   const isFresh = !!(data.last_sync_at && (Date.now() / 1000 - Number(data.last_sync_at)) < (parseInt(fresh, 10) || 8) * 3600);
-  const maskOn = isMaskEnabled(d, panel);
-  const acctMasked = data.account_masked ? (maskOn ? "••••" : data.account_masked) : "";
+  const acctMasked = data.account_masked || "";
 
   const acctsList = data.accounts || [];
   const sensorEids = acctsList.length && haStates && typeof haStates === "object"
     ? Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort()
     : [];
   const accts = acctsList.length
-    ? `<div class="grid gd">${acctsList.map((a, idx) => {
+    ? `<div class="grid gd">${acctsList.map((a) => {
       const m = a.month || {};
       const balNum = a.balance != null ? Number(a.balance) : NaN;
       const balPill = Number.isFinite(balNum)
         ? `<span class="pill num ${balNum >= 0 ? "ok" : "err"}"><span class="dot" aria-hidden="true"></span>¥${balNum.toFixed(2)}</span>`
         : "";
       const tariffTxt = fmtTariff(m.tariff, isZh);
-      const orgLabel = maskOn ? s.org_masked : (a.org_name || "95598");
-      const meta = [orgLabel, tariffTxt].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("");
-      const statIds = [a.statistic_usage_id, a.statistic_cost_id]
-        .filter(Boolean)
-        .map((id) => `<code>${esc(maskOn ? maskDigits(id) : id)}</code>`)
-        .join(", ");
+      const meta = [a.org_name || "95598", tariffTxt].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("");
+      const statIds = [a.statistic_usage_id, a.statistic_cost_id].filter(Boolean).map((id) => `<code>${esc(id)}</code>`).join(", ");
       const chips = findSgccSensors(haStates, a, acctsList.length === 1, sensorEids);
       const chipHtml = chips.length
         ? `<div class="ha-chips" aria-label="${esc(s.ha_sensors)}">${chips.map(({ eid, lblKey, st }) => {
@@ -373,8 +327,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
           const val = hasValState(raw) ? raw : "";
           const unit = val && st?.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
           const chipLabel = s[lblKey] || lblKey;
-          const chipTitle = maskOn ? chipLabel : eid;
-          return `<button type="button" class="chip ha-chip" data-a="lazy" data-mod="energy" data-fn="more_info" data-eid="${esc(eid)}" title="${esc(chipTitle)}">${icon("flash", 12)}<span>${esc(chipLabel)}</span>${val ? `<b class="num">${esc(val)}${esc(unit)}</b>` : ""}</button>`;
+          return `<button type="button" class="chip ha-chip" data-a="lazy" data-mod="energy" data-fn="more_info" data-eid="${esc(eid)}" title="${esc(eid)}">${icon("flash", 12)}<span>${esc(chipLabel)}</span>${val ? `<b class="num">${esc(val)}${esc(unit)}</b>` : ""}</button>`;
         }).join("")}</div>`
         : "";
       const tierTxt = fmtTier(m.tier_name, isZh);
@@ -382,9 +335,8 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
       const priceHtml = priceEntries.length
         ? `<div class="kv-rows" style="margin:0"><div class="kv"><span>${esc(s.tou_prices)}</span><span>${esc(tierTxt)}</span></div></div><div class="eng-tou-grid">${priceEntries.map(([k, v]) => `<span class="eng-tou-item"><span>${esc(k)}</span><b class="num">¥${esc(v)}</b></span>`).join("")}</div>`
         : `<div class="kv-rows" style="margin:0"><div class="kv"><span>${esc(s.tier)}</span><span>${esc(tierTxt)}</span></div></div>`;
-      const acctTitle = maskOn ? `${s.acct_prefix} #${idx + 1}` : (a.tag || "–");
       return `<article class="card">
-        <h2>${icon("flash", 20)}<span>${esc(acctTitle)}</span><span class="sp"></span>${balPill}</h2>
+        <h2>${icon("flash", 20)}<span>${esc(a.tag || "–")}</span><span class="sp"></span>${balPill}</h2>
         <div class="eng-kpis">
           <div class="eng-kpi"><small>${esc(s.month_kwh)}</small><b class="num">${esc(m.usage ?? "–")} <small class="muted" style="font-weight:500">kWh</small></b></div>
           <div class="eng-kpi"><small>${esc(s.month_cost)}</small><b class="num">¥${esc(m.cost ?? "–")}</b></div>
@@ -420,7 +372,6 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
       ${isFresh ? `<span class="pill ok">${esc(s.st_cached)}</span>` : ""}
       ${data.cooldown_active ? `<span class="pill warn">${esc(s.st_cooldown)}</span>` : ""}
       <span class="pill ${rem > 0 ? "pri" : "warn"} num">${esc(s.budget)}: ${Number.isFinite(rem) ? rem : 0}/${Number.isFinite(bud) ? bud : 2}</span>
-      <button type="button" class="btn sm eng-mask-btn${maskOn ? " on" : ""}" aria-pressed="${maskOn}" data-a="lazy" data-mod="energy" data-fn="toggle_mask" title="${esc(maskOn ? s.mask_unmask_tip : s.mask_tip)}">${icon(maskOn ? "lock" : "lock-open-variant", 14)}${esc(s.mask_btn)}</button>
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="sync" ${isBusy ? "disabled" : ""}>${icon("refresh", 14, isBusy ? "spin" : "")}${esc(s.sync)}</button>
     </span>
   </h2>
@@ -487,13 +438,6 @@ export async function handleAction({ fn, ds, panel, WS }) {
   const d = lazyDraft(panel, "energy");
   const cur = s.energy || {};
   const locStr = loc(panel._effLang && panel._effLang());
-  if (fn === "toggle_mask") {
-    const next = !isMaskEnabled(d, panel);
-    s.energyMask = next;
-    d.mask_on = next;
-    writeMaskPref(next);
-    return panel._render();
-  }
   if (fn === "prov") {
     d.provider = ds.prov || "sgcc";
     return panel._render();

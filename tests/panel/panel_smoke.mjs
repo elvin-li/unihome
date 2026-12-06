@@ -215,20 +215,12 @@ const engHtml = Eng.render({
   data: engRenderData,
   busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: null,
 });
-assert.match(engHtml, /户号 #1/);
-assert.match(engHtml, /electricity_usage_••••/);
-assert.doesNotMatch(engHtml, /electricity_usage_1234/);
-assert.doesNotMatch(engHtml, /\*\*\*9999/);
+assert.match(engHtml, /···1234/);
+assert.match(engHtml, /\*\*\*9999/);
+assert.match(engHtml, /electricity_usage_1234/);
+assert.doesNotMatch(engHtml, /户号 #1/);
+assert.doesNotMatch(engHtml, /eng-mask-btn/);
 assert.doesNotMatch(engHtml, /<b>x<\/b>/);
-// Toggling Privacy Mask reveals original account & statistic IDs, then toggling again re-masks.
-const engPanelMock = { _s: { lazyDraft: {}, energy: engRenderData }, _effLang: () => "zh", _render() {} };
-await Eng.handleAction({ fn: "toggle_mask", ds: {}, panel: engPanelMock, WS: P.WS });
-const engUnmasked = Eng.render({ data: engRenderData, busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: null, panel: engPanelMock });
-assert.match(engUnmasked, /electricity_usage_1234/);
-assert.match(engUnmasked, /\*\*\*9999/);
-await Eng.handleAction({ fn: "toggle_mask", ds: {}, panel: engPanelMock, WS: P.WS });
-const engRemasked = Eng.render({ data: engRenderData, busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: null, panel: engPanelMock });
-assert.match(engRemasked, /electricity_usage_••••/);
 const Cus = await import(pathToFileURL(`${dir}/customizes-view.js`));
 const cusHtml = Cus.render({
   data: {
@@ -947,6 +939,27 @@ try {
   assert.doesNotMatch(bleSensorsHtml, /2026-12-06T05:40:52\.110\+00:00/);
   assert.match(bleSensorsHtml, /class="bento-tile"/);
   assert.match(bleSensorsHtml, /data-fn="tab" data-tab="link"/);
+
+  // In-flow .dev-more inside .sub (never overlapping .tog), stable sig on p50_ms ticks, >=1% brightness clamp
+  const panelSrc = readFileSync(`${dir}/unihome-panel.js`, "utf8");
+  assert.doesNotMatch(panelSrc, /\.dev-more\{position:absolute/);
+  const minBrightDev = {
+    did: "dim_min_light", name: "主卧背景灯", model: "yeelink.light.strip1", room: "主卧", protocol: "wifi",
+    online: true, path: "miio_lan", kind: "miio_lan", p50_ms: 12.3,
+    entities: [{ key: "light", platform: "light", name: "主卧背景灯", primary: true, entity_id: "light.bedroom_strip" }],
+  };
+  hass.states["light.bedroom_strip"] = { state: "on", attributes: { brightness: 1 } };
+  const minBrightCard = el._devCard(minBrightDev);
+  assert.match(minBrightCard, /灯 · 1%/);
+  assert.match(minBrightCard, /<div class="sub">[\s\S]*class="dev-more"[\s\S]*<\/div>/);
+  assert.doesNotMatch(minBrightCard, /<button[^>]*class="dev-more"[^>]*>⋯<\/button><\/article>/);
+  const leafA = el._devLeaf(minBrightDev);
+  const minBrightUpdated = { ...minBrightDev, p50_ms: 24.8 };
+  const leafB = el._devLeaf(minBrightUpdated);
+  assert.equal(leafA.sig, leafB.sig);
+  const mockBadge = { title: "" };
+  leafB.apply({ querySelector: (sel) => (sel === ".badge" ? mockBadge : null) });
+  assert.match(mockBadge.title, /25 毫秒|25 ms|24\.8/);
 }
 
 console.log("panel smoke ok");
