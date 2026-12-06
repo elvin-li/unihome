@@ -5,6 +5,32 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.0] - 2026-12-07
+
+### Added
+- **ESPHome BLE Mesh v0.7 / v0.8 Integration Sync (`unihome/transports/esphome_mesh/`, `unihome/ble/`)**:
+  - Added ESPHome BLE scanner state & `state_and_mode` feature flag support, server keepalive ping tuning, subscription watchdog self-heal, and clean disconnect cleanup.
+  - Added `ConnectionBackoff`, `ProxyCircuitBreaker` / `ProxyHealth` snapshots, LRU GATT handle cache, stale `0x3E` connection-handle recovery, segment ACK scheduling, group unacknowledged multicast TX (`0xC000..0xFEFF`), top-2 ADV-TX proxy selection, and curtain `C5`/`uint8` rule support.
+  - Added MiBeacon object decoders for `0x484E`, `0x5413`, `0x4C1D`, `0x1019` (`door_left_open`), plus extended button rotate/hold and CO2/occupancy zone properties.
+- **HomePod / Siri / Assist & Ecosystem Bridges (`ai/voice.py`, `ai/voice_audit.py`, `ecosystems/bridges.py`, `ecosystems/matter_bridge.py`)**:
+  - Streamlined Assist voice pipeline setup, one-click HomePod / Nest quick-add, voice readiness audits, and HomeKit / Matter Bridge inspection & onboarding.
+
+### Changed
+- **Router, Codecs & Crypto Performance (`unihome/router/`, `unihome/ble/`, `unihome/net/`)**:
+  - Accelerated multi-path router candidate scoring and concurrent read/write scheduling (`bench.gate`: `44 ok / 0 failed`, `router.concurrent_get_per_s` up from `4,752` to `17,990/s`, `scale.500.rss_idle_mb` down from `76.2 MB` to `51 MB`).
+  - Optimized MiBeacon v5, BTHome v2, and BLE Mesh decryption paths alongside 4-proxy 64-bit sliding replay deduplication (`100.0%` best-proxy accuracy, `0` false drops).
+- **App-Parity Entities, Card Polish & UI Craftsmanship (`unihome/core/entities.py`, `device-view.js`, `unihome-panel.js`)**:
+  - Expanded Mi Home / Haier app-parity entity descriptions (`water_heater`, `vacuum`, `lock`, `light`, sensors) while keeping first-load `PANEL_FILES` strictly within bundle limits (`150,966 B` raw / `52,812 B` gzip-9), aligning dialogs and accessibility states with Modern Web Guidance, and keeping all 13 HA service translation files in sync.
+  - Updated `manifest.json` `after_dependencies` with `homekit` and `network`.
+
+### Fixed
+- **Light Hero Diagnostic Filtering (`device-view.js`, `entities.py`)**:
+  - Filtered noisy diagnostic counters, idle `0 min` delay countdowns, and bound-remote MAC addresses out of Light Hero pills into the Diagnostics tab, while keeping background WebSocket status/device pushes active when dialogs are open.
+- **Central Hub RTT Spike Guard, ESPHome Reconnect & HA Event Loop Hygiene**:
+  - Added single-sample ping RTT spike damping in `CentralMipsTransport._on_ping_rtt` so transient CPU spikes do not skew smoothed link latency.
+  - Handled `_populate_runtime` connection errors cleanly inside `EspHomeManager._on_connect` without leaking background task exceptions.
+  - Unconditionally pre-warmed the XG3 Zigbee catalog off the HA event loop in `_preload_sync_resources`.
+
 ## [0.1.46] - 2026-12-06
 
 ### Fixed
