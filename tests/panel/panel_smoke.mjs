@@ -962,6 +962,30 @@ try {
   const mockBadge = { title: "" };
   leafB.apply({ querySelector: (sel) => (sel === ".badge" ? mockBadge : null) });
   assert.match(mockBadge.title, /25 毫秒|25 ms|24\.8/);
+
+  // demo.html mock WS contract for the 6 new bridge/voice commands and rich telemetry/commissioning mocks
+  const demoSrc = readFileSync(`${dir}/demo.html`, "utf8");
+  assert.equal(demoSrc.includes("fetch("), false, "demo.html must never call fetch(");
+  for (const cmd of [
+    "unihome/bridge_overview",
+    "unihome/homekit_action",
+    "unihome/expose_apply",
+    "unihome/ai_voice_audit",
+    "unihome/ai_voice_fix",
+    "unihome/ai_shortcut_recipes",
+  ]) {
+    assert.ok(demoSrc.includes(`"${cmd}":`), `demo.html missing mock handler for ${cmd}`);
+  }
+  assert.match(demoSrc, /"unihome\/bridge_overview"[\s\S]*homekit[\s\S]*matter_bridge[\s\S]*exposure[\s\S]*overlaps[\s\S]*available_areas/);
+  assert.match(demoSrc, /"unihome\/homekit_action"[\s\S]*reset_accessory[\s\S]*setup_sheet/);
+  assert.match(demoSrc, /"unihome\/expose_apply"[\s\S]*unihome_primary_safe/);
+  assert.match(demoSrc, /aiVoiceAudit[\s\S]*homekit_budget[\s\S]*alias_fixes/);
+  assert.match(demoSrc, /"unihome\/ai_voice_audit":\s*\(\)\s*=>\s*aiVoiceAudit\(\)/);
+  assert.match(demoSrc, /"unihome\/ai_voice_fix"[\s\S]*applied:\s*1[\s\S]*audit:/);
+  assert.match(demoSrc, /"unihome\/ai_shortcut_recipes"[\s\S]*iphone_assist[\s\S]*homepod_personal_request[\s\S]*homekit_local_yaml/);
+  assert.match(demoSrc, /quick_setup[\s\S]*commissioning[\s\S]*qr_svg/);
+  assert.match(demoSrc, /scan_proxies[\s\S]*proxies/);
+  assert.match(demoSrc, /"unihome\/ai_voice_test"[\s\S]*method:[\s\S]*tts_ms:[\s\S]*play_ms:/);
 }
 
 console.log("panel smoke ok");

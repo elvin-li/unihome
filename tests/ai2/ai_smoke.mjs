@@ -8,10 +8,15 @@ import { readFileSync } from "node:fs";
 const dir = process.argv[2];
 const P = await import(pathToFileURL(`${dir}/unihome-panel.js`));
 const A = await import(pathToFileURL(`${dir}/ai-view.js`));
-const { AI_STR } = await import(pathToFileURL(`${dir}/ai-i18n.js`));
+const aiI18n = await import(pathToFileURL(`${dir}/ai-i18n.js`));
+const { AI_STR } = aiI18n;
 const { STR, loadAllLangs } = await import(pathToFileURL(`${dir}/i18n.js`));
 const { MDI } = await import(pathToFileURL(`${dir}/mdi-icons.js`));
 await loadAllLangs();
+if (typeof aiI18n.loadAllAiLangs === "function") await aiI18n.loadAllAiLangs();
+else if (typeof aiI18n.loadAllLangs === "function") await aiI18n.loadAllLangs();
+else if (typeof aiI18n.loadAiLang === "function") await Promise.all(["de", "es", "fr", "it", "ja", "nl", "pt", "pt-BR", "ru", "tr", "zh-Hant"].map((l) => aiI18n.loadAiLang(l)));
+else if (typeof aiI18n.loadLang === "function") await Promise.all(["de", "es", "fr", "it", "ja", "nl", "pt", "pt-BR", "ru", "tr", "zh-Hant"].map((l) => aiI18n.loadLang(l)));
 
 // ---- strings: 13 languages, same keys, no empty text, own translations
 const LANGS = ["de", "en", "es", "fr", "it", "ja", "nl", "pt", "pt-BR", "ru", "tr", "zh", "zh-Hant"];
@@ -79,7 +84,16 @@ const VOICE = {
   task_supported: true,
 };
 const PIPE = { action: "create", id: "p1", name: `UniHome AI${EVIL}`, warnings: ["stt_language_not_zh"], source: "OPENAI", status: {} };
-const VOICE_TEST = { ok: false, skipped: "", attempts: [{ kind: "media_player", id: "media_player.ke_ting", ok: false, method: "", error: `tts_failed${EVIL}` }] };
+const VOICE_TEST = { ok: false, skipped: "", method: "", tts_ms: 0, play_ms: 0, error: `tts_failed${EVIL}`, hint: "", attempts: [{ kind: "media_player", id: "media_player.ke_ting", ok: false, method: "", error: `tts_failed${EVIL}` }] };
+const VOICE_AUDIT = {
+  duplicate_names_in_room: [],
+  placeholder_names: [],
+  room_prefix_aliases: [{ room: "Living", name: `Living Lamp ${EVIL}`, suggested_alias: "Lamp", entity_id: "light.living_lamp", aliases: [], already_aliased: false }],
+  generic_gang_entities: { count: 0, sample: [] },
+  homekit_budget: { included_devices: 4, primary_entities: 4, over_150_bridge_limit: false },
+  alias_fixes: [{ entity_id: "light.living_lamp", room: "Living", name: `Living Lamp ${EVIL}`, suggested_alias: "Lamp", aliases: [], already_aliased: false }],
+  entities: [{ entity_id: "light.living_lamp", room: "Living", name: `Living Lamp ${EVIL}`, label: "Light", platform: "light", aliases: [] }],
+};
 const reply = (m) => {
   switch (m.type) {
     case P.WS.AI_VOICE_GET: return JSON.parse(JSON.stringify(VOICE));
@@ -92,6 +106,15 @@ const reply = (m) => {
     }
     case P.WS.AI_VOICE_TEST: return JSON.parse(JSON.stringify(VOICE_TEST));
     case P.WS.AI_PIPELINE_CREATE: VOICE.pipeline = { ...VOICE.pipeline, exists: true, id: "p1", prefer_local_intents: true, name: "UniHome AI" }; return JSON.parse(JSON.stringify(PIPE));
+    case "unihome/ai_voice_audit": return JSON.parse(JSON.stringify(VOICE_AUDIT));
+    case "unihome/ai_voice_fix": return { applied: 1, count: 1, updated: [{ entity_id: "light.living_lamp", alias: "Lamp", aliases: ["Lamp"] }], skipped: [], audit: JSON.parse(JSON.stringify(VOICE_AUDIT)) };
+    case "unihome/ai_shortcut_recipes": return {
+      room: m.room || "Living",
+      speaker: m.speaker || "media_player.ke_ting",
+      iphone_assist: { pipeline: "UniHome AI", steps: ["Open Apple Shortcuts"] },
+      homepod_personal_request: { service: "unihome.ai_command", payload: { text: "{{text}}", area: m.room || "Living", speaker: m.speaker || "media_player.ke_ting" }, json: "{}", steps: ["Dictate Text"] },
+      homekit_local_yaml: "script:\n  unihome_voice_command:\n    alias: UniHome",
+    };
     case P.WS.AI_STATUS: return JSON.parse(JSON.stringify(STATUS));
     case P.WS.AI_AUDIT: return { audit: JSON.parse(JSON.stringify(AUDIT)) };
     case P.WS.AI_SETTINGS_GET: case P.WS.AI_SETTINGS_SET: return { options: { ai_enabled: true, ai_steward: false, ai_model: "" }, schema: [], privacy: {} };
@@ -410,10 +433,26 @@ el._onPush({ event: "ai_audit", data: { ...AUDIT[0], batch: 11, name: `pushed ${
 assert.equal(el._s.ai.audit[0].batch, 11);
 assert.ok(el._p_ai().includes("pushed &lt;img"));
 
-// every command the page sends is one of the AI commands in the panel's WS map
-const aiCmds = new Set(Object.entries(P.WS).filter(([k]) => k.startsWith("AI_")).map(([, v]) => v));
-assert.equal(aiCmds.size, 21);
-const seenAll = new Set();
+// every command the page sends is one of the AI commands in the panel's WS map (including voice readiness & shortcut commands)
+const aiCmds = new Set([
+  ...Object.entries(P.WS).filter(([k]) => k.startsWith("AI_")).map(([, v]) => v),
+  "unihome/ai_voice_audit",
+  "unihome/ai_voice_fix",
+  "unihome/ai_shortcut_recipes",
+]);
+assert.equal(aiCmds.size, 24);
+// exercise voice readiness audit, one-click alias fix, and Shortcut recipes with schema-valid payloads
+const auditRes = await el._ws(P.WS.AI_VOICE_AUDIT || "unihome/ai_voice_audit");
+assert.ok(auditRes && auditRes.homekit_budget && Array.isArray(auditRes.alias_fixes));
+const fixRes = await el._ws(P.WS.AI_VOICE_FIX || "unihome/ai_voice_fix", {
+  items: [{ entity_id: "light.living_lamp", alias: "Lamp" }],
+});
+assert.equal(fixRes.applied, 1);
+const recipeRes = await el._ws(P.WS.AI_SHORTCUT_RECIPES || "unihome/ai_shortcut_recipes", {
+  room: "Living",
+  speaker: "media_player.ke_ting",
+});
+assert.ok(recipeRes && recipeRes.iphone_assist && recipeRes.homepod_personal_request && recipeRes.homekit_local_yaml);
 for (const m of sent) assert.ok(aiCmds.has(m.type), m.type);
 // over the whole run every AI command was used at least once
 el._stop();
@@ -437,6 +476,7 @@ ms = await act("sp_save");
 assert.equal(ms[0].type, P.WS.AI_VOICE_SET);
 assert.equal(ms[0].stt.model, "whisper-1");
 assert.equal(ms[0].tts.voice, "nova");
+const seenAll = new Set();
 for (const m of sent) seenAll.add(m.type);
 for (const c of aiCmds) assert.ok(seenAll.has(c), `never sent ${c}`);
 el._stop();

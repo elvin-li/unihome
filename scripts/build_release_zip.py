@@ -22,7 +22,7 @@ CORE_PKG = ROOT / "unihome"
 CORE_REQUIREMENTS = ("cryptography>=41", "aiohttp>=3.9")
 _SKIP_DIRS = {"__pycache__", ".pytest_cache", "_lib"}
 _SKIP_SUFFIXES = {".pyc", ".pyo"}
-_SKIP_NAMES = {".DS_Store"}
+_SKIP_NAMES = {".DS_Store", "demo.html"}
 _SKIP_CORE_NAMES = {".DS_Store", "README.md"}
 _FIXED_TIME = (2020, 1, 1, 0, 0, 0)  # same bytes for the same input
 _LEGAL_FILES: tuple[tuple[Path, str], ...] = (

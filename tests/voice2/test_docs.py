@@ -23,8 +23,12 @@ def test_every_speak_error_code_is_documented():
 def test_every_voice_command_and_pipeline_warning_is_documented():
     from custom_components.unihome.ws.ai import AI_COMMANDS
 
-    names = {c._ws_command for c in AI_COMMANDS if "voice" in c._ws_command or "pipeline" in c._ws_command}
-    assert len(names) == 4
+    names = {
+        c._ws_command
+        for c in AI_COMMANDS
+        if "voice" in c._ws_command or "pipeline" in c._ws_command or "shortcut" in c._ws_command
+    }
+    assert len(names) == 7
     for n in names:
         assert f"`{n}`" in DOC, n
     from unihome.ai import pipeline
