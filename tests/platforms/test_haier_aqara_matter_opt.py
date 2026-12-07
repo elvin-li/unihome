@@ -556,3 +556,62 @@ def test_lazy_package_exports_preserve_all_without_eager_submodules() -> None:
     ):
         mod = importlib.import_module(pkg_name)
         assert set(mod.__all__) <= set(dir(mod))
+
+
+@pytest.mark.asyncio
+async def test_haier_hot_update_key_tracks_reconnect_task_and_stop_drains() -> None:
+    from unihome.platforms.haier.transport import HaierLanConfig, HaierLanTransport
+
+    class _FakeSession:
+        def __init__(self, key: str, version: int | None) -> None:
+            self.local_key = key
+            self.expected_version = version
+            self.connected = True
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.reconnect_calls = 0
+            self.stopped = False
+
+        async def request_reconnect(self) -> None:
+            self.reconnect_calls += 1
+            self.started.set()
+            await self.release.wait()
+
+        async def stop(self) -> None:
+            self.stopped = True
+            self.connected = False
+
+    bus = EventBus()
+    cfg = HaierLanConfig(host="192.0.2.50", mac="04E229A94F38", key=_TEST_KEY, localkey_version=1)
+    tr = HaierLanTransport(bus, [cfg])
+    dev = next(iter(tr._devs.values()))
+    sess = _FakeSession(_TEST_KEY, 1)
+    dev.session = sess  # type: ignore[assignment]
+    tr._started = True
+
+    # Normal completion: task is tracked in _bg_tasks and discarded via done callback.
+    new_key_1 = "11223344556677889900aabbccddeeff"
+    assert tr.hot_update_key("04E229A94F38", new_key_1, version=2) is True
+    assert sess.local_key == new_key_1 and sess.expected_version == 2
+    assert len(tr._bg_tasks) == 1
+    tracked = next(iter(tr._bg_tasks))
+    await asyncio.wait_for(sess.started.wait(), timeout=1.0)
+    sess.release.set()
+    await asyncio.wait_for(tracked, timeout=1.0)
+    await asyncio.sleep(0)
+    assert tr._bg_tasks == set()
+    assert sess.reconnect_calls == 1
+
+    # Pending reconnect during stop(): stop() cancels and drains _bg_tasks cleanly.
+    sess.started.clear()
+    sess.release.clear()
+    new_key_2 = "ffeeddccbbaa00998877665544332211"
+    assert tr.hot_update_key("04E229A94F38", new_key_2, version=3) is True
+    assert len(tr._bg_tasks) == 1
+    pending_task = next(iter(tr._bg_tasks))
+    await asyncio.wait_for(sess.started.wait(), timeout=1.0)
+
+    await tr.stop()
+    assert tr._bg_tasks == set()
+    assert pending_task.done() and pending_task.cancelled()
+    assert sess.stopped is True

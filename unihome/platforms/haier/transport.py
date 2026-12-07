@@ -76,6 +76,16 @@ _USS_NATIVE_ATTRS = frozenset(
 )
 
 
+def _clean_haier_id(val: str) -> str:
+    return val.replace(":", "").replace("-", "").strip().upper()
+
+
+def _norm_mode_value(is_lhpa200: bool, attr_name: str, value: Any) -> Any:
+    if is_lhpa200 and attr_name == "mode":
+        return "dual_heat" if _is_dual_heat_value("mode", value) else "heat_pump"
+    return value
+
+
 def _is_dual_heat_value(attr_name: str, value: Any) -> bool:
     if attr_name == "dual_heater":
         if isinstance(value, str):
@@ -126,6 +136,21 @@ class _HaierDev:
     timer: asyncio.TimerHandle | None = None
 
 
+def _client_for_dev(dev: _HaierDev) -> HaierLanClient:
+    return HaierLanClient(
+        HaierLanConfig(
+            host=dev.cfg.host,
+            port=dev.cfg.port,
+            mac=dev.cfg.mac,
+            key=dev.cfg.key,
+            model=dev.cfg.model,
+            name=dev.cfg.name,
+            timeout=dev.cfg.timeout,
+            protocol=dev.resolved_proto or dev.cfg.protocol,
+        )
+    )
+
+
 def _should_use_persistent_uss(cfg: HaierLanConfig, *, has_refresher: bool = False) -> bool:
     mode = (cfg.protocol or "auto").strip().lower()
     if mode == "uss":
@@ -163,7 +188,7 @@ class HaierLanClient:
         self._writer: asyncio.StreamWriter | None = None
         self._recv_buf = bytearray()
         self._proto = ""
-        self._resolved_mac = cfg.mac.replace(":", "").replace("-", "").strip().upper()
+        self._resolved_mac = _clean_haier_id(cfg.mac)
         self._uss_attrs: dict[str, Any] = {}
         self._uss_fetched = False
         self._localkey_version = 0
@@ -204,7 +229,7 @@ class HaierLanClient:
                 self.cfg.host, timeout=min(float(self.cfg.timeout), 2.0)
             )
             if uinfo is not None and uinfo.device_id:
-                mac = uinfo.device_id.replace(":", "").replace("-", "").strip().upper()
+                mac = _clean_haier_id(uinfo.device_id)
                 self._resolved_mac = mac
         attrs, kv = await uss_read_status(
             self.cfg.host,
@@ -449,6 +474,7 @@ class HaierLanTransport(Transport):
         self._cloud_online: dict[str, bool] = {}
         self._lock_enforce_at: dict[str, float] = {}
         self._enforce_tasks: set[asyncio.Task[Any]] = set()
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._profiles: dict[str, HaierProfile] = {}
         self._clock = clock
         self._devs: dict[str, _HaierDev] = {}
@@ -528,6 +554,44 @@ class HaierLanTransport(Transport):
             if publish:
                 self._publish_attr(dev, sib.key, sval)
 
+    def _on_bg_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._bg_tasks.discard(task)
+        if not task.cancelled():
+            with contextlib.suppress(BaseException):
+                task.exception()
+
+    @staticmethod
+    async def _drain_tasks(task_set: set[asyncio.Task[Any]]) -> None:
+        tasks = list(task_set)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        task_set.clear()
+
+    def _set_dev_online(self, dev: _HaierDev, online: bool) -> None:
+        if dev.online is not online:
+            dev.online = online
+            self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, online, self.kind, origin=self))
+
+    def _mark_health_connected(self, *, now: float | None = None) -> None:
+        if now is not None:
+            self.health.last_ok = now
+        self.health.connected = True
+        self.health.state = "connected"
+        self.health.last_error = ""
+        self.health.last_error_type = ""
+
+    def _reset_dual_heater_state(self, dev: _HaierDev) -> None:
+        dev.pending.pop("dual_heater", None)
+        dev.pending.pop("mode", None)
+        dev.attrs["dual_heater"] = False
+        dev.attrs["mode"] = "heat_pump"
+        self._publish_attr(dev, "dual_heater", False)
+        self._publish_attr(dev, "mode", "heat_pump")
+
     def _schedule_lock_enforce(self, dev: _HaierDev) -> None:
         try:
             loop = asyncio.get_running_loop()
@@ -567,18 +631,7 @@ class HaierLanTransport(Transport):
                 except Exception:
                     sent = False
             elif dev.cfg.host and eff_proto == "uhome_json":
-                client = HaierLanClient(
-                    HaierLanConfig(
-                        host=dev.cfg.host,
-                        port=dev.cfg.port,
-                        mac=dev.cfg.mac,
-                        key=dev.cfg.key,
-                        model=dev.cfg.model,
-                        name=dev.cfg.name,
-                        timeout=dev.cfg.timeout,
-                        protocol=eff_proto,
-                    )
-                )
+                client = _client_for_dev(dev)
                 try:
                     await client.connect()
                     await client.set_property("dual_heater", False)
@@ -591,12 +644,7 @@ class HaierLanTransport(Transport):
         if not sent and self._cloud_ws is not None and self._cloud_ws.connected:
             with contextlib.suppress(Exception):
                 await self._cloud_ws.send_command(cloud_id, {"dualHeaterMode": False})
-        dev.pending.pop("dual_heater", None)
-        dev.pending.pop("mode", None)
-        dev.attrs["dual_heater"] = False
-        dev.attrs["mode"] = "heat_pump"
-        self._publish_attr(dev, "dual_heater", False)
-        self._publish_attr(dev, "mode", "heat_pump")
+        self._reset_dual_heater_state(dev)
 
     async def _enforce_dual_heater_off(self, dev: _HaierDev) -> None:
         if not self._started or not dev.cfg.dual_heater_lock:
@@ -659,32 +707,20 @@ class HaierLanTransport(Transport):
 
     def _on_session_status(self, dev: _HaierDev, attrs: dict[str, Any], _ft: int) -> None:
         now = self._clock()
-        self.health.last_ok = now
-        self.health.connected = True
-        self.health.state = "connected"
-        self.health.last_error = ""
-        self.health.last_error_type = ""
+        self._mark_health_connected(now=now)
         if dev.online is not True:
-            dev.online = True
-            self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
+            self._set_dev_online(dev, True)
             if "dual_heater_lock" in dev.attrs:
                 self._publish_attr(dev, "dual_heater_lock", bool(dev.attrs["dual_heater_lock"]))
         self._apply_attr_updates(dev, attrs, now=now)
 
     def _on_session_state(self, dev: _HaierDev, up: bool, err: Exception | None) -> None:
         if up:
-            self.health.connected = True
-            self.health.state = "connected"
-            self.health.last_error = ""
-            self.health.last_error_type = ""
-            if dev.online is not True:
-                dev.online = True
-                self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
+            self._mark_health_connected()
+            self._set_dev_online(dev, True)
             return
-        if dev.online is not False and err is not None:
-            dev.online = False
-            self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, False, self.kind, origin=self))
         if err is not None:
+            self._set_dev_online(dev, False)
             self._record_error(err)
         if not self._started:
             return
@@ -696,10 +732,10 @@ class HaierLanTransport(Transport):
         self.health.state = "connected" if any_up else "reconnecting"
 
     def _dev_for_cloud_id(self, cloud_did: str) -> _HaierDev | None:
-        want = cloud_did.replace(":", "").replace("-", "").strip().upper()
+        want = _clean_haier_id(cloud_did)
         for dev in self._devs.values():
-            mac_u = (dev.cfg.mac or "").replace(":", "").replace("-", "").strip().upper()
-            raw_did = dev.info.did.removeprefix("haier:").replace(":", "").replace("-", "").strip().upper()
+            mac_u = _clean_haier_id(dev.cfg.mac or "")
+            raw_did = _clean_haier_id(dev.info.did.removeprefix("haier:"))
             if want in (mac_u, raw_did):
                 return dev
         return None
@@ -760,9 +796,7 @@ class HaierLanTransport(Transport):
             if online and not self.health.connected:
                 self.health.connected = True
                 self.health.state = "connected"
-            if dev.online is not online:
-                dev.online = online
-                self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, online, self.kind, origin=self))
+            self._set_dev_online(dev, online)
 
     def _on_session_rtt(self, rtt_ms: float) -> None:
         self._record_rtt(rtt_ms, alpha=0.3, preserve_existing=False, clock=self._clock)
@@ -782,9 +816,9 @@ class HaierLanTransport(Transport):
 
     def hot_update_key(self, device_id_or_host: str, key: str, version: int | None = None) -> bool:
         """Apply a fresh ``localKey`` to a matching live Haier device session immediately."""
-        want = str(device_id_or_host or "").replace(":", "").replace("-", "").strip().upper()
+        want = _clean_haier_id(str(device_id_or_host or ""))
         for dev in self._devs.values():
-            mac_u = (dev.cfg.mac or "").replace(":", "").replace("-", "").strip().upper()
+            mac_u = _clean_haier_id(dev.cfg.mac or "")
             if want in (mac_u, dev.cfg.host.strip().upper(), dev.info.did.upper()):
                 dev.cfg.key = key
                 dev.cfg.localkey_version = version
@@ -793,8 +827,14 @@ class HaierLanTransport(Transport):
                     dev.session.local_key = key
                     dev.session.expected_version = version
                     if key_changed and dev.session.connected:
-                        with contextlib.suppress(RuntimeError):
-                            asyncio.create_task(dev.session.request_reconnect())
+                        try:
+                            asyncio.get_running_loop()
+                        except RuntimeError:
+                            pass
+                        else:
+                            task = asyncio.create_task(dev.session.request_reconnect())
+                            self._bg_tasks.add(task)
+                            task.add_done_callback(self._on_bg_task_done)
                 return True
         return False
 
@@ -863,13 +903,8 @@ class HaierLanTransport(Transport):
 
     async def stop(self) -> None:
         self._started = False
-        for task in list(self._enforce_tasks):
-            if not task.done():
-                task.cancel()
-        for task in list(self._enforce_tasks):
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        self._enforce_tasks.clear()
+        await self._drain_tasks(self._enforce_tasks)
+        await self._drain_tasks(self._bg_tasks)
         cws, self._cloud_ws = self._cloud_ws, None
         stop_fn = getattr(cws, "stop", None)
         if callable(stop_fn):
@@ -935,17 +970,7 @@ class HaierLanTransport(Transport):
                 by_did[did] = merged
                 continue
             async with dev.lock:
-                cfg = HaierLanConfig(
-                    host=dev.cfg.host,
-                    port=dev.cfg.port,
-                    mac=dev.cfg.mac,
-                    key=dev.cfg.key,
-                    model=dev.cfg.model,
-                    name=dev.cfg.name,
-                    timeout=dev.cfg.timeout,
-                    protocol=dev.resolved_proto or dev.cfg.protocol,
-                )
-                client = HaierLanClient(cfg)
+                client = _client_for_dev(dev)
                 try:
                     t0 = self._clock()
                     await client.connect()
@@ -964,13 +989,9 @@ class HaierLanTransport(Transport):
                         dev.attrs["dual_heater_lock"] = bool(dev.cfg.dual_heater_lock)
                     self._apply_attr_updates(dev, attrs, now=self._clock(), publish=False)
                     by_did[did] = dict(dev.attrs)
-                    if dev.online is not True:
-                        dev.online = True
-                        self.bus.publish(AVAILABILITY, AvailEvent(did, True, self.kind, origin=self))
+                    self._set_dev_online(dev, True)
                 except Exception as err:
-                    if dev.online is not False:
-                        dev.online = False
-                        self.bus.publish(AVAILABILITY, AvailEvent(did, False, self.kind, origin=self))
+                    self._set_dev_online(dev, False)
                     self._record_error(err)
                     raise TransportError(str(err)) from err
                 finally:
@@ -1008,15 +1029,34 @@ class HaierLanTransport(Transport):
                     await self._send_dual_heater_off_locked(dev)
             return pv
         if dev.cfg.dual_heater_lock and _is_dual_heat_value(spec.key, value):
-            dev.pending.pop("dual_heater", None)
-            dev.pending.pop("mode", None)
-            dev.attrs["dual_heater"] = False
-            dev.attrs["mode"] = "heat_pump"
-            self._publish_attr(dev, "dual_heater", False)
-            self._publish_attr(dev, "mode", "heat_pump")
+            self._reset_dual_heater_state(dev)
             coerced: Any = False if spec.key == "dual_heater" else "heat_pump"
             return PropValue(key=key, value=coerced, code=0, source=self.kind)
         return None
+
+    async def _send_cloud_prop_locked(
+        self,
+        dev: _HaierDev,
+        key: PropKey,
+        spec: HaierAttrSpec,
+        norm_val: Any,
+        cloud_id: str,
+        *,
+        publish: bool = True,
+    ) -> PropValue:
+        if not spec.cloud_key or self._cloud_ws is None or not self._cloud_ws.connected:
+            raise TransportError("haier cloud session not connected for digital-model control")
+        ok = await self._cloud_ws.send_command(
+            cloud_id, {spec.cloud_key: encode_cloud_value(spec, norm_val)}
+        )
+        if not ok:
+            raise TransportError("haier cloud command failed")
+        dev.attrs[spec.key] = norm_val
+        pv = PropValue(key=key, value=norm_val, code=0, source=self.kind)
+        if publish:
+            self.bus.publish(PROP, pv)
+        self._sync_paired_attrs(dev, spec.key, norm_val, publish=True)
+        return pv
 
     async def set_props(self, values: Iterable[PropValue | tuple[PropKey, Any]]) -> list[PropValue]:
         if not self._started:
@@ -1071,11 +1111,7 @@ class HaierLanTransport(Transport):
                                 key=key, value=bool(value), code=0, source=self.kind
                             )
                             continue
-                        norm_val = (
-                            ("dual_heat" if _is_dual_heat_value("mode", value) else "heat_pump")
-                            if (is_lhpa200 and attr_name == "mode")
-                            else value
-                        )
+                        norm_val = _norm_mode_value(is_lhpa200, attr_name, value)
                         dev.pending[attr_name] = (norm_val, self._clock() + self._confirm_window)
                         opt_pv = PropValue(key=key, value=norm_val, code=0, source=self.kind)
                         self.bus.publish(PROP, opt_pv)
@@ -1085,14 +1121,9 @@ class HaierLanTransport(Transport):
                                 dev.pending.pop(attr_name, None)
                                 raise TransportError("haier cloud session not connected for digital-model control")
                             try:
-                                ok = await self._cloud_ws.send_command(
-                                    cloud_id, {spec.cloud_key: encode_cloud_value(spec, norm_val)}
+                                results[key] = await self._send_cloud_prop_locked(
+                                    dev, key, spec, norm_val, cloud_id, publish=False
                                 )
-                                if not ok:
-                                    raise TransportError("haier cloud command failed")
-                                dev.attrs[attr_name] = norm_val
-                                self._sync_paired_attrs(dev, attr_name, norm_val, publish=True)
-                                results[key] = opt_pv
                             except Exception as err:
                                 dev.pending.pop(attr_name, None)
                                 self._record_error(err)
@@ -1146,25 +1177,12 @@ class HaierLanTransport(Transport):
                                 results[key] = handled
                                 continue
                             attr_name = spec.key
-                            norm_val = (
-                                ("dual_heat" if _is_dual_heat_value("mode", value) else "heat_pump")
-                                if (is_lhpa200 and attr_name == "mode")
-                                else value
-                            )
+                            norm_val = _norm_mode_value(is_lhpa200, attr_name, value)
                             if not (is_lhpa200 and attr_name in _USS_WRITABLE_ATTRS):
-                                if spec.cloud_key and self._cloud_ws is not None and self._cloud_ws.connected:
-                                    ok = await self._cloud_ws.send_command(
-                                        cloud_id, {spec.cloud_key: encode_cloud_value(spec, norm_val)}
-                                    )
-                                    if not ok:
-                                        raise TransportError("haier cloud command failed")
-                                    dev.attrs[attr_name] = norm_val
-                                    pv = PropValue(key=key, value=norm_val, code=0, source=self.kind)
-                                    self.bus.publish(PROP, pv)
-                                    self._sync_paired_attrs(dev, attr_name, norm_val, publish=True)
-                                    results[key] = pv
-                                    continue
-                                raise TransportError("haier cloud session not connected for digital-model control")
+                                results[key] = await self._send_cloud_prop_locked(
+                                    dev, key, spec, norm_val, cloud_id
+                                )
+                                continue
                             attrs, _kv = await uss_set_property(
                                 dev.cfg.host,
                                 dev.cfg.mac,
@@ -1189,11 +1207,7 @@ class HaierLanTransport(Transport):
                     except NotSupported:
                         raise
                     except Exception as err:
-                        if dev.online is not False:
-                            dev.online = False
-                            self.bus.publish(
-                                AVAILABILITY, AvailEvent(did, False, self.kind, origin=self)
-                            )
+                        self._set_dev_online(dev, False)
                         self._record_error(err)
                         raise TransportError(str(err)) from err
                     continue
@@ -1205,40 +1219,17 @@ class HaierLanTransport(Transport):
                         results[key] = handled
                         continue
                     attr_name = spec.key
-                    norm_val = (
-                        ("dual_heat" if _is_dual_heat_value("mode", value) else "heat_pump")
-                        if (is_lhpa200 and attr_name == "mode")
-                        else value
-                    )
+                    norm_val = _norm_mode_value(is_lhpa200, attr_name, value)
                     if not (is_lhpa200 and attr_name in _USS_WRITABLE_ATTRS):
-                        if spec.cloud_key and self._cloud_ws is not None and self._cloud_ws.connected:
-                            ok = await self._cloud_ws.send_command(
-                                cloud_id, {spec.cloud_key: encode_cloud_value(spec, norm_val)}
-                            )
-                            if not ok:
-                                raise TransportError("haier cloud command failed")
-                            dev.attrs[attr_name] = norm_val
-                            pv = PropValue(key=key, value=norm_val, code=0, source=self.kind)
-                            self.bus.publish(PROP, pv)
-                            self._sync_paired_attrs(dev, attr_name, norm_val, publish=True)
-                            results[key] = pv
-                            continue
-                        raise TransportError("haier cloud session not connected for digital-model control")
+                        results[key] = await self._send_cloud_prop_locked(
+                            dev, key, spec, norm_val, cloud_id
+                        )
+                        continue
                     lan_items.append((key, value, attr_name, norm_val))
                 if not lan_items:
                     continue
 
-                cfg = HaierLanConfig(
-                    host=dev.cfg.host,
-                    port=dev.cfg.port,
-                    mac=dev.cfg.mac,
-                    key=dev.cfg.key,
-                    model=dev.cfg.model,
-                    name=dev.cfg.name,
-                    timeout=dev.cfg.timeout,
-                    protocol=dev.resolved_proto or dev.cfg.protocol,
-                )
-                client = HaierLanClient(cfg)
+                client = _client_for_dev(dev)
                 try:
                     await client.connect()
                     if client._proto:
@@ -1270,9 +1261,7 @@ class HaierLanTransport(Transport):
                 except NotSupported:
                     raise
                 except Exception as err:
-                    if dev.online is not False:
-                        dev.online = False
-                        self.bus.publish(AVAILABILITY, AvailEvent(did, False, self.kind, origin=self))
+                    self._set_dev_online(dev, False)
                     self._record_error(err)
                     raise TransportError(str(err)) from err
                 finally:

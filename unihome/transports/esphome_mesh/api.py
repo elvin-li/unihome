@@ -212,7 +212,7 @@ def decode_noise_psk(psk_b64: str) -> bytes:
 class NoiseCipherState:
     """Noise ChaChaPoly CipherState with 64-bit little-endian counter nonce."""
 
-    __slots__ = ("_cls", "_aead", "n")
+    __slots__ = ("_aead", "_cls", "n")
     _MAX_NONCE = (1 << 64) - 1
 
     def __init__(self, key: bytes | None = None) -> None:
@@ -476,6 +476,30 @@ def _parse_gatt_service(raw: bytes | memoryview) -> GattService:
 
 # ---- Async ESPHome Native API Client ----------------------------------------
 
+def _spawn_bg_task(tasks: set[asyncio.Task[Any]], coro: Any, *, name: str = "") -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        if asyncio.iscoroutine(coro):
+            coro.close()
+        return
+    task = loop.create_task(coro, name=name or None)
+    tasks.add(task)
+
+    def _done(t: asyncio.Task[Any]) -> None:
+        tasks.discard(t)
+        if not t.cancelled():
+            with contextlib.suppress(BaseException):
+                t.exception()
+
+    task.add_done_callback(_done)
+
+
+def _to_i32(val: int) -> int:
+    v = val & 0xFFFFFFFF
+    return v - 0x100000000 if v >= 0x80000000 else v
+
+
 class EspHomeApiError(Exception):
     """Raised on ESPHome Native API connection, Noise handshake, or GATT errors."""
 
@@ -585,22 +609,7 @@ class EspHomeProxyClient:
                 self._on_disconnect(self.name, reason)
 
     def _spawn_bg(self, coro: Any, *, name: str = "") -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            if asyncio.iscoroutine(coro):
-                coro.close()
-            return
-        task = loop.create_task(coro, name=name or None)
-        self._bg_tasks.add(task)
-
-        def _done(t: asyncio.Task[Any]) -> None:
-            self._bg_tasks.discard(t)
-            if not t.cancelled():
-                with contextlib.suppress(BaseException):
-                    t.exception()
-
-        task.add_done_callback(_done)
+        _spawn_bg_task(self._bg_tasks, coro, name=name)
 
     async def _send_control_reply(self, msg_type: int, payload: bytes, *, close_after: bool = False) -> None:
         with contextlib.suppress(Exception):
@@ -916,7 +925,7 @@ class EspHomeProxyClient:
                 except EspHomeApiError as exc:
                     _LOG.debug("%s: advertisement resubscribe stopped: %s", self.name, exc)
                     return
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     _LOG.debug("%s: advertisement resubscribe failed (%s); retrying", self.name, exc)
                 attempt += 1
         except asyncio.CancelledError:
@@ -1260,9 +1269,7 @@ class EspHomeProxyClient:
                 elif fnum == 3 and wtype == 0:
                     mtu = int(val)  # type: ignore[arg-type]
                 elif fnum == 4 and wtype == 0:
-                    err = int(val) & 0xFFFFFFFF  # type: ignore[arg-type]
-                    if err >= 0x80000000:
-                        err -= 0x100000000
+                    err = _to_i32(int(val))  # type: ignore[arg-type]
             self.last_ble_error = err
             fut = self._pending_conn.pop(addr, None)
             if not conn:
@@ -1323,9 +1330,7 @@ class EspHomeProxyClient:
                 elif fnum == 2 and wtype == 0:
                     handle = int(val)  # type: ignore[arg-type]
                 elif fnum == 3 and wtype == 0:
-                    err = int(val) & 0xFFFFFFFF  # type: ignore[arg-type]
-                    if err >= 0x80000000:
-                        err -= 0x100000000
+                    err = _to_i32(int(val))  # type: ignore[arg-type]
             exc = EspHomeApiError(f"GATT error {err} on handle {handle}", error_code=err)
             for mapping in (self._pending_write, self._pending_notify):
                 fut = mapping.pop((addr, handle), None)

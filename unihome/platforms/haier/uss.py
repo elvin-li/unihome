@@ -667,14 +667,18 @@ def decode_ac_status(
     }
 
 
+def _clamp_target_temp(value: Any, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise HaierProtocolError(f"invalid target_temp value: {value!r}")
+    return max(lo, min(hi, round(float(value))))
+
+
 def encode_lhpa200_command(attr: str, value: Any) -> bytes:
     """Build an outbound EPP ``5Dxx`` control frame for writable ``LHPA200-1.0HU1`` attributes."""
     if attr == "power":
         return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x00", _U16_BE.pack(1 if bool(value) else 0))
     if attr == "target_temp":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise HaierProtocolError(f"invalid target_temp value: {value!r}")
-        temp = max(35, min(75, int(round(float(value)))))
+        temp = _clamp_target_temp(value, 35, 75)
         return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", _U16_BE.pack(temp - 30))
     if attr == "mode":
         if isinstance(value, bool):
@@ -702,9 +706,7 @@ def encode_ac_command(attr: str, value: Any) -> bytes:
     if attr == "power":
         return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x00", _U16_BE.pack(1 if bool(value) else 0))
     if attr == "target_temp":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise HaierProtocolError(f"invalid target_temp value: {value!r}")
-        temp = max(16, min(30, int(round(float(value)))))
+        temp = _clamp_target_temp(value, 16, 30)
         return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", _U16_BE.pack(temp - 16))
     if attr == "mode":
         low = str(value or "").strip().lower()
@@ -1318,6 +1320,30 @@ class HaierUssSession:
             if len(buf) > _MAX_USS_BUF:
                 raise HaierProtocolError("uSS receive buffer exceeded limit")
 
+    async def _try_refresh_key(self) -> bool:
+        if self._on_key_refresh is None:
+            return False
+        now = self._clock()
+        if now - self._last_key_refresh_at < 120.0:
+            return False
+        self._last_key_refresh_at = now
+        with contextlib.suppress(Exception):
+            res = self._on_key_refresh(self._resolved_did)
+            if asyncio.iscoroutine(res):
+                res = await res
+            if (
+                isinstance(res, tuple)
+                and len(res) == 2
+                and isinstance(res[0], str)
+                and res[0].strip()
+            ):
+                new_key, new_vers = res[0].strip(), res[1]
+                changed = new_key != self.local_key or new_vers != self.expected_version
+                self.local_key = new_key
+                self.expected_version = new_vers
+                return changed
+        return False
+
     async def _supervisor(self) -> None:
         backoff = 1.0
         transient_drops = 0
@@ -1333,22 +1359,8 @@ class HaierUssSession:
                             self._resolved_did = uinfo.device_id.replace(":", "").strip().upper()
                     if not self._resolved_did:
                         raise HaierProtocolError("haier uSS requires mac/device_id (UDISCOVERY returned none)")
-                    if (not self.local_key or not self.local_key.strip()) and self._on_key_refresh is not None:
-                        now = self._clock()
-                        if now - self._last_key_refresh_at >= 120.0:
-                            self._last_key_refresh_at = now
-                            with contextlib.suppress(Exception):
-                                res = self._on_key_refresh(self._resolved_did)
-                                if asyncio.iscoroutine(res):
-                                    res = await res
-                                if (
-                                    isinstance(res, tuple)
-                                    and len(res) == 2
-                                    and isinstance(res[0], str)
-                                    and res[0].strip()
-                                ):
-                                    self.local_key = res[0].strip()
-                                    self.expected_version = res[1]
+                    if not self.local_key or not self.local_key.strip():
+                        await self._try_refresh_key()
                     if not self.local_key or not self.local_key.strip():
                         raise HaierProtocolError("haier uSS requires localKey")
 
@@ -1437,26 +1449,9 @@ class HaierUssSession:
                     or "rejected handshake" in msg
                 )
                 refreshed = False
-                if key_err and self._on_key_refresh is not None:
-                    now = self._clock()
-                    if now - self._last_key_refresh_at >= 120.0:
-                        self._last_key_refresh_at = now
-                        with contextlib.suppress(Exception):
-                            res = self._on_key_refresh(self._resolved_did)
-                            if asyncio.iscoroutine(res):
-                                res = await res
-                            if (
-                                isinstance(res, tuple)
-                                and len(res) == 2
-                                and isinstance(res[0], str)
-                                and res[0].strip()
-                            ):
-                                new_key, new_vers = res[0].strip(), res[1]
-                                if new_key != self.local_key or new_vers != self.expected_version:
-                                    self.local_key = new_key
-                                    self.expected_version = new_vers
-                                    backoff = 1.0
-                                    refreshed = True
+                if key_err and await self._try_refresh_key():
+                    backoff = 1.0
+                    refreshed = True
                 delay = 0.2 if refreshed else (30.0 if key_err else backoff)
                 if not refreshed:
                     backoff = min(30.0, max(1.0, backoff * 2.0))
@@ -1672,13 +1667,13 @@ __all__ = [
     "INFO_HELLO_DONE",
     "INFO_HELLO_DONE_RESP",
     "INFO_HELLO_RESP",
-    "HaierUssSession",
-    "LocalKeyRotatedError",
     "TYPE_BYTE_V2",
     "UDISCOVERY_PORT",
-    "UDiscoveryInfo",
     "USS_CODE_BASE",
     "USS_PORT",
+    "HaierUssSession",
+    "LocalKeyRotatedError",
+    "UDiscoveryInfo",
     "UssMessage",
     "async_udiscovery_query",
     "async_udiscovery_sweep",
