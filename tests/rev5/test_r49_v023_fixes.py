@@ -133,6 +133,7 @@ async def test_cloud_prop_get_refreshes_stale_shadow_with_datasource2() -> None:
                     {"did": "2001", "siid": 2, "piid": 1, "code": 0, "value": True, "updateTime": now - 3600},
                     {"did": "2001", "siid": 2, "piid": 2, "code": 0, "value": False, "updateTime": now - 5},
                     {"did": "blt.3.abc", "siid": 2, "piid": 1, "code": 0, "value": True, "updateTime": now - 7200},
+                    {"did": "lumi.158d0001", "siid": 2, "piid": 1, "code": 0, "value": True, "updateTime": now - 7200},
                 ],
             }
         assert ds == 2
@@ -148,6 +149,7 @@ async def test_cloud_prop_get_refreshes_stale_shadow_with_datasource2() -> None:
             PropKey("2001", 2, 1),
             PropKey("2001", 2, 2),
             PropKey("blt.3.abc", 2, 1),
+            PropKey("lumi.158d0001", 2, 1),
         ],
         TransportKind.CLOUD_HTTP,
     )
@@ -156,6 +158,7 @@ async def test_cloud_prop_get_refreshes_stale_shadow_with_datasource2() -> None:
         ("2001", 1, False),
         ("2001", 2, False),
         ("blt.3.abc", 1, True),
+        ("lumi.158d0001", 1, True),
     ]
 
 
