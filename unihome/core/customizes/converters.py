@@ -182,7 +182,6 @@ def _first_pattern(text: Any, patterns: tuple[tuple[str, re.Pattern[str]], ...])
 def hvac_mode_from_text(text: str) -> str | None:
     """Map a mode description (English or Chinese) to an HA hvac mode name."""
     return _first_pattern(text, _hvac_patterns())
-    return _first_pattern(text, _HVAC_PATTERNS)
 
 
 class ClimateConverter(Converter):
@@ -652,14 +651,8 @@ class MediaPlayerConverter(Converter):
         self.volume_step = (vol.value_range.step if vol and vol.value_range else None) or 1
 
     def decode(self, values: Values) -> dict[str, Any]:
-        state = None
         desc = describe(self.prop("playing_state"), self.raw(values, "playing_state"))
-        if desc:
-            t = desc.lower()
-            for name, pat in self._state_patterns():
-                if pat.search(t):
-                    state = name
-                    break
+        state = _first_pattern(desc, self._state_patterns()) if desc else None
         vol = safe_float(self.raw(values, "volume"))
         level = None
         if vol is not None:

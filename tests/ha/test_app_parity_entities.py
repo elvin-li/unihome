@@ -33,6 +33,7 @@ from tests.tha2.conftest import FakeRt, make
 from unihome.core import bus as topics
 from unihome.core.customizes import Report, build_entities_for_model, load_customizes
 from unihome.core.customizes.apply import PROP_LIST_PLATFORM, UNSUPPORTED_PROP_LISTS
+from unihome.core.customizes.names import clean_spec_label, match_props
 from unihome.core.entities import EntityDesc, Platform, PropRef, build_entities
 from unihome.core.hub import Hub
 from unihome.core.spec import parse_spec
@@ -714,3 +715,209 @@ def test_default_entity_category_telemetry_diagnostic_and_readonly_config_guard(
     assert ents["sensor_3_4"].options.get("entity_category") is None
     # Writable delay-time config entity receives EntityCategory.CONFIG
     assert ents["time_3_5"].options.get("entity_category") == "config"
+
+
+def test_indicator_light_config_category_and_enabled() -> None:
+    spec = parse_spec({
+        "type": f"urn:{NS}:device:outlet:0000A002:fake:1",
+        "services": [
+            _s(2, "outlet", [_p(1, "on", "bool")]),
+            _s(
+                4,
+                "indicator-light",
+                [
+                    _p(1, "on", "bool"),
+                    _p(2, "brightness", "uint8", rng=[1, 100, 1]),
+                    _p(3, "status", "uint8", ("read",)),
+                ],
+            ),
+        ],
+    })
+    # Primary light via service_platform override gets config category and stays enabled
+    light_ents = _by_key(
+        build_entities(spec, "fake.plug.v1", overrides={"fake.plug.v1": {"service_platform": {"indicator-light": "light"}}})
+    )
+    assert light_ents["light_4"].platform is Platform.LIGHT
+    assert light_ents["light_4"].options.get("entity_category") == "config"
+    assert light_ents["light_4"].disabled is False
+
+    # Generic switch/number fallback also marks writable indicator-light props as config, not read-only ones
+    plain_ents = _by_key(build_entities(spec, "fake.plug.v1", overrides={}))
+    assert plain_ents["switch_4_1"].options.get("entity_category") == "config"
+    assert plain_ents["switch_4_1"].disabled is False
+    assert plain_ents["number_4_2"].options.get("entity_category") == "config"
+    assert plain_ents["sensor_4_3"].options.get("entity_category") is None
+
+    # Explicit option override is preserved
+    custom_ents = _by_key(
+        build_entities(
+            spec,
+            "fake.plug.v1",
+            overrides={
+                "fake.plug.v1": {
+                    "service_platform": {"indicator-light": "light"},
+                    "options": {"light_4": {"entity_category": "diagnostic"}},
+                }
+            },
+        )
+    )
+    assert custom_ents["light_4"].options.get("entity_category") == "diagnostic"
+
+
+def test_expanded_config_and_readonly_diagnostic_categories() -> None:
+    config_names = (
+        "screen-on",
+        "screen-switch",
+        "brightness-switch",
+        "light-edit-on",
+        "off-flipcover-switch",
+        "beep",
+        "button-tone",
+        "prompt-sound",
+        "child-lock",
+        "led",
+        "led-switch",
+    )
+    ro_diag_names = (
+        "wdr-mode",
+        "wide-dynamic-range",
+        "wide-dynamic-range-mode",
+        "image-distortion-correction",
+        "distortion-correction",
+        "night-shot",
+        "detection-sensitivity",
+        "has-someone-duration",
+        "no-one-duration",
+        "ble-switch-mode",
+        "switch-sensor-mode",
+        "bind-timestamp",
+        "self-check-result",
+        "today-feeded-num",
+    )
+    props = [_p(idx, name, "bool") for idx, name in enumerate(config_names, 1)]
+    ro_cfg_start = len(props) + 1
+    props.extend(_p(ro_cfg_start + idx, name, "bool", ("read",)) for idx, name in enumerate(config_names))
+    ro_diag_start = len(props) + 1
+    props.extend(_p(ro_diag_start + idx, name, "uint8", ("read",)) for idx, name in enumerate(ro_diag_names))
+    rw_diag_start = len(props) + 1
+    props.extend(_p(rw_diag_start + idx, name, "uint8", ("read", "write"), rng=[0, 10, 1]) for idx, name in enumerate(ro_diag_names[:4]))
+
+    spec = parse_spec({
+        "type": f"urn:{NS}:device:switch:0000A003:fake:1",
+        "services": [_s(2, "switch", [_p(1, "on", "bool")]), _s(3, "custom-svc", props)],
+    })
+    ents = _by_key(build_entities(spec, "fake.switch.v1", overrides={}))
+
+    for idx in range(1, len(config_names) + 1):
+        assert ents[f"switch_3_{idx}"].options.get("entity_category") == "config"
+    for idx in range(len(config_names)):
+        assert ents[f"binary_sensor_3_{ro_cfg_start + idx}"].options.get("entity_category") is None
+    for idx in range(len(ro_diag_names)):
+        assert ents[f"sensor_3_{ro_diag_start + idx}"].options.get("entity_category") == "diagnostic"
+    for idx in range(4):
+        assert ents[f"number_3_{rw_diag_start + idx}"].options.get("entity_category") is None
+
+
+def test_diagnostic_events_and_primary_sensing_entities() -> None:
+    event_spec = parse_spec({
+        "type": f"urn:{NS}:device:sensor:0000A00A:fake:1",
+        "services": [
+            _s(
+                2,
+                "occupancy-sensor",
+                [
+                    _p(1, "occupancy-status", "uint8", ("read", "notify"), vlist=[(0, "No One"), (1, "Has One")]),
+                    _p(2, "motion-state", "bool", ("read", "notify")),
+                    _p(3, "no-one-duration", "uint16", ("read", "notify"), unit="seconds"),
+                ],
+                events=[
+                    _e(1, "click", args=(1,)),
+                    _e(2, "reset"),
+                    _e(3, "device-be-reset"),
+                    _e(4, "low-battery"),
+                ],
+            )
+        ],
+    })
+    ents = _by_key(build_entities(event_spec, "fake.occupy.v1", overrides={}))
+    assert ents["event_2_1"].options.get("entity_category") is None
+    assert ents["event_2_2"].options.get("entity_category") == "diagnostic"
+    assert ents["event_2_3"].options.get("entity_category") == "diagnostic"
+    assert ents["event_2_4"].options.get("entity_category") == "diagnostic"
+
+    # First sensing binary_sensor becomes primary; subsequent sensing props do not steal primary
+    assert ents["binary_sensor_2_1"].primary is True
+    assert ents["binary_sensor_2_2"].primary is False
+    assert ents["sensor_2_3"].options.get("entity_category") == "diagnostic"
+
+    # Also applies to sensor platform when occupancy-status has >2 enum values
+    for sensing_name in (
+        "occupancy-status",
+        "presence-status",
+        "motion-state",
+        "contact-state",
+        "submersion-state",
+        "smoke-status",
+        "gas-status",
+    ):
+        s_spec = parse_spec({
+            "type": f"urn:{NS}:device:sensor:0000A00A:fake:1",
+            "services": [
+                _s(
+                    2,
+                    "environment",
+                    [_p(1, sensing_name, "uint8", ("read", "notify"), vlist=[(0, "None"), (1, "Low"), (2, "High")])],
+                )
+            ],
+        })
+        s_ents = _by_key(build_entities(s_spec, "fake.sensor.v1", overrides={}))
+        assert s_ents["sensor_2_1"].primary is True
+
+    # If a primary entity already exists on the device, generic sensing stays non-primary
+    sw_spec = parse_spec({
+        "type": f"urn:{NS}:device:switch:0000A003:fake:1",
+        "services": [
+            _s(2, "switch", [_p(1, "on", "bool")]),
+            _s(3, "motion-sensor", [_p(1, "motion-state", "bool", ("read", "notify"))]),
+        ],
+    })
+    sw_ents = _by_key(build_entities(sw_spec, "fake.switch.v1", overrides={}))
+    assert sw_ents["switch_2"].primary is True
+    assert sw_ents["binary_sensor_3_1"].primary is False
+
+
+def test_clean_spec_label_and_names_wiring() -> None:
+    assert clean_spec_label("人体存在（极客版：0无人 1有人）") == "人体存在"
+    assert clean_spec_label("指示灯(极客版)") == "指示灯"
+    assert clean_spec_label("设备状态，字节[0]:bit0开关 字节[1]:亮度") == "设备状态"
+    assert clean_spec_label("设备状态,字节[0]:0x01") == "设备状态"
+    assert clean_spec_label("按键配置 字节[0]:0x01") == "按键配置"
+    assert clean_spec_label("故障码 BIT0-过温 BIT1-过流") == "故障码"
+    assert clean_spec_label("0:无故障 1-11具体故障信息") == "故障信息"
+    assert clean_spec_label("无人0有人1-255") == ""
+    assert clean_spec_label("存在状态 无人0有人1-255") == "存在状态"
+    assert clean_spec_label("调光模式 0：立变；1：渐变") == "调光模式"
+    assert clean_spec_label("0：立变；1：渐变") == "立变/渐变"
+    assert clean_spec_label("开关（童锁）") == "开关（童锁）"
+    assert clean_spec_label("按键(左键)") == "按键(左键)"
+    assert clean_spec_label("状态(BIT0)") == "状态"
+    assert clean_spec_label("状态(字节0)") == "状态"
+    assert clean_spec_label("状态(0:开)") == "状态"
+    assert clean_spec_label("状态(1-3)") == "状态"
+
+    # Wired into names._desc: noisy ASCII notes are stripped while short parentheticals remain matchable
+    spec = parse_spec({
+        "type": f"urn:{NS}:device:switch:0000A003:fake:1",
+        "services": [
+            _s(
+                2,
+                "switch",
+                [
+                    _p(1, "custom-err", "uint8", ("read",), desc="Fault (0:No Fault 1:Error)"),
+                    _p(2, "btn", "bool", desc="Key (Left)"),
+                ],
+            )
+        ],
+    })
+    assert [p.piid for p in match_props(spec, ["fault"])] == [1]
+    assert [p.piid for p in match_props(spec, ["key_left_"])] == [2]
