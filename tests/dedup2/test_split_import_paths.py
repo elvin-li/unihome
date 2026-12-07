@@ -62,7 +62,8 @@ def test_migrate_cmd_reexports_are_the_same_objects():
 WEBSOCKET_NAMES = """
 _LOG MAX_DID _runtime _need_rt _need_cloud_flow _activate_cloud_after_login
 _resolve_masked_secret _save_gateway_entry _fail ws_devices ws_status ws_logs ws_subscribe
-ws_cloud_login_start ws_cloud_login_poll ws_cloud_oauth_submit ws_root_detect
+ws_cloud_login_start ws_cloud_login_poll ws_cloud_oauth_submit ws_cloud_xh_accounts
+ws_cloud_logout ws_cloud_import_xh ws_root_detect
 ws_root_attach ws_root_plan ws_root_execute ws_settings_get ws_settings_set ws_path_set
 _filters_body ws_filters_get ws_filters_preview ws_filters_set ws_spec_refresh
 ws_display_set ws_gateway_control ws_central_ssh_probe ws_central_ssh_save
@@ -86,7 +87,7 @@ def test_websocket_keeps_old_names_and_registers_every_command():
     for name in WEBSOCKET_NAMES:
         assert hasattr(websocket, name), name
     handlers = [n for n in WEBSOCKET_NAMES if n.startswith("ws_")]
-    assert len(handlers) == 44
+    assert len(handlers) == 47
     own = websocket.COMMANDS[: len(handlers)]
     assert len(set(own)) == len(handlers)
     assert set(own) == {getattr(websocket, n) for n in handlers}

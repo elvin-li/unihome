@@ -901,7 +901,12 @@ class CentralMipsTransport(Transport):
             self.config.devlist_timeout
             if self.config.devlist_timeout is not None
             else (
-                min(self.request_timeout, 8.0)
+                (
+                    min(
+                        self.request_timeout,
+                        3.5 if self._devlist_timeouts == 0 and self._seed_devices is None else 8.0,
+                    )
+                )
                 if quiet_idle_probe
                 else (max(self.request_timeout, 15.0) if self.request_timeout >= 5.0 else self.request_timeout)
             )
