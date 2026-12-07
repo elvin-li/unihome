@@ -370,3 +370,20 @@ async def test_call_action_maps_inactive_and_unknown_errors_to_not_supported(wor
     monkeypatch.setattr(t._client, "request", _fail_readonly_code)
     with pytest.raises(NotSupported):
         await t.call_action(ActionCall("5001", 2, 1, ()))
+
+
+async def test_graceful_bye_failover_does_not_increment_errors(world):
+    from unihome.transports.xiaomihub.link import codec as link_codec
+
+    _, _, _, make, serve_unix, _ = world
+    srv = await serve_unix()
+    t = await make()
+    assert t.channel == "link-unix"
+    err_before = t.health.errors
+    for s in list(srv._servers):
+        s.close()
+    for sess in list(srv.sessions):
+        sess.w.write(link_codec.encode_frame(link_codec.BYE, 0))
+        await sess.w.drain()
+    assert await until(lambda: t.channel == "mqtt")
+    assert t.health.errors == err_before

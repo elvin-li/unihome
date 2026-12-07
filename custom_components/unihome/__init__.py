@@ -3,23 +3,19 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
+try:
+    from homeassistant.helpers import config_validation as cv
+except ImportError:
+    cv = None  # type: ignore[assignment]
+
 from ._bootstrap import ensure_core_importable
-
-ensure_core_importable()
-
-from .core import stack_adapter as sa  # noqa: E402
-from ._util import (  # noqa: E402
-    accepts_kw as _accepts_kw,
-    stack_options as _stack_options,
-    update_entry_options,
-)
-from .const import (  # noqa: E402
+from .const import (
     CONF_CENTRAL_CLIENT_ID,
     CONF_MODE,
     DOMAIN,
@@ -28,7 +24,32 @@ from .const import (  # noqa: E402
     PLATFORMS,
     merged_options,
 )
-from .runtime import UniHomeRuntime  # noqa: E402
+from ._util import (
+    accepts_kw as _accepts_kw,
+    stack_options as _stack_options,
+    update_entry_options,
+)
+from .core import stack_adapter as sa
+
+if TYPE_CHECKING:
+    from .runtime import UniHomeRuntime
+
+ensure_core_importable()
+
+
+def _fallback_config_schema(cfg: dict[str, Any]) -> dict[str, Any]:
+    return cfg
+
+
+if cv is None or not hasattr(cv, "config_entry_only_config_schema"):
+    class _FallbackCV:
+        @staticmethod
+        def config_entry_only_config_schema(_domain: str) -> Any:
+            return _fallback_config_schema
+
+    cv = _FallbackCV()  # type: ignore[assignment]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _LOG = logging.getLogger(__name__)
 
@@ -41,10 +62,15 @@ INJECT_PROBE = "probe"                     # TCP probe for xiaomihub detection
 
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
+    hass.data.setdefault(DOMAIN, {})
+    if not ensure_core_importable() and INJECT_STACK_FACTORY not in hass.data[DOMAIN]:
+        _LOG.error(
+            "UniHome bundled core (_lib/unihome) is missing; install unihome.zip via HACS or GitHub Releases and restart Home Assistant"
+        )
+        return True
     from .services import async_register_services
     from .ws import async_register_commands
 
-    hass.data.setdefault(DOMAIN, {})
     async_register_commands(hass)
     async_register_services(hass)
     return True
@@ -173,7 +199,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except ValueError as e:       # StackOptionsError: stored options are malformed
             raise ConfigEntryNotReady(f"UniHome settings are invalid: {e}") from e
 
-        rt = UniHomeRuntime(hass, entry, stack, bus, account=account)
+        rt = rt_mod.UniHomeRuntime(hass, entry, stack, bus, account=account)
         rt.start()
         entry.runtime_data = rt
         try:
@@ -359,3 +385,11 @@ async def async_remove_config_entry_device(
         elif s.startswith("cloud_scenes_") or s in active_dids:
             return False
     return True
+
+
+def __getattr__(name: str) -> Any:
+    if name == "UniHomeRuntime":
+        from .runtime import UniHomeRuntime
+
+        return UniHomeRuntime
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

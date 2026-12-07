@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import collections
+from collections.abc import Awaitable, Callable, Mapping
 import contextlib
+from dataclasses import dataclass, field
 import enum
 import logging
+import math
 import random
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
 from typing import Any
 
 from unihome.ble import mesh as meshmod
@@ -24,6 +25,7 @@ from .api import (
     EspHomeApiError,
     EspHomeProxyClient,
     GattService,
+    _spawn_bg_task,
 )
 from .state import MeshStateStore
 
@@ -40,6 +42,8 @@ ROAM_COOLDOWN_S = 30.0
 _MAX_CANDIDATES = 256
 _MAX_BACKOFF_ENTRIES = 256
 _MAX_GATT_HANDLE_CACHE = 64
+_MAX_HEALTH_SEEDS = 64
+_GATT_SAR_PACE_S = 0.012
 _RSSI_EWMA_ALPHA = 0.35
 _MAX_CONCURRENT_ADV_PROXIES = 2
 _STALE_GATT_RETRY_DELAY_S = 0.35
@@ -72,7 +76,7 @@ def _is_stale_gatt_connect_error(exc: Exception, client: Any) -> bool:
 class ConnectionBackoff:
     """Exponential reconnect backoff with spread jitter and short-session storm guard."""
 
-    __slots__ = ("min_s", "max_s", "factor", "spread", "stable_s", "settle_s", "attempt")
+    __slots__ = ("attempt", "factor", "max_s", "min_s", "settle_s", "spread", "stable_s")
 
     def __init__(
         self,
@@ -126,15 +130,15 @@ class ProxyCircuitBreaker:
     """Per-proxy circuit breaker (``closed -> open -> half_open``) with exponential cooldown."""
 
     __slots__ = (
-        "failures",
-        "cooldown",
-        "max_cooldown",
         "_clock",
-        "_state",
         "_consecutive",
-        "_opened_at",
         "_cur_cooldown",
+        "_opened_at",
         "_probe_in_flight",
+        "_state",
+        "cooldown",
+        "failures",
+        "max_cooldown",
         "trips",
     )
 
@@ -214,7 +218,7 @@ class ProxyCircuitBreaker:
 class ProxyHealth:
     """Per-proxy EWMA RSSI and Laplace-smoothed rolling outcome rate."""
 
-    __slots__ = ("ema_rssi", "successes", "failures", "last_ok")
+    __slots__ = ("ema_rssi", "failures", "last_ok", "successes")
 
     def __init__(self) -> None:
         self.ema_rssi: float | None = None
@@ -249,6 +253,25 @@ def _mac_to_int(mac: str) -> int:
     if len(clean) != 12:
         raise ValueError(f"invalid MAC address: {mac!r}")
     return int(clean, 16)
+
+
+async def _write_gatt_chunks_paced(
+    client: Any,
+    addr_int: int,
+    handle_in: int,
+    chunks: list[bytes],
+    *,
+    timeout: float | None = None,
+) -> None:
+    """Write SAR chunks to ``0x2ADD`` with 12 ms inter-chunk pacing to prevent BLE TX buffer drops."""
+    for idx, chunk in enumerate(chunks):
+        if idx > 0:
+            await asyncio.sleep(_GATT_SAR_PACE_S)
+        coro = client.ble_write_gatt(addr_int, handle_in, chunk, response=False)
+        if timeout is not None:
+            await asyncio.wait_for(coro, timeout=timeout)
+        else:
+            await coro
 
 
 @dataclass(slots=True)
@@ -504,6 +527,7 @@ class EspHomeProxyPool:
         self._cand_backoff: dict[tuple[str, str], tuple[Backoff, float]] = {}
         self._breakers: dict[str, ProxyCircuitBreaker] = {}
         self._health: dict[str, ProxyHealth] = {}
+        self._health_seeds: dict[str, dict[str, float]] = {}
         self._gatt_handle_cache: collections.OrderedDict[str, tuple[int, int, int]] = collections.OrderedDict()
         self._session: ActiveGattSession | None = None
         self._connect_lock = asyncio.Lock()
@@ -552,23 +576,80 @@ class EspHomeProxyPool:
             self._health[proxy_key] = h
         return h
 
-    def _spawn_bg(self, coro: Awaitable[object], *, name: str = "") -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            if asyncio.iscoroutine(coro):
-                coro.close()
+    def _effective_rtt(self, proxy_key: str, client: Any | None) -> float | None:
+        rtt = getattr(client, "rtt_ms", None) if client is not None else None
+        if isinstance(rtt, (int, float)) and not isinstance(rtt, bool) and math.isfinite(float(rtt)):
+            return float(rtt)
+        seed_rtt = self._health_seeds.get(proxy_key, {}).get("rtt_ms")
+        if isinstance(seed_rtt, (int, float)) and math.isfinite(float(seed_rtt)):
+            return float(seed_rtt)
+        return None
+
+    def _snapshot_client_rtt(self, proxy_key: str, client: Any | None) -> None:
+        rtt = getattr(client, "rtt_ms", None) if client is not None else None
+        if isinstance(rtt, (int, float)) and not isinstance(rtt, bool) and math.isfinite(float(rtt)):
+            clamped = round(max(1.0, min(2000.0, float(rtt))), 2)
+            self._health_seeds.setdefault(proxy_key, {})["rtt_ms"] = clamped
+
+    def export_health_seeds(self) -> dict[str, dict[str, float]]:
+        """Export bounded per-proxy RTT, RSSI, and success-rate hints for fast restart warm-up."""
+        out: dict[str, dict[str, float]] = {}
+        for key in set(self._health) | set(self._clients) | set(self._health_seeds):
+            entry: dict[str, float] = {}
+            seed = self._health_seeds.get(key, {})
+            rtt = self._effective_rtt(key, self._clients.get(key))
+            if rtt is not None:
+                entry["rtt_ms"] = round(max(1.0, min(2000.0, rtt)), 2)
+            h = self._health.get(key)
+            ema_rssi = h.ema_rssi if (h is not None and h.ema_rssi is not None) else seed.get("ema_rssi")
+            if isinstance(ema_rssi, (int, float)) and math.isfinite(float(ema_rssi)):
+                entry["ema_rssi"] = round(max(-127.0, min(0.0, float(ema_rssi))), 2)
+            if h is not None and (h.successes > 0.0 or h.failures > 0.0):
+                entry["success_rate"] = round(max(0.0, min(1.0, h.success_rate)), 4)
+            elif isinstance(seed.get("success_rate"), (int, float)) and math.isfinite(float(seed["success_rate"])):
+                entry["success_rate"] = round(max(0.0, min(1.0, float(seed["success_rate"]))), 4)
+            if entry:
+                out[key] = entry
+        return out
+
+    def import_health_seeds(self, seeds: Mapping[str, Any]) -> None:
+        """Restore persisted per-proxy RTT, RSSI, and success-rate hints before ranking."""
+        if not isinstance(seeds, Mapping):
             return
-        task = loop.create_task(coro, name=name or None)  # type: ignore[arg-type]
-        self._bg_tasks.add(task)
+        for raw_key, raw_vals in seeds.items():
+            key = str(raw_key or "").strip()
+            if not key or not isinstance(raw_vals, Mapping):
+                continue
+            if len(self._health_seeds) >= _MAX_HEALTH_SEEDS and key not in self._health_seeds:
+                break
+            cleaned: dict[str, float] = {}
+            raw_rtt = raw_vals.get("rtt_ms")
+            if isinstance(raw_rtt, (int, float)) and not isinstance(raw_rtt, bool) and math.isfinite(float(raw_rtt)):
+                rtt = round(max(1.0, min(2000.0, float(raw_rtt))), 2)
+                cleaned["rtt_ms"] = rtt
+                cl = self._clients.get(key)
+                if cl is not None and getattr(cl, "rtt_ms", None) is None:
+                    cl.rtt_ms = rtt
+            raw_rssi = raw_vals.get("ema_rssi")
+            if isinstance(raw_rssi, (int, float)) and not isinstance(raw_rssi, bool) and math.isfinite(float(raw_rssi)):
+                rssi = round(max(-127.0, min(0.0, float(raw_rssi))), 2)
+                cleaned["ema_rssi"] = rssi
+                h = self._health_for(key)
+                if h.ema_rssi is None:
+                    h.ema_rssi = rssi
+            raw_sr = raw_vals.get("success_rate")
+            if isinstance(raw_sr, (int, float)) and not isinstance(raw_sr, bool) and math.isfinite(float(raw_sr)):
+                sr = round(max(0.0, min(1.0, float(raw_sr))), 4)
+                cleaned["success_rate"] = sr
+                h = self._health_for(key)
+                if h.successes == 0.0 and h.failures == 0.0:
+                    h.successes = sr * 6.0
+                    h.failures = (1.0 - sr) * 6.0
+            if cleaned:
+                self._health_seeds[key] = cleaned
 
-        def _done(t: asyncio.Task[Any]) -> None:
-            self._bg_tasks.discard(t)
-            if not t.cancelled():
-                with contextlib.suppress(BaseException):
-                    t.exception()
-
-        task.add_done_callback(_done)
+    def _spawn_bg(self, coro: Awaitable[object], *, name: str = "") -> None:
+        _spawn_bg_task(self._bg_tasks, coro, name=name)
 
     @property
     def has_connected_proxy(self) -> bool:
@@ -779,8 +860,15 @@ class EspHomeProxyPool:
             if t is not None and not t.done():
                 t.cancel()
                 tasks.append(t)
+        for t in list(self._bg_tasks):
+            if not t.done():
+                t.cancel()
+            tasks.append(t)
+        self._bg_tasks.clear()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        for k, cl in self._clients.items():
+            self._snapshot_client_rtt(k, cl)
         standalone = [
             c for k, c in list(self._clients.items()) if k not in self._shared_nodes
         ]
@@ -796,8 +884,7 @@ class EspHomeProxyPool:
             t.cancel()
         client = self._clients.pop(key, None)
         if client is not None and not isinstance(client, SharedProxyAdapter):
-            with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().create_task(client.close())
+            self._spawn_bg(client.close(), name=f"mesh-proxy-close-{key}")
         if self._session is not None and self._session.proxy_key == key:
             self._session = None
             self._notify_gatt_disconnected()
@@ -820,6 +907,9 @@ class EspHomeProxyPool:
         br = self._breaker_for(cfg.key)
         while self._running and self._configs.get(cfg.key) is cfg:
             client = self._build_client(cfg)
+            seed_rtt = self._health_seeds.get(cfg.key, {}).get("rtt_ms")
+            if isinstance(seed_rtt, (int, float)):
+                client.rtt_ms = float(seed_rtt)
             self._clients[cfg.key] = client
             session_t0 = 0.0
             try:
@@ -837,6 +927,7 @@ class EspHomeProxyPool:
                 br.record_failure()
                 wait_s = bo.after_session(time.monotonic() - session_t0) if session_t0 else bo.next()
             finally:
+                self._snapshot_client_rtt(cfg.key, client)
                 if self._clients.get(cfg.key) is client:
                     self._clients.pop(cfg.key, None)
                 if self._session is not None and self._session.proxy_key == cfg.key:
@@ -943,13 +1034,14 @@ class EspHomeProxyPool:
             if client is None or not getattr(client, "connected", False):
                 return
             try:
-                for net_pdu in ack_pdus:
-                    for chunk in meshmod.sar_encode(meshmod.PROXY_MSG_NETWORK, net_pdu, mtu=sess.mtu):
-                        await client.ble_write_gatt(
-                            sess.ble_addr_int, sess.handle_data_in, chunk, response=False
-                        )
+                chunks = [
+                    chunk
+                    for net_pdu in ack_pdus
+                    for chunk in meshmod.sar_encode(meshmod.PROXY_MSG_NETWORK, net_pdu, mtu=sess.mtu)
+                ]
+                await _write_gatt_chunks_paced(client, sess.ble_addr_int, sess.handle_data_in, chunks)
                 self.mesh_tx_total += len(ack_pdus)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _LOG.debug("Segment Ack TX failed on %s: %s", sess.ble_mac, exc)
 
     def _record_cand_failure(self, proxy_key: str, ble_mac: str, now: float | None = None) -> float:
@@ -974,7 +1066,8 @@ class EspHomeProxyPool:
         healthy = 1 if (br is None or br.healthy) else 0
         rssi_val = cand.ema_rssi if cand.ema_rssi is not None else float(cand.rssi)
         rate = self._health_for(cand.proxy_key).success_rate
-        rtt = float(getattr(client, "rtt_ms", None) or 20.0)
+        eff_rtt = self._effective_rtt(cand.proxy_key, client)
+        rtt = float(eff_rtt if eff_rtt is not None else 20.0)
         return (healthy, rssi_val, rate, -rtt)
 
     def select_best_candidate(
@@ -1054,6 +1147,7 @@ class EspHomeProxyPool:
                         self._session = None
                         self._notify_gatt_disconnected()
                     else:
+                        self._schedule_pending_segment_acks()
                         best = self.select_best_candidate(now=now)
                         if best is not None and self.should_roam(best, now=now):
                             await self._disconnect_session()
@@ -1129,7 +1223,7 @@ class EspHomeProxyPool:
             if cccd_out and getattr(client, "supports_remote_caching", True):
                 try:
                     await client.ble_write_descriptor(addr_int, cccd_out, b"\x01\x00", timeout=_budget(4.0))
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     _LOG.debug("Ignoring CCCD 0x2902 write error on %s handle %d: %s", cand.ble_mac, cccd_out, exc)
             elif not cccd_out:
                 _LOG.debug("GATT Proxy 0x2ADE on %s has no CCCD 0x2902 descriptor; continuing", cand.ble_mac)
@@ -1144,12 +1238,10 @@ class EspHomeProxyPool:
                             src=self.state.unicast_address,
                             mtu=sess.mtu,
                         )
-                        for chunk in chunks:
-                            await asyncio.wait_for(
-                                client.ble_write_gatt(addr_int, h_in, chunk, response=False),
-                                timeout=_budget(4.0),
-                            )
-                    except Exception as exc:  # noqa: BLE001
+                        await _write_gatt_chunks_paced(
+                            client, addr_int, h_in, chunks, timeout=_budget(4.0)
+                        )
+                    except Exception as exc:
                         _LOG.debug("Proxy Config Blacklist filter write ignored on %s: %s", cand.ble_mac, exc)
             return sess
         except asyncio.CancelledError:
@@ -1182,55 +1274,42 @@ class EspHomeProxyPool:
             cached = self._gatt_handle_cache.get(cand.ble_mac)
             can_use_cache = bool(cached is not None and getattr(client, "supports_remote_caching", False))
             try:
-                async def _disconnect_and_wait() -> None:
-                    with contextlib.suppress(Exception):
-                        await client.ble_disconnect(addr_int)
-                    await asyncio.sleep(_STALE_GATT_RETRY_DELAY_S)
+                async def _retry_stale(exc: EspHomeApiError) -> bool:
+                    if (
+                        _is_stale_gatt_connect_error(exc, client)
+                        and (deadline - time.monotonic()) > (_STALE_GATT_RETRY_DELAY_S + 0.25)
+                    ):
+                        _LOG.debug(
+                            "Stale GATT connect error on %s -> %s (%s); disconnecting and retrying",
+                            cand.proxy_key,
+                            cand.ble_mac,
+                            exc,
+                        )
+                        with contextlib.suppress(Exception):
+                            await client.ble_disconnect(addr_int)
+                        await asyncio.sleep(_STALE_GATT_RETRY_DELAY_S)
+                        return True
+                    return False
 
                 sess: ActiveGattSession | None = None
-                if can_use_cache:
-                    try:
-                        sess = await self._setup_gatt_session(
-                            client, cand, addr_int, use_cache=True, cached_handles=cached, deadline=deadline
-                        )
-                    except EspHomeApiError as exc:
+                try:
+                    sess = await self._setup_gatt_session(
+                        client,
+                        cand,
+                        addr_int,
+                        use_cache=can_use_cache,
+                        cached_handles=cached if can_use_cache else None,
+                        deadline=deadline,
+                    )
+                except EspHomeApiError as exc:
+                    if can_use_cache:
                         self._gatt_handle_cache.pop(cand.ble_mac, None)
-                        if (
-                            _is_stale_gatt_connect_error(exc, client)
-                            and (deadline - time.monotonic()) > (_STALE_GATT_RETRY_DELAY_S + 0.25)
-                        ):
-                            _LOG.debug(
-                                "Stale GATT connect error on %s -> %s (%s); disconnecting and retrying",
-                                cand.proxy_key,
-                                cand.ble_mac,
-                                exc,
-                            )
-                            await _disconnect_and_wait()
-                        sess = await self._setup_gatt_session(
-                            client, cand, addr_int, use_cache=False, cached_handles=None, deadline=deadline
-                        )
-                else:
-                    try:
-                        sess = await self._setup_gatt_session(
-                            client, cand, addr_int, use_cache=False, cached_handles=None, deadline=deadline
-                        )
-                    except EspHomeApiError as exc:
-                        if (
-                            _is_stale_gatt_connect_error(exc, client)
-                            and (deadline - time.monotonic()) > (_STALE_GATT_RETRY_DELAY_S + 0.25)
-                        ):
-                            _LOG.debug(
-                                "Stale GATT connect error on %s -> %s (%s); disconnecting and retrying",
-                                cand.proxy_key,
-                                cand.ble_mac,
-                                exc,
-                            )
-                            await _disconnect_and_wait()
-                            sess = await self._setup_gatt_session(
-                                client, cand, addr_int, use_cache=False, cached_handles=None, deadline=deadline
-                            )
-                        else:
-                            raise
+                        await _retry_stale(exc)
+                    elif not await _retry_stale(exc):
+                        raise
+                    sess = await self._setup_gatt_session(
+                        client, cand, addr_int, use_cache=False, cached_handles=None, deadline=deadline
+                    )
 
                 if sess is None:
                     self._record_cand_failure(cand.proxy_key, cand.ble_mac)
@@ -1266,7 +1345,8 @@ class EspHomeProxyPool:
                 continue
             healthy = 1 if (br is None or br.healthy) else 0
             rate = self._health_for(key).success_rate
-            rtt = float(getattr(client, "rtt_ms", None) or 20.0)
+            eff_rtt = self._effective_rtt(key, client)
+            rtt = float(eff_rtt if eff_rtt is not None else 20.0)
             candidates.append(((healthy, rate, -rtt), key, client))
         candidates.sort(key=lambda x: x[0], reverse=True)
         return [(k, cl) for _, k, cl in candidates[:_MAX_CONCURRENT_ADV_PROXIES]]
@@ -1286,11 +1366,16 @@ class EspHomeProxyPool:
                 client = self._clients.get(sess.proxy_key)
                 if client is not None and getattr(client, "connected", False):
                     try:
-                        for net_pdu in net_pdus:
-                            for chunk in meshmod.sar_encode(meshmod.PROXY_MSG_NETWORK, net_pdu, mtu=sess.mtu):
-                                await client.ble_write_gatt(
-                                    sess.ble_addr_int, sess.handle_data_in, chunk, response=False
-                                )
+                        chunks = [
+                            chunk
+                            for net_pdu in net_pdus
+                            for chunk in meshmod.sar_encode(
+                                meshmod.PROXY_MSG_NETWORK, net_pdu, mtu=sess.mtu
+                            )
+                        ]
+                        await _write_gatt_chunks_paced(
+                            client, sess.ble_addr_int, sess.handle_data_in, chunks
+                        )
                         self.mesh_tx_total += len(net_pdus)
                         self._health_for(sess.proxy_key).record_outcome(True)
                         return True, "gatt_proxy", f"gatt_proxy({sess.proxy_key}->{sess.ble_mac})"

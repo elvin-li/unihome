@@ -23,21 +23,41 @@ from typing import Any
 from unihome.net import mqtt as _n
 from unihome.net.backoff import Backoff
 from unihome.net.engine import cancel_tasks
-from unihome.net.mqtt import (  # noqa: F401  (re-exported)
-    CONNACK_REASONS, ConnectRefused, Credentials, MqttError, mqtt_string as _str, topic_matches,
+from unihome.net.mqtt import (
+    CONNACK_REASONS as CONNACK_REASONS,
+    ConnectRefused as ConnectRefused,
+    Credentials as Credentials,
+    MqttError as MqttError,
+    topic_matches as topic_matches,
 )
 
 # packet types as the type nibble (the fake broker in tests speaks this form), re-exported;
 # MAX_PACKET is the 1 MiB cap on one broker packet (cloud pushes are small)
-from unihome.net.mqtt_nibble import (  # noqa: F401
-    CONNACK, CONNECT, DISCONNECT, MAX_PACKET, PINGREQ, PINGRESP, PUBACK, PUBCOMP, PUBLISH, PUBREC,
-    PUBREL, SUBACK, SUBSCRIBE, UNSUBACK, UNSUBSCRIBE, packet, read_packet,
+from unihome.net.mqtt_nibble import (
+    CONNACK as CONNACK,
+    CONNECT as CONNECT,
+    DISCONNECT as DISCONNECT,
+    MAX_PACKET as MAX_PACKET,
+    PINGREQ as PINGREQ,
+    PINGRESP as PINGRESP,
+    PUBACK as PUBACK,
+    PUBCOMP as PUBCOMP,
+    PUBLISH as PUBLISH,
+    PUBREC as PUBREC,
+    PUBREL as PUBREL,
+    SUBACK as SUBACK,
+    SUBSCRIBE as SUBSCRIBE,
+    UNSUBACK as UNSUBACK,
+    UNSUBSCRIBE as UNSUBSCRIBE,
+    packet as packet,
+    read_packet as read_packet,
 )
 
 _LOG = logging.getLogger(__name__)
 
 MessageHandler = Callable[[str, bytes, int, bool], Any]
 
+_str = _n.mqtt_string
 _varint = _n.encode_remaining_length
 
 

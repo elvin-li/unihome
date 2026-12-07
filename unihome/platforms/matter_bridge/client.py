@@ -296,7 +296,7 @@ class MatterBridgeClient:
             version = ""
             bridges: list[dict[str, Any]] = []
             if kind == "hamh":
-                st_h, hdata = await self._request("GET", "/api/health")
+                _st_h, hdata = await self._request("GET", "/api/health")
                 if isinstance(hdata, dict):
                     version = str(hdata.get("version") or hdata.get("appVersion") or "")
                 bridges = await self.list_bridges()
@@ -446,9 +446,9 @@ async def detect_local_bridge_servers(
 
 
 __all__ = [
-    "BridgeEndpointProbe",
     "DEFAULT_HAMH_URL",
     "DEFAULT_MATTERBRIDGE_URL",
+    "BridgeEndpointProbe",
     "MatterBridgeClient",
     "MatterBridgeClientError",
     "detect_local_bridge_servers",

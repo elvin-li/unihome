@@ -314,6 +314,24 @@ _PROGRAM_SELECT_CLOUD_KEYS = frozenset(
 )
 
 
+def is_lhpa200_digital_model(
+    raw_attrs: Sequence[Mapping[str, Any]], title: str = ""
+) -> bool:
+    """Return True only when *raw_attrs* matches an ``LHPA200`` heat-pump water heater."""
+    names = {
+        str(a.get("name") or "").strip()
+        for a in raw_attrs
+        if isinstance(a, Mapping) and a.get("name")
+    }
+    if not names:
+        return True
+    if "dualHeaterMode" in names:
+        return True
+    if "heatingMode" in names or "scourTargetTemp" in names:
+        return False
+    return _detect_category(names, "", title) == "water_heater" and "oddHotWater" in names
+
+
 def register_profile(profile: HaierProfile) -> HaierProfile:
     """Register *profile* in :data:`HAIER_PROFILES` for model lookup."""
     if profile.model and profile.model != LHPA200_PROFILE.model:
@@ -330,6 +348,8 @@ def decode_cloud_value(spec: HaierAttrSpec, raw: Any) -> Any:
         return bool(b) if b is not None else None
     if spec.value_map:
         sraw = str(raw).strip()
+        if spec.cloud_key == "heatingMode" and sraw == "0" and spec.options:
+            return "整胆加热" if "整胆加热" in spec.options else spec.options[0]
         vmap = dict(spec.value_map)
         if sraw in vmap:
             return vmap[sraw]
@@ -537,12 +557,21 @@ def profile_from_digital_model(
     known_cloud = {a.cloud_key for a in attrs if a.cloud_key} | {act[2] for act in actions if act[2]}
     known_keys = {a.key for a in attrs} | {act[0] for act in actions}
 
-    raw_names = {
-        str(r.get("name") or "").strip()
+    raw_by_name = {
+        str(r.get("name") or "").strip(): r
         for r in raw_attrs
         if isinstance(r, Mapping) and r.get("name")
     }
+    raw_names = set(raw_by_name)
     category = base.category if base is not None else _detect_category(raw_names, model, title)
+    tgt_raw = raw_by_name.get("targetTemperature")
+    scour_raw = raw_by_name.get("scourTargetTemp")
+    has_scour_setter = bool(
+        category == "water_heater"
+        and isinstance(scour_raw, Mapping)
+        and scour_raw.get("writable")
+        and not (isinstance(tgt_raw, Mapping) and tgt_raw.get("writable"))
+    )
 
     for raw in raw_attrs:
         if not isinstance(raw, Mapping):
@@ -556,7 +585,7 @@ def profile_from_digital_model(
         vr = raw.get("valueRange")
         vr_map = vr if isinstance(vr, Mapping) else {}
         vtype = str(vr_map.get("type") or "").upper()
-        key = _camel_to_snake(ckey) or ckey.lower()
+        key = "reported_target_temp" if (has_scour_setter and ckey == "targetTemperature") else (_camel_to_snake(ckey) or ckey.lower())
         if key in known_keys:
             key = f"{key}_dm"
 
@@ -590,7 +619,11 @@ def profile_from_digital_model(
                     pairs = tuple(norm_pairs)
                 else:
                     pairs = tuple(raw_pairs)
-                opts = tuple(lbl for _, lbl in pairs)
+                if category == "water_heater" and ckey == "heatingMode":
+                    filtered = [lbl for code, lbl in pairs if code != "0"]
+                    opts = tuple(filtered) if filtered else tuple(lbl for _, lbl in pairs)
+                else:
+                    opts = tuple(lbl for _, lbl in pairs)
                 plat = "select" if writable else "sensor"
                 attrs.append(
                     HaierAttrSpec(
@@ -644,7 +677,15 @@ def profile_from_digital_model(
                 )
             elif readable:
                 attrs.append(
-                    HaierAttrSpec(key, desc, "sensor", unit=unit, device_class=dc, cloud_key=ckey)
+                    HaierAttrSpec(
+                        key,
+                        desc,
+                        "sensor",
+                        unit=unit,
+                        device_class=dc,
+                        cloud_key=ckey,
+                        entity_category="diagnostic" if (has_scour_setter and ckey == "targetTemperature") else None,
+                    )
                 )
         elif vtype == "TIME" and writable:
             attrs.append(HaierAttrSpec(key, desc, "time", writable=True, cloud_key=ckey))
@@ -695,6 +736,7 @@ _MIOT_PROP_MAP: dict[str, tuple[str, str]] = {
     "heating_mode": ("mode", "00000008"),
     "target_temp": ("target-temperature", "00000021"),
     "target_temperature": ("target-temperature", "00000021"),
+    "scour_target_temp": ("target-temperature", "00000021"),
     "current_temp": ("temperature", "00000020"),
     "current_temperature": ("temperature", "00000020"),
     "indoor_temp": ("temperature", "00000020"),
@@ -757,11 +799,15 @@ def profile_spec_doc(model_or_profile: str | HaierProfile) -> dict[str, Any]:
         prof.category, ("water-heater", "0000A02A", "water-heater", "0000783E")
     )
     used_prop_names: set[str] = set()
+    has_primary_target = any(a.key in ("target_temp", "target_temperature") for a in prof.attrs)
     props: list[dict[str, Any]] = []
     for idx, attr in enumerate(prof.attrs):
-        prop_name, prop_code = _MIOT_PROP_MAP.get(
-            attr.key, (attr.key.replace("_", "-"), f"{0x00001000 + idx:08X}")
-        )
+        if attr.key == "scour_target_temp" and has_primary_target:
+            prop_name, prop_code = attr.key.replace("_", "-"), f"{0x00001000 + idx:08X}"
+        else:
+            prop_name, prop_code = _MIOT_PROP_MAP.get(
+                attr.key, (attr.key.replace("_", "-"), f"{0x00001000 + idx:08X}")
+            )
         if prop_name in used_prop_names:
             prop_name = attr.key.replace("_", "-")
             prop_code = f"{0x00001000 + idx:08X}"

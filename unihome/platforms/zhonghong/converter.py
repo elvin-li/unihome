@@ -24,10 +24,16 @@ MODE = (2, 2)
 TARGET = (2, 3)
 FAULT = (2, 4)
 FAN = (3, 1)
+SWING = (3, 2)
 ROOM = (4, 1)
 ALL_PROPS: tuple[tuple[int, int], ...] = (ON, MODE, TARGET, FAULT, FAN, ROOM)
-WRITABLE: dict[tuple[int, int], int] = {ON: P.FN_POWER, MODE: P.FN_MODE, TARGET: P.FN_TARGET,
-                                        FAN: P.FN_FAN}
+WRITABLE: dict[tuple[int, int], int] = {
+    ON: P.FN_POWER,
+    MODE: P.FN_MODE,
+    TARGET: P.FN_TARGET,
+    FAN: P.FN_FAN,
+    SWING: P.FN_SWING,
+}
 
 _MODE_TEXT = {
     0x00: "Auto",
@@ -187,6 +193,10 @@ def encode_value(prop: tuple[int, int], value: Any) -> tuple[int, int]:
         v = int(round(float(value)))
         return fn, max(P.TEMP_MIN, min(P.TEMP_MAX, v))
     v = int(value)
+    if prop == SWING:
+        if v != value or not 0 <= v <= 0xFF:
+            raise ValueError(f"value {value!r} not allowed for {prop[0]}.{prop[1]}")
+        return fn, v
     allowed = _MODE_TEXT if prop == MODE else _FAN_TEXT
     if v != value or v not in allowed:
         raise ValueError(f"value {value!r} not allowed for {prop[0]}.{prop[1]}")

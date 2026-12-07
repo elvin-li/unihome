@@ -47,7 +47,7 @@ class UniHomeSgccSensor(SensorEntity):
         self._uid = uid
         self._metric = metric
         self._attr_unique_id = f"sgcc_{uid}_{metric}"
-        self._attr_name = label
+        self._attr_translation_key = f"sgcc_{metric}"
         self._attr_icon = icon
         self._attr_native_unit_of_measurement = unit
         self._attr_device_class = coerce_device_class(SensorDeviceClass, device_class_name) if device_class_name else None
@@ -59,10 +59,18 @@ class UniHomeSgccSensor(SensorEntity):
         tag = str(rec.get("tag") or self._uid[-4:])
         org = str(rec.get("org_name") or "").strip()
         is_csg = rec.get("provider") == "csg" or "南方电网" in org
+        lang = str(getattr(getattr(getattr(self, "hass", None), "config", None), "language", "") or "")
+        is_zh = lang.lower().startswith("zh")
+        if is_zh:
+            grid_name = "南方电网" if is_csg else "国家电网"
+            manufacturer = grid_name
+        else:
+            grid_name = "Southern Power Grid" if is_csg else "State Grid"
+            manufacturer = "China Southern Power Grid (CSG)" if is_csg else "State Grid (SGCC)"
         return DeviceInfo(
             identifiers={(DOMAIN, f"sgcc:{self._uid}")},
-            name=f"{'Southern Power Grid' if is_csg else 'State Grid'} ({tag})",
-            manufacturer="China Southern Power Grid (CSG)" if is_csg else "State Grid (SGCC)",
+            name=f"{grid_name} ({tag})",
+            manufacturer=manufacturer,
             model=org or "95598",
         )
 

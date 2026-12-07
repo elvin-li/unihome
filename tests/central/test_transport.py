@@ -178,7 +178,18 @@ async def test_partial_timeout(tr, hub, monkeypatch):
     monkeypatch.setattr(hub, "_handle", handle_once)
     vals = await tr.get_props([PropKey("1001", 2, 1), PropKey("1001", 2, 2)])
     assert sorted(v.code for v in vals) == [CODE_TIMEOUT, 0]
+    assert tr.health.errors == 0
     assert orig
+
+
+async def test_multi_prop_timeout_counts_once_per_batch(tr, hub):
+    before = tr.health.errors
+    hub.mute.add("proxy/get")
+    with pytest.raises(TransportError):
+        await tr.get_props([PropKey("1001", 2, 1), PropKey("1001", 2, 2), PropKey("1001", 2, 3)])
+    hub.mute.clear()
+    assert tr.health.errors == before + 1
+    assert tr.health.last_error_type == "TimeoutError"
 
 
 async def test_all_hub_timeout_raises_and_pop_op_rtt_records_per_rpc(tr, hub, monkeypatch):

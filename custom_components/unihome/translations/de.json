@@ -361,6 +361,10 @@
     "cert_renewal_failed": {
       "title": "Zertifikat für Zentralhub konnte nicht erneuert werden",
       "description": "UniHome konnte das Client-Zertifikat für den Xiaomi-Zentralhub nicht erneuern ({error}). Nach Ablauf des aktuellen Zertifikats lehnt der Hub Verbindungen ab. Stellen Sie sicher, dass die Xiaomi-Anmeldung gültig ist; die Meldung verschwindet nach erfolgreicher Erneuerung von selbst."
+    },
+    "esphome_ble_conflict": {
+      "title": "ESPHome Bluetooth proxy subscription conflict",
+      "description": "ESPHome proxy node(s) ({proxies}) did not confirm BLE advertisement subscription. ESPHome bluetooth_proxy allows only one active advertisement subscriber per node. Disconnect overlapping integrations or rely on UniHome's shared ESPHome bridge, then reload."
     }
   },
   "system_health": {
@@ -372,6 +376,28 @@
       "paths": "Verbundene Pfade",
       "devices_online": "Geräte online",
       "entities": "Entitäten"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Stromguthaben"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Verbrauch gestern"
+      },
+      "sgcc_month_usage": {
+        "name": "Monatsverbrauch"
+      },
+      "sgcc_month_cost": {
+        "name": "Monatskosten"
+      },
+      "sgcc_month_estimate": {
+        "name": "Geschätzte Monatsrechnung"
+      },
+      "sgcc_tier": {
+        "name": "Aktuelle Tarifstufe"
+      }
     }
   }
 }

@@ -128,3 +128,17 @@ async def test_cloud_mqtt_batches_initial_dids_into_chunks(cloud):
         await t.stop()
         await oauth.close()
         await broker.close()
+
+
+async def test_routine_connected_rotation_does_not_inflate_errors(cloud):
+    oauth = await logged_in(cloud)
+    t = CloudMqttTransport(EventBus(), oauth, endpoints=cloud.endpoints())
+    t._stopped = False
+    t.health.connected = True
+    t._on_disconnect(EOFError("eof"))
+    assert t.health.errors == 0
+    assert t.health.last_error == "eof"
+    # Disconnecting while not connected still increments error count for genuine outage
+    t._on_disconnect(OSError("network down"))
+    assert t.health.errors == 1
+    await oauth.close()

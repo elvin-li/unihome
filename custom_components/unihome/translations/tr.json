@@ -361,6 +361,10 @@
     "cert_renewal_failed": {
       "title": "Merkezi hub sertifikası yenilenemedi",
       "description": "UniHome, Xiaomi merkezi hub için istemci sertifikasını yenileyemedi ({error}). Mevcut sertifika sona erdiğinde hub bağlantıyı reddeder. Xiaomi girişinin geçerli olduğundan emin olun; yenileme başarılı olunca bu bildirim kendiliğinden silinir."
+    },
+    "esphome_ble_conflict": {
+      "title": "ESPHome Bluetooth proxy subscription conflict",
+      "description": "ESPHome proxy node(s) ({proxies}) did not confirm BLE advertisement subscription. ESPHome bluetooth_proxy allows only one active advertisement subscriber per node. Disconnect overlapping integrations or rely on UniHome's shared ESPHome bridge, then reload."
     }
   },
   "system_health": {
@@ -372,6 +376,28 @@
       "paths": "Bağlı yollar",
       "devices_online": "Çevrimiçi cihazlar",
       "entities": "Varlıklar"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Elektrik bakiyesi"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Dünkü tüketim"
+      },
+      "sgcc_month_usage": {
+        "name": "Aylık tüketim"
+      },
+      "sgcc_month_cost": {
+        "name": "Aylık maliyet"
+      },
+      "sgcc_month_estimate": {
+        "name": "Tahmini aylık fatura"
+      },
+      "sgcc_tier": {
+        "name": "Mevcut tarife kademesi"
+      }
     }
   }
 }

@@ -21,7 +21,6 @@ _FEATURE = {"armed_home": F.ARM_HOME, "armed_away": F.ARM_AWAY, "armed_night": F
 
 class UniHomeAlarm(UniHomeEntity, AlarmControlPanelEntity):
     _attr_code_arm_required = False
-    _states: dict[Any, str] = {}
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)

@@ -21,6 +21,38 @@ from unihome.core.spec import DeviceSpec, SpecAction, SpecProperty, SpecService
 
 _NON_WORD = re.compile(r"\W+")
 _GLOB_CHARS = "*?["
+_LABEL_PAREN_RE = re.compile(r"\s*[（(]([^（）()]+)[）)]")
+_LABEL_BITMASK_RE = re.compile(
+    r"(?:[，,;；:\s]+字节(?:\s*\[|\d|$)|[，,;；:\s]*字节\s*\[|[，,;；:\s]*(?<![a-z])bit\d+\s*[-:：]?|^字节(?:\s*\[|\d|$)|^(?<![a-z])bit\d+\s*[-:：]?).*$",
+    re.IGNORECASE,
+)
+_LABEL_TRAILING_NOTE_RE = re.compile(r"[，,]\s*(?:单位|單位|即|上报|上報|格式|范围|範圍|注[:：]|例如).*$")
+_LABEL_PRESENCE_ENUM_RE = re.compile(r"[，,;；:\s]*无人\s*0\s*[,，;；/\s]*有人\s*1\s*[-~～]\s*\d+.*$")
+_LABEL_FAULT_ENUM_RE = re.compile(
+    r"^((?:.*[^\d])?)[，,;；:\s]*0\s*[:：]\s*(?:无故障|正常|无)\s*[,，;；\s]*1\s*[-~～]\s*\d+\s*[:：]?\s*(?:具体)?(.+?)\s*$"
+)
+_LABEL_TRAILING_ENUM_RE = re.compile(
+    r"(?:[，,;；:\s]+|(?<=[^\d\s]))0\s*[:：]\s*[^;；,，\s]+(?:[;；,，\s]+\d+\s*[:：]\s*[^;；,，\s]+)+.*$"
+)
+_LABEL_ENUM_PAIR_RE = re.compile(r"(\d+)\s*[:：]\s*([^;；,，\s]+)")
+_LABEL_BIT_MARKER_RE = re.compile(r"(?<![a-z])bit(?:\d|\b)", re.IGNORECASE)
+_LABEL_NOISY_MARKERS = ("字节", "极客", "0:", "0：", "1-")
+_LABEL_SPACES_RE = re.compile(r"\s{2,}")
+
+__all__ = [
+    "action_names",
+    "clean_spec_label",
+    "clear_caches",
+    "first_prop",
+    "fmt",
+    "has_glob",
+    "match_actions",
+    "match_props",
+    "match_services",
+    "pattern_specificity",
+    "prop_names",
+    "service_names",
+]
 
 
 def has_glob(pattern: str) -> bool:
@@ -46,13 +78,53 @@ def clear_caches() -> None:
     _hit_cached.cache_clear()
 
 
+def _is_noisy_paren(inner: str) -> bool:
+    if len(inner) > 8:
+        return True
+    if any(m in inner for m in _LABEL_NOISY_MARKERS):
+        return True
+    return bool(_LABEL_BIT_MARKER_RE.search(inner))
+
+
+def clean_spec_label(text: str) -> str:
+    """Strip developer/engineering annotations from a localized MIoT spec label."""
+    if not isinstance(text, str):
+        return ""
+    s = text.strip()
+    if not s:
+        return ""
+    orig = s
+    s = _LABEL_PAREN_RE.sub(lambda m: "" if _is_noisy_paren(m.group(1).strip()) else m.group(0), s).strip()
+    s = _LABEL_BITMASK_RE.sub("", s).strip()
+    s = _LABEL_TRAILING_NOTE_RE.sub("", s).strip()
+    s = _LABEL_PRESENCE_ENUM_RE.sub("", s).strip()
+    fault_m = _LABEL_FAULT_ENUM_RE.match(s)
+    if fault_m:
+        prefix = fault_m.group(1).strip(" \t\r\n:：,，;；")
+        s = prefix or fault_m.group(2).strip()
+    else:
+        s = _LABEL_TRAILING_ENUM_RE.sub("", s).strip()
+        if re.match(r"^0\s*[:：]", s):
+            pairs = _LABEL_ENUM_PAIR_RE.findall(s)
+            if len(pairs) >= 2:
+                labels = [lbl.strip() for _, lbl in pairs if lbl.strip()]
+                if 2 <= len(labels) <= 3 and sum(len(x) for x in labels) <= 12:
+                    s = "/".join(labels)
+                else:
+                    s = ""
+    s = _LABEL_SPACES_RE.sub(" ", s).strip()
+    if s != orig:
+        s = s.strip(" \t\r\n:：,，;；")
+    return s
+
+
 def fmt(name: str) -> str:
     """Normalise one name part: ``Fan-Level`` -> ``fan_level``."""
     return _NON_WORD.sub("_", str(name).strip()).lower()
 
 
 def _desc(text: str) -> str:
-    text = (text or "").strip()
+    text = clean_spec_label(text or "")
     return fmt(text) if text and text.isascii() else ""
 
 

@@ -14,7 +14,7 @@ from unihome.net.engine import record_rtt
 from unihome.router import TransportRouter
 from unihome.router.breaker import CircuitBreaker
 from unihome.router.config import DEFAULT_TIMEOUT_FLOOR, RouterConfig
-from unihome.router.metrics import PathStats
+from unihome.router.metrics import PathStats, percentile
 from unihome.router.router import _WriteGuard
 from unihome.transports.base import Transport, TransportError
 from unihome.transports.cloud.account import _is_ble
@@ -486,3 +486,82 @@ def test_link_early_push_replay_helper() -> None:
     tr._buffering_pushes = True
     tr._on_push(link_codec.C_EVENT if hasattr(link_codec, "C_EVENT") else link_codec.PROPS, [[1, 2, 1, True]])
     assert len(tr._early_pushes) == 1
+
+
+def test_event_bus_snapshot_tuple_unsubscribe_during_publish() -> None:
+    bus = EventBus()
+    seen: list[str] = []
+    handles: list[Any] = []
+
+    def h1(val: str) -> None:
+        seen.append(f"h1:{val}")
+        handles[0]()
+        handles[0]()  # idempotent repeat unsubscribe
+        handles[1]()  # remove a later subscriber during active publish
+
+    def h2(val: str) -> None:
+        seen.append(f"h2:{val}")
+
+    def h3(val: str) -> None:
+        seen.append(f"h3:{val}")
+
+    handles.append(bus.subscribe("t", h1))
+    handles.append(bus.subscribe("t", h2))
+    u3 = bus.subscribe("t", h3)
+    u3_dup = bus.subscribe("t", h3)
+
+    snap0 = bus._subs["t"]
+    assert isinstance(snap0, tuple)
+    assert len(snap0) == 4
+
+    bus.publish("t", "one")
+    assert seen == ["h1:one", "h2:one", "h3:one", "h3:one"]
+
+    snap1 = bus._subs["t"]
+    assert isinstance(snap1, tuple)
+    assert snap1 is not snap0
+    assert snap1 == (h3, h3)
+
+    seen.clear()
+    bus.publish("t", "two")
+    assert seen == ["h3:two", "h3:two"]
+    assert bus._subs["t"] is snap1
+
+    u3()
+    u3()  # repeat call must not remove u3_dup's subscription
+    seen.clear()
+    bus.publish("t", "three")
+    assert seen == ["h3:three"]
+
+    u3_dup()
+    assert "t" not in bus._subs
+
+
+@pytest.mark.parametrize("n", [1, 2, 5, 20])
+def test_path_stats_cached_percentile_consistency(n: int) -> None:
+    samples = [float(((i * 7 + 3) % 19) + 1) for i in range(n)]
+    ps = PathStats(window=max(10, n), fast_window=16)
+    for i, ms in enumerate(samples):
+        ps.add_latency(ms, 100.0 + i)
+
+    raw = list(ps.lat_ms)
+    assert ps.p50() == percentile(raw, 50)
+    assert ps.p95() == percentile(raw, 95)
+    assert ps.p99() == percentile(raw, 99)
+    assert ps.fast_p50() == percentile(list(ps.fast_ms), 50)
+
+    cached = ps._sorted
+    assert cached == sorted(raw)
+    assert ps.p50() == percentile(raw, 50)
+    assert ps.p95() == percentile(raw, 95)
+    assert ps.p99() == percentile(raw, 99)
+    assert ps._sorted is cached
+
+    # Appending another sample keeps cached sorted list consistent with a fresh sort.
+    ps.add_latency(0.5, 200.0)
+    raw2 = list(ps.lat_ms)
+    assert ps._sorted == sorted(raw2)
+    assert ps.p50() == percentile(raw2, 50)
+    assert ps.p95() == percentile(raw2, 95)
+    assert ps.p99() == percentile(raw2, 99)
+    assert ps.fast_p50() == percentile(list(ps.fast_ms), 50)

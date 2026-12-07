@@ -263,21 +263,48 @@
       "name": "切换助理：无感接管实体",
       "description": "扫描受支持的小米/Aqara 集成并将 entity_id、区域、标签、别名与选项无感移交至 UniHome（默认预演）。",
       "fields": {
-        "sources": { "name": "来源集成", "description": "可选的来源集成域名列表" },
-        "backup": { "name": "先创建备份", "description": "切换前自动创建 SHA-256 校验快照" },
-        "rename_entity_ids": { "name": "保留原 entity_id", "description": "将 UniHome 实体重命名为原 entity_id" },
-        "copy_metadata": { "name": "复制元数据", "description": "复制自定义名称、图标、区域、别名、标签与选项" },
-        "disable_source_entities": { "name": "停用原集成实体", "description": "停用已移交的原集成实体" },
-        "disable_source_entries": { "name": "停用原集成条目", "description": "停用来源集成配置条目以完成完全切换" },
-        "dry_run": { "name": "演练模式", "description": "仅预览不修改（默认）" },
-        "tag": { "name": "备份标签", "description": "可选的快照备注名" }
+        "sources": {
+          "name": "来源集成",
+          "description": "可选的来源集成域名列表"
+        },
+        "backup": {
+          "name": "先创建备份",
+          "description": "切换前自动创建 SHA-256 校验快照"
+        },
+        "rename_entity_ids": {
+          "name": "保留原 entity_id",
+          "description": "将 UniHome 实体重命名为原 entity_id"
+        },
+        "copy_metadata": {
+          "name": "复制元数据",
+          "description": "复制自定义名称、图标、区域、别名、标签与选项"
+        },
+        "disable_source_entities": {
+          "name": "停用原集成实体",
+          "description": "停用已移交的原集成实体"
+        },
+        "disable_source_entries": {
+          "name": "停用原集成条目",
+          "description": "停用来源集成配置条目以完成完全切换"
+        },
+        "dry_run": {
+          "name": "演练模式",
+          "description": "仅预览不修改（默认）"
+        },
+        "tag": {
+          "name": "备份标签",
+          "description": "可选的快照备注名"
+        }
       }
     },
     "migrate_restore": {
       "name": "切换助理：回滚备份",
       "description": "校验 SHA-256 并将实体与配置条目无损回滚至指定迁移快照。",
       "fields": {
-        "backup_id": { "name": "备份 ID", "description": "迁移备份的唯一标识" }
+        "backup_id": {
+          "name": "备份 ID",
+          "description": "迁移备份的唯一标识"
+        }
       }
     },
     "ai_command": {
@@ -334,6 +361,10 @@
     "cert_renewal_failed": {
       "title": "中枢网关证书续期失败",
       "description": "UniHome 没能为小米中枢网关续期客户端证书（{error}）。当前证书到期后网关会拒绝连接。请确认小米账号登录仍然有效；续期成功后这条提示会自动消失。"
+    },
+    "esphome_ble_conflict": {
+      "title": "ESPHome 蓝牙代理广播订阅冲突",
+      "description": "ESPHome 代理节点（{proxies}）未能确认 BLE 广播订阅。ESPHome bluetooth_proxy 同一时间仅支持单一活跃广播订阅方。请移除重复直连或优先共用 UniHome 内置 ESPHome 桥接后重载集成。"
     }
   },
   "system_health": {
@@ -345,6 +376,28 @@
       "paths": "已连接的通道",
       "devices_online": "在线设备",
       "entities": "实体数"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "电费余额"
+      },
+      "sgcc_last_day_usage": {
+        "name": "昨日用电量"
+      },
+      "sgcc_month_usage": {
+        "name": "本月用电量"
+      },
+      "sgcc_month_cost": {
+        "name": "本月电费"
+      },
+      "sgcc_month_estimate": {
+        "name": "本月预计电费"
+      },
+      "sgcc_tier": {
+        "name": "当前电价阶梯"
+      }
     }
   }
 }

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, ClassVar
 
 from homeassistant.components import climate as ha_climate
 from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
@@ -67,8 +67,7 @@ def _build_fan_range(raw: Any) -> tuple[tuple[int | float, str], ...]:
 
 class UniHomeClimate(UniHomeEntity, ClimateEntity):
     _enable_turn_on_off_backwards_compatibility = False
-    _mode_map: dict[HVACMode, Any] = {}
-    _attr_hvac_modes: list[HVACMode] = []
+    _attr_hvac_modes: ClassVar[list[HVACMode]] = []
     _swing_vlist: bool = False
     _swing_h_vlist: bool = False
     _fan_range_items: tuple[tuple[int | float, str], ...] = ()

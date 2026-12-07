@@ -164,8 +164,45 @@ _CONFIG_PROPS = frozenset({
     "delay-time",
     "no-disturb",
     "device-time",
+    "screen-on",
+    "screen-switch",
+    "brightness-switch",
+    "light-edit-on",
+    "off-flipcover-switch",
+    "beep",
+    "button-tone",
+    "prompt-sound",
+    "child-lock",
+    "led",
+    "led-switch",
 })
 _CONFIG_PREFIXES = ("hand-pull", "reset-")
+_READONLY_DIAGNOSTIC_PROPS = frozenset({
+    "wdr-mode",
+    "wide-dynamic-range",
+    "wide-dynamic-range-mode",
+    "image-distortion-correction",
+    "distortion-correction",
+    "night-shot",
+    "detection-sensitivity",
+    "has-someone-duration",
+    "no-one-duration",
+    "ble-switch-mode",
+    "switch-sensor-mode",
+    "bind-timestamp",
+    "self-check-result",
+    "today-feeded-num",
+})
+_DIAGNOSTIC_EVENTS = frozenset({"reset", "device-be-reset", "low-battery"})
+_PRIMARY_SENSING_PROPS = frozenset({
+    "occupancy-status",
+    "presence-status",
+    "motion-state",
+    "contact-state",
+    "submersion-state",
+    "smoke-status",
+    "gas-status",
+})
 _DIAGNOSTIC_PROPS = frozenset({
     "fault",
     "error-code",
@@ -225,10 +262,12 @@ def _default_entity_category(svc: SpecService, p: SpecProperty) -> str | None:
     s_norm = svc.name.replace("_", "-").lower()
     if p_norm in _DIAGNOSTIC_PROPS or p_norm.endswith(_DIAGNOSTIC_SUFFIXES):
         return "diagnostic"
+    if not p.writable and p_norm in _READONLY_DIAGNOSTIC_PROPS:
+        return "diagnostic"
     if p.writable and (
         p_norm in _CONFIG_PROPS
         or p_norm.startswith(_CONFIG_PREFIXES)
-        or (s_norm == "indicator-light" and p_norm == "on")
+        or s_norm == "indicator-light"
     ):
         return "config"
     return None
@@ -566,14 +605,16 @@ class _Builder:
         if svc.name == "outlet":
             ent.device_class = "outlet"
             ent.options["device_class"] = "outlet"
-        elif svc.name == "physical-controls-locked" or p.name == "physical-controls-locked":
-            ent.options["entity_category"] = "config"
+        elif svc.name in ("physical-controls-locked", "indicator-light") or p.name == "physical-controls-locked":
+            ent.options.setdefault("entity_category", "config")
         return True
 
     def _p_light(self, svc: SpecService, ent: EntityDesc) -> bool:
         on = self.take(svc, ent, "on", "on")
         if on is None or not (on.writable or on.readable or on.notifiable):
             return False
+        if svc.name == "indicator-light":
+            ent.options.setdefault("entity_category", "config")
         b = self.take(svc, ent, "brightness", "brightness")
         if b and b.value_range:
             ent.options["brightness_range"] = (b.value_range.min, b.value_range.max)
@@ -637,9 +678,10 @@ class _Builder:
         if "swing" in ent.props:
             sw_r = ent.props["swing"]
             sw_p = self.spec.prop(sw_r.siid, sw_r.piid)
-            if sw_p is None or sw_p.name != "horizontal-swing":
-                if not self.take(svc, ent, "swing_horizontal", "horizontal-swing"):
-                    self.take_sibling(ent, "swing_horizontal", ("fan-control",), "horizontal-swing")
+            if (sw_p is None or sw_p.name != "horizontal-swing") and not self.take(
+                svc, ent, "swing_horizontal", "horizontal-swing"
+            ):
+                self.take_sibling(ent, "swing_horizontal", ("fan-control",), "horizontal-swing")
         return True
 
     def _p_fan(self, svc: SpecService, ent: EntityDesc) -> bool:
@@ -904,9 +946,15 @@ class _Builder:
         elif platform is Platform.NUMBER and p.value_range:
             r = p.value_range
             ent.options.update(min=r.min, max=r.max, step=r.step or 1)
+        if (
+            platform in (Platform.BINARY_SENSOR, Platform.SENSOR)
+            and p.name.replace("_", "-").lower() in _PRIMARY_SENSING_PROPS
+            and not any(e.primary for e in self.entities)
+        ):
+            ent.primary = True
         default_cat = _default_entity_category(svc, p)
         if default_cat is not None:
-            ent.options["entity_category"] = default_cat
+            ent.options.setdefault("entity_category", default_cat)
         if self.hide_non_standard and not (is_standard(p.urn) and is_standard(svc.urn)):
             ent.disabled = True
         self.used_props.add((p.siid, p.piid))
@@ -1134,13 +1182,16 @@ class _Builder:
             for e in svc.events.values():
                 if not self.ok_event(e):
                     continue
+                ev_opts: dict[str, Any] = {"event_type": e.name, "arguments": list(e.arguments)}
+                if e.name.replace("_", "-").lower() in _DIAGNOSTIC_EVENTS:
+                    ev_opts["entity_category"] = "diagnostic"
                 self.add(EntityDesc(
                     platform=Platform.EVENT,
                     key=f"event_{e.siid}_{e.eiid}",
                     name=f"{self.svc_label(svc)} {e.description or e.name}".strip(),
                     siid=e.siid,
                     events={"event": EventRef(e.siid, e.eiid)},
-                    options={"event_type": e.name, "arguments": list(e.arguments)},
+                    options=ev_opts,
                     disabled=self.hide_non_standard and not is_standard(e.urn),
                 ))
         return self.entities

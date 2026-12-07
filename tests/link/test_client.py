@@ -164,3 +164,38 @@ async def test_clean_eof_vs_truncated_frame():
     finally:
         await c2.close()
         s2.close()
+
+
+async def test_coalesced_frames_and_graceful_bye():
+    pushes = []
+
+    async def server_cb(r, w):
+        await C.read_frame(r)
+        w.write(C.encode_frame(C.WELCOME, 0, [1, "batch", b"n" * 16, False, None]))
+        await C.read_frame(r)
+        w.write(C.encode_frame(C.READY, 0, [0]))
+        await w.drain()
+        # Coalesce multiple PUSH frames followed by BYE into one write
+        batch = (
+            C.encode_frame(C.PROPS, 0, [[0, 2, 1, True]])
+            + C.encode_frame(C.PROPS, 0, [[0, 2, 2, 75]])
+            + C.encode_frame(C.BYE, 0)
+        )
+        w.write(batch)
+        await w.drain()
+        w.close()
+
+    srv = await asyncio.start_server(server_cb, "127.0.0.1", 0)
+    c = LinkClient(
+        Endpoint("tcp", "127.0.0.1", srv.sockets[0].getsockname()[1]),
+        keepalive=0.0,
+        on_push=lambda t, b: pushes.append((t, b)),
+    )
+    try:
+        await c.connect()
+        await asyncio.wait_for(c.closed.wait(), 2.0)
+        assert c.close_reason is None
+        assert pushes == [(C.PROPS, [[0, 2, 1, True]]), (C.PROPS, [[0, 2, 2, 75]])]
+    finally:
+        await c.close()
+        srv.close()

@@ -112,12 +112,15 @@ class PathStats:
         lat.append(v)
         self._sorted = srt
         self.fast_ms.append(v)
-        ts = time.monotonic() if now is None else float(now)
+        ts = time.monotonic() if now is None else (now if type(now) is float else float(now))
         if self.ewma_ms is None:
             self.ewma_ms = v
         else:
-            dt = max(0.0, ts - self._ewma_ts)
-            alpha = 1.0 - 0.7 * math.exp(-dt / self.half_life_s)
+            dt = ts - self._ewma_ts
+            if dt <= 0.0:
+                alpha = 0.30000000000000004
+            else:
+                alpha = 1.0 - 0.7 * math.exp(-dt / self.half_life_s)
             self.ewma_ms = (1.0 - alpha) * self.ewma_ms + alpha * v
         self._ewma_ts = ts
 
@@ -143,11 +146,21 @@ class PathStats:
         self.gen += 1
 
     def _pct(self, q: float) -> float | None:
-        if not self.lat_ms:
+        lat = self.lat_ms
+        n = len(lat)
+        if n == 0:
             return None
         s = self._sorted
         if s is None:
-            s = self._sorted = sorted(self.lat_ms)
+            if n == 1:
+                v = lat[0]
+                self._sorted = [v]
+                return v
+            if n == 2:
+                a, b = lat[0], lat[1]
+                s = self._sorted = [b, a] if b < a else [a, b]
+                return s[0] if q <= 50.0 else s[1]
+            s = self._sorted = sorted(lat)
         return _ranked(s, q)
 
     @property
@@ -155,19 +168,77 @@ class PathStats:
         return len(self.lat_ms)
 
     def p50(self) -> float | None:
-        return self._pct(50)
+        lat = self.lat_ms
+        n = len(lat)
+        if n == 0:
+            return None
+        s = self._sorted
+        if s is None:
+            if n == 1:
+                v = lat[0]
+                self._sorted = [v]
+                return v
+            if n == 2:
+                a, b = lat[0], lat[1]
+                s = self._sorted = [b, a] if b < a else [a, b]
+                return s[0]
+            s = self._sorted = sorted(lat)
+        return s[(len(s) - 1) >> 1]
 
     def p95(self) -> float | None:
-        return self._pct(95)
+        lat = self.lat_ms
+        n = len(lat)
+        if n == 0:
+            return None
+        s = self._sorted
+        if s is None:
+            if n == 1:
+                v = lat[0]
+                self._sorted = [v]
+                return v
+            if n == 2:
+                a, b = lat[0], lat[1]
+                s = self._sorted = [b, a] if b < a else [a, b]
+                return s[1]
+            s = self._sorted = sorted(lat)
+        ns = len(s)
+        if ns <= 2:
+            return s[-1]
+        return s[min(max(1, math.ceil(0.95 * ns)), ns) - 1]
 
     def p99(self) -> float | None:
-        return self._pct(99)
+        lat = self.lat_ms
+        n = len(lat)
+        if n == 0:
+            return None
+        s = self._sorted
+        if s is None:
+            if n == 1:
+                v = lat[0]
+                self._sorted = [v]
+                return v
+            if n == 2:
+                a, b = lat[0], lat[1]
+                s = self._sorted = [b, a] if b < a else [a, b]
+                return s[1]
+            s = self._sorted = sorted(lat)
+        ns = len(s)
+        if ns <= 2:
+            return s[-1]
+        return s[min(max(1, math.ceil(0.99 * ns)), ns) - 1]
 
     def fast_p50(self) -> float | None:
         """Median of the short recent sliding window."""
-        if not self.fast_ms:
+        fast = self.fast_ms
+        n = len(fast)
+        if n == 0:
             return None
-        return _ranked(sorted(self.fast_ms), 50)
+        if n == 1:
+            return fast[0]
+        if n == 2:
+            a, b = fast[0], fast[1]
+            return b if b < a else a
+        return sorted(fast)[(n - 1) >> 1]
 
     def decayed_ewma(self) -> float | None:
         """Current time-decayed EWMA latency (ms)."""

@@ -30,6 +30,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SPEC_DOC": (".converter", "SPEC_DOC"),
     "URN": (".converter", "URN"),
     "ZhongHongConverter": (".converter", "ZhongHongConverter"),
+    "UnitFault": (".protocol", "UnitFault"),
+    "query_faults": (".protocol", "query_faults"),
     "ZhongHongTransport": (".transport", "ZhongHongTransport"),
     "register_spec": (".transport", "register_spec"),
 }
@@ -38,6 +40,7 @@ __all__ = [
     "MODEL",
     "SPEC_DOC",
     "URN",
+    "UnitFault",
     "ZhongHongClient",
     "ZhongHongConfig",
     "ZhongHongConverter",
@@ -47,6 +50,7 @@ __all__ = [
     "entry_platform_options",
     "platform",
     "protocol",
+    "query_faults",
     "register_spec",
 ]
 
@@ -237,6 +241,8 @@ def __getattr__(name: str) -> Any:
         from . import client as mod
     elif sub == ".converter":
         from . import converter as mod
+    elif sub == ".protocol":
+        from . import protocol as mod
     elif sub == ".transport":
         from . import transport as mod
     else:

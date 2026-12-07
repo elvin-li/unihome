@@ -204,3 +204,152 @@ export function renderCloud({ t, s, busy, opt, icon, esc = _esc, bn, zh }) {
   }
   return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button></div>` : ""}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div></div>`}</div></div>`;
 }
+
+export async function handleRootAction({ a, ds, panel, WS, eq, clone }) {
+  const s = panel._s;
+  const w = (tp, ex) => panel._ws(tp, ex);
+  const so = (o) => w(WS.SETTINGS_SET, { options: o });
+  const bws = (k, tp, ex) => panel._withBusy(k, () => w(tp, ex));
+  const ok = () => panel._toast(panel.t.saved);
+  switch (a) {
+    case "wiz_open":
+      s.wiz = panel._nw();
+      if (panel._view === "root") panel._render();
+      else panel._go("root");
+      return false;
+    case "wiz_close":
+      s.wiz = null;
+      panel._go("hubs");
+      return false;
+    case "wiz_back":
+      s.wiz.step = Math.max(1, s.wiz.step - 1);
+      s.wiz.confirm = "";
+      return true;
+    case "wiz_detect": {
+      if (!s.wiz.host.trim()) return false;
+      const q = { host: s.wiz.host.trim() };
+      if (s.wiz.model.trim()) q.model = s.wiz.model.trim();
+      s.wiz.det = await bws("wiz", WS.ROOT_DETECT, q);
+      return true;
+    }
+    case "wiz_attach": {
+      const det = s.wiz.det || {};
+      if (!det.host) return false;
+      await bws("wiz", WS.ROOT_ATTACH, { host: det.host, model: det.model || s.wiz.model || "" });
+      s.wiz = null;
+      ok();
+      panel._go("hubs");
+      return false;
+    }
+    case "wiz_plan":
+      s.wiz.plan = await bws("wiz", WS.ROOT_PLAN, { host: s.wiz.det.host, profile: s.wiz.det });
+      s.wiz.step = 2;
+      return true;
+    case "wiz_to_confirm":
+      s.wiz.step = 3;
+      s.wiz.result = null;
+      return true;
+    case "wiz_exec": {
+      const p = s.wiz.plan;
+      if (!p || s.wiz.confirm !== p.confirm_token) return false;
+      s.wiz.result = await bws("wiz", WS.ROOT_EXECUTE, { plan: p, confirm: s.wiz.confirm });
+      return true;
+    }
+    case "cloud_start": {
+      const method = ds.method || "qr";
+      const r = await bws("cloud", WS.CLOUD_START, { method, region: s.cloudRegion || s.status?.cloud?.region || "cn" });
+      s.cloud = { ...r, state: "pending", t0: Date.now() };
+      s.oauthCode = "";
+      if (method === "oauth" && r.url) window.open(r.url, "_blank", "noopener");
+      panel._render();
+      panel._pc();
+      return false;
+    }
+    case "cloud_oauth_submit": {
+      const f = s.cloud, v = (s.oauthCode || "").trim();
+      if (!f || !v) return false;
+      const r = await bws("cloud", WS.CLOUD_OAUTH_SUBMIT, { flow_id: f.flow_id, code_or_url: v });
+      if (r?.state === "done") {
+        panel._clr("_pollT");
+        s.cloud = r;
+        s.oauthCode = "";
+      } else {
+        s.cloud = { ...f, ...r };
+      }
+      return true;
+    }
+    case "cloud_cancel":
+      panel._clr("_pollT", "_cloudDoneT");
+      s.cloud = null;
+      s.oauthCode = "";
+      return true;
+    case "key_save": {
+      const mac = ds.mac, v = (s.keyDraft[mac] || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{32}$/.test(v)) {
+        panel._toast(panel.t.key_invalid);
+        return false;
+      }
+      const cur = (s.settings && s.settings.ble_bindkeys) || {};
+      const r = await so({ ble_bindkeys: { ...cur, [mac]: v } });
+      s.settings = (r?.options) || s.settings;
+      delete s.keyDraft[mac];
+      const d = (s.devices || []).find((x) => x.mac === mac);
+      if (d) {
+        d.bindkey = "set";
+        d.bindkey_source = "manual";
+      }
+      ok();
+      return false;
+    }
+    case "set_default": {
+      const f = s.schema.find((x) => x.key === ds.key);
+      if (f) {
+        if (eq(f.default, s.settings[f.key])) delete s.draft[f.key];
+        else s.draft[f.key] = f.default;
+      }
+      return true;
+    }
+    case "set_save": {
+      const r = await so(s.draft);
+      s.settings = r?.options || { ...s.settings, ...s.draft };
+      panel._ht(r?.hidden_tabs);
+      s.draft = {};
+      panel._render();
+      ok();
+      return false;
+    }
+    case "set_discard":
+      s.draft = {};
+      return true;
+    case "flt_save": {
+      const r = await w(WS.FILTERS_SET, { filters: s.flt.draft });
+      s.flt.saved = r.filters;
+      s.flt.draft = clone(r.filters);
+      s.flt.preview = r.preview;
+      await panel._rf(panel._initSeq);
+      ok();
+      await panel._lp("import");
+      return false;
+    }
+    case "flt_discard":
+      s.flt.draft = clone(s.flt.saved);
+      await panel._lp("import");
+      return false;
+    case "log_follow":
+      s.follow = !s.follow;
+      panel._render();
+      if (s.follow) panel._sl();
+      return false;
+    case "log_copy": {
+      const txt = panel._fl().map((l) => `${l.ts || ""} ${l.level} ${l.logger || ""} ${l.msg}`).join("\n");
+      await navigator.clipboard.writeText(txt);
+      panel._toast(panel.t.copied);
+      return false;
+    }
+    case "log_reload":
+      await panel._lp("logs");
+      return false;
+    default:
+      return false;
+  }
+}

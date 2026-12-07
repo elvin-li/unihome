@@ -46,7 +46,7 @@ class FrameError(ValueError):
 
 
 def _md5(data: bytes) -> bytes:
-    return _md5_new(data).digest()  # noqa: S324 - protocol mandated
+    return _md5_new(data).digest()  # protocol mandated
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,8 +100,18 @@ class Codec:
     """Per-device crypto. Holds derived key material only in memory."""
 
     __slots__ = (
-        "_token", "_key", "_iv", "_iv_h", "_iv_l", "_cipher",
-        "_enc", "_eh", "_el", "_dec", "_dh", "_dl",
+        "_cipher",
+        "_dec",
+        "_dh",
+        "_dl",
+        "_eh",
+        "_el",
+        "_enc",
+        "_iv",
+        "_iv_h",
+        "_iv_l",
+        "_key",
+        "_token",
     )
 
     def __init__(self, token: str | bytes) -> None:

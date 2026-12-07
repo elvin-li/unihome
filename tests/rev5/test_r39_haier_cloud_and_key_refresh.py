@@ -870,3 +870,58 @@ def test_china_gateway_ssl_cn_only_hostname_verification() -> None:
             _FakeWriter({"subjectAltName": (("DNS", "evil.example"),)}),  # type: ignore[arg-type]
             "gw.haier.net",
         )
+
+
+async def test_haier_list_devices_uses_product_name_and_type_for_washer() -> None:
+    """Casarte/Haier appliances without deviceModel must use productNameT/productCodeT/deviceType, never LHPA200."""
+    from unihome.platforms.haier.cloud import HaierCloudClient, HaierCredentials
+
+    class _FakeResp:
+        status = 200
+
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+            self.content = self
+
+        async def read(self, _limit: int = -1) -> bytes:
+            import json as _j
+
+            return _j.dumps(self._payload).encode()
+
+        async def __aenter__(self) -> _FakeResp:
+            return self
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    class _FakeSess:
+        def request(self, _method: str, _url: str, **_kw: Any) -> _FakeResp:
+            return _FakeResp(
+                {
+                    "retCode": "00000",
+                    "deviceinfos": [
+                        {
+                            "deviceId": "3429efd175ea",
+                            "deviceName": "卡萨帝洗衣机",
+                            "productNameT": "C8 HD13L5EU1",
+                            "productCodeT": "CD0B40000",
+                            "deviceType": "洗衣机",
+                            "isOnline": True,
+                            "wifiType": "2008610800820324020000000000000000000000",
+                        }
+                    ],
+                }
+            )
+
+    creds = HaierCredentials(
+        access_token="tok",
+        refresh_token="rtok",
+        client_id="cid-1",
+        app_source="wxapp",
+        expires_at=9999999999.0,
+    )
+    devs = await HaierCloudClient(_FakeSess()).list_devices(creds)
+    assert len(devs) == 1
+    assert devs[0].device_id == "3429EFD175EA"
+    assert devs[0].model == "C8 HD13L5EU1"
+    assert devs[0].product_code == "CD0B40000"

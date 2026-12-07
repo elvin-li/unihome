@@ -316,11 +316,42 @@ class Hub:
             self._device_infos[did] = info
             self._devices_view = None
             self._children_idx = None
-            is_new, changed = True, True
-        else:
-            is_new, changed = False, False
-            info = rec.info
-            rec.last_seen = now
+            if source is not None:
+                rec.sources.add(source)
+            fr = rec.field_rank
+            if new.ip:
+                info.ip = new.ip
+                fr["ip"] = rank
+            if new.token:
+                info.token = new.token
+                fr["token"] = rank
+            if new.parent_did:
+                info.parent_did = new.parent_did
+                fr["parent_did"] = rank
+            if new.name:
+                info.name = new.name
+            if new.urn:
+                info.urn = sys.intern(new.urn) if type(new.urn) is str else new.urn
+            if new.mac:
+                info.mac = new.mac
+            if new.protocol:
+                proto = new.protocol
+                info.protocol = sys.intern(proto) if type(proto) is str else proto
+            if new.extra:
+                extra_urn = new.extra.get("urn")
+                if not info.urn and isinstance(extra_urn, str) and extra_urn.strip():
+                    info.urn = sys.intern(extra_urn.strip())
+                info_extra = info.extra
+                for k, v in new.extra.items():
+                    if v is not None:
+                        info_extra[k] = v
+            if new.online is not None:
+                self._set_avail(rec, source, new.online, origin=origin)
+            return True, True, info
+
+        is_new, changed = False, False
+        info = rec.info
+        rec.last_seen = now
         if source is not None:
             rec.sources.add(source)
 
@@ -440,47 +471,46 @@ class Hub:
     def _on_prop(self, pv: Any) -> None:
         if type(pv) is not PropValue and not isinstance(pv, PropValue):
             return
+        if pv.code != 0:
+            return
         key = pv.key
         if self._bridging and key in self._bridging:
             self._store(pv)
             return
-        if key.siid == _VIRTUAL_SENSOR_SIID:
+        siid = key.siid
+        did = key.did
+        if siid == _VIRTUAL_SENSOR_SIID:
             if self._store(pv):
                 self._bridge_virtual_prop(pv, key.piid)
             return
         src = pv.source
-        if src is TransportKind.BLE or (
-            src is not None and type(src) is not TransportKind and _is_ble_source(src)
+        if src is not None and (
+            src is TransportKind.BLE or (type(src) is not TransportKind and _is_ble_source(src))
         ):
-            vpiid = _BLE_TO_VIRTUAL_PIID.get((key.siid, key.piid))
+            vpiid = _BLE_TO_VIRTUAL_PIID.get((siid, key.piid))
             if vpiid is not None:
-                spec = self._dev_specs.get(key.did)
+                spec = self._dev_specs.get(did)
                 if spec is None:
                     self._store(pv, _spec=None)
                     return
-                if pv.code != 0:
-                    if spec.prop(key.siid, key.piid) is not None:
-                        self._store(pv, _spec=spec)
-                    return
+                val_raw = pv.value
                 ble_adapter_val = (
-                    isinstance(pv.value, bool)
+                    isinstance(val_raw, bool)
                     if vpiid in (5, 6)
-                    else (isinstance(pv.value, (int, float)) and not isinstance(pv.value, bool))
+                    else (isinstance(val_raw, (int, float)) and not isinstance(val_raw, bool))
                 )
                 if ble_adapter_val:
                     hit = self._virtual_target(spec, vpiid)
                     if hit is not None:
-                        if (hit[0], hit[1]) == (key.siid, key.piid):
+                        if hit[0] == siid and hit[1] == key.piid:
                             self._store(pv, _spec=spec)
                         else:
                             self._bridge_virtual_prop(pv, vpiid)
                         return
-                    p = spec.prop(key.siid, key.piid)
-                    if p is not None and (p.format != "bool" or isinstance(pv.value, bool)):
+                    p = spec.prop(siid, key.piid)
+                    if p is not None and (p.format != "bool" or isinstance(val_raw, bool)):
                         self._store(pv, _spec=spec)
                     return
-        if pv.code != 0:
-            return
         state = self._state
         cur = state.get(key)
         ts = pv.ts
@@ -489,19 +519,21 @@ class Hub:
         val = pv.value
         dev_specs = self._dev_specs
         if dev_specs:
-            spec = dev_specs.get(key.did)
+            spec = dev_specs.get(did)
             if spec is not None:
                 pv, val = _decode_pv_with_spec(spec, key, pv, val)
         state[key] = pv
         self._push_ts[key] = ts
         did_values = self._did_values
-        dmap = did_values.get(key.did)
+        dmap = did_values.get(did)
         if dmap is None:
-            did_values[key.did] = {(key.siid, key.piid): val}
+            did_values[did] = {(siid, key.piid): val}
+        elif cur is None:
+            dmap[(siid, key.piid)] = val
         else:
-            cur_val = cur.value if cur is not None else _UNSET
-            if cur is None or type(val) is not type(cur_val) or val != cur_val:
-                dmap[(key.siid, key.piid)] = val
+            cur_val = cur.value
+            if type(val) is not type(cur_val) or val != cur_val:
+                dmap[(siid, key.piid)] = val
 
     def _virtual_target(self, spec: DeviceSpec, vpiid: int) -> tuple[int, int, Any] | None:
         sid = id(spec)
@@ -609,16 +641,17 @@ class Hub:
         if cur is not None and cur.ts > ts:
             return False  # out of order: keep the newer value
         val = pv.value
-        spec = (self._dev_specs.get(key.did) if self._dev_specs else None) if _spec is _UNSET else _spec
+        did = key.did
+        spec = (self._dev_specs.get(did) if self._dev_specs else None) if _spec is _UNSET else _spec
         if spec is not None:
             pv, val = _decode_pv_with_spec(spec, key, pv, val)
         state[key] = pv
         if is_push:
             self._push_ts[key] = ts
         did_values = self._did_values
-        dmap = did_values.get(key.did)
+        dmap = did_values.get(did)
         if dmap is None:
-            did_values[key.did] = {(key.siid, key.piid): val}
+            did_values[did] = {(key.siid, key.piid): val}
         elif cur is None or type(val) is not type(cur.value) or val != cur.value:
             dmap[(key.siid, key.piid)] = val
         return True

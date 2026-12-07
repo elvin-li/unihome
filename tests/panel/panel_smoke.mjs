@@ -1012,6 +1012,88 @@ try {
   assert.match(lightCtlActiveDelay, /mi-metric-strip[\s\S]*延时剩余时间[\s\S]*15/);
   const lightSensTab = Dev.renderDeviceDialog({ dev: lightHeroDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
   assert.match(lightSensTab, /灯已工作时间[\s\S]*开灯次数[\s\S]*遥控器列表/);
+
+  // Offloaded root-view handleRootAction: key_save, set_default/set_discard, flt_discard, cloud_cancel
+  sent.length = 0; sentMsgs.length = 0;
+  el._s.keyDraft["11:22:33:44:55:66"] = "00112233445566778899aabbccddeeff";
+  el._s.devices.push({ did: "ble_key_1", name: "钥匙测试", model: "a.sensor_ht.b", mac: "11:22:33:44:55:66", bindkey: "missing", entities: [] });
+  await el._act("key_save", { dataset: { mac: "11:22:33:44:55:66" } });
+  assert.equal(sentMsgs.at(-1).type, "unihome/settings_set");
+  assert.equal(sentMsgs.at(-1).options.ble_bindkeys["11:22:33:44:55:66"], "00112233445566778899aabbccddeeff");
+  assert.equal(el._s.devices.find((x) => x.did === "ble_key_1").bindkey, "set");
+  el._s.draft = {};
+  await el._act("set_default", { dataset: { key: "a" } });
+  await el._act("set_discard", { dataset: {} });
+  assert.deepEqual(el._s.draft, {});
+  await el._act("flt_discard", { dataset: {} });
+  el._s.cloud = { flow_id: "f2", state: "pending" };
+  await el._act("cloud_cancel", { dataset: {} });
+  assert.equal(el._s.cloud, null);
+
+  // Peephole (loock.cateye.v02) camera card + Hero in modal sensors tab
+  const cateyeDev = {
+    did: "cateye_v02_1", name: "入户猫眼", model: "loock.cateye.v02", room: "玄关", protocol: "cloud_mqtt",
+    online: true, path: "cloud_mqtt", kind: "cloud_mqtt",
+    entities: [
+      { key: "doorbell_ring", platform: "event", name: "门铃响铃", entity_id: "event.cateye_ring" },
+      { key: "battery_level", platform: "sensor", device_class: "battery", name: "电量", unit: "%", entity_id: "sensor.cateye_bat" },
+    ],
+  };
+  hass.states["event.cateye_ring"] = { state: new Date(Date.now() - 120000).toISOString(), attributes: { event_type: "ring" } };
+  hass.states["sensor.cateye_bat"] = { state: "86", attributes: { unit_of_measurement: "%" } };
+  assert.equal(P.deviceType(cateyeDev), "camera");
+  const cateyeCard = el._devCard(cateyeDev);
+  assert.match(cateyeCard, /86%/);
+  const cateyeModal = Dev.renderDeviceDialog({ dev: cateyeDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.match(cateyeModal, /mi-stage[\s\S]*86%/);
+
+  // Presence sensor (linp.sensor_occupy.es2) with binary_text occupancy + lux on card
+  const occupyDev = {
+    did: "occ_es2_1", name: "书房人在", model: "linp.sensor_occupy.es2", room: "书房", protocol: "mesh",
+    online: true, path: "central_mips", kind: "central_mips",
+    entities: [
+      { key: "has_someone_duration", platform: "sensor", name: "有人持续时间", unit: "min", entity_id: "sensor.occ_dur" },
+      { key: "occupancy_status", platform: "sensor", name: "存在状态", entity_id: "sensor.occ_st" },
+      { key: "illumination", platform: "sensor", device_class: "illuminance", name: "光照度", unit: "lx", entity_id: "sensor.occ_lux" },
+    ],
+  };
+  hass.states["sensor.occ_dur"] = { state: "5", attributes: { unit_of_measurement: "min" } };
+  hass.states["sensor.occ_st"] = { state: "有人", attributes: {} };
+  hass.states["sensor.occ_lux"] = { state: "42", attributes: { unit_of_measurement: "lx" } };
+  const occCard = el._devCard(occupyDev);
+  assert.match(occCard, /有人[\s\S]*42 lx/);
+  assert.doesNotMatch(occCard, />5 </);
+
+  // Router (xiaomi.router.rd08) promotes diagnostic KPIs into Bento tiles + strips spec noise in modal
+  const routerDev = {
+    did: "rtr_rd08_1", name: "客厅主路由", model: "xiaomi.router.rd08", room: "客厅", protocol: "wifi",
+    online: true, path: "miio_lan", kind: "miio_lan",
+    entities: [
+      { key: "connected_devices", platform: "sensor", entity_category: "diagnostic", name: "连接设备 (极客版专用)", entity_id: "sensor.rtr_conns" },
+      { key: "download_speed", platform: "sensor", entity_category: "diagnostic", name: "下载速度 字节[0]:速率", unit: "B/s", entity_id: "sensor.rtr_dl" },
+    ],
+  };
+  hass.states["sensor.rtr_conns"] = { state: "18", attributes: {} };
+  hass.states["sensor.rtr_dl"] = { state: "2097152", attributes: { unit_of_measurement: "B/s" } };
+  const rtrModal = Dev.renderDeviceDialog({ dev: routerDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.match(rtrModal, /class="bento-tile"[\s\S]*18[\s\S]*台/);
+  assert.match(rtrModal, /class="bento-tile"[\s\S]*2\.0[\s\S]*MB\/s/);
+  assert.match(rtrModal, /class="bento-lbl"[^>]*>连接设备</);
+  assert.match(rtrModal, /class="bento-lbl"[^>]*>下载速度</);
+
+  // Path health hides historical errors once connected, shows errors on disconnected path, translates esphome_mesh
+  el._s.langPref = "zh";
+  assert.equal(el._pathLabel("esphome_mesh"), "ESPHome 蓝牙 Mesh");
+  const savedTrs = el._s.status.transports;
+  el._s.status.transports = [
+    { name: "central_mips", kind: "central_mips", state: "connected", connected: true, rtt_ms: 2.1, devices: 55, errors: 14, last_error_type: "TimeoutError" },
+    { name: "miio_lan", kind: "miio_lan", state: "error", connected: false, rtt_ms: null, devices: 5, errors: 3, last_error_type: "TimeoutError" },
+  ];
+  const pathsZh = el._p_paths();
+  assert.doesNotMatch(pathsZh, /14 错误/);
+  assert.match(pathsZh, /3 错误[\s\S]*TimeoutError/);
+  el._s.status.transports = savedTrs;
+  el._s.langPref = "en";
 }
 
 console.log("panel smoke ok");

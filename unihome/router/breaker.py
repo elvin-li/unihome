@@ -20,9 +20,21 @@ class CircuitBreaker:
     circuit; probe failure re-opens it with a doubled cooldown (capped).
     """
 
-    __slots__ = ("failures", "cooldown", "max_cooldown", "jitter", "_rng",
-                 "_clock", "_state", "_consecutive", "_opened_at",
-                 "_cur_cooldown", "_open_wait", "_probe_in_flight", "trips")
+    __slots__ = (
+        "_clock",
+        "_consecutive",
+        "_cur_cooldown",
+        "_open_wait",
+        "_opened_at",
+        "_probe_in_flight",
+        "_rng",
+        "_state",
+        "cooldown",
+        "failures",
+        "jitter",
+        "max_cooldown",
+        "trips",
+    )
 
     def __init__(
         self,
@@ -95,6 +107,12 @@ class CircuitBreaker:
             self._probe_in_flight = False
 
     def record_success(self) -> None:
+        if (
+            self._state is BreakerState.CLOSED
+            and self._consecutive == 0
+            and not self._probe_in_flight
+        ):
+            return
         self._state = BreakerState.CLOSED
         self._consecutive = 0
         self._cur_cooldown = self.cooldown

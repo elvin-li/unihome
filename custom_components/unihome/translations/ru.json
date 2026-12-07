@@ -361,6 +361,10 @@
     "cert_renewal_failed": {
       "title": "Не удалось продлить сертификат центрального хаба",
       "description": "UniHome не смог продлить клиентский сертификат для центрального хаба Xiaomi ({error}). После истечения текущего сертификата хаб отклонит подключение. Проверьте актуальность входа в Xiaomi; сообщение исчезнет после успешного продления."
+    },
+    "esphome_ble_conflict": {
+      "title": "ESPHome Bluetooth proxy subscription conflict",
+      "description": "ESPHome proxy node(s) ({proxies}) did not confirm BLE advertisement subscription. ESPHome bluetooth_proxy allows only one active advertisement subscriber per node. Disconnect overlapping integrations or rely on UniHome's shared ESPHome bridge, then reload."
     }
   },
   "system_health": {
@@ -372,6 +376,28 @@
       "paths": "Подключённые пути",
       "devices_online": "Устройств в сети",
       "entities": "Сущности"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Баланс электроэнергии"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Расход за вчера"
+      },
+      "sgcc_month_usage": {
+        "name": "Потребление за месяц"
+      },
+      "sgcc_month_cost": {
+        "name": "Стоимость за месяц"
+      },
+      "sgcc_month_estimate": {
+        "name": "Ожидаемый счёт за месяц"
+      },
+      "sgcc_tier": {
+        "name": "Текущий ступенчатый тариф"
+      }
     }
   }
 }

@@ -127,6 +127,43 @@ def test_unpacked_zip_overrides_stale_site_packages_unihome(build, tmp_path):
     assert proc.returncode == 0, proc.stderr
 
 
+def test_source_copy_without_lib_imports_config_flow_cleanly(tmp_path):
+    """Regression: installing Source code (zip) without _lib still loads config_flow and aborts with core_missing."""
+    import shutil
+    import subprocess
+
+    ha_root = tmp_path / "ha_cfg"
+    integ = ha_root / "custom_components" / "unihome"
+    shutil.copytree(ROOT / "custom_components" / "unihome", integ)
+    ha_stub_root = ROOT / "tests" / "ha" / "stubs"
+    code = f"""
+import importlib.abc, sys
+_orig_finders = list(sys.meta_path)
+class _OnlyNonUnihome(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "unihome" or fullname.startswith("unihome."):
+            return None
+        for f in _orig_finders:
+            fn = getattr(f, "find_spec", None)
+            if fn is not None:
+                spec = fn(fullname, path, target)
+                if spec is not None:
+                    return spec
+        return None
+sys.meta_path[:] = [_OnlyNonUnihome()]
+sys.path = [{str(ha_root)!r}, {str(ha_stub_root)!r}] + [
+    p for p in sys.path if "unihome" not in p or "site-packages" in p
+]
+import custom_components.unihome as uh
+import custom_components.unihome.config_flow as cf
+assert uh.DOMAIN == "unihome"
+assert cf.UniHomeConfigFlow
+assert not cf.ensure_core_importable()
+"""
+    proc = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_zip_is_reproducible(build, tmp_path):
     tag = f"v{build.manifest_version()}"
     a = build.build(tag, tmp_path / "a.zip").read_bytes()

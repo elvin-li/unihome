@@ -241,6 +241,11 @@ class MiioLanTransport(Transport):
         self._tasks: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._unsub_devices: Callable[[], None] | None = None
+        self._last_op_rtt_ms: dict[str, float] = {}
+
+    def pop_op_rtt_ms(self, did: str) -> float | None:
+        """Return and clear the latest per-device wire RTT (ms) measured for ``did``."""
+        return self._last_op_rtt_ms.pop(did, None)
 
     @property
     def supports_push(self) -> bool:
@@ -313,6 +318,7 @@ class MiioLanTransport(Transport):
         self._ip_missing.clear()
         self._seen_uplink.clear()
         self._last_uplink_prune = 0.0
+        self._last_op_rtt_ms.clear()
         self._loop = None
         self.health.connected = False
         self.health.state = "idle"
@@ -1107,13 +1113,19 @@ class MiioLanTransport(Transport):
             if (retry and self.retries > 0 and self.timeout >= 0.8)
             else None
         )
+        now0 = time.monotonic()
+        dtim_idle = dev.last_seen > 0.0 and (now0 - dev.last_seen) > 2.0
         adaptive = retry and self.retries > 0 and dev.rpc_ok >= 2 and dev.rpc_rtt_ms_ewma is not None
         if budget_schedule is not None:
-            timeout = (
-                min(budget_schedule[0], max(0.15, dev.rpc_rtt_ms_ewma * 3.5 / 1000.0))
-                if adaptive
-                else budget_schedule[0]
-            )
+            if adaptive:
+                timeout = min(
+                    self.max_timeout,
+                    max(0.15, dev.rpc_rtt_ms_ewma * 2.5 / 1000.0),
+                )
+                if dtim_idle:
+                    timeout = max(timeout, min(0.45, self.timeout))
+            else:
+                timeout = min(0.45, self.timeout) if dtim_idle else budget_schedule[0]
         else:
             timeout = (
                 min(self.timeout, max(0.30, dev.rpc_rtt_ms_ewma * 3.5 / 1000.0))
@@ -1124,94 +1136,131 @@ class MiioLanTransport(Transport):
         quiet_probe = False
         ambiguous = False
         any_sent = False
-        async with dev.sem:
-            for attempt in range(self.retries + 1):
-                sent = False
-                if attempt:
-                    if quiet_probe and attempt > 1:
-                        break
-                    delay = (
-                        min(self.retry_delay, 0.03)
-                        if (attempt == 1 and retry and dev.rpc_ok >= 2)
-                        else capped_doubling(self.retry_delay, float("inf"), attempt - 1)
-                    )
-                    await asyncio.sleep(delay)
-                    if dev.rpc_ok == 0 or dev.rpc_misses >= 2:
-                        dev.last_hello = None
-                try:
-                    now = time.monotonic()
-                    if dev.last_hello is None or (now - dev.last_hello) >= HELLO_MAX_AGE:
-                        await self._hello(dev, timeout, loop=loop)
-                        now = time.monotonic()
-                    mid = next(dev.ids) % 2_000_000_000 or 1
-                    if get_keys is not None:
-                        did_q = dev.did_json
-                        p_json = ",".join(f'{{"did":{did_q},"siid":{k.siid},"piid":{k.piid}}}' for k in get_keys)
-                        plain = f'{{"id":{mid},"method":"get_properties","params":[{p_json}]}}'.encode()
-                    else:
-                        plain = encode_request(mid, method, params)
-                    pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), plain)
-                    key = (dev.addr, mid)
-                    fut = loop.create_future()
-                    self._pending[key] = fut
+        shared_fut = loop.create_future() if retry else None
+        pending_keys: list[tuple[tuple[str, int], int]] = []
+        sent_at: dict[int, float] = {}
+        try:
+            async with dev.sem:
+                for attempt in range(self.retries + 1):
+                    sent = False
+                    if attempt:
+                        if quiet_probe and attempt > 1:
+                            break
+                        delay = (
+                            min(self.retry_delay, 0.03)
+                            if (attempt == 1 and retry and dev.rpc_ok >= 2)
+                            else capped_doubling(self.retry_delay, float("inf"), attempt - 1)
+                        )
+                        await asyncio.sleep(delay)
+                        if dev.rpc_ok == 0 or dev.rpc_misses >= 2:
+                            dev.last_hello = None
                     try:
-                        t0 = time.monotonic()
-                        self._send(pkt, dev.addr)
-                        sent = True
-                        any_sent = True
-                        msg = await asyncio.wait_for(fut, timeout)
-                    except TransportError as exc:
-                        if sent and not retry:
-                            raise AmbiguousTransportError(
-                                f"miio {dev.info.did}: aborted after send ({exc})"
-                            ) from exc
-                        raise
-                    finally:
-                        self._pending.pop(key, None)
-                    if count_error:
-                        self._record_rpc_rtt(time.monotonic() - t0, dev)
-                except (TimeoutError, OSError) as exc:
-                    dev.rpc_misses += 1
-                    if sent:
-                        last = f"{method}: {type(exc).__name__}"
-                    else:
-                        kind_name = "HandshakeUnreachable" if isinstance(exc, TimeoutError) else type(exc).__name__
-                        last = f"hello: {kind_name}"
-                    quiet_probe = self.subscribe and count_error and dev.rpc_ok == 0 and dev.last_hello is not None
-                    if count_error and not quiet_probe and not self.subscribe:
-                        self._record_error(last, err_type=type(exc).__name__)
-                    if budget_schedule is not None:
-                        timeout = budget_schedule[min(attempt + 1, len(budget_schedule) - 1)]
-                    else:
-                        next_to = min(timeout * 2, self.max_timeout)
-                        timeout = max(min(self.timeout, self.max_timeout), next_to) if attempt == 0 else next_to
-                    if sent and not retry:
-                        ambiguous = True
-                        break  # the device may have run it already: never resend
-                    continue
-                dev.rpc_ok += 1
-                dev.rpc_fails = 0
-                dev.rpc_misses = 0
-                dev.rpc_backoff_until = 0.0
-                dev.rpc_unsupported = False
-                if count_error:
-                    self._mark(dev, True)
-                err = msg.get("error")
-                if err:
-                    if type(err) is dict:
-                        raw_code = err.get("code")
-                        if type(raw_code) is int:
-                            err_code = raw_code
-                        elif isinstance(raw_code, bool):
-                            err_code = -1
+                        if shared_fut is not None and shared_fut.done():
+                            t0 = time.monotonic()
+                            msg = shared_fut.result()
                         else:
-                            try:
-                                err_code = -1 if raw_code is None else int(raw_code)
-                            except (TypeError, ValueError, OverflowError):
+                            now = time.monotonic()
+                            if dev.last_hello is None or (now - dev.last_hello) >= HELLO_MAX_AGE:
+                                await self._hello(dev, timeout, loop=loop)
+                                now = time.monotonic()
+                            mid = next(dev.ids) % 2_000_000_000 or 1
+                            if get_keys is not None:
+                                did_q = dev.did_json
+                                p_json = ",".join(f'{{"did":{did_q},"siid":{k.siid},"piid":{k.piid}}}' for k in get_keys)
+                                plain = f'{{"id":{mid},"method":"get_properties","params":[{p_json}]}}'.encode()
+                            else:
+                                plain = encode_request(mid, method, params)
+                            pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), plain)
+                            key = (dev.addr, mid)
+                            if shared_fut is not None:
+                                self._pending[key] = shared_fut
+                                pending_keys.append(key)
+                                t0 = time.monotonic()
+                                sent_at[mid] = t0
+                                self._send(pkt, dev.addr)
+                                sent = True
+                                any_sent = True
+                                msg = await asyncio.wait_for(asyncio.shield(shared_fut), timeout)
+                            else:
+                                fut = loop.create_future()
+                                self._pending[key] = fut
+                                try:
+                                    t0 = time.monotonic()
+                                    sent_at[mid] = t0
+                                    self._send(pkt, dev.addr)
+                                    sent = True
+                                    any_sent = True
+                                    msg = await asyncio.wait_for(fut, timeout)
+                                except TransportError as exc:
+                                    if sent and not retry:
+                                        raise AmbiguousTransportError(
+                                            f"miio {dev.info.did}: aborted after send ({exc})"
+                                        ) from exc
+                                    raise
+                                finally:
+                                    self._pending.pop(key, None)
+                        ans_mid = msg.get("id")
+                        rpc_elapsed = max(0.0, time.monotonic() - sent_at.get(ans_mid, t0))
+                        if count_error:
+                            self._record_rpc_rtt(rpc_elapsed, dev)
+                            self._last_op_rtt_ms[dev.info.did] = (
+                                dev.rtt_ms_ewma
+                                if (self.subscribe and dev.rtt_ms_ewma is not None)
+                                else rpc_elapsed * 1000.0
+                            )
+                    except (TimeoutError, OSError) as exc:
+                        dev.rpc_misses += 1
+                        if sent:
+                            last = f"{method}: {type(exc).__name__}"
+                        else:
+                            kind_name = "HandshakeUnreachable" if isinstance(exc, TimeoutError) else type(exc).__name__
+                            last = f"hello: {kind_name}"
+                        quiet_probe = self.subscribe and count_error and dev.rpc_ok == 0 and dev.last_hello is not None
+                        if count_error and not quiet_probe and not self.subscribe:
+                            self._record_error(last, err_type=type(exc).__name__)
+                        if budget_schedule is not None:
+                            sched_to = budget_schedule[min(attempt + 1, len(budget_schedule) - 1)]
+                            timeout = max(sched_to, min(self.max_timeout, timeout * 1.5))
+                        else:
+                            next_to = min(timeout * 2, self.max_timeout)
+                            timeout = max(min(self.timeout, self.max_timeout), next_to) if attempt == 0 else next_to
+                        if sent and not retry:
+                            ambiguous = True
+                            break  # the device may have run it already: never resend
+                        continue
+                    dev.rpc_ok += 1
+                    dev.rpc_fails = 0
+                    dev.rpc_misses = 0
+                    dev.rpc_backoff_until = 0.0
+                    dev.rpc_unsupported = False
+                    if count_error:
+                        self._mark(dev, True)
+                    err = msg.get("error")
+                    if err:
+                        if type(err) is dict:
+                            raw_code = err.get("code")
+                            if type(raw_code) is int:
+                                err_code = raw_code
+                            elif isinstance(raw_code, bool):
                                 err_code = -1
-                        raise MiioError(err_code, str(err.get("message", "")))
-                    raise MiioError(-1, str(err))
-                return msg.get("result")
+                            else:
+                                try:
+                                    err_code = -1 if raw_code is None else int(raw_code)
+                                except (TypeError, ValueError, OverflowError):
+                                    err_code = -1
+                            raise MiioError(err_code, str(err.get("message", "")))
+                        raise MiioError(-1, str(err))
+                    return msg.get("result")
+        finally:
+            for pk in pending_keys:
+                if self._pending.get(pk) is shared_fut:
+                    del self._pending[pk]
+            if shared_fut is not None:
+                if shared_fut.done() and not shared_fut.cancelled():
+                    with contextlib.suppress(BaseException):
+                        _ = shared_fut.exception()
+                elif not shared_fut.done():
+                    shared_fut.cancel()
         if quiet_probe:
             dev.rpc_fails += 1
             if dev.rpc_fails >= 2:
@@ -1332,6 +1381,8 @@ class MiioLanTransport(Transport):
                 child.rpc_fails = 0
                 child.rpc_backoff_until = 0.0
                 child.rpc_unsupported = False
+                if parent.info.did in self._last_op_rtt_ms:
+                    self._last_op_rtt_ms[target_did] = self._last_op_rtt_ms[parent.info.did]
             if tried_step_1:
                 child.batch_size = 1
             out.update(part)

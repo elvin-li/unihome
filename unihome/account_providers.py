@@ -39,7 +39,7 @@ except ImportError:
         pass
 
 # one PEM splitter and one in-memory chain loader for the hub certs (shared with central_mips)
-from unihome.transports.central_mips.certs import (  # noqa: E402
+from unihome.transports.central_mips.certs import (
     MIJIA_ROOT_DER_SHA256,
     MIOT_CENTRAL_GW_DER_SHA256,
     _pem_cert_blocks as _pem_blocks,

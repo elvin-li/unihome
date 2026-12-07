@@ -304,3 +304,22 @@ def test_a_change_from_another_thread_hops_onto_the_loop():
     th.join()
     assert hopped and hopped[0][1] == (t, "connected")
     assert sup.watch._up.get(id(t)) is True     # nothing touched off the loop
+
+
+def test_supervisor_esphome_ble_conflict_issue():
+    fake_pool = SimpleNamespace(subscription_conflicts=["proxy_b", "proxy_a"])
+    fake_tr = SimpleNamespace(
+        kind=TransportKind.ESPHOME_MESH,
+        pool=fake_pool,
+        supports_push=True,
+        can_reach=lambda _d: True,
+        health=SimpleNamespace(connected=True, state="connected"),
+    )
+    sup, loop, clock, _ = _sup([fake_tr])
+    sup.start()
+    loop.run_until(clock.now + 1.0)
+    assert sup.issues.active[S.ISSUE_ESPHOME_CONFLICT] == {"proxies": "proxy_a, proxy_b"}
+    fake_pool.subscription_conflicts = []
+    sup._tick()
+    assert S.ISSUE_ESPHOME_CONFLICT not in sup.issues.active
+    sup.stop()

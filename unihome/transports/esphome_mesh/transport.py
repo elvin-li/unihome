@@ -32,19 +32,19 @@ _ST_HHhB_LE = struct.Struct("<HHhB")
 
 def _pct_to_lightness(pct: int) -> int:
     val = max(0, min(100, int(pct)))
-    return 0 if val == 0 else max(1, min(65535, int(round(val * 65535 / 100))))
+    return 0 if val == 0 else max(1, min(65535, round(val * 65535 / 100)))
 
 
-def _encode_set_access(
+def _resolve_rule_target(
     dev: MeshDeviceSpec,
     siid: int,
     piid: int,
-    value: Any,
-    tid: int,
-) -> tuple[int, bytes, str]:
-    """Encode a property write into ``(dst_unicast_or_group, access_bytes, notify_tag)``."""
+    *,
+    for_set: bool = False,
+) -> tuple[int, str, str, bool]:
     is_grp = meshmod.is_group_address(dev.pri_address)
     is_curtain = dev.category in ("curtain", "cover")
+    is_climate = dev.category == "climate"
     rule = dev.learned_rules.get((siid, piid))
     notify = rule.notify.upper() if rule is not None else "C5"
     fmt = rule.fmt if rule is not None else dev.formats.get((siid, piid), "")
@@ -54,10 +54,12 @@ def _encode_set_access(
         notify, idx = "C5", 0
         if not fmt:
             fmt = "uint8"
+    elif is_climate:
+        notify, idx = "C5", 0
     elif rule is None and dev.proto in ("auto", "sig"):
         if dev.category in ("switch", "plug") and piid == 1 and 2 <= siid < 2 + max(1, dev.ele_num):
             notify, idx = "8204", 0 if is_grp else (siid - 2)
-        elif dev.category in ("light", "dimmer", "cct_light") and siid == 2:
+        elif for_set and dev.category in ("light", "dimmer", "cct_light") and siid == 2:
             if piid == 1:
                 notify = "8204"
             elif piid == 2:
@@ -68,6 +70,18 @@ def _encode_set_access(
         notify, idx = "C5", 0
 
     dst = dev.pri_address if is_grp else (dev.pri_address + idx)
+    return dst, notify, fmt, is_grp
+
+
+def _encode_set_access(
+    dev: MeshDeviceSpec,
+    siid: int,
+    piid: int,
+    value: Any,
+    tid: int,
+) -> tuple[int, bytes, str]:
+    """Encode a property write into ``(dst_unicast_or_group, access_bytes, notify_tag)``."""
+    dst, notify, fmt, is_grp = _resolve_rule_target(dev, siid, piid, for_set=True)
     t = tid & 0xFF
     if notify == "8204":
         op = meshmod.OP_ONOFF_SET_UNACK if is_grp else meshmod.OP_ONOFF_SET
@@ -94,16 +108,7 @@ def _encode_set_access(
 
 
 def _encode_get_access(dev: MeshDeviceSpec, siid: int, piid: int) -> tuple[int, bytes]:
-    is_curtain = dev.category in ("curtain", "cover")
-    rule = dev.learned_rules.get((siid, piid))
-    notify = "C5" if is_curtain else (rule.notify.upper() if rule is not None else "C5")
-    idx = 0 if is_curtain else (rule.index if rule is not None else 0)
-    if not is_curtain and rule is None and dev.proto in ("auto", "sig"):
-        if dev.category in ("switch", "plug") and piid == 1 and 2 <= siid < 2 + max(1, dev.ele_num):
-            notify, idx = "8204", siid - 2
-    if dev.proto == "miot":
-        notify, idx = "C5", 0
-    dst = dev.pri_address if meshmod.is_group_address(dev.pri_address) else (dev.pri_address + idx)
+    dst, notify, _fmt, _is_grp = _resolve_rule_target(dev, siid, piid, for_set=False)
     if notify == "8204":
         return dst, meshmod.OP_ONOFF_GET
     if notify == "824E":
@@ -153,6 +158,8 @@ class EspHomeMeshTransport(Transport):
             on_gatt_disconnected=self._on_gatt_disconnected,
         )
         self.mesh_pool = self.pool
+        if self.state.proxy_health_seeds:
+            self.pool.import_health_seeds(self.state.proxy_health_seeds)
         if proxies:
             self.pool.set_proxies(proxies)
         self._esphome_manager = esphome_manager
@@ -239,6 +246,8 @@ class EspHomeMeshTransport(Transport):
         return "passive"
 
     async def start(self) -> None:
+        if self.state.proxy_health_seeds:
+            self.pool.import_health_seeds(self.state.proxy_health_seeds)
         if self.state.keys_ready:
             self.state.ensure_rpl_isolation()
             self.state.apply_startup_stride()
@@ -261,6 +270,11 @@ class EspHomeMeshTransport(Transport):
                 self._mgr_detach()
             self._mgr_detach = None
         await self.pool.stop()
+        seeds = self.pool.export_health_seeds()
+        if seeds:
+            self.state.proxy_health_seeds = seeds
+            if self.state.path is not None:
+                self.state.save()
         self.health.connected = False
         self.health.state = "idle"
         for d in self.state.devices.values():
@@ -298,14 +312,26 @@ class EspHomeMeshTransport(Transport):
         )
         return pdus
 
-    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+    def _refresh_decoder(self) -> None:
+        self.decoder = self._build_decoder()
+        self.pool.decoder = self.decoder
+        self._sync_mesh_to_adapter()
+
+    def _require_ready(self) -> None:
         if not self.state.keys_ready or self.decoder is None:
             raise TransportError("mesh keys not configured")
+
+    def _require_device(self, did: str) -> MeshDeviceSpec:
+        dev = self.state.devices.get(did)
+        if dev is None or dev.pri_address <= 0:
+            raise NotSupported(f"unknown mesh device: {did}")
+        return dev
+
+    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+        self._require_ready()
         out: list[PropValue] = []
         for k in keys:
-            dev = self.state.devices.get(k.did)
-            if dev is None or dev.pri_address <= 0:
-                raise NotSupported(f"unknown mesh device: {k.did}")
+            dev = self._require_device(k.did)
             if meshmod.is_group_address(dev.pri_address):
                 raise NotSupported(f"mesh group address does not support get_props: {k.did}")
             dst, access = _encode_get_access(dev, k.siid, k.piid)
@@ -347,6 +373,8 @@ class EspHomeMeshTransport(Transport):
         onoff: bool | None = None,
         brightness_pct: int | None = None,
         color_temp_k: int | None = None,
+        rgb_u32: int | None = None,
+        color_piid: int | None = None,
     ) -> list[bytes]:
         """Build unacknowledged AppKey-encrypted Mesh Network PDUs for a group address (``0xC000..0xFEFF``)."""
         if self.decoder is None or not self.state.keys_ready or not meshmod.is_group_address(group_addr):
@@ -373,28 +401,37 @@ class EspHomeMeshTransport(Transport):
             kelvin = max(800, min(20000, int(color_temp_k)))
             access = meshmod.OP_CTL_TEMP_SET_UNACK + _ST_HhB_LE.pack(kelvin, 0, self.state.next_tid())
             pdus.extend(self._build_pdus(group_addr, access))
+        if rgb_u32 is not None and not isinstance(rgb_u32, bool):
+            used_explicit = True
+            try:
+                rgb_val = int(rgb_u32)
+            except (TypeError, ValueError):
+                rgb_val = -1
+            if 0 <= rgb_val <= 0xFFFFFF:
+                c_piid = int(color_piid or 4)
+                encoded = meshmod.encode_miot_value("uint32", rgb_val)
+                access = meshmod.encode_miot_set(
+                    int(siid), c_piid, encoded, ack=False, tid=self.state.next_tid()
+                )
+                pdus.extend(self._build_pdus(group_addr, access))
+        miot_items: list[tuple[int, int, Any]] = []
         if props is not None:
             used_explicit = True
-            for p_siid, p_piid, p_val in props:
-                fmt = "bool" if isinstance(p_val, bool) else ("uint8" if isinstance(p_val, int) else "string")
-                encoded = meshmod.encode_miot_value(fmt, p_val)
-                access = meshmod.encode_miot_set(int(p_siid), int(p_piid), encoded, ack=False, tid=self.state.next_tid())
-                pdus.extend(self._build_pdus(group_addr, access))
-        if not used_explicit:
-            fmt = "bool" if isinstance(value, bool) else ("uint8" if isinstance(value, int) else "string")
-            encoded = meshmod.encode_miot_value(fmt, value)
-            access = meshmod.encode_miot_set(int(siid), int(piid), encoded, ack=False, tid=self.state.next_tid())
+            miot_items.extend(props)
+        elif not used_explicit:
+            miot_items.append((siid, piid, value))
+        for p_siid, p_piid, p_val in miot_items:
+            fmt = "bool" if isinstance(p_val, bool) else ("uint8" if isinstance(p_val, int) else "string")
+            encoded = meshmod.encode_miot_value(fmt, p_val)
+            access = meshmod.encode_miot_set(int(p_siid), int(p_piid), encoded, ack=False, tid=self.state.next_tid())
             pdus.extend(self._build_pdus(group_addr, access))
         return pdus
 
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
-        if not self.state.keys_ready or self.decoder is None:
-            raise TransportError("mesh keys not configured")
+        self._require_ready()
         out: list[PropValue] = []
         for pv in values:
-            dev = self.state.devices.get(pv.key.did)
-            if dev is None or dev.pri_address <= 0:
-                raise NotSupported(f"unknown mesh device: {pv.key.did}")
+            dev = self._require_device(pv.key.did)
             is_grp = meshmod.is_group_address(dev.pri_address)
             dst, access, _notify = _encode_set_access(
                 dev, pv.key.siid, pv.key.piid, pv.value, self.state.next_tid()
@@ -427,11 +464,8 @@ class EspHomeMeshTransport(Transport):
         return out
 
     async def call_action(self, call: ActionCall) -> dict:
-        if not self.state.keys_ready or self.decoder is None:
-            raise TransportError("mesh keys not configured")
-        dev = self.state.devices.get(call.did)
-        if dev is None or dev.pri_address <= 0:
-            raise NotSupported(f"unknown mesh device: {call.did}")
+        self._require_ready()
+        dev = self._require_device(call.did)
         in_bytes = b""
         for param in call.params:
             if isinstance(param, (bytes, bytearray)):
@@ -472,9 +506,7 @@ class EspHomeMeshTransport(Transport):
 
     async def ping(self, did: str | None = None) -> float:
         if did is not None:
-            dev = self.state.devices.get(did)
-            if dev is None or dev.pri_address <= 0:
-                raise NotSupported(f"unknown mesh device: {did}")
+            self._require_device(did)
             await self.get_props([PropKey(did, 2, 1)])
             return float(self.health.rtt_ms_ewma or 0.0)
         if not self.pool.has_connected_proxy:
@@ -490,9 +522,7 @@ class EspHomeMeshTransport(Transport):
         self.state.unicast_address = 0
         new_addr = self.state.ensure_rpl_isolation(extra_used={prev} if prev else None)
         if self.state.keys_ready:
-            self.decoder = self._build_decoder()
-            self.pool.decoder = self.decoder
-            self._sync_mesh_to_adapter()
+            self._refresh_decoder()
         return {"unicast_address": f"0x{new_addr:04X}", "seq": self.state.seq}
 
     def sync_keys(
@@ -516,9 +546,7 @@ class EspHomeMeshTransport(Transport):
             self.state.save()
         if self.state.keys_ready:
             self.state.ensure_rpl_isolation()
-            self.decoder = self._build_decoder()
-            self.pool.decoder = self.decoder
-            self._sync_mesh_to_adapter()
+            self._refresh_decoder()
 
 
 def create_transport(

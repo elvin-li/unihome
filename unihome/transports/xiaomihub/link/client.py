@@ -236,35 +236,46 @@ class LinkClient:
     # ---- loops ----------------------------------------------------------
     async def _read_loop(self) -> None:
         reason: BaseException | None = None
+        graceful_bye = False
+        dec = C.FrameDecoder()
         try:
             while True:
-                ftype, seq, body = await C.read_frame(self._reader)
-                self._last_rx = time.monotonic()
-                if ftype in (C.RESULT, C.PONG):
-                    if ftype == C.PONG:
-                        t0 = self._ping_t0.pop(seq, None)
-                        if t0 is not None and self._on_ping is not None:
-                            self._on_ping((time.perf_counter() - t0) * 1000)
-                    fut = self._pending.get(seq)
-                    if fut is not None and not fut.done():
-                        fut.set_result(body)
-                elif ftype == C.ERROR:
-                    fut = self._pending.get(seq) if seq else None
-                    err = _remote(body, LinkRemoteError)
-                    if fut is not None and not fut.done():
-                        fut.set_exception(err)
-                    elif not seq:
-                        reason = err
-                        return
-                elif ftype == C.PING:
-                    await self._send(C.encode_frame(C.PONG, seq))
-                elif ftype == C.BYE:
+                chunk = await self._reader.read(65536)  # type: ignore[union-attr]
+                if not chunk:
+                    reason = (
+                        asyncio.IncompleteReadError(bytes(dec._buf), None)
+                        if dec._buf
+                        else LinkError("peer closed")
+                    )
                     return
-                elif self._on_push is not None:
-                    try:
-                        self._on_push(ftype, body)
-                    except Exception:  # a bad push must not kill the link
-                        _LOG.exception("link push handler failed")
+                self._last_rx = time.monotonic()
+                for ftype, seq, body in dec.feed(chunk):
+                    if ftype in (C.RESULT, C.PONG):
+                        if ftype == C.PONG:
+                            t0 = self._ping_t0.pop(seq, None)
+                            if t0 is not None and self._on_ping is not None:
+                                self._on_ping((time.perf_counter() - t0) * 1000)
+                        fut = self._pending.get(seq)
+                        if fut is not None and not fut.done():
+                            fut.set_result(body)
+                    elif ftype == C.ERROR:
+                        fut = self._pending.get(seq) if seq else None
+                        err = _remote(body, LinkRemoteError)
+                        if fut is not None and not fut.done():
+                            fut.set_exception(err)
+                        elif not seq:
+                            reason = err
+                            return
+                    elif ftype == C.PING:
+                        await self._send(C.encode_frame(C.PONG, seq))
+                    elif ftype == C.BYE:
+                        graceful_bye = True
+                        return
+                    elif self._on_push is not None:
+                        try:
+                            self._on_push(ftype, body)
+                        except Exception:  # a bad push must not kill the link
+                            _LOG.exception("link push handler failed")
         except asyncio.CancelledError:
             raise
         except asyncio.IncompleteReadError as exc:
@@ -275,7 +286,12 @@ class LinkClient:
             reason = exc
         finally:
             if not self.closed.is_set():
-                await self._abort(reason if reason is not None else LinkError("closed by peer"))
+                abort_reason = (
+                    None
+                    if graceful_bye
+                    else (reason if reason is not None else LinkError("closed by peer"))
+                )
+                await self._abort(abort_reason)
 
     async def _ping_loop(self) -> None:
         half = self._keepalive / 2

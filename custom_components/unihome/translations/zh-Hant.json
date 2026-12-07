@@ -361,6 +361,10 @@
     "cert_renewal_failed": {
       "title": "中樞閘道憑證續期失敗",
       "description": "UniHome 無法為小米中樞閘道續期用戶端憑證（{error}）。目前憑證到期後閘道將拒絕連線。請確認小米帳號登入狀態仍有效，續期成功後此提示會自動消失。"
+    },
+    "esphome_ble_conflict": {
+      "title": "ESPHome 藍牙代理廣播訂閱衝突",
+      "description": "ESPHome 代理節點（{proxies}）未能確認 BLE 廣播訂閱。ESPHome bluetooth_proxy 同一時間僅支援單一活躍廣播訂閱方。請移除重複直連或優先共用 UniHome 內建 ESPHome 橋接後重載整合。"
     }
   },
   "system_health": {
@@ -372,6 +376,28 @@
       "paths": "已連線通道",
       "devices_online": "上線裝置",
       "entities": "實體數"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "電費餘額"
+      },
+      "sgcc_last_day_usage": {
+        "name": "昨日用電量"
+      },
+      "sgcc_month_usage": {
+        "name": "本月用電量"
+      },
+      "sgcc_month_cost": {
+        "name": "本月電費"
+      },
+      "sgcc_month_estimate": {
+        "name": "本月預估電費"
+      },
+      "sgcc_tier": {
+        "name": "目前電價階梯"
+      }
     }
   }
 }

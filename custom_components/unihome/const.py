@@ -8,7 +8,10 @@ from ._bootstrap import ensure_core_importable
 ensure_core_importable()
 
 # one region list for the login form, the settings check and the cloud client (data only)
-from unihome.core.codes import CLOUD_REGIONS  # noqa: E402,F401
+try:
+    from unihome.core.codes import CLOUD_REGIONS
+except ImportError:
+    CLOUD_REGIONS = ("cn", "de", "sg", "us", "ru", "i2")
 
 DOMAIN = "unihome"
 

@@ -150,3 +150,60 @@ def test_mesh_segment_mismatch_rejected():
     net1 = m.encrypt_network_pdu(net_key=NET, iv_index=iv, ctl=False, ttl=5,
                                  seq=seq0 + 1, src=src, dst=2, transport_pdu=lt1)
     assert d.ingest_network_pdu(net1) == []
+
+
+def test_parse_mesh_address_and_sar_selective_retransmit():
+    assert m.parse_mesh_address("0x0042") == 0x0042
+    assert m.parse_mesh_address("100") == 100
+    assert m.parse_mesh_address("0xC001") == 0
+    assert m.parse_mesh_address("0xC001", allow_group=True) == 0xC001
+    assert m.parse_mesh_address(True) == 0
+
+    # Outbound segmented TX selective retransmit on partial CTL=1 Segment Ack
+    tx_dec = m.MeshDecoder(NET, APP, iv_index=0, own_address=0x0010, controller_addr=0x0010)
+    long_access = m.OP_MIOT_STATUS + bytes([2, 1]) + b"0123456789abcdef0123"
+    pdus, used = tx_dec.build_access_pdus(0x0022, long_access, seq=0x000100)
+    assert len(pdus) >= 3 and used == len(pdus)
+    # Peer sends Segment Ack with only segment 0 set (block_ack=0b001)
+    ack = m.build_segment_ack_pdu(
+        net_key=NET, iv_index=0, seq=1, src=0x0022, dst=0x0010, seq_zero=0x0100 & 0x1FFF, block_ack=0b001
+    )
+    assert tx_dec.ingest_network_pdu(ack) == []
+    retransmits = tx_dec.pop_pending_segment_acks()
+    assert len(retransmits) == len(pdus) - 1
+    assert retransmits == pdus[1:]
+    # Duplicate ACK with same seq is deduplicated; full ACK clears TX session
+    assert tx_dec.ingest_network_pdu(ack) == []
+    assert tx_dec.pop_pending_segment_acks() == []
+
+    full_ack = m.build_segment_ack_pdu(
+        net_key=NET, iv_index=0, seq=2, src=0x0022, dst=0x0010, seq_zero=0x0100 & 0x1FFF,
+        block_ack=(1 << len(pdus)) - 1,
+    )
+    tx_dec.ingest_network_pdu(full_ack)
+    assert (0x0022, 0x0100 & 0x1FFF) not in tx_dec._tx_segs
+
+    # Inbound incomplete unicast RX emits one partial Segment Ack after 1.2s
+    ack_seqs = iter(range(70, 80))
+    rx_dec = m.MeshDecoder(
+        NET, APP, iv_index=0, own_address=0x0010, controller_addr=0x0010, next_seq=lambda: next(ack_seqs)
+    )
+    # Build segmented PDU from 0x0022 -> 0x0010 and feed only segment 0
+    enc = m.encrypt_access(APP, dev=False, iv_index=0, seq=0x000200, src=0x0022, dst=0x0010, access=long_access)
+    chunks = [enc[i:i + 12] for i in range(0, len(enc), 12)]
+    seg_pdus = []
+    for i, ch in enumerate(chunks):
+        hdr = (0 << 23) | (0x0200 << 10) | (i << 5) | (len(chunks) - 1)
+        lt = bytes([0x80 | 0x40 | m.k4(APP)]) + hdr.to_bytes(3, "big") + ch
+        seg_pdus.append(
+            m.encrypt_network_pdu(
+                net_key=NET, iv_index=0, ctl=False, ttl=5, seq=0x000200 + i, src=0x0022, dst=0x0010, transport_pdu=lt
+            )
+        )
+    assert rx_dec.ingest_network_pdu(seg_pdus[0]) == []
+    rx_dec._segs[(0x0022, 0x0200)].created_at -= 1.5
+    partial_acks = rx_dec.pop_pending_segment_acks()
+    assert len(partial_acks) == 1
+    dec_ctl = m.decrypt_network_pdu(partial_acks[0], NET, 0)
+    assert dec_ctl is not None and dec_ctl.ctl is True
+    assert struct.unpack(">I", dec_ctl.transport_pdu[3:7])[0] == 0b001
