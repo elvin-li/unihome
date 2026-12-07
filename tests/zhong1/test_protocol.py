@@ -276,3 +276,9 @@ def test_faults_multi_unit_echo_heartbeat_disambiguation_and_swing() -> None:
     assert C.encode_value(C.SWING, 0x0F) == (P.FN_SWING, 0x0F)
     with pytest.raises(ValueError):
         C.encode_value(C.SWING, True)
+
+    # 5-byte empty status reply (count == 0) detection
+    empty_bus = bytes((2, P.FN_STATUS, P.ST_BUS, 0, (2 + P.FN_STATUS + P.ST_BUS) & 0xFF))
+    assert P.is_empty_status_frame(empty_bus) == 2
+    assert P.is_empty_status_frame(empty_bus, gateway=1) is None
+    assert P.is_empty_status_frame(bytes((2, P.FN_STATUS, P.ST_BUS, 0, 0x00))) is None

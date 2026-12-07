@@ -332,6 +332,21 @@ def _starts_valid_frame(
     return (sum(view[start : start + total - 1]) & 0xFF) == view[start + total - 1]
 
 
+def is_empty_status_frame(data: bytes | bytearray, gateway: int | None = None) -> int | None:
+    """Return gateway byte if *data* contains a valid 5-byte empty status reply (count == 0)."""
+    for i in range(len(data) - 4):
+        gw = data[i]
+        if (
+            (gateway is None or gw == gateway)
+            and data[i + 1] == FN_STATUS
+            and data[i + 2] in _STATUS_RECORD
+            and data[i + 3] == 0
+            and ((gw + FN_STATUS + data[i + 2]) & 0xFF) == data[i + 4]
+        ):
+            return gw
+    return None
+
+
 def _is_heartbeat_head(view: memoryview, pos: int, rem: int, gateway: int | None) -> bool | None:
     """Disambiguate leading ``0x12 0x34`` between TCP heartbeat and ``gw=0x12 FN_FAN``."""
     if gateway is not None and gateway != _HB0:
