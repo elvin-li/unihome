@@ -173,6 +173,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         from unihome.core.customizes.product_names import load_product_names
 
         await _util.run_blocking(hass, load_product_names)
+        if isinstance(options.get("haier"), Mapping) and options["haier"].get("devices"):
+            import contextlib
+
+            from .ecosystems.haier_cloud import haier_manager
+
+            with contextlib.suppress(Exception):
+                await haier_manager(hass, entry).async_preload_profiles()
         try:
             config_dir = getattr(getattr(hass, "config", None), "config_dir", None)
             providers = sa.make_providers(account=account, options=options, spec_loader=spec_loader,

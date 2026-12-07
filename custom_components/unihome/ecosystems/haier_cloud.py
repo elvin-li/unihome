@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -144,6 +144,45 @@ class HaierAccountManager:
         data = dict(raw) if isinstance(raw, Mapping) and "access_token" not in raw else {}
         data[eid] = creds.to_store()
         await self._store.async_save(data)
+
+    async def async_save_digital_model(
+        self, model: str, title: str, raw_attrs: Sequence[Mapping[str, Any]]
+    ) -> None:
+        """Persist fetched Haier ``digitalModel`` attributes so restarts preserve non-LHPA200 profiles."""
+        m = str(model or "").strip()
+        if not m or m == "LHPA200-1.0HU1":
+            return
+        attrs_list = [dict(a) for a in raw_attrs if isinstance(a, Mapping)]
+        if not attrs_list:
+            return
+        lock = self._locks.setdefault("_store_dm", asyncio.Lock())
+        async with lock:
+            raw = await self._store.async_load()
+            data = dict(raw) if isinstance(raw, Mapping) and "access_token" not in raw else {}
+            dms = dict(data.get("_digital_models") or {}) if isinstance(data.get("_digital_models"), Mapping) else {}
+            dms[m] = {"title": str(title or m), "attrs": attrs_list}
+            data["_digital_models"] = dms
+            await self._store.async_save(data)
+
+    async def async_preload_profiles(self) -> int:
+        """Load persisted Haier ``digitalModel`` schemas into :data:`HAIER_PROFILES` before transport startup."""
+        raw = await self._store.async_load()
+        if not isinstance(raw, Mapping):
+            return 0
+        dms = raw.get("_digital_models")
+        if not isinstance(dms, Mapping):
+            return 0
+        loaded = 0
+        for model, rec in dms.items():
+            if not isinstance(rec, Mapping):
+                continue
+            m = str(model or "").strip()
+            attrs = rec.get("attrs")
+            if not m or m == "LHPA200-1.0HU1" or not isinstance(attrs, list) or not attrs:
+                continue
+            register_profile(profile_from_digital_model(m, str(rec.get("title") or m), attrs))
+            loaded += 1
+        return loaded
 
     async def async_status(self) -> dict[str, Any]:
         creds = await self.async_load()
@@ -364,6 +403,7 @@ class HaierAccountManager:
                             register_profile(
                                 profile_from_digital_model(cld.model, cld.name or cld.model, raw_dm)
                             )
+                            await self.async_save_digital_model(cld.model, cld.name or cld.model, raw_dm)
 
         saved = {"enabled": bool(cur.get("enabled", False) or devs), "devices": devs}
         rt_obj = rt or getattr(self.entry, "runtime_data", None)

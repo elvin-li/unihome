@@ -251,6 +251,7 @@ def safe_bool(v: Any) -> bool | None:
             return True
         if low in _FALSE or low in ("", "disabled", "disable"):
             return False
+        return None
     return bool(v)
 
 

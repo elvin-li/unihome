@@ -770,12 +770,21 @@ class HaierLanTransport(Transport):
         changed = dev.info.urn != prof.urn or dev.info.model != dev.cfg.model
         dev.info = replace(dev.info, model=dev.cfg.model, urn=prof.urn)
         _prime_spec(self._spec_loader, prof)
-        if healed_model and callable(self._persist):
-            res = self._persist("haier_models", {dev.info.did: dev.cfg.model})
-            if inspect.isawaitable(res):
-                task = asyncio.create_task(res)
-                self._bg_tasks.add(task)
-                task.add_done_callback(self._on_bg_task_done)
+        if callable(self._persist):
+            if healed_model:
+                res = self._persist("haier_models", {dev.info.did: dev.cfg.model})
+                if inspect.isawaitable(res):
+                    task = asyncio.create_task(res)
+                    self._bg_tasks.add(task)
+                    task.add_done_callback(self._on_bg_task_done)
+            dm_res = self._persist(
+                "haier_digital_model",
+                {"model": dev.cfg.model, "title": dev.info.name or dev.cfg.model, "attrs": raw_attrs},
+            )
+            if inspect.isawaitable(dm_res):
+                dm_task = asyncio.create_task(dm_res)
+                self._bg_tasks.add(dm_task)
+                dm_task.add_done_callback(self._on_bg_task_done)
         if changed:
             self.bus.publish(DEVICES, DevicesEvent(self.kind, [dev.info], origin=self))
 

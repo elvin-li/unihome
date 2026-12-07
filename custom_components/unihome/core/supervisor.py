@@ -27,12 +27,13 @@ import logging
 import statistics
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from .stack_adapter import kind_str
 
 _LOG = logging.getLogger(__name__)
+_LOCAL_DIRECT_KINDS = frozenset({"miio_lan", "central_mips", "gateway_root", "xiaomihub"})
 
 TICK_S = 1.0                    # path health look for paths that cannot notify (and after wake())
 CALM_TICK_S = 5.0               # ... while every path stays up and nothing is queued
@@ -296,6 +297,20 @@ class ReadScheduler:
         todo = self._take()
         if todo:
             self.rt._spawn(self._read_all(todo))
+
+    def has_only_cloud_state(self, did: str) -> bool:
+        """Return True when every cached OK value for *did* came from ``cloud_http``."""
+        state = getattr(getattr(self.rt, "hub", None), "_state", None)
+        if not isinstance(state, Mapping):
+            return False
+        seen = False
+        for k, pv in state.items():
+            if getattr(k, "did", None) != did or getattr(pv, "code", 0) != 0:
+                continue
+            seen = True
+            if kind_str(getattr(pv, "source", "")) != "cloud_http":
+                return False
+        return seen
 
     def mark_read(self, did: str) -> None:
         self.boot_read[did] = self.clock()
@@ -787,6 +802,17 @@ class Supervisor:
                 continue
         if not boot:
             _LOG.info("%s is back: re-reading %d device(s)", kind_str(t.kind), len(dids))
+        if kind_str(getattr(t, "kind", "")) in _LOCAL_DIRECT_KINDS:
+            upgrade_dids = [d for d in dids if self.reads.has_only_cloud_state(d)]
+            regular_dids = [d for d in dids if d not in upgrade_dids]
+            if upgrade_dids:
+                for d in upgrade_dids:
+                    self.reads.last_read.pop(d, None)
+                    self.reads.boot_read.pop(d, None)
+                self.reads.request_many(upgrade_dids, boot=False)
+            if regular_dids:
+                self.reads.request_many(regular_dids, boot=boot)
+            return
         self.reads.request_many(dids, boot=boot)
 
     def report_cert_renewal(self, ok: bool, reason: str = "") -> None:

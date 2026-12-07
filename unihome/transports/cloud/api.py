@@ -22,6 +22,9 @@ _LOG = logging.getLogger(__name__)
 # MIoT code used when the cloud answers but leaves a requested prop out.
 CODE_NO_RESULT = -1
 _PERMANENT_PROP_ERRORS = frozenset({-4004, -4005})
+_STALE_CLOUD_SHADOW_AGE_S = 60.0
+_NON_LIVE_RPC_PREFIXES = ("blt.", "lumi.", "ir.", "proxy.")
+_NON_LIVE_RPC_PROTOCOLS = frozenset({"ble", "mesh", "zigbee", "subdevice"})
 # MIoT spec profile suffix for BLE Mesh devices (e.g. :0000C801, :0000C802).
 _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _SPLIT_DID_RE = re.compile(r"^(.+)\.s(\d+)$")
@@ -300,16 +303,26 @@ class CloudApi(abc.ABC):
     max_batch: int = 100
 
     def register_device_models(self, devices: Iterable[DeviceInfo]) -> None:
-        """Cache ``did -> model`` so ``prop_get`` scopes model-specific workarounds cleanly."""
+        """Cache ``did -> model`` and ``did -> protocol`` so ``prop_get`` scopes workarounds cleanly."""
         models: dict[str, str] | None = getattr(self, "_did_models", None)
         if models is None:
             models = {}
             self._did_models = models
+        protocols: dict[str, str] | None = getattr(self, "_did_protocols", None)
+        if protocols is None:
+            protocols = {}
+            self._did_protocols = protocols
         for d in devices:
             did = getattr(d, "did", None)
             model = getattr(d, "model", None)
             if did and model:
                 models[str(did)] = str(model)
+            if did:
+                proto = str(getattr(d, "protocol", "") or "").strip().lower()
+                if not proto and getattr(d, "parent_did", None):
+                    proto = "subdevice"
+                if proto:
+                    protocols[str(did)] = proto
 
     @abc.abstractmethod
     async def _call(self, path: str, payload: dict[str, Any]) -> Any: ...
@@ -384,6 +397,8 @@ class CloudApi(abc.ABC):
                 cached_codes[kt] = c_err
             else:
                 query_keys.append(k)
+        now_wall = time.time()
+        did_protocols: dict[str, str] = getattr(self, "_did_protocols", None) or {}
         by_key: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
         offline_by_key: dict[tuple[str, int, int], int] = {}
         for i in range(0, len(query_keys), self.max_batch):
@@ -409,6 +424,13 @@ class CloudApi(abc.ABC):
                         got[1] != 0
                         and got[1] not in DEVICE_OFFLINE_CODES
                         and got[1] not in _PERMANENT_PROP_ERRORS
+                    )
+                    or (
+                        got[1] == 0
+                        and not k.did.startswith(_NON_LIVE_RPC_PREFIXES)
+                        and did_protocols.get(k.did) not in _NON_LIVE_RPC_PROTOCOLS
+                        and got[2] is not None
+                        and (now_wall - got[2]) > _STALE_CLOUD_SHADOW_AGE_S
                     )
                 ]
                 if chunk_by_key
@@ -436,7 +458,6 @@ class CloudApi(abc.ABC):
                 if got[1] in _PERMANENT_PROP_ERRORS and len(non_readable) < 4096:
                     non_readable[kt] = got[1]
             by_key.update(chunk_by_key)
-        now_wall = time.time()
         seen_ut: dict[tuple[str, int, int], float] = getattr(self, "_motion_ut", None) or {}
         self._motion_ut = seen_ut
         did_models: dict[str, str] = getattr(self, "_did_models", None) or {}
