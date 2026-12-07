@@ -346,5 +346,27 @@
       "devices_online": "在线设备",
       "entities": "实体数"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "电费余额"
+      },
+      "sgcc_last_day_usage": {
+        "name": "昨日用电量"
+      },
+      "sgcc_month_usage": {
+        "name": "本月用电量"
+      },
+      "sgcc_month_cost": {
+        "name": "本月电费"
+      },
+      "sgcc_month_estimate": {
+        "name": "本月预计电费"
+      },
+      "sgcc_tier": {
+        "name": "当前电价阶梯"
+      }
+    }
   }
 }

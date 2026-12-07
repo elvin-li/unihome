@@ -328,7 +328,7 @@ def flat_options(stored: dict[str, Any] | None) -> dict[str, Any]:
             out[key] = _typed(v, typ, lo, hi, key)
         except SettingsError:
             out[key] = dflt                 # a bad stored value shows (and runs) as the default
-    out["ble_bindkeys"] = {mac: MASK for mac in (o.get("ble_bindkeys") or {})}
+    out["ble_bindkeys"] = dict.fromkeys(o.get("ble_bindkeys") or {}, MASK)
     ai = o.get("ai") if isinstance(o.get("ai"), dict) else {}
     out["ai_enabled"] = bool(ai.get("enabled"))
     out["ai_base_url"] = str(ai.get("base_url") or "")

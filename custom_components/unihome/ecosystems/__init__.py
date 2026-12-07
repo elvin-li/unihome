@@ -201,9 +201,7 @@ async def async_probe_protocol(
     eco_cfg = normalize_ecosystems_config(options)
     cur = dict(eco_cfg.get(protocol) or {})
     if isinstance(config, Mapping):
-        for k, v in config.items():
-            if v not in (None, ""):
-                cur[k] = v
+        cur.update({k: v for k, v in config.items() if v not in (None, "")})
 
     if not is_protocol_enabled(protocol, cur):
         return {"protocol": protocol, "reachable": False, "error": "protocol_disabled"}

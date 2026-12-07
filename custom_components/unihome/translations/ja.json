@@ -373,5 +373,27 @@
       "devices_online": "オンラインデバイス",
       "entities": "エンティティ"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "電気料金残高"
+      },
+      "sgcc_last_day_usage": {
+        "name": "前日の使用電力量"
+      },
+      "sgcc_month_usage": {
+        "name": "今月の使用電力量"
+      },
+      "sgcc_month_cost": {
+        "name": "今月の電気料金"
+      },
+      "sgcc_month_estimate": {
+        "name": "今月の予想電気料金"
+      },
+      "sgcc_tier": {
+        "name": "現在の料金段階"
+      }
+    }
   }
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -224,6 +225,54 @@ def _normalize_split_names(info: Any) -> dict[int, str]:
         for k, v in raw.items()
         if isinstance(k, (int, str)) and str(k).isdigit() and isinstance(v, str) and v.strip()
     }
+
+
+_ORPHAN_SUFFIX_RE = re.compile(
+    r"(?:switch|select|number|sensor|binary_sensor|text|time)_(\d+)_(\d+)"
+)
+_GEEK_PAREN_RE = re.compile(r"\s*[（(][^（）()]*[极極]客版[^（）()]*[）)]")
+_BYTE_NOTE_RE = re.compile(
+    r"(?:\s*[（(][^）)]*字节\s*[\[［]\s*\d+[\]］][^）)]*[）)]"
+    r"|(?:\s*[,，;；]\s*|\s+)字节\s*[\[［]\s*\d+[\]］].*$)"
+)
+_ENUM_PAREN_RE = re.compile(r"\s*[（(]\s*0\s*[:：]\s*\S+\s+\d+(?:[-~]\d+)?[^（）()]*[）)]")
+_ENUM_DUMP_RE = re.compile(
+    r"(?:\s*[,，;；]\s*|\s+)0\s*[:：]\s*\S+(?:\s+\d+(?:[-~]\d+)?\s*[:：]?.*)+$"
+)
+
+
+def _sanitize_entity_name(name: str | None) -> str | None:
+    """Strip verbose MIoT engineering notes (geek-mode tags, byte offsets, enum tables)."""
+    if not isinstance(name, str) or not name:
+        return name
+    s = name.strip()
+    if not s:
+        return name
+    cleaned = _GEEK_PAREN_RE.sub("", s)
+    cleaned = _BYTE_NOTE_RE.sub("", cleaned)
+    cleaned = _ENUM_PAREN_RE.sub("", cleaned)
+    cleaned = _ENUM_DUMP_RE.sub("", cleaned)
+    cleaned = cleaned.strip(" \t\r\n,，;；")
+    return cleaned or s
+
+
+def _sanitize_desc_names(descs: list[Any]) -> list[Any]:
+    out: list[Any] = []
+    for d in descs:
+        raw_name = getattr(d, "name", None)
+        cleaned = _sanitize_entity_name(raw_name)
+        if cleaned != raw_name:
+            d = copy.copy(d)
+            d.name = cleaned
+        out.append(d)
+    return out
+
+
+def _effective_platform(desc: Any) -> str | None:
+    platform = kind_str(desc.platform)
+    if (getattr(desc, "options", None) or {}).get("binary_text") and platform == "binary_sensor":
+        platform = "sensor"
+    return platform if platform in PLATFORMS else None
 
 
 def _apply_split_names(info: Any, descs: list[Any]) -> list[Any]:
@@ -936,7 +985,7 @@ class EntityManager:
         return out
 
     async def _descriptions(self, did: str) -> list[Any]:
-        descs = await self.rt.localize(did, await self._raw_descriptions(did))
+        descs = _sanitize_desc_names(await self.rt.localize(did, await self._raw_descriptions(did)))
         descs = _apply_split_names(self.rt.hub.device(did), descs)
         return self.rt.apply_display(did, descs)
 
@@ -1142,42 +1191,81 @@ class EntityManager:
             descs = [spec_missing_desc()]
         if self.rt.option("link_stats"):
             descs = list(descs) + link_descs(info)
-        if descs and self.rt.hub.spec_for(did) is not None and (".router." in (info.model or "").lower() or "minet" in (info.model or "").lower()):
-            try:
-                from homeassistant.helpers import entity_registry as er
+        if descs and self.rt.hub.spec_for(did) is not None:
+            model_l = (info.model or "").lower()
+            is_router = ".router." in model_l or "minet" in model_l
+            if is_router:
+                try:
+                    from homeassistant.helpers import entity_registry as er
 
-                ent_reg = er.async_get(self.rt.hass)
-                valid_uids = {f"{did}_{d.key}": d for d in descs}
-                prefix = f"{did}_"
-                router_entries = [
-                    reg_e for reg_e in _util.iter_entity_entries(ent_reg)
-                    if getattr(reg_e, "platform", "") == DOMAIN
-                    and str(getattr(reg_e, "unique_id", "") or "").startswith(prefix)
-                ]
-                removed_legacy = False
-                for reg_e in router_entries:
-                    ruid = str(getattr(reg_e, "unique_id", "") or "")
-                    if ruid not in valid_uids:
-                        ent_reg.async_remove(reg_e.entity_id)
-                        removed_legacy = True
-                if removed_legacy:
-                    dis = getattr(er.RegistryEntryDisabler, "INTEGRATION", "integration")
+                    ent_reg = er.async_get(self.rt.hass)
+                    valid_uids = {f"{did}_{d.key}": d for d in descs}
+                    prefix = f"{did}_"
+                    router_entries = [
+                        reg_e for reg_e in _util.iter_entity_entries(ent_reg)
+                        if getattr(reg_e, "platform", "") == DOMAIN
+                        and str(getattr(reg_e, "unique_id", "") or "").startswith(prefix)
+                    ]
+                    removed_legacy = False
                     for reg_e in router_entries:
                         ruid = str(getattr(reg_e, "unique_id", "") or "")
-                        d_match = valid_uids.get(ruid)
-                        if d_match is not None and d_match.disabled and getattr(reg_e, "disabled_by", None) is None:
-                            ent_reg.async_update_entity(reg_e.entity_id, disabled_by=dis)
-            except Exception:
-                _LOG.debug("router entity cleanup skipped for %s", did, exc_info=True)
+                        if ruid not in valid_uids:
+                            ent_reg.async_remove(reg_e.entity_id)
+                            removed_legacy = True
+                    if removed_legacy:
+                        dis = getattr(er.RegistryEntryDisabler, "INTEGRATION", "integration")
+                        for reg_e in router_entries:
+                            ruid = str(getattr(reg_e, "unique_id", "") or "")
+                            d_match = valid_uids.get(ruid)
+                            if (
+                                d_match is not None
+                                and d_match.disabled
+                                and getattr(reg_e, "disabled_by", None) is None
+                            ):
+                                ent_reg.async_update_entity(reg_e.entity_id, disabled_by=dis)
+                except Exception:
+                    _LOG.debug("router entity cleanup skipped for %s", did, exc_info=True)
+            elif not any(d.key == SPEC_MISSING_KEY for d in descs):
+                try:
+                    from homeassistant.helpers import entity_registry as er
+
+                    ent_reg = er.async_get(self.rt.hass)
+                    claimed_props: set[tuple[int, int]] = {
+                        (r.siid, r.piid)
+                        for d in descs
+                        for r in (getattr(d, "props", None) or {}).values()
+                    }
+                    valid_pairs = {
+                        (f"{did}_{d.key}", plat)
+                        for d in descs
+                        if (plat := _effective_platform(d)) is not None
+                    }
+                    prefix = f"{did}_"
+                    for reg_e in list(_util.iter_entity_entries(ent_reg)):
+                        if getattr(reg_e, "platform", "") != DOMAIN:
+                            continue
+                        ruid = str(getattr(reg_e, "unique_id", "") or "")
+                        if not ruid.startswith(prefix):
+                            continue
+                        reg_domain = str(
+                            getattr(reg_e, "domain", None)
+                            or str(getattr(reg_e, "entity_id", "")).split(".", 1)[0]
+                        )
+                        if (ruid, reg_domain) in valid_pairs:
+                            continue
+                        suffix = ruid[len(prefix):]
+                        m = _ORPHAN_SUFFIX_RE.fullmatch(suffix)
+                        if m and (int(m.group(1)), int(m.group(2))) in claimed_props:
+                            ent_reg.async_remove(reg_e.entity_id)
+                except Exception:
+                    _LOG.debug("superseded entity cleanup skipped for %s", did, exc_info=True)
         by_platform: dict[str, list[Entity]] = {}
         primary_done = False
         added = 0
         with self._one_device():
             for desc in descs:
-                platform = kind_str(desc.platform)
-                if desc.options.get("binary_text") and platform == "binary_sensor":
-                    platform = "sensor"
-                if platform not in PLATFORMS:
+                platform = _effective_platform(desc)
+                if platform is None:
                     continue  # a platform this HA build has no module for
                 uid = f"{did}_{desc.key}"
                 if uid in self.known:

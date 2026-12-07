@@ -163,11 +163,11 @@ class AiVoice:
         st = self._states()
         if st is None:
             return []
-        out = []
-        for s in st.async_all("tts"):
-            if getattr(s, "state", "") != "unavailable":
-                out.append(str(s.entity_id))
-        return sorted(out)
+        return sorted(
+            str(s.entity_id)
+            for s in st.async_all("tts")
+            if getattr(s, "state", "") != "unavailable"
+        )
 
     def _player_via(self, entity_id: str) -> str:
         try:

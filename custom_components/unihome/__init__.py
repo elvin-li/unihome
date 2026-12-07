@@ -9,17 +9,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
+try:
+    from homeassistant.helpers import config_validation as cv
+except ImportError:
+    cv = None  # type: ignore[assignment]
+
 from ._bootstrap import ensure_core_importable
-
-ensure_core_importable()
-
-from .core import stack_adapter as sa  # noqa: E402
-from ._util import (  # noqa: E402
-    accepts_kw as _accepts_kw,
-    stack_options as _stack_options,
-    update_entry_options,
-)
-from .const import (  # noqa: E402
+from .const import (
     CONF_CENTRAL_CLIENT_ID,
     CONF_MODE,
     DOMAIN,
@@ -28,7 +24,30 @@ from .const import (  # noqa: E402
     PLATFORMS,
     merged_options,
 )
-from .runtime import UniHomeRuntime  # noqa: E402
+from ._util import (
+    accepts_kw as _accepts_kw,
+    stack_options as _stack_options,
+    update_entry_options,
+)
+from .core import stack_adapter as sa
+from .runtime import UniHomeRuntime
+
+ensure_core_importable()
+
+
+def _fallback_config_schema(cfg: dict[str, Any]) -> dict[str, Any]:
+    return cfg
+
+
+if cv is None or not hasattr(cv, "config_entry_only_config_schema"):
+    class _FallbackCV:
+        @staticmethod
+        def config_entry_only_config_schema(_domain: str) -> Any:
+            return _fallback_config_schema
+
+    cv = _FallbackCV()  # type: ignore[assignment]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _LOG = logging.getLogger(__name__)
 
