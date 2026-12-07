@@ -1,8 +1,8 @@
-name: UniHome
-# Synced with UniHome HA integration release v0.2.1
-version: "0.2.1"
+name: UniHome — Local Multi-Ecosystem Smart Home
+# Synced with UniHome HA integration release v0.2.2
+version: "0.2.2"
 slug: unihome
-description: Local-first MIoT control with MQTT discovery for Home Assistant
+description: Local-first multi-ecosystem smart home control (Xiaomi/MIoT, Gree, Midea, Daikin, AUX/Broadlink, Tuya, Aqara, Haier, ZhongHong)
 url: https://github.com/elvin-li/unihome
 # Prebuilt multi-arch image; the Dockerfile next to this file builds the same image
 # from the repository root (see README.md).
