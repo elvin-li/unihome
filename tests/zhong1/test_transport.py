@@ -405,3 +405,50 @@ async def test_fault_query_and_concurrent_identical_ack_fifo(gw: FakeGateway) ->
         assert res1 >= 0.0 and res2 >= 0.0
     finally:
         await t.stop()
+
+
+async def test_tcp_strict_single_frame_delayed_rs485_gateway() -> None:
+    """Strict single-frame TCP gateway with 0.48s RS485 bus delay connects and discovers units."""
+    from .fake_gateway import bus_frame
+
+    writes_seen: list[bytes] = []
+    unit = FakeUnit(1, 1, on=1, target=25, mode=0x01, fan=0x04, room=26)
+    bus_bytes = bus_frame(1, [unit])
+    status_bytes = status_frame(1, P.ST_ALL, [unit])
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                chunk = await reader.read(1024)
+                if not chunk:
+                    break
+                writes_seen.append(chunk)
+                if len(chunk) != 7:
+                    continue
+                if chunk == P.query_bus(1):
+                    await asyncio.sleep(0.48)
+                    writer.write(bus_bytes)
+                    await writer.drain()
+                elif chunk == P.query_all(1):
+                    await asyncio.sleep(0.10)
+                    writer.write(status_bytes)
+                    await writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    bus = EventBus()
+    rec = Rec(bus)
+    t = ZhongHongTransport(bus, cfg(port, gateway_addr=1, connect_timeout=2.0))
+    did11 = C.make_did("127.0.0.1_1", 1, 1)
+    await t.start()
+    try:
+        await until(lambda: t.client.connected and rec.last(did11, C.TARGET) == 25, timeout=2.5)
+        assert writes_seen and all(len(w) == 7 for w in writes_seen)
+    finally:
+        await t.stop()
+        server.close()
+        await server.wait_closed()

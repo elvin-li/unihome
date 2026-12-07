@@ -487,3 +487,42 @@ async def test_router_records_pop_op_rtt_ms_for_slow_uart_with_subscribe() -> No
     finally:
         await t.stop()
         fake.close()
+
+
+async def test_router_child_write_propagates_parent_pop_op_rtt_ms() -> None:
+    """Child writes record pure LAN keepalive RTT (<40ms) even when gateway UART reply takes 0.36s."""
+    from unihome.core.types import DeviceInfo, PropValue
+    from unihome.router import RouterConfig, TransportRouter
+
+    class _ChildWriteFake(_SubFakeDevice):
+        def handle(self, method: str, params):
+            if method == "set_properties" and isinstance(params, list):
+                return {"result": [{"did": p.get("did", ""), "siid": p["siid"], "piid": p["piid"], "code": 0}
+                                   for p in params]}
+            return super().handle(method, params)
+
+    bus = EventBus()
+    fake = await _ChildWriteFake.create()
+    fake.delay = 0.36
+    t = await make(bus, info(fake), timeout=1.0, retries=2, subscribe=True)
+    child_info = DeviceInfo(
+        did="vrf_child_1",
+        model="sochuang.aircondition.v1",
+        name="Child AC",
+        parent_did=DID,
+        protocol="subdevice",
+    )
+    assert t.add_subdevice(child_info) is True
+    router = TransportRouter([t], bus, config=RouterConfig())
+    router.add_transport(t)
+    try:
+        dev = t._devs[DID]
+        await _wait_until(lambda: dev.rtt_ms_ewma is not None, timeout=2.0)
+        res = await router.set_props([PropValue(PropKey("vrf_child_1", 2, 1), 1)])
+        assert res[0].code == 0
+        ex = router.explain("vrf_child_1")
+        p50 = ex["ops"]["write"]["paths"][0]["p50_ms"]
+        assert p50 is not None and p50 < 40.0
+    finally:
+        await t.stop()
+        fake.close()

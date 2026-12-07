@@ -1706,6 +1706,8 @@ class MiioLanTransport(Transport):
                         if exc.code in _CHILD_UNSUPPORTED_CODES:
                             raise self._park_child_unsupported(child, dev, str(exc)) from exc
                         raise
+                    if dev.info.did in self._last_op_rtt_ms:
+                        self._last_op_rtt_ms[child.info.did] = self._last_op_rtt_ms[dev.info.did]
                     got = self._match(dev, [v.key for v in chunk], result, with_value=False, target_did=child.info.did)
                     for v in chunk:
                         pv = got[v.key]

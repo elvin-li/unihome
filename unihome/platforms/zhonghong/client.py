@@ -310,29 +310,42 @@ class ZhongHongClient(_ZhongHongBaseClient):
         self.connected = True
         self._on_state(True, "")
         await self._write(P.query_bus(self.active_gateway))
-        await self._write(P.query_all(self.active_gateway))
         reader_task = asyncio.ensure_future(self._read_loop(reader))
         probe_task: asyncio.Task[None] | None = None
-        wait_frame = asyncio.ensure_future(self._got_frame.wait())
-        first_wait = min(0.4, cfg.connect_timeout * 0.5)
+        wait_frame: asyncio.Task[bool] | None = None
         try:
-            done, _ = await asyncio.wait(
-                {reader_task, wait_frame},
-                timeout=first_wait,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if reader_task in done:
-                exc = reader_task.exception()
-                if exc is not None:
-                    raise exc
-                raise ConnectionError("zhonghong session ended")
-            if not done:
-                alt = 0 if self.active_gateway != 0 else 1
-                await self._write(P.query_bus(alt))
-                await self._write(P.query_all(alt))
-            wait_frame.cancel()
-            with contextlib.suppress(BaseException):
-                await wait_frame
+            async def _await_frame_or_eof(budget: float) -> None:
+                nonlocal wait_frame
+                if self._got_frame.is_set() or budget <= 0:
+                    return
+                wait_frame = asyncio.ensure_future(self._got_frame.wait())
+                done, _ = await asyncio.wait(
+                    {reader_task, wait_frame},
+                    timeout=budget,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if reader_task in done:
+                    exc = reader_task.exception()
+                    if exc is not None:
+                        raise exc
+                    raise ConnectionError("zhonghong session ended")
+                if not wait_frame.done():
+                    wait_frame.cancel()
+                    with contextlib.suppress(BaseException):
+                        await wait_frame
+                wait_frame = None
+
+            await _await_frame_or_eof(min(2.5, cfg.connect_timeout * 0.45))
+            if not reader_task.done():
+                await self._write(P.query_all(self.active_gateway))
+                if not self._got_frame.is_set():
+                    await _await_frame_or_eof(min(1.5, cfg.connect_timeout * 0.25))
+                    if not self._got_frame.is_set() and not reader_task.done():
+                        alt = 0 if self.active_gateway != 0 else 1
+                        await self._write(P.query_bus(alt))
+                        await _await_frame_or_eof(min(1.0, cfg.connect_timeout * 0.15))
+                        if not reader_task.done():
+                            await self._write(P.query_all(alt))
             probe_task = asyncio.ensure_future(self._probe_loop())
             done, _ = await asyncio.wait({reader_task, probe_task},
                                          return_when=asyncio.FIRST_COMPLETED)
@@ -342,10 +355,11 @@ class ZhongHongClient(_ZhongHongBaseClient):
                     raise exc
             raise ConnectionError("zhonghong session ended")
         finally:
-            if not wait_frame.done():
+            if wait_frame is not None and not wait_frame.done():
                 wait_frame.cancel()
-            with contextlib.suppress(BaseException):
-                await wait_frame
+            if wait_frame is not None:
+                with contextlib.suppress(BaseException):
+                    await wait_frame
             await cancel_task(reader_task)
             await cancel_task(probe_task)
 
