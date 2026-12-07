@@ -5,6 +5,32 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.1] - 2026-12-07
+
+### Added
+- **Sibling Repository Improvements Absorbed**:
+  - **ZhongHong Local (`v0.1.4`)**: FIFO deque command ACK queue with tuple keys, TCP socket write lock, heartbeat head disambiguation (`0x12 0x34`), `UnitFault` (`ST_FAULT`) decoding, and lazy package exports.
+  - **ESPHome Xiaomi Mesh (`v0.9.0`)**: Multi-proxy pool tuning, supervisor conflict detection, and complete 13-language service/issue localization.
+  - **XiaomiHub (`v0.3.3`)**: Signed 64-bit TLV integer decode checks, chunked zero-copy `LinkClient` frame decoding for broadcast batches, and clean `BYE` failover to MQTT without false errors.
+  - **Haier (`v1.4.0` + local uSS)**: Electric storage water heater parity (`scourTargetTemp` / `heatingMode` power-on sequencing), `gk0gxp009` matching, and `running_mode` (`EPP 0x5D04`) encoding.
+- **MIoT App Parity, Registry Hygiene & Frontend Card Polish**:
+  - Expanded app-parity entity descriptions, `clean_spec_label` normalization, `CONFIG_SCHEMA`, and safe superseded entity-registry orphan pruning (`entity.py`).
+  - Offloaded secondary root actions into `root-view.js` while keeping first-load `PANEL_FILES` under budget (`149,039 B` raw / `52,522 B` gzip-9), adding doorbell/cateye camera & battery cards, occupancy sensor/lux pairing, scaled router throughput tiles, and `overscroll-behavior: contain` on device modals aligned with Modern Web Guidance.
+
+### Changed
+- **Link Health Error Accounting (`central_mips`, `cloud/mqtt_transport`, `unihome-panel.js`)**:
+  - Deduplicated multi-property batch timeout counting in `CentralMipsTransport`, excluded routine broker session rotations from error totals in `CloudMqttTransport`, localized `esphome_mesh` as `ESPHome 蓝牙 Mesh`, and kept healthy connected rows free of inline historical error noise.
+- **Router, Bus & Codec Fast Paths (`unihome/router/`, `unihome/core/`, `unihome/net/`)**:
+  - Accelerated sorted candidate caching, metric window percentiles (`b < a` NaN-safe ordering), and zero-copy codec/wire helpers (`bench.gate`: `44 ok, 0 failed`).
+
+### Fixed
+- **Missing Core Config Flow Guard (`__init__.py`, `const.py`, `config_flow.py`)**:
+  - Kept `UniHomeRuntime` and `CLOUD_REGIONS` resilient when `_lib/unihome` is absent (such as raw GitHub source archive installs) so Setup aborts cleanly with the localized `core_missing` guidance instead of raising `Invalid handler specified`.
+- **Wi-Fi DTIM / Slow UART MIoT Latency (`unihome/transports/miio_lan/transport.py`)**:
+  - Added `pop_op_rtt_ms` isolation for keepalive-backed devices, scaled Attempt 0 adaptive and DTIM idle timeouts past `250 ms` for UART devices (such as `dooya.curtain.m1`), and shared an answer future across idempotent retries so late replies resolve immediately.
+- **Haier / Casarte Appliance Model & Category Resolution (`unihome/platforms/haier/`, `core/stack_adapter.py`, `entity.py`)**:
+  - Parsed `productNameT`, `productCodeT`, and `deviceType` from Haier cloud `deviceinfos` instead of defaulting unknown models to `LHPA200-1.0HU1`, and added digital-model schema self-healing and stale entity cleanup so washers/dryers/fridges map directly to their native category URNs.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
