@@ -24,6 +24,7 @@ from .api import (
     EspHomeApiError,
     EspHomeProxyClient,
     GattService,
+    _spawn_bg_task,
 )
 from .state import MeshStateStore
 
@@ -72,7 +73,7 @@ def _is_stale_gatt_connect_error(exc: Exception, client: Any) -> bool:
 class ConnectionBackoff:
     """Exponential reconnect backoff with spread jitter and short-session storm guard."""
 
-    __slots__ = ("min_s", "max_s", "factor", "spread", "stable_s", "settle_s", "attempt")
+    __slots__ = ("attempt", "factor", "max_s", "min_s", "settle_s", "spread", "stable_s")
 
     def __init__(
         self,
@@ -126,15 +127,15 @@ class ProxyCircuitBreaker:
     """Per-proxy circuit breaker (``closed -> open -> half_open``) with exponential cooldown."""
 
     __slots__ = (
-        "failures",
-        "cooldown",
-        "max_cooldown",
         "_clock",
-        "_state",
         "_consecutive",
-        "_opened_at",
         "_cur_cooldown",
+        "_opened_at",
         "_probe_in_flight",
+        "_state",
+        "cooldown",
+        "failures",
+        "max_cooldown",
         "trips",
     )
 
@@ -214,7 +215,7 @@ class ProxyCircuitBreaker:
 class ProxyHealth:
     """Per-proxy EWMA RSSI and Laplace-smoothed rolling outcome rate."""
 
-    __slots__ = ("ema_rssi", "successes", "failures", "last_ok")
+    __slots__ = ("ema_rssi", "failures", "last_ok", "successes")
 
     def __init__(self) -> None:
         self.ema_rssi: float | None = None
@@ -553,22 +554,7 @@ class EspHomeProxyPool:
         return h
 
     def _spawn_bg(self, coro: Awaitable[object], *, name: str = "") -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            if asyncio.iscoroutine(coro):
-                coro.close()
-            return
-        task = loop.create_task(coro, name=name or None)  # type: ignore[arg-type]
-        self._bg_tasks.add(task)
-
-        def _done(t: asyncio.Task[Any]) -> None:
-            self._bg_tasks.discard(t)
-            if not t.cancelled():
-                with contextlib.suppress(BaseException):
-                    t.exception()
-
-        task.add_done_callback(_done)
+        _spawn_bg_task(self._bg_tasks, coro, name=name)
 
     @property
     def has_connected_proxy(self) -> bool:
@@ -779,6 +765,11 @@ class EspHomeProxyPool:
             if t is not None and not t.done():
                 t.cancel()
                 tasks.append(t)
+        for t in list(self._bg_tasks):
+            if not t.done():
+                t.cancel()
+            tasks.append(t)
+        self._bg_tasks.clear()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         standalone = [
@@ -796,8 +787,7 @@ class EspHomeProxyPool:
             t.cancel()
         client = self._clients.pop(key, None)
         if client is not None and not isinstance(client, SharedProxyAdapter):
-            with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().create_task(client.close())
+            self._spawn_bg(client.close(), name=f"mesh-proxy-close-{key}")
         if self._session is not None and self._session.proxy_key == key:
             self._session = None
             self._notify_gatt_disconnected()
@@ -949,7 +939,7 @@ class EspHomeProxyPool:
                             sess.ble_addr_int, sess.handle_data_in, chunk, response=False
                         )
                 self.mesh_tx_total += len(ack_pdus)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _LOG.debug("Segment Ack TX failed on %s: %s", sess.ble_mac, exc)
 
     def _record_cand_failure(self, proxy_key: str, ble_mac: str, now: float | None = None) -> float:
@@ -1129,7 +1119,7 @@ class EspHomeProxyPool:
             if cccd_out and getattr(client, "supports_remote_caching", True):
                 try:
                     await client.ble_write_descriptor(addr_int, cccd_out, b"\x01\x00", timeout=_budget(4.0))
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     _LOG.debug("Ignoring CCCD 0x2902 write error on %s handle %d: %s", cand.ble_mac, cccd_out, exc)
             elif not cccd_out:
                 _LOG.debug("GATT Proxy 0x2ADE on %s has no CCCD 0x2902 descriptor; continuing", cand.ble_mac)
@@ -1149,7 +1139,7 @@ class EspHomeProxyPool:
                                 client.ble_write_gatt(addr_int, h_in, chunk, response=False),
                                 timeout=_budget(4.0),
                             )
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         _LOG.debug("Proxy Config Blacklist filter write ignored on %s: %s", cand.ble_mac, exc)
             return sess
         except asyncio.CancelledError:
@@ -1182,55 +1172,42 @@ class EspHomeProxyPool:
             cached = self._gatt_handle_cache.get(cand.ble_mac)
             can_use_cache = bool(cached is not None and getattr(client, "supports_remote_caching", False))
             try:
-                async def _disconnect_and_wait() -> None:
-                    with contextlib.suppress(Exception):
-                        await client.ble_disconnect(addr_int)
-                    await asyncio.sleep(_STALE_GATT_RETRY_DELAY_S)
+                async def _retry_stale(exc: EspHomeApiError) -> bool:
+                    if (
+                        _is_stale_gatt_connect_error(exc, client)
+                        and (deadline - time.monotonic()) > (_STALE_GATT_RETRY_DELAY_S + 0.25)
+                    ):
+                        _LOG.debug(
+                            "Stale GATT connect error on %s -> %s (%s); disconnecting and retrying",
+                            cand.proxy_key,
+                            cand.ble_mac,
+                            exc,
+                        )
+                        with contextlib.suppress(Exception):
+                            await client.ble_disconnect(addr_int)
+                        await asyncio.sleep(_STALE_GATT_RETRY_DELAY_S)
+                        return True
+                    return False
 
                 sess: ActiveGattSession | None = None
-                if can_use_cache:
-                    try:
-                        sess = await self._setup_gatt_session(
-                            client, cand, addr_int, use_cache=True, cached_handles=cached, deadline=deadline
-                        )
-                    except EspHomeApiError as exc:
+                try:
+                    sess = await self._setup_gatt_session(
+                        client,
+                        cand,
+                        addr_int,
+                        use_cache=can_use_cache,
+                        cached_handles=cached if can_use_cache else None,
+                        deadline=deadline,
+                    )
+                except EspHomeApiError as exc:
+                    if can_use_cache:
                         self._gatt_handle_cache.pop(cand.ble_mac, None)
-                        if (
-                            _is_stale_gatt_connect_error(exc, client)
-                            and (deadline - time.monotonic()) > (_STALE_GATT_RETRY_DELAY_S + 0.25)
-                        ):
-                            _LOG.debug(
-                                "Stale GATT connect error on %s -> %s (%s); disconnecting and retrying",
-                                cand.proxy_key,
-                                cand.ble_mac,
-                                exc,
-                            )
-                            await _disconnect_and_wait()
-                        sess = await self._setup_gatt_session(
-                            client, cand, addr_int, use_cache=False, cached_handles=None, deadline=deadline
-                        )
-                else:
-                    try:
-                        sess = await self._setup_gatt_session(
-                            client, cand, addr_int, use_cache=False, cached_handles=None, deadline=deadline
-                        )
-                    except EspHomeApiError as exc:
-                        if (
-                            _is_stale_gatt_connect_error(exc, client)
-                            and (deadline - time.monotonic()) > (_STALE_GATT_RETRY_DELAY_S + 0.25)
-                        ):
-                            _LOG.debug(
-                                "Stale GATT connect error on %s -> %s (%s); disconnecting and retrying",
-                                cand.proxy_key,
-                                cand.ble_mac,
-                                exc,
-                            )
-                            await _disconnect_and_wait()
-                            sess = await self._setup_gatt_session(
-                                client, cand, addr_int, use_cache=False, cached_handles=None, deadline=deadline
-                            )
-                        else:
-                            raise
+                        await _retry_stale(exc)
+                    elif not await _retry_stale(exc):
+                        raise
+                    sess = await self._setup_gatt_session(
+                        client, cand, addr_int, use_cache=False, cached_handles=None, deadline=deadline
+                    )
 
                 if sess is None:
                     self._record_cand_failure(cand.proxy_key, cand.ble_mac)
