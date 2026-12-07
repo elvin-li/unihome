@@ -5,6 +5,23 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.4] - 2026-12-07
+
+### Added & Fixed
+- **Multi-Account `xiaomi_home` Picker & Multi-Home Onboarding Filter**:
+  - Added `discover_all_xiaomi_home_storage` / `async_discover_all_from_ha` and a `cloud_xh_pick` config-flow step when multiple `xiaomi_home` accounts exist or coexist with an active `xiaomi_home` entry, letting users pick which account to import or scan a separate QR code for isolated OAuth `refresh_token` rotation.
+  - Added `cloud_homes` step for multi-home or large (`>80` devices) installations so users can filter homes before initial entity creation.
+  - Added `unihome/cloud_logout`, `unihome/cloud_xh_accounts`, and `unihome/cloud_import_xh` WebSocket commands + one-click sign-out / account switcher in the UniHome panel Cloud tab.
+- **Paced Non-Blocking Startup for Large Homes (`async_add_all`)**:
+  - Skipped excluded devices upfront, processed devices in paced batches (`batch_size=24`, `concurrency=6`) with event-loop yields, and offloaded devices beyond the first 48 (`background_threshold=64`) to a clean background task so large 790-device / 4,900-entity setups never block `async_setup_entry` or overflow HA's WebSocket queue.
+- **Standalone Central Hub (`ZSWG01CM`) mTLS Fallback & Cert-CN Alignment**:
+  - Aligned MQTT `client_id` selection against the SHA-1 hash embedded in the MIoT client cert CN, raised initial `proxy/getDevList` probe window up to `8.0s`, and kept verified mTLS links alive using cloud-seeded MIoT devices + background `getDevList` retry when a standalone hub ignores `proxy/getDevList`.
+- **Multi-Mode Local Wi-Fi `~150ms` Latency Elimination**:
+  - Prevented `gateway_root._resolve_gateway_seed` from hijacking standalone Wi-Fi devices with `parent_did == gw_did` onto 2-hop `miio/command` instead of direct `miio_lan`.
+  - Added warm follow-up probing past DTIM sleep threshold in `miio_lan._hello`, ping-RTT clamping for `gateway_root` indirect op RTTs, ping-preserving `_note_rtt` in `xiaomihub`, and stricter `>= 80ms` stale LAN latency seed rejection.
+- **Appliances Card Bosch (`Home Connect`) & Samsung (`SmartThings`) Clarity**:
+  - Added HA `appliance_sources` status detection and one-click Home Connect / SmartThings HA integration setup links directly inside the Appliances ecosystem card.
+
 ## [0.2.3] - 2026-12-07
 
 ### Fixed

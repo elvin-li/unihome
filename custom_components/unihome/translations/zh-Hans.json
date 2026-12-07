@@ -21,6 +21,21 @@
           "region": "账号服务器地区",
           "skip_login": "稍后在面板里登录"
         }
+      },
+      "cloud_xh_pick": {
+        "title": "选择要接入的米家账号",
+        "description": "检测到本机已有 {count} 个 xiaomi_home 账号。请选择要导入的账号，或改用扫码登录其他米家账号。\n\n提示：如果同时保留官方/原版 xiaomi_home 长期运行，推荐选择“扫码登录使用独立会话”，可彻底隔离 OAuth refresh_token 刷新，避免互踢失效。",
+        "data": {
+          "xh_account": "米家账号"
+        }
+      },
+      "cloud_homes": {
+        "title": "选择要同步的家庭与设备",
+        "description": "共同步到 {count} 台设备（{homes}）。请勾选本次优先接入的家庭，避免一次性创建大量实体拖慢启动；其余家庭或设备可随时在 UniHome 面板里按需启用。",
+        "data": {
+          "homes": "要接入的家庭",
+          "defer_entities": "暂不自动创建实体（进入 UniHome 面板后再手动勾选导入）"
+        }
       }
     },
     "error": {

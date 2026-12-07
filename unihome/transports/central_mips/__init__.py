@@ -53,7 +53,14 @@ def create_transport(kind, bus, options=None, providers=None):
         provider = cert
     else:
         provider = _SyncCertAdapter(cert)
-    return CentralMipsTransport(bus, CentralMipsConfig.from_dict(o), cert_provider=provider)
+    tok = getattr(providers, "tokens", None) if providers is not None else None
+    seed_devices = tok.devices if tok is not None and callable(getattr(tok, "devices", None)) else None
+    return CentralMipsTransport(
+        bus,
+        CentralMipsConfig.from_dict(o),
+        cert_provider=provider,
+        seed_devices=seed_devices,
+    )
 
 
 __all__.append("create_transport")

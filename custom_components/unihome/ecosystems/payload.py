@@ -237,6 +237,40 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
     return default
 
 
+def _appliance_sources(
+    hass: Any,
+    appliance_rows: list[dict[str, Any]],
+    haier_account: Mapping[str, Any] | None,
+    haier_lan: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    entries_fn = getattr(getattr(hass, "config_entries", None), "async_entries", None) if hass is not None else None
+
+    def _has_entries(*domains: str) -> bool:
+        if not callable(entries_fn):
+            return False
+        for dom in domains:
+            try:
+                if any(getattr(e, "disabled_by", None) is None for e in entries_fn(dom)):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    hc_count = sum(
+        1 for d in appliance_rows if str(d.get("domain") or "").lower() in ("home_connect", "homeconnect_ws")
+    )
+    st_count = sum(1 for d in appliance_rows if str(d.get("domain") or "").lower() == "smartthings")
+    haier_count = sum(1 for d in appliance_rows if str(d.get("domain") or "").lower() == "haier") or len(haier_lan)
+    return {
+        "home_connect": {"configured": bool(hc_count or _has_entries("home_connect", "homeconnect_ws")), "count": hc_count},
+        "smartthings": {"configured": bool(st_count or _has_entries("smartthings")), "count": st_count},
+        "haier": {
+            "configured": bool(haier_count or (haier_account or {}).get("logged_in") or _has_entries("haier")),
+            "count": haier_count,
+        },
+    }
+
+
 def _safe_bridges_summary(hass: Any) -> dict[str, Any]:
     if hass is None:
         return {
@@ -353,6 +387,7 @@ def build_ecosystems_payload(
 
     haier_lan = redact_haier_devices(haier_cfg.get("devices"))
     lan_brands = build_lan_brands_summary(hass, options, runtime=runtime)
+    appliance_sources = _appliance_sources(hass, ha_groups["appliances"], haier_account, haier_lan)
     return {
         "esphome": {
             "enabled": enabled,
@@ -364,6 +399,7 @@ def build_ecosystems_payload(
         },
         "protocols": protocols,
         "appliances": ha_groups["appliances"],
+        "appliance_sources": appliance_sources,
         "ble": ha_groups["ble"],
         "haier_lan": haier_lan,
         "lan_brands": lan_brands,

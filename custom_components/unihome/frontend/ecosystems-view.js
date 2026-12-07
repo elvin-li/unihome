@@ -65,6 +65,15 @@ const L = {
     upgrade_core: "升级 ESPHome 核心",
     no_esp: "未发现 ESPHome 节点，可在下方填写 YAML 目录。",
     appliances_title: "大家电生态（博世 / 三星 / 海尔）",
+    app_sources_hint: "博世/西门子 (Home Connect) 与三星 (SmartThings) 采用官方 OAuth2 回调授权，请点击右侧按钮在 Home Assistant 中添加官方集成，添加后会自动汇总到此处；海尔/卡萨帝可直接在下方登录智家云端或配置本地直连。",
+    app_hc_name: "博世 / 西门子 (Home Connect)",
+    app_st_name: "三星 (SmartThings)",
+    app_haier_name: "海尔 / 卡萨帝 (uHome)",
+    app_hc_add: "添加 Home Connect",
+    app_st_add: "添加 SmartThings",
+    app_haier_desc: "下方直接登录或 UDP 扫描直连",
+    app_ready: "已接入",
+    app_via_ha: "通过 HA 添加",
     ble_title: "蓝牙生态（BTHome / Xiaomi BLE）",
     no_ble: "暂无外部蓝牙生态设备（支持 BTHome / Xiaomi BLE，UniHome 内部亦原生解码）。",
     haier_cloud_title: "海尔智家云账号（自动同步局域网与 localKey）",
@@ -325,6 +334,15 @@ const L = {
     upgrade_core: "Upgrade Core",
     no_esp: "No ESPHome nodes found. Configure a YAML folder below.",
     appliances_title: "Appliances (Bosch / Samsung / Haier)",
+    app_sources_hint: "Bosch/Siemens (Home Connect) and Samsung (SmartThings) use official OAuth2 callbacks via Home Assistant integrations—use the buttons below to add them and UniHome will unify them here automatically; Haier/Casarte signs in and connects directly below.",
+    app_hc_name: "Bosch / Siemens (Home Connect)",
+    app_st_name: "Samsung (SmartThings)",
+    app_haier_name: "Haier / Casarte (uHome)",
+    app_hc_add: "Add Home Connect",
+    app_st_add: "Add SmartThings",
+    app_haier_desc: "Sign in or scan LAN below",
+    app_ready: "Connected",
+    app_via_ha: "Setup via HA",
     ble_title: "Bluetooth Ecosystem (BTHome / Xiaomi BLE)",
     no_ble: "No external Bluetooth ecosystem devices (BTHome / Xiaomi BLE).",
     haier_cloud_title: "Haier SmartHome Cloud (Auto-sync LAN & localKey)",
@@ -1503,9 +1521,34 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
   ${enabled ? nodeCards : ""}
 </article>` : "";
 
+  const appSources = data.appliance_sources || {};
+  const hcSrc = appSources.home_connect || {};
+  const stSrc = appSources.smartthings || {};
+  const haierSrc = appSources.haier || {};
+  const haierCount = Number(haierSrc.count || (data.haier_lan || []).length || 0);
+  const srcPill = (src, count) => src.configured
+    ? `<span class="pill ok num">${esc(s.app_ready)}${count ? ` (${count})` : ""}</span>`
+    : `<span class="pill">${esc(s.app_via_ha)}</span>`;
+  const appSourcesRow = `<div class="banner" style="margin-bottom:10px">${icon("information-outline", 16)}<div>${esc(s.app_sources_hint)}</div></div>
+  <div class="eco-grid" style="margin-bottom:12px">
+    <div class="sub-card" style="padding:10px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <b>${esc(s.app_hc_name)}</b>${srcPill(hcSrc, hcSrc.count || 0)}<span class="sp"></span>
+      <a class="btn sm" href="/config/integrations/dashboard/add?domain=home_connect" target="_top" rel="noopener noreferrer">${icon("plus", 14)}${esc(s.app_hc_add)}</a>
+    </div>
+    <div class="sub-card" style="padding:10px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <b>${esc(s.app_st_name)}</b>${srcPill(stSrc, stSrc.count || 0)}<span class="sp"></span>
+      <a class="btn sm" href="/config/integrations/dashboard/add?domain=smartthings" target="_top" rel="noopener noreferrer">${icon("plus", 14)}${esc(s.app_st_add)}</a>
+    </div>
+    <div class="sub-card" style="padding:10px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <b>${esc(s.app_haier_name)}</b>${srcPill(haierSrc, haierCount)}<span class="sp"></span>
+      <span class="muted" style="font-size:12px">${esc(s.app_haier_desc)}</span>
+    </div>
+  </div>`;
+
   const appCard = show("appliances") ? `
 <article class="card mt">
   <h2>${icon("home-automation", 20)}<span>${esc(s.appliances_title)}</span><span class="sp"></span><span class="pill pri num">${(data.appliances || []).length}</span></h2>
+  ${appSourcesRow}
   ${renderHaCards(data.appliances || [], s.no_appliances, "home-automation", s, { esc, icon, isZh })}
   ${renderHaierSection(data, hd, haierProbe, busy, s, esc, icon)}
 </article>` : "";

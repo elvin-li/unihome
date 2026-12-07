@@ -963,21 +963,78 @@ class UniHomeRuntime:
             with contextlib.suppress(Exception):
                 trim()
 
-    async def async_add_all(self) -> int:
-        await self._async_ensure_seeds()
-        await self._async_sync_transport_exclusions()
-        sem = asyncio.Semaphore(16)
+    async def _async_add_dids_paced(
+        self,
+        dids: list[str],
+        *,
+        batch_size: int = 24,
+        concurrency: int = 6,
+        pause_s: float = 0.04,
+    ) -> int:
+        if not dids or getattr(self, "_stopped", False):
+            return 0
+        sem = asyncio.Semaphore(concurrency)
 
         async def _add_one(did: str) -> int:
+            if getattr(self, "_stopped", False):
+                return 0
             async with sem:
+                if getattr(self, "_stopped", False):
+                    return 0
                 return await self.async_add_device(did, force_retry=True)
 
-        dids = list(self.hub.devices)
-        self._initial_sync_done = True
+        total = 0
+        step = max(1, batch_size)
+        for idx in range(0, len(dids), step):
+            if getattr(self, "_stopped", False):
+                break
+            chunk = dids[idx:idx + step]
+            total += sum(await asyncio.gather(*(_add_one(did) for did in chunk)))
+            if pause_s > 0.0 and idx + step < len(dids) and not getattr(self, "_stopped", False):
+                await asyncio.sleep(pause_s)
+        return total
+
+    async def _async_finish_deferred_add(self, dids: list[str]) -> None:
         try:
-            n = sum(await asyncio.gather(*(_add_one(did) for did in dids)))
-        finally:
-            self._initial_sync_done = True
+            await self._async_add_dids_paced(dids, batch_size=24, concurrency=6, pause_s=0.04)
+            if getattr(self, "_stopped", False):
+                return
+            self.apply_pins()
+            with contextlib.suppress(Exception):
+                self.panel_push("devices", self.devices_payload())
+            self._schedule_memory_trim()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOG.debug("deferred batch device add stopped early", exc_info=True)
+
+    async def async_add_all(self, *, background_threshold: int = 0) -> int:
+        await self._async_ensure_seeds()
+        await self._async_sync_transport_exclusions()
+
+        included_dids = [did for did in list(self.hub.devices) if not self._judge(did)]
+
+        def _priority_key(did: str) -> tuple[int, int]:
+            dev = self.hub.device(did)
+            model = str(getattr(dev, "model", "") or "").lower()
+            is_gw = 0 if any(tok in model for tok in (".gateway.", ".hub", ".router.")) else 1
+            has_spec = 0 if self.hub.spec_for(did) is not None else 1
+            return (is_gw, has_spec)
+
+        included_dids.sort(key=_priority_key)
+        self._initial_sync_done = True
+        if background_threshold > 0 and len(included_dids) > background_threshold:
+            first_count = min(48, background_threshold)
+            first_batch = included_dids[:first_count]
+            rest_batch = included_dids[first_count:]
+            n = await self._async_add_dids_paced(first_batch, batch_size=24, concurrency=6, pause_s=0.04)
+            if rest_batch and not getattr(self, "_stopped", False):
+                self._spawn(self._async_finish_deferred_add(rest_batch))
+            else:
+                self._schedule_memory_trim()
+            return n
+        pause_s = 0.04 if len(included_dids) > 32 else 0.0
+        n = await self._async_add_dids_paced(included_dids, batch_size=24, concurrency=6, pause_s=pause_s)
         self._schedule_memory_trim()
         return n
 

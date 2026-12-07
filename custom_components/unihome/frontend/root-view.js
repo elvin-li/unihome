@@ -202,7 +202,14 @@ export function renderCloud({ t, s, busy, opt, icon, esc = _esc, bn, zh }) {
         `<div class="acts"><button class="btn pri" data-a="cloud_start" data-method="${esc(f.method || "qr")}">${icon("qrcode", 16)}${f.method === "oauth" ? t.cloud_oauth : t.cloud_login}</button><button class="btn" data-a="cloud_cancel">${t.cancel}</button></div>`;
     }
   }
-  return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button></div>` : ""}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div></div>`}</div></div>`;
+  const xhList = Array.isArray(s.xhAccounts) ? s.xhAccounts : null;
+  const xhRows = xhList
+    ? (xhList.length
+        ? `<div class="kv" style="margin-top:10px">${xhList.map((a) => `<span>${esc(a.nick_name || a.user)} <small class="muted">(${esc(a.region)}${a.active ? ` · ${zh ? "xiaomi_home 已启用" : "active"}` : ""})</small></span><button type="button" class="btn sm" data-a="cloud_xh_import" data-uid="${esc(a.user_id)}" data-region="${esc(a.region)}" ${busy ? "disabled" : ""}>${zh ? "导入此账号" : "Import"}</button>`).join("")}</div>`
+        : `<p class="muted" style="margin-top:8px">${zh ? "本机未检测到其他 xiaomi_home 账号缓存。" : "No xiaomi_home account storage found."}</p>`)
+    : "";
+  const xhBlock = `<div class="acts" style="margin-top:10px"><button type="button" class="btn sm" data-a="cloud_xh_scan" ${busy ? "disabled" : ""}>${icon("swap-horizontal", 15)}${zh ? "检测本机 xiaomi_home 多账号" : "Detect xiaomi_home accounts"}</button></div>${xhRows}`;
+  return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button type="button" class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button><button type="button" class="btn sm" data-a="cloud_logout" ${busy ? "disabled" : ""}>${zh ? "退出当前账号" : "Sign out"}</button></div>` : ""}${xhBlock}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button type="button" class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button type="button" class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div><p class="muted" style="margin-top:10px;font-size:12px">${zh ? "提示：若同时保留官方/原版 xiaomi_home 在线，建议用「扫码登录」创建独立会话，避免共享 refresh_token 刷新互踢。" : "Tip: Scanning QR here creates an independent session so OAuth refresh_token rotation will not conflict with an active xiaomi_home integration."}</p></div>`}</div></div>`;
 }
 
 export async function handleRootAction({ a, ds, panel, WS, eq, clone }) {
@@ -283,6 +290,25 @@ export async function handleRootAction({ a, ds, panel, WS, eq, clone }) {
       s.cloud = null;
       s.oauthCode = "";
       return true;
+    case "cloud_logout":
+      await bws("cloud", WS.CLOUD_LOGOUT, {});
+      panel._clr("_pollT", "_cloudDoneT");
+      s.cloud = null;
+      s.oauthCode = "";
+      ok();
+      return true;
+    case "cloud_xh_scan": {
+      const r = await bws("cloud", WS.CLOUD_XH, {});
+      s.xhAccounts = Array.isArray(r?.accounts) ? r.accounts : [];
+      return true;
+    }
+    case "cloud_xh_import": {
+      if (!ds.uid || !ds.region) return false;
+      await bws("cloud", WS.CLOUD_IMPORT_XH, { user_id: ds.uid, region: ds.region });
+      s.cloud = null;
+      ok();
+      return true;
+    }
     case "key_save": {
       const mac = ds.mac, v = (s.keyDraft[mac] || "").trim().toLowerCase();
       if (!/^[0-9a-f]{32}$/.test(v)) {

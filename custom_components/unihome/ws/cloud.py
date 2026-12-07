@@ -7,7 +7,8 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
-from ..const import CLOUD_REGIONS
+from .._util import update_entry_options
+from ..const import CLOUD_REGIONS, CONF_CENTRAL_CLIENT_ID
 from .common import _activate_cloud_after_login, _LOG, _need_cloud_flow, _need_rt, make_ws_cmd
 
 
@@ -89,3 +90,77 @@ async def ws_cloud_oauth_submit(hass: HomeAssistant, connection: Any, msg: dict)
     connection.send_result(msg["id"], res)
     if res.get("state") == "done" and not rt.reload_scheduled:
         _activate_cloud_after_login(hass, rt)
+
+
+@make_ws_cmd("unihome/cloud_xh_accounts", {})
+async def ws_cloud_xh_accounts(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """List discoverable ``xiaomi_home`` accounts stored on this HA host (secret-free)."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    from ..core.cloud import mask_user
+    from ..migration.import_xh import async_discover_all_from_ha
+
+    items = await async_discover_all_from_ha(hass)
+    connection.send_result(
+        msg["id"],
+        {
+            "accounts": [
+                {
+                    "user_id": item.user_id,
+                    "user": mask_user(item.user_id),
+                    "region": item.region,
+                    "nick_name": item.nick_name,
+                    "active": bool(item.active),
+                }
+                for item in items
+            ]
+        },
+    )
+
+
+@make_ws_cmd("unihome/cloud_logout", {})
+async def ws_cloud_logout(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Sign out of the current Xiaomi cloud account and disable xiaomi_home auto-import."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    if rt.account is None:
+        connection.send_error(msg["id"], "not_supported", "cloud login is not available")
+        return
+    await rt.account.async_logout()
+    rt.reload_scheduled = True
+    update_entry_options(hass, rt.entry, auto_import_xh=False)
+    rt.panel_push("cloud", rt.cloud_payload())
+    hass.async_create_task(hass.config_entries.async_reload(rt.entry.entry_id))
+    connection.send_result(msg["id"], {"logged_in": False})
+
+
+@make_ws_cmd("unihome/cloud_import_xh", {
+    vol.Required("user_id"): str,
+    vol.Required("region"): vol.In(CLOUD_REGIONS),
+})
+async def ws_cloud_import_xh(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+    """Import a chosen ``xiaomi_home`` account and reload the entry."""
+    rt = _need_rt(hass, connection, msg)
+    if rt is None:
+        return
+    if rt.account is None:
+        connection.send_error(msg["id"], "not_supported", "cloud login is not available")
+        return
+    uid = str(msg.get("user_id") or "").strip()
+    region = str(msg.get("region") or "").strip().lower()
+    if not uid or region not in CLOUD_REGIONS:
+        connection.send_error(msg["id"], "invalid_format", "valid user_id and region are required")
+        return
+    ok = await rt.account.async_import_xiaomi_home(user_id=uid, region=region)
+    if not ok:
+        connection.send_error(msg["id"], "failed", "xiaomi_home account import failed")
+        return
+    upd_opts: dict[str, Any] = {"cloud_region": region, "auto_import_xh": True}
+    cid = str(getattr(rt.account, "client_id", "") or "")
+    if cid:
+        upd_opts[CONF_CENTRAL_CLIENT_ID] = cid
+    update_entry_options(hass, rt.entry, **upd_opts)
+    _activate_cloud_after_login(hass, rt)
+    connection.send_result(msg["id"], {"ok": True, "summary": rt.account.summary()})

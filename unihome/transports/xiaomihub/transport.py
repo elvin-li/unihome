@@ -611,7 +611,7 @@ class XiaomiHubTransport(Transport):
                 continue
             if _values_match(reported, w.expected_value, step=w.step, tol=w.tol):
                 rtt = (now - w.sent_at) * 1000.0
-                if 0 <= rtt < 5000:
+                if self.health.rtt_ms_ewma is None and 0 <= rtt < 5000:
                     self._record_rtt(rtt, clock=None)
                 w.fut.set_result(reported)
             else:
