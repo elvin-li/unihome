@@ -118,8 +118,8 @@ def test_bath_heater_climate_unknown_when_no_on_and_mode_none() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cloud_prop_get_refreshes_stale_shadow_with_datasource2() -> None:
-    """Wi-Fi props with stale datasource=1 updateTime (>60s) re-query datasource=2 live RPC."""
+async def test_cloud_prop_get_keeps_ok_datasource1_and_retries_errors_with_datasource2() -> None:
+    """OK results from datasource=1 are preserved even with old updateTime; only errors/misses retry datasource=2."""
     now = time.time()
     seen_ds: list[int] = []
 
@@ -130,17 +130,17 @@ async def test_cloud_prop_get_refreshes_stale_shadow_with_datasource2() -> None:
             return {
                 "code": 0,
                 "result": [
-                    {"did": "2001", "siid": 2, "piid": 1, "code": 0, "value": True, "updateTime": now - 3600},
-                    {"did": "2001", "siid": 2, "piid": 2, "code": 0, "value": False, "updateTime": now - 5},
+                    {"did": "2001", "siid": 2, "piid": 1, "code": 0, "value": False, "updateTime": now - 3600},
+                    {"did": "2001", "siid": 2, "piid": 2, "code": -4001, "value": None, "updateTime": now - 5},
                     {"did": "blt.3.abc", "siid": 2, "piid": 1, "code": 0, "value": True, "updateTime": now - 7200},
                     {"did": "lumi.158d0001", "siid": 2, "piid": 1, "code": 0, "value": True, "updateTime": now - 7200},
                 ],
             }
         assert ds == 2
-        assert payload["params"] == [{"did": "2001", "siid": 2, "piid": 1}]
+        assert payload["params"] == [{"did": "2001", "siid": 2, "piid": 2}]
         return {
             "code": 0,
-            "result": [{"did": "2001", "siid": 2, "piid": 1, "code": 0, "value": False, "updateTime": now}],
+            "result": [{"did": "2001", "siid": 2, "piid": 2, "code": 0, "value": True, "updateTime": now}],
         }
 
     api = _ScriptedCloudApi(handle)
@@ -156,7 +156,7 @@ async def test_cloud_prop_get_refreshes_stale_shadow_with_datasource2() -> None:
     assert seen_ds == [1, 2]
     assert [(p.key.did, p.key.piid, p.value) for p in res] == [
         ("2001", 1, False),
-        ("2001", 2, False),
+        ("2001", 2, True),
         ("blt.3.abc", 1, True),
         ("lumi.158d0001", 1, True),
     ]

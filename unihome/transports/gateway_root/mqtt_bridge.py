@@ -65,6 +65,8 @@ _GROUP_FALLBACK_CODES = frozenset({
     CODE_MESH_OFFLINE,
     -704030013,
     -4004,
+    -4003,
+    CODE_NO_VALUE,
     -704040002,
     CODE_TIMEOUT,
 })
@@ -815,6 +817,12 @@ class MqttBridge:
                         ))
             if not acks and not is_read and raw_code is not None:
                 acks = [(d, s, p, raw_code) for d, s, p in self.pending_miio_targets.get(req_id, ())]
+            elif not is_read and isinstance(data, dict) and isinstance(data.get("result"), list):
+                covered = {(d, s, p) for d, s, p, _ in acks} | seen_keys
+                miss_code = raw_code if raw_code is not None else -4004
+                for tdid, tsiid, tpiid in self.pending_miio_targets.get(req_id, ()):
+                    if (tdid, tsiid, tpiid) not in covered and tdid not in self._excluded:
+                        acks.append((tdid, tsiid, tpiid, miss_code))
             for did, siid, piid, code in acks:
                 if did in self._excluded:
                     continue
@@ -1051,6 +1059,8 @@ class GatewayRootTransport(Transport):
     def can_reach(self, did: str) -> bool:
         if not (self.bridge.connected and did not in self._excluded and did in self.bridge.devices):
             return False
+        if self._is_mesh_group(did):
+            return did in self.bridge.heard or bool(self.bridge.mesh_group_members_for(did))
         dev = self.bridge.devices.get(did)
         gw_did = self.config.gateway_did
         if (
@@ -1248,6 +1258,8 @@ class GatewayRootTransport(Transport):
         return _catalog_kind(dev.model) == "ble"
 
     def _is_mesh_subdevice(self, did: str) -> bool:
+        if self._is_mesh_group(did):
+            return False
         dev = self.bridge.devices.get(did)
         if dev is None or mgl03_conv.is_gateway_model(dev.model) or _catalog_kind(dev.model) == "gateway":
             return False
@@ -1307,7 +1319,12 @@ class GatewayRootTransport(Transport):
         ))
 
     def _is_push_only_read(self, did: str) -> bool:
-        return self._is_ble(did) or self._is_mesh_subdevice(did) or self._is_sleepy_zigbee(did)
+        return (
+            self._is_ble(did)
+            or self._is_mesh_subdevice(did)
+            or self._is_mesh_group(did)
+            or self._is_sleepy_zigbee(did)
+        )
 
     def _is_mesh_group(self, did: str) -> bool:
         if did.startswith("group."):

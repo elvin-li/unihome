@@ -1,6 +1,6 @@
 name: UniHome — Local Multi-Ecosystem Smart Home
-# Synced with UniHome HA integration release v0.2.4
-version: "0.2.4"
+# Synced with UniHome HA integration release v0.2.5
+version: "0.2.5"
 slug: unihome
 description: Local-first multi-ecosystem smart home control (Xiaomi/MIoT, Gree, Midea, Daikin, AUX/Broadlink, Tuya, Aqara, Haier, ZhongHong)
 url: https://github.com/elvin-li/unihome

@@ -232,6 +232,7 @@ const L = {
     hk_none: "未检测到 HA HomeKit Bridge 条目。",
     hk_acc_budget: "配件额度",
     hk_need_acc_mode: "建议独立配件模式 (Accessory Mode)",
+    hk_acc_mode_ok: "已使用独立配件模式",
     hk_setup_sheet: "复制 Apple Home 房间配置清单",
     hk_sheet_copied: "已复制 Apple Home 房间配置清单",
     hk_reset_acc: "重置改名设备缓存",
@@ -501,6 +502,7 @@ const L = {
     hk_none: "No HomeKit Bridge entries found in Home Assistant.",
     hk_acc_budget: "Accessories",
     hk_need_acc_mode: "Needs Accessory Mode",
+    hk_acc_mode_ok: "Accessory Mode active",
     hk_setup_sheet: "Copy Apple Home Room Sheet",
     hk_sheet_copied: "Apple Home room setup sheet copied",
     hk_reset_acc: "Reset renamed accessories",
@@ -1103,6 +1105,7 @@ function renderHomeKitCard(ov, d, busy, s, esc, icon) {
     const pct = Math.min(100, Math.round((accCount / 150) * 100));
     const meterCls = accCount >= 150 ? "err" : (accCount >= 120 ? "warn" : "");
     const needAcc = Array.isArray(b.needs_accessory_mode) ? b.needs_accessory_mode : [];
+    const isAccMode = String(b.mode || "bridge").toLowerCase() === "accessory";
     const eids = Array.isArray(b.entity_ids) ? b.entity_ids : [];
     return `<div class="sub-card" style="margin-top:8px"><div class="sub-card-body">
       <div class="row">
@@ -1117,7 +1120,9 @@ function renderHomeKitCard(ov, d, busy, s, esc, icon) {
         ${b.pincode ? `<span>PIN: <code>${esc(b.pincode)}</code></span>` : ""}
         ${b.xhm_uri ? `<span>URI: <code>${esc(b.xhm_uri)}</code></span>` : ""}
       </div>` : ""}
-      ${needAcc.length ? `<div class="banner warn" style="margin:6px 0">${icon("alert-outline", 16)}<div><b>${esc(s.hk_need_acc_mode)} (${needAcc.length}):</b> <code>${esc(needAcc.slice(0, 6).join(", "))}${needAcc.length > 6 ? "…" : ""}</code></div></div>` : ""}
+      ${isAccMode
+        ? `<div class="banner ok" style="margin:6px 0">${icon("check", 16)}<div><b>${esc(s.hk_acc_mode_ok)}</b></div></div>`
+        : (needAcc.length ? `<div class="banner warn" style="margin:6px 0">${icon("alert-outline", 16)}<div><b>${esc(s.hk_need_acc_mode)} (${needAcc.length}):</b> <code>${esc(needAcc.slice(0, 6).join(", "))}${needAcc.length > 6 ? "…" : ""}</code></div></div>` : "")}
       <div class="acts" style="margin-top:6px">
         <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hk_setup_sheet" data-entry="${esc(b.entry_id || "")}" ${hkBusy ? "disabled" : ""}>${icon("text-box-outline", 14)}${esc(s.hk_setup_sheet)}</button>
         <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hk_reset_accessory" data-entry="${esc(b.entry_id || "")}" ${hkBusy || !eids.length ? "disabled" : ""}>${icon("refresh", 14, hkBusy ? "spin" : "")}${esc(s.hk_reset_acc)} (<code>homekit.reset_accessory</code>)</button>
