@@ -47,14 +47,12 @@ def _find_motor_cmd(vlist: list[tuple[Any, str]], texts: list[str]) -> Any | Non
 
 
 class UniHomeCover(UniHomeEntity, CoverEntity):
-    _motor: dict[str, Any] = {}
     _range: tuple[float, float] = (0.0, 100.0)
     _cur_range: tuple[float, float] = (0.0, 100.0)
     _tilt_range: tuple[float, float] = (0.0, 100.0)
     _cur_tilt_range: tuple[float, float] = (0.0, 100.0)
     _motor_reverse: bool = False
     _pos_reverse: bool = False
-    _pos_map: dict[int, Any] = {}
     _target2current: bool = False
     _deviated: int = 0
 

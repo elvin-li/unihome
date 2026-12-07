@@ -373,5 +373,27 @@
       "devices_online": "Dispositivos en línea",
       "entities": "Entidades"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Saldo eléctrico"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Consumo de ayer"
+      },
+      "sgcc_month_usage": {
+        "name": "Consumo mensual"
+      },
+      "sgcc_month_cost": {
+        "name": "Coste mensual"
+      },
+      "sgcc_month_estimate": {
+        "name": "Factura mensual estimada"
+      },
+      "sgcc_tier": {
+        "name": "Tramo tarifario actual"
+      }
+    }
   }
 }

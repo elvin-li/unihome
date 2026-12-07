@@ -373,5 +373,27 @@
       "devices_online": "Çevrimiçi cihazlar",
       "entities": "Varlıklar"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Elektrik bakiyesi"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Dünkü tüketim"
+      },
+      "sgcc_month_usage": {
+        "name": "Aylık tüketim"
+      },
+      "sgcc_month_cost": {
+        "name": "Aylık maliyet"
+      },
+      "sgcc_month_estimate": {
+        "name": "Tahmini aylık fatura"
+      },
+      "sgcc_tier": {
+        "name": "Mevcut tarife kademesi"
+      }
+    }
   }
 }

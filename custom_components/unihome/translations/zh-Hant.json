@@ -373,5 +373,27 @@
       "devices_online": "上線裝置",
       "entities": "實體數"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "電費餘額"
+      },
+      "sgcc_last_day_usage": {
+        "name": "昨日用電量"
+      },
+      "sgcc_month_usage": {
+        "name": "本月用電量"
+      },
+      "sgcc_month_cost": {
+        "name": "本月電費"
+      },
+      "sgcc_month_estimate": {
+        "name": "本月預估電費"
+      },
+      "sgcc_tier": {
+        "name": "目前電價階梯"
+      }
+    }
   }
 }

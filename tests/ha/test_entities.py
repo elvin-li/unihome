@@ -187,3 +187,107 @@ async def test_refresh_skips_disabled_entities(hass, loaded):
     t = CentralMipsTransport(rt.hub.bus)
     assert t._inflight._value == 16
     assert t._read_inflight._value == 3
+
+
+async def test_superseded_entity_registry_orphans_pruned_safely(hass, harness, monkeypatch):
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.unihome.entity import _sanitize_entity_name
+    from unihome.core.entities import EntityDesc, Platform, PropRef
+    from unihome.core.spec import parse_spec
+    from unihome.core.types import DeviceInfo
+
+    dev = DeviceInfo(did="fan1", model="zhimi.fan.za5", name="Smart Fan")
+    harness.add(TransportKind.XIAOMIHUB, [dev])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    entry = await harness.setup()
+    rt = entry.runtime_data
+
+    spec = parse_spec({
+        "type": "urn:miot-spec-v2:device:fan:0000A005:zhimi-za5:1",
+        "description": "Fan",
+        "services": [{
+            "iid": 2,
+            "type": "urn:miot-spec-v2:service:fan:00007808:zhimi-za5:1",
+            "description": "Fan",
+            "properties": [{
+                "iid": 1,
+                "type": "urn:miot-spec-v2:property:on:00000006:zhimi-za5:1",
+                "description": "On",
+                "format": "bool",
+                "access": ["read", "write", "notify"],
+            }],
+        }],
+    })
+    rt.hub.set_spec("fan1", spec)
+    rt.manager._built.pop("fan1", None)
+
+    new_descs = [
+        EntityDesc(
+            platform=Platform.FAN,
+            key="fan_2",
+            name="Fan (极客版专享)",
+            siid=2,
+            props={"on": PropRef(2, 1), "speed": PropRef(2, 2)},
+        ),
+        EntityDesc(
+            platform=Platform.BINARY_SENSOR,
+            key="binary_sensor_2_1078",
+            name="Mode 字节[0] bit0",
+            siid=2,
+            props={"value": PropRef(2, 1078)},
+            options={"binary_text": True},
+        ),
+        EntityDesc(
+            platform=Platform.BINARY_SENSOR,
+            key="binary_sensor_3_1078",
+            name="Fault 0:无故障 1-11:硬件异常",
+            siid=3,
+            props={"value": PropRef(3, 1078)},
+        ),
+    ]
+
+    async def fake_raw(_did: str):
+        return list(new_descs)
+
+    monkeypatch.setattr(rt.manager, "_raw_descriptions", fake_raw)
+
+    ent_reg = er.async_get(hass)
+    ent_reg.async_get_or_create("switch", DOMAIN, "fan1_switch_2_1", suggested_object_id="fan1_on")
+    ent_reg.async_get_or_create("select", DOMAIN, "fan1_select_2_2", suggested_object_id="fan1_speed")
+    ent_reg.async_get_or_create(
+        "binary_sensor", DOMAIN, "fan1_binary_sensor_2_1078", suggested_object_id="fan1_mode_bin"
+    )
+    ent_reg.async_get_or_create(
+        "sensor", DOMAIN, "fan1_sensor_3_1078", suggested_object_id="fan1_fault_num"
+    )
+    ent_reg.async_get_or_create(
+        "sensor", DOMAIN, "fan1_sensor_9_99", suggested_object_id="fan1_unclaimed"
+    )
+    ent_reg.async_get_or_create(
+        "sensor", DOMAIN, "fan1_custom_note", suggested_object_id="fan1_custom"
+    )
+    ent_reg.async_get_or_create(
+        "switch", "other_integration", "fan1_switch_2_1", suggested_object_id="other_ext"
+    )
+
+    await rt.manager.async_add_device("fan1")
+
+    # (a) Superseded switch_2_1 / select_2_2 claimed by fan_2 are pruned
+    assert ent_reg.async_get("switch.fan1_on") is None
+    assert ent_reg.async_get("select.fan1_speed") is None
+    # (b) Cross-platform sensor <-> binary_sensor replacements on the same property are pruned
+    assert ent_reg.async_get("binary_sensor.fan1_mode_bin") is None
+    assert ent_reg.async_get("sensor.fan1_fault_num") is None
+    # (c) Unclaimed, custom, and foreign-platform entries are never pruned
+    assert ent_reg.async_get("sensor.fan1_unclaimed") is not None
+    assert ent_reg.async_get("sensor.fan1_custom") is not None
+    assert ent_reg.async_get("switch.other_ext") is not None
+
+    # Resolved names have verbose engineering remarks stripped while keeping meaningful labels
+    resolved = {d.key: d.name for d in rt.manager.descs["fan1"]}
+    assert resolved["fan_2"] == "Fan"
+    assert resolved["binary_sensor_2_1078"] == "Mode"
+    assert resolved["binary_sensor_3_1078"] == "Fault"
+    assert _sanitize_entity_name("插座开关（极客版：支持本地触发）") == "插座开关"
+    assert _sanitize_entity_name("主灯开关 (左)") == "主灯开关 (左)"

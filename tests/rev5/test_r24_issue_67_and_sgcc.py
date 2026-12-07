@@ -441,3 +441,35 @@ def test_sgcc_provincial_annual_tariff_and_24_month_history(tmp_path: Path) -> N
     assert len(u_attrs["monthly_usage"]) == 24
     assert len(c_attrs["monthly_cost"]) == 24
     assert t_attrs["peak_price"] > t_attrs["flat_price"] > t_attrs["valley_price"]
+
+    for metric in ("balance", "last_day_usage", "month_usage", "month_cost", "month_estimate", "tier"):
+        ent = by_metric[metric]
+        assert ent.translation_key == f"sgcc_{metric}"
+        assert ent.has_entity_name is True
+        assert getattr(ent, "_attr_name", None) is None
+
+    bal = by_metric["balance"]
+    sgcc_tag = records["acct_33"].get("tag") or "acct_33"[-4:]
+    assert bal.device_info["name"] == f"State Grid ({sgcc_tag})"
+    assert bal.device_info["manufacturer"] == "State Grid (SGCC)"
+
+    bal.hass = type("H", (), {"config": type("C", (), {"language": "zh-Hans"})()})()
+    assert bal.device_info["name"] == f"国家电网 ({sgcc_tag})"
+    assert bal.device_info["manufacturer"] == "国家电网"
+
+    hub._store.upsert_account(
+        "acct_4401",
+        meta={"user_id": "acct_4401", "province": "csg_gd", "org_name": "广东电网"},
+        balance={"amount_due": 50.0},
+        months=fake_months,
+        daily=dec_daily,
+        synced_at=1001.0,
+    )
+    csg_records = hub.account_records()
+    csg_tag = csg_records["acct_4401"].get("tag") or "acct_4401"[-4:]
+    csg_added: list[Any] = []
+    SgccSensorBridge(hub, csg_added.extend, initial_records=csg_records)
+    csg_bal = next(e for e in csg_added if e._uid == "acct_4401" and e._metric == "balance")
+    csg_bal.hass = type("H", (), {"config": type("C", (), {"language": "zh-Hans"})()})()
+    assert csg_bal.device_info["name"] == f"南方电网 ({csg_tag})"
+    assert csg_bal.device_info["manufacturer"] == "南方电网"

@@ -373,5 +373,27 @@
       "devices_online": "Geräte online",
       "entities": "Entitäten"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Stromguthaben"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Verbrauch gestern"
+      },
+      "sgcc_month_usage": {
+        "name": "Monatsverbrauch"
+      },
+      "sgcc_month_cost": {
+        "name": "Monatskosten"
+      },
+      "sgcc_month_estimate": {
+        "name": "Geschätzte Monatsrechnung"
+      },
+      "sgcc_tier": {
+        "name": "Aktuelle Tarifstufe"
+      }
+    }
   }
 }

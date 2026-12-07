@@ -373,5 +373,27 @@
       "devices_online": "Apparaten online",
       "entities": "Entiteiten"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Elektriciteitssaldo"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Verbruik gisteren"
+      },
+      "sgcc_month_usage": {
+        "name": "Maandelijks verbruik"
+      },
+      "sgcc_month_cost": {
+        "name": "Maandelijkse kosten"
+      },
+      "sgcc_month_estimate": {
+        "name": "Geschatte maandnota"
+      },
+      "sgcc_tier": {
+        "name": "Huidige tariefschijf"
+      }
+    }
   }
 }

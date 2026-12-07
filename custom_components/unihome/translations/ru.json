@@ -373,5 +373,27 @@
       "devices_online": "Устройств в сети",
       "entities": "Сущности"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Баланс электроэнергии"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Расход за вчера"
+      },
+      "sgcc_month_usage": {
+        "name": "Потребление за месяц"
+      },
+      "sgcc_month_cost": {
+        "name": "Стоимость за месяц"
+      },
+      "sgcc_month_estimate": {
+        "name": "Ожидаемый счёт за месяц"
+      },
+      "sgcc_tier": {
+        "name": "Текущий ступенчатый тариф"
+      }
+    }
   }
 }

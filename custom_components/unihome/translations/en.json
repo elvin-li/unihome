@@ -346,5 +346,27 @@
       "devices_online": "Devices online",
       "entities": "Entities"
     }
+   },
+  "entity": {
+    "sensor": {
+      "sgcc_balance": {
+        "name": "Electricity Balance"
+      },
+      "sgcc_last_day_usage": {
+        "name": "Last Day Usage"
+      },
+      "sgcc_month_usage": {
+        "name": "Monthly Usage"
+      },
+      "sgcc_month_cost": {
+        "name": "Monthly Cost"
+      },
+      "sgcc_month_estimate": {
+        "name": "Estimated Monthly Bill"
+      },
+      "sgcc_tier": {
+        "name": "Current Tariff Tier"
+      }
+    }
   }
 }
