@@ -23,6 +23,13 @@ from unihome.platforms.esphome.updater import get_esphome_versions
 
 from .. import _util
 from .aqara import hub_rows, known_hubs
+from .lan_brands import (
+    async_discover_aqara_whois,
+    async_handle_lan_brands_action,
+    async_scan_lan_brands,
+    build_lan_brands_summary,
+    redact_lan_brand_options,
+)
 from .collect import (
     _collect_ha_ecosystem_data, _dev_mac, _dev_record, _deviceless_cam_record,
     _entity_entry_to_summary, _entity_summary, _is_z2m_device, _iter_pairs,
@@ -42,7 +49,9 @@ from ..core.redact import MASK
 # Re-export helpers from config, collect, and payload.
 __all__ = [
     "apply_aqara_update", "_aqara_udp_whois", "async_build_ecosystems_payload",
-    "async_probe_protocol", "async_sync_esphome_specs", "build_ecosystems_payload",
+    "async_discover_aqara_whois", "async_handle_lan_brands_action",
+    "async_probe_protocol", "async_scan_lan_brands", "async_sync_esphome_specs",
+    "build_ecosystems_payload", "build_lan_brands_summary",
     "_CAMERA_BRANDS", "_clean_host", "_clean_url", "_collect_ha_ecosystem_data", "_dev_mac",
     "_dev_record", "_deviceless_cam_record", "_DOMAIN_LABELS", "ECOSYSTEM_DOMAINS",
     "_entity_entry_to_summary", "_entity_summary", "EspHomeManager", "EspHomeNodeSpec",
@@ -50,6 +59,7 @@ __all__ = [
     "is_fake_ip", "_is_z2m_device", "_iter_pairs", "known_hubs", "MASK", "_match_spec_id",
     "_MAX_PROTO_DEVICES", "merge_esphome_specs", "normalize_ecosystems_config", "_PROBE_TIMEOUT_S",
     "PROTOCOL_DEFAULTS", "PROTOCOL_ENTRY_DOMAINS", "PROTOCOL_IDS", "redact_haier_devices",
+    "redact_lan_brand_options",
     "scan_yaml_dir", "_scan_yaml_offload", "sync_esphome_specs", "_tcp_probe", "_tri_name",
     "_tri_value", "validate_protocol_config", "_ZIGBEE_BACKENDS",
 ]
@@ -247,6 +257,10 @@ async def async_probe_protocol(
         raw_hosts = config["hosts"] if isinstance(config, Mapping) and isinstance(config.get("hosts"), str) else (cur.get("hosts") or [])
         hosts = split_host_list(raw_hosts) or [str(h["host"]) for h in known_hubs(options or {}) if h.get("host")]
         if not hosts:
+            whois_found = await async_discover_aqara_whois(timeout=1.2)
+            if whois_found:
+                hosts = [str(w["host"]) for w in whois_found if w.get("host")]
+        if not hosts:
             return _probe_fallback("aqara", entries, dev_count, "no_aqara_hub")
         target = _clean_host(hosts[0], "aqara host")
         (ok_mqtt, rtt_mqtt, _), (ok_miio, rtt_miio, _), (ok_udp, rtt_udp) = await asyncio.gather(
@@ -312,6 +326,7 @@ async def async_build_ecosystems_payload(
     *,
     built_platforms: Iterable[Mapping[str, Any]] | None = None,
     entry: Any = None,
+    runtime: Any = None,
 ) -> dict[str, Any]:
     """Non-blocking wrapper that scans YAML files off the event loop."""
     haier_account: dict[str, Any] = {"logged_in": False}
@@ -348,6 +363,7 @@ async def async_build_ecosystems_payload(
             built_platforms=built_platforms,
             haier_account=haier_account,
             matter_bridge=matter_bridge,
+            runtime=runtime,
         )
     yaml_dir = str(((options or {}).get("esphome") or {}).get("yaml_dir") or "")
     yaml_specs, versions = await asyncio.gather(
@@ -363,4 +379,5 @@ async def async_build_ecosystems_payload(
         built_platforms=built_platforms,
         haier_account=haier_account,
         matter_bridge=matter_bridge,
+        runtime=runtime,
     )

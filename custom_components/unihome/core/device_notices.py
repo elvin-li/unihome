@@ -45,7 +45,7 @@ def _kind(k: Any) -> str:
     return str(getattr(k, "value", k))
 
 
-_ECOSYSTEM_PREFIXES = ("zhonghong:", "haier:", "aqara:")
+_ECOSYSTEM_PREFIXES = ("zhonghong:", "haier:", "aqara:", "gree:", "midea:", "daikin:", "broadlink:", "tuya:")
 
 
 def _is_ecosystem_transport(t: Any) -> bool:
@@ -58,7 +58,16 @@ def _is_ecosystem_transport(t: Any) -> bool:
     iid = str(getattr(getattr(t, "health", None), "instance_id", "") or "")
     if iid.startswith(_ECOSYSTEM_PREFIXES):
         return True
-    return type(t).__name__ in ("ZhongHongTransport", "HaierLanTransport", "AqaraLanTransport")
+    return type(t).__name__ in (
+        "ZhongHongTransport",
+        "HaierLanTransport",
+        "AqaraLanTransport",
+        "GreeTransport",
+        "MideaTransport",
+        "DaikinTransport",
+        "BroadlinkTransport",
+        "TuyaTransport",
+    )
 
 
 class DeviceNotices:

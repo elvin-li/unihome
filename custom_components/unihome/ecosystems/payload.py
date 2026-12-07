@@ -20,6 +20,7 @@ from .._util import (
     norm_mac_colon as _norm_mac_colon,
 )
 from .aqara import hub_rows
+from .lan_brands import build_lan_brands_summary
 from .config import (
     _MAX_PROTO_DEVICES, homekit_direction, is_protocol_enabled, normalize_ecosystems_config,
     PROTOCOL_IDS,
@@ -265,6 +266,7 @@ def build_ecosystems_payload(
     built_platforms: Iterable[Mapping[str, Any]] | None = None,
     haier_account: dict[str, Any] | None = None,
     matter_bridge: dict[str, Any] | None = None,
+    runtime: Any = None,
 ) -> dict[str, Any]:
     """Assemble full UniHome Ecosystems payload (ESPHome + Protocol Hub + HA devices)."""
     esp_cfg = (options or {}).get("esphome") or {}
@@ -350,6 +352,7 @@ def build_ecosystems_payload(
         protocols[pid] = rec
 
     haier_lan = redact_haier_devices(haier_cfg.get("devices"))
+    lan_brands = build_lan_brands_summary(hass, options, runtime=runtime)
     return {
         "esphome": {
             "enabled": enabled,
@@ -363,6 +366,7 @@ def build_ecosystems_payload(
         "appliances": ha_groups["appliances"],
         "ble": ha_groups["ble"],
         "haier_lan": haier_lan,
+        "lan_brands": lan_brands,
         "haier_account": dict(haier_account or {"logged_in": False}),
         "matter_bridge": dict(matter_bridge or {"enabled": False}),
         "bridges_summary": _safe_bridges_summary(hass),
@@ -374,6 +378,7 @@ def build_ecosystems_payload(
             "appliances": len(ha_groups["appliances"]),
             "ble": len(ha_groups["ble"]),
             "haier_lan": len(haier_lan),
+            "lan_brands": int(lan_brands.get("total_configured", 0)),
             "cameras": len(ha_groups["cameras"]),
             "thread": len(proto_devices["thread"]),
             "zigbee": len(proto_devices["zigbee"]),

@@ -1967,7 +1967,7 @@ class UniHomeRuntime:
         for _, tr in router_trs:
             iid = str(getattr(getattr(tr, "health", None), "instance_id", "") or "")
             pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
-            if pfx in ("haier", "zhonghong", "aqara"):
+            if pfx in ("haier", "zhonghong", "aqara", "gree", "midea", "daikin", "broadlink", "tuya"):
                 prefix_counts[pfx] = prefix_counts.get(pfx, 0) + 1
         prefix_idx: dict[str, int] = {}
         for name, t in router_trs:
@@ -1977,7 +1977,7 @@ class UniHomeRuntime:
             d = decisions.get(kind, {})
             iid = str(getattr(h, "instance_id", "") or "")
             pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
-            if pfx in ("haier", "zhonghong", "aqara"):
+            if pfx in ("haier", "zhonghong", "aqara", "gree", "midea", "daikin", "broadlink", "tuya"):
                 prefix_idx[pfx] = prefix_idx.get(pfx, 0) + 1
                 label = f"{pfx}#{prefix_idx[pfx]}" if prefix_counts.get(pfx, 0) > 1 else pfx
             else:
@@ -3064,6 +3064,22 @@ def sw_version(info: Any) -> str | None:
 
 
 def manufacturer(model: str | None) -> str:
-    vendor = (model or "").split(".", 1)[0]
-    return {"lumi": "Aqara", "yeelink": "Yeelight", "zhimi": "Smartmi", "chuangmi": "Chuangmi",
-            "roborock": "Roborock", "dreame": "Dreame", "dmaker": "Dmaker"}.get(vendor, "Xiaomi")
+    vendor = (model or "").split(".", 1)[0].lower()
+    return {
+        "lumi": "Aqara",
+        "yeelink": "Yeelight",
+        "zhimi": "Smartmi",
+        "chuangmi": "Chuangmi",
+        "roborock": "Roborock",
+        "dreame": "Dreame",
+        "dmaker": "Dmaker",
+        "gree": "Gree",
+        "midea": "Midea",
+        "daikin": "Daikin",
+        "aux": "AUX",
+        "broadlink": "Broadlink",
+        "tuya": "Tuya",
+        "haier": "Haier",
+        "zhonghong": "ZhongHong",
+        "aqara": "Aqara",
+    }.get(vendor, "Xiaomi")

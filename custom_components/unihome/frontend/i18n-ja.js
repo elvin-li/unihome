@@ -1,6 +1,6 @@
 export default {
  title: "UniHome",
- subtitle: "Mi Home デバイス向けローカル統合制御",
+ subtitle: "マルチエコシステム対応ローカル統合スマートホーム",
  nav_devices: "デバイス", nav_ecosystems: "エコシステム", nav_energy: "エネルギー", nav_hubs: "ハブ", nav_cloud: "クラウドアカウント",
  nav_keys: "BLE / Mesh キー", nav_logs: "ログ", nav_settings: "設定",
  loading: "読み込み中…", retry: "再試行", refresh: "更新", save: "保存", saved: "保存済み",

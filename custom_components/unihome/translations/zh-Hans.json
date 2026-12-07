@@ -3,7 +3,7 @@
     "flow_title": "{name}",
     "step": {
       "user": {
-        "title": "UniHome",
+        "title": "UniHome — 全屋多生态本地统一控制",
         "description": "选择 UniHome 如何发现你的设备。其余设置都在侧边栏的 UniHome 面板里完成({panel})。",
         "data": {
           "mode": "接入方式",
@@ -52,7 +52,7 @@
     "mode": {
       "options": {
         "cloud": "米家账号登录（下一步扫码）:自动导入设备、房间和密钥",
-        "local": "仅本地：不使用云端账号"
+        "local": "仅本地：多品牌局域网直连（不使用云端账号）"
       }
     },
     "region": {

@@ -163,6 +163,11 @@ DEFAULT_OPTIONS: dict[str, Any] = {
         "fresh_hours": 8,
     },
     "haier": {"enabled": False, "devices": []},
+    "gree": {"enabled": False, "devices": []},
+    "midea": {"enabled": False, "devices": []},
+    "daikin": {"enabled": False, "devices": []},
+    "broadlink": {"enabled": False, "devices": []},
+    "tuya": {"enabled": False, "devices": []},
     "customizes": {},                           # per-model user customizes rules (device_customizes)
     "ecosystems": {},                           # zero-overhead protocol hub config (Thread/Zigbee/Matter/etc.)
     "platforms": {},                            # raw build_stack platform options (plugins)

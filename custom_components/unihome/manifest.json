@@ -1,6 +1,6 @@
 {
   "domain": "unihome",
-  "name": "UniHome",
+  "name": "UniHome — Local Multi-Ecosystem Smart Home",
   "after_dependencies": [
     "assist_pipeline",
     "bluetooth",
@@ -25,7 +25,7 @@
   "issue_tracker": "https://github.com/elvin-li/unihome/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "zeroconf": [
     "_miot-central._tcp.local.",
     "_aqara._tcp.local.",

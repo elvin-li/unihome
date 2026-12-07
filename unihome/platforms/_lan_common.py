@@ -1,0 +1,513 @@
+"""Shared clean-room helpers for UniHome local LAN platform plugins."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import ipaddress
+import socket
+import struct
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
+from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
+from unihome.net.engine import record_connected
+from unihome.transports.base import NotSupported, Transport, TransportError
+
+RW: list[str] = ["read", "write", "notify"]
+RO: list[str] = ["read", "notify"]
+
+CODE_TIMEOUT = -2
+CODE_NO_DATA = -4001
+
+
+def register_platform_spec(loader: Any, urn: str, spec_doc: Mapping[str, Any], model: str) -> None:
+    """Register *spec_doc* with *loader* once (no I/O)."""
+    if loader is None:
+        return
+    cached = getattr(loader, "cached", None)
+    if callable(cached) and cached(urn) is not None:
+        return
+    add = getattr(loader, "add", None)
+    if callable(add):
+        add(dict(spec_doc), model=model)
+
+
+def spec_prop(
+    iid: int,
+    name: str,
+    code: str,
+    fmt: str,
+    access: list[str],
+    vendor_tag: str,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build one MIoT-shaped property descriptor dict."""
+    doc: dict[str, Any] = {
+        "iid": iid,
+        "type": f"urn:miot-spec-v2:property:{name}:{code}:{vendor_tag}:1",
+        "description": extra.pop("description", name),
+        "format": fmt,
+        "access": access,
+    }
+    doc.update(extra)
+    return doc
+
+
+def climate_spec_doc(
+    *,
+    urn: str,
+    vendor_tag: str,
+    description: str,
+    modes: Sequence[tuple[int, str]],
+    fans: Sequence[tuple[int, str]],
+    temp_min: float = 16.0,
+    temp_max: float = 31.0,
+    temp_step: float = 0.5,
+    extra_ac_props: Sequence[dict[str, Any]] = (),
+    extra_fan_props: Sequence[dict[str, Any]] = (),
+    extra_env_props: Sequence[dict[str, Any]] = (),
+    extra_services: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Build a standard MIoT-shaped ``air-conditioner`` SPEC_DOC."""
+    ac_props: list[dict[str, Any]] = [
+        spec_prop(1, "on", "00000006", "bool", RW, vendor_tag, description="Switch Status"),
+        spec_prop(
+            2,
+            "mode",
+            "00000008",
+            "uint8",
+            RW,
+            vendor_tag,
+            description="Mode",
+            **{"value-list": [{"value": v, "description": t} for v, t in modes]},
+        ),
+        spec_prop(
+            3,
+            "target-temperature",
+            "00000021",
+            "float",
+            RW,
+            vendor_tag,
+            description="Target Temperature",
+            unit="celsius",
+            **{"value-range": [temp_min, temp_max, temp_step]},
+        ),
+        *extra_ac_props,
+    ]
+    fan_props: list[dict[str, Any]] = [
+        spec_prop(
+            1,
+            "fan-level",
+            "00000016",
+            "uint8",
+            RW,
+            vendor_tag,
+            description="Fan Level",
+            **{"value-list": [{"value": v, "description": t} for v, t in fans]},
+        ),
+        *extra_fan_props,
+    ]
+    env_props: list[dict[str, Any]] = [
+        spec_prop(
+            1,
+            "temperature",
+            "00000020",
+            "float",
+            RO,
+            vendor_tag,
+            description="Indoor Temperature",
+            unit="celsius",
+            **{"value-range": [-40, 100, 0.5]},
+        ),
+        *extra_env_props,
+    ]
+    return {
+        "type": urn,
+        "description": description,
+        "services": [
+            {
+                "iid": 1,
+                "type": f"urn:miot-spec-v2:service:device-information:00007801:{vendor_tag}:1",
+                "description": "Device Information",
+                "properties": [],
+            },
+            {
+                "iid": 2,
+                "type": f"urn:miot-spec-v2:service:air-conditioner:0000780F:{vendor_tag}:1",
+                "description": "Air Conditioner",
+                "properties": ac_props,
+            },
+            {
+                "iid": 3,
+                "type": f"urn:miot-spec-v2:service:fan-control:00007808:{vendor_tag}:1",
+                "description": "Fan Control",
+                "properties": fan_props,
+            },
+            {
+                "iid": 4,
+                "type": f"urn:miot-spec-v2:service:environment:0000780A:{vendor_tag}:1",
+                "description": "Environment",
+                "properties": env_props,
+            },
+            *extra_services,
+        ],
+    }
+
+
+def norm_mac_compact(raw: str | bytes | bytearray | None) -> str:
+    """Return uppercase 12-hex ID without separators when hex, else cleaned uppercase."""
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw).hex().upper()
+    s = str(raw or "").strip()
+    cleaned = s.replace(":", "").replace("-", "").replace(".", "").upper()
+    return cleaned
+
+
+def norm_mac_colon(raw: str | bytes | bytearray | None) -> str:
+    """Return lowercase ``aa:bb:cc:dd:ee:ff`` when 12 hex digits, else stripped lower."""
+    comp = norm_mac_compact(raw).lower()
+    if len(comp) == 12 and all(c in "0123456789abcdef" for c in comp):
+        return ":".join(comp[i : i + 2] for i in range(0, 12, 2))
+    return comp
+
+
+def ipv4_broadcast_addrs() -> list[str]:
+    """Return local IPv4 broadcast targets plus ``255.255.255.255`` without external deps."""
+    found: list[str] = ["255.255.255.255"]
+    seen: set[str] = {"255.255.255.255"}
+    try:
+        hostname = socket.gethostname()
+        infos = socket.getaddrinfo(hostname, None, socket.AF_INET)
+    except OSError:
+        infos = []
+    for info in infos:
+        ip_s = info[4][0]
+        try:
+            addr = ipaddress.IPv4Address(ip_s)
+        except ValueError:
+            continue
+        if addr.is_loopback or addr.is_link_local:
+            continue
+        bcast = str(ipaddress.IPv4Network(f"{addr}/24", strict=False).broadcast_address)
+        if bcast not in seen:
+            seen.add(bcast)
+            found.append(bcast)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("10.255.255.255", 1))
+            local_ip = sock.getsockname()[0]
+        addr = ipaddress.IPv4Address(local_ip)
+        if not addr.is_loopback:
+            bcast = str(ipaddress.IPv4Network(f"{addr}/24", strict=False).broadcast_address)
+            if bcast not in seen:
+                seen.add(bcast)
+                found.append(bcast)
+    except OSError:
+        pass
+    return found
+
+
+def build_discovery_targets(hosts: Iterable[str] = ()) -> list[str]:
+    """Return explicit hosts first (unicast) followed by deduplicated IPv4 broadcasts."""
+    targets: list[str] = []
+    seen: set[str] = set()
+    for h in hosts:
+        hs = str(h or "").strip()
+        if hs and hs not in seen:
+            seen.add(hs)
+            targets.append(hs)
+    for bcast in ipv4_broadcast_addrs():
+        if bcast not in seen:
+            seen.add(bcast)
+            targets.append(bcast)
+    return targets
+
+
+@dataclass(slots=True)
+class ManagedLanDevice:
+    """Runtime state envelope for one polled/pushed LAN device."""
+
+    info: DeviceInfo
+    values: dict[tuple[int, int], Any] = field(default_factory=dict)
+    pending: dict[tuple[int, int], tuple[Any, float]] = field(default_factory=dict)
+    online: bool | None = None
+    timer: asyncio.TimerHandle | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    def shown(self, prop: tuple[int, int]) -> Any:
+        pend = self.pending.get(prop)
+        return pend[0] if pend is not None else self.values.get(prop)
+
+
+class BaseLanPlatformTransport(Transport):
+    """Shared EventBus + optimistic-pending base for local LAN platform transports."""
+
+    kind = TransportKind.MIIO_LAN
+    platform_name = ""
+
+    def __init__(
+        self,
+        bus: EventBus,
+        *,
+        instance_id: str,
+        spec_loader: Any = None,
+        confirm_window: float = 6.0,
+        poll_interval: float = 4.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        super().__init__(bus)
+        self.health.instance_id = instance_id
+        self._spec_loader = spec_loader
+        self._confirm_window = float(confirm_window)
+        self._poll_interval = float(poll_interval)
+        self._clock = clock
+        self._devices: dict[str, ManagedLanDevice] = {}
+        self._started = False
+        self._poll_task: asyncio.Task[Any] | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._registered_specs: set[str] = set()
+
+    @property
+    def supports_push(self) -> bool:
+        return True
+
+    def has_push(self, did: str) -> bool:
+        dev = self._devices.get(did)
+        return bool(self._started and dev is not None and dev.online)
+
+    def can_reach(self, did: str) -> bool:
+        return self._started and did in self._devices
+
+    async def list_devices(self) -> list[DeviceInfo]:
+        return [d.info for d in self._devices.values()]
+
+    def _register_spec(self, urn: str, doc: Mapping[str, Any], model: str) -> None:
+        if urn not in self._registered_specs:
+            register_platform_spec(self._spec_loader, urn, doc, model)
+            self._registered_specs.add(urn)
+
+    def _register_device(self, info: DeviceInfo, *, meta: Mapping[str, Any] | None = None) -> ManagedLanDevice:
+        dev = self._devices.get(info.did)
+        if dev is None:
+            dev = ManagedLanDevice(info=info, meta=dict(meta or {}))
+            self._devices[info.did] = dev
+            if self._started:
+                self.bus.publish(DEVICES, DevicesEvent(self.kind, [info], origin=self))
+        else:
+            dev.info = info
+            if meta:
+                dev.meta.update(meta)
+        return dev
+
+    def _set_online(self, dev: ManagedLanDevice, online: bool) -> None:
+        if dev.online is not online:
+            dev.online = online
+            self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, online, self.kind, origin=self))
+
+    def _publish_prop(self, did: str, prop: tuple[int, int], value: Any) -> None:
+        self.bus.publish(
+            PROP,
+            PropValue(PropKey(did, prop[0], prop[1]), value, source=self.kind),
+        )
+
+    def _expire_pending(self, dev: ManagedLanDevice) -> None:
+        dev.timer = None
+        now = self._clock()
+        expired = [p for p, (_, until) in dev.pending.items() if now >= until]
+        for p in expired:
+            pend_val, _ = dev.pending.pop(p)
+            if p in dev.values and dev.values[p] != pend_val:
+                self._publish_prop(dev.info.did, p, dev.values[p])
+        self._arm_pending(dev)
+
+    def _arm_pending(self, dev: ManagedLanDevice) -> None:
+        if dev.timer is not None or not dev.pending:
+            return
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            soonest = min(until for _, until in dev.pending.values())
+            delay = max(0.0, soonest - self._clock())
+            dev.timer = loop.call_at(loop.time() + delay, self._expire_pending, dev)
+
+    def _apply_reported(self, dev: ManagedLanDevice, props: Mapping[tuple[int, int], Any]) -> None:
+        now = self._clock()
+        self._set_online(dev, True)
+        record_connected(self.health, clock=self._clock)
+        for prop, val in props.items():
+            pend = dev.pending.get(prop)
+            old_shown = pend[0] if pend is not None else dev.values.get(prop)
+            was_known = prop in dev.values
+            dev.values[prop] = val
+            if pend is not None:
+                if pend[0] == val or now >= pend[1]:
+                    del dev.pending[prop]
+                else:
+                    continue
+            if not was_known or val != old_shown:
+                self._publish_prop(dev.info.did, prop, val)
+        if not dev.pending and dev.timer is not None:
+            dev.timer.cancel()
+            dev.timer = None
+
+    def _schedule_bg(self, coro: Any) -> None:
+        with contextlib.suppress(RuntimeError):
+            task = asyncio.get_running_loop().create_task(coro)
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+
+    async def _poll_device(self, dev: ManagedLanDevice) -> None: ...
+
+    async def _write_props(self, dev: ManagedLanDevice, items: list[PropValue]) -> dict[tuple[int, int], int | None]: ...
+
+    async def _run_poll_cycle(self) -> None:
+        for dev in list(self._devices.values()):
+            if not self._started:
+                break
+            try:
+                await self._poll_device(dev)
+            except Exception as exc:
+                self._set_online(dev, False)
+                self._record_error(exc, disconnect=False)
+
+    async def _poll_loop(self) -> None:
+        while self._started:
+            await self._run_poll_cycle()
+            if not self._started:
+                break
+            await asyncio.sleep(max(0.2, self._poll_interval))
+
+    async def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        self.health.state = "connecting"
+        self.health.connected = False
+        if self._devices:
+            self.bus.publish(
+                DEVICES,
+                DevicesEvent(self.kind, [d.info for d in self._devices.values()], origin=self),
+            )
+        self._poll_task = asyncio.get_running_loop().create_task(self._poll_loop())
+
+    async def stop(self) -> None:
+        self._started = False
+        if self._poll_task is not None:
+            self._poll_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._poll_task
+            self._poll_task = None
+        tasks = list(self._bg_tasks)
+        self._bg_tasks.clear()
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for dev in self._devices.values():
+            if dev.timer is not None:
+                dev.timer.cancel()
+                dev.timer = None
+            dev.pending.clear()
+            dev.online = None
+        self.health.state = "disabled"
+        self.health.connected = False
+
+    async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
+        key_list = list(keys)
+        for k in key_list:
+            if k.did not in self._devices:
+                raise NotSupported(f"{self.platform_name}: unknown device {k.did}")
+        polled: set[str] = set()
+        out: list[PropValue] = []
+        for k in key_list:
+            dev = self._devices[k.did]
+            prop = (k.siid, k.piid)
+            if dev.shown(prop) is None and k.did not in polled:
+                polled.add(k.did)
+                with contextlib.suppress(Exception):
+                    await self._poll_device(dev)
+            val = dev.shown(prop)
+            if val is None and prop not in dev.values:
+                out.append(PropValue(k, None, code=CODE_NO_DATA, source=self.kind))
+            else:
+                out.append(PropValue(k, val, source=self.kind))
+        return out
+
+    async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
+        items = list(values)
+        by_did: dict[str, list[PropValue]] = {}
+        for pv in items:
+            if pv.key.did not in self._devices:
+                raise NotSupported(f"{self.platform_name}: unknown device {pv.key.did}")
+            by_did.setdefault(pv.key.did, []).append(pv)
+        codes: dict[tuple[str, int, int], int] = {}
+        now = self._clock()
+        for did, group in by_did.items():
+            dev = self._devices[did]
+            before: dict[tuple[int, int], Any] = {}
+            for pv in group:
+                p = (pv.key.siid, pv.key.piid)
+                before[p] = dev.shown(p)
+                dev.pending[p] = (pv.value, now + self._confirm_window)
+                if before[p] != pv.value:
+                    self._publish_prop(did, p, pv.value)
+            try:
+                per_prop = await self._write_props(dev, group)
+            except Exception as exc:
+                self._record_error(exc)
+                for pv in group:
+                    p = (pv.key.siid, pv.key.piid)
+                    dev.pending.pop(p, None)
+                    if dev.shown(p) != pv.value:
+                        self._publish_prop(did, p, dev.shown(p))
+                    codes[(did, p[0], p[1])] = CODE_TIMEOUT
+                continue
+            for pv in group:
+                p = (pv.key.siid, pv.key.piid)
+                code = per_prop.get(p) if isinstance(per_prop, Mapping) else 0
+                if code:
+                    dev.pending.pop(p, None)
+                    codes[(did, p[0], p[1])] = int(code)
+                else:
+                    codes[(did, p[0], p[1])] = 0
+            self._arm_pending(dev)
+        return [
+            PropValue(
+                pv.key,
+                pv.value,
+                code=codes.get((pv.key.did, pv.key.siid, pv.key.piid), 0),
+                source=self.kind,
+            )
+            for pv in items
+        ]
+
+    async def call_action(self, call: ActionCall) -> dict[str, Any]:
+        raise NotSupported(f"{self.platform_name}: no action {call.siid}.{call.aiid}")
+
+    async def ping(self, did: str | None = None) -> float:
+        if did is not None and did not in self._devices:
+            raise NotSupported(f"{self.platform_name}: unknown device {did}")
+        if did is not None:
+            await self._poll_device(self._devices[did])
+        elif not self.health.connected:
+            raise TransportError(f"{self.platform_name} not connected")
+        return float(self.health.rtt_ms_ewma or 0.0)
+
+
+def crc16_ansi(data: bytes | Sequence[int], polynomial: int = 0xA001, init_val: int = 0xFFFF) -> int:
+    """Standard bit-by-bit CRC-16 used by Modbus/Broadlink/AUX frames."""
+    crc = init_val
+    for b in data:
+        crc ^= b & 0xFF
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ polynomial
+            else:
+                crc >>= 1
+    return crc & 0xFFFF
+
+
+def pack_u16_le(val: int) -> bytes:
+    return struct.pack("<H", val & 0xFFFF)

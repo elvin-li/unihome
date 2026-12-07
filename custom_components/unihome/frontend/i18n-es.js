@@ -1,6 +1,6 @@
 export default {
  title: "UniHome",
- subtitle: "Control local unificado para dispositivos Mi Home",
+ subtitle: "Hogar inteligente local multiecosistema",
  nav_devices: "Dispositivos", nav_ecosystems: "Ecosistemas", nav_energy: "Energía", nav_hubs: "Concentradores", nav_cloud: "Cuenta en la nube",
  nav_keys: "Claves BLE / Mesh", nav_logs: "Registros", nav_settings: "Ajustes",
  loading: "Cargando…", retry: "Reintentar", refresh: "Actualizar", save: "Guardar", saved: "Guardado",

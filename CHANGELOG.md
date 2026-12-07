@@ -5,6 +5,26 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.2] - 2026-12-07
+
+### Added
+- **Zero-Dependency Native Multi-Brand LAN Direct Stack (`unihome/platforms/{gree,midea,daikin,broadlink,tuya}`, `unihome/platforms/_lan_common.py`)**:
+  - **Gree (`UDP 7000`)**: V1 AES-ECB & V2 AES-GCM ciphers, automatic commercial ducted/wired-panel column fallback (`SetDeciTem`, `StTem`, `InTem`), `TemSen` `+40` auto-calibration, `subCnt`/`sub` multi-unit discovery, `4s` polling, and `0.4s` post-write state readback so manual wall-panel changes sync right back to HA.
+  - **Midea (`UDP 6445/20086`, `TCP 6444`)**: V2 (`0x5A5A`) and V3 (`0x8370`) native protocols supporting residential AC (`0xAC`) and commercial VRF panels (`0xCC` legacy `0xC3` & `0xFE` 171PNL01 TLV).
+  - **Daikin (`UDP 30050`, `HTTP/HTTPS`)**: BRP069 / BRP072 / BRP072C & SkyFi Airbase local HTTP control with 6-field sibling state preservation.
+  - **AUX / Broadlink (`UDP 80`)**: `0xBEAF` AES-CBC LAN direct for `0x4E2A` AUX HVAC and Broadlink SP2/SP3/SP4/MP1 outlets.
+  - **Tuya Local (`UDP 6666/6667`, `TCP 6668`)**: Pure Python/cryptography v3.1, v3.3, v3.4, and v3.5 GCM protocol support for switches, climates, and covers.
+- **Multi-Brand LAN Direct Hub & Active Aqara Whois (`custom_components/unihome/ecosystems/lan_brands.py`, `ecosystems-view.js`)**:
+  - Active Lumi UDP `4321` `{"cmd":"whois"}` discovery, concurrent multi-brand LAN scanning, one-click connection for zero-key devices, secret-safe HA config entry credential import (`gree`, `midea_ac_lan`, `daikin`, `broadlink`, `localtuya`, `tuya_local`), and full frontend CRUD/probe management.
+
+### Changed
+- **Multi-Ecosystem Integration Branding**:
+  - Updated integration title, HACS metadata, config flow, README, `info.md`, and all 13 panel UI languages to **UniHome — Local Multi-Ecosystem Smart Home / 全屋多生态本地统一控制**.
+
+### Fixed
+- **VRF Child AC `~490 ms` Latency (`latency_store.py`, `cloud/api.py`, `miio_lan/transport.py`, `central_mips/transport.py`)**:
+  - Purged stale `miio_lan` / `central_mips` latency seeds `>= 200.0 ms`, prevented `pid=17` devices without `blt.`/`0000C8xx` signatures from being misclassified as `mesh`, expanded child gateway detection to `aqara.gateway.`/`xiaomi.gateway.`/`xiaomi.router.`, tracked child `uplink_seen` push frames immediately after startup/registration, fed keepalive RTT into the EWMA, and isolated child RS-485 bus poll RTTs from parent controller RTT in `CentralMipsTransport`.
+
 ## [0.2.1] - 2026-12-07
 
 ### Added
