@@ -64,7 +64,7 @@ import logging
 import math
 import time
 from collections import OrderedDict, defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -1065,9 +1065,9 @@ class TransportRouter:
             local_all = [*local_pushy, *local_usable]
             if len(local_all) >= 2:
                 comp_sets.append(local_all)
-            for grp in (cloud_pushy, cloud_usable, demoted, stalled):
-                if len(grp) >= 2:
-                    comp_sets.append(grp)
+            comp_sets.extend(
+                grp for grp in (cloud_pushy, cloud_usable, demoted, stalled) if len(grp) >= 2
+            )
             lat_matters = bool(comp_sets)
             compared_ids: set[int] = set()
             bounds: dict[int, tuple[float, float, bool]] = {}
@@ -1473,7 +1473,7 @@ class TransportRouter:
             _LOG.warning("can_reach failed on %s", self.name_of(t), exc_info=True)
             return False
 
-    def _explore(self, did: str, cands: list[Transport]) -> list[Transport]:
+    def _explore(self, did: str, cands: Sequence[Transport]) -> Sequence[Transport]:
         n = self._read_count.get(did, 0) + 1
         self._read_count[did] = n
         if len(self._read_count) > 65536:
@@ -1531,16 +1531,16 @@ class TransportRouter:
                 or now - ps.last_ok > self.config.explore_stale_s
             ):
                 self._bump(t, did, "explored", op="read")
-                return [t] + cands[:i] + cands[i + 1:]
+                return [t, *cands[:i], *cands[i + 1:]]
         return cands
 
-    def _has_tail(self, t: Transport, did: str) -> bool:
+    def _has_tail(self, t: Transport, did: str, *, _sname: str | None = None) -> bool:
         """False only when ``t``'s reads for ``did`` (or path-wide reads) are measured and
         their p99 is within ``hedge_tail_ratio`` x p50 or within the hedge delay."""
         c = self.config
         if c.hedge_tail_ratio <= 0:
             return True
-        sname = self.stats_name(t)
+        sname = _sname if _sname is not None else self.stats_name(t)
         ps = self._op_stats.get((sname, did, "read"))
         if ps is None or ps.samples < c.timeout_min_samples:
             ps = self._nop_stats.get((sname, "read"))
@@ -1771,7 +1771,8 @@ class TransportRouter:
     def _end_name(self, t: Transport, start: str) -> str:
         """Stats key for a finished attempt: the channel that answered (a transport may switch
         channel inside one call), or the one it started on if it has none now."""
-        return self.stats_name(t) if self.channel_of(t) is not None else start
+        ch = self.channel_of(t)
+        return f"{self._names[id(t)]}@{ch}" if ch is not None else start
 
     def _failed(self, t: Transport, did: str, op: str, br: CircuitBreaker, counter: str,
                 start: str | None = None, *, tbr: CircuitBreaker | None = None) -> None:
@@ -1805,7 +1806,7 @@ class TransportRouter:
         cands_t, _, snames_t = self._get_order_cached(did, kind_op)
         if not cands_t:
             raise NoRoute(f"{op} {did}: no transport can reach it")
-        cands: tuple[Transport, ...] | list[Transport] = cands_t
+        cands: Sequence[Transport] = cands_t
         if kind_op == "write" and self._guards:
             gs = self._guards.get(did)
             if gs:
@@ -1813,22 +1814,27 @@ class TransportRouter:
                 if kept:                              # ordering guard: skip the cut path
                     cands = kept
         if kind_op == "read" and len(cands) > 1 and self.config.explore_every > 0:
-            cands = self._explore(did, list(cands))
+            cands = self._explore(did, cands)
         n_cands = len(cands)
+        use_snames = cands is cands_t
         if n_cands <= 1 or not timeout_failover:
             hedge = False
-        if hedge and (
-            not any(
-                self._may_hedge(t) and self._breaker(t, did).state is not BreakerState.OPEN
-                for t in cands[1:]
-            )
-            or not self._has_tail(cands[0], did)
-        ):
-            hedge = False                    # nothing to hedge into / no tail: cheap path
+        if hedge:
+            can_hedge = False
+            for idx in range(1, n_cands):
+                ht = cands[idx]
+                if self._may_hedge(ht):
+                    hsn = snames_t[idx] if use_snames else self.stats_name(ht)
+                    if self._breaker(ht, did, hsn).state is not BreakerState.OPEN:
+                        can_hedge = True
+                        break
+            if not can_hedge or not self._has_tail(
+                cands[0], did, _sname=(snames_t[0] if use_snames else None)
+            ):
+                hedge = False                # nothing to hedge into / no tail: cheap path
         if not hedge:
             # Without hedging only one attempt runs at a time, so await it inline
             # instead of paying for a task and asyncio.wait per attempt (and avoid closure allocs).
-            use_snames = cands is cands_t
             qi = 0
             skipped = 0
             errors_fast: list[tuple[Transport, BaseException]] | None = None
@@ -1853,7 +1859,11 @@ class TransportRouter:
                         has_next = False
                         for j in range(qi, n_cands):
                             cj = cands[j]
-                            if self._eff_state(self._breaker(cj, did), self._tbreaker(cj)) is not BreakerState.OPEN:
+                            snj = snames_t[j] if use_snames else self.stats_name(cj)
+                            stj = self._eff_state(
+                                self._breaker(cj, did, snj), self._tbreaker(cj, snj)
+                            )
+                            if stj is not BreakerState.OPEN:
                                 has_next = True
                                 break
                         to = th if has_next else cap
@@ -2048,6 +2058,12 @@ class TransportRouter:
         if len(keys) == 1:
             return await self._get_did(keys[0].did, keys)
         d0 = keys[0].did
+        if len(keys) == 2 and keys[1].did == d0:
+            if keys[0] != keys[1]:
+                return await self._get_did(d0, keys)
+            res = await self._get_did(d0, [keys[0]])
+            pv0 = res[0]
+            return [pv0, _clone_pv(pv0)]
         if all(k.did == d0 for k in keys):
             uniq = list(dict.fromkeys(keys))
             res = await self._get_did(d0, uniq)
@@ -2093,13 +2109,14 @@ class TransportRouter:
         ``read_batch`` (cloud sends them all in one call), else ``default``."""
         cands = self.candidates(did, "read")
         n = getattr(cands[0], "read_batch", None) if cands else None
-        return max(1, int(n)) if isinstance(n, int) and not isinstance(n, bool) and n > 0 else default
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else default
 
     async def _get_did(self, did: str, keys: list[PropKey]) -> list[PropValue]:
         if self._open_batch or self._last_batch:
             await self._wait_writes(did)
         if not self.config.dedup_reads:
-            return [_clone_pv(pv) for pv in await self._read(did, keys)]
+            res = await self._read(did, keys)
+            return [_clone_pv(res[0])] if len(res) == 1 else [_clone_pv(pv) for pv in res]
         rk = (did, tuple(keys))
         task = self._reads.get(rk)
         if task is None:
@@ -2126,7 +2143,7 @@ class TransportRouter:
                     del self._reads[rk]
                 if not task.done():
                     task.cancel()
-        return [_clone_pv(pv) for pv in res]
+        return [_clone_pv(res[0])] if len(res) == 1 else [_clone_pv(pv) for pv in res]
 
     async def _read(self, did: str, keys: list[PropKey]) -> list[PropValue]:
         _ERR_NO_VALUE = -4001
@@ -2289,11 +2306,16 @@ class TransportRouter:
                     if not f.done():
                         f.cancel()
                 return
-            merged: dict[PropKey, PropValue] = {}
-            for vals, _ in items:
-                for v in vals:
-                    merged[v.key] = v
-            send = list(merged.values())
+            if len(items) == 1 and len(items[0][0]) == 1:
+                v0 = items[0][0][0]
+                merged = {v0.key: v0}
+                send = items[0][0]
+            else:
+                merged = {}
+                for vals, _ in items:
+                    for v in vals:
+                        merged[v.key] = v
+                send = list(merged.values())
             by_key: dict[PropKey, PropValue] = {}
             to_send = send
             win = self.config.write_noop_window
@@ -2317,7 +2339,8 @@ class TransportRouter:
                 except BaseException as e:  # incl. CancelledError
                     for v in to_send:
                         self._confirmed.pop(v.key, None)
-                    for _, f in (*items, *b.extra_waiters):
+                    waiters = items if not b.extra_waiters else (*items, *b.extra_waiters)
+                    for _, f in waiters:
                         if not f.done():
                             if isinstance(e, asyncio.CancelledError):
                                 f.cancel()
@@ -2340,7 +2363,8 @@ class TransportRouter:
                     for v in to_send:
                         self._confirmed.pop(v.key, None)
 
-            for vals, f in (*items, *b.extra_waiters):
+            waiters = items if not b.extra_waiters else (*items, *b.extra_waiters)
+            for vals, f in waiters:
                 if f.done():
                     continue
                 out = []
@@ -2362,7 +2386,8 @@ class TransportRouter:
                                          source=r.source if r is not None else None))
                 f.set_result(out)
         except BaseException as e:
-            for _, f in (*b.items, *b.extra_waiters):
+            waiters_all = b.items if not b.extra_waiters else (*b.items, *b.extra_waiters)
+            for _, f in waiters_all:
                 if not f.done():
                     if isinstance(e, asyncio.CancelledError):
                         f.cancel()
@@ -2420,40 +2445,53 @@ class TransportRouter:
                 self._bump(t, did, "skipped_open", op="write")
                 continue
             batch = list(pending)
-            batch_keys = {v.key for v in batch}
             attempt_pvs: dict[PropKey, PropValue] = {}
 
             async def _attempt_write(tr: Transport, *, _batch: list[PropValue] = batch,
-                                     _keys: set[PropKey] = batch_keys,
                                      _out: dict[PropKey, PropValue] = attempt_pvs) -> list[PropValue]:
                 raw = list(await tr.set_props(_batch))
-                by_k = {pv.key: pv for pv in raw}
-                ok_n = 0
-                codes: list[int] = []
-                for v in _batch:
-                    pv = by_k.get(v.key)
-                    if pv is not None:
-                        _out[v.key] = PropValue(
-                            key=v.key,
-                            value=pv.value if pv.value is not None else v.value,
-                            code=pv.code,
-                            source=pv.source or tr.kind,
-                        )
-                        if is_write_ok(pv.code):
-                            ok_n += 1
-                        else:
-                            codes.append(pv.code)
-                if ok_n == 0:
-                    if codes and all(c in _UNSUPPORTED_CODES for c in codes):
-                        raise NotSupported(f"{self.name_of(tr)}: write unsupported ({codes[0]})")
-                    # Only the cloud: its "offline" is about the device. A hub or LAN path that
-                    # reports it may itself be the broken leg, so those still count as failures.
-                    if is_cloud(tr.kind) and codes and all(c in DEVICE_OFFLINE_CODES for c in codes):
-                        raise DeviceOffline(f"{self.name_of(tr)}: device offline ({codes[0]})",
-                                            code=codes[0])
-                    bad_code = codes[0] if codes else ROUTER_ERROR
-                    raise TransportError(f"{self.name_of(tr)}: write failed (code {bad_code})")
-                return raw
+                if len(_batch) == 1 and len(raw) == 1 and raw[0].key == _batch[0].key:
+                    v = _batch[0]
+                    pv = raw[0]
+                    _out[v.key] = PropValue(
+                        key=v.key,
+                        value=pv.value if pv.value is not None else v.value,
+                        code=pv.code,
+                        source=pv.source or tr.kind,
+                    )
+                    if is_write_ok(pv.code):
+                        return raw
+                    codes = [pv.code]
+                else:
+                    by_k = {pv.key: pv for pv in raw}
+                    ok_n = 0
+                    codes = []
+                    for v in _batch:
+                        pv = by_k.get(v.key)
+                        if pv is not None:
+                            _out[v.key] = PropValue(
+                                key=v.key,
+                                value=pv.value if pv.value is not None else v.value,
+                                code=pv.code,
+                                source=pv.source or tr.kind,
+                            )
+                            if is_write_ok(pv.code):
+                                ok_n += 1
+                            else:
+                                codes.append(pv.code)
+                    if ok_n > 0:
+                        return raw
+                if codes and all(c in _UNSUPPORTED_CODES for c in codes):
+                    raise NotSupported(f"{self.name_of(tr)}: write unsupported ({codes[0]})")
+                # Only the cloud: its "offline" is about the device. A hub or LAN path that
+                # reports it may itself be the broken leg, so those still count as failures.
+                if is_cloud(tr.kind) and codes and all(c in DEVICE_OFFLINE_CODES for c in codes):
+                    raise DeviceOffline(
+                        f"{self.name_of(tr)}: device offline ({codes[0]})",
+                        code=codes[0],
+                    )
+                bad_code = codes[0] if codes else ROUTER_ERROR
+                raise TransportError(f"{self.name_of(tr)}: write failed (code {bad_code})")
 
             try:
                 to = self.attempt_timeout(t, did, "write", has_usable_next())
@@ -2479,6 +2517,28 @@ class TransportRouter:
                     cuts.append((t, self._clock()))
                 continue
 
+            if len(batch) == 1 and len(res) == 1 and res[0].key == batch[0].key:
+                v = batch[0]
+                pv = res[0]
+                if is_write_ok(pv.code):
+                    norm = PropValue(
+                        key=v.key,
+                        value=pv.value if pv.value is not None else v.value,
+                        code=pv.code,
+                        source=pv.source or t.kind,
+                    )
+                    landed[v.key] = norm
+                    landed_batches.append((t, [v], [norm]))
+                    pending = []
+                else:
+                    failed_pvs[v.key] = PropValue(
+                        key=v.key,
+                        value=v.value,
+                        code=pv.code,
+                        source=pv.source or t.kind,
+                    )
+                    pending = [v]
+                continue
             by_k = {pv.key: pv for pv in res}
             t_send: list[PropValue] = []
             t_res: list[PropValue] = []

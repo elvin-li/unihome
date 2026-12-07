@@ -302,7 +302,7 @@ def make_lazy_getattr(
 class ReconnectingRunner:
     """Uniform async supervisor running a connect/session coroutine with backoff."""
 
-    __slots__ = ("_target", "_backoff", "_name", "_on_error", "_stopped", "_task")
+    __slots__ = ("_backoff", "_name", "_on_error", "_stopped", "_target", "_task")
 
     def __init__(
         self,

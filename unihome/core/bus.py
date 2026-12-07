@@ -56,8 +56,13 @@ class EventBus:
 
     def subscribe(self, topic: str, handler: Handler) -> Callable[[], None]:
         self._subs[topic] = (*self._subs.get(topic, ()), handler)
+        active = True
 
         def _unsub() -> None:
+            nonlocal active
+            if not active:
+                return
+            active = False
             cur = self._subs.get(topic)
             if not cur:
                 return
