@@ -307,6 +307,137 @@ LHPA200_PROFILE = HaierProfile(
 HAIER_PROFILES: dict[str, HaierProfile] = {
     LHPA200_PROFILE.model: LHPA200_PROFILE,
 }
+_FALLBACK_PROFILES: dict[str, HaierProfile] = {}
+
+_MODEL_WASHER_RE = re.compile(
+    r"(?:^|[\s_-])(?:xqg|xqb|eg\d|eb\d|hd\d|hb\d|hbd|g100|b100|c1\s*hd|c1\s*hb|c8\b|c9\b|mate)"
+)
+_MODEL_DRYER_RE = re.compile(r"(?:^|[\s_-])(?:hgs|hg\d|fhg|hbns|fhbns|ehgs|c1\s*hg)")
+_MODEL_DISHWASHER_RE = re.compile(r"(?:^|[\s_-])(?:wqp|eybw|ewqp|c1\s*wqp)")
+_MODEL_FRIDGE_RE = re.compile(r"(?:^|[\s_-])(?:bcd|bc-|bd-|lc-|jc-|ws\d|c1\s*bcd)")
+_MODEL_CLIMATE_RE = re.compile(r"(?:^|[\s_-])(?:kfr|rfc|pkf)")
+_MODEL_HOOD_RE = re.compile(r"(?:^|[\s_-])(?:cxw|c1\s*cxw)")
+_MODEL_WATER_HEATER_RE = re.compile(r"(?:^|[\s_-])(?:lhpa|ec\d|es\d|jsq|fjsq|kf\d)")
+
+_DEFAULT_TITLES: dict[str, str] = {
+    "washer": "海尔/卡萨帝洗衣机",
+    "dryer": "海尔/卡萨帝干衣机",
+    "dishwasher": "海尔洗碗机",
+    "fridge": "海尔/卡萨帝冰箱",
+    "climate": "海尔空调",
+    "range_hood": "海尔油烟机",
+    "cover": "海尔智能窗帘",
+    "water_heater": "海尔热水器",
+}
+
+
+def infer_haier_category_from_model(model: str, title: str = "") -> str | None:
+    """Infer an appliance category from a Haier/Casarte model code or title."""
+    ml = (model or "").strip().lower()
+    tl = (title or "").strip().lower()
+    if _MODEL_DRYER_RE.search(ml) or "dryer" in ml or "干衣" in tl or "烘干" in tl:
+        if _MODEL_WASHER_RE.search(ml) or "洗烘" in tl or "洗衣" in tl:
+            return "washer"
+        return "dryer"
+    if _MODEL_WASHER_RE.search(ml) or "wash" in ml or "洗衣" in tl:
+        return "washer"
+    if _MODEL_DISHWASHER_RE.search(ml) or "dish" in ml or "洗碗" in tl:
+        return "dishwasher"
+    if _MODEL_FRIDGE_RE.search(ml) or "fridge" in ml or "冰箱" in tl or "冷柜" in tl or "酒柜" in tl:
+        return "fridge"
+    if _MODEL_CLIMATE_RE.search(ml) or "空调" in tl:
+        return "climate"
+    if _MODEL_HOOD_RE.search(ml) or "hood" in ml or "烟机" in tl:
+        return "range_hood"
+    if "curtain" in ml or "窗帘" in tl:
+        return "cover"
+    if _MODEL_WATER_HEATER_RE.search(ml) or "热水" in tl:
+        return "water_heater"
+    return None
+
+
+def fallback_profile_for_model(model: str, title: str = "") -> HaierProfile:
+    """Build a baseline profile for a non-LHPA200 Haier/Casarte model until full digitalModel loads."""
+    m = (model or "").strip()
+    cat = infer_haier_category_from_model(m, title)
+    if cat in ("washer", "dryer", "dishwasher"):
+        attrs: tuple[HaierAttrSpec, ...] = (
+            HaierAttrSpec("power", "电源开关", "switch", writable=True, cloud_key="onOffStatus"),
+            HaierAttrSpec("work_status", "工作状态", "sensor", cloud_key="machMode"),
+            HaierAttrSpec(
+                "remain_time",
+                "剩余时间",
+                "sensor",
+                unit="min",
+                device_class="duration",
+                cloud_key="remainTimeMM",
+            ),
+            HaierAttrSpec("child_lock", "童锁", "switch", writable=True, cloud_key="lockStatus"),
+        )
+        eff_cat = cat
+    elif cat == "fridge":
+        attrs = (
+            HaierAttrSpec(
+                "fridge_temp",
+                "冷藏目标温度",
+                "number",
+                unit="°C",
+                device_class="temperature",
+                min_value=1.0,
+                max_value=9.0,
+                step=1.0,
+                writable=True,
+                cloud_key="refrigeratorTemperature",
+                int_value=True,
+            ),
+            HaierAttrSpec(
+                "freezer_temp",
+                "冷冻目标温度",
+                "number",
+                unit="°C",
+                device_class="temperature",
+                min_value=-24.0,
+                max_value=-15.0,
+                step=1.0,
+                writable=True,
+                cloud_key="freezerTemperature",
+                int_value=True,
+            ),
+            HaierAttrSpec("quick_cool", "速冷", "switch", writable=True, cloud_key="quickCoolMode"),
+            HaierAttrSpec("quick_freeze", "速冻", "switch", writable=True, cloud_key="quickFreezeMode"),
+        )
+        eff_cat = cat
+    elif cat == "climate":
+        attrs = (
+            HaierAttrSpec("power", "电源开关", "switch", writable=True, cloud_key="onOffStatus"),
+            HaierAttrSpec(
+                "target_temp",
+                "目标温度",
+                "number",
+                unit="°C",
+                device_class="temperature",
+                min_value=16.0,
+                max_value=30.0,
+                step=1.0,
+                writable=True,
+                cloud_key="targetTemperature",
+                int_value=True,
+            ),
+            HaierAttrSpec(
+                "current_temp",
+                "室内温度",
+                "sensor",
+                unit="°C",
+                device_class="temperature",
+                cloud_key="indoorTemperature",
+            ),
+        )
+        eff_cat = cat
+    else:
+        attrs = (HaierAttrSpec("power", "电源开关", "switch", writable=True, cloud_key="onOffStatus"),)
+        eff_cat = cat or "washer"
+    resolved_title = title or _DEFAULT_TITLES.get(eff_cat, m or "海尔智能家电")
+    return HaierProfile(model=m, title=resolved_title, category=eff_cat, attrs=attrs)
 
 _SKIP_CLOUD_ATTRS = frozenset({"getAllProperty", "getAllAlarm"})
 _PROGRAM_SELECT_CLOUD_KEYS = frozenset(
@@ -335,6 +466,7 @@ def is_lhpa200_digital_model(
 def register_profile(profile: HaierProfile) -> HaierProfile:
     """Register *profile* in :data:`HAIER_PROFILES` for model lookup."""
     if profile.model and profile.model != LHPA200_PROFILE.model:
+        _FALLBACK_PROFILES.pop(profile.model, None)
         HAIER_PROFILES[profile.model] = profile
     return profile
 
@@ -458,7 +590,7 @@ def _detect_category(names: set[str], model: str, title: str) -> str:
         return "water_heater"
     if "targetTemperature" in names and "currentTemperature" in names and "heatingMode" in names:
         return "water_heater"
-    return "water_heater"
+    return infer_haier_category_from_model(model, title) or "water_heater"
 
 
 def _normalize_ac_mode_label(code: str, desc: str) -> str:
@@ -702,8 +834,18 @@ def profile_from_digital_model(
 
 
 def profile_for(model: str) -> HaierProfile:
-    """Return matching profile or default heat-pump water heater profile."""
-    return HAIER_PROFILES.get(model, LHPA200_PROFILE)
+    """Return registered digital-model profile, model-inferred baseline profile, or LHPA200 default."""
+    m = (model or "").strip()
+    if not m or m == LHPA200_PROFILE.model:
+        return LHPA200_PROFILE
+    registered = HAIER_PROFILES.get(m)
+    if registered is not None:
+        return registered
+    fb = _FALLBACK_PROFILES.get(m)
+    if fb is None:
+        fb = fallback_profile_for_model(m)
+        _FALLBACK_PROFILES[m] = fb
+    return fb
 
 
 def profile_descriptors(model: str) -> list[dict[str, Any]]:

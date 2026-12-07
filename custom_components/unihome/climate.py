@@ -269,9 +269,7 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             for m, mv in self._mode_map.items():
                 if _value_matches(mv, v):
                     return m
-        if self.has("on") and on_b is None:
-            return None
-        if not self._attr_hvac_modes:
+        if on_b is not True or not self._attr_hvac_modes:
             return None
         return next((m for m in self._attr_hvac_modes if m != HVACMode.OFF), None)
 

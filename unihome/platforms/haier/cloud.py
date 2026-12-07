@@ -524,6 +524,8 @@ class HaierCloudClient:
         if not isinstance(det, Mapping):
             return []
         blob = det.get(did) or det.get(did.lower())
+        if blob is None and len(det) == 1:
+            blob = next(iter(det.values()))
         if isinstance(blob, str):
             try:
                 parsed = json.loads(blob)
@@ -743,29 +745,11 @@ class HaierCloudWsSession:
         token, upd, _chg = await client.ensure_access_token(creds)
         cid = upd.client_id or f"unihome-{secrets.token_hex(8)}"
         self._client_id = cid
-        gw = await client.fetch_wss_gateway(upd)
-        import aiohttp
+        dm_fetched = False
 
-        ws_to_cls = getattr(aiohttp, "ClientWSTimeout", None)
-        ws_timeout = ws_to_cls(ws_close=15.0) if ws_to_cls is not None else 15.0
-        async with client._session.ws_connect(
-            f"{gw}/userag",
-            params={"token": token, "agClientId": cid},
-            timeout=ws_timeout,
-        ) as ws:
-            self._ws = ws
-            self._connected = True
-            await ws.send_str(
-                json.dumps(
-                    {
-                        "agClientId": cid,
-                        "topic": "BoundDevs",
-                        "content": {"devs": list(self._device_ids)},
-                    },
-                    separators=(",", ":"),
-                )
-            )
-            self._hb_task = asyncio.create_task(self._heartbeat_loop(ws, cid))
+        async def _sync_digital_models() -> None:
+            nonlocal dm_fetched
+            dm_fetched = True
             for did in self._device_ids:
                 with contextlib.suppress(Exception):
                     raw_attrs = await client.fetch_digital_model(upd, did)
@@ -775,11 +759,43 @@ class HaierCloudWsSession:
                     self._emit_raw_attrs(did, raw_attrs)
                     if self._on_online is not None and raw_attrs:
                         self._on_online(did, True)
-            async for msg in ws:
-                if msg.type == aiohttp.WSMsgType.TEXT:
-                    self._handle_text(msg.data)
-                elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
-                    break
+
+        try:
+            gw = await client.fetch_wss_gateway(upd)
+            import aiohttp
+
+            ws_to_cls = getattr(aiohttp, "ClientWSTimeout", None)
+            ws_timeout = ws_to_cls(ws_close=15.0) if ws_to_cls is not None else 15.0
+            async with client._session.ws_connect(
+                f"{gw}/userag",
+                params={"token": token, "agClientId": cid},
+                timeout=ws_timeout,
+            ) as ws:
+                self._ws = ws
+                self._connected = True
+                await ws.send_str(
+                    json.dumps(
+                        {
+                            "agClientId": cid,
+                            "topic": "BoundDevs",
+                            "content": {"devs": list(self._device_ids)},
+                        },
+                        separators=(",", ":"),
+                    )
+                )
+                self._hb_task = asyncio.create_task(self._heartbeat_loop(ws, cid))
+                await _sync_digital_models()
+                async for msg in ws:
+                    if msg.type == aiohttp.WSMsgType.TEXT:
+                        self._handle_text(msg.data)
+                    elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
+                        break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if not dm_fetched:
+                await _sync_digital_models()
+            raise
         return True
 
     async def _run(self) -> None:

@@ -1686,6 +1686,15 @@ class UniHomeRuntime:
             ):
                 self._refreshing.add(did)
                 self._spawn(self._initial_refresh(did))
+            else:
+                src = payload[2] if len(payload) > 2 else getattr(payload, "source", None)
+                if (
+                    sa.kind_str(src) in ("miio_lan", "central_mips", "gateway_root", "xiaomihub")
+                    and self.supervisor.reads.has_only_cloud_state(did)
+                ):
+                    self.supervisor.reads.last_read.pop(did, None)
+                    self.supervisor.reads.boot_read.pop(did, None)
+                    self.supervisor.reads.request([did], delay=0.1)
         self.supervisor.wake()
         self.hass.loop.call_soon(self._notify, did, "avail", None)
 

@@ -252,4 +252,8 @@ async def test_haier_self_heals_misdetected_lhpa200_washer_into_hub() -> None:
     assert info is not None
     assert ":washer:" in (info.urn or "")
     assert info.model != "LHPA200-1.0HU1"
-    assert persisted == [("haier_models", {did: info.model})]
+    assert ("haier_models", {did: info.model}) in persisted
+    assert any(
+        k == "haier_digital_model" and isinstance(v, dict) and v.get("model") == info.model
+        for k, v in persisted
+    )

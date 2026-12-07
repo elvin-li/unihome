@@ -506,6 +506,14 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
                         rt.applied_options["haier"] = dict(new_haier)
                     if callable(upd):
                         upd(entry, options={**existing_opts, "haier": new_haier})
+        elif key == "haier_digital_model" and isinstance(value, Mapping):
+            from ..ecosystems.haier_cloud import haier_manager
+
+            model = str(value.get("model") or "").strip()
+            title = str(value.get("title") or model).strip()
+            attrs = value.get("attrs") or ()
+            if model and attrs and hasattr(hass, "async_create_task"):
+                hass.async_create_task(haier_manager(hass, entry).async_save_digital_model(model, title, attrs))
 
     haier_getter = None
     haier_cloud_ctx = None

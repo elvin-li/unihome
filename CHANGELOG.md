@@ -5,6 +5,17 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.3] - 2026-12-07
+
+### Fixed
+- **Bath Heater Startup False-ON (`yeelink.bhf_light.v13`)**:
+  - Guarded `UniHomeClimate.hvac_mode` against falling back to an active `HVACMode` when `on` is absent and `mode` is still uninitialized (`None`), and made `safe_bool` return `None` for unrecognized status strings.
+  - Refreshed stale Wi-Fi cloud shadow cache rows (`updateTime > 60s`) via live `datasource=2` reads during `CloudApi.prop_get`.
+  - Allowed local direct transports (`miio_lan`, `central_mips`, `gateway_root`, `xiaomihub`) coming online right after a cloud bootstrap read to bypass `READ_MIN_GAP_S` once so authoritative LAN state immediately overwrites stale cloud state.
+- **Haier & Casarte Non-`LHPA200` Model Detection & Persistence (`C1 HD10LZ6CLU1`)**:
+  - Added model-family category inference (`infer_haier_category_from_model` / `fallback_profile_for_model`) so non-`LHPA200` models like Casarte washer-dryers (`C1 HD10LZ6CLU1`) immediately use a `washer` profile & URN at boot instead of defaulting to `LHPA200` water-heater entities.
+  - Persisted fetched cloud `digitalModel` schemas in `HaierAccountManager._store` and preloaded them before transport startup, while fetching `digitalModel` before WSS gateway assignment in `HaierCloudWsSession._connect_once`.
+
 ## [0.2.2] - 2026-12-07
 
 ### Added
