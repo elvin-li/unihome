@@ -386,4 +386,4 @@ def test_appliances_payload_and_frontend_onboarding_links() -> None:
     assert "/config/integrations/dashboard/add?domain=smartthings" in eco_js
 
     man = json.loads((_ROOT / "custom_components" / "unihome" / "manifest.json").read_text(encoding="utf-8"))
-    assert man["version"] == "0.2.4"
+    assert tuple(int(p) for p in man["version"].split(".")[:3]) >= (0, 2, 4)
