@@ -263,21 +263,48 @@
       "name": "Migrate & take over entities",
       "description": "Scan supported Xiaomi/Aqara integrations and hand over entity IDs and metadata to UniHome (dry run by default).",
       "fields": {
-        "sources": { "name": "Sources", "description": "Optional source domain list" },
-        "backup": { "name": "Create backup", "description": "Create SHA-256 backup before applying" },
-        "rename_entity_ids": { "name": "Preserve entity IDs", "description": "Rename UniHome entities to original entity_ids" },
-        "copy_metadata": { "name": "Copy metadata", "description": "Copy areas, labels, aliases, names, icons, and options" },
-        "disable_source_entities": { "name": "Disable source entities", "description": "Disable migrated source entities" },
-        "disable_source_entries": { "name": "Disable source config entries", "description": "Disable source integration config entries" },
-        "dry_run": { "name": "Dry run", "description": "Preview only (default)" },
-        "tag": { "name": "Backup tag", "description": "Optional label for the backup snapshot" }
+        "sources": {
+          "name": "Sources",
+          "description": "Optional source domain list"
+        },
+        "backup": {
+          "name": "Create backup",
+          "description": "Create SHA-256 backup before applying"
+        },
+        "rename_entity_ids": {
+          "name": "Preserve entity IDs",
+          "description": "Rename UniHome entities to original entity_ids"
+        },
+        "copy_metadata": {
+          "name": "Copy metadata",
+          "description": "Copy areas, labels, aliases, names, icons, and options"
+        },
+        "disable_source_entities": {
+          "name": "Disable source entities",
+          "description": "Disable migrated source entities"
+        },
+        "disable_source_entries": {
+          "name": "Disable source config entries",
+          "description": "Disable source integration config entries"
+        },
+        "dry_run": {
+          "name": "Dry run",
+          "description": "Preview only (default)"
+        },
+        "tag": {
+          "name": "Backup tag",
+          "description": "Optional label for the backup snapshot"
+        }
       }
     },
     "migrate_restore": {
       "name": "Restore migration backup",
       "description": "Verify SHA-256 checksum and losslessly restore a migration snapshot.",
       "fields": {
-        "backup_id": { "name": "Backup ID", "description": "Identifier of the stored migration snapshot" }
+        "backup_id": {
+          "name": "Backup ID",
+          "description": "Identifier of the stored migration snapshot"
+        }
       }
     },
     "ai_command": {
@@ -334,6 +361,10 @@
     "cert_renewal_failed": {
       "title": "Central hub certificate could not be renewed",
       "description": "UniHome could not renew its client certificate for the Xiaomi central hub ({error}). The hub will refuse the connection once the current certificate runs out. Make sure the Xiaomi login is valid; this message goes away by itself after a successful renewal."
+    },
+    "esphome_ble_conflict": {
+      "title": "ESPHome Bluetooth proxy subscription conflict",
+      "description": "ESPHome proxy node(s) ({proxies}) did not confirm BLE advertisement subscription. ESPHome bluetooth_proxy allows only one active advertisement subscriber per node. Disconnect overlapping integrations or rely on UniHome's shared ESPHome bridge, then reload."
     }
   },
   "system_health": {
@@ -346,7 +377,7 @@
       "devices_online": "Devices online",
       "entities": "Entities"
     }
-   },
+  },
   "entity": {
     "sensor": {
       "sgcc_balance": {

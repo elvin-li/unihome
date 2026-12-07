@@ -158,7 +158,7 @@ class PathStats:
                 return v
             if n == 2:
                 a, b = lat[0], lat[1]
-                s = self._sorted = [a, b] if a <= b else [b, a]
+                s = self._sorted = [b, a] if b < a else [a, b]
                 return s[0] if q <= 50.0 else s[1]
             s = self._sorted = sorted(lat)
         return _ranked(s, q)
@@ -180,7 +180,7 @@ class PathStats:
                 return v
             if n == 2:
                 a, b = lat[0], lat[1]
-                s = self._sorted = [a, b] if a <= b else [b, a]
+                s = self._sorted = [b, a] if b < a else [a, b]
                 return s[0]
             s = self._sorted = sorted(lat)
         return s[(len(s) - 1) >> 1]
@@ -198,7 +198,7 @@ class PathStats:
                 return v
             if n == 2:
                 a, b = lat[0], lat[1]
-                s = self._sorted = [a, b] if a <= b else [b, a]
+                s = self._sorted = [b, a] if b < a else [a, b]
                 return s[1]
             s = self._sorted = sorted(lat)
         ns = len(s)
@@ -219,7 +219,7 @@ class PathStats:
                 return v
             if n == 2:
                 a, b = lat[0], lat[1]
-                s = self._sorted = [a, b] if a <= b else [b, a]
+                s = self._sorted = [b, a] if b < a else [a, b]
                 return s[1]
             s = self._sorted = sorted(lat)
         ns = len(s)
@@ -237,7 +237,7 @@ class PathStats:
             return fast[0]
         if n == 2:
             a, b = fast[0], fast[1]
-            return a if a <= b else b
+            return b if b < a else a
         return sorted(fast)[(n - 1) >> 1]
 
     def decayed_ewma(self) -> float | None:

@@ -49,3 +49,6 @@ def ensure_core_importable() -> bool:
         importlib.invalidate_caches()
         return True
     return False
+
+
+ensure_core_importable()

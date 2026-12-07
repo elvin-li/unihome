@@ -480,6 +480,32 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
                 rt.applied_options["haier_locks"] = dict(merged_locks)
             if callable(upd):
                 upd(entry, options={**existing_opts, "haier_locks": merged_locks})
+        elif key == "haier_models" and isinstance(value, Mapping):
+            existing_opts = dict(getattr(entry, "options", None) or {})
+            raw_haier = existing_opts.get("haier")
+            if isinstance(raw_haier, Mapping) and isinstance(raw_haier.get("devices"), list):
+                norm_models = {
+                    str(k).removeprefix("haier:").replace(":", "").replace("-", "").strip().upper(): str(v).strip()
+                    for k, v in value.items()
+                    if v
+                }
+                new_devs = []
+                changed_any = False
+                for item in raw_haier["devices"]:
+                    if not isinstance(item, Mapping):
+                        continue
+                    d_copy = dict(item)
+                    mac_k = str(d_copy.get("mac") or "").replace(":", "").replace("-", "").strip().upper()
+                    if mac_k in norm_models and d_copy.get("model") != norm_models[mac_k]:
+                        d_copy["model"] = norm_models[mac_k]
+                        changed_any = True
+                    new_devs.append(d_copy)
+                if changed_any:
+                    new_haier = {**dict(raw_haier), "devices": new_devs}
+                    if rt is not None and isinstance(getattr(rt, "applied_options", None), dict):
+                        rt.applied_options["haier"] = dict(new_haier)
+                    if callable(upd):
+                        upd(entry, options={**existing_opts, "haier": new_haier})
 
     haier_getter = None
     haier_cloud_ctx = None

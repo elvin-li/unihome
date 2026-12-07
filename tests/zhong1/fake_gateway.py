@@ -23,10 +23,15 @@ class FakeUnit:
     error: int = 0
     swing: int = 0
     online: int = 1
+    fault_code: str = ""
 
     def record(self) -> bytes:
         return bytes((self.outdoor, self.indoor, self.on, self.target, self.mode, self.fan,
                       self.room, self.error, self.swing, 0))
+
+    def fault_record(self) -> bytes:
+        raw = self.fault_code.encode("ascii", errors="replace")[:8].ljust(8, b"\x00")
+        return bytes((self.outdoor, self.indoor)) + raw
 
 
 def status_frame(gw: int, control: int, units: list[FakeUnit]) -> bytes:
@@ -36,6 +41,10 @@ def status_frame(gw: int, control: int, units: list[FakeUnit]) -> bytes:
 def bus_frame(gw: int, units: list[FakeUnit]) -> bytes:
     return P.build(gw, P.FN_STATUS, P.ST_BUS, len(units),
                    b"".join(bytes((u.outdoor, u.indoor, u.online)) for u in units))
+
+
+def fault_frame(gw: int, units: list[FakeUnit]) -> bytes:
+    return P.build(gw, P.FN_STATUS, P.ST_FAULT, len(units), b"".join(u.fault_record() for u in units))
 
 
 class FakeGateway:
@@ -118,6 +127,8 @@ class FakeGateway:
         if fn == P.FN_STATUS:
             if ctl == P.ST_BUS and self.answer_bus and self.answer_queries:
                 writer.write(bus_frame(gw, units))
+            elif ctl == P.ST_FAULT and self.answer_queries:
+                writer.write(fault_frame(gw, [u for u in units if u.error]))
             elif ctl == P.ST_ALL and self.answer_queries:
                 writer.write(status_frame(gw, P.ST_ALL, units))
             elif ctl == P.ST_ONE and self.answer_queries:
@@ -216,6 +227,8 @@ class FakeUdpGateway:
         if fn == P.FN_STATUS:
             if ctl == P.ST_BUS and self.answer_bus and self.answer_queries:
                 tr.sendto(bus_frame(self.gw, units), addr)
+            elif ctl == P.ST_FAULT and self.answer_queries:
+                tr.sendto(fault_frame(self.gw, [u for u in units if u.error]), addr)
             elif ctl == P.ST_ALL and self.answer_queries:
                 tr.sendto(status_frame(self.gw, P.ST_ALL, units), addr)
             elif ctl == P.ST_ONE and self.answer_queries:

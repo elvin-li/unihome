@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import logging
 import re
@@ -17,6 +18,7 @@ from homeassistant.helpers.entity import Entity
 from . import _util
 from .const import DOMAIN, PLATFORMS
 from .core.stack_adapter import kind_str
+from unihome.core.customizes.names import clean_spec_label
 
 if TYPE_CHECKING:
     from .runtime import UniHomeRuntime
@@ -230,30 +232,14 @@ def _normalize_split_names(info: Any) -> dict[int, str]:
 _ORPHAN_SUFFIX_RE = re.compile(
     r"(?:switch|select|number|sensor|binary_sensor|text|time)_(\d+)_(\d+)"
 )
-_GEEK_PAREN_RE = re.compile(r"\s*[（(][^（）()]*[极極]客版[^（）()]*[）)]")
-_BYTE_NOTE_RE = re.compile(
-    r"(?:\s*[（(][^）)]*字节\s*[\[［]\s*\d+[\]］][^）)]*[）)]"
-    r"|(?:\s*[,，;；]\s*|\s+)字节\s*[\[［]\s*\d+[\]］].*$)"
-)
-_ENUM_PAREN_RE = re.compile(r"\s*[（(]\s*0\s*[:：]\s*\S+\s+\d+(?:[-~]\d+)?[^（）()]*[）)]")
-_ENUM_DUMP_RE = re.compile(
-    r"(?:\s*[,，;；]\s*|\s+)0\s*[:：]\s*\S+(?:\s+\d+(?:[-~]\d+)?\s*[:：]?.*)+$"
-)
 
 
 def _sanitize_entity_name(name: str | None) -> str | None:
-    """Strip verbose MIoT engineering notes (geek-mode tags, byte offsets, enum tables)."""
+    """Delegate MIoT engineering-note cleanup to shared core label sanitizer."""
     if not isinstance(name, str) or not name:
         return name
-    s = name.strip()
-    if not s:
-        return name
-    cleaned = _GEEK_PAREN_RE.sub("", s)
-    cleaned = _BYTE_NOTE_RE.sub("", cleaned)
-    cleaned = _ENUM_PAREN_RE.sub("", cleaned)
-    cleaned = _ENUM_DUMP_RE.sub("", cleaned)
-    cleaned = cleaned.strip(" \t\r\n,，;；")
-    return cleaned or s
+    cleaned = clean_spec_label(name)
+    return cleaned or name.strip() or name
 
 
 def _sanitize_desc_names(descs: list[Any]) -> list[Any]:
@@ -1181,6 +1167,21 @@ class EntityManager:
         done = self._built.get(did)
         if inputs is not None and done is not None and self._same_inputs(done, inputs):
             return 0       # a second call for the same device (device event plus add_all): nothing new
+        urn_shifted = (
+            did.startswith("haier:")
+            and inputs is not None
+            and done is not None
+            and getattr(done[0], "urn", None) != getattr(inputs[0], "urn", None)
+        )
+        if urn_shifted:
+            for old_ent in self.forget(did):
+                rem = getattr(old_ent, "async_remove", None)
+                if callable(rem):
+                    with contextlib.suppress(Exception):
+                        await rem(force_remove=True)
+            refreshed = getattr(self.rt, "_refreshed", None)
+            if isinstance(refreshed, set):
+                refreshed.discard(did)
         try:
             descs = await self._descriptions(did)
         except Exception:
@@ -1252,6 +1253,9 @@ class EntityManager:
                             or str(getattr(reg_e, "entity_id", "")).split(".", 1)[0]
                         )
                         if (ruid, reg_domain) in valid_pairs:
+                            continue
+                        if urn_shifted or did.startswith("haier:"):
+                            ent_reg.async_remove(reg_e.entity_id)
                             continue
                         suffix = ruid[len(prefix):]
                         m = _ORPHAN_SUFFIX_RE.fullmatch(suffix)

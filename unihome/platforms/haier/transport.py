@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable, Mapping
 import contextlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import inspect
 import logging
 import time
@@ -23,6 +23,7 @@ from .profiles import (
     HaierProfile,
     decode_cloud_value,
     encode_cloud_value,
+    is_lhpa200_digital_model,
     profile_for,
     profile_from_digital_model,
     profile_spec_doc,
@@ -744,17 +745,38 @@ class HaierLanTransport(Transport):
         dev = self._dev_for_cloud_id(cloud_did)
         if dev is None or not raw_attrs:
             return
-        if dev.cfg.model in HAIER_PROFILES:
-            return
         if not any("valueRange" in a or "desc" in a for a in raw_attrs if isinstance(a, Mapping)):
             return
+        healed_model = False
+        if dev.cfg.model in HAIER_PROFILES:
+            if dev.cfg.model == "LHPA200-1.0HU1" and not is_lhpa200_digital_model(
+                raw_attrs, dev.info.name or ""
+            ):
+                clean_id = _clean_haier_id(cloud_did)
+                dev.cfg.model = f"haier-{clean_id[-6:].lower()}" if clean_id else "haier-appliance"
+                healed_model = True
+            else:
+                return
         prof = profile_from_digital_model(dev.cfg.model, dev.info.name or dev.cfg.model, raw_attrs)
         register_profile(prof)
         self._profiles[dev.info.did] = prof
-        urn_changed = dev.info.urn != prof.urn
-        dev.info.urn = prof.urn
+        if dev.session is not None:
+            dev.session.model = dev.cfg.model
+            dev.session.category = prof.category
+        if prof.category != "water_heater":
+            for stale_k in ("tank_temp", "coil_temp", "dual_heater", "defrost", "heating", "odd_hot_water"):
+                dev.attrs.pop(stale_k, None)
+                dev.pending.pop(stale_k, None)
+        changed = dev.info.urn != prof.urn or dev.info.model != dev.cfg.model
+        dev.info = replace(dev.info, model=dev.cfg.model, urn=prof.urn)
         _prime_spec(self._spec_loader, prof)
-        if urn_changed:
+        if healed_model and callable(self._persist):
+            res = self._persist("haier_models", {dev.info.did: dev.cfg.model})
+            if inspect.isawaitable(res):
+                task = asyncio.create_task(res)
+                self._bg_tasks.add(task)
+                task.add_done_callback(self._on_bg_task_done)
+        if changed:
             self.bus.publish(DEVICES, DevicesEvent(self.kind, [dev.info], origin=self))
 
     def _on_cloud_attrs(self, cloud_did: str, raw_attrs: Mapping[str, Any]) -> None:
@@ -784,6 +806,11 @@ class HaierLanTransport(Transport):
                 val = decode_cloud_value(spec, raw_val)
                 if val is not None:
                     mapped[spec.key] = val
+        if "targetTemperature" in raw_attrs and "scourTargetTemp" not in raw_attrs:
+            for scour_spec in by_cloud.get("scourTargetTemp") or ():
+                scour_val = decode_cloud_value(scour_spec, raw_attrs["targetTemperature"])
+                if scour_val is not None:
+                    mapped.setdefault(scour_spec.key, scour_val)
         if mapped:
             self._apply_attr_updates(dev, mapped, now=now)
 
@@ -1046,6 +1073,24 @@ class HaierLanTransport(Transport):
     ) -> PropValue:
         if not spec.cloud_key or self._cloud_ws is None or not self._cloud_ws.connected:
             raise TransportError("haier cloud session not connected for digital-model control")
+        if spec.cloud_key == "heatingMode" and (
+            dev.attrs.get("on_off_status") is False or dev.attrs.get("power") is False
+        ):
+            on_ok = await self._cloud_ws.send_command(cloud_id, {"onOffStatus": True})
+            if on_ok:
+                prof_attrs = self._profile_for_dev(dev).attrs
+                for idx, attr_spec in enumerate(prof_attrs, 1):
+                    if attr_spec.key in ("on_off_status", "power"):
+                        dev.attrs[attr_spec.key] = True
+                        self.bus.publish(
+                            PROP,
+                            PropValue(
+                                key=PropKey(dev.info.did, 2, idx),
+                                value=True,
+                                code=0,
+                                source=self.kind,
+                            ),
+                        )
         ok = await self._cloud_ws.send_command(
             cloud_id, {spec.cloud_key: encode_cloud_value(spec, norm_val)}
         )

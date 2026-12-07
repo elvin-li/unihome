@@ -555,8 +555,10 @@ function cleanEntName(e, isZh, devName) {
   if (devName) raw = stripDevPrefix(raw, devName);
   if (!isZh) return raw;
   raw = raw.replace(/^[A-Z]\d+\.\s+/, "");
-  const mBit = raw.match(/^(.{2,24}?)\s*[（(](?:bitmask|位掩码|0\s*[:：]|default|默认)[^）)]*[）)]$/i);
+  const mBit = raw.match(/^(.{2,24}?)\s*[（(](?:bitmask|位掩码|极客版|geek\b|0\s*[:：]|default\b|默认|bit\s*\d+|byte\s*\[?\d+|字节\s*\[?\d+)[^）)]*[）)]/i);
   if (mBit) raw = mBit[1].trim();
+  const stripped = raw.replace(/\s+(?:字节\s*\[\d+\]|byte\s*\[\d+\]|bit\s*\d+\s*[-:：]|\d+\s*[:：]\S+\s+\d+\s*[:：]).*$/i, "").trim();
+  if (stripped) raw = stripped;
   const low = raw.toLowerCase();
   if (ENT_ZH[low]) return ENT_ZH[low];
   if (/^yeelight-scene\b/i.test(raw)) return raw.replace(/^yeelight-scene\b/i, "Yeelight 场景");
@@ -711,7 +713,7 @@ const RGB_SWATCHES = [
 export const STYLES = `
 .dlg-scrim{position:fixed;inset:0;z-index:9998;background:light-dark(rgba(15,23,42,.38),rgba(2,6,23,.68));touch-action:none}
 .dlg-scrim[hidden]{display:none !important}
-dialog.dev-dlg{padding:0;border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:24px;background:#f4f6f9;background:var(--primary-background-color,var(--uh-s0,#f4f6f9));color:#1a202c;color:var(--primary-text-color,var(--uh-pt,#1a202c));width:min(94vw,544px);max-width:544px;max-height:min(90dvh,860px);box-shadow:0 8px 24px rgba(15,23,42,.14);margin:auto;overflow:hidden}
+dialog.dev-dlg{padding:0;border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:24px;background:#f4f6f9;background:var(--primary-background-color,var(--uh-s0,#f4f6f9));color:#1a202c;color:var(--primary-text-color,var(--uh-pt,#1a202c));width:min(94vw,544px);max-width:544px;max-height:min(90dvh,860px);box-shadow:0 8px 24px rgba(15,23,42,.14);margin:auto;overflow:hidden;overscroll-behavior:contain}
 dialog.dev-dlg[open]{display:flex;flex-direction:column;opacity:1;transform:none;animation:uhDlgIn .18s cubic-bezier(.22,1,.36,1)}
 dialog.dev-dlg[open]:not(:modal){position:fixed;inset:0;z-index:9999;margin:auto}
 dialog.dev-dlg.ios-sheet[open]{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:9999;width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:0;border-radius:24px 24px 0 0;border-bottom:0;box-shadow:none;display:flex !important;flex-direction:column !important;opacity:1 !important;transform:none !important;animation:none !important;visibility:visible !important;-webkit-transform:translateZ(0)}
@@ -1134,7 +1136,7 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
 }
 
 const WH_KPI_KEYS = ["odd_hot_water", "hot_water", "water_level", "power", "energy", "pm25", "tds_out", "battery", "remaining_time", "fault"];
-const HERO_KPI_KEYS = ["power", "energy", "temperature", "humidity", "pm25", "carbon_dioxide", "volatile_organic_compounds", "illuminance", "battery", "water_level", "tds", "filter"];
+const HERO_KPI_KEYS = ["power", "energy", "temperature", "humidity", "pm25", "carbon_dioxide", "volatile_organic_compounds", "illuminance", "battery", "water_level", "tds", "filter", "remaining_time", "left_time"];
 
 function heroKpiRank(se, val, plat) {
   const txt = `${se.device_class || ""} ${se.key || ""} ${se.name || ""}`.toLowerCase();
@@ -1177,6 +1179,33 @@ function buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, hasHeroCtl, plat)
   return pills ? `<div class="mi-metric-strip">${pills}</div>` : "";
 }
 
+function renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh) {
+  const evEnt = sensEnts.find((se) => !se.disabled && (se.platform === "event" || isIsoTimestamp(entState(panel, se).state))) || null;
+  const motionEnt = sensEnts.find((se) => !se.disabled && se.platform === "binary_sensor") || null;
+  const batEnt = sensEnts.concat(diagEnts).find((se) => !se.disabled && se.device_class === "battery") || null;
+  const evSt = evEnt ? entState(panel, evEnt) : null;
+  const evRaw = evSt && hasValState(evSt.state) ? evSt.state : "";
+  const evTime = evRaw ? (fmtEventTime(evRaw, isZh) || fmtState(evRaw, isZh)) : "";
+  const evType = evSt?.attributes?.event_type ? fmtEventType(evSt.attributes.event_type, isZh) : "";
+  const mSt = motionEnt ? entState(panel, motionEnt) : null;
+  const batVal = batEnt ? entState(panel, batEnt).state : null;
+  const bigTxt = evTime
+    ? [evType || cleanEntName(evEnt, isZh, dev.name), evTime].filter(Boolean).join(" · ")
+    : (mSt && hasValState(mSt.state) ? fmtState(mSt.state, isZh) : (dev.online ? (isZh ? "待机守卫" : "Standby") : s.offline));
+  const subParts = [];
+  if (evEnt && !evType) subParts.push(cleanEntName(evEnt, isZh, dev.name));
+  if (batVal != null && hasValState(batVal) && !isNaN(Number(batVal))) subParts.push(`${s.battery || (isZh ? "电量" : "Battery")} ${batVal}%`);
+  if (dev.protocol) subParts.push(connLabel(dev.protocol, isZh));
+  const stripHtml = buildHeroStrip(dev, sensEnts.filter((se) => se !== evEnt), panel, esc, icon, isZh, true, "camera");
+  return `<section class="mi-stage ${dev.online ? "lit" : ""}">
+    <div class="mi-stage-top">
+      <div class="mi-lamp-orb ${dev.online ? "on" : ""}">${icon("camera-outline", 32)}</div>
+      <div class="mi-stage-kpi"><div class="big">${esc(bigTxt)}</div><div class="sub">${esc(subParts.filter(Boolean).join(" · "))}</div></div>
+    </div>
+    ${stripHtml}
+  </section>`;
+}
+
 function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts = [], draft = {}, deviceIcon = null) {
   const isZh = isZhLang(lang);
   const eid = prim ? (prim.entity_id || "") : "";
@@ -1184,7 +1213,8 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
   const a = st.attributes || {};
   const stripHtml = buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, Boolean(prim), prim?.platform);
 
-  if (!prim) return "";
+  if (!prim) return /cateye|doorbell/i.test(dev.model || "") ? renderCateyeHero(dev, sensEnts, [], panel, s, esc, icon, isZh) : "";
+  if (prim.platform !== "camera" && /cateye|doorbell/i.test(dev.model || "")) return renderCateyeHero(dev, sensEnts, [], panel, s, esc, icon, isZh);
 
   if (prim.platform === "light") {
     const on = st.state === "on";
@@ -1576,15 +1606,17 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   const d = draft || {};
   const ents = dev.entities || [];
   const cfgEnts = ents.filter((e) => e.entity_category === "config");
-  const rawSens = ents.filter((e) => e.entity_category !== "config" && e.entity_category !== "diagnostic" && ["sensor", "binary_sensor", "event"].includes(e.platform));
+  const isRouterDev = /\.router\.|minet/i.test(dev.model || "");
+  const isRouterKpi = (e) => isRouterDev && e.platform === "sensor" && /连接设备|下载|上传|connected|download|upload/i.test(`${e.key || ""} ${e.name || ""}`);
+  const rawSens = ents.filter((e) => e.entity_category !== "config" && (e.entity_category !== "diagnostic" || isRouterKpi(e)) && ["sensor", "binary_sensor", "event"].includes(e.platform));
   const sensEnts = [], diagNoise = [];
   for (const e of rawSens) {
     const ss = entState(panel, e);
     const rawVal = hasValState(ss.state) ? ss.state : e.cur_val;
-    if (isDiagNoiseEnt(e, rawVal)) diagNoise.push(e);
+    if (!isRouterKpi(e) && isDiagNoiseEnt(e, rawVal)) diagNoise.push(e);
     else sensEnts.push(e);
   }
-  const diagEnts = ents.filter((e) => e.entity_category === "diagnostic").concat(diagNoise);
+  const diagEnts = ents.filter((e) => e.entity_category === "diagnostic" && !isRouterKpi(e)).concat(diagNoise);
   const ctlEnts = ents.filter((e) => e.entity_category !== "config" && e.entity_category !== "diagnostic" && !["sensor", "binary_sensor", "event"].includes(e.platform));
   const isSpeaker = /wifispeaker|speaker|soundbox/i.test(dev.model || "") || ctlEnts.some((e) => e.platform === "media_player");
   const dispCount = ents.filter((e) => e.display).length;
@@ -1765,8 +1797,16 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       </div>`;
       }
       const isFan = /fan|wind|风速|风量|风档/i.test(`${e.key || ""} ${e.name || ""}`);
-      const val = isFan ? fmtFanMode(rawVal, isZh) : fmtState(rawVal, isZh);
-      const unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
+      let val = isFan ? fmtFanMode(rawVal, isZh) : fmtState(rawVal, isZh);
+      let unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
+      if (unit === "B/s" && hasValState(rawVal) && !isNaN(Number(rawVal)) && Number(rawVal) >= 1024) {
+        const n = Number(rawVal);
+        const mb = n >= 1048576;
+        val = (n / (mb ? 1048576 : 1024)).toFixed(1);
+        unit = mb ? "MB/s" : "KB/s";
+      } else if (isZh && isRouterDev && !unit && hasValState(rawVal) && /连接设备/.test(e.name || "")) {
+        unit = "台";
+      }
       return `<div class="bento-tile">
         <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
         <div class="bento-val">${esc(val)}${unit ? ` <small class="muted" style="font-size:13px;font-weight:500">${esc(unit)}</small>` : ""}</div>
@@ -1791,6 +1831,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       }
       return `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon(entIcon(e), 16)}</div><div class="ios-info"><b title="${esc(e.name)}">${esc(cleanEntName(e, isZh, dev.name))}</b></div>${rightVal}${e.disabled && e.entity_id ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="enable_ent" data-eid="${esc(e.entity_id)}">${esc(s.enable_ent)}</button>` : ""}${haInfoBtn(e, esc, icon, s)}</div></div>`;
     };
+    const cateyeHero = !hasControls && /cateye|doorbell/i.test(dev.model || "") ? renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh) : "";
     const sensGrid = sensActive.length ? `<div class="bento-grid">${sensActive.map(tileHtml).join("")}</div>` : "";
     const diagGroup = diagActive.length ? `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.diag_title)}</div>${diagActive.map(diagRow).join("")}</div>` : "";
     const disSensList = [...sensDisabled, ...diagDisabled];
@@ -1798,7 +1839,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     const quickActs = !hasControls
       ? `<div class="acts" style="margin-top:12px">${cfgEnts.length + dispCount > 0 ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="settings">${icon("cog-outline", 14)}${esc(s.tab_settings)} (${cfgEnts.length + dispCount})</button>` : ""}<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="link">${icon("home-import-outline", 14)}${esc(s.general_title)}</button></div>`
       : "";
-    activeBody = sensGrid || diagGroup || sensFold ? `${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
+    activeBody = cateyeHero || sensGrid || diagGroup || sensFold ? `${cateyeHero}${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
   } else {
     const roomsList = (panel && panel._s && panel._s.rooms) || [];
     const genGroup = `<div class="ios-group"><div class="ios-hd">${icon("home-import-outline", 15)}${esc(s.general_title)}</div>

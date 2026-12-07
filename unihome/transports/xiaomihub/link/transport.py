@@ -252,13 +252,9 @@ class LinkedXiaomiHubTransport(Transport):
             self._client = None
             if self._stopping:
                 return
-            if isinstance(reason, LinkError) and str(reason):
-                detail = str(reason)
-            elif reason is not None:
-                detail = type(reason).__name__
-            else:
-                detail = "closed"
-            self._note_error(f"link lost: {detail}")
+            if reason is not None:
+                detail = str(reason) if isinstance(reason, LinkError) and str(reason) else type(reason).__name__
+                self._note_error(f"link lost: {detail}")
             self._link_lost()
             await asyncio.sleep(after_session(backoff, time.monotonic() - connected_at, stable_s=stable_s,
                                               settle_s=lc.reconnect_min_s))

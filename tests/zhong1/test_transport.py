@@ -381,3 +381,27 @@ async def test_udp_silence_reconnects_and_stop_leaves_no_tasks() -> None:
         await fake.stop()
     left = {x for x in asyncio.all_tasks() if not x.done()} - before
     assert left == set()
+
+
+async def test_fault_query_and_concurrent_identical_ack_fifo(gw: FakeGateway) -> None:
+    t, _bus, rec = await started(gw)
+    try:
+        gw.units[(1, 1)].fault_code = "J5"
+        await gw.push_unit((1, 1), error=12)
+        await until(lambda: t._units[(1, 1)].fault_text == "J5")
+        assert t._units[(1, 1)].info.extra.get("fault_code") == "J5"
+        assert t.snapshot()["unit_faults"] == {"1-1": "J5"}
+        assert rec.last(DID11, C.FAULT) == 12
+
+        await gw.push_unit((1, 1), error=0)
+        await until(lambda: t._units[(1, 1)].fault_text is None)
+        assert "fault_code" not in t._units[(1, 1)].info.extra
+
+        # Concurrent identical writes reuse FIFO ack queue cleanly
+        res1, res2 = await asyncio.gather(
+            t.client.send_command(P.FN_POWER, 1, 1, 2),
+            t.client.send_command(P.FN_POWER, 1, 1, 2),
+        )
+        assert res1 >= 0.0 and res2 >= 0.0
+    finally:
+        await t.stop()

@@ -256,7 +256,10 @@ def _dec(buf: memoryview, pos: int, depth: int) -> tuple[Any, int]:
         return True, pos
     if tag == T_INT:
         n, pos = dec_uvarint(buf, pos)
-        return _unzz(n), pos
+        v = _unzz(n)
+        if not (-(1 << 63) <= v < (1 << 63)):
+            raise CodecError("int out of 64-bit range")
+        return v, pos
     if tag == T_FLOAT:
         if pos + 8 > len(buf):
             raise CodecError("truncated float")

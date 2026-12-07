@@ -44,6 +44,7 @@ def _resolve_rule_target(
 ) -> tuple[int, str, str, bool]:
     is_grp = meshmod.is_group_address(dev.pri_address)
     is_curtain = dev.category in ("curtain", "cover")
+    is_climate = dev.category == "climate"
     rule = dev.learned_rules.get((siid, piid))
     notify = rule.notify.upper() if rule is not None else "C5"
     fmt = rule.fmt if rule is not None else dev.formats.get((siid, piid), "")
@@ -53,6 +54,8 @@ def _resolve_rule_target(
         notify, idx = "C5", 0
         if not fmt:
             fmt = "uint8"
+    elif is_climate:
+        notify, idx = "C5", 0
     elif rule is None and dev.proto in ("auto", "sig"):
         if dev.category in ("switch", "plug") and piid == 1 and 2 <= siid < 2 + max(1, dev.ele_num):
             notify, idx = "8204", 0 if is_grp else (siid - 2)
@@ -155,6 +158,8 @@ class EspHomeMeshTransport(Transport):
             on_gatt_disconnected=self._on_gatt_disconnected,
         )
         self.mesh_pool = self.pool
+        if self.state.proxy_health_seeds:
+            self.pool.import_health_seeds(self.state.proxy_health_seeds)
         if proxies:
             self.pool.set_proxies(proxies)
         self._esphome_manager = esphome_manager
@@ -241,6 +246,8 @@ class EspHomeMeshTransport(Transport):
         return "passive"
 
     async def start(self) -> None:
+        if self.state.proxy_health_seeds:
+            self.pool.import_health_seeds(self.state.proxy_health_seeds)
         if self.state.keys_ready:
             self.state.ensure_rpl_isolation()
             self.state.apply_startup_stride()
@@ -263,6 +270,11 @@ class EspHomeMeshTransport(Transport):
                 self._mgr_detach()
             self._mgr_detach = None
         await self.pool.stop()
+        seeds = self.pool.export_health_seeds()
+        if seeds:
+            self.state.proxy_health_seeds = seeds
+            if self.state.path is not None:
+                self.state.save()
         self.health.connected = False
         self.health.state = "idle"
         for d in self.state.devices.values():
@@ -361,6 +373,8 @@ class EspHomeMeshTransport(Transport):
         onoff: bool | None = None,
         brightness_pct: int | None = None,
         color_temp_k: int | None = None,
+        rgb_u32: int | None = None,
+        color_piid: int | None = None,
     ) -> list[bytes]:
         """Build unacknowledged AppKey-encrypted Mesh Network PDUs for a group address (``0xC000..0xFEFF``)."""
         if self.decoder is None or not self.state.keys_ready or not meshmod.is_group_address(group_addr):
@@ -387,6 +401,19 @@ class EspHomeMeshTransport(Transport):
             kelvin = max(800, min(20000, int(color_temp_k)))
             access = meshmod.OP_CTL_TEMP_SET_UNACK + _ST_HhB_LE.pack(kelvin, 0, self.state.next_tid())
             pdus.extend(self._build_pdus(group_addr, access))
+        if rgb_u32 is not None and not isinstance(rgb_u32, bool):
+            used_explicit = True
+            try:
+                rgb_val = int(rgb_u32)
+            except (TypeError, ValueError):
+                rgb_val = -1
+            if 0 <= rgb_val <= 0xFFFFFF:
+                c_piid = int(color_piid or 4)
+                encoded = meshmod.encode_miot_value("uint32", rgb_val)
+                access = meshmod.encode_miot_set(
+                    int(siid), c_piid, encoded, ack=False, tid=self.state.next_tid()
+                )
+                pdus.extend(self._build_pdus(group_addr, access))
         miot_items: list[tuple[int, int, Any]] = []
         if props is not None:
             used_explicit = True

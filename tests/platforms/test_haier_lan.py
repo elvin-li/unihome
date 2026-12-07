@@ -143,3 +143,113 @@ def test_ecosystems_payload_redacts_haier_key() -> None:
     )
     assert payload["haier_lan"][0]["has_key"] is True
     assert "secret-aes-key" not in str(payload)
+
+
+@pytest.mark.asyncio
+async def test_haier_v140_product_code_running_mode_and_electric_water_heater() -> None:
+    from unihome.core.entities import Platform, build_entities
+    from unihome.core.spec import parse_spec
+    from unihome.platforms.haier.profiles import decode_cloud_value, profile_from_digital_model, profile_spec_doc
+    from unihome.platforms.haier.uss import _is_lhpa200_target, encode_lhpa200_command
+
+    assert _is_lhpa200_target("gk0gxp009") is True
+    frame = encode_lhpa200_command("running_mode", "eco")
+    assert b"\x5d\x04\x00\x00" in frame
+
+    # Electric storage water heater: targetTemperature readonly + scourTargetTemp writable + heatingMode with "0"
+    raw_dm = [
+        {"name": "onOffStatus", "desc": "开关", "readable": True, "writable": True, "valueRange": {"type": "LIST", "dataList": [{"data": "true"}, {"data": "false"}]}},
+        {"name": "targetTemperature", "desc": "目标温度", "readable": True, "writable": False, "valueRange": {"type": "STEP", "dataStep": {"minValue": 35, "maxValue": 75, "step": 1, "dataType": "int"}}},
+        {"name": "currentTemperature", "desc": "当前水温", "readable": True, "writable": False, "valueRange": {"type": "STEP", "dataStep": {"minValue": 0, "maxValue": 99, "step": 1, "dataType": "int"}}},
+        {"name": "scourTargetTemp", "desc": "洗浴温度", "readable": True, "writable": True, "valueRange": {"type": "STEP", "dataStep": {"minValue": 35, "maxValue": 75, "step": 1, "dataType": "int"}}},
+        {"name": "heatingMode", "desc": "加热模式", "readable": True, "writable": True, "valueRange": {"type": "LIST", "dataList": [{"data": "0", "desc": "未设置"}, {"data": "1", "desc": "半胆加热"}, {"data": "2", "desc": "整胆加热"}]}},
+    ]
+    prof = profile_from_digital_model("EC60-EWH", "储水式电热水器", raw_dm)
+    hm = next(a for a in prof.attrs if a.key == "heating_mode")
+    assert hm.options == ("半胆加热", "整胆加热")
+    assert decode_cloud_value(hm, "0") == "整胆加热"
+
+    ents = build_entities(parse_spec(profile_spec_doc(prof)), prof.model, hide_non_standard=False)
+    wh = next(e for e in ents if e.platform is Platform.WATER_HEATER)
+    assert wh.props["target_temperature"].piid == 4  # scourTargetTemp
+
+    # Cloud WS powers on before sending heatingMode when device is off
+    sent_cmds: list[tuple[str, dict]] = []
+
+    class _FakeWs:
+        connected = True
+
+        async def send_command(self, did: str, attrs: dict) -> bool:
+            sent_cmds.append((did, dict(attrs)))
+            return True
+
+    bus = EventBus()
+    tr = HaierLanTransport(bus, [HaierLanConfig(host="", mac="001122334455", model="EC60-EWH")])
+    did = "haier:001122334455"
+    tr._profiles[did] = prof
+    tr._cloud_ws = _FakeWs()  # type: ignore[assignment]
+    tr._started = True
+    dev = tr._devs[did]
+    dev.attrs["on_off_status"] = False
+    tr._on_cloud_attrs("001122334455", {"targetTemperature": "55"})
+    assert dev.attrs["scour_target_temp"] == 55.0
+
+    hm_idx = next(i for i, a in enumerate(prof.attrs, 1) if a.key == "heating_mode")
+    await tr.set_props([PropValue(PropKey(did, 2, hm_idx), "整胆加热")])
+    assert sent_cmds == [("001122334455", {"onOffStatus": True}), ("001122334455", {"heatingMode": "2"})]
+    assert frame.startswith(b"\xff\xff")
+
+
+async def test_haier_self_heals_misdetected_lhpa200_washer_into_hub() -> None:
+    """A Casarte washer initially saved as LHPA200-1.0HU1 self-heals to washer URN on digital-model schema."""
+    from unihome.core.bus import DEVICES, EventBus
+    from unihome.core.hub import Hub
+    from unihome.core.spec import SpecLoader
+    from unihome.platforms.haier import HaierLanConfig, HaierLanTransport
+    from unihome.router import TransportRouter
+
+    bus = EventBus()
+    specs = SpecLoader(fetcher=None)
+    hub = Hub(bus, TransportRouter([], bus), spec_loader=specs)
+    hub.start()
+    persisted: list[tuple[str, object]] = []
+
+    def _persist(k: str, v: object) -> None:
+        persisted.append((k, v))
+
+    tr = HaierLanTransport(
+        bus,
+        [
+            HaierLanConfig(
+                host="192.0.2.215",
+                mac="3429EFD175EA",
+                model="LHPA200-1.0HU1",
+                name="卡萨帝洗衣机",
+            )
+        ],
+        spec_loader=specs,
+        persist=_persist,
+    )
+    did = "haier:3429EFD175EA"
+    bus.publish(DEVICES, (tr.kind, [tr._devs[did].info]))
+    assert ":water-heater:" in (hub.device(did).urn or "")
+
+    washer_dm = [
+        {"name": "onOffStatus", "desc": "开关", "readable": True, "writable": True, "valueRange": {"type": "BOOLEAN"}},
+        {
+            "name": "washProg",
+            "desc": "洗涤程序",
+            "readable": True,
+            "writable": True,
+            "valueRange": {"type": "LIST", "dataList": [{"data": "1", "desc": "混合洗"}, {"data": "2", "desc": "快洗"}]},
+        },
+        {"name": "spinSpeed", "desc": "脱水转速", "readable": True, "writable": True, "valueRange": {"type": "LIST", "dataList": [{"data": "800", "desc": "800转"}]}},
+        {"name": "washTemp", "desc": "洗涤温度", "readable": True, "writable": True, "valueRange": {"type": "LIST", "dataList": [{"data": "40", "desc": "40℃"}]}},
+        {"name": "runningMode", "desc": "运行状态", "readable": True, "writable": False, "valueRange": {"type": "LIST", "dataList": [{"data": "1", "desc": "运行中"}]}},
+    ]
+    tr._on_cloud_schema("3429EFD175EA", washer_dm)
+    info = hub.device(did)
+    assert info is not None
+    assert ":washer:" in (info.urn or "")
+    assert info.model != "LHPA200-1.0HU1"
+    assert persisted == [("haier_models", {did: info.model})]

@@ -12,11 +12,11 @@ from ._bootstrap import ensure_core_importable
 from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH
 from .core.login_flow import CloudLoginSteps
 from .core.reauth import ReauthSteps
-from .ecosystems.aqara import AQARA_SERVICES, hub_from_zeroconf, merge_hub
 
 ensure_core_importable()
 
 _LOG = logging.getLogger(__name__)
+_AQARA_SERVICES = ("_aqara._tcp.local.", "_aqara-setup._tcp.local.")
 
 
 def _mode_schema(default: str = MODE_CLOUD) -> vol.Schema:
@@ -65,8 +65,10 @@ def _central_from_discovery(info: Any) -> dict[str, Any] | None:
 
 def _aqara_from_discovery(info: Any) -> dict[str, Any] | None:
     stype = str(getattr(info, "type", "") or "")
-    if stype not in AQARA_SERVICES:
+    if stype not in _AQARA_SERVICES:
         return None
+    from .ecosystems.aqara import hub_from_zeroconf
+
     host = getattr(info, "host", None) or str(getattr(info, "ip_address", "") or "")
     name = str(getattr(info, "name", "") or "").removesuffix("." + stype)
     return hub_from_zeroconf(stype, name, str(host or ""), getattr(info, "port", None),
@@ -114,6 +116,8 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> Any:
         if self._async_current_entries():
             return self.async_abort(reason="single_instance_allowed")
+        if not ensure_core_importable():
+            return self.async_abort(reason="core_missing")
         if user_input is not None:
             mode = user_input.get(CONF_MODE)
             if mode not in (MODE_CLOUD, MODE_LOCAL):
@@ -146,7 +150,7 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
     async def async_step_zeroconf(self, discovery_info: Any) -> Any:
         """``_miot-central._tcp`` or an Aqara service seen by HA's zeroconf browser.
         Browse only: we never advertise or contact the host."""
-        if str(getattr(discovery_info, "type", "") or "") in AQARA_SERVICES:
+        if str(getattr(discovery_info, "type", "") or "") in _AQARA_SERVICES:
             return await self._aqara_discovered(discovery_info)
         if _is_standby_central_discovery(discovery_info):
             host = str(getattr(discovery_info, "host", None) or getattr(discovery_info, "ip_address", "") or "").strip()
@@ -188,6 +192,8 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
         hub = _aqara_from_discovery(discovery_info)
         if hub is None:
             return self.async_abort(reason="no_host")
+        from .ecosystems.aqara import merge_hub
+
         for entry in self._async_current_entries():
             hubs = merge_hub(list(entry.options.get("aqara_hubs") or []), hub)
             if hubs is not None:            # new or changed hub: the reload adds it

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from unihome.net import mqtt as _n
 from unihome.net.backoff import Backoff
-from unihome.net.mqtt import MqttError, topic_matches  # noqa: F401  (re-exported)
+from unihome.net.mqtt import MqttError as MqttError, topic_matches as topic_matches
 
 # packet types as the type nibble (the fake broker in tests speaks this form), re-exported
 from unihome.net.mqtt_nibble import (  # noqa: F401

@@ -79,3 +79,10 @@ async def test_read_frame_from_stream():
     r.feed_data(C.encode_frame(C.RESULT, 9, {"code": 0}))
     r.feed_eof()
     assert await C.read_frame(r) == (C.RESULT, 9, {"code": 0})
+
+
+def test_decode_rejects_int_outside_64bit_range():
+    # ZigZag varint for 2**63 exceeds signed int64 bounds
+    raw = bytes([C.T_INT]) + C.enc_uvarint(1 << 64)
+    with pytest.raises(C.CodecError, match="64-bit"):
+        C.decode_value(raw)

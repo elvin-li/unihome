@@ -361,6 +361,10 @@
     "cert_renewal_failed": {
       "title": "セントラルハブ証明書を更新できませんでした",
       "description": "UniHome は Xiaomi セントラルハブ用のクライアント証明書を更新できませんでした（{error}）。現在の証明書が期限切れになるとハブが接続を拒否します。Xiaomi ログインが有効か確認してください。更新に成功するとこの通知は自動で消えます。"
+    },
+    "esphome_ble_conflict": {
+      "title": "ESPHome Bluetooth proxy subscription conflict",
+      "description": "ESPHome proxy node(s) ({proxies}) did not confirm BLE advertisement subscription. ESPHome bluetooth_proxy allows only one active advertisement subscriber per node. Disconnect overlapping integrations or rely on UniHome's shared ESPHome bridge, then reload."
     }
   },
   "system_health": {
@@ -373,7 +377,7 @@
       "devices_online": "オンラインデバイス",
       "entities": "エンティティ"
     }
-   },
+  },
   "entity": {
     "sensor": {
       "sgcc_balance": {

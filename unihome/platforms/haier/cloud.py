@@ -445,15 +445,41 @@ class HaierCloudClient:
             did = str(it.get("deviceId") or it.get("device_id") or it.get("devId") or "").strip().upper()
             if not did:
                 continue
-            model = str(
+            base_info = it.get("baseInfo") if isinstance(it.get("baseInfo"), Mapping) else {}
+            type_info = it.get("typeInfo") if isinstance(it.get("typeInfo"), Mapping) else {}
+            pcode = str(
+                it.get("productCodeT")
+                or it.get("productCode")
+                or it.get("product_code")
+                or base_info.get("productCodeT")
+                or base_info.get("productCode")
+                or type_info.get("productCode")
+                or ""
+            ).strip()
+            wtype = str(
+                it.get("wifiType")
+                or it.get("typeId")
+                or type_info.get("typeId")
+                or ""
+            ).strip()
+            dtype = str(it.get("deviceType") or type_info.get("name") or "").strip()
+            raw_model = str(
                 it.get("deviceModel")
                 or it.get("model")
-                or (it.get("baseInfo") or {}).get("deviceModel", "")
-                or "LHPA200-1.0HU1"
+                or it.get("productNameT")
+                or it.get("productName")
+                or base_info.get("deviceModel")
+                or base_info.get("productNameT")
+                or type_info.get("model")
+                or ""
             ).strip()
-            name = str(it.get("deviceName") or it.get("name") or model or did).strip()
-            pcode = str(it.get("productCode") or it.get("product_code") or "").strip()
-            wtype = str(it.get("wifiType") or it.get("typeId") or "").strip()
+            if pcode.lower() == "gk0gxp009" or "lhpa200" in raw_model.lower():
+                model = raw_model or "LHPA200-1.0HU1"
+            else:
+                model = raw_model or pcode or dtype or wtype or f"haier-{did[-6:].lower()}"
+            name = str(
+                it.get("deviceName") or it.get("name") or dtype or raw_model or model or did
+            ).strip()
             online = bool(it.get("isOnline") or it.get("online"))
             out.append(HaierCloudDevice(did, name, model, pcode, online, wtype))
         return out

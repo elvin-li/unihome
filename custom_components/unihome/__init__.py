@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -30,7 +30,9 @@ from ._util import (
     update_entry_options,
 )
 from .core import stack_adapter as sa
-from .runtime import UniHomeRuntime
+
+if TYPE_CHECKING:
+    from .runtime import UniHomeRuntime
 
 ensure_core_importable()
 
@@ -60,10 +62,15 @@ INJECT_PROBE = "probe"                     # TCP probe for xiaomihub detection
 
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
+    hass.data.setdefault(DOMAIN, {})
+    if not ensure_core_importable() and INJECT_STACK_FACTORY not in hass.data[DOMAIN]:
+        _LOG.error(
+            "UniHome bundled core (_lib/unihome) is missing; install unihome.zip via HACS or GitHub Releases and restart Home Assistant"
+        )
+        return True
     from .services import async_register_services
     from .ws import async_register_commands
 
-    hass.data.setdefault(DOMAIN, {})
     async_register_commands(hass)
     async_register_services(hass)
     return True
@@ -192,7 +199,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except ValueError as e:       # StackOptionsError: stored options are malformed
             raise ConfigEntryNotReady(f"UniHome settings are invalid: {e}") from e
 
-        rt = UniHomeRuntime(hass, entry, stack, bus, account=account)
+        rt = rt_mod.UniHomeRuntime(hass, entry, stack, bus, account=account)
         rt.start()
         entry.runtime_data = rt
         try:
@@ -378,3 +385,11 @@ async def async_remove_config_entry_device(
         elif s.startswith("cloud_scenes_") or s in active_dids:
             return False
     return True
+
+
+def __getattr__(name: str) -> Any:
+    if name == "UniHomeRuntime":
+        from .runtime import UniHomeRuntime
+
+        return UniHomeRuntime
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

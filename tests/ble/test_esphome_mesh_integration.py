@@ -1019,3 +1019,54 @@ async def test_esphome_mesh_group_multicast_curtain_and_stale_gatt_retry() -> No
     grp_pdus = tr.build_group_command_pdus(0xC001, brightness_pct=50, color_temp_k=4000)
     assert len(grp_pdus) == 1
     await tr.stop()
+
+
+async def test_esphome_v09_health_seeds_climate_rgb_and_pacing(tmp_path, monkeypatch) -> None:
+    from unihome.transports.esphome_mesh import pool as poolmod
+    from unihome.transports.esphome_mesh.transport import _resolve_rule_target
+
+    state_file = tmp_path / "mesh_state.json"
+    state = MeshStateStore(
+        state_file,
+        net_key=NET,
+        app_key=APP,
+        devices={
+            "clim_1": MeshDeviceSpec(did="clim_1", pri_address=0x0044, category="climate"),
+        },
+    )
+    assert _resolve_rule_target(state.devices["clim_1"], 2, 3, for_set=True) == (0x0044, "C5", "", False)
+
+    tr = EspHomeMeshTransport(EventBus(), state, ack_timeout_s=0.1)
+    tr.pool.import_health_seeds({"p_fast": {"rtt_ms": 14.5, "ema_rssi": -54.0, "success_rate": 0.92}})
+    exported = tr.pool.export_health_seeds()
+    assert exported["p_fast"]["rtt_ms"] == 14.5
+    assert exported["p_fast"]["ema_rssi"] == -54.0
+    assert exported["p_fast"]["success_rate"] == pytest.approx(0.8775, abs=1e-4)
+
+    # Verify stop persists seeds into MeshStateStore and reloads cleanly
+    await tr.stop()
+    reloaded = MeshStateStore(state_file, net_key=NET, app_key=APP)
+    assert reloaded.proxy_health_seeds["p_fast"]["rtt_ms"] == 14.5
+
+    # Verify 12 ms GATT chunk pacing helper
+    sleeps: list[float] = []
+    writes: list[bytes] = []
+
+    async def _rec_sleep(d: float) -> None:
+        sleeps.append(d)
+
+    class _PaceClient:
+        async def ble_write_gatt(self, addr: int, handle: int, data: bytes, **_kw: Any) -> None:
+            writes.append(data)
+
+    monkeypatch.setattr(poolmod.asyncio, "sleep", _rec_sleep)
+    await poolmod._write_gatt_chunks_paced(_PaceClient(), 1, 10, [b"a", b"b", b"c"])
+    assert writes == [b"a", b"b", b"c"]
+    assert sleeps == [poolmod._GATT_SAR_PACE_S, poolmod._GATT_SAR_PACE_S]
+
+    # Group RGB multicast
+    rx_member = mesh.MeshDecoder(NET, APP, iv_index=state.iv_index, own_address=0x0040)
+    rgb_pdus = tr.build_group_command_pdus(0xC001, rgb_u32=0xFF3366, color_piid=4)
+    assert len(rgb_pdus) == 1
+    dec_rgb = rx_member.ingest_network_pdu(rgb_pdus[0])
+    assert dec_rgb and dec_rgb[0].dst == 0xC001 and dec_rgb[0].data["opcode"] == "c48f03"

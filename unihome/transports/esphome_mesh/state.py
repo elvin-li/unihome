@@ -121,6 +121,7 @@ class MeshStateStore:
         self.unicast_address = int(unicast_address) & 0x7FFF or CONTROLLER_RPL_DEFAULT
         self.seq = max(1, int(seq) & 0xFFFFFF)
         self.devices: dict[str, MeshDeviceSpec] = dict(devices or {})
+        self.proxy_health_seeds: dict[str, dict[str, float]] = {}
         self._tid = 1
         self._persisted_seq = self.seq
         self._persisted_iv = self.iv_index
@@ -288,6 +289,7 @@ class MeshStateStore:
                     }
                     for d in self.devices.values()
                 ],
+                "proxy_health_seeds": self.proxy_health_seeds,
             }
             _atomic_write_0600(self.path, payload)
             self._persisted_seq = self.seq
@@ -308,6 +310,19 @@ class MeshStateStore:
                 self.unicast_address = int(doc["unicast_address"])
             if isinstance(doc.get("seq"), int):
                 self.seq = max(1, int(doc["seq"]) & 0xFFFFFF)
+            raw_seeds = doc.get("proxy_health_seeds")
+            if isinstance(raw_seeds, dict):
+                self.proxy_health_seeds = {
+                    str(k): {
+                        str(mk): float(mv)
+                        for mk, mv in v.items()
+                        if mk in ("rtt_ms", "ema_rssi", "success_rate")
+                        and isinstance(mv, (int, float))
+                        and not isinstance(mv, bool)
+                    }
+                    for k, v in raw_seeds.items()
+                    if isinstance(k, str) and k.strip() and isinstance(v, dict)
+                }
             for item in doc.get("devices") or ():
                 if not isinstance(item, dict) or not item.get("did"):
                     continue

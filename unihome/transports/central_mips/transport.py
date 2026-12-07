@@ -969,6 +969,7 @@ class CentralMipsTransport(Transport):
 
         rtt_by_did: dict[str, list[float]] = {}
         batch_rids: set[int] = set()
+        countable_errs: list[BaseException] = []
 
         async def one(k: PropKey) -> PropValue | BaseException:
             # Hub protocol fact (docs/central-protocol.md): reads are serialised per device
@@ -982,10 +983,12 @@ class CentralMipsTransport(Transport):
                 async with lock, self._read_inflight:
                     res = await self._request(
                         P.M_GET, P.get_payload(k.did, k.siid, k.piid, local_bus=self._local_bus),
-                        timeout=to, count_error=not is_ble_passive, rtt_out=rtt_box,
+                        timeout=to, count_error=False, rtt_out=rtt_box,
                         rid_sink=batch_rids,
                     )
             except TransportError as exc:
+                if not is_ble_passive:
+                    countable_errs.append(exc)
                 return exc
             finally:
                 if self._devlist_known and k.did not in self._devices and not lock.locked():
@@ -1008,6 +1011,9 @@ class CentralMipsTransport(Transport):
         for did, samples in rtt_by_did.items():
             self._last_op_rtt_ms[did] = statistics.median(samples)
         if keys and all(isinstance(r, BaseException) for r in results):
+            if countable_errs:
+                first_msg = str(countable_errs[0])
+                self._note_error(f"{P.M_GET} timeout" if "timed out" in first_msg else first_msg)
             raise TransportError(f"get_props failed: {results[0]}")
         out = []
         for k, r in zip(keys, results):
@@ -1028,6 +1034,7 @@ class CentralMipsTransport(Transport):
 
         rtt_by_did: dict[str, list[float]] = {}
         batch_rids: set[int] = set()
+        errs: list[BaseException] = []
 
         async def one(v: PropValue) -> PropValue:
             k = v.key
@@ -1037,10 +1044,12 @@ class CentralMipsTransport(Transport):
                     P.M_SET,
                     P.set_payload(k.did, k.siid, k.piid, v.value, self._next_rpc_id(),
                                   local_bus=self._local_bus),
+                    count_error=False,
                     rtt_out=rtt_box,
                     rid_sink=batch_rids,
                 )
-            except TransportError:
+            except TransportError as exc:
+                errs.append(exc)
                 return PropValue(key=k, value=v.value, code=CODE_TIMEOUT, source=self.kind)
             code = _set_code(res, k.did)
             if code == 0 and rtt_box:
@@ -1051,6 +1060,9 @@ class CentralMipsTransport(Transport):
             out = list(await asyncio.gather(*(one(v) for v in values)))
         finally:
             self._drain_stale_pending(batch_rids)
+        if values and len(errs) == len(values):
+            first_msg = str(errs[0])
+            self._note_error(f"{P.M_SET} timeout" if "timed out" in first_msg else first_msg)
         for did, samples in rtt_by_did.items():
             self._last_op_rtt_ms[did] = statistics.median(samples)
         if out and all(o.code in (-4003, -4004) for o in out):

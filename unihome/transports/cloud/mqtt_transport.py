@@ -158,6 +158,7 @@ class CloudMqttTransport(Transport):
         record_connected(self.health, state="connected")
 
     def _on_disconnect(self, err: BaseException | None) -> None:
+        was_connected = bool(self.health.connected)
         self.health.connected = False
         # The client reconnects on its own with a bounded backoff. Until stop() the path is
         # trying, not idle.
@@ -169,7 +170,10 @@ class CloudMqttTransport(Transport):
                 _LOG.warning(
                     "cloud mqtt session taken over (rc=0x8e); rotated client_id for next reconnect"
                 )
-            self._record_error(err)       # type and message: the panel and the log show why
+            routine_rotation = was_connected and (
+                isinstance(err, EOFError) or getattr(err, "code", None) == _RC_SESSION_TAKEN_OVER
+            )
+            self._record_error(err, count=not routine_rotation)       # type and message: the panel and the log show why
 
     def _on_bus_devices(self, payload: Any) -> None:
         parsed = parse_devices_bus_payload(payload)

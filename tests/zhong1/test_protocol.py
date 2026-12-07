@@ -19,6 +19,7 @@ def test_requests_are_header_payload_and_sum_checksum() -> None:
     assert P.query_all(0) == bytes([0x00, 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0x4C])
     assert P.query_bus(1) == bytes([0x01, 0x50, 0x02, 0xFF, 0xFF, 0xFF, 0x50])
     assert P.query_bus(0) == bytes([0x00, 0x50, 0x02, 0xFF, 0xFF, 0xFF, 0x4F])
+    assert P.query_faults(1) == bytes([0x01, 0x50, 0x04, 0xFF, 0xFF, 0xFF, 0x52])
     assert P.query_gateway_id() == bytes([0xFF, 0xB0, 0x00, 0x00, 0x00, 0x00, 0xAF])
     assert P.query_one(1, 1, 2) == bytes([0x01, 0x50, 0x01, 0x01, 0x01, 0x02, 0x56])
     # power on for unit 1-3 on gateway 1; target 26C on unit 1-6 on gateway 0; auto fan 0x00
@@ -242,3 +243,36 @@ def test_infer_room_and_device_info_metadata() -> None:
         "manufacturer": "ZhongHong",
         "room": "客餐厅",
     }
+
+
+def test_faults_multi_unit_echo_heartbeat_disambiguation_and_swing() -> None:
+    raw_fault = P.build(
+        1, P.FN_STATUS, P.ST_FAULT, 1, bytes((1, 2)) + b"E4\x00\x00\x00\x00\x00\x00"
+    )
+    r = P.FrameReader(1)
+    fframes = r.feed(raw_fault + P.query_faults(1))
+    assert len(fframes) == 1
+    assert fframes[0].statuses() == []
+    assert fframes[0].faults() == [P.UnitFault(1, 2, "E4")]
+
+    # Multi-unit 7-byte control echo with FF FF wildcard address
+    echo = P.build(1, P.FN_POWER, 1, 0xFF, b"\xff\xff")
+    eframes = P.FrameReader(1).feed(echo)
+    assert len(eframes) == 1 and eframes[0].addresses() == []
+
+    # Gateway 0x12 fan=0x34 packet must not be misread as 0x12 0x34 TCP heartbeat
+    gw18_cmd = P.command(0x12, P.FN_FAN, 0x34, 1, 1)
+    # note: 0x34 not in FANS, whereas fan=0x06 is in FANS and 0x12 0x34 header followed by 0x34 is heartbeat!
+    r18 = P.FrameReader(0x12)
+    assert r18.feed(b"\x12\x34" + P.command(0x12, P.FN_POWER, 1, 1, 1)) != []
+    assert r18.heartbeats == 1
+    assert gw18_cmd[0] == 0x12
+
+    # expect_uid=False ignores stray 16-byte datagrams after handshake
+    uid_raw = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    assert P.decode_datagram(uid_raw, expect_uid=False) == ([], None, 16)
+
+    # Swing write encoding
+    assert C.encode_value(C.SWING, 0x0F) == (P.FN_SWING, 0x0F)
+    with pytest.raises(ValueError):
+        C.encode_value(C.SWING, True)

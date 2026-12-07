@@ -38,6 +38,9 @@ class _Unit:
     values: dict[tuple[int, int], Any] = field(default_factory=dict)       # last reported
     pending: dict[tuple[int, int], tuple[Any, float]] = field(default_factory=dict)
     online: bool | None = None
+    raw_status: bytes | None = None
+    error_code: int = 0
+    fault_text: str | None = None
     timer: asyncio.TimerHandle | None = None
 
     def shown(self, prop: tuple[int, int]) -> Any:
@@ -66,6 +69,10 @@ class ZhongHongTransport(Transport):
         self._by_did: dict[str, tuple[int, int]] = {}
         self._started = False
         self._offline_timer: asyncio.TimerHandle | None = None
+        self._last_all_payload: bytes | None = None
+        self._pending_addrs: set[tuple[int, int]] = set()
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._fault_query_cooldown: float = 0.0
         if cfg.transport == "udp":
             self.client: ZhongHongClient | ZhongHongUdpClient = ZhongHongUdpClient(
                 cfg, on_frame=self._on_frame, on_state=self._on_state,
@@ -105,13 +112,22 @@ class ZhongHongTransport(Transport):
 
     async def stop(self) -> None:
         self._started = False
+        tasks = list(self._bg_tasks)
+        self._bg_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         await self.client.stop()
         self._cancel_offline()
+        self._pending_addrs.clear()
+        self._last_all_payload = None
         for u in self._units.values():
             if u.timer is not None:
                 u.timer.cancel()
                 u.timer = None
             u.pending.clear()
+            u.raw_status = None
         self.health.state = "disabled"
         self.health.connected = False
 
@@ -168,6 +184,9 @@ class ZhongHongTransport(Transport):
             shown = C.decoded_value(prop, raw)
             before = unit.shown(prop)
             unit.pending[prop] = (shown, self._clock() + self._confirm_window)
+            unit.raw_status = None
+            self._last_all_payload = None
+            self._pending_addrs.add(self._by_did[pv.key.did])
             if before != shown:
                 self._publish(unit, prop, shown)
             out, ind = self._by_did[pv.key.did]
@@ -175,6 +194,8 @@ class ZhongHongTransport(Transport):
                 rtt = await self.client.send_command(fn, raw, out, ind)
             except (TimeoutError, ConnectionError, OSError) as exc:
                 unit.pending.pop(prop, None)
+                if not unit.pending:
+                    self._pending_addrs.discard((out, ind))
                 if unit.shown(prop) != shown:
                     self._publish(unit, prop, unit.shown(prop))
                 self._record_error(exc)
@@ -200,33 +221,129 @@ class ZhongHongTransport(Transport):
 
     # -------------------------------------------------------------- frames
 
+    def _schedule_fault_query(self) -> None:
+        if not self._started or not self.client.connected:
+            return
+        now = self._clock()
+        if now < self._fault_query_cooldown:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._fault_query_cooldown = now + 5.0
+        task = loop.create_task(self._async_query_faults())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _async_query_faults(self) -> None:
+        with contextlib.suppress(TimeoutError, ConnectionError, OSError):
+            await self.client.query_faults()
+
     def _on_frame(self, frame: P.Frame) -> None:
         self.health.last_ok = self._clock()
-        new: list[DeviceInfo] = []
-        for pres in frame.presence():
-            unit = self._units.get(pres.addr)
-            if unit is None and pres.online:
-                unit = self._unit(*pres.addr, announce=False)
-                new.append(unit.info)
-            if unit is not None and pres.online == P.ONLINE_OFF and unit.online is not False:
-                unit.online = False
-                self.bus.publish(
-                    AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
-                )
-            elif unit is not None and pres.online == P.ONLINE_OK and unit.online is not True:
-                unit.online = True
-                self.bus.publish(
-                    AVAILABILITY, AvailEvent(unit.info.did, True, self.kind, origin=self)
-                )
-        if new:
-            self._announce(new)
-        for st in frame.statuses():
-            self._apply_status(st)
+        if frame.function != P.FN_STATUS:
+            return
+        if (
+            frame.control == P.ST_ALL
+            and not self._pending_addrs
+            and frame.payload == self._last_all_payload
+            and self._last_all_payload is not None
+        ):
+            return
 
-    def _apply_status(self, st: P.UnitStatus) -> None:
-        unit = self._units.get(st.addr)
-        if unit is None:
-            unit = self._unit(*st.addr)
+        new: list[DeviceInfo] = []
+        p = frame.payload
+
+        if frame.control == P.ST_BUS:
+            self._last_all_payload = None
+            for i in range(0, len(p) - 2, 3):
+                addr = (p[i], p[i + 1])
+                online_byte = p[i + 2]
+                unit = self._units.get(addr)
+                if unit is None and online_byte:
+                    unit = self._unit(*addr, announce=False)
+                    new.append(unit.info)
+                if unit is not None and online_byte == P.ONLINE_OFF and unit.online is not False:
+                    unit.online = False
+                    unit.raw_status = None
+                    self.bus.publish(
+                        AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
+                    )
+                elif unit is not None and online_byte == P.ONLINE_OK and unit.online is not True:
+                    unit.online = True
+                    unit.raw_status = None
+                    self.bus.publish(
+                        AVAILABILITY, AvailEvent(unit.info.did, True, self.kind, origin=self)
+                    )
+            if new:
+                self._announce(new)
+            return
+
+        if frame.control == P.ST_FAULT:
+            self._last_all_payload = None
+            for fault in frame.faults():
+                unit = self._units.get(fault.addr)
+                if unit is None:
+                    continue
+                new_txt = fault.code or None
+                if unit.fault_text != new_txt:
+                    unit.fault_text = new_txt
+                    if new_txt:
+                        unit.info.extra["fault_code"] = new_txt
+                    else:
+                        unit.info.extra.pop("fault_code", None)
+            return
+
+        if frame.control not in (P.ST_ONE, P.ST_SOME, P.ST_ALL):
+            return
+
+        need_fault_query = False
+        for i in range(0, len(p) - 9, 10):
+            addr = (p[i], p[i + 1])
+            rec = p[i : i + 9]
+            unit = self._units.get(addr)
+            if (
+                unit is not None
+                and unit.online is True
+                and not unit.pending
+                and unit.raw_status == rec
+            ):
+                continue
+            st = P.UnitStatus(
+                p[i],
+                p[i + 1],
+                bool(p[i + 2] & 1),
+                p[i + 3],
+                p[i + 4],
+                p[i + 5],
+                p[i + 6],
+                p[i + 7],
+                p[i + 8],
+            )
+            if unit is None:
+                unit = self._unit(*addr)
+            prev_err = unit.error_code
+            unit.error_code = st.error
+            self._apply_status(unit, st)
+            if not unit.pending:
+                self._pending_addrs.discard(addr)
+                if unit.online is True:
+                    unit.raw_status = rec
+            if st.error == 0:
+                if unit.fault_text is not None:
+                    unit.fault_text = None
+                    unit.info.extra.pop("fault_code", None)
+            elif prev_err != st.error and unit.fault_text is None:
+                need_fault_query = True
+
+        if need_fault_query:
+            self._schedule_fault_query()
+        self._last_all_payload = (
+            p if frame.control == P.ST_ALL and not self._pending_addrs else None
+        )
+
+    def _apply_status(self, unit: _Unit, st: P.UnitStatus) -> None:
         if unit.online is not True:
             unit.online = True
             self.bus.publish(AVAILABILITY, AvailEvent(unit.info.did, True, self.kind, origin=self))
@@ -266,6 +383,12 @@ class ZhongHongTransport(Transport):
             actual = unit.values.get(prop)
             if prop in unit.values and actual != shown:
                 self._publish(unit, prop, actual)
+        unit.raw_status = None
+        self._last_all_payload = None
+        if not unit.pending:
+            addr = self._by_did.get(unit.info.did)
+            if addr is not None:
+                self._pending_addrs.discard(addr)
         self._arm(unit)
 
     def _publish(self, unit: _Unit, prop: tuple[int, int], value: Any) -> None:
@@ -281,6 +404,7 @@ class ZhongHongTransport(Transport):
             return
         if not self._started:
             return
+        self._last_all_payload = None
         self._record_error(error or "connection closed", disconnect=True)
         if self._offline_timer is None and any(u.online for u in self._units.values()):
             try:
@@ -297,9 +421,11 @@ class ZhongHongTransport(Transport):
         self._offline_timer = None
         if self.client.connected:
             return
+        self._last_all_payload = None
         for u in self._units.values():
             if u.online:
                 u.online = False
+                u.raw_status = None
                 self.bus.publish(AVAILABILITY, AvailEvent(u.info.did, False, self.kind, origin=self))
 
     def _cancel_offline(self) -> None:
@@ -329,8 +455,22 @@ class ZhongHongTransport(Transport):
 
     def snapshot(self) -> dict[str, Any]:
         """Panel/diagnostics view: no secrets here (the protocol has none)."""
-        return {"host": self.cfg.host, "port": self.cfg.port, "transport": self.cfg.transport,
-                "gateway": self.cfg.gateway_addr, "units": len(self._units), **self.client.stats()}
+        out = {
+            "host": self.cfg.host,
+            "port": self.cfg.port,
+            "transport": self.cfg.transport,
+            "gateway": self.cfg.gateway_addr,
+            "units": len(self._units),
+            **self.client.stats(),
+        }
+        faults = {
+            f"{addr[0]}-{addr[1]}": u.fault_text
+            for addr, u in self._units.items()
+            if u.fault_text
+        }
+        if faults:
+            out["unit_faults"] = faults
+        return out
 
 
 def register_spec(loader: Any) -> None:

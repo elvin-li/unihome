@@ -167,3 +167,11 @@ async def test_cloud_qr_aborts_cleanly_when_core_missing(hass, monkeypatch):
     monkeypatch.setattr(builtins, "__import__", _fail_core)
     res = await make_flow(hass).async_step_cloud_qr()
     assert res == {"type": "abort", "reason": "core_missing"}
+
+
+async def test_user_step_aborts_cleanly_when_core_missing(hass, monkeypatch):
+    from custom_components.unihome import config_flow as cf
+
+    monkeypatch.setattr(cf, "ensure_core_importable", lambda: False)
+    res = await make_flow(hass).async_step_user()
+    assert res == {"type": "abort", "reason": "core_missing"}

@@ -558,7 +558,7 @@ def _is_lhpa200_target(model: str = "", category: str = "") -> bool:
     if cat and cat != "water_heater":
         return False
     m = (model or "").strip().lower()
-    return (not m) or ("lhpa200" in m)
+    return (not m) or ("lhpa200" in m) or ("gk0gxp009" in m)
 
 
 def unify_ac_swing(vertical: bool, horizontal: bool) -> str:
@@ -673,6 +673,14 @@ def _clamp_target_temp(value: Any, lo: int, hi: int) -> int:
     return max(lo, min(hi, round(float(value))))
 
 
+_LHPA200_MODE_EPP: dict[str, int] = {
+    "eco": 0,
+    "smart": 1,
+    "fast_heat": 2,
+    "vacation": 3,
+}
+
+
 def encode_lhpa200_command(attr: str, value: Any) -> bytes:
     """Build an outbound EPP ``5Dxx`` control frame for writable ``LHPA200-1.0HU1`` attributes."""
     if attr == "power":
@@ -680,6 +688,21 @@ def encode_lhpa200_command(attr: str, value: Any) -> bytes:
     if attr == "target_temp":
         temp = _clamp_target_temp(value, 35, 75)
         return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", _U16_BE.pack(temp - 30))
+    if attr == "running_mode":
+        if isinstance(value, bool):
+            raise HaierProtocolError(f"unsupported running_mode: {value!r}")
+        if isinstance(value, str) and value.strip().lower() in _LHPA200_MODE_EPP:
+            code = _LHPA200_MODE_EPP[value.strip().lower()]
+        elif isinstance(value, (int, float)):
+            code = max(0, min(14, int(value) - 1))
+        elif isinstance(value, str):
+            try:
+                code = max(0, min(14, int(value.strip()) - 1))
+            except ValueError as err:
+                raise HaierProtocolError(f"unsupported running_mode: {value!r}") from err
+        else:
+            raise HaierProtocolError(f"unsupported running_mode: {value!r}")
+        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x04", _U16_BE.pack(code))
     if attr == "mode":
         if isinstance(value, bool):
             flag = 1 if value else 0

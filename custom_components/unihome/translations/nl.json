@@ -361,6 +361,10 @@
     "cert_renewal_failed": {
       "title": "Certificaat van centrale hub kon niet worden vernieuwd",
       "description": "UniHome kon het clientcertificaat voor de Xiaomi centrale hub niet vernieuwen ({error}). De hub weigert de verbinding zodra het huidige certificaat verloopt. Controleer of de Xiaomi-aanmelding nog geldig is; deze melding verdwijnt vanzelf na een geslaagde vernieuwing."
+    },
+    "esphome_ble_conflict": {
+      "title": "ESPHome Bluetooth proxy subscription conflict",
+      "description": "ESPHome proxy node(s) ({proxies}) did not confirm BLE advertisement subscription. ESPHome bluetooth_proxy allows only one active advertisement subscriber per node. Disconnect overlapping integrations or rely on UniHome's shared ESPHome bridge, then reload."
     }
   },
   "system_health": {
@@ -373,7 +377,7 @@
       "devices_online": "Apparaten online",
       "entities": "Entiteiten"
     }
-   },
+  },
   "entity": {
     "sensor": {
       "sgcc_balance": {

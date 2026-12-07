@@ -79,6 +79,9 @@ PROXY_FILTER_BLACKLIST = 0x01
 MAX_SEG_SESSIONS = 64
 MAX_REPLAY = 1024
 SEG_TIMEOUT_S = 15.0
+_SEG_PARTIAL_ACK_AFTER_S = 1.2
+_TX_SEG_CACHE_MAX = 16
+_TX_SEG_TTL_S = 5.0
 PROXY_SAR_TIMEOUT_S = 20.0
 _MAX_DEV_CCM_CACHE = 256
 _MAX_CIPHER_CACHE = 64
@@ -560,6 +563,29 @@ def is_group_address(addr: int) -> bool:
     return MESH_GROUP_ADDR_MIN <= val <= MESH_GROUP_ADDR_MAX
 
 
+def parse_mesh_address(raw: object, *, allow_group: bool = False) -> int:
+    """Parse a Mesh unicast (``0x0001..0x7FFF``) or group (``0xC000..0xFEFF``) address; return ``0`` if invalid."""
+    if raw is None or isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        s = raw.strip().lower()
+        if not s:
+            return 0
+        try:
+            val = int(s, 16) if (s.startswith("0x") or any(ch in s for ch in "abcdef")) else int(s, 10)
+        except ValueError:
+            return 0
+    else:
+        return 0
+    if 1 <= val <= 0x7FFF:
+        return val
+    if allow_group and is_group_address(val):
+        return val
+    return 0
+
+
 def _build_proxy_set_filter_net_pdu(
     *,
     net_key: bytes,
@@ -856,6 +882,14 @@ class _Seg:
     ttl: int
     created_at: float = field(default_factory=time.monotonic)
     parts: dict[int, bytes] = field(default_factory=dict)
+    partial_ack_sent: bool = False
+
+
+@dataclass(slots=True)
+class _TxSegSession:
+    segments: tuple[bytes, ...]
+    created_at: float = field(default_factory=time.monotonic)
+    retries: int = 0
 
 
 class MeshDecoder:
@@ -907,11 +941,14 @@ class MeshDecoder:
         self._replay: OrderedDict[int, tuple[int, int, int]] = OrderedDict()
         self._net_dedup: OrderedDict[tuple[int, int, int, bytes], None] = OrderedDict()
         self._segs: dict[tuple[int, int], _Seg] = {}
-        self._pending_seg_acks: deque[bytes] = deque(maxlen=16)
+        self._tx_segs: OrderedDict[tuple[int, int], _TxSegSession] = OrderedDict()
+        self._pending_seg_acks: deque[bytes] = deque(maxlen=64)
         self.stats = {"pdus": 0, "undecryptable": 0, "replayed": 0}
 
     def pop_pending_segment_acks(self) -> list[bytes]:
-        """Drain queued inbound unicast Segment Acknowledgment Network PDUs."""
+        """Drain queued inbound Segment Acks and selective TX segment retransmits."""
+        if self._segs:
+            self._prune_stale_segments(time.monotonic())
         if not self._pending_seg_acks:
             return []
         out = list(self._pending_seg_acks)
@@ -986,9 +1023,59 @@ class MeshDecoder:
             self._net_dedup.popitem(last=False)
 
     def _prune_stale_segments(self, now: float) -> None:
-        expired = [k for k, seg in self._segs.items() if (now - seg.created_at) > SEG_TIMEOUT_S]
+        # SIG Mesh 3.5.3.3 Incomplete Timer >= 10s; emit one partial ack after 1.2s for incomplete unicast RX
+        expired: list[tuple[int, int]] = []
+        for k, seg in self._segs.items():
+            age = now - seg.created_at
+            if age > SEG_TIMEOUT_S:
+                expired.append(k)
+            elif (
+                _SEG_PARTIAL_ACK_AFTER_S <= age < SEG_TIMEOUT_S
+                and self.controller_addr
+                and seg.dst == self.controller_addr
+                and not is_group_address(seg.dst)
+                and 1 <= seg.src <= 0x7FFF
+                and not seg.partial_ack_sent
+                and self._next_seq_cb is not None
+            ):
+                seg.partial_ack_sent = True
+                mask = sum(1 << i for i in seg.parts)
+                ack_pdu = build_segment_ack_pdu(
+                    net_key=self.net_key,
+                    iv_index=self.iv_index,
+                    seq=self._next_seq_cb(),
+                    src=self.controller_addr,
+                    dst=seg.src,
+                    seq_zero=seg.seq_auth & 0x1FFF,
+                    block_ack=mask,
+                    _k2=self._net_k2,
+                    _priv_enc=self._priv_enc,
+                    _net_ccm=self._net_ccm,
+                )
+                if ack_pdu:
+                    self._pending_seg_acks.append(ack_pdu)
         for k in expired:
             del self._segs[k]
+
+    def _prune_expired_tx_segs(self, now: float) -> None:
+        for tk in [k for k, sess in self._tx_segs.items() if (now - sess.created_at) > _TX_SEG_TTL_S]:
+            self._tx_segs.pop(tk, None)
+
+    def _handle_inbound_segment_ack(self, src: int, seq_zero: int, block_ack: int) -> None:
+        self._prune_expired_tx_segs(time.monotonic())
+        tx_key = (src, seq_zero)
+        tx_sess = self._tx_segs.get(tx_key)
+        if tx_sess is None:
+            return
+        full_mask = (1 << len(tx_sess.segments)) - 1
+        if block_ack == full_mask:
+            self._tx_segs.pop(tx_key, None)
+            return
+        if 0 <= block_ack < full_mask and tx_sess.retries < 2:
+            tx_sess.retries += 1
+            for i, seg_pdu in enumerate(tx_sess.segments):
+                if not (block_ack & (1 << i)):
+                    self._pending_seg_acks.append(seg_pdu)
 
     def _get_dev_ccm(self, key: bytes, tag: int) -> AESCCM:
         ckey = (key, tag)
@@ -1020,7 +1107,7 @@ class MeshDecoder:
         eff_iv = self.iv_index if iv_index is None else iv_index
         eff_dev = False if is_group_address(dst) else is_dev_key
         dkey = dev_key if dev_key is not None else self.device_keys.get(dst)
-        return build_access_pdus(
+        pdus, used = build_access_pdus(
             net_key=self.net_key,
             app_key=None if eff_dev else self.app_key,
             dev_key=dkey if eff_dev else None,
@@ -1037,6 +1124,15 @@ class MeshDecoder:
             _net_ccm=self._net_ccm,
             _app_ccm=self._app_ccm,
         )
+        if len(pdus) > 1 and 1 <= dst <= 0x7FFF:
+            now = time.monotonic()
+            self._prune_expired_tx_segs(now)
+            tx_key = (dst, seq & 0x1FFF)
+            self._tx_segs[tx_key] = _TxSegSession(segments=tuple(pdus), created_at=now)
+            self._tx_segs.move_to_end(tx_key)
+            while len(self._tx_segs) > _TX_SEG_CACHE_MAX:
+                self._tx_segs.popitem(last=False)
+        return pdus, used
 
     def ingest_network_pdu(self, pdu: bytes) -> list[MeshMessage]:
         self.stats["pdus"] += 1
@@ -1051,9 +1147,22 @@ class MeshDecoder:
         if n is None:
             self.stats["undecryptable"] += 1
             return []
-        if n.ctl or not n.transport_pdu or n.src == self.own_address:
+        if not n.transport_pdu or n.src == self.own_address:
             return []
         dedup_key = (n.iv_index, n.seq, n.src, n.transport_pdu)
+        if n.ctl:
+            if (
+                n.dst in (self.own_address, self.controller_addr)
+                and n.dst != 0
+                and len(n.transport_pdu) >= 7
+                and (n.transport_pdu[0] & 0x7F) == 0x00
+                and dedup_key not in self._net_dedup
+            ):
+                self._record_net_dedup(dedup_key)
+                seq_zero = (_U16_BE.unpack_from(n.transport_pdu, 1)[0] >> 2) & 0x1FFF
+                block_ack = _U32_BE.unpack_from(n.transport_pdu, 3)[0]
+                self._handle_inbound_segment_ack(n.src, seq_zero, block_ack)
+            return []
         if dedup_key in self._net_dedup:
             self.stats["replayed"] += 1
             return []

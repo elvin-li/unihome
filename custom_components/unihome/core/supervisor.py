@@ -58,6 +58,7 @@ CENTRAL_DOWN_GRACE_S = 60.0     # central hub must be gone this long before an i
 ISSUE_LOGIN = "login_expired"
 ISSUE_CENTRAL = "central_unreachable"
 ISSUE_CERT = "cert_renewal_failed"
+ISSUE_ESPHOME_CONFLICT = "esphome_ble_conflict"
 
 
 # ---------------------------------------------------------------------- paths
@@ -739,6 +740,21 @@ class Supervisor:
             self.issues.raise_issue(ISSUE_CERT, {"error": cert})
         else:
             self.issues.clear(ISSUE_CERT)
+        conflicts = sorted({
+            str(c)
+            for _, t in paths
+            if kind_str(getattr(t, "kind", "")) == "esphome_mesh"
+            for c in (getattr(getattr(t, "pool", None), "subscription_conflicts", None) or ())
+            if c
+        })
+        if conflicts:
+            self.issues.raise_issue(
+                ISSUE_ESPHOME_CONFLICT,
+                {"proxies": ", ".join(conflicts)},
+                severity="warning",
+            )
+        else:
+            self.issues.clear(ISSUE_ESPHOME_CONFLICT)
         if self.clock() >= self.reads._next_silence:
             self.reads.check_silence(self._push_dids(paths))
 

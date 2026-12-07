@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, ClassVar
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.core import callback
@@ -237,8 +237,11 @@ class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
 class UniHomeLinkStat(UniHomeEntity, SensorEntity):
     """Diagnostic link statistics showing how this device is reached by the router and bus."""
 
-    _UNITS = {"latency": "ms", "rssi": "dBm"}
-    _CLASSES = {"last_seen": SensorDeviceClass.TIMESTAMP, "rssi": SensorDeviceClass.SIGNAL_STRENGTH}
+    _UNITS: ClassVar[dict[str, str]] = {"latency": "ms", "rssi": "dBm"}
+    _CLASSES: ClassVar[dict[str, SensorDeviceClass]] = {
+        "last_seen": SensorDeviceClass.TIMESTAMP,
+        "rssi": SensorDeviceClass.SIGNAL_STRENGTH,
+    }
     stat: str = ""
     _last_val: Any = _MISSING
 
