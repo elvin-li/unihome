@@ -57,11 +57,22 @@ def __dir__() -> list[str]:
 _SKIP = {"devices"}
 
 
+def _has_group_members(d: Any) -> bool:
+    extra = getattr(d, "extra", None)
+    if not isinstance(extra, dict):
+        return False
+    return any(isinstance(extra.get(k), (list, tuple, set)) and bool(extra[k]) for k in ("members", "group_members", "child_dids"))
+
+
 def _is_mesh_or_ble_device(d: Any) -> bool:
     did = str(getattr(d, "did", "") or "")
+    if did.startswith("group."):
+        return False
+    proto = str(getattr(d, "protocol", "") or "").strip().lower()
+    if proto == "mesh_group":
+        return False
     if did.startswith("blt."):
         return True
-    proto = str(getattr(d, "protocol", "") or "").strip().lower()
     if proto in ("ble", "ble_mesh", "mesh"):
         return True
     urn = str(getattr(d, "urn", "") or "").strip().lower()
@@ -139,6 +150,7 @@ def _resolve_gateway_seed(o: dict, providers) -> tuple[str | None, list]:
                         continue
                 if (
                     d.parent_did == gw_dev.did
+                    or (d.did.startswith("group.") and _has_group_members(d))
                     or _is_mesh_or_ble_device(d)
                     or (
                         gw_count <= 1

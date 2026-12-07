@@ -5,6 +5,13 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.5] - 2026-12-07
+
+### Fixed
+- **HomeKit Accessory Mode Card Banner ([#82](https://github.com/elvin-li/unihome/issues/82))**: Show a green `"已使用独立配件模式"` / `"Accessory Mode active"` confirmation banner when a HomeKit Bridge entry is already running in `accessory` mode, reserving the yellow `"Needs Accessory Mode"` banner strictly for `bridge` mode entries, while keeping the paired/unpaired status badge independent.
+- **Mesh Light Group Local Control via `lumi.gateway.mgl03` ([#85](https://github.com/elvin-li/unihome/issues/85))**: Avoid blindly seeding cloud-only `group.*` virtual groups (such as `mijia.light.group3`) into `gateway_root`, mark unheard `group.*` devices without local member DIDs unreachable on `gateway_root`, add `-4001`/`-4003` to `_GROUP_FALLBACK_CODES`, and fail fast when `miio/command_ack` omits write targets from `result` so `TransportRouter` automatically falls back to `cloud_http` instead of failing silently.
+- **Bath Heater Pro (`yeelink.bhf_light.v13`) Startup State Accuracy ([#86](https://github.com/elvin-li/unihome/issues/86))**: Reverted the `v0.2.3` `datasource=2` stale-`updateTime` overwrite in `CloudApi.prop_get` so `datasource=1` `code=0` values are never overwritten by stale/divergent `datasource=2` responses, and excluded the write-only `yl_bath_heater` (`siid=4`, `light-delayoff`) service on `yeelink.bhf_light.v13` to match `v10`/`v11`.
+
 ## [0.2.4] - 2026-12-07
 
 ### Added & Fixed

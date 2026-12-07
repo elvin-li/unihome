@@ -1,6 +1,6 @@
 [project]
 name = "unihome"
-version = "0.2.4"
+version = "0.2.5"
 description = "Local-first multi-ecosystem smart home control: Xiaomi/MIoT, Gree, Midea, Daikin, AUX/Broadlink, Tuya, Aqara, Haier, and ZhongHong VRF"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
