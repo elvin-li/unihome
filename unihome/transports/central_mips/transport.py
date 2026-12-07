@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import inspect
 import logging
 import random
@@ -53,6 +54,29 @@ CODE_NO_RESULT = -704002  # hub reply did not mention this property
 _SUB_CHUNK = 32
 _REFRESH_RETRY_MIN = 0.5   # s, first retry of a failed devListChange re-read
 _REFRESH_RETRY_MAX = 30.0
+_NON_MIOT_PREFIXES = (
+    "haier:", "gree:", "midea:", "daikin:", "tuya:", "aqara:", "aux:", "zhonghong:", "esphome:", "sgcc:"
+)
+_NON_MIOT_PROTOCOLS = frozenset(p.rstrip(":") for p in _NON_MIOT_PREFIXES)
+
+
+def _select_cert_client_id(bundle: Any, cfg_cid: str | None, cur_cid: str | None) -> str:
+    bundle_cid = str(getattr(bundle, "client_id", "") or "").strip() if bundle is not None else ""
+    candidates = [c for c in (bundle_cid, str(cfg_cid or "").strip(), str(cur_cid or "").strip()) if c]
+    if bundle is not None:
+        cn = cert_common_name(bundle.cert_pem)
+        parts = cn.split(".")
+        if len(parts) >= 4 and parts[0] == "mips" and len(parts[2]) == 40:
+            cn_hash = parts[2].lower()
+            for cand in candidates:
+                if hashlib.sha1(cand.encode("utf-8")).hexdigest() == cn_hash:
+                    return cand
+    return (
+        str(cfg_cid or "").strip()
+        or bundle_cid
+        or str(cur_cid or "").strip()
+        or _fallback_client_id()
+    )
 
 
 @dataclass(slots=True)
@@ -105,6 +129,7 @@ class CentralMipsTransport(Transport):
         cert_provider: CertProvider | None = None,
         browser: mdns.Browser | None = None,
         ssh_bridge_factory: Callable[[CentralSshConfig], CentralSshBridge] | None = None,
+        seed_devices: Callable[[], Iterable[DeviceInfo]] | None = None,
     ) -> None:
         super().__init__(bus)
         cfg = config if isinstance(config, CentralMipsConfig) else CentralMipsConfig.from_dict(config)
@@ -113,6 +138,7 @@ class CentralMipsTransport(Transport):
         self.cert_provider: CertProvider = cert_provider if cert_provider is not None else CertSlot()
         self._browser: mdns.Browser = browser if browser is not None else OneShotBrowser()
         self._ssh_bridge_factory = ssh_bridge_factory
+        self._seed_devices = seed_devices
         self._ssh_bridge: CentralSshBridge | None = None
         self._starting_bridge: CentralSshBridge | None = None
         self._ssh_warned: bool = False
@@ -506,10 +532,14 @@ class CentralMipsTransport(Transport):
 
         self.state = "connecting"
         client_id = (
-            self.config.client_id
-            or (bundle.client_id if bundle is not None else "")
-            or self.client_id
-            or _fallback_client_id()
+            _select_cert_client_id(bundle, self.config.client_id, self.client_id)
+            if use_tls and bundle is not None
+            else (
+                self.config.client_id
+                or (bundle.client_id if bundle is not None else "")
+                or self.client_id
+                or _fallback_client_id()
+            )
         )
         self.client_id = client_id
         ctx = None
@@ -618,6 +648,7 @@ class CentralMipsTransport(Transport):
         try:
             await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id, local_bus=self._local_bus)])
             self._initial_setup = True
+            seeded_fallback = False
             try:
                 try:
                     await self.list_devices()
@@ -632,12 +663,31 @@ class CentralMipsTransport(Transport):
                             len(self._devices),
                         )
                         await self._sync_subscriptions()
+                    elif use_tls and "timed out" in str(exc) and self._seed_devices is not None:
+                        can_seed = len(self._hub_pool) <= 1 or self._devlist_timeouts >= len(self._hub_pool)
+                        seeded = self._seed_from_cloud() if can_seed else {}
+                        if seeded:
+                            await client.ping(timeout=2.0)
+                            seeded_fallback = True
+                            _LOG.info(
+                                "central_mips: hub %s:%d timed out on proxy/getDevList; "
+                                "keeping mTLS link active with %d cloud-seeded devices",
+                                host, port, len(seeded),
+                            )
+                            old_devs = self._devices
+                            self._devices = seeded
+                            self._devlist_known = False
+                            self._deferred_devices = (old_devs, seeded)
+                            await self._sync_subscriptions()
+                        else:
+                            raise
                     else:
                         raise
             finally:
                 self._initial_setup = False
-            with contextlib.suppress(Exception):
-                await client.ping(timeout=2.0)
+            if not seeded_fallback:
+                with contextlib.suppress(Exception):
+                    await client.ping(timeout=2.0)
         except asyncio.CancelledError:
             self._deferred_devices = None
             await self._drop("cancelled", publish=False)
@@ -656,6 +706,8 @@ class CentralMipsTransport(Transport):
         deferred, self._deferred_devices = self._deferred_devices, None
         if deferred is not None:
             self._publish_devices(*deferred)
+        if seeded_fallback:
+            self._schedule_devlist_retry()
         _LOG.info(
             "central_mips connected to %s:%d via %s (%d devices)",
             host, port, channel or "mtls", len(self._devices),
@@ -806,13 +858,55 @@ class CentralMipsTransport(Transport):
         self._req_id = (self._req_id + 1) % P.U32_MAX
         return rid
 
+    def _seed_from_cloud(self) -> dict[str, DeviceInfo]:
+        if self._seed_devices is None:
+            return {}
+        try:
+            raw = list(self._seed_devices() or ())
+        except Exception:
+            return {}
+        out: dict[str, DeviceInfo] = {}
+        for d in raw:
+            did = str(getattr(d, "did", "") or "").strip()
+            if not did or did.startswith(_NON_MIOT_PREFIXES) or ":" in did:
+                continue
+            proto = str(getattr(d, "protocol", "") or "").strip().lower()
+            if proto in _NON_MIOT_PROTOCOLS:
+                continue
+            extra = dict(getattr(d, "extra", None) or {})
+            extra.setdefault("specV2Access", True)
+            extra.setdefault("pushAvailable", True)
+            out[did] = replace(
+                d,
+                online=True if d.online is None else d.online,
+                extra=extra,
+            )
+        return out
+
+    def _schedule_devlist_retry(self) -> None:
+        async def _retry() -> None:
+            await asyncio.sleep(5.0)
+            if self._stopping or not self.connected or self._devlist_known:
+                return
+            with contextlib.suppress(TransportError, MqttError, TimeoutError, OSError):
+                await self.list_devices()
+
+        task = asyncio.get_running_loop().create_task(_retry(), name="central-mips-devlist-retry")
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
     async def list_devices(self) -> list[DeviceInfo]:
         quiet_idle_probe = self._initial_setup and not self._ever_connected and not self._ssh_enabled()
         timeout = (
             self.config.devlist_timeout
             if self.config.devlist_timeout is not None
             else (
-                min(self.request_timeout, 3.5 if self._devlist_timeouts == 0 else 8.0)
+                (
+                    min(
+                        self.request_timeout,
+                        3.5 if self._devlist_timeouts == 0 and self._seed_devices is None else 8.0,
+                    )
+                )
                 if quiet_idle_probe
                 else (max(self.request_timeout, 15.0) if self.request_timeout >= 5.0 else self.request_timeout)
             )

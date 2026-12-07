@@ -1266,10 +1266,15 @@ class GatewayRootTransport(Transport):
     ) -> None:
         now = time.monotonic()
         op_rtts: list[float] = []
+        link_ms = (
+            float(self.health.rtt_ms_ewma)
+            if self._has_ping_rtt and self.health.rtt_ms_ewma is not None
+            else None
+        )
         for did_hit in {k[0] for k in items}:
             ts_vals = [hit_ts[k] for k in items if k[0] == did_hit and k in hit_ts]
             did_rtt = max(0.0, ((min(ts_vals) if ts_vals else now) - t0) * 1000.0)
-            self._last_op_rtt_ms[did_hit] = did_rtt
+            self._last_op_rtt_ms[did_hit] = min(did_rtt, link_ms) if link_ms is not None else did_rtt
             op_rtts.append(did_rtt)
         if op_rtts and not self._has_ping_rtt:
             self._rtt_from_op = True

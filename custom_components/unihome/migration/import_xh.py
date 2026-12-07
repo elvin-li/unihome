@@ -66,6 +66,8 @@ class ImportedXiaomiHome:
     central_cert_pem: str = field(default="", repr=False)
     central_key_pem: str = field(default="", repr=False)
     central_ca_pem: str = field(default="", repr=False)
+    nick_name: str = ""
+    active: bool = False
 
     def token_record(self) -> dict[str, Any]:
         return {
@@ -156,7 +158,11 @@ def _entry_map_from_storage(config_dir: Path) -> dict[tuple[str, str], dict[str,
                 uid = str(data.get("uid") or "").strip()
                 region = str(data.get("cloud_server") or "").strip().lower()
                 if uid and region:
-                    out.setdefault((uid, region), dict(data))
+                    meta = dict(data)
+                    if entry.get("title") and not meta.get("nick_name"):
+                        meta["nick_name"] = str(entry.get("title") or "")
+                    meta["_disabled"] = bool(entry.get("disabled_by"))
+                    out.setdefault((uid, region), meta)
     return out
 
 
@@ -202,18 +208,27 @@ def _cert_key_pair(cert_pem: bytes, key_pem: bytes) -> bool:
         return False
 
 
-def discover_xiaomi_home_storage(
+def discover_all_xiaomi_home_storage(
     config_dir: str | Path,
     *,
     entry_data: Mapping[str, Any] | None = None,
     entry_map: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
-) -> ImportedXiaomiHome | None:
-    """Detect and parse valid OAuth credentials and central cert under ``<config_dir>/.storage/xiaomi_home``."""
+    user_id: str = "",
+    region: str = "",
+) -> list[ImportedXiaomiHome]:
+    """Detect and parse all valid OAuth credentials and central certs under ``<config_dir>/.storage/xiaomi_home``."""
     base = Path(config_dir)
     xh_dir = base / ".storage" / "xiaomi_home"
     cfg_dir = xh_dir / "miot_config"
     if not cfg_dir.is_dir():
-        return None
+        return []
+
+    want_uid = str(user_id or "").strip()
+    want_region = str(region or "").strip().lower()
+    if want_uid and not _UID_RE.fullmatch(want_uid):
+        return []
+    if want_region and want_region not in REGIONS:
+        return []
 
     meta_map: dict[tuple[str, str], dict[str, Any]] = {}
     if isinstance(entry_map, Mapping):
@@ -251,7 +266,12 @@ def discover_xiaomi_home_storage(
         if m and m.group(2) in REGIONS:
             candidates.append((m.group(1), m.group(2), p))
 
-    for uid, region, path in candidates:
+    results: list[ImportedXiaomiHome] = []
+    for uid, reg, path in candidates:
+        if want_uid and uid != want_uid:
+            continue
+        if want_region and reg != want_region:
+            continue
         doc = _read_sha256_json(path)
         if not doc:
             continue
@@ -266,14 +286,16 @@ def discover_xiaomi_home_storage(
             expires_at = float(ai.get("expires_ts") or 0)
         except (TypeError, ValueError):
             expires_at = 0.0
-        meta = meta_map.get((uid, region), {})
+        meta = meta_map.get((uid, reg), {})
         device_id = str(ai.get("device_id") or "").strip()
         redirect_uri = str(meta.get("oauth_redirect_url") or DEFAULT_HA_OAUTH_REDIRECT).strip()
         virtual_did = str(meta.get("virtual_did") or "").strip()
+        nick_name = str(meta.get("nick_name") or ai.get("user_name") or "").strip()
+        is_active = (uid, reg) in meta_map and not bool(meta.get("_disabled"))
 
         cert_dir = xh_dir / "cert"
-        cert_raw = _read_regular_capped(cert_dir / f"{uid}_{region}.cert", _MAX_CERT_BYTES)
-        key_raw = _read_regular_capped(cert_dir / f"{uid}_{region}.key", _MAX_CERT_BYTES)
+        cert_raw = _read_regular_capped(cert_dir / f"{uid}_{reg}.cert", _MAX_CERT_BYTES)
+        key_raw = _read_regular_capped(cert_dir / f"{uid}_{reg}.key", _MAX_CERT_BYTES)
         ca_raw = _read_regular_capped(cert_dir / "mihome_ca.cert", _MAX_CERT_BYTES)
 
         central_cert_pem = ""
@@ -302,8 +324,8 @@ def discover_xiaomi_home_storage(
             if root:
                 central_ca_pem = root.decode("ascii", "ignore")
 
-        return ImportedXiaomiHome(
-            region=region,
+        results.append(ImportedXiaomiHome(
+            region=reg,
             user_id=uid,
             access_token=access,
             refresh_token=refresh,
@@ -316,16 +338,33 @@ def discover_xiaomi_home_storage(
             central_cert_pem=central_cert_pem,
             central_key_pem=central_key_pem,
             central_ca_pem=central_ca_pem,
-        )
-    return None
+            nick_name=nick_name,
+            active=is_active,
+        ))
+    results.sort(key=lambda item: (0 if item.active else 1))
+    return results
 
 
-async def async_import_from_ha(hass: Any) -> ImportedXiaomiHome | None:
-    """Locate and import existing ``xiaomi_home`` credentials off the HA event loop."""
-    cfg = getattr(hass, "config", None)
-    config_dir = getattr(cfg, "config_dir", None)
-    if not config_dir:
-        return None
+def discover_xiaomi_home_storage(
+    config_dir: str | Path,
+    *,
+    entry_data: Mapping[str, Any] | None = None,
+    entry_map: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+    user_id: str = "",
+    region: str = "",
+) -> ImportedXiaomiHome | None:
+    """Detect and parse valid OAuth credentials and central cert under ``<config_dir>/.storage/xiaomi_home``."""
+    items = discover_all_xiaomi_home_storage(
+        config_dir,
+        entry_data=entry_data,
+        entry_map=entry_map,
+        user_id=user_id,
+        region=region,
+    )
+    return items[0] if items else None
+
+
+def _ha_entry_map(hass: Any) -> dict[tuple[str, str], dict[str, Any]]:
     entry_map: dict[tuple[str, str], dict[str, Any]] = {}
     entries_mgr = getattr(hass, "config_entries", None)
     if entries_mgr is not None and callable(getattr(entries_mgr, "async_entries", None)):
@@ -337,9 +376,45 @@ async def async_import_from_ha(hass: Any) -> ImportedXiaomiHome | None:
                 uid = str(data.get("uid") or "").strip()
                 region = str(data.get("cloud_server") or "").strip().lower()
                 if uid and region:
-                    entry_map.setdefault((uid, region), dict(data))
+                    meta = dict(data)
+                    title = getattr(entry, "title", None)
+                    if title and not meta.get("nick_name"):
+                        meta["nick_name"] = str(title)
+                    meta["_disabled"] = getattr(entry, "disabled_by", None) is not None
+                    entry_map.setdefault((uid, region), meta)
+    return entry_map
+
+
+async def async_discover_all_from_ha(hass: Any) -> list[ImportedXiaomiHome]:
+    """Locate and parse all existing ``xiaomi_home`` credentials off the HA event loop."""
+    cfg = getattr(hass, "config", None)
+    config_dir = getattr(cfg, "config_dir", None)
+    if not config_dir:
+        return []
+    entry_map = _ha_entry_map(hass)
+    return await asyncio.to_thread(
+        discover_all_xiaomi_home_storage,
+        config_dir,
+        entry_map=entry_map or None,
+    )
+
+
+async def async_import_from_ha(
+    hass: Any,
+    *,
+    user_id: str = "",
+    region: str = "",
+) -> ImportedXiaomiHome | None:
+    """Locate and import existing ``xiaomi_home`` credentials off the HA event loop."""
+    cfg = getattr(hass, "config", None)
+    config_dir = getattr(cfg, "config_dir", None)
+    if not config_dir:
+        return None
+    entry_map = _ha_entry_map(hass)
     return await asyncio.to_thread(
         discover_xiaomi_home_storage,
         config_dir,
         entry_map=entry_map or None,
+        user_id=user_id,
+        region=region,
     )

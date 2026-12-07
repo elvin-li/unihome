@@ -129,6 +129,14 @@ def _resolve_gateway_seed(o: dict, providers) -> tuple[str | None, list]:
                 d_home = str(d_extra.get("home_id") or "").strip() if hasattr(d_extra, "get") else ""
                 if gw_home and d_home and d_home != gw_home:
                     continue
+                if d.did != gw_dev.did and not _is_mesh_or_ble_device(d) and not d.did.startswith("lumi."):
+                    d_proto = str(getattr(d, "protocol", "") or "").strip().lower()
+                    if d_proto in ("wifi", "lan") or (
+                        getattr(d, "ip", None)
+                        and getattr(d, "token", None)
+                        and d_proto not in ("zigbee", "subdevice", "ble", "ble_mesh", "mesh")
+                    ):
+                        continue
                 if (
                     d.parent_did == gw_dev.did
                     or _is_mesh_or_ble_device(d)

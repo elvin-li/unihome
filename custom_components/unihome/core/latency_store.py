@@ -27,10 +27,11 @@ def _valid_ms(ms_val: Any) -> float | None:
 
 def _reject_stale_path_seed(sname: str, did: str, ms: float) -> bool:
     return (
-        (sname.startswith("gateway_root") and ms >= 2500.0)
+        (sname.startswith("gateway_root") and ms >= 80.0)
+        or (sname.startswith("xiaomihub") and ms >= 80.0)
         or (did.startswith("haier:") and ms >= 500.0)
-        or (sname.startswith("miio_lan") and ms >= 200.0)
-        or (sname.startswith("central_mips") and ms >= 200.0)
+        or (sname.startswith("miio_lan") and ms >= 80.0)
+        or (sname.startswith("central_mips") and ms >= 80.0)
     )
 
 

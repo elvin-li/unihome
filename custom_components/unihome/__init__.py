@@ -230,7 +230,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             account.start_cert_renewal()
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-        await rt.async_add_all()
+        await rt.async_add_all(background_threshold=64)
         rt.apply_pins()
         rt.start_polling()
         from .ai.control import attach as attach_ai

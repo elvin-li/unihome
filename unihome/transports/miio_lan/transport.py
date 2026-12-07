@@ -1008,12 +1008,12 @@ class MiioLanTransport(Transport):
         async with dev.hello_lock:
             if dev.last_hello is not None and time.monotonic() - dev.last_hello < HELLO_MAX_AGE:
                 return
-            await self._probe_dev(
-                dev,
-                timeout,
-                loop=loop,
-                record_rtt=(not self.subscribe or dev.rtt_ms_ewma is None),
-            )
+            elapsed = await self._probe_dev(dev, timeout, loop=loop, record_rtt=False)
+            if elapsed > _WAKE_PROBE_THRESHOLD_S:
+                with contextlib.suppress(TimeoutError, OSError):
+                    elapsed = await self._probe_dev(dev, min(timeout, 0.5), loop=loop, record_rtt=False)
+            if not self.subscribe or dev.rtt_ms_ewma is None:
+                self._rtt(elapsed, dev)
 
     async def ping(self, did: str | None = None) -> float:
         """Cheap 32-byte UDP probe; follows up once past DTIM sleep threshold and returns RTT in ms."""

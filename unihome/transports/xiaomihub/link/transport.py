@@ -559,7 +559,8 @@ class LinkedXiaomiHubTransport(Transport):
         return ref if ref is not None else did
 
     def _note_rtt(self, t0: float) -> None:
-        self._record_rtt((time.perf_counter() - t0) * 1000)
+        if self.health.rtt_ms_ewma is None:
+            self._record_rtt((time.perf_counter() - t0) * 1000)
 
     async def list_devices(self) -> list[DeviceInfo]:
         if self._link() is not None:

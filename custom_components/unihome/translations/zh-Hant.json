@@ -21,6 +21,21 @@
           "region": "帳號伺服器地區",
           "skip_login": "稍後於面板中登入"
         }
+      },
+      "cloud_xh_pick": {
+        "title": "選擇要接入的米家帳號",
+        "description": "偵測到本機已有 {count} 個 xiaomi_home 帳號。請選擇要匯入的帳號，或改用掃碼登入其他米家帳號。\n\n提示：若同時保留 xiaomi_home 長期運行，建議選擇「掃碼登入使用獨立工作階段」，可隔離 OAuth refresh_token 刷新。",
+        "data": {
+          "xh_account": "米家帳號"
+        }
+      },
+      "cloud_homes": {
+        "title": "選擇要同步的家庭與裝置",
+        "description": "共同步到 {count} 台裝置（{homes}）。請勾選本次優先接入的家庭，其餘家庭或裝置可隨時在 UniHome 面板中調整。",
+        "data": {
+          "homes": "要接入的家庭",
+          "defer_entities": "暫不自動建立實體（進入 UniHome 面板後再手動勾選）"
+        }
       }
     },
     "error": {

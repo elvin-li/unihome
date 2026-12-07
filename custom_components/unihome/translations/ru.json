@@ -21,6 +21,21 @@
           "region": "Регион сервера аккаунта",
           "skip_login": "Войти позже на панели"
         }
+      },
+      "cloud_xh_pick": {
+        "title": "Choose Mi Home account",
+        "description": "Found {count} existing xiaomi_home account(s). Pick which account to import, or scan a QR code for a separate Mi Home session.\n\nIf xiaomi_home stays active alongside UniHome, scanning a separate QR code isolates OAuth refresh_token rotation so neither integration invalidates the other.",
+        "data": {
+          "xh_account": "Mi Home account"
+        }
+      },
+      "cloud_homes": {
+        "title": "Choose homes & devices",
+        "description": "Synced {count} devices across homes ({homes}). Select which homes UniHome should load now (you can change filters anytime in the UniHome panel).",
+        "data": {
+          "homes": "Homes to load",
+          "defer_entities": "Defer entity creation (choose devices manually in the UniHome panel)"
+        }
       }
     },
     "error": {

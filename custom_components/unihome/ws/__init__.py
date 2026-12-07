@@ -22,7 +22,8 @@ from .panel import (
     ws_settings_get, ws_settings_set, ws_spec_refresh, ws_status, ws_subscribe,
 )
 from .cloud import (
-    ws_cloud_login_poll, ws_cloud_login_start, ws_cloud_oauth_submit,
+    ws_cloud_import_xh, ws_cloud_login_poll, ws_cloud_login_start, ws_cloud_logout,
+    ws_cloud_oauth_submit, ws_cloud_xh_accounts,
 )
 from .gateway import (
     ws_central_host_clear, ws_central_host_save, ws_central_ssh_clear, ws_central_ssh_probe,
@@ -46,7 +47,8 @@ __all__ = [
     "_fail", "_filters_body", "_LOG", "make_ws_cmd", "MAX_DID", "_need_cloud_flow", "_need_rt",
     "_resolve_masked_secret", "_runtime", "_save_gateway_entry", "ws_bridge_overview",
     "ws_central_host_clear", "ws_central_host_save", "ws_central_ssh_clear", "ws_central_ssh_probe",
-    "ws_central_ssh_save", "ws_cloud_login_poll", "ws_cloud_login_start", "ws_cloud_oauth_submit",
+    "ws_central_ssh_save", "ws_cloud_import_xh", "ws_cloud_login_poll", "ws_cloud_login_start",
+    "ws_cloud_logout", "ws_cloud_oauth_submit", "ws_cloud_xh_accounts",
     "ws_csg_qr_poll", "ws_csg_qr_start", "ws_csg_sms_login", "ws_csg_sms_send",
     "ws_customizes_get", "ws_customizes_search", "ws_customizes_set", "ws_devices",
     "ws_display_set", "ws_ecosystem_action", "ws_ecosystems", "ws_esphome_action",
@@ -60,7 +62,8 @@ __all__ = [
 ]
 
 COMMANDS = (
-    ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_cloud_oauth_submit, ws_root_detect,
+    ws_devices, ws_status, ws_cloud_login_start, ws_cloud_login_poll, ws_cloud_oauth_submit,
+    ws_cloud_xh_accounts, ws_cloud_logout, ws_cloud_import_xh, ws_root_detect,
     ws_root_attach, ws_root_plan, ws_root_execute, ws_settings_get, ws_settings_set, ws_logs, ws_subscribe,
     ws_path_set, ws_filters_get, ws_filters_preview, ws_filters_set,
     ws_spec_refresh, ws_display_set, ws_gateway_control,

@@ -450,14 +450,23 @@ class CloudAccountManager:
                 _LOG.warning("central cert rotation after xiaomi_home dedupe failed: %s", type(exc).__name__)
         await self._snap_store.async_save(self.data)
 
-    async def async_import_xiaomi_home(self, *, sync: bool = True) -> bool:
+    async def async_import_xiaomi_home(
+        self,
+        *,
+        sync: bool = True,
+        user_id: str = "",
+        region: str = "",
+    ) -> bool:
         """Import OAuth credentials & central cert from an existing HA ``xiaomi_home`` install."""
         if self._restore is None:
             return False
         from ..migration.import_xh import async_import_from_ha
 
         try:
-            imported = await async_import_from_ha(self.hass)
+            if user_id or region:
+                imported = await async_import_from_ha(self.hass, user_id=user_id, region=region)
+            else:
+                imported = await async_import_from_ha(self.hass)
         except Exception as exc:
             _LOG.warning("xiaomi_home credential detection failed: %s", type(exc).__name__)
             return False
@@ -678,8 +687,15 @@ class CloudAccountManager:
         c = self.data.get("central") or {}
         if not c.get("cert_pem"):
             return None
-        if self.client_id and (not c.get("client_id") or c["client_id"] != self.client_id):
-            return "-"   # issued for another or unknown install id: unreadable on purpose -> renew now
+        if self.client_id:
+            if not c.get("client_id") or c["client_id"] != self.client_id:
+                return "-"   # issued for another or unknown install id: unreadable on purpose -> renew now
+            cn = str(c.get("cn") or "")
+            parts = cn.split(".")
+            if len(parts) >= 4 and parts[0] == "mips" and len(parts[2]) == 40:
+                expected = hashlib.sha1(self.client_id.encode("utf-8")).hexdigest()
+                if parts[2].lower() != expected:
+                    return "-"
         return c["cert_pem"]
 
     async def _issue_central(self, reason: str) -> bool:
