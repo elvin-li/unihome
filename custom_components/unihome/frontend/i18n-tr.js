@@ -1,6 +1,6 @@
 export default {
  title: "UniHome",
- subtitle: "Mi Home cihazları için tek yerel kontrol katmanı",
+ subtitle: "Çoklu ekosistemler için yerel akıllı ev kontrolü",
  nav_devices: "Cihazlar", nav_ecosystems: "Ekosistemler", nav_energy: "Enerji", nav_hubs: "Hub'lar", nav_cloud: "Bulut hesabı",
  nav_keys: "BLE / Mesh anahtarları", nav_logs: "Günlükler", nav_settings: "Ayarlar",
  loading: "Yükleniyor…", retry: "Yeniden dene", refresh: "Yenile", save: "Kaydet", saved: "Kaydedildi",

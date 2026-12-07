@@ -21,7 +21,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
     connection.send_result(
         msg["id"],
         await async_build_ecosystems_payload(
-            hass, rt.esphome, rt.options, built_platforms=built, entry=rt.entry
+            hass, rt.esphome, rt.options, built_platforms=built, entry=rt.entry, runtime=rt
         ),
     )
 
@@ -36,6 +36,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "ble",
         "lan_iot",
         "matter_bridge",
+        "lan_brands",
     )),
     vol.Required("action"): vol.In((
         "toggle",
@@ -51,7 +52,11 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "google_sync",
         "status",
         "quick_setup",
+        "scan",
+        "connect_ready",
+        "import_ha",
     )),
+    vol.Optional("brand", default=""): str,
     vol.Optional("enabled"): vol.Any(bool, str, None),
     vol.Optional("config", default=dict): dict,
     vol.Optional("bridge_id", default=""): str,
@@ -76,6 +81,20 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
     built = list(getattr(rt.stack, "platforms", None) or [])
     cur_opts = getattr(rt, "options", None)
     rt_opts = cur_opts if isinstance(cur_opts, dict) else {}
+
+    if protocol == "lan_brands":
+        from ..ecosystems.lan_brands import async_handle_lan_brands_action
+
+        try:
+            connection.send_result(
+                msg["id"],
+                await async_handle_lan_brands_action(hass, rt.entry, rt, action, msg),
+            )
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_args", str(err))
+        except Exception as err:
+            _fail(connection, msg, err)
+        return
 
     if protocol == "matter_bridge":
         from unihome.platforms.matter_bridge import MatterBridgeClientError

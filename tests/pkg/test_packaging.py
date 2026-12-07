@@ -48,7 +48,7 @@ def test_manifest_has_what_hassfest_and_hacs_need():
 
 def test_hacs_json():
     h = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
-    assert h["name"] == "UniHome"
+    assert h["name"] == "UniHome — Local Multi-Ecosystem Smart Home"
     assert h["zip_release"] is True and h["filename"] == "unihome.zip"
     assert re.fullmatch(r"\d{4}\.\d+\.\d+", h["homeassistant"])
     assert (ROOT / "info.md").is_file()

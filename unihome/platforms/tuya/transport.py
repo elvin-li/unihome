@@ -1,0 +1,190 @@
+"""UniHome BaseLanPlatformTransport implementation for Tuya Local LAN devices."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Mapping, Sequence
+import contextlib
+import time
+from typing import Any
+
+from unihome.core.bus import EventBus
+from unihome.core.types import PropValue
+from unihome.net.engine import record_connected
+from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
+from unihome.transports.base import TransportError
+
+from . import converter as C
+from .client import TuyaDeviceConfig, TuyaLanClient
+
+
+class TuyaTransport(BaseLanPlatformTransport):
+    """Persistent TCP push + poll transport for one or more Tuya Local LAN devices."""
+
+    platform_name = "tuya"
+
+    def __init__(
+        self,
+        bus: EventBus,
+        configs: Sequence[TuyaDeviceConfig],
+        *,
+        spec_loader: Any = None,
+        confirm_window: float = 6.0,
+        poll_interval: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+        open_connection: Callable[..., Any] | None = None,
+    ) -> None:
+        cfg_list = list(configs)
+        if len(cfg_list) == 1:
+            instance_id = f"tuya:{cfg_list[0].host}:{cfg_list[0].port}"
+        else:
+            instance_id = "tuya:lan"
+        super().__init__(
+            bus,
+            instance_id=instance_id,
+            spec_loader=spec_loader,
+            confirm_window=confirm_window,
+            poll_interval=poll_interval,
+            clock=clock,
+        )
+        self._configs: dict[str, TuyaDeviceConfig] = {}
+        self._clients: dict[str, TuyaLanClient] = {}
+        for cfg in cfg_list:
+            model = C.normalize_model(cfg.model)
+            urn, spec_doc = C.spec_for_model(model)
+            self._register_spec(urn, spec_doc, model)
+            info = C.device_info(
+                cfg.device_id,
+                model=model,
+                host=cfg.host,
+                name=cfg.name,
+                version=cfg.version,
+                product_key=cfg.product_key,
+                dp_map=cfg.dp_map,
+                temp_scale=cfg.temp_scale,
+            )
+            dev = self._register_device(info, meta={"config": cfg})
+            self._configs[info.did] = cfg
+            self._clients[info.did] = TuyaLanClient(
+                cfg,
+                on_dps=lambda dps, pushed, d=dev: self._on_client_dps(d, dps, pushed),
+                on_state=lambda conn, err, d=dev: self._on_client_state(d, conn, err),
+                on_rtt=lambda ms: self._record_rtt(ms, alpha=0.3, clock=self._clock),
+                clock=clock,
+                open_connection=open_connection,
+            )
+
+    def client_for(self, did: str) -> TuyaLanClient | None:
+        """Return the underlying :class:`TuyaLanClient` for *did*, if present."""
+        return self._clients.get(did)
+
+    async def start(self) -> None:
+        if self._started:
+            return
+        for client in self._clients.values():
+            await client.start()
+        if self._clients:
+            await asyncio.gather(
+                *(
+                    client.wait_ready(min(1.0, client.cfg.connect_timeout))
+                    for client in self._clients.values()
+                ),
+                return_exceptions=True,
+            )
+        await super().start()
+
+    async def stop(self) -> None:
+        await super().stop()
+        if self._clients:
+            await asyncio.gather(
+                *(client.stop() for client in self._clients.values()),
+                return_exceptions=True,
+            )
+
+    async def _poll_device(self, dev: ManagedLanDevice) -> None:
+        client = self._clients.get(dev.info.did)
+        if client is None:
+            raise TransportError(f"tuya: missing client for {dev.info.did}")
+        if not client.connected:
+            ready = await client.wait_ready(min(1.0, client.cfg.connect_timeout))
+            if not ready:
+                raise ConnectionError(f"tuya: {dev.info.did} not connected")
+        dps = await client.dp_query()
+        self._apply_dps(dev, dps)
+
+    async def _write_props(
+        self,
+        dev: ManagedLanDevice,
+        items: list[PropValue],
+    ) -> dict[tuple[int, int], int | None]:
+        client = self._clients.get(dev.info.did)
+        if client is None:
+            raise TransportError(f"tuya: missing client for {dev.info.did}")
+        if not client.connected:
+            ready = await client.wait_ready(min(1.0, client.cfg.connect_timeout))
+            if not ready:
+                raise TransportError(f"tuya: {dev.info.did} not connected")
+        conv = C.converter_for_model(dev.info.model)
+        try:
+            dps = conv.encode_set(dev.info.did, items, device=dev.info)
+        except ValueError as exc:
+            raise TransportError(f"tuya: {exc}") from None
+        if not dps:
+            return {}
+        acked = await client.set_dps(dps)
+        if acked:
+            self._apply_dps(dev, acked)
+        return {}
+
+    def _apply_dps(self, dev: ManagedLanDevice, dps: Mapping[str, Any]) -> None:
+        if not dps:
+            self._set_online(dev, True)
+            record_connected(self.health, clock=self._clock)
+            return
+        conv = C.converter_for_model(dev.info.model)
+        pvs, _events = conv.decode(dps, device=dev.info)
+        props = {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
+        if props:
+            self._apply_reported(dev, props)
+        else:
+            self._set_online(dev, True)
+            record_connected(self.health, clock=self._clock)
+
+    def _on_client_dps(self, dev: ManagedLanDevice, dps: dict[str, Any], _pushed: bool) -> None:
+        self._apply_dps(dev, dps)
+
+    def _on_client_state(self, dev: ManagedLanDevice, connected: bool, error: str) -> None:
+        if connected:
+            record_connected(self.health, clock=self._clock)
+            self._set_online(dev, True)
+            return
+        if not self._started:
+            return
+        self._set_online(dev, False)
+        if error:
+            any_up = any(c.connected for c in self._clients.values())
+            self._record_error(error, disconnect=not any_up)
+
+    def snapshot(self) -> dict[str, Any]:
+        """Diagnostics snapshot with secrets redacted."""
+        devs = []
+        for did, cfg in self._configs.items():
+            client = self._clients.get(did)
+            devs.append({
+                "did": did,
+                "host": cfg.host,
+                "port": cfg.port,
+                "version": cfg.version,
+                "model": C.normalize_model(cfg.model),
+                "has_local_key": bool(cfg.local_key),
+                "connected": bool(client and client.connected),
+                "sessions": client.sessions if client else 0,
+                "frames_rx": client.frames_rx if client else 0,
+            })
+        return {"devices": devs}
+
+
+async def poll_tuya_once(client: TuyaLanClient) -> dict[str, Any]:
+    """Helper to query a connected client cleanly without raising on transient empty payload."""
+    with contextlib.suppress(TimeoutError, ConnectionError, OSError):
+        return await client.dp_query()
+    return {}

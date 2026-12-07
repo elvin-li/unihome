@@ -3,7 +3,7 @@
     "flow_title": "{name}",
     "step": {
       "user": {
-        "title": "UniHome",
+        "title": "UniHome — 全屋多生態本機統一控制",
         "description": "選擇 UniHome 探索裝置的方式。其餘設定皆在側邊欄的 UniHome 面板中完成（{panel}）。",
         "data": {
           "mode": "接入方式",
@@ -52,7 +52,7 @@
     "mode": {
       "options": {
         "cloud": "小米帳號登入（下一步掃描 QR Code）：自動匯入裝置、房間與金鑰",
-        "local": "僅限本機：不使用雲端帳號"
+        "local": "僅限本機：多品牌區域網路直連（不使用雲端帳號）"
       }
     },
     "region": {

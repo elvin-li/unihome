@@ -1,0 +1,409 @@
+"""Midea 0xAC / 0xCC <-> MIoT-shaped UniHome property converters and spec documents."""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict
+from typing import Any
+
+from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.platforms._lan_common import RO, RW, climate_spec_doc, spec_prop
+
+from . import protocol as P
+
+MODEL_AC = "midea.ac.lan"
+MODEL_CC = "midea.cc.lan"
+URN_AC = "urn:miot-spec-v2:device:air-conditioner:0000A004:midea-ac:1"
+URN_CC = "urn:miot-spec-v2:device:air-conditioner:0000A004:midea-cc:1"
+DID_PREFIX = "midea:"
+
+ON = (2, 1)
+MODE = (2, 2)
+TARGET_TEMP = (2, 3)
+ECO = (2, 4)
+TURBO = (2, 5)
+SLEEP = (2, 6)
+AUX_HEAT = (2, 7)
+
+FAN_LEVEL = (3, 1)
+SWING_V = (3, 2)
+SWING_H = (3, 3)
+
+INDOOR_TEMP = (4, 1)
+OUTDOOR_TEMP = (4, 2)
+
+_AC_MODES: tuple[tuple[int, str], ...] = (
+    (P.ACMode.AUTO, "Auto"),
+    (P.ACMode.COOL, "Cool"),
+    (P.ACMode.DRY, "Dry"),
+    (P.ACMode.HEAT, "Heat"),
+    (P.ACMode.FAN, "Fan"),
+)
+
+_AC_FANS: tuple[tuple[int, str], ...] = (
+    (P.ACFanSpeed.AUTO, "Auto"),
+    (P.ACFanSpeed.SILENT, "Silent"),
+    (P.ACFanSpeed.LOW, "Low"),
+    (P.ACFanSpeed.MEDIUM, "Medium"),
+    (P.ACFanSpeed.HIGH, "High"),
+)
+
+_CC_MODES: tuple[tuple[int, str], ...] = (
+    (P.CCMode.AUTO, "Auto"),
+    (P.CCMode.COOL, "Cool"),
+    (P.CCMode.DRY, "Dry"),
+    (P.CCMode.HEAT, "Heat"),
+    (P.CCMode.FAN, "Fan"),
+)
+
+_CC_FANS: tuple[tuple[int, str], ...] = (
+    (8, "Auto"),
+    (1, "Level 1"),
+    (2, "Level 2"),
+    (3, "Level 3"),
+    (4, "Level 4"),
+    (5, "Level 5"),
+    (6, "Level 6"),
+    (7, "Level 7"),
+)
+
+SPEC_DOC_AC: dict[str, Any] = climate_spec_doc(
+    urn=URN_AC,
+    vendor_tag="midea-ac",
+    description="Midea Split/Cabinet Air Conditioner",
+    modes=_AC_MODES,
+    fans=_AC_FANS,
+    temp_min=12.0,
+    temp_max=43.0,
+    temp_step=0.5,
+    extra_ac_props=(
+        spec_prop(4, "eco", "00000001", "bool", RW, "midea-ac", description="ECO Mode"),
+        spec_prop(5, "turbo", "00000002", "bool", RW, "midea-ac", description="Turbo Mode"),
+        spec_prop(6, "sleep", "00000003", "bool", RW, "midea-ac", description="Sleep Mode"),
+        spec_prop(7, "aux-heat", "00000004", "bool", RW, "midea-ac", description="Aux Heat"),
+    ),
+    extra_fan_props=(
+        spec_prop(2, "vertical-swing", "00000018", "bool", RW, "midea-ac", description="Vertical Swing"),
+        spec_prop(3, "horizontal-swing", "00000019", "bool", RW, "midea-ac", description="Horizontal Swing"),
+    ),
+    extra_env_props=(
+        spec_prop(
+            2,
+            "outdoor-temperature",
+            "00000022",
+            "float",
+            RO,
+            "midea-ac",
+            description="Outdoor Temperature",
+            unit="celsius",
+            **{"value-range": [-40, 100, 0.5]},
+        ),
+    ),
+)
+
+SPEC_DOC_CC: dict[str, Any] = climate_spec_doc(
+    urn=URN_CC,
+    vendor_tag="midea-cc",
+    description="Midea Commercial / VRF Wired Panel",
+    modes=_CC_MODES,
+    fans=_CC_FANS,
+    temp_min=16.0,
+    temp_max=32.0,
+    temp_step=0.5,
+    extra_ac_props=(
+        spec_prop(4, "eco", "00000001", "bool", RW, "midea-cc", description="ECO Mode"),
+        spec_prop(6, "sleep", "00000003", "bool", RW, "midea-cc", description="Sleep Mode"),
+    ),
+    extra_fan_props=(
+        spec_prop(2, "vertical-swing", "00000018", "bool", RW, "midea-cc", description="Swing"),
+    ),
+)
+
+
+def make_did(ident: int | str) -> str:
+    """Build a canonical UniHome ``midea:<id>`` device identifier."""
+    return f"{DID_PREFIX}{ident}"
+
+
+def parse_did(did: str) -> str | None:
+    """Extract the device identifier suffix from ``midea:<id>`` or return ``None``."""
+    if not isinstance(did, str) or not did.startswith(DID_PREFIX):
+        return None
+    ident = did[len(DID_PREFIX) :].strip()
+    return ident or None
+
+
+def model_for_device_type(device_type: int) -> str:
+    """Map a Midea appliance type byte to its UniHome catalog model id."""
+    if int(device_type) == P.DeviceType.COMMERCIAL_AC:
+        return MODEL_CC
+    return MODEL_AC
+
+
+def spec_for_model(model: str) -> tuple[str, dict[str, Any]]:
+    """Return ``(urn, spec_doc)`` for *model*."""
+    if model == MODEL_CC:
+        return URN_CC, SPEC_DOC_CC
+    return URN_AC, SPEC_DOC_AC
+
+
+def device_info(
+    device_id: int | str,
+    *,
+    device_type: int = P.DeviceType.AIR_CONDITIONER,
+    host: str = "",
+    name: str = "",
+    sn: str = "",
+    ssid: str = "",
+    version: int = 2,
+) -> DeviceInfo:
+    """Construct :class:`DeviceInfo` for a Midea LAN device."""
+    model = model_for_device_type(device_type)
+    urn, _ = spec_for_model(model)
+    ident = device_id if device_id not in (None, "", 0) else (sn or host)
+    did = make_did(ident)
+    default_name = (
+        f"Midea VRF {ident}" if model == MODEL_CC else f"Midea AC {ident}"
+    )
+    extra: dict[str, Any] = {
+        "manufacturer": "Midea",
+        "device_type": int(device_type),
+        "protocol_version": int(version),
+    }
+    if sn:
+        extra["sn"] = sn
+    if ssid:
+        extra["ssid"] = ssid
+    return DeviceInfo(
+        did=did,
+        model=model,
+        name=name or default_name,
+        urn=urn,
+        ip=host or None,
+        protocol="midea",
+        extra=extra,
+    )
+
+
+def _normalize_ac_fan(raw: int) -> int:
+    if raw == P.ACFanSpeed.AUTO:
+        return P.ACFanSpeed.AUTO
+    if raw <= 25:
+        return P.ACFanSpeed.SILENT
+    if raw <= 50:
+        return P.ACFanSpeed.LOW
+    if raw <= 70:
+        return P.ACFanSpeed.MEDIUM
+    return P.ACFanSpeed.HIGH
+
+
+def _to_bool(val: Any) -> bool:
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "on", "yes")
+    return bool(val)
+
+
+def ac_state_to_props(state: P.ACState) -> dict[tuple[int, int], Any]:
+    """Convert :class:`ACState` to UniHome ``(siid, piid) -> value`` mapping."""
+    props: dict[tuple[int, int], Any] = {
+        ON: state.power_on,
+        MODE: state.mode if 1 <= state.mode <= 5 else P.ACMode.AUTO,
+        TARGET_TEMP: float(state.target_temperature),
+        ECO: state.eco,
+        TURBO: state.turbo,
+        SLEEP: state.sleep,
+        AUX_HEAT: state.aux_heat,
+        FAN_LEVEL: _normalize_ac_fan(state.fan_speed),
+        SWING_V: state.swing_vertical,
+        SWING_H: state.swing_horizontal,
+        INDOOR_TEMP: state.indoor_temperature,
+        OUTDOOR_TEMP: state.outdoor_temperature,
+    }
+    return props
+
+
+def cc_state_to_props(state: P.CCState) -> dict[tuple[int, int], Any]:
+    """Convert :class:`CCState` to UniHome ``(siid, piid) -> value`` mapping."""
+    return {
+        ON: state.power,
+        MODE: state.mode if 1 <= state.mode <= 5 else P.CCMode.AUTO,
+        TARGET_TEMP: float(state.target_temperature),
+        ECO: state.eco,
+        SLEEP: state.sleep,
+        FAN_LEVEL: state.fan_level if 1 <= state.fan_level <= 8 else 8,
+        SWING_V: state.swing,
+        INDOOR_TEMP: state.indoor_temperature,
+    }
+
+
+def _merged_ac_kwargs(
+    base: Mapping[tuple[int, int], Any],
+    updates: Mapping[tuple[int, int], Any],
+) -> dict[str, Any]:
+    merged = {**base, **updates}
+    return {
+        "power_on": _to_bool(merged.get(ON, False)),
+        "mode": int(merged.get(MODE) or P.ACMode.COOL),
+        "target_temperature": float(merged.get(TARGET_TEMP) or 25.0),
+        "fan_speed": int(merged.get(FAN_LEVEL) or P.ACFanSpeed.AUTO),
+        "swing_vertical": _to_bool(merged.get(SWING_V, False)),
+        "swing_horizontal": _to_bool(merged.get(SWING_H, False)),
+        "eco": _to_bool(merged.get(ECO, False)),
+        "turbo": _to_bool(merged.get(TURBO, False)),
+        "sleep": _to_bool(merged.get(SLEEP, False)),
+        "aux_heat": _to_bool(merged.get(AUX_HEAT, False)),
+    }
+
+
+def encode_ac_set(
+    updates: Mapping[tuple[int, int], Any],
+    *,
+    current: Mapping[tuple[int, int], Any] | P.ACState | None = None,
+) -> bytes:
+    """Encode property updates into an 0xAC 0x40 UART control frame."""
+    if isinstance(current, P.ACState):
+        base = ac_state_to_props(current)
+    else:
+        base = dict(current or {})
+    kwargs = _merged_ac_kwargs(base, updates)
+    return P.build_ac_set(**kwargs)
+
+
+def encode_cc_set(
+    updates: Mapping[tuple[int, int], Any],
+    *,
+    current: Mapping[tuple[int, int], Any] | P.CCState | None = None,
+    is_fe: bool = False,
+) -> bytes:
+    """Encode property updates into either an 0xFE TLV frame or legacy 0xC3 frame."""
+    if isinstance(current, P.CCState):
+        base = cc_state_to_props(current)
+        is_fe = current.is_fe_format or is_fe
+    else:
+        base = dict(current or {})
+
+    if is_fe:
+        controls: list[tuple[P.CCControlId, int]] = []
+        if ON in updates:
+            controls.append((P.CCControlId.POWER, 1 if _to_bool(updates[ON]) else 0))
+        if MODE in updates:
+            m = int(updates[MODE])
+            controls.append((P.CCControlId.MODE, P.INDEX_TO_FE_MODE.get(m, 0x05)))
+        if TARGET_TEMP in updates:
+            temp = max(16.0, min(32.0, float(updates[TARGET_TEMP])))
+            controls.append((P.CCControlId.TARGET_TEMPERATURE, int(round((temp + 40.0) * 2.0))))
+        if FAN_LEVEL in updates:
+            lvl = max(1, min(8, int(updates[FAN_LEVEL])))
+            controls.append((P.CCControlId.FAN_SPEED, lvl))
+        if SWING_V in updates:
+            controls.append((P.CCControlId.SWING, P.FE_SWING_AUTO if _to_bool(updates[SWING_V]) else 0x00))
+        if ECO in updates:
+            controls.append((P.CCControlId.ECO, 1 if _to_bool(updates[ECO]) else 0))
+        if SLEEP in updates:
+            controls.append((P.CCControlId.SLEEP, 1 if _to_bool(updates[SLEEP]) else 0))
+        if not controls:
+            raise ValueError("No writable 0xFE CC properties in update")
+        return P.build_cc_fe_set(controls)
+
+    merged = {**base, **updates}
+    fan_lvl = int(merged.get(FAN_LEVEL) or 8)
+    return P.build_cc_legacy_set(
+        power=_to_bool(merged.get(ON, False)),
+        mode=int(merged.get(MODE) or P.CCMode.COOL),
+        fan_speed=P.cc_fan_level_to_legacy(fan_lvl),
+        target_temperature=float(merged.get(TARGET_TEMP) or 26.0),
+        eco=_to_bool(merged.get(ECO, False)),
+        sleep=_to_bool(merged.get(SLEEP, False)),
+        swing=_to_bool(merged.get(SWING_V, False)),
+    )
+
+
+class _MideaBaseConverter:
+    """Shared UniHome Converter adapter for Midea 0xAC and 0xCC payloads."""
+
+    name = "midea"
+    device_type: int = P.DeviceType.AIR_CONDITIONER
+
+    def decode(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> tuple[list[PropValue], list[Event]]:
+        did = device.did if device is not None else make_did("0")
+        if isinstance(payload, (bytes, bytearray)):
+            state: P.ACState | P.CCState = (
+                P.decode_cc_state(bytes(payload))
+                if self.device_type == P.DeviceType.COMMERCIAL_AC
+                else P.decode_ac_state(bytes(payload))
+            )
+        elif isinstance(payload, P.ACState):
+            state = payload
+        elif isinstance(payload, P.CCState):
+            state = payload
+        else:
+            return [], []
+
+        props = (
+            cc_state_to_props(state)
+            if isinstance(state, P.CCState)
+            else ac_state_to_props(state)
+        )
+        out = [
+            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
+            for (siid, piid), val in props.items()
+        ]
+        return out, []
+
+    def encode_set(
+        self,
+        did: str,
+        values: Iterable[PropValue],
+        *,
+        device: DeviceInfo | None = None,
+    ) -> bytes:
+        updates = {(pv.key.siid, pv.key.piid): pv.value for pv in values}
+        if not updates:
+            raise ValueError(f"{self.name}: empty set_props for {did}")
+        if self.device_type == P.DeviceType.COMMERCIAL_AC:
+            is_fe = bool(device.extra.get("is_fe")) if device else False
+            return encode_cc_set(updates, is_fe=is_fe)
+        return encode_ac_set(updates)
+
+    def encode_action(
+        self,
+        call: ActionCall,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> Any:
+        raise ValueError(f"{self.name}: no actions supported")
+
+    def encode_get(
+        self,
+        did: str,
+        keys: Iterable[PropKey],
+        *,
+        device: DeviceInfo | None = None,
+    ) -> bytes:
+        _ = did, keys, device
+        if self.device_type == P.DeviceType.COMMERCIAL_AC:
+            return P.build_cc_query()
+        return P.build_ac_query()
+
+
+class MideaAcConverter(_MideaBaseConverter):
+    """Converter for Midea 0xAC residential split/cabinet air conditioners."""
+
+    name = "midea_ac"
+    device_type = P.DeviceType.AIR_CONDITIONER
+
+
+class MideaCcConverter(_MideaBaseConverter):
+    """Converter for Midea 0xCC commercial central / VRF wired panels."""
+
+    name = "midea_cc"
+    device_type = P.DeviceType.COMMERCIAL_AC
+
+
+def state_to_dict(state: P.ACState | P.CCState) -> dict[str, Any]:
+    """Serialize a decoded state dataclass for probe/diagnostic payloads."""
+    return asdict(state)

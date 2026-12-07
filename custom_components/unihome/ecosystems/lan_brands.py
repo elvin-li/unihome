@@ -1,0 +1,908 @@
+"""Multi-brand native LAN direct discovery, HA import, probing, and option management."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from unihome.platforms._lan_common import ipv4_broadcast_addrs, norm_mac_colon
+
+from .._util import update_entry_options
+from ..core.redact import MASK
+
+LAN_BRANDS: tuple[str, ...] = ("gree", "midea", "daikin", "broadlink", "tuya")
+ALL_ECOSYSTEM_BRANDS: tuple[str, ...] = (*LAN_BRANDS, "aqara", "haier")
+
+DEFAULT_PORTS: dict[str, int] = {
+    "gree": 7000,
+    "midea": 6444,
+    "daikin": 80,
+    "broadlink": 80,
+    "tuya": 6668,
+    "aqara": 9898,
+    "haier": 56800,
+}
+
+SECRET_DEVICE_FIELDS: frozenset[str] = frozenset({"key", "token", "local_key", "password"})
+
+_HA_DOMAIN_MAP: dict[str, str] = {
+    "gree": "gree",
+    "midea_ac_lan": "midea",
+    "midea_ac": "midea",
+    "daikin": "daikin",
+    "broadlink": "broadlink",
+    "tuya_local": "tuya",
+    "localtuya": "tuya",
+    "aqara_gateway": "aqara",
+    "xiaomi_aqara": "aqara",
+    "haier": "haier",
+}
+
+
+def _opt_str(val: Any) -> str:
+    return str(val or "").strip()
+
+
+def _valid_port(val: Any, default: int) -> int:
+    try:
+        p = int(val)
+    except (TypeError, ValueError):
+        return default
+    return p if 1 <= p <= 65535 else default
+
+
+def _device_match_key(brand: str, item: Mapping[str, Any]) -> tuple[str, str, str]:
+    host = _opt_str(item.get("host") or item.get("ip")).lower()
+    uid = _opt_str(item.get("device_id") or item.get("did") or item.get("sid")).lower()
+    mac = norm_mac_colon(_opt_str(item.get("mac"))).lower()
+    return (brand, host, uid or mac)
+
+
+def _needs_key_for(brand: str, item: Mapping[str, Any]) -> str:
+    """Return missing credential kind (``""`` if zero-key or key is already stored)."""
+    if brand == "tuya":
+        return "" if (item.get("has_local_key") or item.get("local_key")) else "local_key"
+    if brand == "midea":
+        ver = str(item.get("version") or "").strip()
+        is_v3 = ver in ("3", "v3", "0x8370") or bool(item.get("is_v3"))
+        if is_v3 and not (
+            (item.get("has_token") or item.get("token"))
+            and (item.get("has_key") or item.get("key"))
+        ):
+            return "token_key"
+    return ""
+
+
+async def async_discover_aqara_whois(
+    timeout: float = 1.4,
+    *,
+    create_datagram_endpoint: Callable[..., Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Actively probe local network for Aqara/Lumi gateways via UDP 4321 ``whois``."""
+    found: dict[str, dict[str, Any]] = {}
+    loop = asyncio.get_running_loop()
+    endpoint_factory = create_datagram_endpoint or loop.create_datagram_endpoint
+
+    class _WhoisProto(asyncio.DatagramProtocol):
+        def datagram_received(self, data: bytes, addr: tuple[Any, ...]) -> None:
+            try:
+                msg = json.loads(data.decode("utf-8", errors="replace"))
+            except Exception:
+                return
+            if not isinstance(msg, Mapping):
+                return
+            cmd = str(msg.get("cmd") or "").lower()
+            if cmd not in ("iam", "report", "read_ack"):
+                return
+            ip = _opt_str(msg.get("ip")) or (str(addr[0]) if addr else "")
+            if not ip:
+                return
+            sid = _opt_str(msg.get("sid"))
+            model = _opt_str(msg.get("model"))
+            key = sid or ip
+            found[key] = {
+                "brand": "aqara",
+                "host": ip,
+                "port": _valid_port(msg.get("port"), 9898),
+                "mac": norm_mac_colon(sid) if len(sid) == 12 else "",
+                "device_id": sid,
+                "model": model,
+                "proto_version": _opt_str(msg.get("proto_version")),
+                "name": _opt_str(msg.get("name")) or model or f"Aqara Gateway ({ip})",
+                "ready_zero_key": True,
+                "needs_key": "",
+                "source": "udp_whois",
+            }
+
+    transport = None
+    try:
+        transport, _ = await endpoint_factory(_WhoisProto, local_addr=("0.0.0.0", 0), allow_broadcast=True)
+        payload = b'{"cmd":"whois"}'
+        targets: list[str] = ["224.0.0.50"]
+        for bcast in ipv4_broadcast_addrs():
+            if bcast not in targets:
+                targets.append(bcast)
+        for target in targets:
+            with contextlib.suppress(OSError):
+                transport.sendto(payload, (target, 4321))
+        await asyncio.sleep(max(0.05, float(timeout)))
+    except OSError:
+        return []
+    finally:
+        if transport is not None:
+            transport.close()
+    return list(found.values())
+
+
+def _extract_ha_brand_raw(hass: Any) -> list[dict[str, Any]]:
+    """Inspect in-memory HA config entries for LAN devices (server-side only)."""
+    if hass is None or getattr(hass, "config_entries", None) is None:
+        return []
+
+    raw_records: list[dict[str, Any]] = []
+    for domain, brand in _HA_DOMAIN_MAP.items():
+        try:
+            entries = hass.config_entries.async_entries(domain)
+        except Exception:
+            entries = ()
+        for entry in entries:
+            if getattr(entry, "source", None) == "ignore":
+                continue
+            data = dict(getattr(entry, "data", None) or {})
+            opts = dict(getattr(entry, "options", None) or {})
+            merged = {**data, **opts}
+            entry_id = _opt_str(getattr(entry, "entry_id", ""))
+            title = _opt_str(getattr(entry, "title", ""))
+
+            # localtuya stores a mapping under data["devices"] or options["devices"]
+            nested_devs = merged.get("devices")
+            if domain == "localtuya" and isinstance(nested_devs, Mapping):
+                for dev_id, cfg in nested_devs.items():
+                    if not isinstance(cfg, Mapping):
+                        continue
+                    host = _opt_str(cfg.get("host") or cfg.get("ip_address"))
+                    if not host:
+                        continue
+                    raw_records.append({
+                        "brand": "tuya",
+                        "entry_id": entry_id,
+                        "ha_domain": domain,
+                        "title": title,
+                        "host": host,
+                        "port": _valid_port(cfg.get("port"), 6668),
+                        "device_id": _opt_str(cfg.get("device_id") or dev_id),
+                        "local_key": _opt_str(cfg.get("local_key")),
+                        "version": _opt_str(cfg.get("protocol_version") or cfg.get("version")) or "3.3",
+                        "model": _opt_str(cfg.get("model") or cfg.get("product_name")),
+                        "name": _opt_str(cfg.get("friendly_name") or cfg.get("name")) or title or host,
+                    })
+                continue
+
+            host = _opt_str(
+                merged.get("host")
+                or merged.get("ip_address")
+                or merged.get("ip")
+            )
+            if not host:
+                continue
+            rec: dict[str, Any] = {
+                "brand": brand,
+                "entry_id": entry_id,
+                "ha_domain": domain,
+                "title": title,
+                "host": host,
+                "port": _valid_port(merged.get("port"), DEFAULT_PORTS.get(brand, 80)),
+                "mac": norm_mac_colon(_opt_str(merged.get("mac"))),
+                "device_id": _opt_str(
+                    merged.get("device_id") or merged.get("gwId") or merged.get("sid")
+                ),
+                "model": _opt_str(merged.get("model") or merged.get("type")),
+                "name": _opt_str(merged.get("name") or merged.get("friendly_name")) or title or host,
+                "version": _opt_str(merged.get("protocol_version") or merged.get("version")),
+            }
+            if brand == "midea":
+                tok = _opt_str(merged.get("token"))
+                key = _opt_str(merged.get("key"))
+                if tok:
+                    rec["token"] = tok
+                if key:
+                    rec["key"] = key
+                if merged.get("protocol") is not None:
+                    rec["version"] = _opt_str(merged.get("protocol"))
+                if merged.get("type") not in (None, ""):
+                    rec["device_type"] = merged.get("type")
+            elif brand == "tuya":
+                lk = _opt_str(merged.get("local_key") or merged.get("key"))
+                if lk:
+                    rec["local_key"] = lk
+            elif brand == "broadlink" and merged.get("type") not in (None, ""):
+                rec["devtype"] = merged.get("type")
+            elif brand == "haier":
+                key = _opt_str(merged.get("key"))
+                if key:
+                    rec["key"] = key
+            elif brand == "daikin":
+                key = _opt_str(merged.get("api_key") or merged.get("key"))
+                uuid = _opt_str(merged.get("uuid"))
+                if key:
+                    rec["key"] = key
+                if uuid:
+                    rec["uuid"] = uuid
+            raw_records.append(rec)
+    return raw_records
+
+
+def _strip_device_secrets(item: Mapping[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in item.items() if k not in SECRET_DEVICE_FIELDS}
+    if item.get("key"):
+        out["has_key"] = True
+    elif "has_key" not in out:
+        out["has_key"] = False
+    if item.get("token"):
+        out["has_token"] = True
+    elif "has_token" not in out:
+        out["has_token"] = False
+    if item.get("local_key"):
+        out["has_local_key"] = True
+    elif "has_local_key" not in out:
+        out["has_local_key"] = False
+    return out
+
+
+def extract_ha_brand_hints(hass: Any) -> list[dict[str, Any]]:
+    """Return redacted HA config entry hints for supported LAN brands (zero secrets)."""
+    hints: list[dict[str, Any]] = []
+    for raw in _extract_ha_brand_raw(hass):
+        item = _strip_device_secrets(raw)
+        has_creds = bool(item.get("has_key") or item.get("has_token") or item.get("has_local_key"))
+        brand = str(item.get("brand") or "")
+        item["has_credentials"] = has_creds
+        item["needs_key"] = _needs_key_for(brand, item)
+        item["ready_zero_key"] = not item["needs_key"]
+        hints.append(item)
+    return hints
+
+
+def redact_lan_brand_options(brand: str, raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Return a single brand's config with all device secret keys stripped."""
+    cfg = raw if isinstance(raw, Mapping) else {}
+    default_port = DEFAULT_PORTS.get(brand, 80)
+    devs_out: list[dict[str, Any]] = []
+    raw_devs = cfg.get("devices")
+    if isinstance(raw_devs, Sequence) and not isinstance(raw_devs, (str, bytes)):
+        for d in raw_devs:
+            if not isinstance(d, Mapping):
+                continue
+            item = _strip_device_secrets(d)
+            item["brand"] = brand
+            item["host"] = _opt_str(d.get("host"))
+            item["port"] = _valid_port(d.get("port"), default_port)
+            item["enabled"] = bool(d.get("enabled", True))
+            devs_out.append(item)
+    return {
+        "enabled": bool(cfg.get("enabled", False)),
+        "devices": devs_out,
+    }
+
+
+def _transport_brand_stats(runtime: Any) -> dict[str, dict[str, int]]:
+    stats: dict[str, dict[str, int]] = {}
+    stack = getattr(runtime, "stack", None) if runtime is not None else None
+    transports = getattr(stack, "transports", None)
+    t_iter = transports.values() if isinstance(transports, Mapping) else (transports or ())
+    for tr in t_iter:
+        tname = type(tr).__name__
+        brand = ""
+        if tname == "GreeTransport":
+            brand = "gree"
+        elif tname == "MideaTransport":
+            brand = "midea"
+        elif tname == "DaikinTransport":
+            brand = "daikin"
+        elif tname == "BroadlinkTransport":
+            brand = "broadlink"
+        elif tname == "TuyaTransport":
+            brand = "tuya"
+        elif tname == "HaierLanTransport":
+            brand = "haier"
+        elif tname == "AqaraLanTransport":
+            brand = "aqara"
+        if not brand:
+            continue
+        row = stats.setdefault(brand, {"transports": 0, "online": 0})
+        row["transports"] += 1
+        health = getattr(tr, "health", None)
+        if getattr(tr, "connected", False) or getattr(health, "online", False) or getattr(health, "ok", False):
+            row["online"] += 1
+    return stats
+
+
+def build_lan_brands_summary(
+    hass: Any,
+    options: Mapping[str, Any] | None,
+    runtime: Any = None,
+) -> dict[str, Any]:
+    """Build the redacted multi-brand LAN direct summary for the Ecosystems panel."""
+    opts = options if isinstance(options, Mapping) else {}
+    tstats = _transport_brand_stats(runtime)
+    brands_out: dict[str, Any] = {}
+    total_configured = 0
+    total_online = 0
+    for brand in LAN_BRANDS:
+        red = redact_lan_brand_options(brand, opts.get(brand))
+        st = tstats.get(brand, {"transports": 0, "online": 0})
+        red["transport_count"] = st["transports"]
+        red["online_count"] = st["online"]
+        brands_out[brand] = red
+        total_configured += len(red["devices"])
+        total_online += st["online"]
+
+    cached_scan = getattr(runtime, "_lan_scan_cache", None) if runtime is not None else None
+    ha_hints = extract_ha_brand_hints(hass)
+    return {
+        "brands": brands_out,
+        "ha_hints": ha_hints,
+        "discovered": list(cached_scan) if isinstance(cached_scan, list) else [],
+        "total_configured": total_configured,
+        "total_online": total_online,
+    }
+
+
+def _normalize_gree_discovery(item: Any) -> dict[str, Any]:
+    return {
+        "brand": "gree",
+        "host": _opt_str(getattr(item, "host", "")),
+        "port": _valid_port(getattr(item, "port", 7000), 7000),
+        "mac": norm_mac_colon(_opt_str(getattr(item, "mac", ""))),
+        "device_id": _opt_str(getattr(item, "mac", "")),
+        "name": _opt_str(getattr(item, "name", "")) or f"Gree ({getattr(item, 'host', '')})",
+        "model": _opt_str(getattr(item, "model", "")) or _opt_str(getattr(item, "mid", "")),
+        "version": f"v{getattr(item, 'cipher_version', 1)}",
+        "mid": _opt_str(getattr(item, "mid", "")),
+        "sub_cnt": int(getattr(item, "sub_cnt", 0) or 0),
+        "ready_zero_key": True,
+        "needs_key": "",
+        "source": "lan_discovery",
+    }
+
+
+def _normalize_midea_discovery(item: Mapping[str, Any]) -> dict[str, Any]:
+    ver = int(item.get("version") or 2)
+    is_v3 = ver >= 3
+    dtype = item.get("device_type") or item.get("type") or 0xAC
+    model = f"midea.cc.{dtype}" if str(dtype) in ("204", "0xcc", "0xCC") else f"midea.ac.{dtype}"
+    dev_id = _opt_str(item.get("device_id") or item.get("id"))
+    host = _opt_str(item.get("host"))
+    return {
+        "brand": "midea",
+        "host": host,
+        "port": _valid_port(item.get("port"), 6444),
+        "mac": norm_mac_colon(_opt_str(item.get("mac"))),
+        "device_id": dev_id,
+        "name": _opt_str(item.get("name")) or f"Midea ({host})",
+        "model": model,
+        "version": str(ver),
+        "device_type": dtype,
+        "sn": _opt_str(item.get("sn")),
+        "ssid": _opt_str(item.get("ssid")),
+        "ready_zero_key": not is_v3,
+        "needs_key": "token_key" if is_v3 else "",
+        "source": "lan_discovery",
+    }
+
+
+def _normalize_daikin_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    return {
+        "brand": "daikin",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 80), 80),
+        "mac": norm_mac_colon(_opt_str(getattr(item, "mac", ""))),
+        "device_id": _opt_str(getattr(item, "mac", "")) or host,
+        "name": _opt_str(getattr(item, "name", "")) or f"Daikin ({host})",
+        "model": _opt_str(getattr(item, "variant", "")) or "daikin",
+        "use_ssl": bool(getattr(item, "use_ssl", False)),
+        "ready_zero_key": True,
+        "needs_key": "",
+        "source": "lan_discovery",
+    }
+
+
+def _normalize_broadlink_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    devtype = int(getattr(item, "devtype", 0x4E2A) or 0x4E2A)
+    return {
+        "brand": "broadlink",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 80), 80),
+        "mac": norm_mac_colon(_opt_str(getattr(item, "mac", ""))),
+        "device_id": _opt_str(getattr(item, "mac", "")) or host,
+        "name": _opt_str(getattr(item, "name", "")) or f"Broadlink/AUX ({host})",
+        "model": _opt_str(getattr(item, "model", "")) or f"0x{devtype:04X}",
+        "devtype": devtype,
+        "ready_zero_key": True,
+        "needs_key": "",
+        "source": "lan_discovery",
+    }
+
+
+def _normalize_tuya_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    gw_id = _opt_str(getattr(item, "gw_id", ""))
+    ver = _opt_str(getattr(item, "version", "")) or "3.3"
+    pk = _opt_str(getattr(item, "product_key", ""))
+    return {
+        "brand": "tuya",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 6668), 6668),
+        "mac": "",
+        "device_id": gw_id,
+        "name": _opt_str(getattr(item, "name", "")) or f"Tuya ({gw_id or host})",
+        "model": pk or "tuya.switch.lan",
+        "product_key": pk,
+        "version": ver,
+        "ready_zero_key": False,
+        "needs_key": "local_key",
+        "source": "lan_discovery",
+    }
+
+
+async def async_scan_lan_brands(
+    hass: Any,
+    options: Mapping[str, Any] | None = None,
+    *,
+    brands: Sequence[str] | None = None,
+    timeout: float = 1.6,
+    discoverers: Mapping[str, Callable[[], Any]] | None = None,
+) -> dict[str, Any]:
+    """Concurrently discover LAN devices across supported ecosystems without raising."""
+    t0 = time.monotonic()
+    target_brands = tuple(b for b in (brands or ("gree", "midea", "daikin", "broadlink", "tuya", "aqara")))
+
+    from unihome.platforms.broadlink import async_discover_broadlink
+    from unihome.platforms.daikin import async_discover_daikin
+    from unihome.platforms.gree import async_discover_gree
+    from unihome.platforms.midea import async_discover_midea
+    from unihome.platforms.tuya import async_discover_tuya
+
+    default_calls: dict[str, Callable[[], Any]] = {
+        "gree": lambda: async_discover_gree(timeout=timeout),
+        "midea": lambda: async_discover_midea(timeout=timeout),
+        "daikin": lambda: async_discover_daikin(timeout=min(timeout, 1.5)),
+        "broadlink": lambda: async_discover_broadlink(timeout=timeout),
+        "tuya": lambda: async_discover_tuya(timeout=timeout),
+        "aqara": lambda: async_discover_aqara_whois(timeout=min(timeout, 1.4)),
+    }
+    if discoverers:
+        default_calls.update(discoverers)
+
+    ordered = [b for b in target_brands if b in default_calls]
+    results = await asyncio.gather(*(default_calls[b]() for b in ordered), return_exceptions=True)
+
+    normalizers: dict[str, Callable[[Any], dict[str, Any]]] = {
+        "gree": _normalize_gree_discovery,
+        "midea": _normalize_midea_discovery,
+        "daikin": _normalize_daikin_discovery,
+        "broadlink": _normalize_broadlink_discovery,
+        "tuya": _normalize_tuya_discovery,
+        "aqara": lambda d: dict(d) if isinstance(d, Mapping) else {},
+    }
+
+    opts = options if isinstance(options, Mapping) else {}
+    configured_keys: set[tuple[str, str, str]] = set()
+    configured_hosts: set[tuple[str, str]] = set()
+    for b in LAN_BRANDS:
+        bcfg = opts.get(b)
+        if isinstance(bcfg, Mapping):
+            for dev in bcfg.get("devices") or ():
+                if isinstance(dev, Mapping) and dev.get("host"):
+                    configured_keys.add(_device_match_key(b, dev))
+                    configured_hosts.add((b, _opt_str(dev.get("host")).lower()))
+    for aq_hub in opts.get("aqara_hubs") or ():
+        if isinstance(aq_hub, Mapping) and aq_hub.get("host"):
+            configured_hosts.add(("aqara", _opt_str(aq_hub.get("host")).lower()))
+
+    ha_hints = extract_ha_brand_hints(hass)
+    hint_by_host: dict[tuple[str, str], dict[str, Any]] = {
+        (str(h.get("brand") or ""), _opt_str(h.get("host")).lower()): h
+        for h in ha_hints
+        if h.get("host")
+    }
+
+    discovered: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    errors: dict[str, str] = {}
+
+    for brand, res in zip(ordered, results, strict=True):
+        if isinstance(res, BaseException):
+            errors[brand] = str(res) or type(res).__name__
+            continue
+        norm_fn = normalizers[brand]
+        for raw_item in res or ():
+            row = norm_fn(raw_item)
+            if not row or not row.get("host"):
+                continue
+            mkey = _device_match_key(brand, row)
+            if mkey in seen:
+                continue
+            seen.add(mkey)
+            hk = (brand, _opt_str(row.get("host")).lower())
+            row["configured"] = mkey in configured_keys or hk in configured_hosts
+            hint = hint_by_host.get(hk)
+            if hint:
+                row["ha_importable"] = True
+                if hint.get("has_credentials"):
+                    row["ha_has_credentials"] = True
+            discovered.append(_strip_device_secrets(row))
+
+    return {
+        "discovered": discovered,
+        "ha_hints": ha_hints,
+        "errors": errors,
+        "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+    }
+
+
+def _find_existing_device(
+    devices: Sequence[Mapping[str, Any]],
+    brand: str,
+    cfg: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    target_key = _device_match_key(brand, cfg)
+    target_host = _opt_str(cfg.get("host")).lower()
+    for dev in devices:
+        if _device_match_key(brand, dev) == target_key:
+            return dev
+    if target_host and brand != "tuya":
+        for dev in devices:
+            if _opt_str(dev.get("host")).lower() == target_host:
+                return dev
+    return None
+
+
+def _resolve_secret(new_val: Any, old_val: Any) -> str:
+    s = _opt_str(new_val)
+    if not s or s == MASK:
+        return _opt_str(old_val)
+    return s
+
+
+def _build_stored_device(
+    brand: str,
+    cfg: Mapping[str, Any],
+    existing: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    prev = existing or {}
+    host = _opt_str(cfg.get("host") or prev.get("host"))
+    if not host:
+        raise ValueError("host is required")
+    port = _valid_port(cfg.get("port") or prev.get("port"), DEFAULT_PORTS.get(brand, 80))
+    rec: dict[str, Any] = {
+        "host": host,
+        "port": port,
+        "enabled": bool(cfg.get("enabled", prev.get("enabled", True))),
+    }
+    for k in ("name", "model", "device_id", "version", "mid", "sn", "ssid", "uuid", "product_key", "variant"):
+        val = _opt_str(cfg.get(k) or prev.get(k))
+        if val:
+            rec[k] = val
+    mac = norm_mac_colon(_opt_str(cfg.get("mac") or prev.get("mac")))
+    if mac:
+        rec["mac"] = mac
+    if brand == "midea":
+        tok = _resolve_secret(cfg.get("token"), prev.get("token"))
+        key = _resolve_secret(cfg.get("key"), prev.get("key"))
+        if tok:
+            rec["token"] = tok
+        if key:
+            rec["key"] = key
+        dtype = cfg.get("device_type", prev.get("device_type"))
+        if dtype not in (None, ""):
+            rec["device_type"] = dtype
+        if "is_fe" in cfg or "is_fe" in prev:
+            rec["is_fe"] = bool(cfg.get("is_fe", prev.get("is_fe", False)))
+    elif brand == "gree":
+        key = _resolve_secret(cfg.get("key"), prev.get("key"))
+        if key:
+            rec["key"] = key
+        cv = cfg.get("cipher_version", prev.get("cipher_version"))
+        if cv not in (None, ""):
+            rec["cipher_version"] = int(cv)
+    elif brand == "daikin":
+        key = _resolve_secret(cfg.get("key"), prev.get("key"))
+        if key:
+            rec["key"] = key
+        if "use_ssl" in cfg or "use_ssl" in prev:
+            rec["use_ssl"] = bool(cfg.get("use_ssl", prev.get("use_ssl", False)))
+    elif brand == "broadlink":
+        dt = cfg.get("devtype", prev.get("devtype"))
+        if dt not in (None, ""):
+            rec["devtype"] = dt
+    elif brand == "tuya":
+        dev_id = _opt_str(cfg.get("device_id") or cfg.get("gw_id") or prev.get("device_id"))
+        local_key = _resolve_secret(cfg.get("local_key") or cfg.get("key"), prev.get("local_key"))
+        if not dev_id:
+            raise ValueError("device_id is required for tuya")
+        if not local_key:
+            raise ValueError("local_key is required for tuya")
+        rec["device_id"] = dev_id
+        rec["local_key"] = local_key
+        rec["version"] = _opt_str(cfg.get("version") or prev.get("version")) or "3.3"
+        rec["model"] = _opt_str(cfg.get("model") or prev.get("model")) or "tuya.switch.lan"
+    return rec
+
+
+async def _probe_single_brand_device(
+    brand: str,
+    cfg: Mapping[str, Any],
+    stored: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    prev = stored or {}
+    host = _opt_str(cfg.get("host") or prev.get("host"))
+    if not host:
+        raise ValueError("host is required")
+    port = _valid_port(cfg.get("port") or prev.get("port"), DEFAULT_PORTS.get(brand, 80))
+
+    if brand == "gree":
+        from unihome.platforms.gree import probe_gree_lan
+
+        res = await probe_gree_lan(host=host, port=port, timeout=2.5)
+    elif brand == "midea":
+        from unihome.platforms.midea import probe_midea_lan
+
+        dev_id_raw = _opt_str(cfg.get("device_id") or prev.get("device_id") or "0")
+        try:
+            dev_id = int(dev_id_raw, 0) if dev_id_raw else 0
+        except ValueError:
+            dev_id = 0
+        dtype_raw = cfg.get("device_type", prev.get("device_type", 0xAC))
+        dtype = int(dtype_raw, 0) if isinstance(dtype_raw, str) else int(dtype_raw or 0xAC)
+        res = await probe_midea_lan(
+            host=host,
+            port=port,
+            device_id=dev_id,
+            token=_resolve_secret(cfg.get("token"), prev.get("token")),
+            key=_resolve_secret(cfg.get("key"), prev.get("key")),
+            device_type=dtype,
+            timeout=2.5,
+        )
+    elif brand == "daikin":
+        from unihome.platforms.daikin import probe_daikin_lan
+
+        res = await probe_daikin_lan(
+            host=host,
+            port=port,
+            timeout=2.5,
+            uuid=_opt_str(cfg.get("uuid") or prev.get("uuid")),
+            key=_resolve_secret(cfg.get("key"), prev.get("key")),
+            use_ssl=bool(cfg.get("use_ssl", prev.get("use_ssl", False))),
+            variant=_opt_str(cfg.get("variant") or cfg.get("model") or prev.get("variant")) or None,
+        )
+    elif brand == "broadlink":
+        from unihome.platforms.broadlink import probe_broadlink_lan
+
+        dt_raw = cfg.get("devtype", prev.get("devtype", 0x4E2A))
+        dt = int(dt_raw, 0) if isinstance(dt_raw, str) else int(dt_raw or 0x4E2A)
+        res = await probe_broadlink_lan(
+            host=host,
+            port=port,
+            mac=_opt_str(cfg.get("mac") or prev.get("mac")),
+            devtype=dt,
+            timeout=2.5,
+        )
+    elif brand == "tuya":
+        from unihome.platforms.tuya import probe_tuya_lan
+
+        dev_id = _opt_str(cfg.get("device_id") or prev.get("device_id"))
+        local_key = _resolve_secret(cfg.get("local_key") or cfg.get("key"), prev.get("local_key"))
+        if not dev_id or not local_key:
+            raise ValueError("device_id and local_key are required for tuya probe")
+        res = await probe_tuya_lan(
+            host=host,
+            device_id=dev_id,
+            local_key=local_key,
+            version=_opt_str(cfg.get("version") or prev.get("version")) or "3.3",
+            port=port,
+            timeout=2.5,
+        )
+    elif brand == "haier":
+        from unihome.platforms.haier import probe_haier_lan
+
+        res = await probe_haier_lan(
+            host=host,
+            port=port,
+            mac=_opt_str(cfg.get("mac") or prev.get("mac")),
+            key=_resolve_secret(cfg.get("key"), prev.get("key")),
+            model=_opt_str(cfg.get("model") or prev.get("model")) or "LHPA200-1.0HU1",
+        )
+    elif brand == "aqara":
+        from . import _aqara_udp_whois
+
+        ok, rtt_ms = await _aqara_udp_whois(host, 1.5)
+        res = {"reachable": ok, "rtt_ms": rtt_ms, "host": host, "port": 9898}
+    else:
+        raise ValueError(f"unsupported brand {brand!r}")
+
+    return _strip_device_secrets(res)
+
+
+def _upsert_brand_device(
+    opts: dict[str, Any],
+    brand: str,
+    cfg: Mapping[str, Any],
+) -> tuple[bool, dict[str, Any]]:
+    cur = dict(opts.get(brand) or {}) if isinstance(opts.get(brand), Mapping) else {}
+    devs = [dict(d) for d in (cur.get("devices") or ()) if isinstance(d, Mapping)]
+    existing = _find_existing_device(devs, brand, cfg)
+    rec = _build_stored_device(brand, cfg, existing)
+    added = existing is None
+    if existing is not None:
+        existing.update(rec)
+    else:
+        devs.append(rec)
+    opts[brand] = {"enabled": True, "devices": devs}
+    return added, rec
+
+
+async def async_handle_lan_brands_action(
+    hass: Any,
+    entry: Any,
+    runtime: Any,
+    action: str,
+    msg: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Handle ``unihome/ecosystem_action`` commands with ``protocol="lan_brands"``."""
+    raw_cfg = dict(msg.get("config") or {}) if isinstance(msg.get("config"), Mapping) else {}
+    opts = dict(getattr(entry, "options", None) or {})
+    if not opts and runtime is not None and isinstance(getattr(runtime, "options", None), Mapping):
+        opts = dict(runtime.options)
+    brand = _opt_str(msg.get("brand") or raw_cfg.get("brand")).lower()
+
+    if action == "status":
+        return {"ok": True, "lan_brands": build_lan_brands_summary(hass, opts, runtime)}
+
+    if action == "scan":
+        req_brands = raw_cfg.get("brands")
+        timeout = float(raw_cfg.get("timeout") or 1.6)
+        scan = await async_scan_lan_brands(hass, opts, brands=req_brands, timeout=timeout)
+        if runtime is not None:
+            runtime._lan_scan_cache = list(scan["discovered"])
+        return {
+            "ok": True,
+            "scan": scan,
+            "lan_brands": build_lan_brands_summary(hass, opts, runtime),
+        }
+
+    if action == "probe":
+        if brand not in ALL_ECOSYSTEM_BRANDS:
+            raise ValueError(f"unsupported brand {brand!r}")
+        cur_brand = opts.get(brand) if isinstance(opts.get(brand), Mapping) else {}
+        cur_devs = [d for d in (cur_brand.get("devices") or ()) if isinstance(d, Mapping)]
+        stored = _find_existing_device(cur_devs, brand, raw_cfg)
+        probe = await _probe_single_brand_device(brand, raw_cfg, stored)
+        return {
+            "ok": bool(probe.get("reachable", True)),
+            "brand": brand,
+            "probe": probe,
+        }
+
+    if action in ("save", "create", "update"):
+        if brand not in LAN_BRANDS:
+            raise ValueError(f"unsupported brand {brand!r}")
+        _upsert_brand_device(opts, brand, raw_cfg)
+        if entry is not None:
+            update_entry_options(hass, entry, **{brand: opts[brand]})
+        return {"ok": True, "lan_brands": build_lan_brands_summary(hass, opts, runtime)}
+
+    if action == "delete":
+        if brand not in LAN_BRANDS:
+            raise ValueError(f"unsupported brand {brand!r}")
+        cur = dict(opts.get(brand) or {}) if isinstance(opts.get(brand), Mapping) else {}
+        devs = [dict(d) for d in (cur.get("devices") or ()) if isinstance(d, Mapping)]
+        target_key = _device_match_key(brand, raw_cfg)
+        target_host = _opt_str(raw_cfg.get("host") or raw_cfg.get("delete_host")).lower()
+        target_did = _opt_str(raw_cfg.get("device_id")).lower()
+        kept: list[dict[str, Any]] = []
+        for dev in devs:
+            dkey = _device_match_key(brand, dev)
+            dhost = _opt_str(dev.get("host")).lower()
+            ddid = _opt_str(dev.get("device_id")).lower()
+            matched = dkey == target_key or (
+                target_did and ddid == target_did
+            ) or (
+                not target_did and target_host and dhost == target_host
+            )
+            if not matched:
+                kept.append(dev)
+        opts[brand] = {
+            "enabled": bool(kept) and bool(cur.get("enabled", True)),
+            "devices": kept,
+        }
+        if entry is not None:
+            update_entry_options(hass, entry, **{brand: opts[brand]})
+        return {"ok": True, "lan_brands": build_lan_brands_summary(hass, opts, runtime)}
+
+    if action == "toggle":
+        if brand not in LAN_BRANDS:
+            raise ValueError(f"unsupported brand {brand!r}")
+        cur = dict(opts.get(brand) or {}) if isinstance(opts.get(brand), Mapping) else {}
+        devs = [dict(d) for d in (cur.get("devices") or ()) if isinstance(d, Mapping)]
+        enabled_val = msg.get("enabled") if "enabled" in msg and msg["enabled"] is not None else raw_cfg.get("enabled", True)
+        opts[brand] = {"enabled": bool(enabled_val), "devices": devs}
+        if entry is not None:
+            update_entry_options(hass, entry, **{brand: opts[brand]})
+        return {"ok": True, "lan_brands": build_lan_brands_summary(hass, opts, runtime)}
+
+    if action == "connect_ready":
+        scan = await async_scan_lan_brands(hass, opts, brands=LAN_BRANDS, timeout=float(raw_cfg.get("timeout") or 1.6))
+        if runtime is not None:
+            runtime._lan_scan_cache = list(scan["discovered"])
+        changed_brands: set[str] = set()
+        added = 0
+        for item in scan["discovered"]:
+            b = str(item.get("brand") or "")
+            if b not in LAN_BRANDS or not item.get("ready_zero_key") or item.get("configured"):
+                continue
+            was_added, _ = _upsert_brand_device(opts, b, item)
+            if was_added:
+                added += 1
+            changed_brands.add(b)
+        if entry is not None and changed_brands:
+            update_entry_options(hass, entry, **{b: opts[b] for b in changed_brands})
+        return {
+            "ok": True,
+            "added": added,
+            "scan": scan,
+            "lan_brands": build_lan_brands_summary(hass, opts, runtime),
+        }
+
+    if action == "import_ha":
+        raw_hints = _extract_ha_brand_raw(hass)
+        imported = 0
+        changed_brands: set[str] = set()
+        for hint in raw_hints:
+            b = str(hint.get("brand") or "")
+            if b not in (*LAN_BRANDS, "haier"):
+                continue
+            if b == "tuya" and not hint.get("local_key"):
+                continue
+            if b == "haier":
+                cur_h = dict(opts.get("haier") or {}) if isinstance(opts.get("haier"), Mapping) else {}
+                h_devs = [dict(d) for d in (cur_h.get("devices") or ()) if isinstance(d, Mapping)]
+                ex = _find_existing_device(h_devs, "haier", hint)
+                if ex is None:
+                    h_devs.append({
+                        "host": _opt_str(hint.get("host")),
+                        "port": _valid_port(hint.get("port"), 56800),
+                        "mac": _opt_str(hint.get("mac")),
+                        "key": _opt_str(hint.get("key")),
+                        "model": _opt_str(hint.get("model")) or "LHPA200-1.0HU1",
+                        "name": _opt_str(hint.get("name")),
+                        "enabled": True,
+                    })
+                    imported += 1
+                elif not ex.get("key") and hint.get("key"):
+                    ex["key"] = _opt_str(hint.get("key"))
+                    imported += 1
+                opts["haier"] = {"enabled": True, "devices": h_devs}
+                changed_brands.add("haier")
+                continue
+            try:
+                was_added, _ = _upsert_brand_device(opts, b, hint)
+                if was_added:
+                    imported += 1
+                changed_brands.add(b)
+            except ValueError:
+                continue
+        if entry is not None and changed_brands:
+            update_entry_options(hass, entry, **{b: opts[b] for b in changed_brands})
+        return {
+            "ok": True,
+            "imported": imported,
+            "lan_brands": build_lan_brands_summary(hass, opts, runtime),
+        }
+
+    raise ValueError(f"unsupported action {action!r} for lan_brands")

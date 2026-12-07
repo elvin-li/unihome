@@ -3,7 +3,7 @@
     "flow_title": "{name}",
     "step": {
       "user": {
-        "title": "UniHome",
+        "title": "UniHome — Local Multi-Ecosystem Smart Home",
         "description": "Choose how UniHome finds your devices. Everything else is set up later in the UniHome panel in the sidebar ({panel}).",
         "data": {
           "mode": "Setup",
@@ -52,7 +52,7 @@
     "mode": {
       "options": {
         "cloud": "Xiaomi account login (scan a QR code on the next step): fills in devices, rooms and keys",
-        "local": "Local only: no cloud account"
+        "local": "Local only: multi-brand LAN direct (no cloud account)"
       }
     },
     "region": {

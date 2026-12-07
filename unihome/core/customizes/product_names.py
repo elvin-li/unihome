@@ -24,6 +24,15 @@ BUILTIN_NAMES: dict[str, tuple[str, str]] = {
     "zhonghong.vrf.gateway": ("中弘中央空调网关", "Zhonghong VRF Gateway"),
     "sgcc.electricity.account": ("国家电网户号", "SGCC Electricity Account"),
     "csg.electricity.account": ("南方电网户号", "CSG Electricity Account"),
+    "gree.ac.lan": ("格力空调（局域网直连）", "Gree Air Conditioner (LAN)"),
+    "midea.ac.lan": ("美的空调（局域网直连）", "Midea Air Conditioner (LAN)"),
+    "midea.cc.lan": ("美的中央空调线控器（直连）", "Midea VRF Wired Controller (LAN)"),
+    "daikin.ac.lan": ("大金空调（局域网直连）", "Daikin Air Conditioner (LAN)"),
+    "aux.ac.lan": ("奥克斯/博联空调（直连）", "AUX / Broadlink AC (LAN)"),
+    "broadlink.plug.lan": ("博联智能插座（直连）", "Broadlink Smart Plug (LAN)"),
+    "tuya.switch.lan": ("涂鸦智能开关/插座（直连）", "Tuya Local Switch / Plug"),
+    "tuya.climate.lan": ("涂鸦空调/温控器（直连）", "Tuya Local Climate"),
+    "tuya.cover.lan": ("涂鸦智能窗帘（直连）", "Tuya Local Cover"),
 }
 
 _SKIP_PREFIXES = (
@@ -31,6 +40,12 @@ _SKIP_PREFIXES = (
     "sgcc.",
     "csg.",
     "haier.",
+    "gree.",
+    "midea.",
+    "daikin.",
+    "aux.",
+    "broadlink.",
+    "tuya.",
     "esphome.",
     "fake.",
     "test.",

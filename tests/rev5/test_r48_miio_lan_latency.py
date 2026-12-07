@@ -526,3 +526,138 @@ async def test_router_child_write_propagates_parent_pop_op_rtt_ms() -> None:
     finally:
         await t.stop()
         fake.close()
+
+
+async def test_vrf_child_ac_latency_seed_purge_and_push_tracking() -> None:
+    """Reject stale >=200ms local seeds, classify pid=17 VRF children, and keep child has_push False."""
+    from homeassistant.core import HomeAssistant
+    from custom_components.unihome.core import latency_store
+    from unihome.core.types import DeviceInfo
+    from unihome.transports.cloud.api import parse_device
+    from unihome.stack import _miio_lan_subdevices
+
+    hass = HomeAssistant()
+
+    # 1. pid=17 without BLE Mesh prefix/URN under a VRF gateway is classified as subdevice, not mesh.
+    gw = parse_device({
+        "did": "900001", "model": "vrf.gw.v1", "name": "VRF Gateway",
+        "localip": "127.0.0.1", "token": "00" * 16, "pid": "0",
+    })
+    child = parse_device({
+        "did": "vrf_sub_1", "model": "vrf.ac.v1", "name": "卧室空调",
+        "parent_id": "900001", "pid": "17",
+    })
+    assert gw is not None and child is not None
+    assert child.protocol == "subdevice"
+    assert [s.did for s in _miio_lan_subdevices([gw, child], [gw])] == ["vrf_sub_1"]
+
+    # 2. Stale >=200ms local seeds from v0.2.0 are purged on load, while healthy <200ms seeds stay.
+    hass.data.setdefault("_stores", {})[latency_store.STORE_KEY] = {
+        "seeds": {
+            "vrf_sub_1": {"miio_lan": 495.2, "central_mips": 488.0, "cloud_http": 420.0},
+            "900001": {"miio_lan": 18.5},
+        }
+    }
+    captured: list[dict] = []
+    loaded = await latency_store.async_load_seeds(
+        hass,
+        type("_Router", (), {"seed_latencies": staticmethod(lambda s: captured.append(s) or len(s))})(),
+    )
+    assert loaded == 2
+    assert captured == [{
+        "vrf_sub_1": {"cloud_http": 420.0},
+        "900001": {"miio_lan": 18.5},
+    }]
+
+    # 3. MiioLan child has_push stays False until an uplink actually arrives for that child DID.
+    class _SubOkFake(_SubFakeDevice):
+        def datagram_received(self, data: bytes, addr) -> None:
+            if PU.is_probe(data):
+                self.hellos += 1
+                self.udp.sendto(
+                    PU.build_probe_reply(
+                        self.hdr_did,
+                        self.stamp,
+                        PU.SubStatus(update_ts=0, state=0, wildcard=True),
+                    ),
+                    addr,
+                )
+                return
+            super().datagram_received(data, addr)
+
+        def handle(self, method: str, params):
+            if method == PU.M_SUB:
+                return {"result": {"code": 0}}
+            return super().handle(method, params)
+
+    bus = EventBus()
+    fake = await _SubOkFake.create()
+    t = await make(bus, info(fake), timeout=1.0, retries=2, subscribe=True)
+    child_dev = DeviceInfo(
+        did="vrf_sub_1", model="vrf.ac.v1", name="卧室空调",
+        parent_did=DID, protocol="subdevice",
+    )
+    assert t.add_subdevice(child_dev) is True
+    try:
+        dev = t._devs[DID]
+        await _wait_until(lambda: dev.subscribed, timeout=2.0)
+        assert t.has_push(DID) is True
+        assert t.has_push("vrf_sub_1") is False
+        t._on_uplink(dev, 42, {
+            "method": "properties_changed",
+            "params": [{"did": "vrf_sub_1", "siid": 2, "piid": 1, "value": True}],
+        })
+        assert t.has_push("vrf_sub_1") is True
+    finally:
+        await t.stop()
+        fake.close()
+
+
+async def test_central_mips_subdevice_isolates_rs485_proxy_latency() -> None:
+    """central_mips caps child-AC proxy wait by link ping RTT while preserving standalone ops."""
+    from unihome.core.types import DeviceInfo, PropKey
+    from unihome.transports.central_mips import protocol as CP
+    from unihome.transports.central_mips.transport import CentralMipsTransport
+
+    class _FakeMqtt:
+        connected = True
+
+        def __init__(self, tr: CentralMipsTransport) -> None:
+            self.tr = tr
+            self.subs: list = []
+
+        async def subscribe(self, filters):
+            self.subs.extend(filters)
+
+        async def unsubscribe(self, filters):
+            return None
+
+        async def publish(self, topic, payload, qos=1):
+            fr = CP.unpack_frame(payload)
+            msg = json.loads(fr.payload)
+            did = msg["did"]
+
+            async def _reply() -> None:
+                await asyncio.sleep(0.18 if did == "vrf_child_slow" else 0.025)
+                rep = json.dumps({
+                    "result": {"did": did, "siid": 2, "piid": 1, "code": 0, "value": True}
+                })
+                self.tr._on_message(fr.ret_topic, CP.pack_frame(fr.mid, rep, sender=None))
+
+            asyncio.get_running_loop().create_task(_reply())
+
+    bus = EventBus()
+    tr = CentralMipsTransport(bus, {"host": "127.0.0.1", "port": 18883, "client_id": "cid"})
+    fake_mqtt = _FakeMqtt(tr)
+    tr._mqtt = fake_mqtt
+    tr.state = "connected"
+    tr._devices = {
+        "vrf_child_slow": DeviceInfo(did="vrf_child_slow", model="vrf.ac.v1", parent_did="gw1"),
+        "standalone_1": DeviceInfo(did="standalone_1", model="light.v1"),
+    }
+    tr._on_ping_rtt(12.0)
+    await tr.get_props([PropKey("vrf_child_slow", 2, 1), PropKey("standalone_1", 2, 1)])
+    child_rtt = tr.pop_op_rtt_ms("vrf_child_slow")
+    plain_rtt = tr.pop_op_rtt_ms("standalone_1")
+    assert child_rtt == pytest.approx(12.0)
+    assert plain_rtt is not None and plain_rtt >= 20.0

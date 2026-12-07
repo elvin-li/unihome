@@ -94,6 +94,39 @@ const L = {
     haier_edit: "编辑",
     haier_del: "删除",
     haier_ok: "探测成功",
+    tab_lan_brands: "多品牌直连",
+    lan_title: "多品牌局域网直连中心 (零云端 / 零三方依赖)",
+    lan_hint: "内置格力、美的(含VRF线控)、大金、奥克斯/博联、涂鸦与绿米局域网协议栈；支持主动扫描、免密设备一键直连与 HA 密钥导入。",
+    lan_scan: "扫描局域网",
+    lan_connect_ready: "一键接入免密设备",
+    lan_import_ha: "从 HA 导入密钥",
+    lan_disc_title: "扫描发现与 HA 候选项",
+    lan_cfg_title: "已配置设备",
+    lan_form_title: "手动添加 / 探测设备",
+    lan_brand: "品牌协议",
+    lan_host: "设备 IP",
+    lan_port: "端口",
+    lan_name: "设备名称（可选）",
+    lan_dev_id: "Device ID / CID（涂鸦/美的必填）",
+    lan_mac: "MAC（可选）",
+    lan_token: "Token（美的 V3 可选）",
+    lan_key: "Key / localKey（留空保留已存密钥）",
+    lan_ver: "协议版本",
+    lan_model: "型号（可选）",
+    lan_add: "直连加入",
+    lan_fill: "填入表单",
+    lan_probe: "本地探测",
+    lan_save: "保存直连",
+    lan_new: "清空表单",
+    lan_edit: "编辑",
+    lan_del: "删除",
+    lan_ready: "免密可直连",
+    lan_need_key: "需补充密钥",
+    lan_configured: "已配置",
+    lan_ha_cred: "HA 含密钥可导入",
+    lan_none: "尚未配置多品牌局域网设备，点击「扫描局域网」自动发现。",
+    lan_online: "在线",
+    lan_probe_ok: "探测成功",
     no_appliances: "暂无已接入大家电（支持 Home Connect / SmartThings / Haier）。",
     cameras_title: "安防摄像（绿米 G2H / HomeKit / ONVIF）",
     no_cameras: "暂无已接入摄像头（支持 Aqara / HomeKit / ONVIF / Generic / Frigate / Reolink）。",
@@ -321,6 +354,39 @@ const L = {
     haier_edit: "Edit",
     haier_del: "Delete",
     haier_ok: "Reachable",
+    tab_lan_brands: "Multi-Brand LAN",
+    lan_title: "Multi-Brand LAN Direct Hub (Zero Cloud / Zero 3P Libs)",
+    lan_hint: "Built-in local protocols for Gree, Midea (incl. VRF), Daikin, AUX/Broadlink, Tuya & Aqara; supports active LAN scan, 1-click zero-key connect, and HA credential import.",
+    lan_scan: "Scan LAN",
+    lan_connect_ready: "Connect Ready Devices",
+    lan_import_ha: "Import HA Keys",
+    lan_disc_title: "Discovered & HA Candidates",
+    lan_cfg_title: "Configured LAN Devices",
+    lan_form_title: "Add / Probe LAN Device",
+    lan_brand: "Brand Protocol",
+    lan_host: "Device IP",
+    lan_port: "Port",
+    lan_name: "Name (optional)",
+    lan_dev_id: "Device ID (Tuya/Midea)",
+    lan_mac: "MAC (optional)",
+    lan_token: "Token (Midea V3)",
+    lan_key: "Key / localKey (blank keeps stored)",
+    lan_ver: "Protocol Version",
+    lan_model: "Model (optional)",
+    lan_add: "Connect Now",
+    lan_fill: "Use in Form",
+    lan_probe: "Probe LAN",
+    lan_save: "Save Device",
+    lan_new: "Clear Form",
+    lan_edit: "Edit",
+    lan_del: "Delete",
+    lan_ready: "Zero-key ready",
+    lan_need_key: "Key required",
+    lan_configured: "Configured",
+    lan_ha_cred: "HA key importable",
+    lan_none: "No multi-brand LAN devices configured yet. Click 'Scan LAN' to discover.",
+    lan_online: "online",
+    lan_probe_ok: "Reachable",
     no_appliances: "No appliances found yet (supports Home Connect / SmartThings / Haier).",
     cameras_title: "Cameras (Aqara G2H / HomeKit / ONVIF)",
     no_cameras: "No cameras found yet (supports Aqara / HomeKit / ONVIF / Generic / Frigate / Reolink).",
@@ -797,6 +863,113 @@ function renderProtocolCard(pid, proto, s, { busy, draft, protoProbe, esc, icon,
   </article>`;
 }
 
+const LAN_BRAND_META = {
+  gree: { zh: "格力 (UDP 7000)", en: "Gree (UDP 7000)", port: 7000 },
+  midea: { zh: "美的 / VRF (6444)", en: "Midea / VRF (6444)", port: 6444 },
+  daikin: { zh: "大金 (HTTP)", en: "Daikin (HTTP)", port: 80 },
+  broadlink: { zh: "奥克斯 / 博联 (UDP 80)", en: "AUX / Broadlink (UDP 80)", port: 80 },
+  tuya: { zh: "涂鸦本地 (TCP 6668)", en: "Tuya Local (TCP 6668)", port: 6668 },
+};
+const LAN_BRAND_ORDER = ["gree", "midea", "daikin", "broadlink", "tuya"];
+
+function renderLanBrandsCard(data, hd, busy, s, esc, icon, isZh) {
+  const lb = data.lan_brands || {};
+  const brands = lb.brands || {};
+  const scanRes = hd.lan_scan || null;
+  const discovered = (scanRes && Array.isArray(scanRes.discovered)) ? scanRes.discovered : (Array.isArray(lb.discovered) ? lb.discovered : []);
+  const hints = Array.isArray(lb.ha_hints) ? lb.ha_hints : [];
+  const lbBusy = busy && busy.has("lan_brands");
+  const curBrand = LAN_BRAND_ORDER.includes(hd.lb_brand) ? hd.lb_brand : "gree";
+  const defPort = (LAN_BRAND_META[curBrand] && LAN_BRAND_META[curBrand].port) || 7000;
+  const lbHost = hd.lb_host !== undefined ? hd.lb_host : "";
+  const lbPort = hd.lb_port !== undefined ? hd.lb_port : defPort;
+  const lbName = hd.lb_name !== undefined ? hd.lb_name : "";
+  const lbDevId = hd.lb_dev_id !== undefined ? hd.lb_dev_id : "";
+  const lbMac = hd.lb_mac !== undefined ? hd.lb_mac : "";
+  const lbToken = hd.lb_token !== undefined ? hd.lb_token : "";
+  const lbKey = hd.lb_key !== undefined ? hd.lb_key : "";
+  const lbVer = hd.lb_ver !== undefined ? hd.lb_ver : (curBrand === "tuya" ? "3.3" : "");
+  const lbModel = hd.lb_model !== undefined ? hd.lb_model : "";
+  const probeRes = hd.lan_probe || null;
+  const noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
+
+  const brandPills = `<div class="eco-strip">${LAN_BRAND_ORDER.map((b) => {
+    const info = brands[b] || {};
+    const cnt = Array.isArray(info.devices) ? info.devices.length : 0;
+    const onl = info.online_count || 0;
+    const lbl = isZh ? LAN_BRAND_META[b].zh : LAN_BRAND_META[b].en;
+    return `<div class="eco-strip-item"><span>${esc(lbl)}</span><span class="pill ${onl > 0 ? "ok" : (cnt > 0 ? "pri" : "")}">${esc(cnt)}${onl > 0 ? ` · ${esc(onl)} ${esc(s.lan_online)}` : ""}</span></div>`;
+  }).join("")}</div>`;
+
+  const configuredRows = LAN_BRAND_ORDER.flatMap((b) => {
+    const info = brands[b] || {};
+    const bLbl = isZh ? LAN_BRAND_META[b].zh : LAN_BRAND_META[b].en;
+    return (info.devices || []).map((dv) => `<div class="row">
+      <div class="name"><b>${esc(dv.name || dv.model || dv.host)}</b><small><span class="pill">${esc(bLbl)}</span> <code>${esc(dv.host)}:${esc(dv.port ?? defPort)}</code>${dv.device_id ? ` · <code>${esc(dv.device_id)}</code>` : ""}${dv.has_local_key || dv.has_key || dv.has_token ? " · 🔐" : ""}</small></div>
+      <div class="acts">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="lan_edit" data-brand="${esc(b)}" data-host="${esc(dv.host)}" data-devid="${esc(dv.device_id || "")}">${esc(s.lan_edit)}</button>
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="lan_probe" data-brand="${esc(b)}" data-host="${esc(dv.host)}" data-port="${esc(dv.port ?? defPort)}" data-devid="${esc(dv.device_id || "")}" ${lbBusy ? "disabled" : ""}>${esc(s.lan_probe)}</button>
+        <button type="button" class="btn sm danger-ghost" data-a="lazy" data-mod="ecosystems" data-fn="lan_delete" data-brand="${esc(b)}" data-host="${esc(dv.host)}" data-devid="${esc(dv.device_id || "")}" ${lbBusy ? "disabled" : ""}>${esc(s.lan_del)}</button>
+      </div>
+    </div>`);
+  }).join("");
+
+  const discList = discovered.length || hints.length ? `<fieldset class="fg-fs" style="margin:12px 0 0;padding-top:12px;border-top:1px solid var(--uh-div)">
+    <legend style="display:flex;align-items:center;gap:8px;width:100%;font-size:13.5px;color:var(--primary-text-color)">${icon("magnify", 15)}<span>${esc(s.lan_disc_title)} (${discovered.length || hints.length})</span></legend>
+    ${discovered.map((dv) => `<div class="row">
+      <div class="name"><b>${esc(dv.name || dv.model || dv.host)}</b><small><span class="pill">${esc(dv.brand)}</span> <code>${esc(dv.host)}:${esc(dv.port ?? "")}</code>${dv.device_id ? ` · <code>${esc(dv.device_id)}</code>` : ""}${dv.configured ? ` · <span class="pill ok">${esc(s.lan_configured)}</span>` : (dv.ready_zero_key ? ` · <span class="pill pri">${esc(s.lan_ready)}</span>` : ` · <span class="pill warn">${esc(s.lan_need_key)}</span>`)}${dv.ha_has_credentials ? ` · <span class="pill">${esc(s.lan_ha_cred)}</span>` : ""}</small></div>
+      <div class="acts">
+        ${LAN_BRAND_ORDER.includes(dv.brand) && dv.ready_zero_key && !dv.configured ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="lan_add_ready" data-brand="${esc(dv.brand)}" data-host="${esc(dv.host)}" data-port="${esc(dv.port || "")}" data-name="${esc(dv.name || "")}" data-devid="${esc(dv.device_id || "")}" data-mac="${esc(dv.mac || "")}" data-model="${esc(dv.model || "")}" data-ver="${esc(dv.version || "")}" ${lbBusy ? "disabled" : ""}>${esc(s.lan_add)}</button>` : ""}
+        ${LAN_BRAND_ORDER.includes(dv.brand) ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="lan_pick_disc" data-brand="${esc(dv.brand)}" data-host="${esc(dv.host)}" data-port="${esc(dv.port || "")}" data-name="${esc(dv.name || "")}" data-devid="${esc(dv.device_id || "")}" data-mac="${esc(dv.mac || "")}" data-model="${esc(dv.model || "")}" data-ver="${esc(dv.version || "")}">${esc(s.lan_fill)}</button>` : ""}
+      </div>
+    </div>`).join("")}
+    ${!discovered.length && hints.map((h) => `<div class="row">
+      <div class="name"><b>${esc(h.name || h.title || h.host)}</b><small><span class="pill">${esc(h.brand)}</span> <code>${esc(h.host)}</code>${h.has_credentials ? ` · <span class="pill ok">${esc(s.lan_ha_cred)}</span>` : ""}</small></div>
+    </div>`).join("")}
+  </fieldset>` : "";
+
+  return `<article class="card">
+    <h2>${icon("lan-connect", 20)}<span>${esc(s.lan_title)}</span><span class="sp"></span>
+      <span class="pill ${lb.total_configured ? "pri" : ""} num">${esc(lb.total_configured || 0)} ${esc(s.devices)}</span>
+    </h2>
+    <p class="muted" style="margin:0 0 10px;font-size:13px">${esc(s.lan_hint)}</p>
+    ${brandPills}
+    <div class="acts" style="margin-bottom:10px">
+      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="lan_scan" ${lbBusy ? "disabled" : ""}>${lbBusy ? icon("refresh", 14, "spin") : icon("magnify", 15)}${esc(s.lan_scan)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="lan_connect_ready" ${lbBusy ? "disabled" : ""}>${icon("flash", 15)}${esc(s.lan_connect_ready)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="lan_import_ha" ${lbBusy ? "disabled" : ""}>${icon("home-import-outline", 15)}${esc(s.lan_import_ha)}</button>
+    </div>
+    ${discList}
+    <fieldset class="fg-fs" style="margin:12px 0 0;padding-top:12px;border-top:1px solid var(--uh-div)">
+      <legend style="display:flex;align-items:center;gap:8px;width:100%;font-size:13.5px;color:var(--primary-text-color)">${icon("devices", 15)}<span>${esc(s.lan_cfg_title)} (${lb.total_configured || 0})</span></legend>
+      ${configuredRows || `<p class="muted" style="margin:0;font-size:12.5px">${esc(s.lan_none)}</p>`}
+    </fieldset>
+    <details class="eco-details" data-bind="lazy.ecosystems.lb_open" ${hd.lb_open || lbHost ? "open" : ""}>
+      <summary>${icon("plus", 15)}<span>${esc(s.lan_form_title)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
+      <div class="eco-details-body">
+        <div class="form-grid" style="margin:10px 0">
+          <label class="field"><span>${esc(s.lan_brand)}</span><select data-bind="lazy.ecosystems.lb_brand">${LAN_BRAND_ORDER.map((b) => opt(b, isZh ? LAN_BRAND_META[b].zh : LAN_BRAND_META[b].en, curBrand === b, false, esc)).join("")}</select></label>
+          <label class="field"><span>${esc(s.lan_host)}</span><input data-bind="lazy.ecosystems.lb_host" value="${esc(lbHost)}" placeholder="10.0.0.20" ${noAuto} inputmode="decimal"></label>
+          <label class="field"><span>${esc(s.lan_port)}</span><input type="number" data-bind="lazy.ecosystems.lb_port" value="${esc(lbPort)}" min="1" max="65535" inputmode="numeric"></label>
+          <label class="field"><span>${esc(s.lan_name)}</span><input data-bind="lazy.ecosystems.lb_name" value="${esc(lbName)}" autocomplete="off"></label>
+          <label class="field"><span>${esc(s.lan_dev_id)}</span><input data-bind="lazy.ecosystems.lb_dev_id" value="${esc(lbDevId)}" ${noAuto}></label>
+          <label class="field"><span>${esc(s.lan_mac)}</span><input data-bind="lazy.ecosystems.lb_mac" value="${esc(lbMac)}" ${noAuto}></label>
+          <label class="field"><span>${esc(s.lan_ver)}</span><input data-bind="lazy.ecosystems.lb_ver" value="${esc(lbVer)}" placeholder="3.3 / 2" ${noAuto}></label>
+          <label class="field"><span>${esc(s.lan_model)}</span><input data-bind="lazy.ecosystems.lb_model" value="${esc(lbModel)}" ${noAuto}></label>
+          <label class="field"><span>${esc(s.lan_token)}</span><input type="password" data-bind="lazy.ecosystems.lb_token" value="${esc(lbToken)}" autocomplete="new-password"></label>
+          <label class="field"><span>${esc(s.lan_key)}</span><input type="password" data-bind="lazy.ecosystems.lb_key" value="${esc(lbKey)}" autocomplete="new-password"></label>
+        </div>
+        ${probeRes ? `<div class="banner ${probeRes.ok ? "ok" : "err"}" style="margin:0 0 10px">${icon(probeRes.ok ? "check" : "alert-circle-outline", 16)}<div class="${probeRes.ok ? "" : "eco-err-msg"}"><b>${esc(probeRes.ok ? s.lan_probe_ok : s.probe_fail)}</b> (${esc(probeRes.brand || curBrand)})</div></div>` : ""}
+        <div class="card-foot">
+          <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="lan_probe" ${lbBusy || !lbHost ? "disabled" : ""}>${lbBusy ? icon("refresh", 14, "spin") : icon("magnify", 15)}${esc(s.lan_probe)}</button>
+          <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="lan_save" ${lbBusy || !lbHost ? "disabled" : ""}>${icon("check", 15)}${esc(s.lan_save)}</button>
+          <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="lan_new">${esc(s.lan_new)}</button>
+        </div>
+      </div>
+    </details>
+  </article>`;
+}
+
 function renderHaierSection(data, hd, haierProbe, busy, s, esc, icon) {
   const haierAcct = data.haier_account || {};
   const haierList = Array.isArray(data.haier_lan) ? data.haier_lan : [];
@@ -1250,6 +1423,8 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
 
   const tabBtn = (val, label, cnt) => `<button type="button" class="chip ${tab === val ? "on" : ""}" aria-pressed="${tab === val}" data-a="lazy" data-mod="ecosystems" data-fn="eco_tab" data-tab="${esc(val)}">${esc(label)}${cnt != null ? ` <span class="num">${esc(cnt)}</span>` : ""}</button>`;
 
+  const lanBrandsCard = show("lan_brands") ? renderLanBrandsCard(data, hd, busy, s, esc, icon, isZh) : "";
+
   const protoCards = Object.keys(protos).length ? `
 <article class="card">
   <h2>${icon("hub", 20)}<span>${esc(s.proto_title)}</span><span class="sp"></span><span class="pill pri num">${esc(protoTotal)} ${esc(s.devices)}</span></h2>
@@ -1354,7 +1529,8 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
   const bridgeCard = show("bridge") ? renderBridgeCard(data, hd, busy, s, esc, icon, tab) : "";
 
   return `<style>${ECO_CSS}</style><div class="eco-page"><div class="banner">${icon("information-outline")}<div>${esc(s.zero_banner)}</div></div>
-<div class="chips rooms">${tabBtn("", s.tab_all, null)}${protoCards ? tabBtn("protocols", s.tab_protocols, protoTotal) : ""}${tabBtn("esphome", s.tab_esphome, counts.esphome || 0)}${tabBtn("appliances", s.tab_appliances, counts.appliances || 0)}${tabBtn("cameras", s.tab_cameras, counts.cameras || 0)}${tabBtn("bridge", s.tab_bridge, null)}</div>
+<div class="chips rooms">${tabBtn("", s.tab_all, null)}${tabBtn("lan_brands", s.tab_lan_brands, counts.lan_brands || 0)}${protoCards ? tabBtn("protocols", s.tab_protocols, protoTotal) : ""}${tabBtn("esphome", s.tab_esphome, counts.esphome || 0)}${tabBtn("appliances", s.tab_appliances, counts.appliances || 0)}${tabBtn("cameras", s.tab_cameras, counts.cameras || 0)}${tabBtn("bridge", s.tab_bridge, null)}</div>
+${lanBrandsCard}
 ${show("protocols") ? protoCards : ""}
 ${espCard}
 ${appCard}
@@ -1717,6 +1893,121 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
           action: "export",
           target: ds.target || "hamh",
         });
+      }
+    });
+  }
+
+  // Multi-brand LAN Direct Hub actions
+  if (fn === "lan_scan" || fn === "lan_connect_ready" || fn === "lan_import_ha") {
+    return busyCall(panel, "lan_brands", async () => {
+      const act = fn.slice(4);
+      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: act });
+      if (r) {
+        if (r.scan) d.lan_scan = r.scan;
+        if (r.lan_brands) eco.lan_brands = r.lan_brands;
+        if (act !== "scan") panel._toast(panel.t.saved);
+      }
+    });
+  }
+  if (fn === "lan_new") {
+    for (const k of ["lb_host", "lb_port", "lb_name", "lb_dev_id", "lb_mac", "lb_token", "lb_key", "lb_ver", "lb_model", "lan_probe"]) delete d[k];
+    d.lb_open = true;
+    return panel._render();
+  }
+  if (fn === "lan_pick_disc") {
+    d.lb_brand = ds.brand || "gree";
+    d.lb_host = ds.host || "";
+    d.lb_port = ds.port || ((LAN_BRAND_META[d.lb_brand] && LAN_BRAND_META[d.lb_brand].port) || 7000);
+    d.lb_name = ds.name || "";
+    d.lb_dev_id = ds.devid || "";
+    d.lb_mac = ds.mac || "";
+    d.lb_model = ds.model || "";
+    d.lb_ver = ds.ver || "";
+    d.lb_token = "";
+    d.lb_key = "";
+    d.lb_open = true;
+    return panel._render();
+  }
+  if (fn === "lan_edit") {
+    const b = ds.brand || "gree";
+    const list = (eco.lan_brands && eco.lan_brands.brands && eco.lan_brands.brands[b] && eco.lan_brands.brands[b].devices) || [];
+    const hit = list.find((x) => x.host === ds.host && (!ds.devid || x.device_id === ds.devid)) || list.find((x) => x.host === ds.host);
+    if (!hit) return;
+    d.lb_brand = b;
+    d.lb_host = hit.host || "";
+    d.lb_port = hit.port || ((LAN_BRAND_META[b] && LAN_BRAND_META[b].port) || 7000);
+    d.lb_name = hit.name || "";
+    d.lb_dev_id = hit.device_id || "";
+    d.lb_mac = hit.mac || "";
+    d.lb_model = hit.model || "";
+    d.lb_ver = hit.version || "";
+    d.lb_token = "";
+    d.lb_key = "";
+    d.lb_open = true;
+    return panel._render();
+  }
+  if (fn === "lan_add_ready") {
+    const b = ds.brand || "gree";
+    return busyCall(panel, "lan_brands", async () => {
+      const cfg = {
+        brand: b,
+        host: ds.host || "",
+        port: parseInt(ds.port || ((LAN_BRAND_META[b] && LAN_BRAND_META[b].port) || 7000), 10),
+        name: ds.name || "",
+        device_id: ds.devid || "",
+        mac: ds.mac || "",
+        model: ds.model || "",
+        version: ds.ver || "",
+      };
+      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: "save", brand: b, config: cfg });
+      if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
+      if (d.lan_scan && Array.isArray(d.lan_scan.discovered)) {
+        const hit = d.lan_scan.discovered.find((x) => x.brand === b && x.host === cfg.host);
+        if (hit) hit.configured = true;
+      }
+      panel._toast(panel.t.saved);
+    });
+  }
+  if (fn === "lan_delete") {
+    return busyCall(panel, "lan_brands", async () => {
+      const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
+        protocol: "lan_brands",
+        action: "delete",
+        brand: ds.brand || "",
+        config: { host: ds.host || "", device_id: ds.devid || "" },
+      });
+      if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
+      panel._toast(panel.t.saved);
+    });
+  }
+  if (fn === "lan_probe" || fn === "lan_save") {
+    const b = (ds && ds.brand) || d.lb_brand || "gree";
+    const host = String((ds && ds.host) || d.lb_host || "").trim();
+    if (!host) return;
+    return busyCall(panel, "lan_brands", async () => {
+      const cfg = {
+        brand: b,
+        host,
+        port: parseInt((ds && ds.port) || d.lb_port || ((LAN_BRAND_META[b] && LAN_BRAND_META[b].port) || 7000), 10),
+        name: String(d.lb_name || "").trim(),
+        device_id: String((ds && ds.devid) || d.lb_dev_id || "").trim(),
+        mac: String(d.lb_mac || "").trim(),
+        model: String(d.lb_model || "").trim(),
+        version: String(d.lb_ver || "").trim(),
+      };
+      if (!(ds && ds.host)) {
+        if (d.lb_token) cfg.token = d.lb_token;
+        if (b === "tuya" && d.lb_key) cfg.local_key = d.lb_key;
+        else if (d.lb_key) cfg.key = d.lb_key;
+      }
+      const act = fn === "lan_probe" ? "probe" : "save";
+      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: act, brand: b, config: cfg });
+      if (act === "probe") d.lan_probe = r;
+      else if (r && r.lan_brands) {
+        eco.lan_brands = r.lan_brands;
+        delete d.lb_key;
+        delete d.lb_token;
+        panel._toast(panel.t.saved);
       }
     });
   }

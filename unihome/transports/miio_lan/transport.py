@@ -141,10 +141,11 @@ class _ChildDev:
     rpc_unsupported: bool = False
     rpc_unsupported_until: float = 0.0
     batch_size: int = BATCH
+    uplink_seen: bool = False
 
 
 _U64_AT_4 = struct.Struct(">Q")
-_CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.router.")
+_CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.gateway.", "xiaomi.router.", "aqara.gateway.")
 _CHILD_UNSUPPORTED_CODES = frozenset((*METHOD_NOT_FOUND, -4001, -4004))
 
 
@@ -254,9 +255,18 @@ class MiioLanTransport(Transport):
     def has_push(self, did: str) -> bool:
         """Push is live for this device right now (else it still needs polling)."""
         dev = self._devs.get(did)
-        if dev is None and did in self._children:
-            dev = self._devs.get(self._children[did].parent_did)
-        return bool(dev is not None and dev.subscribed and dev.online is not False)
+        if dev is not None:
+            return bool(dev.subscribed and dev.online is not False)
+        child = self._children.get(did)
+        if child is not None:
+            parent = self._devs.get(child.parent_did)
+            return bool(
+                child.uplink_seen
+                and parent is not None
+                and parent.subscribed
+                and parent.online is not False
+            )
+        return False
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -284,8 +294,10 @@ class MiioLanTransport(Transport):
         self.health.connected = True
         self.health.state = "connected"
         if self.subscribe:
+            child_parents = {c.parent_did for c in self._children.values()}
             for idx, dev in enumerate(self._devs.values()):
-                self._start_keepalive(dev, delay=min(0.5, idx * 0.02))
+                delay = 0.0 if dev.info.did in child_parents else min(0.5, idx * 0.02)
+                self._start_keepalive(dev, delay=delay)
         if self._ip_missing:
             self._spawn(self.rediscover_stale())
 
@@ -435,6 +447,10 @@ class MiioLanTransport(Transport):
             existing_child.info = info
             return True
         self._children[info.did] = _ChildDev(info=info, parent_did=info.parent_did)
+        if self.subscribe and parent.info.did not in self._excluded and (
+            parent.ka_task is None or parent.ka_task.done()
+        ):
+            self._start_keepalive(parent, delay=0.0)
         return True
 
     @staticmethod
@@ -874,8 +890,12 @@ class MiioLanTransport(Transport):
             return
         props, events = PU.parse_uplink(dev.info.did, msg, self.kind)
         for pv in props:
+            if pv.key.did in self._children:
+                self._children[pv.key.did].uplink_seen = True
             self.bus.publish(PROP, pv)
         for ev in events:
+            if ev.did in self._children:
+                self._children[ev.did].uplink_seen = True
             self.bus.publish(EVENT, ev)
 
     async def _wait_probe_wake(
@@ -915,8 +935,8 @@ class MiioLanTransport(Transport):
             for probe_try in range(1 + PU.FAST_PINGS):
                 rtt_s = await self._wait_probe_wake(dev, PU.FAST_PING)
                 if rtt_s is not None:
-                    if probe_try == 0 and rtt_s >= 0.0:
-                        if rtt_s > _WAKE_PROBE_THRESHOLD_S:
+                    if rtt_s >= 0.0:
+                        if probe_try == 0 and rtt_s > _WAKE_PROBE_THRESHOLD_S:
                             warm_s = await self._wait_probe_wake(dev, min(self.timeout, 0.5))
                             if warm_s is not None and warm_s >= 0.0:
                                 rtt_s = warm_s
@@ -1205,7 +1225,7 @@ class MiioLanTransport(Transport):
                             self._record_rpc_rtt(rpc_elapsed, dev)
                             self._last_op_rtt_ms[dev.info.did] = (
                                 dev.rtt_ms_ewma
-                                if (self.subscribe and dev.rtt_ms_ewma is not None)
+                                if dev.rtt_ms_ewma is not None
                                 else rpc_elapsed * 1000.0
                             )
                     except (TimeoutError, OSError) as exc:
@@ -1381,8 +1401,13 @@ class MiioLanTransport(Transport):
                 child.rpc_fails = 0
                 child.rpc_backoff_until = 0.0
                 child.rpc_unsupported = False
-                if parent.info.did in self._last_op_rtt_ms:
-                    self._last_op_rtt_ms[target_did] = self._last_op_rtt_ms[parent.info.did]
+                parent_wire_ms = (
+                    parent.rtt_ms_ewma
+                    if parent.rtt_ms_ewma is not None
+                    else self._last_op_rtt_ms.get(parent.info.did)
+                )
+                if parent_wire_ms is not None:
+                    self._last_op_rtt_ms[target_did] = parent_wire_ms
             if tried_step_1:
                 child.batch_size = 1
             out.update(part)
@@ -1584,8 +1609,10 @@ class MiioLanTransport(Transport):
             for item in result:
                 if not isinstance(item, dict):
                     continue
-                if target_did is not None and "did" in item and str(item["did"]) != target_did:
-                    continue
+                if target_did is not None and "did" in item:
+                    item_did = str(item["did"])
+                    if item_did != target_did and item_did != dev.info.did:
+                        continue
                 if "siid" in item and "piid" in item:
                     raw_s, raw_p = item["siid"], item["piid"]
                     if isinstance(raw_s, bool) or isinstance(raw_p, bool):
@@ -1706,8 +1733,13 @@ class MiioLanTransport(Transport):
                         if exc.code in _CHILD_UNSUPPORTED_CODES:
                             raise self._park_child_unsupported(child, dev, str(exc)) from exc
                         raise
-                    if dev.info.did in self._last_op_rtt_ms:
-                        self._last_op_rtt_ms[child.info.did] = self._last_op_rtt_ms[dev.info.did]
+                    parent_wire_ms = (
+                        dev.rtt_ms_ewma
+                        if dev.rtt_ms_ewma is not None
+                        else self._last_op_rtt_ms.get(dev.info.did)
+                    )
+                    if parent_wire_ms is not None:
+                        self._last_op_rtt_ms[child.info.did] = parent_wire_ms
                     got = self._match(dev, [v.key for v in chunk], result, with_value=False, target_did=child.info.did)
                     for v in chunk:
                         pv = got[v.key]
@@ -1817,6 +1849,10 @@ class MiioLanTransport(Transport):
             if dev.action_rules or dev.legacy_rules:
                 dev.legacy = True
                 return await self._call_legacy_action(dev, call)
+        if child is not None and dev.info.did in self._last_op_rtt_ms:
+            self._last_op_rtt_ms[child.info.did] = (
+                dev.rtt_ms_ewma if dev.rtt_ms_ewma is not None else self._last_op_rtt_ms[dev.info.did]
+            )
         return _normalize_action_result(call.did, result)
 
 

@@ -25,7 +25,7 @@ _PERMANENT_PROP_ERRORS = frozenset({-4004, -4005})
 # MIoT spec profile suffix for BLE Mesh devices (e.g. :0000C801, :0000C802).
 _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _SPLIT_DID_RE = re.compile(r"^(.+)\.s(\d+)$")
-_PID_PROTOCOLS = {"6": "ble", "16": "mesh", "17": "mesh", "3": "zigbee", "0": "wifi"}
+_PID_PROTOCOLS = {"6": "ble", "16": "mesh", "3": "zigbee", "0": "wifi"}
 
 
 class CloudError(TransportError):
@@ -165,6 +165,10 @@ def infer_device_protocol(
         pid_s = str(pid).strip()
         if pid_s == "8":
             return "wifi" if ip else "mesh"
+        if pid_s == "17":
+            if did_s.startswith("blt.") or (urn_s and _MESH_URN_RE.search(urn_s)):
+                return "mesh"
+            return "wifi" if ip else "subdevice"
         mapped = _PID_PROTOCOLS.get(pid_s)
         if mapped:
             return mapped

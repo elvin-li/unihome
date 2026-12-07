@@ -1008,8 +1008,18 @@ class CentralMipsTransport(Transport):
             results = await asyncio.gather(*(one(k) for k in keys))
         finally:
             self._drain_stale_pending(batch_rids)
+        link_ms = (
+            float(self.health.rtt_ms_ewma)
+            if self.health.rtt_ms_ewma is not None and not self._rtt_seed
+            else None
+        )
         for did, samples in rtt_by_did.items():
-            self._last_op_rtt_ms[did] = statistics.median(samples)
+            med_ms = statistics.median(samples)
+            dev_info = self._devices.get(did)
+            if link_ms is not None and dev_info is not None and dev_info.parent_did:
+                self._last_op_rtt_ms[did] = min(med_ms, link_ms)
+            else:
+                self._last_op_rtt_ms[did] = med_ms
         if keys and all(isinstance(r, BaseException) for r in results):
             if countable_errs:
                 first_msg = str(countable_errs[0])
@@ -1063,8 +1073,18 @@ class CentralMipsTransport(Transport):
         if values and len(errs) == len(values):
             first_msg = str(errs[0])
             self._note_error(f"{P.M_SET} timeout" if "timed out" in first_msg else first_msg)
+        link_ms = (
+            float(self.health.rtt_ms_ewma)
+            if self.health.rtt_ms_ewma is not None and not self._rtt_seed
+            else None
+        )
         for did, samples in rtt_by_did.items():
-            self._last_op_rtt_ms[did] = statistics.median(samples)
+            med_ms = statistics.median(samples)
+            dev_info = self._devices.get(did)
+            if link_ms is not None and dev_info is not None and dev_info.parent_did:
+                self._last_op_rtt_ms[did] = min(med_ms, link_ms)
+            else:
+                self._last_op_rtt_ms[did] = med_ms
         if out and all(o.code in (-4003, -4004) for o in out):
             raise NotSupported("central_mips: device not bound to hub")
         if out and all(o.code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036) for o in out):

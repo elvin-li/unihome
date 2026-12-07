@@ -107,7 +107,7 @@ def _miio_lan_candidates(raw_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:
     return out
 
 
-_CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.router.")
+_CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.gateway.", "xiaomi.router.", "aqara.gateway.")
 
 
 def _miio_lan_subdevices(raw_devs: Iterable[DeviceInfo], parent_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:

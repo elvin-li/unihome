@@ -1,4 +1,4 @@
-# UniHome
+# UniHome — 全屋多生态本地统一控制 / Local Multi-Ecosystem Smart Home
 
 [![Version](https://img.shields.io/github/v/release/elvin-li/unihome?style=flat-square&label=Release)](https://github.com/elvin-li/unihome/releases)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.9%2B-41BDF5?style=flat-square&logo=home-assistant)](https://www.home-assistant.io/)
@@ -19,7 +19,7 @@
 
 ## 中文
 
-**本地优先、亚 5 毫秒响应**的全屋智能与多生态 Home Assistant 集成。一个集成、一个原生侧边栏面板、一次扫码完成设置，在统一控制小米 / MIoT 全家桶的同时，零开销聚合海尔大家电直连、中弘中央空调、ESPHome 无感接管、Thread / Zigbee / Aqara / Matter / HomeKit / BLE、国网 / 南网用电统计以及内置 AI 控家与无感迁移能力。
+**本地优先、亚 5 毫秒响应、零外部三方依赖**的全屋多生态 Home Assistant 集成。一个集成、一个原生侧边栏面板，统一本地直连小米 / MIoT、格力（含商用风管机线控面板双向回读）、美的（含 VRF `171PNL01` 线控）、大金、奥克斯 / 博联、涂鸦本地、海尔大家电与中弘 VRF 中央空调，并零开销聚合 ESPHome 无感接管、Thread / Zigbee / 绿米 Aqara（含 UDP `whois` 主动发现）/ Matter / HomeKit / BLE、国网 / 南网用电统计、内置 AI 控家与无感迁移回滚能力。
 
 ### 目录
 
@@ -41,7 +41,7 @@
 | **MIoT 多链路路由** | `xiaomihub`、已 Root 网关、米家中枢本地 TLS/SSH 直连、`miio LAN` 与云端兜底动态按 `p50` 延迟选优，自动熔断与故障转移 |
 | **硬件中枢快速直连** | 支持路由 SSH 内存转发或 SSH 隧道绕过外部 mTLS，实测本地中枢往返 **`~1–2 ms`**，不写入路由器闪存 |
 | **米家同款弹窗** | 单行紧凑设备卡片 + 四合一弹窗（**设备控制 / 功能设置 / 状态与日志 / 通用与网络**），不启用 HA 实体也能直调本地高级功能设置 |
-| **大家电与暖通本地直连** | 原生支持**海尔 uSS v2（`TCP 56800` + `UDP 7083`）**、**中弘中央空调 VRF** 与**绿米 Aqara 局域网**，毫秒级本地推送/直采 |
+| **多品牌与暖通本地直连** | 零三方库原生实现**格力 (UDP 7000 V1/V2 + 商用风管机双向同步)**、**美的 (V2/V3 + `171PNL01` VRF)**、**大金 (HTTP/SkyFi)**、**奥克斯 / 博联 (UDP 80)**、**涂鸦本地 (`TCP 6668` v3.1–v3.5)**、**海尔 uSS v2**、**中弘 VRF** 与**绿米 Aqara 局域网 (`whois`)**，支持一键扫描、免密直连与 HA 已有 `localKey` 导入 |
 | **ESPHome 无感接管** | 零开销 ESPHome 节点与 OTA 管理；禁用官方 ESPHome 后可原样无 `_2` 冲突无缝接管实体 ID |
 | **国网 / 南网用电统计** | 支持国家电网 95598 与南方电网多户号管理、阶梯与尖峰平谷分时电价、自动写入 HA 能源统计源 |
 | **AI 控家与小爱语音** | 支持 OpenAI / Ollama / 兼容接口自然语言控家、规则编译为本地 HA 自动化，支持小爱音箱上下文播报 |
@@ -184,7 +184,7 @@
 
 ## English
 
-Local-first, sub-5ms Home Assistant integration for **Xiaomi / MIoT** and multi-ecosystem devices. One integration, one native sidebar panel, one QR scan to set up—combining fast Xiaomi local hub/LAN routing with direct local control for **Haier uSS v2** appliances, **ZhongHong VRF** HVAC, zero-overhead **ESPHome** takeover, **SGCC / CSG grid energy**, **built-in AI control**, and **SHA-256 verified migration**.
+Local-first, sub-5ms, zero-3P-dependency multi-ecosystem Home Assistant integration for **Xiaomi / MIoT**, **Gree** (incl. commercial wired panels with bidirectional sync), **Midea** (incl. `171PNL01` VRF), **Daikin**, **AUX / Broadlink**, **Tuya Local**, **Aqara**, **Haier uSS v2**, and **ZhongHong VRF**—plus zero-overhead **ESPHome** takeover, **SGCC / CSG grid energy**, **built-in AI control**, and **SHA-256 verified migration**.
 
 ### Key Features
 
@@ -193,7 +193,7 @@ Local-first, sub-5ms Home Assistant integration for **Xiaomi / MIoT** and multi-
 | **Multi-Path MIoT Router** | Dynamically picks the lowest `p50` healthy route across `xiaomihub`, rooted gateways, Xiaomi central hubs, `miio LAN`, and cloud standby with per-path circuit breakers |
 | **Sub-5ms Central Fast-Link** | Router SSH RAM relay (`<5 ms`) or zero-config SSH tunnel to bypass external mTLS without writing to router flash |
 | **4-Tab Mi Home Device Modal** | Compact single-row cards opening a 4-tab dialog (**Control / Function Settings / Status & Logs / General & Network**) with local RPC control even for disabled HA entities |
-| **Local Appliances & HVAC** | Clean-room **Haier uSS v2 (`TCP 56800` + `UDP 7083`)**, **ZhongHong VRF**, and **Aqara LAN** transports with labeled health metrics |
+| **Multi-Brand LAN & HVAC** | Zero-external-lib native **Gree (`UDP 7000` V1/V2 + commercial ducted sync)**, **Midea (`V2/V3` + `171PNL01` VRF)**, **Daikin (`HTTP/SkyFi`)**, **AUX / Broadlink (`UDP 80`)**, **Tuya Local (`TCP 6668` v3.1–v3.5)**, **Haier uSS v2**, **ZhongHong VRF**, and **Aqara LAN (`whois`)** with 1-click scan & HA key import |
 | **ESPHome Seamless Takeover** | Zero-overhead ESPHome node/OTA management plus race-free entity ID handover (no `_2` suffixes when disabling official ESPHome) |
 | **Grid Energy Dashboard** | Multi-account **SGCC 95598** & **CSG** billing/TOU tariff sync feeding Home Assistant's native Energy statistics |
 | **Built-in AI & XiaoAI Bridge** | Natural-language control with explicit risk confirmation, deterministic local HA rule compilation, and contextual TTS via XiaoAI speakers |

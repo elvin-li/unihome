@@ -1,6 +1,6 @@
 export default {
  title: "UniHome",
- subtitle: "Eén lokale bedieningslaag voor Mi Home-apparaten",
+ subtitle: "Lokale multi-ecosysteem smarthome-bediening",
  nav_devices: "Apparaten", nav_ecosystems: "Ecosystemen", nav_energy: "Energie", nav_hubs: "Hubs", nav_cloud: "Cloudaccount",
  nav_keys: "BLE / Mesh-sleutels", nav_logs: "Logboeken", nav_settings: "Instellingen",
  loading: "Laden…", retry: "Opnieuw", refresh: "Vernieuwen", save: "Opslaan", saved: "Opgeslagen",
