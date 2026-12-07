@@ -186,19 +186,26 @@ def build_publish(topic: str, payload: bytes, qos: int = 0, packet_id: int = 0,
         raise ValueError("QoS must be 0, 1 or 2")
     if check_topic and not valid_publish_topic(topic):
         raise ValueError("invalid publish topic")
-    topic_b = topic.encode("utf-8") if isinstance(topic, str) else bytes(topic)
+    topic_b = topic.encode() if isinstance(topic, str) else bytes(topic)
     tlen = len(topic_b)
     if tlen > 0xFFFF:
         raise MqttEncodeError("string too long")
     header = PUBLISH | (0x08 if dup else 0) | (qos << 1) | (1 if retain else 0)
     rem_len = 2 + tlen + (2 if qos else 0) + (1 if version == 5 else 0) + len(payload)
-    rl = encode_remaining_length(rem_len)
-    rl_len = len(rl)
-    out = bytearray(1 + rl_len + rem_len)
-    out[0] = header
-    pos = 1 + rl_len
-    out[1:pos] = rl
-    _U16.pack_into(out, pos, tlen)
+    if rem_len < 128:
+        out = bytearray(2 + rem_len)
+        out[0] = header
+        out[1] = rem_len
+        pos = 2
+    else:
+        rl = encode_remaining_length(rem_len)
+        rl_len = len(rl)
+        out = bytearray(1 + rl_len + rem_len)
+        out[0] = header
+        pos = 1 + rl_len
+        out[1:pos] = rl
+    out[pos] = tlen >> 8
+    out[pos + 1] = tlen & 0xFF
     pos += 2
     out[pos:pos + tlen] = topic_b
     pos += tlen
@@ -585,7 +592,9 @@ class MqttSession:
                 raise ConnectRefused(body[1], self.version)
             props = parse_connack_props(body, self.version)
             rmax = props.get(0x21)
-            self.receive_maximum = max(1, int(rmax)) if isinstance(rmax, int) and rmax > 0 else 65535
+            self.receive_maximum = (
+                rmax if isinstance(rmax, int) and not isinstance(rmax, bool) and rmax > 0 else 65535
+            )
             self._pub_sem = asyncio.Semaphore(self.receive_maximum)
         except BaseException:
             await self._teardown()

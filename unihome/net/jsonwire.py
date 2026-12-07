@@ -87,7 +87,7 @@ def loads_object(payload: Any, default: _D = None, *, lossy: bool = True) -> dic
     ``lossy`` decodes bytes with replacement characters (a broken byte still
     parses); without it, invalid UTF-8 gives ``default``. A dict is returned as is.
     """
-    if isinstance(payload, dict):
+    if type(payload) is dict or isinstance(payload, dict):
         return payload
     try:
         if isinstance(payload, (bytes, bytearray)):
