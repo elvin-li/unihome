@@ -24,6 +24,8 @@ const _pending = {};
 const _u = typeof import.meta !== "undefined" ? String(import.meta.url || "") : "";
 const _qi = _u.indexOf("?");
 const _qs = _qi < 0 ? "" : _u.slice(_qi);
+const _K = Object.keys(AI_STR.en);
+const _U = (d) => (Array.isArray(d) ? Object.fromEntries(_K.map((k, i) => [k, d[i]]).filter(([, v]) => v != null)) : d);
 
 export async function ensureAiLang(lang) {
   const code = resolveAiLangCode(lang);
@@ -37,7 +39,7 @@ export async function ensureAiLang(lang) {
       } catch (e) {
         mod = await import(`/unihome_static/ai-i18n-${code}.js?t=${Date.now()}`);
       }
-      AI_STR[code] = mod.default;
+      AI_STR[code] = _U(mod.default);
       return AI_STR[code];
     })().finally(() => {
       delete _pending[code];

@@ -69,16 +69,30 @@ def _load_product_names_cached() -> tuple[dict[str, str], dict[str, str]]:
         return zh, en
     if not isinstance(doc, dict):
         return zh, en
-    raw_zh = doc.get("zh")
-    if isinstance(raw_zh, dict):
-        for k, v in raw_zh.items():
-            if isinstance(k, str) and isinstance(v, str) and v.strip():
-                zh[k] = v.strip()
-    raw_en = doc.get("en")
-    if isinstance(raw_en, dict):
-        for k, v in raw_en.items():
-            if isinstance(k, str) and isinstance(v, str) and v.strip():
-                en[k] = v.strip()
+    is_v2 = doc.get("v") == 2
+
+    def _fill(src: Any, dst: dict[str, str]) -> None:
+        if not isinstance(src, dict):
+            return
+        if is_v2:
+            for prefix, group in src.items():
+                if not isinstance(prefix, str) or not isinstance(group, dict):
+                    continue
+                for sub, val in group.items():
+                    if isinstance(sub, str) and isinstance(val, str):
+                        sval = val.strip()
+                        if sval:
+                            model = f"{prefix}.{sub}" if prefix else sub
+                            dst[model] = sval
+        else:
+            for k, v in src.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    sval = v.strip()
+                    if sval:
+                        dst[k] = sval
+
+    _fill(doc.get("zh"), zh)
+    _fill(doc.get("en"), en)
     return zh, en
 
 

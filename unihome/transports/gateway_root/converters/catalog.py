@@ -20,13 +20,27 @@ from __future__ import annotations
 import gzip
 import json
 import re
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 DATA = Path(__file__).resolve().parent / "data" / "xg3_devices.json.gz"
+_EMPTY_MAP: Mapping[str, Any] = MappingProxyType({})
+
+
+def _intern(v: Any) -> Any:
+    return sys.intern(v) if type(v) is str and len(v) <= 64 else v
+
+
+def _freeze_conv_map(v: Any) -> Mapping[str, Any]:
+    if not v:
+        return _EMPTY_MAP
+    plain = _plain(v)
+    return MappingProxyType(plain) if plain else _EMPTY_MAP
 
 LUMI_SIID_BASE = 0x10000
 
@@ -112,8 +126,8 @@ class Conv:
     attr: str
     domain: str | None = None
     mi: Any = None
-    params: dict[str, Any] = field(default_factory=dict, hash=False, compare=False)
-    entity: dict[str, Any] = field(default_factory=dict, hash=False, compare=False)
+    params: Mapping[str, Any] = field(default=_EMPTY_MAP, hash=False, compare=False)
+    entity: Mapping[str, Any] = field(default=_EMPTY_MAP, hash=False, compare=False)
 
     @property
     def ref(self) -> MiRef | None:
@@ -361,37 +375,84 @@ class Catalog:
         self._by_alias: dict[str, tuple[Profile, ModelInfo]] = {}
         self._by_lower: dict[str, tuple[Profile, ModelInfo]] = {}
         self._defaults: dict[str, Profile] = {}
-        for raw in [*(doc.get("devices") or []), *_supplemental_entries()]:
-            models = tuple(
-                ModelInfo(m["model"], m.get("kind", ""), m.get("brand"), m.get("name"),
-                          m.get("market"), tuple(m.get("alias") or ()))
-                for m in raw.get("models") or []
-            )
-            spec_items = [
+        is_v2 = doc.get("v") == 2 and isinstance(doc.get("convs"), list)
+        conv_pool: tuple[Conv, ...] = ()
+        if is_v2:
+            conv_pool = tuple(
                 Conv(
-                    c["conv"],
-                    c.get("attr") or "",
-                    c.get("domain"),
-                    _plain(c.get("mi")),
-                    _plain(c.get("params")) if c.get("params") else {},
-                    _plain(c.get("entity")) if c.get("entity") else {},
+                    _intern(row[0]),
+                    _intern(row[1] if len(row) > 1 and row[1] is not None else ""),
+                    _intern(row[2]) if len(row) > 2 else None,
+                    _plain(row[3]) if len(row) > 3 else None,
+                    _freeze_conv_map(row[4]) if len(row) > 4 else _EMPTY_MAP,
+                    _freeze_conv_map(row[5]) if len(row) > 5 else _EMPTY_MAP,
                 )
-                for c in raw.get("spec") or []
-            ]
+                for row in doc.get("convs") or ()
+            )
+            entries: list[Any] = [*(doc.get("devices") or []), *_supplemental_entries()]
+        else:
+            entries = [*(doc.get("devices") or []), *_supplemental_entries()]
+        for raw in entries:
+            if isinstance(raw, list):
+                section = _intern(raw[0] if len(raw) > 0 and raw[0] is not None else "")
+                raw_models = raw[1] if len(raw) > 1 else ()
+                raw_cids = raw[2] if len(raw) > 2 else ()
+                ext = raw[3] if len(raw) > 3 and isinstance(raw[3], dict) else {}
+                models = tuple(
+                    ModelInfo(
+                        m[0],
+                        _intern(m[1] if len(m) > 1 and m[1] is not None else ""),
+                        _intern(m[2]) if len(m) > 2 else None,
+                        m[3] if len(m) > 3 else None,
+                        m[4] if len(m) > 4 else None,
+                        tuple(m[5]) if len(m) > 5 and m[5] else (),
+                    )
+                    for m in raw_models
+                )
+                spec_items = [conv_pool[idx] for idx in raw_cids]
+                ttl = ext.get("ttl")
+                support = ext.get("support")
+                default = _intern(ext.get("default"))
+            else:
+                section = _intern(raw.get("section", ""))
+                models = tuple(
+                    ModelInfo(
+                        m["model"],
+                        _intern(m.get("kind", "")),
+                        _intern(m.get("brand")),
+                        m.get("name"),
+                        m.get("market"),
+                        tuple(m.get("alias") or ()),
+                    )
+                    for m in raw.get("models") or []
+                )
+                spec_items = [
+                    Conv(
+                        _intern(c["conv"]),
+                        _intern(c.get("attr") or ""),
+                        _intern(c.get("domain")),
+                        _plain(c.get("mi")),
+                        _freeze_conv_map(c.get("params")),
+                        _freeze_conv_map(c.get("entity")),
+                    )
+                    for c in raw.get("spec") or []
+                ]
+                ttl = raw.get("ttl")
+                support = raw.get("support")
+                default = _intern(raw.get("default"))
             # Backfill missing MIoT addresses on Aqara Door/Window Sensor P1 when ZCL entries lack them.
             if any(m.model == "lumi.magnet.ac01" for m in models):
                 patched: list[Conv] = []
                 for c in spec_items:
                     if c.mi is None and c.conv == "ZIASZoneConv" and c.attr == "contact":
-                        patched.append(Conv("MapConv", "contact", "binary_sensor", "2.p.1", {"map": {0: True, 1: False}}, c.entity))
+                        patched.append(Conv("MapConv", "contact", "binary_sensor", "2.p.1", MappingProxyType({"map": {0: True, 1: False}}), c.entity))
                     elif c.mi is None and c.conv == "ZLumiMagnetBatteryConv" and c.attr == "battery":
                         patched.append(Conv("BatVoltConv", "battery", "sensor", "3.p.2", c.params, c.entity))
                     else:
                         patched.append(c)
                 spec_items = patched
             spec = tuple(spec_items)
-            p = Profile(raw.get("section", ""), models, spec, raw.get("ttl"), raw.get("support"),
-                        raw.get("default"))
+            p = Profile(section, models, spec, ttl, support, default)
             self.profiles.append(p)
             if p.default:
                 self._defaults.setdefault(p.default, p)

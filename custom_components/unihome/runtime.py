@@ -931,6 +931,11 @@ class UniHomeRuntime:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._seed_load_task = None
+        mgr = getattr(self, "manager", None)
+        trim_mgr = getattr(mgr, "trim_caches", None)
+        if callable(trim_mgr):
+            with contextlib.suppress(Exception):
+                trim_mgr(panel_active=False)
         heavy_read_at = getattr(self, "_heavy_read_at", None)
         if heavy_read_at is not None:
             heavy_read_at.clear()
@@ -976,6 +981,11 @@ class UniHomeRuntime:
         if callable(trim):
             with contextlib.suppress(Exception):
                 trim()
+        mgr = getattr(self, "manager", None)
+        trim_mgr = getattr(mgr, "trim_caches", None)
+        if callable(trim_mgr):
+            with contextlib.suppress(Exception):
+                trim_mgr(panel_active=bool(getattr(self, "_panel_subs", None)))
 
     async def _async_add_dids_paced(
         self,
@@ -1337,6 +1347,10 @@ class UniHomeRuntime:
             _LOG.warning("spec patches could not be reloaded: %s", type(e).__name__)
         targets = [d for d in (dids or list(self.hub.devices)) if self.hub.device(d) is not None
                    and d not in self.excluded]
+        mgr = getattr(self, "manager", None)
+        trim_mgr = getattr(mgr, "trim_caches", None)
+        if callable(trim_mgr):
+            trim_mgr(panel_active=False)
         done_urns: dict[str, Any] = {}
         failed: list[str] = []
         rebuilt = 0
@@ -1374,6 +1388,10 @@ class UniHomeRuntime:
         old_rules = get_user_customizes() or {}
         affected_models = {str(k).partition(":")[0] for k in old_rules} | {str(k).partition(":")[0] for k in rules}
         set_user_customizes(rules)
+        mgr = getattr(self, "manager", None)
+        trim_mgr = getattr(mgr, "trim_caches", None)
+        if callable(trim_mgr):
+            trim_mgr(panel_active=False)
         rebuilt = 0
         if affected_models:
             for did in list(self.hub.devices):

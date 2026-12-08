@@ -313,10 +313,9 @@ def localize(spec: DeviceSpec, descs: Iterable[Any], tr: Mapping[str, str],
         if (not tr and fb is None) or d.key in locked:
             out.append(d)
             continue
-        nd = copy.copy(d)
-        nd.options = dict(getattr(d, "options", None) or {})
         siid, short = _elements(spec, d.key)
-        name = d.name or ""
+        orig_name = d.name or ""
+        name = orig_name
         svc = spec.service(siid) if siid is not None else None
         el = _element_obj(spec, short) if short else None
         en_svc = (svc.description or svc.name) if svc is not None else ""
@@ -372,10 +371,14 @@ def localize(spec: DeviceSpec, descs: Iterable[Any], tr: Mapping[str, str],
                         name = prefix + el_tr
                     else:
                         name = f"{prefix} {el_tr}"
-        nd.name = name
         labels = _value_labels(spec, d, tr)
+        if name == orig_name and not labels:
+            out.append(d)
+            continue
+        nd = copy.copy(d)
+        nd.name = name
         if labels:
-            nd.options["value_labels"] = labels
+            nd.options = {**(getattr(d, "options", None) or {}), "value_labels": labels}
         out.append(nd)
     return out
 
