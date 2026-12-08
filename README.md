@@ -31,6 +31,7 @@
 * [电网电费与能源面板直连](#电网电费与能源面板直连)
 * [内置 AI 控家、规则编译与小爱语音](#内置-ai-控家规则编译与小爱语音)
 * [无感切换助理与 SHA-256 一键回滚](#无感切换助理与-sha-256-一键回滚)
+* [深色模式与移动端适配](#深色模式与移动端适配)
 * [实测性能与体积指标](#实测性能与体积指标)
 * [安全、文档与许可](#安全文档与许可)
 
@@ -80,7 +81,7 @@
 | 1 | `本地中枢服务`（`xiaomihub`） | 局域网本地备用中枢 / Link-TCP / BLE Mesh 2.0 | 本地（~1–2 ms） |
 | 2 | `多模网关本地`（`gateway_root`） | 已 Root 网关 / 路由器内部 MQTT 与 Zigbee/BLE 转换 | 本地（<10 ms） |
 | 3 | `米家中枢网关`（`central_mips`） | 中枢本地直连（内存转发 `/ SSH 隧道 / mTLS`） | 本地（~1–5 ms） |
-| 4 | `局域网直连` / `海尔本地直连` / `中弘空调网关` | `miio` UDP 批量直连、海尔 uSS v2（56800）、中弘 VRF 协议 | 本地局域网 |
+| 4 | `局域网直连` / `多品牌暖通与大家电` | `miio` UDP 批量直连、格力 / 美的 / 大金 / 奥克斯·博联 / 涂鸦本地 / 绿米 Aqara、海尔 uSS v2（56800）、中弘 VRF | 本地局域网 |
 | 5 | `米家云端推送` / `米家云端轮询` | `cloud_mqtt` 自动待命推送与 `cloud_http` 兜底请求 | 云端兜底 |
 
 ![链路健康总览](docs/ui/overview.png)
@@ -105,6 +106,7 @@
 
 「**多生态**」页采用零常驻开销架构——所有外部生态（Thread/OTBR、Zigbee ZHA/Z2M/deCONZ、Aqara 原生协议、Matter、HomeKit 本地控制、BLE/BTHome、安防摄像头流预览、ESPHome、大家电）均直接复用 HA 内存状态表，仅在手动点击「探测」时发起单次校验：
 
+* **多品牌暖通与局域网直连**：零外部三方库原生实现**格力（`UDP 7000` V1/V2 + 商用风管机线控双向回读）**、**美的（`V2/V3` + `171PNL01` VRF 线控）**、**大金（`HTTP/SkyFi`）**、**奥克斯 / 博联（`UDP 80`）**、**涂鸦本地（`TCP 6668` v3.1–v3.5）**与**绿米 Aqara（`UDP 4321 whois`）**，支持一键扫描、免密直连与导入 Home Assistant 已有 `localKey`。
 * **海尔 / 卡萨帝大家电本地直连（uSS v2）**：完整实现 `TCP 56800` uSS v2 双向加密协议（`0xEA60` 会话握手 + `MD5(localKey)` AES-128-CBC 加解密 + `EPP 0xFFFF` 位域编解码）、`UDP 7083 UDISCOVERY_UWT` 免密钥发现与 `gw.haier.net` 中国区 `devLocalkey` 拉取；被动推送优先，热态读取延迟低至 **`~100 ms`** 级（如 `LHPA200-1.0HU1` 空气能热水器全属性本地读写）。
 * **中弘中央空调 VRF（`TCP/UDP`）**：局域网本地实时推送与多联机内机控制，往返 **`~1 ms`**，与海尔直连等平台并在「链路健康」页独立展示协议名称与延迟曲线。
 * **ESPHome 零开销管理与无缝接管**：扫描 YAML / OTA 升级与状态同步；停用官方 ESPHome 集成时可避让卸载窗口期，无 `_2` 冲突原样继承实体 ID（如 `number.*` / `sensor.*`）。
@@ -151,8 +153,8 @@
 
 * **冷启动导入与内存占用**：核心模块冷导入 `~34.3 ms`；`500` 台设备 / `2,500` 实体静默常驻内存（RSS）约 **`55.5 MB`**。
 * **端到端扇出与页面渲染**：500 实体事件端到端 `p99` 延迟 **`~1.5 ms`**；前端首次渲染 `~11.7 ms`，HA 状态变更局部刷新 **`~0.4 ms`**。
-* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~52.8 KB`**；内置 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`）仅 `43.3 KB`（压缩率 `-90.3%`），内置 15,000+ MIoT 机型词典；完整发布包 `unihome.zip` 约 **`1.53 MB`**。
-* **全量测试覆盖**：`3,920+` 项自动化单元与集成测试、`ruff` 静态检查与实时 HA 零阻塞告警校验。
+* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~52.6 KB`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`43.3 KB`，压缩率 `-90.3%`）；完整发布包 `unihome.zip` 约 **`1.55 MB`**（`354` 个文件）。
+* **全量测试覆盖**：**`4,240+`** 项自动化单元与集成测试、`ruff` 静态检查与实时 HA 零阻塞告警校验。
 
 ### 安全、文档与许可
 
@@ -184,7 +186,21 @@
 
 ## English
 
-Local-first, sub-5ms, zero-3P-dependency multi-ecosystem Home Assistant integration for **Xiaomi / MIoT**, **Gree** (incl. commercial wired panels with bidirectional sync), **Midea** (incl. `171PNL01` VRF), **Daikin**, **AUX / Broadlink**, **Tuya Local**, **Aqara**, **Haier uSS v2**, and **ZhongHong VRF**—plus zero-overhead **ESPHome** takeover, **SGCC / CSG grid energy**, **built-in AI control**, and **SHA-256 verified migration**.
+A **local-first, sub-5ms, zero third-party library** multi-ecosystem Home Assistant integration for **Xiaomi / MIoT**, **Gree** (including bidirectional commercial ducted wired panels), **Midea** (including `171PNL01` VRF), **Daikin**, **AUX / Broadlink**, **Tuya Local**, **Aqara**, **Haier uSS v2**, and **ZhongHong VRF**—plus zero-overhead **ESPHome** takeover, **SGCC / CSG grid energy**, **built-in AI control**, and **SHA-256 verified migration**.
+
+### Table of Contents
+
+* [Key Features](#key-features)
+* [Installation and One-QR Setup](#installation-and-one-qr-setup)
+* [Local-First Routing and Central Hub Fast-Link](#local-first-routing-and-central-hub-fast-link)
+* [4-Tab Device Modal and Function Settings](#4-tab-device-modal-and-function-settings)
+* [Multi-Ecosystem Hub and Local Appliances](#multi-ecosystem-hub-and-local-appliances)
+* [Grid Energy and Native Energy Dashboard](#grid-energy-and-native-energy-dashboard)
+* [Built-in AI Control, Rule Compilation, and XiaoAI Voice](#built-in-ai-control-rule-compilation-and-xiaoai-voice)
+* [Zero-Hassle Migration and SHA-256 Rollback](#zero-hassle-migration-and-sha-256-rollback)
+* [Dark Mode and Mobile Adaptation](#dark-mode-and-mobile-adaptation)
+* [Verified Performance and Footprint](#verified-performance-and-footprint)
+* [Safety, Documentation, and License](#safety-documentation-and-license)
 
 ### Key Features
 
@@ -193,13 +209,13 @@ Local-first, sub-5ms, zero-3P-dependency multi-ecosystem Home Assistant integrat
 | **Multi-Path MIoT Router** | Dynamically picks the lowest `p50` healthy route across `xiaomihub`, rooted gateways, Xiaomi central hubs, `miio LAN`, and cloud standby with per-path circuit breakers |
 | **Sub-5ms Central Fast-Link** | Router SSH RAM relay (`<5 ms`) or zero-config SSH tunnel to bypass external mTLS without writing to router flash |
 | **4-Tab Mi Home Device Modal** | Compact single-row cards opening a 4-tab dialog (**Control / Function Settings / Status & Logs / General & Network**) with local RPC control even for disabled HA entities |
-| **Multi-Brand LAN & HVAC** | Zero-external-lib native **Gree (`UDP 7000` V1/V2 + commercial ducted sync)**, **Midea (`V2/V3` + `171PNL01` VRF)**, **Daikin (`HTTP/SkyFi`)**, **AUX / Broadlink (`UDP 80`)**, **Tuya Local (`TCP 6668` v3.1–v3.5)**, **Haier uSS v2**, **ZhongHong VRF**, and **Aqara LAN (`whois`)** with 1-click scan & HA key import |
+| **Multi-Brand LAN & HVAC** | Zero-dependency native **Gree (`UDP 7000` V1/V2 + commercial ducted sync)**, **Midea (`V2/V3` + `171PNL01` VRF)**, **Daikin (`HTTP/SkyFi`)**, **AUX / Broadlink (`UDP 80`)**, **Tuya Local (`TCP 6668` v3.1–v3.5)**, **Haier uSS v2**, **ZhongHong VRF**, and **Aqara LAN (`whois`)** with 1-click scan & HA key import |
 | **ESPHome Seamless Takeover** | Zero-overhead ESPHome node/OTA management plus race-free entity ID handover (no `_2` suffixes when disabling official ESPHome) |
 | **Grid Energy Dashboard** | Multi-account **SGCC 95598** & **CSG** billing/TOU tariff sync feeding Home Assistant's native Energy statistics |
 | **Built-in AI & XiaoAI Bridge** | Natural-language control with explicit risk confirmation, deterministic local HA rule compilation, and contextual TTS via XiaoAI speakers |
 | **Zero-Hassle Migration** | Matches devices/entities from 6 legacy Xiaomi/Aqara integrations, audits split YAML & dashboards, and creates SHA-256 snapshots for lossless rollback |
 
-### Installation & One-QR Setup
+### Installation and One-QR Setup
 
 #### Via Marketplace / HACS (Recommended)
 
@@ -223,7 +239,7 @@ With **HACS** or **Home Assistant 2026.11+ Marketplace**, open the repository wi
 
 ![QR Login](docs/ui/cloud-qr.png)
 
-### Local-First Routing & Central Hub Fast-Link
+### Local-First Routing and Central Hub Fast-Link
 
 The cloud account is only required during onboarding and optional standby failover. Runtime control selects the fastest healthy local path automatically and unsubscribes excluded devices from upstream transports immediately.
 
@@ -232,62 +248,95 @@ The cloud account is only required during onboarding and optional standby failov
 | 1 | `xiaomihub` | Local standby hub / Link-TCP / BLE Mesh 2.0 | Local (~1–2 ms) |
 | 2 | `gateway_root` | Rooted Xiaomi gateway / router internal MQTT & Zigbee/BLE | Local (<10 ms) |
 | 3 | `central_mips` | Xiaomi central hub local link (RAM relay / SSH tunnel / mTLS) | Local (~1–5 ms) |
-| 4 | `miio_lan` / `haier` / `zhonghong` | Batched `miio` UDP, Haier uSS v2 (56800), ZhongHong VRF LAN | Local LAN |
+| 4 | `miio_lan` / `multi-brand LAN & HVAC` | Batched `miio` UDP, Gree / Midea / Daikin / AUX·Broadlink / Tuya / Aqara, Haier uSS v2 (`56800`), ZhongHong VRF | Local LAN |
 | 5 | `cloud_mqtt` / `cloud_http` | Authenticated cloud push standby & HTTP fallback | Cloud fallback |
 
 ![Path Health Overview](docs/ui/overview.png)
 
-Under **Advanced -> Hubs & Gateways**, users with router SSH access can switch between pure-RAM **LAN Direct (`<5 ms`)** and **SSH Tunneling** without touching router flash.
+Under **Advanced -> Hubs & Gateways**, users with router SSH access can switch between pure-RAM **LAN Direct (`<5 ms`)** and **SSH Tunneling** without touching router flash; manual central hub IP entry without SSH is also supported.
 
 ![Hubs & Central Fast-Link](docs/ui/hubs.png)
 
-### 4-Tab Device Modal & Function Settings
+### 4-Tab Device Modal and Function Settings
+
+The devices page supports **All / Local / Cloud / Offline** filters, room and category tabs, dark mode, and seamless EN/ZH switching. Clicking any device card opens a 4-tab modal:
+
+* **Device Control**: Lighting scenes, brightness, and color temperature; AC, dehumidifier, and water heater modes; child locks and power-on defaults; XiaoAI voice interaction and quick toggles.
+* **Function Settings**: Read and write buzzer, indicator LED, screen brightness, custom actions, and spec customization rules over local MIoT RPC even when optional HA configuration entities are disabled.
+* **Status & Logs / General & Network**: Inspect live sensors, fault alerts, DID, model links, and active route paths, with inline renaming and area sync directly into Home Assistant registries.
 
 | Device Control | Function Settings |
 | :---: | :---: |
 | ![Device Control Modal](docs/ui/device-dialog.png) | ![Function Settings Tab](docs/ui/device-settings.png) |
 
-### Multi-Ecosystem Hub & Local Appliances
+### Multi-Ecosystem Hub and Local Appliances
 
-The **Ecosystems** hub reuses Home Assistant's in-memory registries with zero background polling overhead (on-demand 2.5s probes only when triggered):
+The **Ecosystems** hub reuses Home Assistant's in-memory registries with zero background polling overhead (on-demand probes only when triggered):
 
-* **Haier Local Direct (`uSS v2`)**: Implements `TCP 56800` uSS v2 sessions, `MD5(localKey)` AES-128-CBC biz framing, `EPP 0xFFFF` bitfield decoding/commands, `UDP 7083 UDISCOVERY_UWT`, and China `gw.haier.net` `devLocalkey` retrieval with passive-first fast status reads.
-* **ZhongHong VRF HVAC**: Sub-millisecond LAN push and climate entity mapping displayed cleanly in the path health card.
-* **ESPHome, Thread/OTBR, Zigbee (ZHA/Z2M/deCONZ), Aqara, Matter, HomeKit, BLE & Cameras**: Unified management with race-free entity ID adoption from official ESPHome configs.
+* **Multi-Brand HVAC & LAN Direct**: Zero-dependency native **Gree (`UDP 7000` V1/V2 + bidirectional commercial ducted panel sync)**, **Midea (`V2/V3` + `171PNL01` VRF)**, **Daikin (`HTTP/SkyFi`)**, **AUX / Broadlink (`UDP 80`)**, **Tuya Local (`TCP 6668` v3.1–v3.5)**, and **Aqara LAN (`UDP 4321 whois`)** with 1-click scan, passwordless pairing, and HA `localKey` import.
+* **Haier / Casarte Local Direct (`uSS v2`)**: Implements `TCP 56800` uSS v2 bidirectional encryption (`0xEA60` handshake + `MD5(localKey)` AES-128-CBC + `EPP 0xFFFF` bitfield codecs), `UDP 7083 UDISCOVERY_UWT`, and China `gw.haier.net` `devLocalkey` retrieval with passive-first **`~100 ms`** warm reads (e.g. `LHPA200-1.0HU1` heat-pump water heaters).
+* **ZhongHong VRF HVAC (`TCP/UDP`)**: Real-time LAN push and multi-split indoor unit control at **`~1 ms`** round-trip, rendered independently in Path Health.
+* **ESPHome, Thread/OTBR, Zigbee (ZHA/Z2M/deCONZ), Aqara, Matter, HomeKit, BLE & Cameras**: Unified management with race-free entity ID handover (no `_2` suffixes when disabling official ESPHome).
 
 ![Multi-Ecosystem Hub](docs/ui/ecosystems.png)
 
-### Grid Energy, AI Control & Seamless Migration
+### Grid Energy and Native Energy Dashboard
 
-| SGCC / CSG Energy Dashboard | Built-in AI Control & Voice |
-| :---: | :---: |
-| ![Grid Energy View](docs/ui/energy.png) | ![AI Control View](docs/ui/ai.png) |
+Built-in **State Grid (SGCC 95598)** and **China Southern Power Grid (CSG, QR & SMS login)** bill sync supports side-by-side multi-account cards, collapsible **Tariff & Entity Details** (peak/flat/valley/spike TOU rates, current tier, balance, and month-end forecast), and feeds directly into Home Assistant's native **Energy** dashboard statistics.
 
-Already using `xiaomi_home`, `xiaomi_miot`, `xiaomi_miio`, `xiaomi_ble`, `aqara_gateway`, or `xiaomi_gateway3`? Open **Advanced -> Migrate** (or run offline `unihome migrate`) to scan entities, audit split `!include` YAML and Lovelace dashboard references, preserve existing `entity_id`s and metadata, and create **SHA-256 verified** snapshots for one-click rollback:
+![Grid Energy View](docs/ui/energy.png)
+
+### Built-in AI Control, Rule Compilation, and XiaoAI Voice
+
+Connect local (Ollama / OpenAI-compatible servers) or cloud LLMs:
+
+* **Instant Natural-Language Control**: Execution plan preview, read-only context trimming, explicit confirmation for sensitive actions, and an instant emergency stop.
+* **Deterministic Rule Compilation**: Compiles natural-language conditions into native local Home Assistant automations so daily triggers consume zero LLM tokens.
+* **XiaoAI Voice Bridge**: Event-driven or AI-response announcements routed to target XiaoAI speakers, including silent-command mode.
+
+![AI Control View](docs/ui/ai.png)
+
+### Zero-Hassle Migration and SHA-256 Rollback
+
+Migrating from `xiaomi_home`, `xiaomi_miot`, `xiaomi_miio`, `xiaomi_ble`, `aqara_gateway`, or `xiaomi_gateway3`? Open **Advanced -> Migrate** (or run offline `unihome migrate`):
+
+* Automatically matches existing `entity_id`s and preserves areas, labels, aliases, custom names, icons, and display options while protecting unrelated third-party entities.
+* Audits split `!include` YAML files (`automations` / `scripts` / `scenes`) and Lovelace dashboard references with a dry-run preview before execution.
+* Generates **SHA-256 verified** registry and config snapshots on every run, with backup export/import and one-click lossless rollback.
 
 ![Migration Assistant](docs/ui/migrate.png)
 
-Dark mode and mobile layouts follow Home Assistant theme variables and container queries out of the box:
+### Dark Mode and Mobile Adaptation
+
+The panel follows Home Assistant CSS theme variables and container queries out of the box, adapting cleanly across desktop dark mode and narrow mobile viewports (e.g., Companion App at `390px`) with safe-area padding:
 
 | Desktop Dark (English) | Mobile Dark (`390px`) |
 | :---: | :---: |
 | ![Desktop Dark English](docs/ui/devices-dark-en.png) | ![Mobile Dark](docs/ui/mobile-dark.png) |
 
-### Verified Performance & Footprint
+### Verified Performance and Footprint
 
-Measured via `python -m bench.gate` (`44/44` gates passing):
+Measured via `python -m bench.gate` (`44/44` gates passing) and verified against the release package:
 
 * **Startup & Memory**: `startup.imports_ms ~34.3 ms`; `500` devices / `2,500` entities idle RSS **`~55.5 MB`**.
 * **Latency & Rendering**: `500`-entity fanout `p99 ~1.5 ms`; panel first render `~11.7 ms`; incremental HA state update **`~0.4 ms`**.
-* **Compact Bundle**: Core UI bundle gzip-9 **`~52.8 KB`**; compressed Zigbee/BLE/Mesh catalog `43.3 KB` (`-90.3%`); full `unihome.zip` release package **`~1.53 MB`** with 15,000+ bundled MIoT models and `3,920+` automated tests.
+* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~52.6 KB`**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `43.3 KB`, `-90.3%`); full `unihome.zip` release package **`~1.55 MB`** (`354` files).
+* **Comprehensive Test Coverage**: **`4,240+`** automated unit and integration tests, `ruff` static analysis, and zero-blocking-call HA runtime verification.
 
-### Safety, Docs & License
+### Safety, Documentation, and License
 
-* **Explicit Confirmation for Rooting**: Device rooting never runs automatically; plans are previewed first and require typing a confirm word.
-* **No Network Impersonation**: UniHome never advertises itself via mDNS as a Xiaomi hub.
-* **Credential Redaction**: Logs, diagnostics, and UI outputs strip tokens, keys, passwords, and BLE bindkeys.
+#### Safety Principles
 
-Documentation: [Architecture](docs/ARCHITECTURE.md) · [Panel Spec](docs/ui.md) · [Performance](docs/perf.md) · [vs `ha_xiaomi_home`](docs/VS_XIAOMI_HOME.md) · [Feature Parity](docs/PARITY.md) · [Changelog](CHANGELOG.md)
+* **Explicit Confirmation for Rooting**: Device rooting never runs automatically; dry-run plans are shown first and require typing a confirmation word.
+* **No Network Impersonation**: UniHome never broadcasts mDNS advertisements posing as a Xiaomi hub.
+* **End-to-End Credential Redaction**: Logs, diagnostics bundles, and UI exports strip tokens, keys, passwords, and BLE bindkeys.
+
+#### Documentation & References
+
+* [Architecture](docs/ARCHITECTURE.md) · [Panel Spec](docs/ui.md) · [Performance](docs/perf.md) · [vs `ha_xiaomi_home`](docs/VS_XIAOMI_HOME.md) · [Feature Parity](docs/PARITY.md)
+* [Changelog](CHANGELOG.md) · [Issue Tracker](https://github.com/elvin-li/unihome/issues)
+
+#### Credits & License
 
 | Upstream / Reference | Usage in UniHome | License |
 | --- | --- | --- |
@@ -297,4 +346,4 @@ Documentation: [Architecture](docs/ARCHITECTURE.md) · [Panel Spec](docs/ui.md) 
 | [enapt/haismart-local](https://github.com/enapt/haismart-local) / [heyuhang0/haier-local](https://github.com/heyuhang0/haier-local) | Haier uSS v2 / UDISCOVERY / `devLocalkey` protocol specs | MIT protocol reference; clean-room in `unihome/platforms/haier/` |
 | [elvin-li/xiaomihub](https://github.com/elvin-li/xiaomihub) | Local standby hub & BLE/Mesh 2.0 | Author's own |
 
-Code license: All Rights Reserved — Personal Non-Commercial Use Only (see [LICENSE](LICENSE)). Third-party files under `third_party/` keep their respective open-source licenses.
+**License**: All Rights Reserved — Personal Non-Commercial Use Only; unauthorized copying, modification, redistribution, or commercial use is prohibited (see [LICENSE](LICENSE)). Third-party files under `third_party/` keep their respective open-source licenses.
