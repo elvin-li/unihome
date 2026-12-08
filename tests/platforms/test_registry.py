@@ -121,6 +121,7 @@ def test_default_registry_has_aqara_and_skips_duplicate_entry_point():
         "daikin",
         "gree",
         "haier",
+        "homeconnect",
         "midea",
         "tuya",
         "zhonghong",

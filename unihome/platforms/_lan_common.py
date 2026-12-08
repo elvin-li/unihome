@@ -235,6 +235,9 @@ class ManagedLanDevice:
     pending: dict[tuple[int, int], tuple[Any, float]] = field(default_factory=dict)
     online: bool | None = None
     timer: asyncio.TimerHandle | None = None
+    readback_timer: asyncio.TimerHandle | None = None
+    fail_streak: int = 0
+    next_poll_at: float = 0.0
     meta: dict[str, Any] = field(default_factory=dict)
 
     def shown(self, prop: tuple[int, int]) -> Any:
@@ -257,6 +260,7 @@ class BaseLanPlatformTransport(Transport):
         confirm_window: float = 6.0,
         poll_interval: float = 4.0,
         poll_concurrency: int = 4,
+        post_write_readback_delay: float = 0.8,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(bus)
@@ -265,6 +269,7 @@ class BaseLanPlatformTransport(Transport):
         self._confirm_window = float(confirm_window)
         self._poll_interval = float(poll_interval)
         self._poll_concurrency = max(1, int(poll_concurrency))
+        self._readback_delay = max(0.05, float(post_write_readback_delay))
         self._clock = clock
         self._devices: dict[str, ManagedLanDevice] = {}
         self._started = False
@@ -336,6 +341,8 @@ class BaseLanPlatformTransport(Transport):
 
     def _apply_reported(self, dev: ManagedLanDevice, props: Mapping[tuple[int, int], Any]) -> None:
         now = self._clock()
+        dev.fail_streak = 0
+        dev.next_poll_at = 0.0
         self._set_online(dev, True)
         record_connected(self.health, clock=self._clock)
         for prop, val in props.items():
@@ -364,8 +371,31 @@ class BaseLanPlatformTransport(Transport):
 
     async def _write_props(self, dev: ManagedLanDevice, items: list[PropValue]) -> dict[tuple[int, int], int | None]: ...
 
-    async def _poll_one(self, dev: ManagedLanDevice, sem: asyncio.Semaphore | None = None) -> None:
+    def _schedule_readback(self, dev: ManagedLanDevice) -> None:
         if not self._started:
+            return
+        if dev.readback_timer is not None:
+            dev.readback_timer.cancel()
+            dev.readback_timer = None
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            dev.readback_timer = loop.call_at(
+                loop.time() + self._readback_delay, self._trigger_readback, dev
+            )
+
+    def _trigger_readback(self, dev: ManagedLanDevice) -> None:
+        dev.readback_timer = None
+        if not self._started or dev.info.did not in self._devices:
+            return
+        self._schedule_bg(self._poll_one(dev, force=True))
+
+    async def _poll_one(
+        self, dev: ManagedLanDevice, sem: asyncio.Semaphore | None = None, *, force: bool = False
+    ) -> None:
+        if not self._started:
+            return
+        now = self._clock()
+        if not force and dev.next_poll_at > now:
             return
         try:
             if sem is None:
@@ -375,9 +405,15 @@ class BaseLanPlatformTransport(Transport):
                     if not self._started:
                         return
                     await self._poll_device(dev)
+            dev.fail_streak = 0
+            dev.next_poll_at = 0.0
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            dev.fail_streak += 1
+            base = max(0.5, self._poll_interval)
+            backoff = min(base * (2 ** min(dev.fail_streak - 1, 3)), base * 6.0)
+            dev.next_poll_at = self._clock() + backoff
             self._set_online(dev, False)
             self._record_error(exc, disconnect=False)
 
@@ -429,7 +465,12 @@ class BaseLanPlatformTransport(Transport):
             if dev.timer is not None:
                 dev.timer.cancel()
                 dev.timer = None
+            if dev.readback_timer is not None:
+                dev.readback_timer.cancel()
+                dev.readback_timer = None
             dev.pending.clear()
+            dev.fail_streak = 0
+            dev.next_poll_at = 0.0
             dev.online = None
         self.health.state = "disabled"
         self.health.connected = False
@@ -484,6 +525,7 @@ class BaseLanPlatformTransport(Transport):
                         self._publish_prop(did, p, dev.shown(p))
                     codes[(did, p[0], p[1])] = CODE_TIMEOUT
                 continue
+            accepted = False
             for pv in group:
                 p = (pv.key.siid, pv.key.piid)
                 code = per_prop.get(p) if isinstance(per_prop, Mapping) else 0
@@ -492,7 +534,10 @@ class BaseLanPlatformTransport(Transport):
                     codes[(did, p[0], p[1])] = int(code)
                 else:
                     codes[(did, p[0], p[1])] = 0
+                    accepted = True
             self._arm_pending(dev)
+            if accepted:
+                self._schedule_readback(dev)
         return [
             PropValue(
                 pv.key,

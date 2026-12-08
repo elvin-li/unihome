@@ -192,6 +192,7 @@ class UniHomeRuntime:
         self._product_names_loaded: bool = False
         self._product_names_warming: bool = False
         self._product_names_preload_task: asyncio.Task[Any] | None = None
+        self._bridged_ha_cache: dict[str, dict[str, Any]] = {}
         self._stopped = False
         self._started_at: float = time.monotonic()
         self._local_ready_ev: asyncio.Event | None = None
@@ -2170,7 +2171,7 @@ class UniHomeRuntime:
         for _, tr in router_trs:
             iid = str(getattr(getattr(tr, "health", None), "instance_id", "") or "")
             pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
-            if pfx in ("haier", "zhonghong", "aqara", "gree", "midea", "daikin", "broadlink", "tuya"):
+            if pfx in ("haier", "zhonghong", "aqara", "gree", "midea", "daikin", "broadlink", "tuya", "homeconnect"):
                 prefix_counts[pfx] = prefix_counts.get(pfx, 0) + 1
         prefix_idx: dict[str, int] = {}
         for name, t in router_trs:
@@ -2180,7 +2181,7 @@ class UniHomeRuntime:
             d = decisions.get(kind, {})
             iid = str(getattr(h, "instance_id", "") or "")
             pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
-            if pfx in ("haier", "zhonghong", "aqara", "gree", "midea", "daikin", "broadlink", "tuya"):
+            if pfx in ("haier", "zhonghong", "aqara", "gree", "midea", "daikin", "broadlink", "tuya", "homeconnect"):
                 prefix_idx[pfx] = prefix_idx.get(pfx, 0) + 1
                 label = f"{pfx}#{prefix_idx[pfx]}" if prefix_counts.get(pfx, 0) > 1 else pfx
             else:
@@ -2638,41 +2639,51 @@ class UniHomeRuntime:
             )
             if r
         }
+        for row in self._bridged_ha_cache.values():
+            if not row.get("excluded") and row.get("room"):
+                rooms.add(str(row["room"]))
         if not self.hub.devices and self.account is not None:
             rooms |= {r for r in (self.account.summary().get("rooms") or [])}
         return sorted(rooms)
 
     def devices_payload(self) -> dict[str, Any]:
+        from .ecosystems.appliances import collect_bridged_ha_devices
+
         dids = list(self.hub.devices)
-        if not dids:
-            return {"devices": [], "rooms": self.rooms()}
-        routes = self._routes_batch(dids)
-        transports = self._router_transports()
-        manual_keys = {k.upper() for k in (self.option("ble_bindkeys") or {})}
-        dev_reg, area_reg = self._reg_lookups()
-        ent_reg = self._ent_reg_lookup()
-        dev_rows = [
-            self.device_payload(
-                d,
-                _route=routes.get(d),
-                _transports=transports,
-                _manual_keys=manual_keys,
-                _dev_reg=dev_reg,
-                _area_reg=area_reg,
-                _ent_reg=ent_reg,
-            )
-            for d in dids
-        ]
-        rooms = sorted(
-            {
-                r["room"]
-                for r in dev_rows
-                if not r.get("removed") and not r.get("excluded") and r.get("room")
-            }
-        )
+        if dids:
+            routes = self._routes_batch(dids)
+            transports = self._router_transports()
+            manual_keys = {k.upper() for k in (self.option("ble_bindkeys") or {})}
+            dev_reg, area_reg = self._reg_lookups()
+            ent_reg = self._ent_reg_lookup()
+            dev_rows = [
+                self.device_payload(
+                    d,
+                    _route=routes.get(d),
+                    _transports=transports,
+                    _manual_keys=manual_keys,
+                    _dev_reg=dev_reg,
+                    _area_reg=area_reg,
+                    _ent_reg=ent_reg,
+                )
+                for d in dids
+            ]
+        else:
+            dev_rows = []
+        bridged = collect_bridged_ha_devices(self.hass, dev_rows, excluded=self.excluded)
+        self._bridged_ha_cache = {str(r["did"]): r for r in bridged if r.get("did")}
+        if bridged:
+            dev_rows.extend(bridged)
+        rooms_set = {
+            str(r["room"])
+            for r in dev_rows
+            if not r.get("removed") and not r.get("excluded") and r.get("room")
+        }
+        if not dids and self.account is not None:
+            rooms_set |= {str(r) for r in (self.account.summary().get("rooms") or []) if r}
         return {
             "devices": dev_rows,
-            "rooms": rooms,
+            "rooms": sorted(rooms_set),
         }
 
     def _routes_batch(self, dids: list[str]) -> dict[str, dict[str, Any]]:
@@ -2822,6 +2833,16 @@ class UniHomeRuntime:
         """Lightweight incremental push payload for prop/availability/route updates."""
         info = self.hub.device(did)
         if info is None:
+            cached = self._bridged_ha_cache.get(did)
+            if cached is not None:
+                return dict(cached)
+            if did.startswith("ha_"):
+                from .ecosystems.appliances import collect_bridged_ha_devices
+
+                for row in collect_bridged_ha_devices(self.hass, (), excluded=self.excluded):
+                    self._bridged_ha_cache[str(row["did"])] = row
+                if did in self._bridged_ha_cache:
+                    return dict(self._bridged_ha_cache[did])
             return {"did": did, "removed": True}
         row, _ = self._device_route_state(did, info, _route=_route, _transports=_transports)
         cur_vals_fn = getattr(self.manager, "entity_cur_vals", None)
@@ -2845,6 +2866,16 @@ class UniHomeRuntime:
         """One ``unihome/devices`` row (docs/ui.md). Never carries tokens or keys."""
         info = self.hub.device(did)
         if info is None:
+            cached = self._bridged_ha_cache.get(did)
+            if cached is not None:
+                return dict(cached)
+            if did.startswith("ha_"):
+                from .ecosystems.appliances import collect_bridged_ha_devices
+
+                for row in collect_bridged_ha_devices(self.hass, (), excluded=self.excluded):
+                    self._bridged_ha_cache[str(row["did"])] = row
+                if did in self._bridged_ha_cache:
+                    return dict(self._bridged_ha_cache[did])
             return {"did": did, "removed": True}
         state_row, _route_dict = self._device_route_state(did, info, _route=_route, _transports=_transports)
         ent_rows = self.manager.entity_rows(did, _ent_reg=_ent_reg)
@@ -3332,4 +3363,9 @@ def manufacturer(model: str | None) -> str:
         "haier": "Haier",
         "zhonghong": "ZhongHong",
         "aqara": "Aqara",
+        "bosch": "Bosch",
+        "siemens": "Siemens",
+        "neff": "Neff",
+        "gaggenau": "Gaggenau",
+        "homeconnect": "Bosch / Siemens",
     }.get(vendor, "Xiaomi")

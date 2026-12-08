@@ -1,5 +1,5 @@
 // Lazy-loaded device control and settings dialog view.
-import { COMMON_STATE_ZH, ensureStyle, esc as _esc, fmtEventTime, fmtLocalFullTime, fmtMs, fmtUnit, hasValState, isZhLang, lazyDraft, openMoreInfo, pickLocale } from "./view-utils.js";
+import { COMMON_STATE_ZH, ensureStyle, esc as _esc, fmtApplianceState, fmtEventTime, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtUnit, hasValState, isZhLang, lazyDraft, openMoreInfo, pickLocale } from "./view-utils.js";
 
 export { fmtUnit };
 
@@ -571,9 +571,16 @@ function fmtState(val, isZh) {
   if (!isNaN(n) && s !== "" && s.includes(".") && Math.abs(n) >= 0.01 && Math.abs(n - Math.round(n * 1000) / 1000) < 2e-5) {
     s = String(Math.round(n * 1000) / 1000);
   }
-  if (!isZh || !s) return s;
+  if (!isZh || !s) {
+    const finishEn = fmtIsoFinishTime(s, false);
+    return finishEn || fmtApplianceState(s, false) || s;
+  }
+  const isoFinish = fmtIsoFinishTime(s, true);
+  if (isoFinish) return isoFinish;
   const low = s.trim().toLowerCase();
   if (STATE_ZH[low]) return STATE_ZH[low];
+  const appLbl = fmtApplianceState(s, true);
+  if (appLbl && appLbl !== s.trim()) return appLbl;
   let m = s.trim().match(/^(\d+)\s+seconds?$/i);
   if (m) return `${m[1]} 秒`;
   m = s.trim().match(/^(\d+)\s+minutes?$/i);
@@ -1769,7 +1776,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         </div>
         ${d.raw_out ? `<pre>${esc(d.raw_out)}</pre>` : ""}
       </div></details>`;
-    activeBody = `${cfgGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}${toolsGroup}${rawFold}`;
+    activeBody = dev.bridged_ha ? `${cfgGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}` : `${cfgGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}${toolsGroup}${rawFold}`;
   } else if (activeTab === "sensors") {
     const sensActive = sensEnts.filter((e) => !e.disabled);
     const sensDisabled = sensEnts.filter((e) => e.disabled);
@@ -2026,7 +2033,7 @@ export async function handleAction({ fn, ds, panel }) {
       const newName = String(draft.edit_name !== undefined ? draft.edit_name : (dev ? dev.name : "")).trim();
       const newRoom = String(draft.edit_room !== undefined ? draft.edit_room : (dev ? dev.room || "" : "")).trim();
       const devs = await panel._ws("config/device_registry/list");
-      const haDev = (Array.isArray(devs) ? devs : []).find((x) => Array.isArray(x.identifiers) && x.identifiers.some((id) => id[0] === "unihome" && id[1] === ds.did));
+      const haDev = (Array.isArray(devs) ? devs : []).find((x) => (dev && dev.ha_device_id && x.id === dev.ha_device_id) || (Array.isArray(x.identifiers) && x.identifiers.some((id) => id[0] === "unihome" && id[1] === ds.did)));
       if (haDev) {
         let areaId = null;
         if (newRoom) {

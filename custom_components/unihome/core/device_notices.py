@@ -45,7 +45,7 @@ def _kind(k: Any) -> str:
     return str(getattr(k, "value", k))
 
 
-_ECOSYSTEM_PREFIXES = ("zhonghong:", "haier:", "aqara:", "gree:", "midea:", "daikin:", "broadlink:", "tuya:")
+_ECOSYSTEM_PREFIXES = ("zhonghong:", "haier:", "aqara:", "gree:", "midea:", "daikin:", "broadlink:", "tuya:", "homeconnect:")
 
 
 def _is_ecosystem_transport(t: Any) -> bool:
@@ -67,6 +67,7 @@ def _is_ecosystem_transport(t: Any) -> bool:
         "DaikinTransport",
         "BroadlinkTransport",
         "TuyaTransport",
+        "HomeConnectTransport",
     )
 
 

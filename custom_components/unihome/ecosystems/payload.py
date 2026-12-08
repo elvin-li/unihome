@@ -206,14 +206,25 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
             continue
         stack = getattr(rt, "stack", None)
         pool = getattr(rt, "mesh_pool", None) or getattr(stack, "mesh_pool", None)
-        if pool is None and stack is not None:
+        verify_extra: dict[str, Any] = {}
+        mesh_tr = None
+        if stack is not None:
             transports = getattr(stack, "transports", None)
             t_iter = transports.values() if isinstance(transports, Mapping) else (transports or ())
             for tr in t_iter:
                 cand = getattr(tr, "mesh_pool", None) or getattr(tr, "pool", None)
                 if cand is not None:
-                    pool = cand
+                    mesh_tr = tr
+                    if pool is None:
+                        pool = cand
                     break
+        if callable(getattr(mesh_tr, "verify_stats", None)):
+            try:
+                v_info = mesh_tr.verify_stats()
+                if isinstance(v_info, Mapping):
+                    verify_extra = dict(v_info)
+            except Exception:
+                pass
         if pool is None:
             continue
         snap_fn = getattr(pool, "snapshot", None) or getattr(pool, "status", None)
@@ -221,7 +232,7 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
             try:
                 snap = snap_fn()
                 if isinstance(snap, Mapping):
-                    return {**default, "available": True, **dict(snap)}
+                    return {**default, "available": True, **dict(snap), **verify_extra}
             except Exception:
                 pass
         raw_proxies = getattr(pool, "proxies", None)
@@ -236,6 +247,7 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
             "proxy_count": len(proxies_list),
             "proxies": [str(getattr(p, "node_id", p)) for p in proxies_list],
             "active_proxy": str(getattr(pool, "active_proxy", "") or ""),
+            **verify_extra,
         }
     return default
 
@@ -259,13 +271,14 @@ def _appliance_sources(
                 continue
         return False
 
+    hc_domains = ("home_connect", "homeconnect_ws", "homeconnect_local", "homeconnect")
     hc_count = sum(
-        1 for d in appliance_rows if str(d.get("domain") or "").lower() in ("home_connect", "homeconnect_ws")
+        1 for d in appliance_rows if str(d.get("domain") or "").lower() in hc_domains
     )
     st_count = sum(1 for d in appliance_rows if str(d.get("domain") or "").lower() == "smartthings")
     haier_count = sum(1 for d in appliance_rows if str(d.get("domain") or "").lower() == "haier") or len(haier_lan)
     return {
-        "home_connect": {"configured": bool(hc_count or _has_entries("home_connect", "homeconnect_ws")), "count": hc_count},
+        "home_connect": {"configured": bool(hc_count or _has_entries(*hc_domains)), "count": hc_count},
         "smartthings": {"configured": bool(st_count or _has_entries("smartthings")), "count": st_count},
         "haier": {
             "configured": bool(haier_count or (haier_account or {}).get("logged_in") or _has_entries("haier")),

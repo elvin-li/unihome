@@ -34,6 +34,7 @@ BUILTIN_PLATFORMS: tuple[str, ...] = (
     "unihome.platforms.daikin:platform",
     "unihome.platforms.broadlink:platform",
     "unihome.platforms.tuya:platform",
+    "unihome.platforms.homeconnect:platform",
 )
 
 _NAME_RE = re.compile(r"^[a-z0-9_]+$")
