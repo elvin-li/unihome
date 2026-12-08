@@ -7,14 +7,15 @@
   advertisements or ``0x1828`` GATT Proxy frames, decrypts the access layer
   (app key or device key, including segmented messages), builds segmented/unsegmented
   TX PDUs + GATT Proxy SAR chunks, correlates in-flight MIoT/SIG replies, and
-  decodes Generic OnOff, Light Lightness, Light CTL, and Xiaomi vendor model
-  (company id 0x038F, MIoT property/event/action messages).
+  decodes Generic OnOff, Light Lightness, Light CTL, Light HSL, and Xiaomi vendor
+  model (company id 0x038F, MIoT property/event/action messages).
 
 Algorithms follow the public Bluetooth Mesh Profile 1.0.1 specification.
 """
 from __future__ import annotations
 
 import asyncio
+import colorsys
 import hmac
 import math
 import struct
@@ -24,6 +25,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
+
+from .mibeacon import _get_aes_alg
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.ciphers import Cipher
@@ -72,6 +75,15 @@ OP_CTL_TEMP_SET = b"\x82\x64"
 OP_CTL_TEMP_SET_UNACK = b"\x82\x65"
 OP_CTL_TEMP_STATUS = b"\x82\x66"
 
+OP_LIGHT_HSL_GET = b"\x82\x6d"
+OP_LIGHT_HSL_SET = b"\x82\x76"
+OP_LIGHT_HSL_SET_UNACK = b"\x82\x77"
+OP_LIGHT_HSL_STATUS = b"\x82\x78"
+
+SIG_MODEL_LIGHT_HSL_SERVER = 0x1307
+SIG_MODEL_LIGHT_HSL_HUE_SERVER = 0x130A
+SIG_MODEL_LIGHT_HSL_SAT_SERVER = 0x130B
+
 MESH_GROUP_ADDR_MIN = 0xC000
 MESH_GROUP_ADDR_MAX = 0xFEFF
 
@@ -98,26 +110,19 @@ _MAX_CIPHER_CACHE = 64
 _U16_BE = struct.Struct(">H")
 _U32_BE = struct.Struct(">I")
 _HHI_BE = struct.Struct(">HHI")
+_IH_BE = struct.Struct(">IH")
+_BIH_BE = struct.Struct(">BIH")
 _U16_LE = struct.Struct("<H")
 _I16_LE = struct.Struct("<h")
 _U32_LE = struct.Struct("<I")
 _HH_LE = struct.Struct("<HH")
-_ACCESS_NONCE = struct.Struct(">BBBHHHI")
+_HHH_LE = struct.Struct("<HHH")
+_3HB_LE = struct.Struct("<HHHB")
+_ST_PRIV_BLK = struct.Struct(">5xI7s")
+_ST_NET_NONCE = struct.Struct(">BIH2xI")
+_ST_ACC_NONCE = struct.Struct(">BIHHI")
 
-_AES_ALG_CACHE: dict[bytes, Any] = {}
 _CCM_CACHE: dict[tuple[bytes, int], Any] = {}
-
-
-def _get_aes_alg(key: bytes) -> Any:
-    alg = _AES_ALG_CACHE.get(key)
-    if alg is None:
-        from cryptography.hazmat.primitives.ciphers import algorithms
-
-        if len(_AES_ALG_CACHE) >= _MAX_CIPHER_CACHE:
-            _AES_ALG_CACHE.pop(next(iter(_AES_ALG_CACHE)))
-        alg = algorithms.AES(key)
-        _AES_ALG_CACHE[key] = alg
-    return alg
 
 
 def _get_ccm(key: bytes, tag_length: int) -> Any:
@@ -135,10 +140,15 @@ def _get_ccm(key: bytes, tag_length: int) -> Any:
 
 # ---- crypto primitives ------------------------------------------------------
 
-def aes_ecb(key: bytes, block: bytes) -> bytes:
+@lru_cache(maxsize=64)
+def _ecb_cipher(key: bytes) -> Any:
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    e = Cipher(_get_aes_alg(key), modes.ECB()).encryptor()
+    return Cipher(_get_aes_alg(key), modes.ECB())
+
+
+def aes_ecb(key: bytes, block: bytes) -> bytes:
+    e = _ecb_cipher(key).encryptor()
     return e.update(block) + e.finalize()
 
 
@@ -291,22 +301,23 @@ def encrypt_network_pdu(
 ) -> bytes:
     nid, enc, priv = _k2 if _k2 is not None else k2(net_key)
     ctl_ttl = (0x80 if ctl else 0) | (ttl & 0x7F)
-    iv = _U32_BE.pack(iv_index & 0xFFFFFFFF)
-    seq_b = _u24(seq)
-    src_b = _U16_BE.pack(src & 0xFFFF)
+    seq24 = seq & 0xFFFFFF
+    src16 = src & 0xFFFF
+    iv32 = iv_index & 0xFFFFFFFF
     if is_proxy_config:
-        nonce = b"\x03\x00" + seq_b + src_b + b"\x00\x00" + iv
+        nonce = _ST_NET_NONCE.pack(0x03, seq24, src16, iv32)
         tag = 8
     else:
-        nonce = bytes([0, ctl_ttl]) + seq_b + src_b + b"\x00\x00" + iv
+        nonce = _ST_NET_NONCE.pack(0x00, (ctl_ttl << 24) | seq24, src16, iv32)
         tag = 8 if ctl else 4
     aead = _ccm[tag] if _ccm is not None else _get_ccm(enc, tag)
     body = aead.encrypt(nonce, _U16_BE.pack(dst & 0xFFFF) + transport_pdu, b"")
-    priv_in = b"\x00\x00\x00\x00\x00" + iv + body[:7].ljust(7, b"\x00")
+    priv_in = _ST_PRIV_BLK.pack(iv32, body[:7])
     pecb = _priv_enc.update(priv_in) if _priv_enc is not None else aes_ecb(priv, priv_in)
-    hdr = bytes([ctl_ttl]) + seq_b + src_b
-    obf = bytes(a ^ b for a, b in zip(hdr, pecb))
-    return bytes([((iv_index & 1) << 7) | nid]) + obf + body
+    p_hi, p_lo = _IH_BE.unpack_from(pecb, 0)
+    hdr_hi = ((ctl_ttl << 24) | seq24) ^ p_hi
+    obf_src = src16 ^ p_lo
+    return _BIH_BE.pack(((iv_index & 1) << 7) | nid, hdr_hi, obf_src) + body
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,8 +354,8 @@ def decrypt_network_pdu(
         eff = iv_index - 1
     else:
         return None
-    iv = _U32_BE.pack(eff & 0xFFFFFFFF)
-    priv_in = b"\x00\x00\x00\x00\x00" + iv + pdu[7:14]
+    iv32 = eff & 0xFFFFFFFF
+    priv_in = _ST_PRIV_BLK.pack(iv32, pdu[7:14])
     if _priv_enc is not None:
         pecb = _priv_enc.update(priv_in)
     elif _priv_cipher is not None:
@@ -352,15 +363,21 @@ def decrypt_network_pdu(
         pecb = encryptor.update(priv_in) + encryptor.finalize()
     else:
         pecb = aes_ecb(priv, priv_in)
-    hdr = bytes(a ^ b for a, b in zip(pdu[1:7], pecb))
-    ctl = bool(hdr[0] & 0x80)
+    obf_hi, obf_src = _IH_BE.unpack_from(pdu, 1)
+    p_hi, p_lo = _IH_BE.unpack_from(pecb, 0)
+    hdr_hi = obf_hi ^ p_hi
+    ctl_ttl = (hdr_hi >> 24) & 0xFF
+    seq = hdr_hi & 0xFFFFFF
+    src = obf_src ^ p_lo
+    ctl = bool(ctl_ttl & 0x80)
     tag = 8 if (is_proxy_config or ctl) else 4
     if len(pdu) < 9 + tag:
         return None
-    if is_proxy_config:
-        nonce = b"\x03\x00" + hdr[1:6] + b"\x00\x00" + iv
-    else:
-        nonce = bytes((0, hdr[0])) + hdr[1:6] + b"\x00\x00" + iv
+    nonce = (
+        _ST_NET_NONCE.pack(0x03, seq, src, iv32)
+        if is_proxy_config
+        else _ST_NET_NONCE.pack(0x00, (ctl_ttl << 24) | seq, src, iv32)
+    )
     aead = _ccm[tag] if _ccm is not None else _get_ccm(enc, tag)
     try:
         plain = aead.decrypt(nonce, pdu[7:], b"")
@@ -369,9 +386,9 @@ def decrypt_network_pdu(
     return NetworkPdu(
         iv_index=eff,
         ctl=ctl,
-        ttl=hdr[0] & 0x7F,
-        seq=(hdr[1] << 16) | (hdr[2] << 8) | hdr[3],
-        src=_U16_BE.unpack_from(hdr, 4)[0],
+        ttl=ctl_ttl & 0x7F,
+        seq=seq,
+        src=src,
         dst=_U16_BE.unpack_from(plain, 0)[0],
         transport_pdu=plain[2:],
     )
@@ -380,11 +397,9 @@ def decrypt_network_pdu(
 # ---- access / upper transport -----------------------------------------------
 
 def _access_nonce(dev: bool, aszmic: int, seq: int, src: int, dst: int, iv_index: int) -> bytes:
-    return _ACCESS_NONCE.pack(
+    return _ST_ACC_NONCE.pack(
         2 if dev else 1,
-        (aszmic & 1) << 7,
-        (seq >> 16) & 0xFF,
-        seq & 0xFFFF,
+        ((aszmic & 1) << 31) | (seq & 0xFFFFFF),
         src & 0xFFFF,
         dst & 0xFFFF,
         iv_index & 0xFFFFFFFF,
@@ -737,6 +752,55 @@ def encode_miot_set(
     return op + bytes([siid & 0xFF, piid & 0xFF]) + value + tail
 
 
+def rgb_to_hsl16(r: int, g: int, b: int) -> tuple[int, int, int]:
+    """Convert 8-bit ``(r, g, b)`` into SIG Mesh ``(hue16, sat16, light16)``."""
+    rr = max(0, min(255, int(r))) / 255.0
+    gg = max(0, min(255, int(g))) / 255.0
+    bb = max(0, min(255, int(b))) / 255.0
+    h, lv, s = colorsys.rgb_to_hls(rr, gg, bb)
+    return (
+        round(h * 65536.0) & 0xFFFF,
+        max(0, min(65535, round(s * 65535.0))),
+        max(0, min(65535, round(lv * 65535.0))),
+    )
+
+
+def hsl16_to_rgb(hue16: int, sat16: int, light16: int) -> tuple[int, int, int]:
+    """Convert SIG Mesh ``(hue16, sat16, light16)`` into 8-bit ``(r, g, b)``."""
+    h = (int(hue16) & 0xFFFF) / 65536.0
+    s = max(0, min(65535, int(sat16))) / 65535.0
+    lv = max(0, min(65535, int(light16))) / 65535.0
+    r, g, b = colorsys.hls_to_rgb(h, lv, s)
+    return (
+        max(0, min(255, round(r * 255.0))),
+        max(0, min(255, round(g * 255.0))),
+        max(0, min(255, round(b * 255.0))),
+    )
+
+
+def rgb24_to_hsl16(rgb24: int) -> tuple[int, int, int]:
+    """Convert packed 24-bit ``0xRRGGBB`` into SIG Mesh ``(hue16, sat16, light16)``."""
+    v = int(rgb24) & 0xFFFFFF
+    return rgb_to_hsl16((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF)
+
+
+def hsl16_to_rgb24(hue16: int, sat16: int, light16: int) -> int:
+    """Convert SIG Mesh ``(hue16, sat16, light16)`` into packed 24-bit ``0xRRGGBB``."""
+    r, g, b = hsl16_to_rgb(hue16, sat16, light16)
+    return (r << 16) | (g << 8) | b
+
+
+def encode_hsl_set(lightness: int, hue: int, saturation: int, tid: int, *, ack: bool = True) -> bytes:
+    """Encode SIG Mesh ``Light HSL Set`` (``0x8276``) or ``Light HSL Set Unacknowledged`` (``0x8277``)."""
+    op = OP_LIGHT_HSL_SET if ack else OP_LIGHT_HSL_SET_UNACK
+    return op + _3HB_LE.pack(
+        max(0, min(65535, int(lightness))),
+        int(hue) & 0xFFFF,
+        max(0, min(65535, int(saturation))),
+        tid & 0xFF,
+    )
+
+
 def encode_miot_action(siid: int, aiid: int, tid: int, in_bytes: bytes = b"") -> bytes:
     """Encode a Xiaomi vendor model ``0xCA038F`` MIoT Action payload."""
     return OP_MIOT_ACTION + bytes([siid & 0xFF, aiid & 0xFF]) + in_bytes + bytes([tid & 0xFF])
@@ -811,6 +875,15 @@ def decode_access(src: int, dst: int, access: bytes) -> MeshMessage | None:
             return MeshMessage(src, dst, "ctl", {"lightness": li, "temperature": t})
         if op == OP_CTL_TEMP_STATUS and len(p) >= 2:
             return MeshMessage(src, dst, "ctl_temp", {"temperature": _U16_LE.unpack_from(p, 0)[0]})
+        if op == OP_LIGHT_HSL_STATUS and len(p) >= 6:
+            li, hue, sat = _HHH_LE.unpack_from(p, 0)
+            rgb24 = hsl16_to_rgb24(hue, sat, li if 0 < li < 65535 else 32768)
+            return MeshMessage(
+                src,
+                dst,
+                "light_hsl",
+                {"lightness": li, "hue": hue, "saturation": sat, "rgb": rgb24},
+            )
         return MeshMessage(src, dst, "sig", {"opcode": op.hex(), "params": p.hex()})
     return MeshMessage(src, dst, "sig", {"opcode": f"{b0:02x}", "params": access[1:].hex()})
 
@@ -840,11 +913,19 @@ def mesh_values_match(
             return False
         if rf == tf:
             return True
-        if category in ("light", "dimmer", "cct_light"):
+        if category in ("light", "dimmer", "cct_light", "rgb_light"):
             if piid == 2:
                 return abs(rf - tf) <= 2.0
             if piid == 3:
                 return abs(rf - tf) <= 50.0
+            if piid == 4:
+                ti = int(tf) & 0xFFFFFF
+                ri = int(rf) & 0xFFFFFF
+                return max(
+                    abs(((ri >> 16) & 0xFF) - ((ti >> 16) & 0xFF)),
+                    abs(((ri >> 8) & 0xFF) - ((ti >> 8) & 0xFF)),
+                    abs((ri & 0xFF) - (ti & 0xFF)),
+                ) <= 8
         if isinstance(target, float) or isinstance(reported, float):
             return abs(rf - tf) <= 0.1
         return False
@@ -870,7 +951,7 @@ def decode_miot_value(fmt: str, raw: bytes) -> Any:
         if len(raw) < st.size:
             return None
         v = st.unpack_from(raw, 0)[0]
-        return round(v, 4) if f == "float" else v
+        return (round(v, 4) if math.isfinite(v) else None) if f == "float" else v
     if f == "string":
         return raw.decode("utf-8", "replace").rstrip("\x00")
     if len(raw) == 1:
@@ -969,6 +1050,8 @@ class TxCorrelator:
             targets = ((msg.src, siid, aiid), (msg.src, 0, 0))
         elif msg.kind == "onoff":
             targets = ((msg.src, 2, 1), (msg.src, 0, 0))
+        elif msg.kind == "light_hsl":
+            targets = ((msg.src, 2, 4), (msg.src, 2, 2), (msg.src, 0, 0))
         else:
             return False
 
@@ -1042,7 +1125,7 @@ class MeshDecoder:
     ) -> None:
         if len(net_key) != 16 or len(app_key) != 16:
             raise ValueError("net_key and app_key must be 16 bytes")
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives.ciphers import Cipher, modes
         from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
         self.net_key, self.app_key = net_key, app_key
@@ -1056,9 +1139,9 @@ class MeshDecoder:
         self.identity_key = identity_key(net_key)
         self.aid = k4(app_key)
         self._beacon_key = beacon_key(net_key)
-        self._beacon_aes = algorithms.AES(self._beacon_key)
+        self._beacon_aes = _get_aes_alg(self._beacon_key)
         self._net_k2 = k2(net_key)
-        self._priv_cipher = Cipher(algorithms.AES(self._net_k2[2]), modes.ECB())
+        self._priv_cipher = Cipher(_get_aes_alg(self._net_k2[2]), modes.ECB())
         self._priv_enc = self._priv_cipher.encryptor()
         self._net_ccm = {
             4: AESCCM(self._net_k2[1], tag_length=4),
@@ -1345,7 +1428,7 @@ class MeshDecoder:
                 self.stats["replayed"] += 1
                 return []
             if len(self._segs) >= MAX_SEG_SESSIONS:
-                oldest_k = min(self._segs.items(), key=lambda kv: kv[1].created_at)[0]
+                oldest_k = min(self._segs, key=lambda k: self._segs[k].created_at)
                 del self._segs[oldest_k]
             s = self._segs[key] = _Seg(
                 n.src, n.dst, n.iv_index, seq_auth, akf, aid, szmic, seg_n, n.ttl, created_at=now
@@ -1446,6 +1529,7 @@ class MeshDecoder:
 class ProxyAssembler:
     """Reassemble GATT Proxy PDUs (SAR header byte: 2 bit SAR, 6 bit message type)."""
 
+    __slots__ = ("_buf", "_started_at", "_type")
     MAX = 1024
 
     def __init__(self) -> None:

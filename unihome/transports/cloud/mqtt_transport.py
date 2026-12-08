@@ -30,7 +30,6 @@ from unihome.transports.cloud.regions import CloudEndpoints
 _LOG = logging.getLogger(__name__)
 
 _NON_CLOUD_DID_PREFIXES = ("xh_", "gwroot:", "aqara:", "esphome:", "haier:", "miwifi.")
-_INVALID_MQTT_DID_CHARS = frozenset("/+")
 _SPLIT_DID_RE = re.compile(r"\.s\d+$")
 _RC_SESSION_TAKEN_OVER = 0x8E
 
@@ -43,7 +42,7 @@ def _is_cloud_watchable_did(did: str) -> bool:
     """
     if not isinstance(did, str) or not did:
         return False
-    if "\x00" in did or any(ch.isspace() for ch in did) or any(ch in _INVALID_MQTT_DID_CHARS for ch in did):
+    if "\x00" in did or "/" in did or "+" in did or any(ch.isspace() for ch in did):
         return False
     if "#" in did and (did.startswith("#") or did.endswith("#") or "##" in did):
         return False
@@ -267,10 +266,10 @@ class CloudMqttTransport(Transport):
             self._watched.difference_update(to_unwatch)
             topics_to_unsub = [t for d in to_unwatch for t in device_topics(d)]
             await self._unsubscribe_topics(topics_to_unsub)
-        add_back = [
-            d for d in sorted(self._known_dids)
+        add_back = sorted(
+            d for d in self._known_dids
             if d not in self._excluded and d not in self._watched and d not in self._pending_watch
-        ]
+        )
         if add_back:
             await self.watch(add_back)
 
@@ -355,6 +354,12 @@ class CloudMqttTransport(Transport):
         parts = topic.split("/")
         if len(parts) < 3 or parts[0] != "device":
             return
+        kind = parts[2]
+        if kind == "up":
+            if len(parts) < 4 or parts[3] not in ("properties_changed", "event_occured"):
+                return
+        elif kind != "state":
+            return
         did = parts[1]
         if did in self._excluded:
             return
@@ -367,15 +372,15 @@ class CloudMqttTransport(Transport):
             return
         params = msg.get("params", msg)
         try:
-            if parts[2] == "up" and len(parts) >= 4 and parts[3] == "properties_changed":
+            if kind == "up" and parts[3] == "properties_changed":
                 siid = self._parse_int(parts[4]) if len(parts) >= 5 else None
                 piid = self._parse_int(parts[5]) if len(parts) >= 6 else None
                 self._prop(did, siid, piid, params)
-            elif parts[2] == "up" and len(parts) >= 4 and parts[3] == "event_occured":
+            elif kind == "up":
                 siid = self._parse_int(parts[4]) if len(parts) >= 5 else None
                 eiid = self._parse_int(parts[5]) if len(parts) >= 6 else None
                 self._event(did, siid, eiid, params)
-            elif parts[2] == "state":
+            else:
                 self._state(did, msg)
         except (TypeError, ValueError, KeyError, OverflowError):   # OverflowError: ids of Infinity
             _LOG.debug("cloud mqtt: bad message on %s", topic)
@@ -401,7 +406,7 @@ class CloudMqttTransport(Transport):
         )
 
     def _prop(self, did: str, siid: int | None, piid: int | None, params: Any) -> None:
-        items = params if isinstance(params, list) else [params]
+        items = params if isinstance(params, list) else (params,)
         for item in items:
             if not isinstance(item, dict) or "value" not in item:
                 continue
@@ -417,7 +422,7 @@ class CloudMqttTransport(Transport):
                 item["value"], source=self.kind))
 
     def _event(self, did: str, siid: int | None, eiid: int | None, params: Any) -> None:
-        items = params if isinstance(params, list) else [params]
+        items = params if isinstance(params, list) else (params,)
         for item in items:
             if not isinstance(item, dict):
                 continue

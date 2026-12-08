@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 import json
 import time
@@ -207,16 +208,15 @@ class MatterBridgeClient:
             import aiohttp
 
             client_to = aiohttp.ClientTimeout(total=to)
-            async with aiohttp.ClientSession(timeout=client_to) as sess:
-                async with sess.request(
-                    method, url, data=body_bytes, headers=hdrs
-                ) as resp:
-                    text = await resp.text()
-                    try:
-                        data = json.loads(text) if text.strip() else None
-                    except json.JSONDecodeError:
-                        data = text
-                    return int(resp.status), data
+            async with aiohttp.ClientSession(timeout=client_to) as sess, sess.request(
+                method, url, data=body_bytes, headers=hdrs
+            ) as resp:
+                text = await resp.text()
+                try:
+                    data = json.loads(text) if text.strip() else None
+                except json.JSONDecodeError:
+                    data = text
+                return int(resp.status), data
         except ImportError:
             pass
         except Exception as exc:
@@ -235,10 +235,8 @@ class MatterBridgeClient:
                 code = getattr(exc, "code", 0)
                 if code:
                     raw = ""
-                    try:
+                    with contextlib.suppress(Exception):
                         raw = exc.read().decode("utf-8", errors="replace")
-                    except Exception:
-                        pass
                     try:
                         return int(code), json.loads(raw) if raw.strip() else raw
                     except Exception:
@@ -264,12 +262,15 @@ class MatterBridgeClient:
             return self.backend
         try:
             st, data = await self._request("GET", "/api/health", timeout_s=min(2.0, self.timeout_s))
-            if st < 400 and isinstance(data, dict):
-                if "matter" in json.dumps(data).lower() or "bridges" in data or "version" in data:
-                    st2, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=1.5)
-                    if st2 < 400 and isinstance(bdata, (list, dict)):
-                        self.backend = "hamh"
-                        return "hamh"
+            if (
+                st < 400
+                and isinstance(data, dict)
+                and ("matter" in json.dumps(data).lower() or "bridges" in data or "version" in data)
+            ):
+                st2, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=1.5)
+                if st2 < 400 and isinstance(bdata, (list, dict)):
+                    self.backend = "hamh"
+                    return "hamh"
         except MatterBridgeClientError:
             pass
         try:

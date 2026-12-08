@@ -179,20 +179,17 @@ class BTHomeFrame:
 
 def _make_unpacker(sz: int, signed: bool) -> Any:
     if sz == 1:
-        if not signed:
-            return lambda buf, pos: buf[pos]
-        return lambda buf, pos: _I8.unpack_from(buf, pos)[0]
+        return _I8.unpack_from if signed else None
     if sz == 2:
-        st = _I16_LE if signed else _U16_LE
-        return lambda buf, pos, _st=st: _st.unpack_from(buf, pos)[0]
+        return (_I16_LE if signed else _U16_LE).unpack_from
     if sz == 4:
-        st = _I32_LE if signed else _U32_LE
-        return lambda buf, pos, _st=st: _st.unpack_from(buf, pos)[0]
-    return lambda buf, pos, _sz=sz, _s=signed: int.from_bytes(buf[pos:pos + _sz], "little", signed=_s)
+        return (_I32_LE if signed else _U32_LE).unpack_from
+    return None
 
 
-_NUMERIC_DECODERS: dict[int, tuple[str, int, Any, float, str]] = {
-    oid: (name, sz, _make_unpacker(sz, signed), factor, unit)
+# obj_id -> (name, size_bytes, unpack_from_or_None, signed, factor, unit)
+_NUMERIC_DECODERS: dict[int, tuple[str, int, Any, bool, float, str]] = {
+    oid: (name, sz, _make_unpacker(sz, signed), signed, factor, unit)
     for oid, (name, sz, signed, factor, unit) in _NUMERIC_SPECS.items()
 }
 
@@ -244,14 +241,16 @@ def _mac_bytes_be(mac: str) -> bytes:
 
 def _decode_v2_objects(buf: bytes) -> list[BTHomeMeasurement]:
     out: list[BTHomeMeasurement] = []
+    append = out.append
     pos, n = 0, len(buf)
     while pos < n:
         oid = buf[pos]
         pos += 1
-        if oid in _BINARY_SPECS:
+        bname = _BINARY_SPECS.get(oid)
+        if bname is not None:
             if pos >= n:
                 raise BTHomeError("truncated binary object")
-            out.append(BTHomeMeasurement(oid, _BINARY_SPECS[oid], "binary", bool(buf[pos])))
+            append(BTHomeMeasurement(oid, bname, "binary", bool(buf[pos])))
             pos += 1
         elif oid == 0x3A:
             if pos >= n:
@@ -260,7 +259,7 @@ def _decode_v2_objects(buf: bytes) -> list[BTHomeMeasurement]:
             pos += 1
             ev_name = _BUTTON_EVENTS.get(ev_val)
             if ev_name and ev_name != "none":
-                out.append(BTHomeMeasurement(oid, "button", "event", ev_name, args={"event_type": ev_name}))
+                append(BTHomeMeasurement(oid, "button", "event", ev_name, args={"event_type": ev_name}))
         elif oid == 0x3C:
             if pos + 2 > n:
                 raise BTHomeError("truncated dimmer event")
@@ -268,7 +267,7 @@ def _decode_v2_objects(buf: bytes) -> list[BTHomeMeasurement]:
             pos += 2
             ev_name = _DIMMER_EVENTS.get(ev_code)
             if ev_name and ev_name != "none":
-                out.append(BTHomeMeasurement(oid, "dimmer", "event", ev_name, args={"event_type": ev_name, "steps": steps}))
+                append(BTHomeMeasurement(oid, "dimmer", "event", ev_name, args={"event_type": ev_name, "steps": steps}))
         elif oid in (0x53, 0x54):
             if pos >= n:
                 raise BTHomeError("truncated variable-length BTHome object")
@@ -279,17 +278,24 @@ def _decode_v2_objects(buf: bytes) -> list[BTHomeMeasurement]:
             raw_v = buf[pos:pos + ln]
             pos += ln
             val: Any = raw_v.decode("utf-8", "replace") if oid == 0x53 else raw_v.hex()
-            out.append(BTHomeMeasurement(oid, "text" if oid == 0x53 else "raw", "sensor", val))
-        elif oid in _NUMERIC_DECODERS:
-            name, sz, unpacker, factor, unit = _NUMERIC_DECODERS[oid]
+            append(BTHomeMeasurement(oid, "text" if oid == 0x53 else "raw", "sensor", val))
+        elif (nspec := _NUMERIC_DECODERS.get(oid)) is not None:
+            name, sz, unpack_from, signed, factor, unit = nspec
             if pos + sz > n:
                 raise BTHomeError(f"truncated BTHome object 0x{oid:02x}")
-            raw_int = unpacker(buf, pos)
+            if unpack_from is not None:
+                raw_int = unpack_from(buf, pos)[0]
+            elif sz == 1:
+                raw_int = buf[pos]
+            elif sz == 3:
+                raw_int = buf[pos] | (buf[pos + 1] << 8) | (buf[pos + 2] << 16)
+                if signed and raw_int >= 0x800000:
+                    raw_int -= 0x1000000
+            else:
+                raw_int = int.from_bytes(buf[pos:pos + sz], "little", signed=signed)
             pos += sz
             val_num: float | int = round(raw_int * factor, 6) if factor != 1.0 else raw_int
-            if factor != 1.0 and isinstance(val_num, float) and val_num.is_integer():
-                val_num = round(val_num, 2)
-            out.append(BTHomeMeasurement(oid, name, "sensor", val_num, unit=unit))
+            append(BTHomeMeasurement(oid, name, "sensor", val_num, unit=unit))
         else:
             # Unknown fixed-length object prevents framing further fields safely.
             break
@@ -298,6 +304,7 @@ def _decode_v2_objects(buf: bytes) -> list[BTHomeMeasurement]:
 
 def _decode_v1_objects(buf: bytes) -> list[BTHomeMeasurement]:
     out: list[BTHomeMeasurement] = []
+    append = out.append
     pos, n = 0, len(buf)
     while pos < n:
         ctrl = buf[pos]
@@ -309,14 +316,15 @@ def _decode_v1_objects(buf: bytes) -> list[BTHomeMeasurement]:
         oid = buf[pos]
         raw = buf[pos + 1:pos + ln]
         pos += ln
-        if oid in _BINARY_SPECS:
-            val_b = bool(int.from_bytes(raw, "little")) if raw else False
-            out.append(BTHomeMeasurement(oid, _BINARY_SPECS[oid], "binary", val_b))
+        bname = _BINARY_SPECS.get(oid)
+        if bname is not None:
+            val_b = any(raw) if raw else False
+            append(BTHomeMeasurement(oid, bname, "binary", val_b))
             continue
         if oid == 0x3A and raw:
             ev_name = _BUTTON_EVENTS.get(raw[0])
             if ev_name and ev_name != "none":
-                out.append(BTHomeMeasurement(oid, "button", "event", ev_name, args={"event_type": ev_name}))
+                append(BTHomeMeasurement(oid, "button", "event", ev_name, args={"event_type": ev_name}))
             continue
         if dtype == 0:
             raw_v: Any = int.from_bytes(raw, "little", signed=False)
@@ -330,12 +338,13 @@ def _decode_v1_objects(buf: bytes) -> list[BTHomeMeasurement]:
             raw_v = raw.decode("utf-8", "replace")
         else:
             raw_v = raw.hex()
-        if oid in _NUMERIC_SPECS and isinstance(raw_v, (int, float)):
-            name, _sz, _signed, factor, unit = _NUMERIC_SPECS[oid]
+        nspec = _NUMERIC_SPECS.get(oid)
+        if nspec is not None and isinstance(raw_v, (int, float)):
+            name, _sz, _signed, factor, unit = nspec
             scaled = round(raw_v * factor, 6) if factor != 1.0 else raw_v
-            out.append(BTHomeMeasurement(oid, name, "sensor", scaled, unit=unit))
+            append(BTHomeMeasurement(oid, name, "sensor", scaled, unit=unit))
         else:
-            out.append(BTHomeMeasurement(oid, f"obj_{oid:02x}", "sensor", raw_v))
+            append(BTHomeMeasurement(oid, f"obj_{oid:02x}", "sensor", raw_v))
     return out
 
 

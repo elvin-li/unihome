@@ -1,6 +1,7 @@
 """Clean-room Midea LAN V2 (0x5A5A) & V3 (0x8370) cryptography, framing, and UDP discovery codecs."""
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 from enum import IntEnum
 from hashlib import md5, sha256
@@ -314,13 +315,13 @@ def derive_local_key(key: bytes, handshake_payload: bytes) -> bytes:
     decrypted = decrypt_aes_cbc(key, enc)
     if sha256(decrypted).digest() != rx_hash:
         raise MideaAuthError("V3 handshake SHA-256 verification failed")
-    return bytes(a ^ b for a, b in zip(decrypted, key))
+    return bytes(a ^ b for a, b in zip(decrypted, key, strict=False))
 
 
 def udpid_bytes(device_id: bytes) -> bytes:
     """Compute the 16-byte Midea UDPID from raw device_id bytes."""
     digest = sha256(device_id).digest()
-    return bytes(a ^ b for a, b in zip(digest[:16], digest[16:]))
+    return bytes(a ^ b for a, b in zip(digest[:16], digest[16:], strict=True))
 
 
 def udpid(device_id: int | bytes, *, endian: str = "little") -> str:
@@ -364,10 +365,8 @@ def decode_discovery_response(data: bytes, ip: str = "") -> dict[str, Any]:
     device_type = 0xAC
     parts = ssid.split("_")
     if len(parts) >= 2:
-        try:
+        with contextlib.suppress(ValueError):
             device_type = int(parts[1], 16)
-        except ValueError:
-            pass
 
     return {
         "ip": ip or reported_ip,

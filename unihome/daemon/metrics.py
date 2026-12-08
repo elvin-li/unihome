@@ -31,7 +31,7 @@ def _num(v: float) -> str:
 
 
 class Metrics:
-    __slots__ = ("_counters", "_hists", "_help", "_gauge_fns", "_start")
+    __slots__ = ("_counters", "_gauge_fns", "_help", "_hists", "_start")
 
     def __init__(self) -> None:
         self._counters: dict[str, dict[Labels, float]] = {}

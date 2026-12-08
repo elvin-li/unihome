@@ -18,8 +18,8 @@ from .engine import (
 )
 
 __all__ = [
-    "Backoff",
     "JITTER_STYLES",
+    "Backoff",
     "ReconnectingRunner",
     "after_session",
     "cancel_task",

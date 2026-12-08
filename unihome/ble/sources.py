@@ -39,7 +39,18 @@ _CB_FILTER_UUID_STRS = ("FE95", "FCD2", "181C", "181E", "1828")
 MESH_PROXY_UUID128 = "00001828-0000-1000-8000-00805f9b34fb"
 MESH_PROV_UUID128 = "00001827-0000-1000-8000-00805f9b34fb"
 _RELEVANT_UUID16 = frozenset({0xFE95, 0xFCD2, 0x181C, 0x181E, 0x1828, 0x1827})
-_RELEVANT_UUID16_HEX = frozenset({"fe95", "fcd2", "181c", "181e", "1828", "1827"})
+_UUID_STR_TO_16: dict[str, int] = {
+    **BTHOME_UUID128_TO_16,
+    FE95_UUID128: 0xFE95,
+    MESH_PROXY_UUID128: 0x1828,
+    MESH_PROV_UUID128: 0x1827,
+    "fe95": 0xFE95,
+    "fcd2": 0xFCD2,
+    "181c": 0x181C,
+    "181e": 0x181E,
+    "1828": 0x1828,
+    "1827": 0x1827,
+}
 
 
 class SourceUnavailable(RuntimeError):
@@ -142,9 +153,8 @@ def _install_cb_service_data_filter(scanner: Any) -> None:
                     if not sd:
                         return None
                     sd_get = getattr(sd, "objectForKey_", None)
-                    if sd_get is not None and _uuids is not None:
-                        if not any(sd_get(u) is not None for u in _uuids):
-                            return None
+                    if sd_get is not None and _uuids is not None and not any(sd_get(u) is not None for u in _uuids):
+                        return None
                     return _orig(p, a, r)
                 if isinstance(a, dict):
                     sd = a.get("kCBAdvDataServiceData")
@@ -176,15 +186,16 @@ def _service_uuid16(key: Any) -> int | None:
     if isinstance(key, int) and not isinstance(key, bool):
         return key if key in _RELEVANT_UUID16 else None
     ks = str(key).lower().strip()
-    if ks == "fe95" or "0000fe95-" in ks or "fe95" in ks:
+    hit = _UUID_STR_TO_16.get(ks)
+    if hit is not None:
+        return hit
+    if "fe95" in ks:
         return 0xFE95
-    if ks == "1828" or "00001828-" in ks:
+    if "00001828-" in ks:
         return 0x1828
-    if ks == "1827" or "00001827-" in ks:
+    if "00001827-" in ks:
         return 0x1827
-    if ks in _RELEVANT_UUID16_HEX:
-        return int(ks, 16)
-    return BTHOME_UUID128_TO_16.get(ks)
+    return None
 
 
 def has_bleak() -> bool:
@@ -212,30 +223,31 @@ class BleakSource:
                 if self._scanner is not None:
                     _trim_seen_devices(self._scanner)
                 svc = adv.service_data or {}
+                if not svc:
+                    return
                 addr = str(getattr(device, "address", "") or "")
                 mac = addr if is_mac(addr) else ""
                 rssi = getattr(adv, "rssi", None)
-                rssi_val = rssi if isinstance(rssi, int) else -75
+                rssi_val = rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else -75
                 name = str(getattr(adv, "local_name", "") or getattr(device, "name", "") or "")
-                raw = svc.get(FE95_UUID128)
-                if raw is None:
-                    for k, v in svc.items():
-                        if "fe95" in str(k).lower():
-                            raw = v
-                            break
-                if raw is not None:
-                    self.adapter.ingest_mibeacon(bytes(raw), rssi_val, fallback_mac=mac)
+                raw_fe95 = svc.get(FE95_UUID128)
+                bthome_items: list[tuple[int, bytes]] = []
                 mesh_sdata: dict[int, bytes] = {}
                 for k, v in svc.items():
-                    u16 = BTHOME_UUID128_TO_16.get(str(k).lower())
-                    if u16 is None and isinstance(k, int) and k in BTHOME_UUID128_TO_16.values():
-                        u16 = k
-                    if u16 is not None:
-                        self.adapter.ingest_bthome(u16, bytes(v), rssi_val, mac=mac, name=name)
+                    u16 = _service_uuid16(k)
+                    if u16 is None:
                         continue
-                    mu16 = _service_uuid16(k)
-                    if mu16 in (0x1828, 0x1827):
-                        mesh_sdata[mu16] = bytes(v)
+                    if u16 == 0xFE95:
+                        if raw_fe95 is None:
+                            raw_fe95 = v
+                    elif u16 in (0x1828, 0x1827):
+                        mesh_sdata[u16] = bytes(v)
+                    else:
+                        bthome_items.append((u16, bytes(v)))
+                if raw_fe95 is not None:
+                    self.adapter.ingest_mibeacon(bytes(raw_fe95), rssi_val, fallback_mac=mac)
+                for u16, bth_raw in bthome_items:
+                    self.adapter.ingest_bthome(u16, bth_raw, rssi_val, mac=mac, name=name)
                 if mesh_sdata:
                     self.adapter.ingest_advertisement(
                         Advertisement(

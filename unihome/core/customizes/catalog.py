@@ -31,12 +31,12 @@ def _load_market_index_cached() -> tuple[dict[str, str], dict[str, Any]]:
         return {}, {}
     if not isinstance(doc, dict):
         return {}, {}
-    models: dict[str, str] = {}
     raw_models = doc.get("models")
-    if isinstance(raw_models, dict):
-        for k, v in raw_models.items():
-            if isinstance(k, str) and isinstance(v, str):
-                models[k] = v
+    models: dict[str, str] = (
+        {k: v for k, v in raw_models.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_models, dict)
+        else {}
+    )
     raw_grouped = doc.get("t")
     if isinstance(raw_grouped, dict):
         pfx = str(doc.get("p") or "urn:miot-spec-v2:device:")
@@ -54,9 +54,9 @@ def _load_market_index_cached() -> tuple[dict[str, str], dict[str, Any]]:
                     models[model] = f"{pfx}{dt}:{stem}:{val}"
     raw_other = doc.get("o")
     if isinstance(raw_other, dict):
-        for k, v in raw_other.items():
-            if isinstance(k, str) and isinstance(v, str):
-                models[k] = v
+        models.update(
+            {k: v for k, v in raw_other.items() if isinstance(k, str) and isinstance(v, str)}
+        )
     raw_meta = doc.get("meta")
     meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
     return models, meta

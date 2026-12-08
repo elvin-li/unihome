@@ -10,8 +10,9 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from unihome.core.values import safe_bool
 
-from .entity import UniHomeEntity, async_setup_platform_entities, coerce_device_class
+from ._platform_helpers import make_platform_setup
 from .ecosystems.sgcc_sensor import async_setup_sgcc_sensors
+from .entity import UniHomeEntity, coerce_device_class
 
 try:
     from homeassistant.components.sensor.const import DEVICE_CLASS_UNITS as _HA_DC_UNITS
@@ -70,7 +71,7 @@ def _clean_sensor_float(v: Any, prec: int | None, dc: str | None) -> Any:
     """Round declared step precision and snap IEEE-754 float32 noise (e.g. 24.700001 -> 24.7)."""
     if isinstance(v, float) and not isinstance(v, bool) and math.isfinite(v):
         if isinstance(prec, int) and not isinstance(prec, bool) and prec >= 0:
-            return int(round(v)) if prec == 0 else round(v, prec)
+            return round(v) if prec == 0 else round(v, prec)
         if dc != "energy" and abs(v) >= 0.01 and abs(v - round(v, 3)) < 2e-5:
             return round(v, 3)
     return v
@@ -198,7 +199,7 @@ class UniHomeBinaryText(UniHomeEntity, SensorEntity):
         base_inv = bool(self.desc_opts.get("invert", dc == "door"))
         self._invert = (not base_inv) if self.desc_opts.get("reverse_state") else base_inv
         self._on, self._off = words(dc, getattr(rt, "language", "en"))
-        self._attr_device_class = SensorDeviceClass("enum")
+        self._attr_device_class = SensorDeviceClass.ENUM
         self._attr_options = [self._on, self._off]
 
     @property
@@ -358,6 +359,9 @@ def _factory(rt, info, desc, use_device_name=False):
     return UniHomeSensor(rt, info, desc, use_device_name)
 
 
-async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "sensor", _factory, esphome=True)
-    await async_setup_sgcc_sensors(hass, entry, async_add_entities)
+async_setup_entry = make_platform_setup(
+    "sensor",
+    _factory,
+    esphome=True,
+    post_setup=async_setup_sgcc_sensors,
+)

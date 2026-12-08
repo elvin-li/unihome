@@ -6,6 +6,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
+from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -38,6 +39,13 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 
 __all__ = [
     "BROADLINK_PORT",
+    "DID_PREFIX",
+    "MODEL_AC",
+    "MODEL_PLUG",
+    "SPEC_DOC_AC",
+    "SPEC_DOC_PLUG",
+    "URN_AC",
+    "URN_PLUG",
     "BroadlinkAcConverter",
     "BroadlinkConfig",
     "BroadlinkDiscoveryInfo",
@@ -47,13 +55,6 @@ __all__ = [
     "BroadlinkProtocolError",
     "BroadlinkTransport",
     "BroadlinkUdpDiscovery",
-    "DID_PREFIX",
-    "MODEL_AC",
-    "MODEL_PLUG",
-    "SPEC_DOC_AC",
-    "SPEC_DOC_PLUG",
-    "URN_AC",
-    "URN_PLUG",
     "async_discover_broadlink",
     "entry_platform_options",
     "platform",
@@ -205,10 +206,7 @@ class BroadlinkPlatform(Platform):
             poll_interval=float(opts.get("poll_interval", 4.0)),
             confirm_window=float(opts.get("confirm_window", 6.0)),
         )
-        loader = getattr(providers, "spec_loader", None) if providers is not None else None
-        if loader is None and isinstance(providers, Mapping):
-            loader = providers.get("spec_loader")
-        return BroadlinkTransport(bus, [cfg], spec_loader=loader)
+        return BroadlinkTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 
 
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -233,25 +231,7 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     """Convert ``options["broadlink"]`` into ``platforms["broadlink"]`` or ``None``."""
-    raw = options.get("broadlink")
-    if not isinstance(raw, Mapping) or raw.get("enabled") is False:
-        return None
-
-    entries: list[dict[str, Any]] = []
-    if isinstance(raw.get("devices"), list):
-        for item in raw["devices"]:
-            if isinstance(item, Mapping):
-                norm = _normalize_device_entry(item)
-                if norm is not None:
-                    entries.append(norm)
-    else:
-        norm = _normalize_device_entry(raw)
-        if norm is not None:
-            entries.append(norm)
-
-    if not entries:
-        return None
-    return {"enabled": True, "transports": {"lan": entries}}
+    return normalize_lan_platform_options(options, "broadlink", _normalize_device_entry)
 
 
 def __getattr__(name: str) -> Any:

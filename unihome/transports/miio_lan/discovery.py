@@ -19,14 +19,16 @@ class Found:
 
 
 class _Collect(asyncio.DatagramProtocol):
+    __slots__ = ("found",)
+
     def __init__(self) -> None:
         self.found: dict[tuple[str, int], Found] = {}
 
     def datagram_received(self, data: bytes, addr) -> None:
-        if len(data) != HEADER_LEN:
+        if len(data) != HEADER_LEN or data == HELLO:
             return
         r = parse_hello_reply(data)
-        if r is None or data == HELLO:
+        if r is None:
             return
         self.found[(addr[0], addr[1])] = Found(addr[0], addr[1], r.did, r.stamp, r.token_present)
 

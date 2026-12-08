@@ -29,10 +29,11 @@ MAGIC = b"\x21\x31"
 _MAGIC_U16 = 0x2131
 HEADER_LEN = 32
 PORT = 54321
-SHORT_PREFIX = MAGIC + HEADER_LEN.to_bytes(2, "big")   # a bare 32-byte header frame
-HELLO = SHORT_PREFIX + b"\xff" * 28
+SHORT_PREFIX = MAGIC + HEADER_LEN.to_bytes(2, "big")   # bare 32-byte header prefix
 _FF16 = b"\xff" * 16
+_FF28 = b"\xff" * 28
 _ZERO16 = b"\x00" * 16
+HELLO = SHORT_PREFIX + _FF28
 
 _HDR16_STRUCT = struct.Struct(">HHQI")
 _HDR_UNPACK = struct.Struct(">HQI")
@@ -46,7 +47,7 @@ class FrameError(ValueError):
 
 
 def _md5(data: bytes) -> bytes:
-    return _md5_new(data).digest()  # protocol mandated
+    return _md5_new(data).digest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,12 +75,13 @@ def parse_hello_reply(data: bytes) -> HelloReply | None:
 
 
 def is_hello_probe(data: bytes) -> bool:
-    return isinstance(data, (bytes, bytearray)) and len(data) == HEADER_LEN and \
-        bytes(data[:2]) == MAGIC and bytes(data[4:HEADER_LEN]) == b"\xff" * 28
+    if not isinstance(data, (bytes, bytearray)) or len(data) != HEADER_LEN:
+        return False
+    return data[:2] == MAGIC and data[4:HEADER_LEN] == _FF28
 
 
 def build_hello_reply(did: int, stamp: int) -> bytes:
-    """What a device answers to HELLO (used by fakes and tests)."""
+    """Build a hello reply frame for ``did`` and ``stamp``."""
     return header16(did, stamp) + _FF16
 
 
@@ -100,7 +102,6 @@ class Codec:
     """Per-device crypto. Holds derived key material only in memory."""
 
     __slots__ = (
-        "_cipher",
         "_dec",
         "_dh",
         "_dl",
@@ -119,10 +120,10 @@ class Codec:
         self._key = _md5(self._token)
         self._iv = _md5(self._key + self._token)
         self._iv_h, self._iv_l = _QQ.unpack(self._iv)
-        self._cipher = Cipher(algorithms.AES(self._key), modes.CBC(self._iv))
-        self._enc = self._cipher.encryptor()
+        cipher = Cipher(algorithms.AES(self._key), modes.CBC(self._iv))
+        self._enc = cipher.encryptor()
         self._eh, self._el = self._iv_h, self._iv_l
-        self._dec = self._cipher.decryptor()
+        self._dec = cipher.decryptor()
         self._dh, self._dl = self._iv_h, self._iv_l
 
     def __repr__(self) -> str:
@@ -131,13 +132,17 @@ class Codec:
     def encrypt(self, plain: bytes) -> bytes:
         plen = len(plain)
         pad_len = 16 - (plen & 15)
-        buf = bytearray(plen + pad_len)
-        buf[:plen] = plain
-        buf[plen:] = _PAD_BYTES[pad_len]
-        if self._eh != self._iv_h or self._el != self._iv_l:
+        eh, el = self._eh, self._el
+        iv_h, iv_l = self._iv_h, self._iv_l
+        if eh == iv_h and el == iv_l:
+            ct = self._enc.update(plain + _PAD_BYTES[pad_len])
+        else:
+            buf = bytearray(plen + pad_len)
+            buf[:plen] = plain
+            buf[plen:] = _PAD_BYTES[pad_len]
             p0, p1 = _QQ.unpack_from(buf, 0)
-            _QQ.pack_into(buf, 0, p0 ^ self._iv_h ^ self._eh, p1 ^ self._iv_l ^ self._el)
-        ct = self._enc.update(buf)
+            _QQ.pack_into(buf, 0, p0 ^ iv_h ^ eh, p1 ^ iv_l ^ el)
+            ct = self._enc.update(buf)
         self._eh, self._el = _QQ.unpack_from(ct, len(ct) - 16)
         return ct
 
@@ -146,12 +151,13 @@ class Codec:
         if not clen or clen & 15:
             raise FrameError("ciphertext not block aligned")
         dh, dl = self._dh, self._dl
+        iv_h, iv_l = self._iv_h, self._iv_l
         out = bytearray(self._dec.update(cipher))
         # Update decryptor chaining state immediately before padding validation.
         self._dh, self._dl = _QQ.unpack_from(cipher, clen - 16)
-        if dh != self._iv_h or dl != self._iv_l:
+        if dh != iv_h or dl != iv_l:
             o0, o1 = _QQ.unpack_from(out, 0)
-            _QQ.pack_into(out, 0, o0 ^ dh ^ self._iv_h, o1 ^ dl ^ self._iv_l)
+            _QQ.pack_into(out, 0, o0 ^ dh ^ iv_h, o1 ^ dl ^ iv_l)
         pad_len = out[-1]
         if pad_len < 1 or pad_len > 16 or out[-pad_len:] != _PAD_BYTES[pad_len]:
             raise FrameError("bad padding")
@@ -177,6 +183,14 @@ class Codec:
             raise FrameError("length mismatch")
         if length == HEADER_LEN:
             raise FrameError("empty payload")
+        if type(frame) is bytes:
+            payload = frame[HEADER_LEN:]
+            h = _md5_new(frame[:16])
+            h.update(self._token)
+            h.update(payload)
+            if not hmac.compare_digest(h.digest(), frame[16:32]):
+                raise FrameError("checksum mismatch")
+            return did, stamp, self.decrypt(payload)
         mv = memoryview(frame)
         payload = mv[HEADER_LEN:]
         h = _md5_new(mv[:16])
@@ -201,13 +215,13 @@ def decode_json(plain: bytes) -> dict:
     """Parse a device reply. Tolerates trailing NULs and the ',,' quirk."""
     trimmed = plain.rstrip(b"\x00")
     try:
-        obj = loads(trimmed.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        obj = loads(trimmed)
+    except ValueError:
         text = trimmed.decode("utf-8", "replace").strip()
         try:
             obj = loads(text)
         except ValueError:
-            # some firmwares emit ",," or a trailing comma inside arrays
+            # Some firmwares emit ",," or a trailing comma inside arrays/objects.
             fixed = text.replace(",,", ",").replace(",]", "]").replace(",}", "}")
             try:
                 obj = loads(fixed)

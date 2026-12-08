@@ -1,27 +1,21 @@
-"""miio LAN push: subscribe to a device's property/event uplink.
+"""miio LAN push: subscribe to a device's property and event uplink.
 
-Protocol facts (cross-checked against the LAN code ha_xiaomi_home relies on;
-the implementation here is our own):
+Protocol summary:
 
-* Probe: a 32-byte header `21 31 00 20`, twelve `ff`, `MDID`, the subscriber id
-  (u64 big-endian), four zero bytes. Plain hello replies still arrive; the
-  MDID form lets the device answer with its subscription state.
-* Probe reply bytes: `[16:20] == b"MSUB"` and `[24:27] == b"PUB"` mark a
-  subscription report; `[20:24]` = u32 update_ts of the current subscription,
-  `[27]` = state, `[28] == 0xfe` = the device accepts a wildcard subscription.
-  A device that accepts wildcards and reports state 0, 1 or 4 with an
-  update_ts other than ours needs (re)subscribing.
-* Subscribe RPC: `miIO.sub` with params {"version": "2.0", "did": <subscriber
-  id as text>, "update_ts": <unix s>, "sub_method": "."}; success is
-  `result.code == 0`. `miIO.unsub` takes the same params with the old ts.
-* Uplink: encrypted requests from the device with `method`
-  `properties_changed` (params: list of {did, siid, piid, value}) or
-  `event_occured` [sic] (params: {did, siid, eiid, arguments}). Each must be
-  answered with {"id": <same id>, "result": {"code": 0}}. The same (did, id)
-  seen again within 5 s is a resend: answer it, do not deliver it twice.
-* Keepalive while subscribed: re-probe after 20 s, then 40 s, then every 50 s
-  (±10 %) while the device answers; on silence probe 3 more times 5 s apart, then
-  the device is offline and the subscription has lapsed.
+* Probe: 32-byte header ``21 31 00 20``, twelve ``ff``, ``MDID``, u64 subscriber id
+  (big-endian), four zero bytes. Devices still emit plain hello replies; ``MDID``
+  probes also carry the device's subscription state.
+* Probe reply: ``[16:20] == b"MSUB"`` and ``[24:27] == b"PUB"`` mark a subscription
+  report; ``[20:24]`` = u32 ``update_ts``, ``[27]`` = state, ``[28] == 0xfe`` =
+  wildcard support. Wildcard devices reporting state 0, 1, or 4 with a foreign
+  ``update_ts`` require subscription renewal.
+* Subscribe RPC: ``miIO.sub`` with params ``{"version": "2.0", "did": <subscriber
+  id>, "update_ts": <unix s>, "sub_method": "."}``; success is ``result.code == 0``.
+* Uplink: encrypted ``properties_changed`` or ``event_occured`` requests from the
+  device. Each request is acknowledged with ``{"id": <same id>, "result": {"code": 0}}``;
+  duplicate ``(did, id)`` pairs within 5 s are acknowledged without re-delivery.
+* Keepalive: re-probes after 20 s, 40 s, then every 50 s (±10 %) while answered;
+  3 fast retries 5 s apart on silence before marking the device offline.
 """
 from __future__ import annotations
 
@@ -31,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from unihome.core.types import Event, PropKey, PropValue, TransportKind
+from unihome.transports._common import coerce_int
 
 from .protocol import HEADER_LEN, MAGIC, SHORT_PREFIX, header16
 
@@ -48,6 +43,11 @@ M_PROPS, M_EVENT = "properties_changed", "event_occured"
 _EVENT_ALIASES = (M_EVENT, "event_occurred")
 _U32 = struct.Struct(">I")
 _U64 = struct.Struct(">Q")
+_FF4 = b"\xff" * 4
+_FF12 = b"\xff" * 12
+_FF16 = b"\xff" * 16
+_ZERO3 = b"\x00" * 3
+_ZERO4 = b"\x00" * 4
 
 
 def new_subscriber_id() -> int:
@@ -55,7 +55,7 @@ def new_subscriber_id() -> int:
 
 
 def subscriber_id(client_id: object = None) -> int:
-    """The install id as a number when it is one, else a fresh random 64-bit id."""
+    """Return numeric install id when valid, otherwise a fresh random 64-bit id."""
     if client_id not in (None, ""):
         try:
             return int(client_id)  # type: ignore[call-overload]
@@ -65,15 +65,18 @@ def subscriber_id(client_id: object = None) -> int:
 
 
 def build_probe(subscriber: int) -> bytes:
-    return (SHORT_PREFIX + b"\xff" * 12 + MDID
-            + _U64.pack(subscriber & 0xFFFFFFFFFFFFFFFF) + b"\x00" * 4)
+    return SHORT_PREFIX + _FF12 + MDID + _U64.pack(subscriber & 0xFFFFFFFFFFFFFFFF) + _ZERO4
 
 
 def is_probe(data: bytes) -> bool:
-    """A plain hello or an MDID probe (what a device answers to)."""
-    if len(data) != PROBE_LEN or bytes(data[:4]) != SHORT_PREFIX:
+    """Return True for a plain hello or MDID probe packet."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) != PROBE_LEN:
         return False
-    return bytes(data[4:16]) == b"\xff" * 12 and (bytes(data[16:20]) in (MDID, b"\xff" * 4))
+    return (
+        data[:4] == SHORT_PREFIX
+        and data[4:16] == _FF12
+        and data[16:20] in (MDID, _FF4)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,29 +86,33 @@ class SubStatus:
     wildcard: bool
 
     def needs_subscribe(self, our_ts: int, subscribed: bool = True) -> bool:
-        """Reference rule: wildcard + state 0/1/4 + a foreign update_ts. We also
-        subscribe when we hold no subscription yet (a fresh device may report ts 0)."""
+        """Return True when wildcard state 0/1/4 has a foreign ``update_ts`` or we are unsubscribed."""
         if not self.wildcard or self.state not in RESUB_STATES:
             return False
         return self.update_ts != our_ts or not subscribed
 
 
 def parse_sub_status(data: bytes) -> SubStatus | None:
-    if len(data) != PROBE_LEN or bytes(data[:2]) != MAGIC:
+    if not isinstance(data, (bytes, bytearray)) or len(data) != PROBE_LEN or data[:2] != MAGIC:
         return None
-    if bytes(data[16:20]) != MSUB or bytes(data[24:27]) != PUB:
+    if data[16:20] != MSUB or data[24:27] != PUB:
         return None
-    return SubStatus(update_ts=_U32.unpack_from(data, 20)[0], state=data[27],
-                     wildcard=data[28] == WILDCARD)
+    return SubStatus(
+        update_ts=_U32.unpack_from(data, 20)[0],
+        state=data[27],
+        wildcard=data[28] == WILDCARD,
+    )
 
 
 def build_probe_reply(did: int, stamp: int, sub: SubStatus | None = None) -> bytes:
-    """What a push-capable device answers to a probe (used by fakes and tests)."""
+    """Build a probe reply frame for ``did`` and ``stamp``."""
     head = header16(did, stamp)
     if sub is None:
-        return head + b"\xff" * 16
-    tail = (MSUB + _U32.pack(sub.update_ts) + PUB + bytes((sub.state,))
-            + bytes((WILDCARD if sub.wildcard else 0,)) + b"\x00" * 3)
+        return head + _FF16
+    tail = (
+        MSUB + _U32.pack(sub.update_ts) + PUB + bytes((sub.state,))
+        + bytes((WILDCARD if sub.wildcard else 0,)) + _ZERO3
+    )
     return head + tail
 
 
@@ -125,19 +132,6 @@ def is_uplink(msg: dict) -> bool:
     return isinstance(msg.get("method"), str) and "params" in msg
 
 
-def _strict_int(v: Any) -> int | None:
-    if isinstance(v, bool) or v is None:
-        return None
-    if isinstance(v, int):
-        return v
-    if isinstance(v, float):
-        return int(v) if v.is_integer() else None
-    try:
-        return int(v)
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
 def parse_uplink(did: str, msg: dict, kind: TransportKind) -> tuple[list[PropValue], list[Event]]:
     """Props and events carried by one uplink message from ``did``."""
     method, params = msg.get("method"), msg.get("params")
@@ -148,23 +142,20 @@ def parse_uplink(did: str, msg: dict, kind: TransportKind) -> tuple[list[PropVal
         for p in items:
             if not isinstance(p, dict) or "siid" not in p or "piid" not in p or "value" not in p:
                 continue
-            siid = _strict_int(p["siid"])
-            piid = _strict_int(p["piid"])
+            siid = coerce_int(p["siid"])
+            piid = coerce_int(p["piid"])
             if siid is None or piid is None:
                 continue
             raw_code = p.get("code")
-            p_code = _strict_int(raw_code) if raw_code is not None else 0
-            if p_code is None:
-                p_code = -1
+            p_code = coerce_int(raw_code, -1) if raw_code is not None else 0
             item_did = str(p.get("did") or did)
-            key = PropKey(item_did, siid, piid)
-            props.append(PropValue(key=key, value=p["value"], code=p_code, source=kind))
+            props.append(PropValue(key=PropKey(item_did, siid, piid), value=p["value"], code=p_code, source=kind))
     elif method in _EVENT_ALIASES:
         ev_obj = params[0] if isinstance(params, list) and len(params) == 1 else params
         if not isinstance(ev_obj, dict):
             return props, events
-        siid = _strict_int(ev_obj.get("siid"))
-        eiid = _strict_int(ev_obj.get("eiid"))
+        siid = coerce_int(ev_obj.get("siid"))
+        eiid = coerce_int(ev_obj.get("eiid"))
         if siid is None or eiid is None:
             return props, events
         ev_did = str(ev_obj.get("did") or did)
@@ -181,6 +172,17 @@ def next_keepalive(current: float) -> float:
 
 
 __all__ = [
-    "SubStatus", "ack", "build_probe", "build_probe_reply", "is_probe", "is_uplink",
-    "new_subscriber_id", "next_keepalive", "subscriber_id", "parse_sub_status", "parse_uplink", "sub_ok", "sub_params",
+    "SubStatus",
+    "ack",
+    "build_probe",
+    "build_probe_reply",
+    "is_probe",
+    "is_uplink",
+    "new_subscriber_id",
+    "next_keepalive",
+    "parse_sub_status",
+    "parse_uplink",
+    "sub_ok",
+    "sub_params",
+    "subscriber_id",
 ]

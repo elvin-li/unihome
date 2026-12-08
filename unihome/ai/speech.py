@@ -320,7 +320,7 @@ async def _post_speech(
 class SttClient:
     """OpenAI-compatible ``POST {base}/audio/transcriptions`` client."""
 
-    __slots__ = ("_session", "base_url", "_key", "model", "language", "prompt", "timeout")
+    __slots__ = ("_key", "_session", "base_url", "language", "model", "prompt", "timeout")
 
     def __init__(
         self,
@@ -394,15 +394,15 @@ class TtsClient:
     """OpenAI-compatible ``POST {base}/audio/speech`` client."""
 
     __slots__ = (
+        "_key",
         "_session",
         "base_url",
-        "_key",
         "model",
-        "voice",
         "response_format",
         "speed",
         "strip_emoji",
         "timeout",
+        "voice",
     )
 
     def __init__(
@@ -476,13 +476,13 @@ __all__ = [
     "MAX_STT_BYTES",
     "MAX_TTS_BYTES",
     "MAX_TTS_CHARS",
+    "TTS_FORMATS",
     "SpeechError",
     "SttClient",
     "SttConfig",
-    "TTS_FORMATS",
+    "TaskConfig",
     "TtsClient",
     "TtsConfig",
-    "TaskConfig",
     "parse_stt",
     "parse_task",
     "parse_tts",

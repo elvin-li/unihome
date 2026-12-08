@@ -5,6 +5,25 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.11] - 2026-12-09
+
+### Added
+- **5 New Native Pure-Python Local LAN Brands (14 `BUILTIN_PLATFORMS` total)**:
+  - **TP-Link Kasa & Tapo (`unihome/platforms/tplink/`)**: Added Kasa TCP/UDP `9999` XOR-`0xAB` protocol, Tapo KLAP v2 SHA-256 + AES-128-CBC local session client, energy meter (`emeter`), and smart plug/bulb controls.
+  - **Shelly Gen1 / Gen2 / Gen3 (`unihome/platforms/shelly/`)**: Added `_shelly._tcp.local.` mDNS discovery, Gen2/Gen3 JSON-RPC (`/rpc` with SHA-256 Digest auth), and Gen1 REST client.
+  - **Yeelight LAN (`unihome/platforms/yeelight/`)**: Added SSDP (`239.255.255.250:1982`) discovery, TCP `55443` JSON-RPC client, and live `props` push notifications.
+  - **WiZ Connected (`unihome/platforms/wiz/`)**: Added UDP `38899` local discovery/control (`getSystemConfig`, `getPilot`, `setPilot`), scenes, and color/CCT support.
+  - **Philips Hue Bridge (`unihome/platforms/hue/`)**: Added `_hue._tcp.local.` mDNS discovery, CLIP v2 & v1 client with CIE XY <-> RGB conversion, `/eventstream/clip/v2` SSE live push, and one-click `hue_pair` link-button UI pairing.
+- **Multi-Brand Passive BLE Sensors (`unihome/ble/passive.py`) & HA Entity Profiles**:
+  - Added pure-Python passive BLE decoders and automatic HA entity descriptions for **Qingping (`0xFDCD`)**, **ATC1441 & PVVX (`0x181A`)**, **SwitchBot (`0xFD3D` / manufacturer `0x0969` Meter / Pro CO2 / Contact / Motion / Water Leak / Bot)**, and **BTHome v1/v2**, plus ESPHome legacy msg 67 manufacturer data parsing and extended virtual BLE properties (`pressure`, `pm25`, `pm10`, `voltage`).
+- **SIG Mesh `Light HSL` Color Support (`esphome-xiaomi-mesh v0.11.0` parity)**:
+  - Added `SIG_MODEL_LIGHT_HSL_SERVER` (`0x1307`/`0x130A`/`0x130B`), `OP_LIGHT_HSL_GET/SET/SET_UNACK/STATUS` (`0x826D`/`0x8276`/`0x8277`/`0x8278`), 16-bit HSL <-> RGB conversion, `sig_hsl` group multicast, `rgb_light` quantization ACK tolerance, and `math.isfinite` float safety guards.
+
+### Performance & Refactoring
+- **20-Lane Codebase Optimization & Cross-Ecosystem Parity**:
+  - Consolidated shared LAN helpers (`unihome/platforms/_lan_common.py`) and transport state helpers (`unihome/transports/_common.py`), removed redundant/dead code, aligned present-tense documentation, and compacted the frontend core bundle (`52,314 B` gzip-9).
+  - Absorbed precompiled SIG Mesh/Noise structs (`2.43 us/pdu` `decrypt_network_pdu`), ZhongHong zero-copy `FrameReader.feed` (`zhonghong-local v0.1.10`), Haier uSS v2 codec/auth fast paths (`haier v1.4.2`), XiaomiHub link pre-allocated list decoding & `O_NOFOLLOW` atomic JSON I/O (`xiaomihub v0.4.4`), and AST-verified `if TYPE_CHECKING:` + indentation compaction in `build_release_zip.py` (`unihome.zip` `1.64 MB`).
+
 ## [0.2.10] - 2026-12-08
 
 ### Added

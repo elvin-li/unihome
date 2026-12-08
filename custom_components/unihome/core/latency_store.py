@@ -25,13 +25,12 @@ def _valid_ms(ms_val: Any) -> float | None:
     return ms
 
 
+_STALE_80_PREFIXES = ("gateway_root", "xiaomihub", "miio_lan", "central_mips")
+
+
 def _reject_stale_path_seed(sname: str, did: str, ms: float) -> bool:
-    return (
-        (sname.startswith("gateway_root") and ms >= 80.0)
-        or (sname.startswith("xiaomihub") and ms >= 80.0)
-        or (did.startswith("haier:") and ms >= 500.0)
-        or (sname.startswith("miio_lan") and ms >= 80.0)
-        or (sname.startswith("central_mips") and ms >= 80.0)
+    return (ms >= 80.0 and sname.startswith(_STALE_80_PREFIXES)) or (
+        ms >= 500.0 and did.startswith("haier:")
     )
 
 
@@ -61,11 +60,13 @@ def _apply_op_seeds(router: Any, op_seeds: Mapping[str, Mapping[str, Mapping[str
         n_samples = max(1, min(min_samples, 3))
         path_stats_map = getattr(router, "_path_stats", None)
         op_stats_map = getattr(router, "_op_stats", None)
+        has_op_map = isinstance(op_stats_map, Mapping)
+        has_path_map = isinstance(path_stats_map, Mapping)
         seeded = 0
         for did, by_path in op_seeds.items():
             for sname, by_op in by_path.items():
                 for op, ms in by_op.items():
-                    if isinstance(op_stats_map, Mapping):
+                    if has_op_map:
                         cur_op = op_stats_map.get((sname, did, op))
                         if cur_op is not None and getattr(cur_op, "samples", 0) > 0:
                             continue
@@ -73,7 +74,7 @@ def _apply_op_seeds(router: Any, op_seeds: Mapping[str, Mapping[str, Mapping[str
                     for _ in range(n_samples):
                         ops.add_latency(ms)
                     if op == "read":
-                        cur_p = path_stats_map.get((sname, did)) if isinstance(path_stats_map, Mapping) else None
+                        cur_p = path_stats_map.get((sname, did)) if has_path_map else None
                         if cur_p is None or getattr(cur_p, "samples", 0) == 0:
                             ps = stats_fn(sname, did)
                             for _ in range(n_samples):
@@ -93,6 +94,27 @@ def _apply_op_seeds(router: Any, op_seeds: Mapping[str, Mapping[str, Mapping[str
                     flat.setdefault(did, {})[sname] = val
         return int(seed_fn(flat)) if flat else 0
     return 0
+
+
+def _ingest_op_map(
+    op_filtered: dict[str, dict[str, dict[str, float]]],
+    did: str,
+    sname: str,
+    by_op: Mapping[Any, Any],
+) -> None:
+    by_did = op_filtered.get(did)
+    by_sn = by_did.get(sname) if by_did is not None else None
+    for op, op_ms_raw in by_op.items():
+        if not isinstance(op, str) or not op:
+            continue
+        ms = _valid_ms(op_ms_raw)
+        if ms is None or _reject_stale_path_seed(sname, did, ms):
+            continue
+        if by_did is None:
+            by_did = op_filtered[did] = {}
+        if by_sn is None:
+            by_sn = by_did[sname] = {}
+        by_sn[op] = ms
 
 
 async def async_load_seeds(
@@ -137,22 +159,19 @@ async def async_load_seeds(
         for did, by_path in seeds.items():
             if not isinstance(did, str) or not did or not isinstance(by_path, Mapping):
                 continue
+            flat_by_did = flat_filtered.get(did)
             for sname, val in by_path.items():
                 if not isinstance(sname, str) or not sname:
                     continue
                 if isinstance(val, Mapping):
-                    for op, op_ms_raw in val.items():
-                        if not isinstance(op, str) or not op:
-                            continue
-                        ms = _valid_ms(op_ms_raw)
-                        if ms is None or _reject_stale_path_seed(sname, did, ms):
-                            continue
-                        op_filtered.setdefault(did, {}).setdefault(sname, {})[op] = ms
+                    _ingest_op_map(op_filtered, did, sname, val)
                 else:
                     ms = _valid_ms(val)
                     if ms is None or _reject_stale_path_seed(sname, did, ms):
                         continue
-                    flat_filtered.setdefault(did, {})[sname] = ms
+                    if flat_by_did is None:
+                        flat_by_did = flat_filtered[did] = {}
+                    flat_by_did[sname] = ms
 
     raw_op_seeds = data.get("op_seeds")
     if isinstance(raw_op_seeds, Mapping):
@@ -162,13 +181,7 @@ async def async_load_seeds(
             for sname, by_op in by_path.items():
                 if not isinstance(sname, str) or not sname or not isinstance(by_op, Mapping):
                     continue
-                for op, op_ms_raw in by_op.items():
-                    if not isinstance(op, str) or not op:
-                        continue
-                    ms = _valid_ms(op_ms_raw)
-                    if ms is None or _reject_stale_path_seed(sname, did, ms):
-                        continue
-                    op_filtered.setdefault(did, {}).setdefault(sname, {})[op] = ms
+                _ingest_op_map(op_filtered, did, sname, by_op)
 
     if not flat_filtered and not op_filtered:
         return 0
@@ -206,7 +219,15 @@ def _export_router_op_seeds(router: Any) -> dict[str, dict[str, dict[str, float]
         p50 = ps.p50() if callable(getattr(ps, "p50", None)) else None
         ms = _valid_ms(p50)
         if ms is not None:
-            out.setdefault(str(did), {}).setdefault(str(sname), {})[str(op)] = max(0.01, round(ms, 2))
+            did_s = str(did)
+            sname_s = str(sname)
+            by_did = out.get(did_s)
+            if by_did is None:
+                by_did = out[did_s] = {}
+            by_sn = by_did.get(sname_s)
+            if by_sn is None:
+                by_sn = by_did[sname_s] = {}
+            by_sn[str(op)] = max(0.01, round(ms, 2))
     return out
 
 

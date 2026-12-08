@@ -56,6 +56,217 @@ def spec_prop(
     return doc
 
 
+def extract_spec_loader(providers: Any) -> Any:
+    """Return ``spec_loader`` from a provider object or mapping, or ``None``."""
+    if providers is None:
+        return None
+    loader = getattr(providers, "spec_loader", None)
+    if loader is None and isinstance(providers, Mapping):
+        loader = providers.get("spec_loader")
+    return loader
+
+
+def normalize_lan_platform_options(
+    options: Mapping[str, Any],
+    key: str,
+    normalize_entry: Callable[[Mapping[str, Any]], dict[str, Any] | None],
+) -> dict[str, Any] | None:
+    """Convert ``options[key]`` into ``platforms[key]`` options or ``None`` if disabled/empty."""
+    raw = options.get(key)
+    if not isinstance(raw, Mapping) or raw.get("enabled") is False:
+        return None
+    devices = raw.get("devices")
+    if isinstance(devices, list):
+        entries = [
+            norm
+            for item in devices
+            if isinstance(item, Mapping) and (norm := normalize_entry(item)) is not None
+        ]
+    else:
+        norm = normalize_entry(raw)
+        entries = [norm] if norm is not None else []
+    return {"enabled": True, "transports": {"lan": entries}} if entries else None
+
+
+def parse_prefixed_did(prefix: str, did: str) -> str | None:
+    """Return stripped identifier when *did* starts with *prefix* (e.g. ``'tplink:'``)."""
+    pfx = prefix if prefix.endswith(":") else f"{prefix}:"
+    if not did or not did.startswith(pfx):
+        return None
+    ident = did[len(pfx) :].strip()
+    return ident or None
+
+
+def light_spec_doc(
+    *,
+    urn: str,
+    vendor_tag: str,
+    description: str,
+    has_brightness: bool = True,
+    ct_range: tuple[int, int, int] | None = (2700, 6500, 1),
+    has_rgb: bool = False,
+    extra_light_props: Sequence[dict[str, Any]] = (),
+    extra_services: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Build a standard MIoT-shaped ``light`` SPEC_DOC for local LAN lamps and bulbs."""
+    light_props: list[dict[str, Any]] = [
+        spec_prop(1, "on", "00000006", "bool", RW, vendor_tag, description="Switch Status"),
+    ]
+    if has_brightness:
+        light_props.append(
+            spec_prop(
+                2,
+                "brightness",
+                "0000000D",
+                "uint8",
+                RW,
+                vendor_tag,
+                description="Brightness",
+                unit="percentage",
+                **{"value-range": [1, 100, 1]},
+            )
+        )
+    if ct_range is not None:
+        ct_min, ct_max, ct_step = ct_range
+        light_props.append(
+            spec_prop(
+                3,
+                "color-temperature",
+                "0000000F",
+                "uint32",
+                RW,
+                vendor_tag,
+                description="Color Temperature",
+                unit="kelvin",
+                **{"value-range": [ct_min, ct_max, ct_step]},
+            )
+        )
+    if has_rgb:
+        light_props.append(
+            spec_prop(
+                4,
+                "color",
+                "0000000E",
+                "uint32",
+                RW,
+                vendor_tag,
+                description="Color",
+                unit="rgb",
+                **{"value-range": [0, 0xFFFFFF, 1]},
+            )
+        )
+    light_props.extend(extra_light_props)
+    return {
+        "type": urn,
+        "description": description,
+        "services": [
+            {
+                "iid": 1,
+                "type": f"urn:miot-spec-v2:service:device-information:00007801:{vendor_tag}:1",
+                "description": "Device Information",
+                "properties": [],
+            },
+            {
+                "iid": 2,
+                "type": f"urn:miot-spec-v2:service:light:00007802:{vendor_tag}:1",
+                "description": "Light",
+                "properties": light_props,
+            },
+            *extra_services,
+        ],
+    }
+
+
+def plug_spec_doc(
+    *,
+    urn: str,
+    vendor_tag: str,
+    description: str,
+    has_power_meter: bool = True,
+    extra_switch_props: Sequence[dict[str, Any]] = (),
+    extra_services: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Build a standard MIoT-shaped ``outlet``/``switch`` SPEC_DOC with optional power meter."""
+    switch_props: list[dict[str, Any]] = [
+        spec_prop(1, "on", "00000006", "bool", RW, vendor_tag, description="Switch Status"),
+        *extra_switch_props,
+    ]
+    services: list[dict[str, Any]] = [
+        {
+            "iid": 1,
+            "type": f"urn:miot-spec-v2:service:device-information:00007801:{vendor_tag}:1",
+            "description": "Device Information",
+            "properties": [],
+        },
+        {
+            "iid": 2,
+            "type": f"urn:miot-spec-v2:service:switch:0000780C:{vendor_tag}:1",
+            "description": "Switch",
+            "properties": switch_props,
+        },
+    ]
+    if has_power_meter:
+        services.append(
+            {
+                "iid": 3,
+                "type": f"urn:miot-spec-v2:service:power-consumption:0000780E:{vendor_tag}:1",
+                "description": "Power Consumption",
+                "properties": [
+                    spec_prop(
+                        1,
+                        "power-consumption",
+                        "0000000A",
+                        "float",
+                        RO,
+                        vendor_tag,
+                        description="Power Consumption",
+                        unit="kWh",
+                        **{"value-range": [0.0, 100000.0, 0.001]},
+                    ),
+                    spec_prop(
+                        2,
+                        "electric-power",
+                        "00000066",
+                        "float",
+                        RO,
+                        vendor_tag,
+                        description="Electric Power",
+                        unit="watt",
+                        **{"value-range": [0.0, 10000.0, 0.1]},
+                    ),
+                    spec_prop(
+                        3,
+                        "voltage",
+                        "00000064",
+                        "float",
+                        RO,
+                        vendor_tag,
+                        description="Voltage",
+                        unit="volt",
+                        **{"value-range": [0.0, 500.0, 0.1]},
+                    ),
+                    spec_prop(
+                        4,
+                        "electric-current",
+                        "00000065",
+                        "float",
+                        RO,
+                        vendor_tag,
+                        description="Electric Current",
+                        unit="ampere",
+                        **{"value-range": [0.0, 100.0, 0.001]},
+                    ),
+                ],
+            }
+        )
+    services.extend(extra_services)
+    return {
+        "type": urn,
+        "description": description,
+        "services": services,
+    }
+
+
 def climate_spec_doc(
     *,
     urn: str,

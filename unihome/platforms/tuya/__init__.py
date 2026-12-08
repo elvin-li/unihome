@@ -7,6 +7,7 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
 from unihome.net.engine import make_lazy_getattr
+from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -180,9 +181,7 @@ class TuyaPlatform(Platform):
         from .protocol import TUYA_TCP_PORT
         from .transport import TuyaTransport
 
-        loader = getattr(providers, "spec_loader", None) if providers is not None else None
-        if loader is None and isinstance(providers, Mapping):
-            loader = providers.get("spec_loader")
+        loader = extract_spec_loader(providers)
 
         cfg = TuyaDeviceConfig(
             host=str(opts["host"]).strip(),
@@ -231,26 +230,7 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     """Convert ``options["tuya"]`` into a ``platforms["tuya"]`` entry or ``None``."""
-    ty = options.get("tuya") if isinstance(options.get("tuya"), Mapping) else {}
-    if not ty or ty.get("enabled") is False:
-        return None
-
-    devs: list[dict[str, Any]] = []
-    raw_devs = ty.get("devices")
-    if isinstance(raw_devs, list):
-        for item in raw_devs:
-            if isinstance(item, Mapping):
-                norm = _normalize_device_entry(item)
-                if norm is not None:
-                    devs.append(norm)
-    elif ty.get("host"):
-        norm = _normalize_device_entry(ty)
-        if norm is not None:
-            devs.append(norm)
-
-    if not devs:
-        return None
-    return {"enabled": True, "transports": {"lan": devs}}
+    return normalize_lan_platform_options(options, "tuya", _normalize_device_entry)
 
 
 _lazy_getattr = make_lazy_getattr(__name__, globals(), _EXPORTS)

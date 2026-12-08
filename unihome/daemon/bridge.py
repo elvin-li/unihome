@@ -22,13 +22,17 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
-from unihome.core.customizes.converters import scale as _scale, vacuum_state_from_text
+from unihome.core.customizes.converters import (
+    hvac_mode_from_text,
+    scale as _scale,
+    vacuum_state_from_text,
+)
 from unihome.core.entities import EntityDesc
 from unihome.core.spec import DeviceSpec
 from unihome.core.types import (
@@ -39,7 +43,7 @@ from unihome.core.types import (
     TransportKind,
     is_write_ok,
 )
-from unihome.net.jsonwire import dumps_compact
+from unihome.net.jsonwire import dumps_bytes, dumps_compact
 
 from .config import Config, DeviceOverride
 from .entities import (
@@ -51,6 +55,7 @@ from .entities import (
     decode_int,
     encode_plain,
     encode_state,
+    lookup_option as _lookup_option,
     norm_object_id as _norm_obj_id,
     opt_key as _opt_key,
 )
@@ -81,21 +86,6 @@ def safe_id(did: str) -> str:
 
 def _num_json(v: float | int) -> int | float:
     return int(v) if isinstance(v, float) and v.is_integer() else v
-
-
-def _lookup_option(options: Mapping[Any, str], raw: Any) -> str | None:
-    if raw is None or not options:
-        return None
-    if raw in options and not isinstance(raw, bool):
-        return options[raw]
-    for k, v in options.items():
-        if type(k) is type(raw) and k == raw:
-            return v
-    key = _opt_key(raw)
-    if key in options and not (isinstance(raw, bool) and isinstance(key, int)):
-        return options[key]
-    s = str(raw)
-    return options.get(s)
 
 
 def _match_option_value(options: Mapping[Any, str], text: str) -> Any:
@@ -143,14 +133,6 @@ def _is_false_value(val: Any, off_value: Any) -> bool:
             return val is off_value
         return val == 0 and off_value is False
     return val == off_value
-
-
-def _encode_main_state(spec: EntitySpec, value: Any) -> str:
-    if spec.component == "sensor" and spec.options:
-        found = _lookup_option(spec.options, value)
-        if found is not None:
-            return found
-    return encode_state(spec, value)
 
 
 @dataclass(slots=True)
@@ -216,8 +198,6 @@ def _to_hvac_mode(label: str) -> str | None:
     low = label.strip().lower()
     if low in _HA_HVAC_MODES:
         return low
-    from unihome.core.customizes.converters import hvac_mode_from_text
-
     return hvac_mode_from_text(label)
 
 
@@ -662,12 +642,39 @@ class _Route:
 
 class MqttBridge:
     __slots__ = (
-        "cfg", "bus", "hub", "mqtt", "metrics", "_base", "_prefix", "status_topic",
-        "_tdid", "_specs", "_devices", "_cmd_routes", "_state_routes", "_rich_keys",
-        "_did_state_keys", "_did_cmd_topics", "_synced_sig",
-        "_prop_cache", "_avail_src", "_last", "_disc", "_unsubs", "_sync_task",
-        "_sync_lock", "_bg", "_cmd_queues", "_cmd_workers", "_sem", "_started",
-        "_pending", "_flusher", "_state_lock", "_drop_warn_at",
+        "_avail_src",
+        "_base",
+        "_bg",
+        "_cmd_queues",
+        "_cmd_routes",
+        "_cmd_workers",
+        "_devices",
+        "_did_cmd_topics",
+        "_did_state_keys",
+        "_disc",
+        "_drop_warn_at",
+        "_flusher",
+        "_last",
+        "_pending",
+        "_prefix",
+        "_prop_cache",
+        "_rich_keys",
+        "_sem",
+        "_specs",
+        "_started",
+        "_state_lock",
+        "_state_routes",
+        "_sync_lock",
+        "_sync_task",
+        "_synced_sig",
+        "_tdid",
+        "_unsubs",
+        "bus",
+        "cfg",
+        "hub",
+        "metrics",
+        "mqtt",
+        "status_topic",
     )
 
     def __init__(self, cfg: Config, bus: EventBus, hub: HubLike, mqtt: MqttClient | None = None,
@@ -895,7 +902,7 @@ class MqttBridge:
                 self._specs[did] = specs
                 self._index(did, specs)
                 await self._publish_device(did, dev, specs)
-                # Refresh spec pointer after _resolve_entities in case entities() triggered ensure_spec.
+                # Refresh spec reference after _resolve_entities in case entities() loads the spec.
                 self._synced_sig[did] = self._dev_sync_sig(dev, ov, self._spec_for(did))
                 if new or force_refresh:
                     fresh.append(did)
@@ -989,9 +996,9 @@ class MqttBridge:
             self._disc.pop(topic, None)
         if did in self._tdid:
             await self.mqtt.publish(self._t(did, "availability"), b"", retain=True)
+        for k in self._did_state_keys.get(did, ()):
+            self._prop_cache.pop(k, None)
         self._clear_routes(did)
-        for k in [k for k in self._prop_cache if k[0] == did]:
-            del self._prop_cache[k]
         prefix = f"{self._base}/{self._tdid[did]}/" if did in self._tdid else None
         if prefix:
             for t in [t for t in self._last if t.startswith(prefix)]:
@@ -1012,7 +1019,7 @@ class MqttBridge:
     def _disc_topic(self, did: str, spec: EntitySpec | _RichEntity) -> str:
         return f"{self._prefix}/{spec.component}/{self.cfg.node_id}_{self._tdid[did]}/{spec.object_id}/config"
 
-    def discovery_payload(self, dev: DeviceInfo, spec: EntitySpec | _RichEntity) -> dict[str, Any]:
+    def _discovery_device_meta(self, dev: DeviceInfo) -> dict[str, Any]:
         did = dev.did
         ov = self.cfg.devices.get(did)
         dev_name = (ov.name if ov and ov.name else dev.name) or dev.model or did
@@ -1026,80 +1033,112 @@ class MqttBridge:
             device["suggested_area"] = ov.room
         if dev.parent_did and dev.parent_did in self._tdid:
             device["via_device"] = f"unihome_{dev.parent_did}"
+        return device
 
-        def t(*p: str) -> str:
-            return self._t(did, spec.object_id, *p)
+    def _build_discovery_payload(
+        self,
+        spec: EntitySpec | _RichEntity,
+        *,
+        tdid: str,
+        dev_base: str,
+        device: dict[str, Any],
+        availability: list[dict[str, str]],
+        origin: dict[str, str],
+    ) -> dict[str, Any]:
+        ent_base = f"{dev_base}/{spec.object_id}"
         pl: dict[str, Any] = {
             "name": spec.name or spec.object_id.replace("_", " ").title(),
-            "unique_id": f"{self.cfg.node_id}_{self._tdid[did]}_{spec.object_id}",
-            "object_id": f"{self._tdid[did]}_{spec.object_id}",
+            "unique_id": f"{self.cfg.node_id}_{tdid}_{spec.object_id}",
+            "object_id": f"{tdid}_{spec.object_id}",
             "has_entity_name": True,
             "device": device,
-            "origin": {"name": "UniHome"},
-            "availability": [{"topic": self.status_topic}, {"topic": self._t(did, "availability")}],
+            "origin": origin,
+            "availability": availability,
             "availability_mode": "all",
         }
-        for key, val in (("device_class", spec.device_class), ("icon", spec.icon),
-                         ("entity_category", spec.entity_category)):
-            if val:
-                pl[key] = val
+        if spec.device_class:
+            pl["device_class"] = spec.device_class
+        if spec.icon:
+            pl["icon"] = spec.icon
+        if spec.entity_category:
+            pl["entity_category"] = spec.entity_category
         if isinstance(spec, _RichEntity):
             if spec.disabled:
                 pl["enabled_by_default"] = False
-            self._populate_rich_discovery(pl, spec, t)
+            self._populate_rich_discovery(pl, spec, ent_base)
             return pl
         c = spec.component
         if c == "button":
-            pl.update(command_topic=t("press"), payload_press="PRESS")
+            pl["command_topic"] = f"{ent_base}/press"
+            pl["payload_press"] = "PRESS"
             return pl
-        pl["state_topic"] = t("state")
+        pl["state_topic"] = f"{ent_base}/state"
         if c in ("sensor", "number") and spec.unit:
             pl["unit_of_measurement"] = spec.unit
         if c == "sensor" and spec.state_class:
             pl["state_class"] = spec.state_class
         if c in ("switch", "binary_sensor", "light"):
-            pl.update(payload_on="ON", payload_off="OFF")
+            pl["payload_on"] = "ON"
+            pl["payload_off"] = "OFF"
             if c == "switch":
-                pl.update(state_on="ON", state_off="OFF")
+                pl["state_on"] = "ON"
+                pl["state_off"] = "OFF"
         if c in ("switch", "light", "number", "select"):
-            pl["command_topic"] = t("set")
+            pl["command_topic"] = f"{ent_base}/set"
         if c == "number":
-            pl.update(mode="auto")
-            for k, v in (("min", spec.min), ("max", spec.max), ("step", spec.step)):
-                if v is not None:
-                    pl[k] = v
-        if c == "select":
+            pl["mode"] = "auto"
+            if spec.min is not None:
+                pl["min"] = spec.min
+            if spec.max is not None:
+                pl["max"] = spec.max
+            if spec.step is not None:
+                pl["step"] = spec.step
+        elif c == "select":
             pl["options"] = list(spec.options.values())
-        if c == "light":
+        elif c == "light":
             modes = ["onoff"]
-            if spec.bright_key(did):
+            if spec.bright_siid is not None and spec.bright_piid is not None:
                 modes = ["brightness"]
-                pl.update(brightness_state_topic=t("brightness"), brightness_command_topic=t("brightness/set"),
-                          brightness_scale=spec.bright_max)
-            if spec.ct_key(did):
+                pl["brightness_state_topic"] = f"{ent_base}/brightness"
+                pl["brightness_command_topic"] = f"{ent_base}/brightness/set"
+                pl["brightness_scale"] = spec.bright_max
+            if spec.ct_siid is not None and spec.ct_piid is not None:
                 modes = ["color_temp"]
-                pl.update(color_temp_state_topic=t("color_temp"), color_temp_command_topic=t("color_temp/set"),
-                          color_temp_kelvin=True, min_kelvin=spec.ct_min, max_kelvin=spec.ct_max)
+                pl["color_temp_state_topic"] = f"{ent_base}/color_temp"
+                pl["color_temp_command_topic"] = f"{ent_base}/color_temp/set"
+                pl["color_temp_kelvin"] = True
+                pl["min_kelvin"] = spec.ct_min
+                pl["max_kelvin"] = spec.ct_max
             pl["supported_color_modes"] = modes
         return pl
 
+    def discovery_payload(self, dev: DeviceInfo, spec: EntitySpec | _RichEntity) -> dict[str, Any]:
+        tdid = self._tdid[dev.did]
+        dev_base = f"{self._base}/{tdid}"
+        return self._build_discovery_payload(
+            spec,
+            tdid=tdid,
+            dev_base=dev_base,
+            device=self._discovery_device_meta(dev),
+            availability=[{"topic": self.status_topic}, {"topic": f"{dev_base}/availability"}],
+            origin={"name": "UniHome"},
+        )
+
     def _populate_rich_discovery(
-        self, pl: dict[str, Any], spec: _RichEntity, t: Callable[..., str]
+        self, pl: dict[str, Any], spec: _RichEntity, ent_base: str
     ) -> None:
         c = spec.component
         if c == "climate":
-            pl.update(
-                modes=list(spec.hvac_modes),
-                mode_state_topic=t("mode"),
-                mode_command_topic=t("mode/set"),
-            )
+            pl["modes"] = list(spec.hvac_modes)
+            pl["mode_state_topic"] = f"{ent_base}/mode"
+            pl["mode_command_topic"] = f"{ent_base}/mode/set"
             if "on" in spec.props:
-                pl.update(power_command_topic=t("power/set"), payload_on="ON", payload_off="OFF")
+                pl["power_command_topic"] = f"{ent_base}/power/set"
+                pl["payload_on"] = "ON"
+                pl["payload_off"] = "OFF"
             if "target_temperature" in spec.props:
-                pl.update(
-                    temperature_state_topic=t("temperature"),
-                    temperature_command_topic=t("temperature/set"),
-                )
+                pl["temperature_state_topic"] = f"{ent_base}/temperature"
+                pl["temperature_command_topic"] = f"{ent_base}/temperature/set"
                 if spec.temp_range is not None:
                     lo, hi, step = spec.temp_range
                     pl["min_temp"] = _num_json(lo)
@@ -1109,66 +1148,54 @@ class MqttBridge:
                 if spec.unit:
                     pl["temperature_unit"] = "F" if spec.unit in ("°F", "F", "fahrenheit") else "C"
             if "current_temperature" in spec.props:
-                pl["current_temperature_topic"] = t("current_temperature")
+                pl["current_temperature_topic"] = f"{ent_base}/current_temperature"
             if "current_humidity" in spec.props:
-                pl["current_humidity_topic"] = t("current_humidity")
+                pl["current_humidity_topic"] = f"{ent_base}/current_humidity"
             if "fan_level" in spec.props and spec.fan_options:
-                pl.update(
-                    fan_mode_state_topic=t("fan_mode"),
-                    fan_mode_command_topic=t("fan_mode/set"),
-                    fan_modes=list(spec.fan_options.values()),
-                )
+                pl["fan_mode_state_topic"] = f"{ent_base}/fan_mode"
+                pl["fan_mode_command_topic"] = f"{ent_base}/fan_mode/set"
+                pl["fan_modes"] = list(spec.fan_options.values())
             if "swing" in spec.props:
-                pl.update(
-                    swing_mode_state_topic=t("swing_mode"),
-                    swing_mode_command_topic=t("swing_mode/set"),
-                    swing_modes=list(spec.swing_options.values()) if spec.swing_options else ["on", "off"],
-                )
+                pl["swing_mode_state_topic"] = f"{ent_base}/swing_mode"
+                pl["swing_mode_command_topic"] = f"{ent_base}/swing_mode/set"
+                pl["swing_modes"] = list(spec.swing_options.values()) if spec.swing_options else ["on", "off"]
         elif c == "fan":
-            pl.update(
-                state_topic=t("state"),
-                command_topic=t("set"),
-                payload_on="ON",
-                payload_off="OFF",
-                state_on="ON",
-                state_off="OFF",
-            )
+            pl["state_topic"] = f"{ent_base}/state"
+            pl["command_topic"] = f"{ent_base}/set"
+            pl["payload_on"] = "ON"
+            pl["payload_off"] = "OFF"
+            pl["state_on"] = "ON"
+            pl["state_off"] = "OFF"
             if "speed" in spec.props or ("fan_level" in spec.props and spec.fan_levels):
-                pl.update(
-                    percentage_state_topic=t("percentage"),
-                    percentage_command_topic=t("percentage/set"),
-                )
+                pl["percentage_state_topic"] = f"{ent_base}/percentage"
+                pl["percentage_command_topic"] = f"{ent_base}/percentage/set"
             if "swing" in spec.props:
-                pl.update(
-                    oscillation_state_topic=t("oscillation"),
-                    oscillation_command_topic=t("oscillation/set"),
-                    payload_oscillation_on="ON",
-                    payload_oscillation_off="OFF",
-                )
+                pl["oscillation_state_topic"] = f"{ent_base}/oscillation"
+                pl["oscillation_command_topic"] = f"{ent_base}/oscillation/set"
+                pl["payload_oscillation_on"] = "ON"
+                pl["payload_oscillation_off"] = "OFF"
             if spec.preset_role and spec.preset_options:
-                pl.update(
-                    preset_mode_state_topic=t("preset_mode"),
-                    preset_mode_command_topic=t("preset_mode/set"),
-                    preset_modes=list(spec.preset_options.values()),
-                )
+                pl["preset_mode_state_topic"] = f"{ent_base}/preset_mode"
+                pl["preset_mode_command_topic"] = f"{ent_base}/preset_mode/set"
+                pl["preset_modes"] = list(spec.preset_options.values())
         elif c == "cover":
-            pl.update(
-                state_topic=t("state"),
-                command_topic=t("set"),
-                payload_open="OPEN",
-                payload_close="CLOSE",
-                state_open="open",
-                state_opening="opening",
-                state_closed="closed",
-                state_closing="closing",
-                state_stopped="stopped",
-            )
+            pl["state_topic"] = f"{ent_base}/state"
+            pl["command_topic"] = f"{ent_base}/set"
+            pl["payload_open"] = "OPEN"
+            pl["payload_close"] = "CLOSE"
+            pl["state_open"] = "open"
+            pl["state_opening"] = "opening"
+            pl["state_closed"] = "closed"
+            pl["state_closing"] = "closing"
+            pl["state_stopped"] = "stopped"
             if "stop" in spec.motor_values:
                 pl["payload_stop"] = "STOP"
             if "position" in spec.props or "target_position" in spec.props:
-                pl.update(position_topic=t("position"), position_open=100, position_closed=0)
+                pl["position_topic"] = f"{ent_base}/position"
+                pl["position_open"] = 100
+                pl["position_closed"] = 0
             if "target_position" in spec.props:
-                pl["set_position_topic"] = t("position/set")
+                pl["set_position_topic"] = f"{ent_base}/position/set"
         elif c == "vacuum":
             features: list[str] = []
             for cmd in _VACUUM_COMMANDS:
@@ -1181,33 +1208,42 @@ class MqttBridge:
                 features.append("battery")
             if "fan_level" in spec.props and spec.fan_options:
                 features.append("fan_speed")
-                pl.update(
-                    fan_speed_list=list(spec.fan_options.values()),
-                    set_fan_speed_topic=t("fan_speed/set"),
-                )
-            pl.update(
-                state_topic=t("state"),
-                command_topic=t("set"),
-                supported_features=features,
-            )
+                pl["fan_speed_list"] = list(spec.fan_options.values())
+                pl["set_fan_speed_topic"] = f"{ent_base}/fan_speed/set"
+            pl["state_topic"] = f"{ent_base}/state"
+            pl["command_topic"] = f"{ent_base}/set"
+            pl["supported_features"] = features
 
     async def _publish_device(self, did: str, dev: DeviceInfo, specs: list[EntitySpec | _RichEntity]) -> None:
-        items: list[tuple[str, str]] = []
+        tdid = self._tdid[did]
+        dev_base = f"{self._base}/{tdid}"
+        node_tdid = f"{self.cfg.node_id}_{tdid}"
+        device = self._discovery_device_meta(dev)
+        availability = [{"topic": self.status_topic}, {"topic": f"{dev_base}/availability"}]
+        origin = {"name": "UniHome"}
+        items: list[tuple[str, bytes]] = []
         digests: list[tuple[str, bytes]] = []
         for spec in specs:
-            topic = self._disc_topic(did, spec)
-            body = dumps_compact(self.discovery_payload(dev, spec), sort_keys=True)
-            digest = hashlib.blake2b(body.encode("utf-8"), digest_size=16).digest()
+            topic = f"{self._prefix}/{spec.component}/{node_tdid}/{spec.object_id}/config"
+            pl = self._build_discovery_payload(
+                spec,
+                tdid=tdid,
+                dev_base=dev_base,
+                device=device,
+                availability=availability,
+                origin=origin,
+            )
+            body = dumps_bytes(pl, sort_keys=True)
+            digest = hashlib.blake2b(body, digest_size=16).digest()
             if self._disc.get(topic) != digest:
                 items.append((topic, body))
                 digests.append((topic, digest))
         if items:
             if len(items) > 1 and getattr(self.mqtt, "publish_many", None) is not None:
                 if await self.mqtt.publish_many(items, retain=True):
-                    for topic, digest in digests:
-                        self._disc[topic] = digest
+                    self._disc.update(digests)
             else:
-                for (topic, body), (_t, digest) in zip(items, digests):
+                for (topic, body), (_t, digest) in zip(items, digests, strict=True):
                     if await self.mqtt.publish(topic, body, retain=True):
                         self._disc[topic] = digest
         await self._publish_avail(did)
@@ -1281,16 +1317,16 @@ class MqttBridge:
         routes = self._state_routes.get(k3)
         if not routes:
             return
-        if self._rich_keys and k3 in self._rich_keys:
+        if k3 in self._rich_keys:
             self._prop_cache[k3] = pv.value
         try:
             for spec, role, topic in routes:
                 if type(spec) is _RichEntity:
-                    for rich_topic, payload in self._rich_updates(key.did, spec, role):
+                    for rich_topic, payload in self._rich_updates(key.did, spec, role, base=topic):
                         self._queue_state(rich_topic, payload)
                     continue
                 if role == "main":
-                    self._queue_state(topic, _encode_main_state(spec, pv.value))
+                    self._queue_state(topic, encode_state(spec, pv.value))
                 else:
                     self._queue_state(topic, encode_plain(pv.value))
         except Exception:
@@ -1378,7 +1414,18 @@ class MqttBridge:
         return None
 
     def _vacuum_state_json(self, did: str, spec: _RichEntity) -> str | None:
+        # Insert keys in sorted order so dumps_compact matches sort_keys=True directly.
         payload: dict[str, Any] = {}
+        if "battery" in spec.props:
+            bat = self._prop_val(did, spec, "battery")
+            if bat is not None:
+                payload["battery_level"] = bat
+        if "fan_level" in spec.props and spec.fan_options:
+            fl_val = self._prop_val(did, spec, "fan_level")
+            if fl_val is not None:
+                label = _lookup_option(spec.fan_options, fl_val)
+                if label is not None:
+                    payload["fan_speed"] = label
         st_val = self._prop_val(did, spec, "status")
         if st_val is not None:
             desc = _lookup_option(spec.status_options, st_val)
@@ -1389,20 +1436,13 @@ class MqttBridge:
                 st = low if low in _VACUUM_STATES else vacuum_state_from_text(desc)
                 if st:
                     payload["state"] = st
-        if "fan_level" in spec.props and spec.fan_options:
-            fl_val = self._prop_val(did, spec, "fan_level")
-            if fl_val is not None:
-                label = _lookup_option(spec.fan_options, fl_val)
-                if label is not None:
-                    payload["fan_speed"] = label
-        if "battery" in spec.props:
-            bat = self._prop_val(did, spec, "battery")
-            if bat is not None:
-                payload["battery_level"] = bat
-        return dumps_compact(payload, sort_keys=True) if payload else None
+        return dumps_compact(payload) if payload else None
 
-    def _rich_updates(self, did: str, spec: _RichEntity, role: str) -> list[tuple[str, str]]:
-        base = self._t(did, spec.object_id)
+    def _rich_updates(
+        self, did: str, spec: _RichEntity, role: str, *, base: str | None = None
+    ) -> list[tuple[str, str]]:
+        if base is None:
+            base = self._t(did, spec.object_id)
         c = spec.component
         out: list[tuple[str, str]] = []
         if c == "climate":
@@ -1502,7 +1542,7 @@ class MqttBridge:
                     ok = await self._publish_batch(items)
             finally:
                 if not ok:
-                    for (topic, payload), old in zip(items, prev):
+                    for (topic, payload), old in zip(items, prev, strict=True):
                         if self._last.get(topic) == payload:
                             if old is None:
                                 self._last.pop(topic, None)
@@ -1510,8 +1550,8 @@ class MqttBridge:
                                 self._last[topic] = old
                             self._pending.setdefault(topic, payload)
             if not ok:
-                # disconnected: unsent topics are restored into _pending unless a newer
-                # value arrived while in flight; they go out on the next flush/reconnect
+                # Disconnected: restore unsent topics into _pending unless a newer
+                # value arrives while in flight; they flush on the next run or reconnect.
                 return
             self.metrics.inc("unihome_state_publishes_total", by=len(items))
             await asyncio.sleep(0)
@@ -1527,10 +1567,9 @@ class MqttBridge:
 
     async def _refresh(self, dids: list[str]) -> None:
         async def one(did: str) -> None:
-            keys: list[PropKey] = []
-            for s in self._specs.get(did, []):
-                keys += s.watched_keys(did)
-            keys = list(dict.fromkeys(keys))
+            keys = list(dict.fromkeys(
+                k for s in self._specs.get(did, ()) for k in s.watched_keys(did)
+            ))
             async with self._sem:
                 for i in range(0, len(keys), BATCH):
                     try:
@@ -1651,10 +1690,10 @@ class MqttBridge:
         assert key is not None
         if not await self._write_props([(key, value)]):
             return
-        # echo immediately; a later push from the device overwrites it
+        # Echo immediately; a later push from the device overwrites it.
         base = self._t(did, spec.object_id)
         if route.role == "main":
-            await self._pub_state(f"{base}/state", _encode_main_state(spec, value))
+            await self._pub_state(f"{base}/state", encode_state(spec, value))
         else:
             await self._pub_state(f"{base}/{route.role}", encode_plain(value))
 
@@ -1670,9 +1709,10 @@ class MqttBridge:
             await self._exec_vacuum(did, spec, role, text)
 
     async def _echo_rich(self, did: str, spec: _RichEntity, roles: Iterable[str]) -> None:
+        base = self._t(did, spec.object_id)
         seen: set[str] = set()
         for r in roles:
-            for topic, payload in self._rich_updates(did, spec, r):
+            for topic, payload in self._rich_updates(did, spec, r, base=base):
                 if topic not in seen:
                     seen.add(topic)
                     await self._pub_state(topic, payload)
@@ -1724,7 +1764,7 @@ class MqttBridge:
                 lo, hi, _step = spec.temp_range
                 if num < lo or num > hi:
                     raise EntityError(f"temperature {raw_text} outside {lo}..{hi}")
-            val: Any = int(round(num)) if spec.temp_is_int else (int(num) if num.is_integer() else num)
+            val: Any = round(num) if spec.temp_is_int else (int(num) if num.is_integer() else num)
             tkey = spec.prop_key(did, "target_temperature")
             assert tkey is not None
             writes.append((tkey, val))
@@ -1757,17 +1797,14 @@ class MqttBridge:
             pct = decode_int(text, 0, 100)
             on_key = spec.prop_key(did, "on")
             assert on_key is not None
-            if pct == 0:
-                writes.append((on_key, spec.off_value))
-                echo_roles.append("on")
-            else:
-                writes.append((on_key, spec.on_value))
-                echo_roles.append("on")
+            writes.append((on_key, spec.off_value if pct == 0 else spec.on_value))
+            echo_roles.append("on")
+            if pct > 0:
                 if "speed" in spec.props and spec.speed_range is not None:
                     lo, hi, step = spec.speed_range
                     steps = max(1.0, (hi - lo) / step + 1.0)
                     raw = min(hi, max(lo, lo + (math.ceil(pct / 100.0 * steps) - 1) * step))
-                    raw_val: Any = int(round(raw)) if float(step).is_integer() and float(lo).is_integer() else round(raw, 2)
+                    raw_val: Any = round(raw) if float(step).is_integer() and float(lo).is_integer() else round(raw, 2)
                     skey = spec.prop_key(did, "speed")
                     assert skey is not None
                     writes.append((skey, raw_val))
@@ -1817,7 +1854,7 @@ class MqttBridge:
         else:
             pct = decode_int(text, 0, 100)
         eff_pct = (100 - pct) if spec.position_reverse else pct
-        raw = int(round(_scale(float(eff_pct), (0.0, 100.0), spec.target_pos_range)))
+        raw = round(_scale(float(eff_pct), (0.0, 100.0), spec.target_pos_range))
         tkey = spec.prop_key(did, "target_position")
         assert tkey is not None
         if await self._write_props([(tkey, raw)]):

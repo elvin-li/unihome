@@ -1,11 +1,12 @@
 """Entity description used for Home Assistant MQTT discovery.
 
-The core lane owns the MIoT-spec to entity mapping. The daemon only needs a small
-neutral description; ``coerce_entity`` accepts an :class:`EntitySpec`, or a plain
-``dict`` with the same field names, so core can return either.
+``unihome.core.entities`` handles the MIoT-spec to entity mapping; the daemon uses
+this neutral description, and ``coerce_entity`` accepts either an :class:`EntitySpec`
+or a plain ``dict`` with matching field names.
 """
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -81,11 +82,11 @@ class EntitySpec:
         return [k for k in keys if k is not None]
 
 
-_FIELDS = {f for f in EntitySpec.__dataclass_fields__}
+_FIELDS = frozenset(EntitySpec.__dataclass_fields__)
 
 
 def coerce_entity(obj: Any) -> EntitySpec:
-    """Accept an EntitySpec or a mapping of its fields; validate."""
+    """Accept an EntitySpec or a mapping of its fields and validate it."""
     if isinstance(obj, EntitySpec):
         spec = obj
     elif isinstance(obj, Mapping):
@@ -93,8 +94,10 @@ def coerce_entity(obj: Any) -> EntitySpec:
         if unknown:
             raise EntityError(f"unknown entity field(s): {', '.join(sorted(map(str, unknown)))}")
         data = dict(obj)
-        if "options" in data and data["options"] is not None:
-            data["options"] = {_opt_key(k): str(v) for k, v in dict(data["options"]).items()}
+        opts_raw = data.get("options")
+        if opts_raw is not None:
+            items = opts_raw.items() if isinstance(opts_raw, Mapping) else dict(opts_raw).items()
+            data["options"] = {opt_key(k): str(v) for k, v in items}
         if "action_params" in data:
             data["action_params"] = tuple(data["action_params"] or ())
         try:
@@ -132,25 +135,53 @@ def opt_key(k: Any) -> Any:
     return k
 
 
-_opt_key = opt_key
+def lookup_option(options: Mapping[Any, str], raw: Any) -> str | None:
+    """Resolve a raw device value against an option mapping, avoiding bool/int collisions."""
+    if raw is None or not options:
+        return None
+    if not isinstance(raw, bool):
+        val = options.get(raw)
+        if val is not None:
+            return val
+    for k, v in options.items():
+        if type(k) is type(raw) and k == raw:
+            return v
+    if isinstance(raw, str):
+        key = opt_key(raw)
+        if key is not raw:
+            val = options.get(key)
+            if val is not None:
+                return val
+    elif not isinstance(raw, bool):
+        return options.get(str(raw))
+    return None
 
 
 # ---- payload conversion ---------------------------------------------------
 
 def encode_state(spec: EntitySpec, value: Any) -> str:
-    """Device value -> MQTT payload text for the main state topic."""
+    """Encode a device property value into MQTT state payload text."""
     if spec.component in ("switch", "light", "binary_sensor"):
         return "ON" if _is_on(spec, value) else "OFF"
     if spec.component == "select":
-        return spec.options.get(value, spec.options.get(_opt_key(value), str(value)))
+        found = lookup_option(spec.options, value)
+        return str(value) if found is None else found
+    if spec.component == "sensor" and spec.options:
+        found = lookup_option(spec.options, value)
+        if found is not None:
+            return found
     return encode_plain(value)
 
 
 def encode_plain(value: Any) -> str:
+    if type(value) is str:
+        return value
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else str(value)
     if isinstance(value, (dict, list, tuple)):
         return dumps_compact(value)
     return str(value)
@@ -179,7 +210,7 @@ def decode_command(spec: EntitySpec, payload: str) -> Any:
             num = float(text)
         except ValueError:
             raise EntityError(f"bad number {text!r}") from None
-        if num != num or num in (float("inf"), float("-inf")):
+        if not math.isfinite(num):
             raise EntityError("number is not finite")
         if spec.min is not None and num < spec.min or spec.max is not None and num > spec.max:
             raise EntityError(f"number {text} outside {spec.min}..{spec.max}")

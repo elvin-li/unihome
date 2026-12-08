@@ -2,8 +2,7 @@
 
     python scripts/loadrun.py --spinners 6 --runs 20 -- .venv/bin/python -m pytest -q -p no:cacheprovider tests/x.py::t
 
-Used to prove that timing-sensitive tests do not flake on a loaded box. Spinners are plain
-child processes, capped at 6, and a wall-clock budget (default 600 s) stops the whole run.
+Runs timing-sensitive tests concurrently with CPU spinner load. Spinners are plain child processes, capped at 6, and a wall-clock budget (default 600 s) stops the whole run.
 Prints one line per run and a summary; exit code 1 if any run failed.
 """
 from __future__ import annotations

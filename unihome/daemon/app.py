@@ -19,34 +19,22 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-_LAZY_IMPORTS = {
-    "MqttBridge": (".bridge", "MqttBridge"),
-    "HttpApi": (".http_api", "HttpApi"),
-    "MqttClient": (".mqtt", "MqttClient"),
-}
-
-
 def __getattr__(name: str) -> Any:
-    spec = _LAZY_IMPORTS.get(name)
-    if spec is not None:
-        mod_name, attr = spec
-        if mod_name == ".bridge":
-            from . import bridge as mod
-        elif mod_name == ".http_api":
-            from . import http_api as mod
-        else:
-            from . import mqtt as mod
-        val = getattr(mod, attr)
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if name == "MqttBridge":
+        from .bridge import MqttBridge as val
+    elif name == "HttpApi":
+        from .http_api import HttpApi as val
+    elif name == "MqttClient":
+        from .mqtt import MqttClient as val
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = val
+    return val
 
 
 def _resolve_lazy(name: str) -> Any:
     val = globals().get(name)
-    if val is not None:
-        return val
-    return __getattr__(name)
+    return val if val is not None else __getattr__(name)
 
 
 MqttFactory = Callable[[Config, "MqttBridge"], "MqttClient"]
@@ -66,8 +54,18 @@ def default_mqtt_factory(cfg: Config, bridge: MqttBridge) -> MqttClient:
 
 
 class Daemon:
-    __slots__ = ("cfg", "_stack_factory", "_mqtt_factory", "metrics", "hub", "bridge",
-                 "mqtt", "http", "_stopped", "mqtt_start_timeout")
+    __slots__ = (
+        "_mqtt_factory",
+        "_stack_factory",
+        "_stopped",
+        "bridge",
+        "cfg",
+        "http",
+        "hub",
+        "metrics",
+        "mqtt",
+        "mqtt_start_timeout",
+    )
 
     def __init__(self, cfg: Config, *, stack_factory: StackFactory | None = None,
                  mqtt_factory: MqttFactory = default_mqtt_factory) -> None:

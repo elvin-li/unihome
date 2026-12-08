@@ -58,8 +58,7 @@ def _safe_int(value: Any, default: int = 0) -> int:
 
 
 def _norm_wire_mac(raw: Any) -> str:
-    comp = norm_mac_compact(raw).lower()
-    return comp
+    return norm_mac_compact(raw).lower()
 
 
 @dataclass(slots=True)
@@ -250,11 +249,11 @@ def parse_status_response(inner: Mapping[str, Any]) -> dict[str, Any]:
         return {}
     if not isinstance(vals, Sequence) or isinstance(vals, (str, bytes)):
         return {}
-    return {str(col): val for col, val in zip(cols, vals)}
+    return {str(col): val for col, val in zip(cols, vals, strict=False)}
 
 
 def valid_status_columns(raw_status: Mapping[str, Any]) -> dict[str, Any]:
-    """Return columns that yielded a non-empty, non-None answer."""
+    """Return columns with non-empty, non-None values."""
     return {
         str(col): val
         for col, val in raw_status.items()

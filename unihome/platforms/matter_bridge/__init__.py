@@ -38,11 +38,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 }
 
 __all__ = [
-    "BridgeEndpointProbe",
-    "BridgeFilter",
     "DEFAULT_HAMH_URL",
     "DEFAULT_MATTERBRIDGE_URL",
     "DOMAIN_TO_MATTER",
+    "BridgeEndpointProbe",
+    "BridgeFilter",
     "EntitySnapshot",
     "MappedEndpoint",
     "MatterBridgeClient",

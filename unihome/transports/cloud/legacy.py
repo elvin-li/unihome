@@ -39,6 +39,13 @@ SID = "xiaomiio"
 STS_CALLBACK = "https://sts.api.io.mi.com/sts"
 _JSON_PREFIX = "&&&START&&&"
 _UA_ALPHABET = string.ascii_uppercase
+_BASE_COOKIES = {
+    "locale": "en_GB",
+    "timezone": "GMT+00:00",
+    "is_daylight": "0",
+    "dst_offset": "0",
+    "channel": "MI_APP_STORE",
+}
 
 
 def _strip(text: str) -> dict[str, Any]:
@@ -246,6 +253,18 @@ class LegacyApi(CloudApi):
     def __init__(self, auth: LegacyAuth, *, clock: Callable[[], float] | None = None) -> None:
         self.auth = auth
         self._clock = clock
+        self._headers_cache: dict[str, str] | None = None
+
+    def _headers(self) -> dict[str, str]:
+        if self._headers_cache is None:
+            self._headers_cache = {
+                "User-Agent": getattr(self.auth, "user_agent", "Dalvik/2.1.0 (Linux; U; Android 13)"),
+                "Accept-Encoding": "identity",
+                "x-xiaomi-protocal-flag-cli": "PROTOCAL-HTTP2",
+                "MIOT-ENCRYPT-ALGORITHM": "ENCRYPT-RC4",
+                "Content-Type": "application/x-www-form-urlencoded",
+            }
+        return self._headers_cache
 
     async def close(self) -> None:
         await self.auth.close()
@@ -260,25 +279,14 @@ class LegacyApi(CloudApi):
         params, sn = rc4.encrypt_params(
             "POST", path, tok["ssecurity"], nonce,
             {"data": dumps_compact(payload)})
-        headers = {
-            "User-Agent": self.auth.user_agent,
-            "Accept-Encoding": "identity",
-            "x-xiaomi-protocal-flag-cli": "PROTOCAL-HTTP2",
-            "MIOT-ENCRYPT-ALGORITHM": "ENCRYPT-RC4",
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
         cookies = {
+            **_BASE_COOKIES,
             "userId": tok.get("user_id", ""),
             "yetAnotherServiceToken": tok["service_token"],
             "serviceToken": tok["service_token"],
-            "locale": "en_GB",
-            "timezone": "GMT+00:00",
-            "is_daylight": "0",
-            "dst_offset": "0",
-            "channel": "MI_APP_STORE",
         }
         url = self.auth.endpoints.legacy_api_base + path
-        async with self.auth.session().post(url, data=params, headers=headers, cookies=cookies) as r:
+        async with self.auth.session().post(url, data=params, headers=self._headers(), cookies=cookies) as r:
             if r.status in (401, 403):
                 return r.status, None
             if r.status != 200:

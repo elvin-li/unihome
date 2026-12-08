@@ -803,7 +803,7 @@ def parse_plug_energy_response(devtype: int, payload: bytes) -> float:
         try:
             return sum(
                 int(hex_s[i - 2 : i]) * factor
-                for i, factor in zip(range(46, 40, -2), (100.0, 1.0, 0.01))
+                for i, factor in zip(range(46, 40, -2), (100.0, 1.0, 0.01), strict=True)
             )
         except ValueError as exc:
             raise BroadlinkProtocolError(f"invalid MP1S energy digits: {exc}") from exc

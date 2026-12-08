@@ -85,8 +85,10 @@ def clean_text(v: Any, limit: int = NAME_LEN) -> str:
 def risk_of(kind: str, services: Iterable[str] = ()) -> str | None:
     """Risk class from the MIoT device type and its service names, or ``None``."""
     k = (kind or "").strip().lower()
-    names = [k] + [s.strip().lower() for s in services if s and s.strip().lower() not in
-                   _NOT_RISKY_SERVICES]
+    names = [k]
+    names.extend(
+        sl for s in services if s and (sl := s.strip().lower()) not in _NOT_RISKY_SERVICES
+    )
     for cls, words in _RISK_WORDS:
         for n in names:
             if n in words:
@@ -339,6 +341,15 @@ def build_catalog(
 
 
 __all__ = [
-    "AiAction", "AiDevice", "AiProp", "Catalog", "RISK_CLASSES", "RISK_LOCK", "build_catalog",
-    "clean_text", "device_from_spec", "device_prompt", "risk_of",
+    "RISK_CLASSES",
+    "RISK_LOCK",
+    "AiAction",
+    "AiDevice",
+    "AiProp",
+    "Catalog",
+    "build_catalog",
+    "clean_text",
+    "device_from_spec",
+    "device_prompt",
+    "risk_of",
 ]

@@ -373,8 +373,7 @@ def encode_qr_matrix(payload: str) -> list[list[int]]:
     bit_buf: list[int] = []
 
     def _push(val: int, width: int) -> None:
-        for shift in range(width - 1, -1, -1):
-            bit_buf.append((val >> shift) & 1)
+        bit_buf.extend((val >> shift) & 1 for shift in range(width - 1, -1, -1))
 
     _push(0b0100, 4)
     _push(len(raw), 8)
@@ -395,10 +394,9 @@ def encode_qr_matrix(payload: str) -> list[list[int]]:
         pad_idx += 1
 
     codewords = data_bytes + _rs_remainder(data_bytes, ecc_len)
-    stream_bits: list[int] = []
-    for cw in codewords:
-        for shift in range(7, -1, -1):
-            stream_bits.append((cw >> shift) & 1)
+    stream_bits: list[int] = [
+        (cw >> shift) & 1 for cw in codewords for shift in range(7, -1, -1)
+    ]
 
     base_grid = [[0] * size for _ in range(size)]
     fixed = [[False] * size for _ in range(size)]

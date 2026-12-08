@@ -11,8 +11,11 @@ import math
 from typing import Any
 
 from unihome.core.types import ActionCall, PropKey, PropValue, TransportKind
+from unihome.transports._common import is_strict_int
 
 CODE_UNMAPPED = -4004
+_MISSING = object()
+_MAPPED_KEYS = frozenset({(2, 1), (2, 2), (3, 1), (3, 2)})
 
 # Roborock get_status `state` code -> MIoT siid=2 piid=1 vacuum status
 _ROBOROCK_STATE_MAP: dict[int, int] = {
@@ -62,7 +65,7 @@ def decode_roborock_status(
     battery = status.get("battery")
 
     values: dict[tuple[int, int], Any] = {}
-    if isinstance(raw_state, int) and not isinstance(raw_state, bool):
+    if is_strict_int(raw_state):
         values[(2, 1)] = _ROBOROCK_STATE_MAP.get(raw_state, 1)
         values[(3, 2)] = 1 if raw_state == 8 else 2
     if isinstance(fan_power, (int, float)) and not isinstance(fan_power, bool) and math.isfinite(fan_power):
@@ -72,9 +75,11 @@ def decode_roborock_status(
 
     out: dict[PropKey, PropValue] = {}
     for k in keys:
-        if (k.siid, k.piid) in values:
-            out[k] = PropValue(key=k, value=values[(k.siid, k.piid)], code=0, source=source)
-        elif (k.siid, k.piid) in {(2, 1), (2, 2), (3, 1), (3, 2)}:
+        sp = (k.siid, k.piid)
+        val = values.get(sp, _MISSING)
+        if val is not _MISSING:
+            out[k] = PropValue(key=k, value=val, code=0, source=source)
+        elif sp in _MAPPED_KEYS:
             out[k] = PropValue(key=k, value=None, code=0, source=source)
         else:
             out[k] = PropValue(key=k, value=None, code=CODE_UNMAPPED, source=source)

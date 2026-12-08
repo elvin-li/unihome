@@ -1072,7 +1072,7 @@ class EspHomeManager:
                 continue
             val = rt.states[key]
             if isinstance(val, (int, float)) and precision >= 0:
-                val = round(float(val), precision) if precision > 0 else int(round(float(val)))
+                val = round(float(val), precision) if precision > 0 else round(float(val))
             metrics[metric_key] = {"name": raw_name, "value": val, "unit": unit}
 
         seen_sw_keys: set[int] = set()
@@ -1235,8 +1235,6 @@ def merge_esphome_specs(
             )
         )
 
-    for ys in yaml_specs:
-        if id(ys) not in claimed:
-            merged.append(ys)
+    merged.extend(ys for ys in yaml_specs if id(ys) not in claimed)
 
     return merged

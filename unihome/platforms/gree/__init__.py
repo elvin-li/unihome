@@ -6,6 +6,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
+from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -46,13 +47,17 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 __all__ = [
     "ALL_PROBE_COLS",
     "CORE_COLS",
-    "CipherV1",
-    "CipherV2",
     "DEFAULT_PORT",
     "DID_PREFIX",
     "EXT_COLS",
     "GENERIC_KEY_V1",
     "GENERIC_KEY_V2",
+    "MODEL",
+    "SPEC_DOC",
+    "SUB_GATEWAY_MIDS",
+    "URN",
+    "CipherV1",
+    "CipherV2",
     "GreeConfig",
     "GreeConverter",
     "GreeDeviceDiscovery",
@@ -61,10 +66,6 @@ __all__ = [
     "GreePlatform",
     "GreeSubDevice",
     "GreeTransport",
-    "MODEL",
-    "SPEC_DOC",
-    "SUB_GATEWAY_MIDS",
-    "URN",
     "async_discover_gree",
     "create_cipher",
     "decode_status",
@@ -187,13 +188,10 @@ class GreePlatform(Platform):
             poll_interval=float(opts.get("poll_interval", 4.0)),
             confirm_delay=float(opts.get("confirm_delay", 0.4)),
         )
-        loader = getattr(providers, "spec_loader", None) if providers is not None else None
-        if loader is None and isinstance(providers, Mapping):
-            loader = providers.get("spec_loader")
         return GreeTransport(
             bus,
             cfg,
-            spec_loader=loader,
+            spec_loader=extract_spec_loader(providers),
             poll_interval=cfg.poll_interval,
             confirm_delay=cfg.confirm_delay,
         )
@@ -220,45 +218,24 @@ def _normalize_device_entry(raw: Mapping[str, Any], default_port: int) -> dict[s
 
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Convert ``options["gree"]`` into ``platforms["gree"]`` transport builder options.
-
-    Returns ``None`` when Gree is disabled or has no configured hosts/devices.
-    """
+    """Convert ``options["gree"]`` into ``platforms["gree"]`` or ``None`` if disabled/empty."""
     from .protocol import DEFAULT_PORT
 
+    def _norm(item: Mapping[str, Any]) -> dict[str, Any] | None:
+        return _normalize_device_entry(item, DEFAULT_PORT)
+
     raw = options.get("gree")
-    if not isinstance(raw, Mapping) or not raw or raw.get("enabled") is False:
-        return None
-
-    entries: list[dict[str, Any]] = []
-    if isinstance(raw.get("devices"), list):
-        for item in raw["devices"]:
-            if isinstance(item, Mapping):
-                norm = _normalize_device_entry(item, DEFAULT_PORT)
-                if norm is not None:
-                    entries.append(norm)
-    elif isinstance(raw.get("hosts"), list):
-        for item in raw["hosts"]:
-            if isinstance(item, str) and item.strip():
-                entries.append({"host": item.strip(), "port": DEFAULT_PORT})
-            elif isinstance(item, Mapping):
-                norm = _normalize_device_entry(item, DEFAULT_PORT)
-                if norm is not None:
-                    entries.append(norm)
-    elif isinstance(raw.get("transports"), Mapping) and isinstance(raw["transports"].get("lan"), list):
-        for item in raw["transports"]["lan"]:
-            if isinstance(item, Mapping):
-                norm = _normalize_device_entry(item, DEFAULT_PORT)
-                if norm is not None:
-                    entries.append(norm)
-    else:
-        norm = _normalize_device_entry(raw, DEFAULT_PORT)
-        if norm is not None:
-            entries.append(norm)
-
-    if not entries:
-        return None
-    return {"enabled": True, "transports": {"lan": entries}}
+    if isinstance(raw, Mapping) and raw.get("enabled") is not False and not isinstance(raw.get("devices"), list):
+        if isinstance(raw.get("hosts"), list):
+            devices = [
+                {"host": item.strip()} if isinstance(item, str) and item.strip() else item
+                for item in raw["hosts"]
+            ]
+            return normalize_lan_platform_options({"gree": {"devices": devices}}, "gree", _norm)
+        transports = raw.get("transports")
+        if isinstance(transports, Mapping) and isinstance(transports.get("lan"), list):
+            return normalize_lan_platform_options({"gree": {"devices": transports["lan"]}}, "gree", _norm)
+    return normalize_lan_platform_options(options, "gree", _norm)
 
 
 def __getattr__(name: str) -> Any:

@@ -228,7 +228,7 @@ def cloud_fw_version(extra: Any) -> str:
     return ""
 
 
-_WEBHOOK_ID_RE: re.Pattern[str] | None = None
+_WEBHOOK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 
 def _new_oauth_webhook_id() -> str:
@@ -240,9 +240,6 @@ def _extract_oauth_webhook_id(auth_url: str) -> str:
         return ""
     from urllib.parse import parse_qs, urlsplit
 
-    global _WEBHOOK_ID_RE
-    if _WEBHOOK_ID_RE is None:
-        _WEBHOOK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
     qs = parse_qs(urlsplit(auth_url).query)
     redir = str((qs.get("redirect_uri") or [""])[0]).strip()
     if not redir:
@@ -1050,9 +1047,11 @@ class CloudAccountManager:
                         return pdid, None
                     return pdid, _extract_ele_num(m_res)
 
-            for pdid, ele_num in await asyncio.gather(*(_fetch_model(p) for p in pdids)):
-                if ele_num is not None:
-                    ele_by_pdid[pdid] = ele_num
+            ele_by_pdid = {
+                pdid: ele_num
+                for pdid, ele_num in await asyncio.gather(*(_fetch_model(p) for p in pdids))
+                if ele_num is not None
+            }
 
         parsed: dict[str, dict[str, Any]] = {}
         for did in target_dids:
@@ -1223,7 +1222,7 @@ class CloudAccountManager:
                 merged["central"] = old_central
         old_bindkeys = old_data.get("bindkeys")
         if isinstance(old_bindkeys, Mapping) and old_bindkeys:
-            merged["bindkeys"] = {**dict(old_bindkeys), **dict(merged.get("bindkeys") or {})}
+            merged["bindkeys"] = {**old_bindkeys, **(merged.get("bindkeys") or {})}
         old_mesh_keys = old_data.get("ble_mesh_keys")
         if not merged.get("ble_mesh_keys") and isinstance(old_mesh_keys, Mapping) and old_mesh_keys:
             merged["ble_mesh_keys"] = {
@@ -1710,6 +1709,8 @@ def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
         if not rows and all(isinstance(v, Mapping) for v in res.values()):
             for did_k, v in res.items():
                 rows.append({"did": did_k, **v})
+    from unihome.ble.mibeacon import is_placeholder_bindkey as _is_ph_bk
+
     parsed: dict[str, dict[str, Any]] = {}
     for row in rows:
         did = str(row.get("did") or row.get("dev_id") or "").strip()
@@ -1729,11 +1730,8 @@ def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
         if dev_key not in (None, ""):
             rec["dev_key"] = dev_key
         beaconkey = row.get("beaconkey")
-        if beaconkey not in (None, ""):
-            from unihome.ble.mibeacon import is_placeholder_bindkey as _is_ph_bk
-
-            if not _is_ph_bk(str(beaconkey)):
-                rec["beaconkey"] = beaconkey
+        if beaconkey not in (None, "") and not _is_ph_bk(str(beaconkey)):
+            rec["beaconkey"] = beaconkey
         iv_index = row.get("iv_index")
         if iv_index in (None, ""):
             iv_index = top_iv_index

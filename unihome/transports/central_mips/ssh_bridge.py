@@ -30,7 +30,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-from unihome.net.engine import finish_cleanup, kill_process, validate_host
+from unihome.net.engine import finish_cleanup, kill_process, tcp_probe, validate_host
 
 _LOG = logging.getLogger(__name__)
 
@@ -146,7 +146,7 @@ class CentralSshProbe:
     lan_direct_open: bool = False
     recommended_mode: str = "ssh_tunnel"
     error: str = ""
-    legacy_rsa: bool = False  # the hub only answered after re-enabling ssh-rsa (old dropbear)
+    legacy_rsa: bool = False  # hub requires legacy ssh-rsa fallback (old dropbear)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -288,8 +288,8 @@ def needs_legacy_rsa(stderr: str) -> bool:
 
 
 def _base_ssh_argv(cfg: CentralSshConfig, *, legacy_rsa: bool = False) -> list[str]:
-    """ssh argv prefix. ``legacy_rsa`` re-enables ``ssh-rsa`` (SHA-1) for old dropbear hubs; it is
-    only used for a retry after a modern handshake failed, never as the default."""
+    """ssh argv prefix. ``legacy_rsa`` re-enables ``ssh-rsa`` (SHA-1) for old dropbear hubs;
+    used only to retry when a modern handshake fails, never as the default."""
     argv = [
         "ssh",
         "-T",
@@ -340,6 +340,18 @@ async def _default_runner(argv: list[str], env: dict[str, str] | None, timeout: 
     return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
+def _lan_direct_probe(host: str, lan_port: int) -> CentralSshProbe:
+    return CentralSshProbe(
+        reachable=True,
+        host=host,
+        local_mips_port=lan_port,
+        plaintext_available=True,
+        central_running=True,
+        lan_direct_open=True,
+        recommended_mode="lan_direct",
+    )
+
+
 async def probe_central_ssh(
     config: CentralSshConfig | Mapping[str, Any],
     *,
@@ -368,43 +380,19 @@ async def probe_central_ssh(
             argv = _base_ssh_argv(cfg, legacy_rsa=True) + [f"{cfg.user}@{cfg.host}", _PROBE_CMD]
             rc, out, err = await runner(argv, env, cfg.connect_timeout + 4.0)
     except TimeoutError:
-        if lan_open:
-            return CentralSshProbe(
-                reachable=True,
-                host=cfg.host,
-                local_mips_port=cfg.lan_port,
-                plaintext_available=True,
-                central_running=True,
-                lan_direct_open=True,
-                recommended_mode="lan_direct",
-            )
-        return CentralSshProbe(reachable=False, host=cfg.host, error="SSH timeout")
+        return _lan_direct_probe(cfg.host, cfg.lan_port) if lan_open else CentralSshProbe(
+            reachable=False, host=cfg.host, error="SSH timeout",
+        )
     except OSError as exc:
-        if lan_open:
-            return CentralSshProbe(
-                reachable=True,
-                host=cfg.host,
-                local_mips_port=cfg.lan_port,
-                plaintext_available=True,
-                central_running=True,
-                lan_direct_open=True,
-                recommended_mode="lan_direct",
-            )
-        return CentralSshProbe(reachable=False, host=cfg.host, error=f"SSH error: {type(exc).__name__}")
+        return _lan_direct_probe(cfg.host, cfg.lan_port) if lan_open else CentralSshProbe(
+            reachable=False, host=cfg.host, error=f"SSH error: {type(exc).__name__}",
+        )
     finally:
         if askpass_holder:
             await asyncio.to_thread(_remove_askpass, askpass_holder[0])
     if rc != 0:
         if lan_open:
-            return CentralSshProbe(
-                reachable=True,
-                host=cfg.host,
-                local_mips_port=cfg.lan_port,
-                plaintext_available=True,
-                central_running=True,
-                lan_direct_open=True,
-                recommended_mode="lan_direct",
-            )
+            return _lan_direct_probe(cfg.host, cfg.lan_port)
         msg = (err or out).strip().splitlines()[:1]
         return CentralSshProbe(reachable=False, host=cfg.host, error=(msg[0][:160] if msg else f"SSH exit {rc}"))
     result = parse_probe_output(cfg.host, out, lan_port=cfg.lan_port, lan_direct_open=lan_open)
@@ -413,8 +401,6 @@ async def probe_central_ssh(
 
 
 async def _wait_tcp_open(host: str, port: int, timeout: float, proc: Any = None) -> None:
-    from unihome.net.engine import tcp_probe
-
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
@@ -428,8 +414,6 @@ async def _wait_tcp_open(host: str, port: int, timeout: float, proc: Any = None)
 
 async def _probe_tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
     """Fast single-attempt TCP connect probe (returns True if endpoint accepts TCP)."""
-    from unihome.net.engine import tcp_probe
-
     return await tcp_probe(host, port, timeout=timeout) is not None
 
 

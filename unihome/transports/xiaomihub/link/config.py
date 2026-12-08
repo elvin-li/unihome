@@ -1,13 +1,13 @@
 """Configuration for the xiaomihub link channel. Every field has a default."""
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from unihome.transports._common import is_valid_port, validate_host_hint
+
 DEFAULT_SOCKET_PATHS = ("/var/run/xiaomihub/link.sock", "/tmp/xiaomihub/link.sock")
 DEFAULT_TCP_PORT = 18089
-_HOST_RE = re.compile(r"^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]{1,253})$")
 
 
 @dataclass(slots=True)
@@ -32,11 +32,9 @@ class LinkConfig:
         self.validate()
 
     def validate(self) -> None:
-        if not (isinstance(self.tcp_port, int) and not isinstance(self.tcp_port, bool)
-                and 0 <= self.tcp_port <= 65535):
+        if not is_valid_port(self.tcp_port, min_port=0):
             raise ValueError("invalid tcp_port")
-        if self.host and (self.host.startswith("-") or not _HOST_RE.fullmatch(self.host)):
-            raise ValueError("invalid link host")
+        validate_host_hint(self.host, error_msg="invalid link host")
         for p in self.socket_paths:
             if not isinstance(p, str) or not p.startswith("/") or "\x00" in p or len(p) > 104:
                 raise ValueError("socket paths must be absolute and < 104 chars")

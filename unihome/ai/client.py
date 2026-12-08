@@ -287,18 +287,18 @@ class ChatClient:
     """One configured AI endpoint. ``session`` is owned by the caller (HA's shared session)."""
 
     __slots__ = (
+        "_extra_headers",
+        "_key",
         "_session",
         "base_url",
-        "_key",
+        "max_reply_bytes",
+        "max_tokens",
         "model",
         "protocol",
-        "temperature",
-        "max_tokens",
         "reasoning_effort",
-        "_extra_headers",
-        "timeout",
         "retry_delay",
-        "max_reply_bytes",
+        "temperature",
+        "timeout",
     )
 
     def __init__(
@@ -357,8 +357,7 @@ class ChatClient:
                 h["x-api-key"] = self._key
         elif self._key:
             h["Authorization"] = f"Bearer {self._key}"
-        for k, v in self._extra_headers:
-            h[k] = v
+        h.update(self._extra_headers)
         return h
 
     def _anthropic_root(self) -> str:
@@ -655,6 +654,8 @@ async def detect_endpoint(
 
 __all__ = [
     "ANTHROPIC_VERSION",
+    "DETECT_CANDIDATES",
+    "MAX_IMAGE_BYTES",
     "AiAuthError",
     "AiConfigError",
     "AiError",
@@ -663,8 +664,6 @@ __all__ = [
     "AiReplyError",
     "AiTimeout",
     "ChatClient",
-    "DETECT_CANDIDATES",
-    "MAX_IMAGE_BYTES",
     "detect_endpoint",
     "extract_json",
     "is_loopback_url",

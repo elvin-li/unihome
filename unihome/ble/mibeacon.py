@@ -50,6 +50,10 @@ _CCM_CACHE: dict[bytes, AESCCM] = {}
 _AES_ALG_CACHE: dict[bytes, Any] = {}
 _MAC_LE_TO_STR: dict[bytes, str] = {}
 _MAC_STR_CACHE: dict[str, tuple[str, bytes]] = {}
+_PLACEHOLDER_BYTES = frozenset({b"\x00" * 12, b"\xff" * 12, b"\x00" * 16, b"\xff" * 16})
+_PLACEHOLDER_STRS = frozenset({"0" * 24, "f" * 24, "0" * 32, "f" * 32})
+_CIPHER_CLS: Any = None
+_MODES_MOD: Any = None
 
 
 def _get_ccm(bindkey: bytes) -> AESCCM:
@@ -243,15 +247,19 @@ def expand_legacy_key(key: bytes) -> bytes:
 
 def _ccm_keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
     """CCM payload encryption/decryption without tag (counter blocks start at 1)."""
+    global _CIPHER_CLS, _MODES_MOD
     if len(nonce) != 13:
         raise MiBeaconError("legacy nonce must be 13 bytes")
     if len(data) > 65535 * 16:
         raise MiBeaconError("payload exceeds CCM 16-bit counter limit")
     if not data:
         return b""
-    from cryptography.hazmat.primitives.ciphers import Cipher, modes
+    if _CIPHER_CLS is None or _MODES_MOD is None:
+        from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    enc = Cipher(_get_aes_alg(key), modes.CTR(b"\x01" + nonce + b"\x00\x01")).encryptor()
+        _CIPHER_CLS = Cipher
+        _MODES_MOD = modes
+    enc = _CIPHER_CLS(_get_aes_alg(key), _MODES_MOD.CTR(b"\x01" + nonce + b"\x00\x01")).encryptor()
     return enc.update(data) + enc.finalize()
 
 
@@ -259,18 +267,12 @@ def is_placeholder_bindkey(raw: str | bytes | bytearray | memoryview | None) -> 
     """Return True if ``raw`` is an all-zero or all-F placeholder Xiaomi BeaconKey."""
     if raw is None:
         return False
-    if isinstance(raw, (bytes, bytearray, memoryview)):
-        b = bytes(raw)
-        if len(b) not in (12, 16):
-            return False
-        first = b[0]
-        return first in (0x00, 0xFF) and all(x == first for x in b)
+    if isinstance(raw, bytes):
+        return raw in _PLACEHOLDER_BYTES
+    if isinstance(raw, (bytearray, memoryview)):
+        return len(raw) in (12, 16) and bytes(raw) in _PLACEHOLDER_BYTES
     if isinstance(raw, str):
-        s = raw.strip().lower()
-        if len(s) not in (24, 32):
-            return False
-        first_c = s[0]
-        return first_c in ("0", "f") and all(ch == first_c for ch in s)
+        return raw.strip().lower() in _PLACEHOLDER_STRS
     return False
 
 
@@ -292,26 +294,28 @@ def decrypt_payload(frame: MiBeaconFrame, bindkey: bytes) -> tuple[bytes, int]:
             raise MiBeaconError("v4/v5 bindkey must be 16 bytes")
         if len(p) < 8:
             raise MiBeaconError("encrypted payload too short")
-        ct, ext, tag = p[:-7], p[-7:-4], p[-4:]
+        ext = p[-7:-4]
         nonce = frame.mac_le + frame.raw[2:5] + ext
         try:
-            plain = _get_ccm(bindkey).decrypt(nonce, ct + tag, b"\x11")
+            plain = _get_ccm(bindkey).decrypt(nonce, p[:-7] + p[-4:], b"\x11")
         except Exception as exc:  # InvalidTag
             raise MiBeaconError("authentication failed") from exc
     else:
         key = expand_legacy_key(bindkey)
         if len(p) < 5:
             raise MiBeaconError("encrypted payload too short")
-        ct, ext = p[:-4], p[-4:-1]
+        ext = p[-4:-1]
         nonce = frame.raw[0:5] + ext + frame.mac_le[:5]
-        plain = _ccm_keystream_xor(key, nonce, ct)
+        plain = _ccm_keystream_xor(key, nonce, p[:-4])
         pos, objs_ok, n_plain = 0, 0, len(plain)
+        unpack_obj = _OBJ_STRUCT.unpack_from
         while pos + 3 <= n_plain:
-            _eid, ln = _OBJ_STRUCT.unpack_from(plain, pos)
+            _eid, ln = unpack_obj(plain, pos)
             pos += 3
-            if ln == 0 or pos + ln > n_plain:
+            end = pos + ln
+            if ln == 0 or end > n_plain:
                 break
-            pos += ln
+            pos = end
             objs_ok += 1
         if pos != n_plain or objs_ok == 0:
             raise MiBeaconError("v2/v3 decrypted payload failed TLV boundary check")
@@ -340,13 +344,16 @@ def parse_objects(plain: bytes) -> list[MiBeaconObject]:
     out: list[MiBeaconObject] = []
     pos = 0
     n = len(plain)
+    unpack_obj = _OBJ_STRUCT.unpack_from
+    append = out.append
     while pos + 3 <= n:
-        eid, ln = _OBJ_STRUCT.unpack_from(plain, pos)
+        eid, ln = unpack_obj(plain, pos)
         pos += 3
-        if ln == 0 or pos + ln > n:
+        end = pos + ln
+        if ln == 0 or end > n:
             break
-        out.append(MiBeaconObject(eid, plain[pos:pos + ln]))
-        pos += ln
+        append(MiBeaconObject(eid, plain[pos:end]))
+        pos = end
     return out
 
 

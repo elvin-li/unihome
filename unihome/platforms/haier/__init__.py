@@ -8,6 +8,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
+from unihome.platforms._lan_common import extract_spec_loader
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
@@ -34,6 +35,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 __all__ = [
     "INFO_HEARTBEAT",
     "INFO_HEARTBEAT_RESP",
+    "UHOME_PORT",
     "HaierLanClient",
     "HaierLanConfig",
     "HaierLanTransport",
@@ -41,7 +43,6 @@ __all__ = [
     "HaierUssSession",
     "LocalKeyRotatedError",
     "UDiscoveryInfo",
-    "UHOME_PORT",
     "async_udiscovery_query",
     "async_udiscovery_sweep",
     "fetch_china_local_key",
@@ -104,9 +105,7 @@ class HaierPlatform(Platform):
                 key = str(raw_key[0] or "")
             elif isinstance(raw_key, str):
                 key = raw_key
-        loader = getattr(providers, "spec_loader", None) if providers is not None else None
-        if loader is None and isinstance(providers, Mapping):
-            loader = providers.get("spec_loader")
+        loader = extract_spec_loader(providers)
         key_refresher = getter if callable(getter) else None
         cloud_bridge = getattr(providers, "haier_cloud", None) if providers is not None else None
         persist = getattr(providers, "persist", None) if providers is not None else None

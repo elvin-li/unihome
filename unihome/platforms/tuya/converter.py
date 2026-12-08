@@ -347,7 +347,7 @@ def _as_int(val: Any) -> int | None:
     if isinstance(val, bool):
         return None
     try:
-        return int(round(float(val)))
+        return round(float(val))
     except (TypeError, ValueError):
         return None
 
@@ -620,7 +620,7 @@ class TuyaClimateConverter(_BaseTuyaConverter):
                 raise ValueError("target temperature must be numeric")
             clamped = max(5.0, min(35.0, num))
             scaled = clamped * scale
-            return int(round(scaled)) if abs(scaled - round(scaled)) < 1e-6 else round(scaled, 1)
+            return round(scaled) if abs(scaled - round(scaled)) < 1e-6 else round(scaled, 1)
         if prop == CLIMATE_MODE:
             return _encode_enum(value, _CLIMATE_MODE_DECODE, _CLIMATE_MODE_ENCODE)
         if prop == CLIMATE_FAN:

@@ -65,8 +65,18 @@ MessageHandler = Callable[[str, bytes, bool], None]
 
 
 class MqttClient:
-    __slots__ = ("host", "port", "_user", "_pw", "_ssl", "_connect_timeout",
-                 "on_message", "closed", "close_reason", "_s")
+    __slots__ = (
+        "_connect_timeout",
+        "_pw",
+        "_s",
+        "_ssl",
+        "_user",
+        "close_reason",
+        "closed",
+        "host",
+        "on_message",
+        "port",
+    )
 
     def __init__(
         self, host: str, port: int, *, client_id: str, username: str = "", password: str = "",
@@ -106,9 +116,10 @@ class MqttClient:
     async def connect(self) -> None:
         user = self._user or None
         pw = (self._pw or None) if user else None
+        host = self.host.strip("[]")
         try:
-            await self._s.open(self.host.strip("[]"), self.port, ssl=self._ssl,
-                               server_hostname=self.host.strip("[]"),
+            await self._s.open(host, self.port, ssl=self._ssl,
+                               server_hostname=host,
                                timeout=self._connect_timeout, username=user, password=pw)
         except _n.ConnectRefused as exc:
             self._ended(None)

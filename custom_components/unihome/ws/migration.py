@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 
 from .._util import run_blocking as _run_blocking
 from .._util import update_entry_options
-from .common import _fail, make_ws_cmd
+from .common import _answer, make_ws_cmd
 
 _APPLY_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
 _FALLBACK_APPLY_LOCKS: dict[int, asyncio.Lock] = {}
@@ -28,34 +28,6 @@ def _apply_lock(hass: Any) -> asyncio.Lock:
     except TypeError:
         key = id(hass)
         return _FALLBACK_APPLY_LOCKS.setdefault(key, asyncio.Lock())
-
-
-async def _answer(
-    connection: Any,
-    msg: dict,
-    work: Callable[[], Awaitable[Any]],
-    errors: tuple[tuple[type[BaseException], str | None], ...],
-    *,
-    catch_all: bool = True,
-) -> None:
-    """Send ``await work()`` as the result, or the first matching ``errors`` code.
-
-    ``errors`` is checked in order like ``except`` clauses; a ``None`` code means the
-    exception's own ``code``. Anything else goes to ``_fail`` (or is raised when
-    ``catch_all`` is off).
-    """
-    try:
-        res = await work()
-    except Exception as err:
-        for etype, code in errors:
-            if isinstance(err, etype):
-                connection.send_error(msg["id"], code or err.code, str(err))
-                return
-        if not catch_all:
-            raise
-        _fail(connection, msg, err)
-        return
-    connection.send_result(msg["id"], res)
 
 
 @make_ws_cmd("unihome/migration_scan", {
@@ -111,7 +83,12 @@ async def ws_migration_backup(hass: HomeAssistant, connection: Any, msg: dict, _
 }, pass_rt=True)
 async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Preview (dry_run) or apply lossless UniHome migration takeover."""
-    from ..migration import MigrationError, MigrationStalePlanError, async_apply_migration, async_scan_migration
+    from ..migration import (
+        MigrationError,
+        MigrationStalePlanError,
+        async_apply_migration,
+        async_scan_migration,
+    )
 
     async def _work() -> Any:
         dry_run = bool(msg.get("dry_run", False))

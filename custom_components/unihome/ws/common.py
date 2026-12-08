@@ -6,7 +6,7 @@ import functools
 import inspect
 import logging
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -14,7 +14,6 @@ from homeassistant.core import HomeAssistant
 from .._util import stack_options as _stack_options
 from .._util import update_entry_options
 from ..const import CONF_MODE, DOMAIN, MODE_CLOUD
-
 
 # Shared logger name matching the websocket package prefix.
 _LOG = logging.getLogger(__package__ or "custom_components.unihome.ws")
@@ -27,31 +26,56 @@ def _is_valid_port(port: Any, *, allow_zero: bool = False) -> bool:
     return not isinstance(port, bool) and isinstance(port, int) and lo <= port <= 65535
 
 
-def _runtime(hass: HomeAssistant) -> Any:
+def _runtime(hass: HomeAssistant, *, attr: str | None = None) -> Any:
+    """Return the first loaded UniHome runtime (optionally requiring *attr* to be set)."""
     for entry in hass.config_entries.async_entries(DOMAIN):
         rt = getattr(entry, "runtime_data", None)
-        if rt is not None:
+        if rt is not None and (attr is None or getattr(rt, attr, None) is not None):
             return rt
     return None
 
 
-def _need_rt(hass: HomeAssistant, connection: Any, msg: dict) -> Any:
-    rt = _runtime(hass)
+def _need_rt(hass: HomeAssistant, connection: Any, msg: dict, *, attr: str | None = None) -> Any:
+    """Return the active runtime or send ``not_loaded`` to the WebSocket client."""
+    rt = _runtime(hass, attr=attr)
     if rt is None:
         connection.send_error(msg["id"], "not_loaded", "UniHome is not loaded")
     return rt
 
 
-def _need_cloud_flow(hass: HomeAssistant, connection: Any, msg: dict) -> tuple[Any, str] | None:
+def _need_ident(
+    connection: Any,
+    msg: dict,
+    key: str,
+    *,
+    max_len: int = MAX_DID,
+) -> str | None:
+    """Validate a required non-empty string identifier field in *msg*."""
+    val = msg.get(key)
+    if not isinstance(val, str) or not 0 < len(val) <= max_len:
+        connection.send_error(msg["id"], "invalid_format", f"{key} is required")
+        return None
+    return val
+
+
+def _need_cloud_rt(hass: HomeAssistant, connection: Any, msg: dict) -> Any:
+    """Return the active runtime with an available cloud account manager, or send an error."""
     rt = _need_rt(hass, connection, msg)
     if rt is None:
         return None
     if rt.account is None:
         connection.send_error(msg["id"], "not_supported", "cloud login is not available")
         return None
-    flow_id = msg.get("flow_id")
-    if not isinstance(flow_id, str) or not 0 < len(flow_id) <= 128:
-        connection.send_error(msg["id"], "invalid_format", "flow_id is required")
+    return rt
+
+
+def _need_cloud_flow(hass: HomeAssistant, connection: Any, msg: dict) -> tuple[Any, str] | None:
+    """Validate runtime, cloud account availability, and ``flow_id`` for cloud login flows."""
+    rt = _need_cloud_rt(hass, connection, msg)
+    if rt is None:
+        return None
+    flow_id = _need_ident(connection, msg, "flow_id", max_len=128)
+    if flow_id is None:
         return None
     return rt, flow_id
 
@@ -117,9 +141,19 @@ def _rt_option(rt: Any, key: str, default: Any = None) -> Any:
 
 
 def _save_gateway_entry(hass: HomeAssistant, rt: Any, saved_host: str, row: dict[str, Any]) -> None:
-    gws = [g for g in _rt_option(rt, "gateways") or [] if isinstance(g, Mapping) and g.get("host") != saved_host]
+    gws = [
+        g
+        for g in _rt_option(rt, "gateways") or []
+        if isinstance(g, Mapping) and g.get("host") != saved_host
+    ]
     gws.append(row)
     update_entry_options(hass, rt.entry, gateways=gws)
+
+
+def _resolve_rt(fn: Callable[..., Any], hass: HomeAssistant, connection: Any, msg: dict) -> Any:
+    mod = sys.modules.get(fn.__module__)
+    need_rt = getattr(mod, "_need_rt", _need_rt) if mod is not None else _need_rt
+    return need_rt(hass, connection, msg)
 
 
 def make_ws_cmd(
@@ -144,22 +178,16 @@ def make_ws_cmd(
             if use_async:
 
                 async def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-                    mod = sys.modules.get(fn.__module__)
-                    need_rt = getattr(mod, "_need_rt", _need_rt) if mod is not None else _need_rt
-                    rt = need_rt(hass, connection, msg)
-                    if rt is None:
-                        return
-                    await fn(hass, connection, msg, rt)
+                    rt = _resolve_rt(fn, hass, connection, msg)
+                    if rt is not None:
+                        await fn(hass, connection, msg, rt)
 
             else:
 
                 def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-                    mod = sys.modules.get(fn.__module__)
-                    need_rt = getattr(mod, "_need_rt", _need_rt) if mod is not None else _need_rt
-                    rt = need_rt(hass, connection, msg)
-                    if rt is None:
-                        return
-                    fn(hass, connection, msg, rt)
+                    rt = _resolve_rt(fn, hass, connection, msg)
+                    if rt is not None:
+                        fn(hass, connection, msg, rt)
 
             functools.update_wrapper(_wrapped, fn)
             _wrapped.__dict__.pop("__wrapped__", None)
@@ -171,11 +199,50 @@ def make_ws_cmd(
     return _decorator
 
 
-def _fail(connection: Any, msg: dict, e: Exception) -> None:
+def _fail(
+    connection: Any,
+    msg: dict,
+    e: Exception,
+    *,
+    logger: logging.Logger | None = None,
+    level: int = logging.WARNING,
+    prefix: str = "failed",
+    log_label: str | None = None,
+) -> None:
+    """Log *e* without secrets and send a structured WebSocket error response."""
     from ..core.wizard import WizardError
 
     if isinstance(e, WizardError):
         connection.send_error(msg["id"], e.code, str(e))
         return
-    _LOG.warning("%s failed: %s", msg.get("type"), type(e).__name__)
-    connection.send_error(msg["id"], "failed", f"failed: {type(e).__name__}")
+    (logger or _LOG).log(level, "%s failed: %s", log_label or msg.get("type"), type(e).__name__)
+    connection.send_error(msg["id"], "failed", f"{prefix}: {type(e).__name__}")
+
+
+async def _answer(
+    connection: Any,
+    msg: dict,
+    work: Callable[[], Awaitable[Any]],
+    errors: tuple[tuple[type[BaseException], str | None], ...] = (),
+    *,
+    catch_all: bool = True,
+    fail: Callable[[Any, dict, Exception], None] | None = None,
+) -> None:
+    """Send ``await work()`` as the result, or map raised exceptions to WS errors.
+
+    ``errors`` is checked in order like ``except`` clauses; a ``None`` code uses
+    the exception's own ``code``. Unmatched exceptions go to ``fail`` (defaulting to
+    ``_fail``) or propagate when ``catch_all`` is false.
+    """
+    try:
+        res = await work()
+    except Exception as err:
+        for etype, code in errors:
+            if isinstance(err, etype):
+                connection.send_error(msg["id"], code or err.code, str(err))
+                return
+        if not catch_all:
+            raise
+        (fail or _fail)(connection, msg, err)
+        return
+    connection.send_result(msg["id"], res)

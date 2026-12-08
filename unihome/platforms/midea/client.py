@@ -182,6 +182,10 @@ class MideaLanClient:
         if self.version == 3:
             await self.authenticate()
 
+    def _maybe_shrink_rx(self) -> None:
+        if not self._rx_buf and self._rx_buf.__sizeof__() > 16384:
+            self._rx_buf = bytearray()
+
     async def close(self) -> None:
         """Close the TCP socket and reset V3 session state."""
         writer = self._writer
@@ -189,8 +193,7 @@ class MideaLanClient:
         self._writer = None
         self._local_key = None
         self._rx_buf.clear()
-        if self._rx_buf.__sizeof__() > 16384:
-            self._rx_buf = bytearray()
+        self._maybe_shrink_rx()
         await safe_close_writer(writer)
 
     async def _read_packet_bytes(self) -> bytes:
@@ -203,8 +206,7 @@ class MideaLanClient:
                 raise ConnectionError(f"Midea peer {self.host}:{self.port} closed connection")
             self._rx_buf.extend(chunk)
             pkt = extractor(self._rx_buf)
-        if not self._rx_buf and self._rx_buf.__sizeof__() > 16384:
-            self._rx_buf = bytearray()
+        self._maybe_shrink_rx()
         return pkt
 
     async def authenticate(self) -> None:
@@ -259,8 +261,7 @@ class MideaLanClient:
                 extractor = S.extract_v3_packet if self.version == 3 else S.extract_v2_packet
                 while (extra := extractor(self._rx_buf)) is not None:
                     responses.append(self._decode_wire_packet(extra))
-                if not self._rx_buf and self._rx_buf.__sizeof__() > 16384:
-                    self._rx_buf = bytearray()
+                self._maybe_shrink_rx()
                 return responses
             except (TimeoutError, ConnectionError, OSError, S.MideaProtocolError):
                 await self.close()

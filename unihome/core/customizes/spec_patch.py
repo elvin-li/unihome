@@ -76,11 +76,21 @@ def _check_transform(t: Any, where: str, errs: list[str]) -> None:
         return
     keys = set(t)
     if keys <= set(_ARITH):
-        for k in keys:
-            if (not _num(t[k]) or (k == "div" and t[k] == 0)
-                    or (k == "round" and (not isinstance(t[k], int)
-                                          or not (-MAX_ROUND_DIGITS <= t[k] <= MAX_ROUND_DIGITS)))):
-                errs.append(f"{where}: transform.{k} is not a valid number")
+        errs.extend(
+            f"{where}: transform.{k} is not a valid number"
+            for k in keys
+            if (
+                not _num(t[k])
+                or (k == "div" and t[k] == 0)
+                or (
+                    k == "round"
+                    and (
+                        not isinstance(t[k], int)
+                        or not (-MAX_ROUND_DIGITS <= t[k] <= MAX_ROUND_DIGITS)
+                    )
+                )
+            )
+        )
     elif keys == {"map"}:
         if not isinstance(t["map"], Mapping) or not t["map"]:
             errs.append(f"{where}: transform.map must be a non-empty object")
@@ -134,9 +144,11 @@ def validate(doc: Any) -> list[str]:
         if not isinstance(drop, list):
             errs.append(f"{urn}: drop must be a list of selectors")
             drop = []
-        for sel in drop:
-            if not isinstance(sel, str) or not _SELECTOR.match(sel):
-                errs.append(f"{urn}: bad drop selector {str(sel)[:40]!r}")
+        errs.extend(
+            f"{urn}: bad drop selector {str(sel)[:40]!r}"
+            for sel in drop
+            if not isinstance(sel, str) or not _SELECTOR.match(sel)
+        )
         mod = entry.get("modify") or {}
         if not isinstance(mod, Mapping):
             errs.append(f"{urn}: modify must be an object")
@@ -190,7 +202,7 @@ def urn_base(urn: str) -> str:
 class SpecPatches:
     """Patch data merged from the shipped file and optional user files (later files win)."""
 
-    __slots__ = ("patches", "errors")
+    __slots__ = ("errors", "patches")
 
     def __init__(self, patches: Mapping[str, Any] | None = None, *, errors: Iterable[str] = ()) -> None:
         self.patches: dict[str, Any] = dict(patches or {})

@@ -169,6 +169,11 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "broadlink": {"enabled": False, "devices": []},
     "tuya": {"enabled": False, "devices": []},
     "homeconnect": {"enabled": False, "devices": []},
+    "tplink": {"enabled": False, "devices": []},
+    "shelly": {"enabled": False, "devices": []},
+    "yeelight": {"enabled": False, "devices": []},
+    "wiz": {"enabled": False, "devices": []},
+    "hue": {"enabled": False, "devices": []},
     "customizes": {},                           # per-model user customizes rules (device_customizes)
     "ecosystems": {},                           # zero-overhead protocol hub config (Thread/Zigbee/Matter/etc.)
     "platforms": {},                            # raw build_stack platform options (plugins)

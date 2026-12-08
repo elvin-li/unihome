@@ -17,7 +17,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
-from .common import MAX_DID, _need_rt, make_ws_cmd
+from .common import _answer, _fail as _common_fail, _need_ident, _need_rt, make_ws_cmd
 
 _LOG = logging.getLogger(__name__)
 
@@ -38,35 +38,38 @@ def _fail(connection: Any, msg: dict, e: Exception) -> None:
     if isinstance(e, BridgeSettingsError):
         connection.send_error(msg["id"], "invalid_format", str(e)[:200])
     elif isinstance(e, MinaAuthError):
-        connection.send_error(msg["id"], "xiaoai_no_session",
-                              "the cloud login has no session XiaoAI can use")
+        connection.send_error(
+            msg["id"],
+            "xiaoai_no_session",
+            "the cloud login has no session XiaoAI can use",
+        )
     elif isinstance(e, MinaError):
         connection.send_error(msg["id"], "xiaoai_cloud", str(e)[:200])
     else:
-        _LOG.debug("%s failed: %s", msg.get("type"), type(e).__name__)
-        connection.send_error(msg["id"], "failed", f"failed: {type(e).__name__}")
+        _common_fail(connection, msg, e, logger=_LOG, level=logging.DEBUG)
 
 
 @make_ws_cmd("unihome/xiaoai_status")
 async def ws_xiaoai_status(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     mgr = _mgr(hass, connection, msg)
-    if mgr is None:
-        return
-    try:
-        connection.send_result(msg["id"], await mgr.async_status())
-    except Exception as e:
-        _fail(connection, msg, e)
+    if mgr is not None:
+        await _answer(connection, msg, mgr.async_status, fail=_fail)
 
 
 @make_ws_cmd("unihome/xiaoai_speakers")
 async def ws_xiaoai_speakers(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     mgr = _mgr(hass, connection, msg)
-    if mgr is None:
-        return
-    try:
-        connection.send_result(msg["id"], {"speakers": await mgr.async_speakers()})
-    except Exception as e:
-        _fail(connection, msg, e)
+    if mgr is not None:
+        await _answer(
+            connection,
+            msg,
+            lambda: _speakers_payload(mgr),
+            fail=_fail,
+        )
+
+
+async def _speakers_payload(mgr: Any) -> dict[str, Any]:
+    return {"speakers": await mgr.async_speakers()}
 
 
 _SETTINGS_KEYS = ("enabled", "triggers", "interval_s", "stop_xiaoai")
@@ -83,11 +86,11 @@ async def ws_xiaoai_settings_set(hass: HomeAssistant, connection: Any, msg: dict
     if mgr is None:
         return
     changes = {k: msg[k] for k in _SETTINGS_KEYS if k in msg}
-    try:
-        s = await mgr.async_set(changes)
-        connection.send_result(msg["id"], {"settings": s.to_store()})
-    except Exception as e:
-        _fail(connection, msg, e)
+
+    async def _work() -> dict[str, Any]:
+        return {"settings": (await mgr.async_set(changes)).to_store()}
+
+    await _answer(connection, msg, _work, fail=_fail)
 
 
 @make_ws_cmd("unihome/xiaoai_speaker_set", {
@@ -98,18 +101,17 @@ async def ws_xiaoai_speaker_set(hass: HomeAssistant, connection: Any, msg: dict)
     mgr = _mgr(hass, connection, msg)
     if mgr is None:
         return
-    did = msg.get("did")
-    if not isinstance(did, str) or not 0 < len(did) <= MAX_DID:
-        connection.send_error(msg["id"], "invalid_format", "did is required")
+    did = _need_ident(connection, msg, "did")
+    if did is None:
         return
     if not isinstance(msg.get("enabled"), bool):
         connection.send_error(msg["id"], "invalid_format", "enabled must be true or false")
         return
-    try:
-        s = await mgr.async_set_speaker(did, msg["enabled"])
-        connection.send_result(msg["id"], {"settings": s.to_store()})
-    except Exception as e:
-        _fail(connection, msg, e)
+
+    async def _work() -> dict[str, Any]:
+        return {"settings": (await mgr.async_set_speaker(did, msg["enabled"])).to_store()}
+
+    await _answer(connection, msg, _work, fail=_fail)
 
 
 XIAOAI_COMMANDS = (ws_xiaoai_status, ws_xiaoai_speakers, ws_xiaoai_settings_set,

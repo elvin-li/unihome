@@ -172,10 +172,13 @@ def build_set_control_params(
         if field in updates and updates[field] is not None:
             merged[field] = str(updates[field])
 
-    if "stemp" not in updates and merged["stemp"] in _NUMERIC_SENTINELS:
-        if _needs_numeric_stemp(merged["mode"], variant):
-            fallback = state.get("b_stemp") or state.get("dt1") or defaults["stemp"]
-            merged["stemp"] = defaults["stemp"] if fallback in _NUMERIC_SENTINELS else str(fallback)
+    if (
+        "stemp" not in updates
+        and merged["stemp"] in _NUMERIC_SENTINELS
+        and _needs_numeric_stemp(merged["mode"], variant)
+    ):
+        fallback = state.get("b_stemp") or state.get("dt1") or defaults["stemp"]
+        merged["stemp"] = defaults["stemp"] if fallback in _NUMERIC_SENTINELS else str(fallback)
     return {field: merged[field] for field in CONTROL_FIELDS}
 
 

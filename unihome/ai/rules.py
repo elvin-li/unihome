@@ -366,8 +366,22 @@ class RuleEngine:
     """Runs enabled rules locally. Feed it prop changes (:meth:`on_prop`) and ticks."""
 
     __slots__ = (
-        "executor", "_catalog", "_read", "clock", "now_local", "_spawn", "echo_s", "fight_s",
-        "rules", "_stats", "_watch", "_last", "_wrote", "_tasks", "_running", "has_timed_triggers",
+        "_catalog",
+        "_last",
+        "_read",
+        "_running",
+        "_spawn",
+        "_stats",
+        "_tasks",
+        "_watch",
+        "_wrote",
+        "clock",
+        "echo_s",
+        "executor",
+        "fight_s",
+        "has_timed_triggers",
+        "now_local",
+        "rules",
     )
 
     def __init__(
@@ -632,7 +646,7 @@ def _referenced_devices(raw: Mapping[str, Any]) -> set[str]:
 class RuleBook:
     """The user's rules: add (pending), approve, disable, delete; feeds the engine."""
 
-    __slots__ = ("engine", "_catalog", "_device_pending", "rules", "_deferred")
+    __slots__ = ("_catalog", "_deferred", "_device_pending", "engine", "rules")
 
     def __init__(
         self,
@@ -741,5 +755,16 @@ class RuleBook:
                 for r in self.rules]
 
 
-__all__ = ["MAX_RULES", "RuleBook", "RULE_PROMPT", "RuleEngine", "RuleError", "compile_rule", "find_cycle",
-           "in_window", "load_rule", "new_rule", "validate_rule"]
+__all__ = [
+    "MAX_RULES",
+    "RULE_PROMPT",
+    "RuleBook",
+    "RuleEngine",
+    "RuleError",
+    "compile_rule",
+    "find_cycle",
+    "in_window",
+    "load_rule",
+    "new_rule",
+    "validate_rule",
+]

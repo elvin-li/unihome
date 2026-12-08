@@ -138,51 +138,44 @@ def _read_sha256_json(path: Path) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
-def _entry_map_from_storage(config_dir: Path) -> dict[tuple[str, str], dict[str, Any]]:
-    """Read non-secret ``xiaomi_home`` entry metadata keyed by ``(uid, region)``."""
+def _load_xiaomi_home_storage_entries(config_dir: Path) -> list[dict[str, Any]]:
+    """Read ``xiaomi_home`` config entry objects from ``.storage/core.config_entries``."""
     raw = _read_regular_capped(config_dir / ".storage" / "core.config_entries", 4 * 1024 * 1024)
     if raw is None:
-        return {}
+        return []
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
-        return {}
+        return []
     entries = (doc.get("data") or {}).get("entries") if isinstance(doc, dict) else None
     if not isinstance(entries, list):
-        return {}
+        return []
+    return [e for e in entries if isinstance(e, dict) and e.get("domain") == "xiaomi_home"]
+
+
+def _entry_map_from_storage(config_dir: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read non-secret ``xiaomi_home`` entry metadata keyed by ``(uid, region)``."""
     out: dict[tuple[str, str], dict[str, Any]] = {}
-    for entry in entries:
-        if isinstance(entry, dict) and entry.get("domain") == "xiaomi_home":
-            data = entry.get("data")
-            if isinstance(data, dict):
-                uid = str(data.get("uid") or "").strip()
-                region = str(data.get("cloud_server") or "").strip().lower()
-                if uid and region:
-                    meta = dict(data)
-                    if entry.get("title") and not meta.get("nick_name"):
-                        meta["nick_name"] = str(entry.get("title") or "")
-                    meta["_disabled"] = bool(entry.get("disabled_by"))
-                    out.setdefault((uid, region), meta)
+    for entry in _load_xiaomi_home_storage_entries(config_dir):
+        data = entry.get("data")
+        if isinstance(data, dict):
+            uid = str(data.get("uid") or "").strip()
+            region = str(data.get("cloud_server") or "").strip().lower()
+            if uid and region:
+                meta = dict(data)
+                if entry.get("title") and not meta.get("nick_name"):
+                    meta["nick_name"] = str(entry.get("title") or "")
+                meta["_disabled"] = bool(entry.get("disabled_by"))
+                out.setdefault((uid, region), meta)
     return out
 
 
 def _entry_data_from_storage(config_dir: Path) -> dict[str, Any]:
     """Read non-secret ``xiaomi_home`` entry metadata from ``.storage/core.config_entries``."""
-    raw = _read_regular_capped(config_dir / ".storage" / "core.config_entries", 4 * 1024 * 1024)
-    if raw is None:
-        return {}
-    try:
-        doc = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        return {}
-    entries = (doc.get("data") or {}).get("entries") if isinstance(doc, dict) else None
-    if not isinstance(entries, list):
-        return {}
-    for entry in entries:
-        if isinstance(entry, dict) and entry.get("domain") == "xiaomi_home":
-            data = entry.get("data")
-            if isinstance(data, dict):
-                return dict(data)
+    for entry in _load_xiaomi_home_storage_entries(config_dir):
+        data = entry.get("data")
+        if isinstance(data, dict):
+            return dict(data)
     return {}
 
 
@@ -230,14 +223,13 @@ def discover_all_xiaomi_home_storage(
     if want_region and want_region not in REGIONS:
         return []
 
-    meta_map: dict[tuple[str, str], dict[str, Any]] = {}
+    meta_map: Mapping[tuple[str, str], Mapping[str, Any]]
     if isinstance(entry_map, Mapping):
-        meta_map = {k: dict(v) for k, v in entry_map.items()}
+        meta_map = entry_map
     elif isinstance(entry_data, Mapping):
         hint_uid = str(entry_data.get("uid") or "").strip()
         hint_region = str(entry_data.get("cloud_server") or "").strip().lower()
-        if hint_uid and hint_region:
-            meta_map[(hint_uid, hint_region)] = dict(entry_data)
+        meta_map = {(hint_uid, hint_region): entry_data} if hint_uid and hint_region else {}
     else:
         meta_map = _entry_map_from_storage(base)
 
@@ -266,6 +258,14 @@ def discover_all_xiaomi_home_storage(
         if m and m.group(2) in REGIONS:
             candidates.append((m.group(1), m.group(2), p))
 
+    cert_dir = xh_dir / "cert"
+    central_ca_pem = ""
+    ca_raw = _read_regular_capped(cert_dir / "mihome_ca.cert", _MAX_CERT_BYTES)
+    if ca_raw:
+        root = mijia_root_from(ca_raw)
+        if root:
+            central_ca_pem = root.decode("ascii", "ignore")
+
     results: list[ImportedXiaomiHome] = []
     for uid, reg, path in candidates:
         if want_uid and uid != want_uid:
@@ -293,14 +293,11 @@ def discover_all_xiaomi_home_storage(
         nick_name = str(meta.get("nick_name") or ai.get("user_name") or "").strip()
         is_active = (uid, reg) in meta_map and not bool(meta.get("_disabled"))
 
-        cert_dir = xh_dir / "cert"
         cert_raw = _read_regular_capped(cert_dir / f"{uid}_{reg}.cert", _MAX_CERT_BYTES)
         key_raw = _read_regular_capped(cert_dir / f"{uid}_{reg}.key", _MAX_CERT_BYTES)
-        ca_raw = _read_regular_capped(cert_dir / "mihome_ca.cert", _MAX_CERT_BYTES)
 
         central_cert_pem = ""
         central_key_pem = ""
-        central_ca_pem = ""
         central_cn = ""
         central_client_id = virtual_did
 
@@ -319,10 +316,6 @@ def discover_all_xiaomi_home_storage(
                     expected = hashlib.sha1(virtual_did.encode("utf-8")).hexdigest()
                     if parts[2] != expected:
                         central_client_id = ""
-        if ca_raw:
-            root = mijia_root_from(ca_raw)
-            if root:
-                central_ca_pem = root.decode("ascii", "ignore")
 
         results.append(ImportedXiaomiHome(
             region=reg,

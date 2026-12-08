@@ -29,6 +29,7 @@ DEFAULT_ACK_TIMEOUT_S = 3.0
 _ST_HB_LE = struct.Struct("<HB")
 _ST_HhB_LE = struct.Struct("<HhB")
 _ST_HHhB_LE = struct.Struct("<HHhB")
+_LIGHT_SET_NOTIFY = {1: "8204", 2: "824E", 3: "8266", 4: "8278"}
 
 
 def _pct_to_lightness(pct: int) -> int:
@@ -60,13 +61,8 @@ def _resolve_rule_target(
     elif rule is None and dev.proto in ("auto", "sig"):
         if dev.category in ("switch", "plug") and piid == 1 and 2 <= siid < 2 + max(1, dev.ele_num):
             notify, idx = "8204", 0 if is_grp else (siid - 2)
-        elif for_set and dev.category in ("light", "dimmer", "cct_light") and siid == 2:
-            if piid == 1:
-                notify = "8204"
-            elif piid == 2:
-                notify = "824E"
-            elif piid == 3:
-                notify = "8266"
+        elif for_set and dev.category in ("light", "dimmer", "cct_light", "rgb_light") and siid == 2:
+            notify = _LIGHT_SET_NOTIFY.get(piid, notify)
     if dev.proto == "miot":
         notify, idx = "C5", 0
 
@@ -94,6 +90,12 @@ def _encode_set_access(
         kelvin = max(800, min(20000, int(value)))
         op = meshmod.OP_CTL_TEMP_SET_UNACK if is_grp else meshmod.OP_CTL_TEMP_SET
         return dst, op + meshmod._HH_LE.pack(kelvin, 0) + bytes([t]), notify
+    if notify == "8278":
+        if isinstance(value, (tuple, list)) and len(value) >= 3:
+            hue16, sat16, light16 = meshmod.rgb_to_hsl16(int(value[0]), int(value[1]), int(value[2]))
+        else:
+            hue16, sat16, light16 = meshmod.rgb24_to_hsl16(int(value))
+        return dst, meshmod.encode_hsl_set(light16, hue16, sat16, t, ack=not is_grp), "8278"
 
     if not fmt:
         if isinstance(value, bool):
@@ -118,6 +120,8 @@ def _encode_get_access(dev: MeshDeviceSpec, siid: int, piid: int) -> tuple[int, 
         return dst, meshmod.OP_CTL_TEMP_GET
     if notify == "8260":
         return dst, meshmod.OP_CTL_GET
+    if notify == "8278":
+        return dst, meshmod.OP_LIGHT_HSL_GET
     return dst, meshmod.encode_miot_get(siid, piid)
 
 
@@ -149,15 +153,15 @@ def _infer_mesh_category(model: str, current: str = "") -> str:
 
 class _PendingMeshVerify:
     __slots__ = (
-        "did",
-        "siid",
-        "piid",
-        "target",
         "category",
+        "did",
         "event",
-        "matched",
-        "received_any",
         "last_reported",
+        "matched",
+        "piid",
+        "received_any",
+        "siid",
+        "target",
         "task",
     )
 
@@ -311,6 +315,12 @@ class EspHomeMeshTransport(Transport):
                 MeshRule(siid=2 + elem_idx, piid=1, fmt="bool", index=elem_idx, notify="8204"),
                 learned_proto="sig",
             )
+        elif msg.kind == "light_hsl":
+            self.state.record_learned_rule(
+                dev.did,
+                MeshRule(siid=2, piid=4, fmt="uint32", index=elem_idx, notify="8278"),
+                learned_proto="sig",
+            )
         self._record_verify_message(dev, elem_idx, msg)
         self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
 
@@ -335,6 +345,9 @@ class EspHomeMeshTransport(Transport):
             updates.append((2, 3, d["temperature"]))
         elif msg.kind == "ctl_temp":
             updates.append((2, 3, d["temperature"]))
+        elif msg.kind == "light_hsl":
+            updates.append((2, 2, round(d["lightness"] * 100 / 65535)))
+            updates.append((2, 4, d["rgb"]))
         for p_siid, p_piid, p_val in updates:
             pending = self._pending_cmd_verify.get((dev.did, p_siid, p_piid))
             if pending is None:
@@ -609,6 +622,8 @@ class EspHomeMeshTransport(Transport):
         if msg.kind == "miot_status":
             fmt = dev.formats.get((siid, piid), "")
             return meshmod.decode_miot_value(fmt, bytes(msg.data.get("raw") or b""))
+        if msg.kind == "light_hsl":
+            return round(msg.data["lightness"] * 100 / 65535) if piid == 2 else msg.data.get("rgb")
         return msg.data
 
     def build_group_command_pdus(
@@ -624,6 +639,7 @@ class EspHomeMeshTransport(Transport):
         color_temp_k: int | None = None,
         rgb_u32: int | None = None,
         color_piid: int | None = None,
+        sig_hsl: bool = False,
     ) -> list[bytes]:
         """Build unacknowledged AppKey-encrypted Mesh Network PDUs for a group address (``0xC000..0xFEFF``)."""
         if self.decoder is None or not self.state.keys_ready or not meshmod.is_group_address(group_addr):
@@ -663,6 +679,12 @@ class EspHomeMeshTransport(Transport):
                     int(siid), c_piid, val_bytes, ack=False, tid=self.state.next_tid(), miot_type=miot_type
                 )
                 pdus.extend(self._build_pdus(group_addr, access))
+                if sig_hsl:
+                    hue16, sat16, light16 = meshmod.rgb24_to_hsl16(rgb_val)
+                    hsl_access = meshmod.encode_hsl_set(
+                        light16, hue16, sat16, self.state.next_tid(), ack=False
+                    )
+                    pdus.extend(self._build_pdus(group_addr, hsl_access))
         miot_items: list[tuple[int, int, Any]] = []
         if props is not None:
             used_explicit = True
@@ -752,16 +774,17 @@ class EspHomeMeshTransport(Transport):
     async def call_action(self, call: ActionCall) -> dict:
         self._require_ready()
         dev = self._require_device(call.did)
-        in_bytes = b""
+        parts: list[bytes] = []
         for param in call.params:
             if isinstance(param, (bytes, bytearray)):
-                in_bytes += bytes(param)
+                parts.append(bytes(param))
             elif isinstance(param, bool):
-                in_bytes += b"\x01" if param else b"\x00"
+                parts.append(b"\x01" if param else b"\x00")
             elif isinstance(param, int):
-                in_bytes += meshmod.encode_miot_value("uint8" if 0 <= param <= 255 else "uint16", param)
+                parts.append(meshmod.encode_miot_value("uint8" if 0 <= param <= 255 else "uint16", param))
             else:
-                in_bytes += meshmod.encode_miot_value("string", param)
+                parts.append(meshmod.encode_miot_value("string", param))
+        in_bytes = b"".join(parts)
         access = meshmod.encode_miot_action(call.siid, call.aiid, self.state.next_tid(), in_bytes)
         pdus = self._build_pdus(dev.pri_address, access)
         fut = self.correlator.register(dev.pri_address, call.siid, call.aiid)

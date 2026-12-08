@@ -525,9 +525,10 @@ def apply_flat(new: Any, stored: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(new, dict):
         raise SettingsError("options must be an object")
     out = merged_options(stored)
-    orig_bindkeys = dict(out.get("ble_bindkeys") or {})
+    orig_bindkeys = dict(out.get("ble_bindkeys") or {}) if "ble_bindkeys" in new else {}
+    accepted = _accepted_keys()
     for k, v in new.items():
-        if k not in _accepted_keys():
+        if k not in accepted:
             raise SettingsError(f"unknown setting {k}")
         if k in TRANSPORT_FIELDS:
             out["transports"].setdefault(TRANSPORT_FIELDS[k], {})["enabled"] = _tri(v, k)

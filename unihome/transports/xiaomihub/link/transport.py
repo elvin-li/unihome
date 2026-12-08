@@ -29,6 +29,7 @@ from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue
 from unihome.net.backoff import Backoff, after_session, stable_after
 from unihome.net.engine import cancel_tasks, finish_cleanup
 from unihome.transports._common import (
+    is_strict_int,
     mark_connected,
     mark_error,
     normalize_excluded,
@@ -208,7 +209,7 @@ class LinkedXiaomiHubTransport(Transport):
             try:
                 await client.connect()
             except LinkAuthError as exc:
-                self._note_error(f"link auth: {exc}")
+                mark_error(self, f"link auth: {exc}")
                 continue
             except LinkError:
                 continue
@@ -221,7 +222,7 @@ class LinkedXiaomiHubTransport(Transport):
             except LinkError as exc:
                 self._buffering_pushes = False
                 self._early_pushes.clear()
-                self._note_error(f"link subscribe: {type(exc).__name__}")
+                mark_error(self, f"link subscribe: {type(exc).__name__}")
                 await client.close()
                 continue
             except BaseException:            # cancelled: nothing else holds this client
@@ -254,7 +255,7 @@ class LinkedXiaomiHubTransport(Transport):
                 return
             if reason is not None:
                 detail = str(reason) if isinstance(reason, LinkError) and str(reason) else type(reason).__name__
-                self._note_error(f"link lost: {detail}")
+                mark_error(self, f"link lost: {detail}")
             self._link_lost()
             await asyncio.sleep(after_session(backoff, time.monotonic() - connected_at, stable_s=stable_s,
                                               settle_s=lc.reconnect_min_s))
@@ -352,18 +353,14 @@ class LinkedXiaomiHubTransport(Transport):
     def set_excluded(self, excluded: Iterable[str]) -> None:
         """Skip excluded DIDs in reachability checks and push decoding, including fallback."""
         self._excluded = normalize_excluded(excluded)
-        self._excluded_nids = {self._nid_for(d) for d in self._excluded}
+        self._excluded_nids = {P.nid_for_did(d) for d in self._excluded}
         if self._fallback is not None:
             self._fallback.set_excluded(self._excluded)
-
-    @staticmethod
-    def _nid_for(did: str) -> str:
-        return did if P.NODE_ID_RE.fullmatch(did) else P.node_id_for_did(did)
 
     def _is_excluded(self, did: str) -> bool:
         if not self._excluded:
             return False
-        return did in self._excluded or self._nid_for(did) in self._excluded_nids
+        return did in self._excluded or P.nid_for_did(did) in self._excluded_nids
 
     # fallback private bus -> outer bus, only while MQTT is the active channel
     def _fb_prop(self, pv: PropValue) -> None:
@@ -412,9 +409,6 @@ class LinkedXiaomiHubTransport(Transport):
         self._online[did] = online
         self.bus.publish(busmod.AVAILABILITY, busmod.AvailEvent(did, online, self.kind, origin=self))
 
-    def _note_error(self, msg: str) -> None:
-        mark_error(self, msg)
-
     # ---- link inbound -------------------------------------------------
     def _link_online(self, info: DeviceInfo) -> bool:
         return self._bridge_online is not False and info.online is not False
@@ -435,7 +429,7 @@ class LinkedXiaomiHubTransport(Transport):
                               urn=str(raw_urn)[:128] if isinstance(raw_urn, str) and raw_urn else "",
                               protocol=str(proto or "")[:16],
                               online=online if isinstance(online, bool) else None, extra=dict(extra))
-            nid = info.did if P.NODE_ID_RE.fullmatch(info.did) else P.node_id_for_did(info.did)
+            nid = P.nid_for_did(info.did)
             info.extra.setdefault("node_id", nid)
             info.extra["channel"] = "link"
             devs[info.did] = info
@@ -498,8 +492,7 @@ class LinkedXiaomiHubTransport(Transport):
                 and isinstance(body[1], int)
                 and isinstance(body[2], int)
             ):
-                args = body[3] if len(body) > 3 and isinstance(body[3], list) else []
-                args = [a for a in args if isinstance(a, dict)][:32]
+                args = P.clean_event_args(body[3] if len(body) > 3 else None)
                 self.bus.publish(busmod.EVENT, Event(did, body[1], body[2], args, now, self.kind))
         elif ftype == C.AVAIL and isinstance(body, list):
             for rec in body:
@@ -525,7 +518,7 @@ class LinkedXiaomiHubTransport(Transport):
             self._retire_missing()
 
     def _did(self, ref: Any) -> str | None:
-        if isinstance(ref, int) and not isinstance(ref, bool):
+        if is_strict_int(ref):
             return self._did_by_ref.get(ref)
         if isinstance(ref, str) and ref in self._devs:
             return ref
@@ -609,7 +602,7 @@ class LinkedXiaomiHubTransport(Transport):
             raise NotSupported("xiaomihub cannot reach device")
         t0 = time.perf_counter()
         try:
-            res = await client.request(C.GET, [[self._wire_did(r), k.siid, k.piid] for k, r in zip(keys, reals)],
+            res = await client.request(C.GET, [[self._wire_did(r), k.siid, k.piid] for k, r in zip(keys, reals, strict=True)],
                                        self.link_cfg.request_timeout_s)
         except LinkRemoteError as exc:
             raise TransportError(str(exc)) from exc
@@ -638,7 +631,7 @@ class LinkedXiaomiHubTransport(Transport):
             raise NotSupported("xiaomihub: read-only device")
         out: list[PropValue | None] = [None] * len(vals)
         grouped: dict[Any, list[tuple[int, list[Any]]]] = {}
-        for i, (v, r) in enumerate(zip(vals, reals)):
+        for i, (v, r) in enumerate(zip(vals, reals, strict=True)):
             try:
                 C.encode_value(v.value)
             except C.CodecError:
@@ -664,10 +657,7 @@ class LinkedXiaomiHubTransport(Transport):
             for j, i in enumerate(idx):
                 code = (
                     codes[j]
-                    if isinstance(codes, list)
-                    and j < len(codes)
-                    and isinstance(codes[j], int)
-                    and not isinstance(codes[j], bool)
+                    if isinstance(codes, list) and j < len(codes) and is_strict_int(codes[j])
                     else P.ERR_TIMEOUT
                 )
                 out[i] = PropValue(vals[i].key, vals[i].value, code, source=self.kind)
@@ -711,7 +701,7 @@ class LinkedXiaomiHubTransport(Transport):
         code = res.get("code")
         if code in (-4003, -4004):
             raise NotSupported(f"xiaomihub: action not writable ({code})")
-        if isinstance(code, int) and not isinstance(code, bool) and code < 0:
+        if is_strict_int(code) and code < 0:
             raise TransportError(f"xiaomihub: action failed ({code})")
-        return {"code": code if isinstance(code, int) else -1, "out": res.get("out") if isinstance(
+        return {"code": code if is_strict_int(code) else -1, "out": res.get("out") if isinstance(
             res.get("out"), list) else []}

@@ -85,9 +85,10 @@ class AccountSnapshot:
         return [r for h in self.homes for r in h.rooms]
 
     def room_of(self, did: str) -> Room | None:
-        for r in self.rooms:
-            if did in r.dids:
-                return r
+        for h in self.homes:
+            for r in h.rooms:
+                if did in r.dids:
+                    return r
         return None
 
     def __repr__(self) -> str:
@@ -131,7 +132,7 @@ def _parse_homes(raw: list[dict[str, Any]]) -> list[Home]:
     return homes
 
 
-# Facts about the hub's client identity (learned from observed behaviour):
+# Xiaomi central hub client identity specification:
 # * subject CN is ``mips.<account uid>.<sha1 hex of the client id>.2`` (full 40 hex chars),
 #   with C=CN and O=Mijia Device;
 # * the key is Ed25519, the CSR is signed without a separate digest;
@@ -263,13 +264,12 @@ class CloudAccount:
 
         devices_by_dids = getattr(self.api, "devices_by_dids", None)
         if snap.homes and callable(devices_by_dids):
-            known_dids = {d.did for d in snap.devices}
             by_did = {d.did: d for d in snap.devices}
             missing_dids: list[str] = []
             seen_missing: set[str] = set()
             for h in snap.homes:
                 for did in [*h.dids, *(d for r in h.rooms for d in r.dids)]:
-                    if not did or did in known_dids or did in seen_missing or did.startswith("miwifi."):
+                    if not did or did in by_did or did in seen_missing or did.startswith("miwifi."):
                         continue
                     m = _SPLIT_DID_RE.match(did)
                     if m:
@@ -286,8 +286,8 @@ class CloudAccount:
                 else:
                     merged_devs = list(snap.devices)
                     for d in extra_devs:
-                        if d.did not in known_dids:
-                            known_dids.add(d.did)
+                        if d.did not in by_did:
+                            by_did[d.did] = d
                             merged_devs.append(d)
                     snap.devices = fold_split_devices(merged_devs)
 

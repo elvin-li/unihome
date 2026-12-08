@@ -141,8 +141,10 @@ class PathWatch:
     def forget(self, t: Any) -> None:
         """Drop the records of a path that left the router (rescan, rebuild)."""
         key = id(t)
-        for d in (self._up, self._down_seen, self._down_since, self._kind_of):
-            d.pop(key, None)
+        self._up.pop(key, None)
+        self._down_seen.pop(key, None)
+        self._down_since.pop(key, None)
+        self._kind_of.pop(key, None)
         self._ever_up.discard(key)
 
     def down_since(self, t: Any) -> float | None:
@@ -347,12 +349,14 @@ class ReadScheduler:
 
     def _take(self) -> list[str]:
         """Empty the queue; the devices that are due for a read (marked as read now)."""
+        for h in self._stagger_handles:
+            h.cancel()
+        self._stagger_handles.clear()
+        if not self._pending and not self._pending_boot:
+            return []
         boot = self._pending_boot - self._pending
         dids = sorted(self._pending | self._pending_boot)
         self._pending, self._pending_boot = set(), set()
-        for h in list(self._stagger_handles):
-            h.cancel()
-        self._stagger_handles.clear()
         now = self.clock()
         todo = []
         for did in dids:
@@ -396,7 +400,7 @@ class ReadScheduler:
         if self._handle is not None:
             self._handle.cancel()
             self._handle = None
-        for h in list(self._stagger_handles):
+        for h in self._stagger_handles:
             h.cancel()
         self._stagger_handles.clear()
 
@@ -820,8 +824,13 @@ class Supervisor:
         if not boot:
             _LOG.info("%s is back: re-reading %d device(s)", kind_str(t.kind), len(dids))
         if kind_str(getattr(t, "kind", "")) in _LOCAL_DIRECT_KINDS:
-            upgrade_dids = [d for d in dids if self.reads.has_only_cloud_state(d)]
-            regular_dids = [d for d in dids if d not in upgrade_dids]
+            upgrade_dids: list[str] = []
+            regular_dids: list[str] = []
+            for d in dids:
+                if self.reads.has_only_cloud_state(d):
+                    upgrade_dids.append(d)
+                else:
+                    regular_dids.append(d)
             if upgrade_dids:
                 for d in upgrade_dids:
                     self.reads.last_read.pop(d, None)

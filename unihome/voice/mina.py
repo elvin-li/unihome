@@ -1,7 +1,7 @@
 """Small client for the XiaoAI ("Mina") speaker cloud: device list, recent conversation
 records, pause and text-to-speech.
 
-Behaviour learned from the MIT projects xiaogpt / MiService / mi-gpt (read, not copied):
+Mina cloud protocol:
 
 * The Mina hosts take a ``serviceToken`` for the account service id ``micoapi``. It is not the
   ``xiaomiio`` token the MIoT API uses, but it comes from the same account login: the account
@@ -53,6 +53,7 @@ MAX_DEVICES = 64
 REQUEST_TIMEOUT_S = 10.0
 _JSON_PREFIX = "&&&START&&&"
 _ID_ALPHABET = string.ascii_letters + string.digits
+_HEADERS = {"User-Agent": USER_AGENT}
 
 
 class MinaError(Exception):
@@ -179,7 +180,7 @@ class PassTokenExchange:
         try:
             async with self._http.get(f"{self.account_base}/pass/serviceLogin",
                                       params={"sid": SID, "_json": "true"}, cookies=cookies,
-                                      headers={"User-Agent": USER_AGENT}, timeout=timeout,
+                                      headers=_HEADERS, timeout=timeout,
                                       allow_redirects=False) as r:
                 if r.status != 200:
                     raise MinaAuthError(f"account server HTTP {r.status}")
@@ -193,7 +194,7 @@ class PassTokenExchange:
                 raise MinaAuthError("account session expired; log in to the cloud again")
             sep = "&" if "?" in loc else "?"
             url = f"{loc}{sep}clientSign={quote(client_sign(nonce, ssec), safe='')}"
-            async with self._http.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout,
+            async with self._http.get(url, headers=_HEADERS, timeout=timeout,
                                       allow_redirects=False) as r:
                 st = r.cookies.get("serviceToken")
                 if st is None or not st.value:
@@ -229,14 +230,15 @@ class MinaClient:
                        cookies: dict[str, str] | None = None) -> dict[str, Any]:
         import aiohttp
 
+        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S)
         for attempt in (0, 1):
             tok = await self.tokens.token(refresh=attempt == 1)
             jar = {"userId": tok.user_id, "serviceToken": tok.service_token, **(cookies or {})}
             try:
                 async with self._http.request(
                         method, url, params=params, data=data, cookies=jar,
-                        headers={"User-Agent": USER_AGENT},
-                        timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S),
+                        headers=_HEADERS,
+                        timeout=timeout,
                         allow_redirects=False) as r:
                     status = r.status
                     raw = await _read_capped(r)
@@ -302,27 +304,13 @@ class MinaClient:
             "deviceId": dev.device_id, "method": method, "path": path,
             "message": json.dumps(message, ensure_ascii=False),
             "requestId": "app_ios_" + _rand_id(30)})
-        inner = body.get("data")
-        if isinstance(inner, str):
-            try:
-                parsed = json.loads(inner)
-                if isinstance(parsed, dict):
-                    inner = parsed
-            except ValueError:
-                pass
-        if isinstance(inner, dict):
+        inner = _as_dict(body.get("data"))
+        if inner is not None:
             code = inner.get("code", 0)
             if isinstance(code, bool) or code != 0:
                 return False
-            info = inner.get("info")
-            if isinstance(info, str):
-                try:
-                    parsed_info = json.loads(info)
-                    if isinstance(parsed_info, dict):
-                        info = parsed_info
-                except ValueError:
-                    info = None
-            if isinstance(info, dict):
+            info = _as_dict(inner.get("info"))
+            if info is not None:
                 icode = info.get("code", 0)
                 if isinstance(icode, bool) or icode != 0:
                     return False
@@ -334,6 +322,15 @@ class MinaClient:
 
     async def tts(self, dev: MinaDevice, text: str) -> bool:
         return await self.ubus(dev, "text_to_speech", "mibrain", {"text": text[:MAX_TEXT]})
+
+
+def _as_dict(v: Any) -> dict[str, Any] | None:
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return None
+    return v if isinstance(v, dict) else None
 
 
 def _answer_text(answers: Any) -> str:

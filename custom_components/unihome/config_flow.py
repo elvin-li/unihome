@@ -71,7 +71,7 @@ def _aqara_from_discovery(info: Any) -> dict[str, Any] | None:
 
     host = getattr(info, "host", None) or str(getattr(info, "ip_address", "") or "")
     name = str(getattr(info, "name", "") or "").removesuffix("." + stype)
-    return hub_from_zeroconf(stype, name, str(host or ""), getattr(info, "port", None),
+    return hub_from_zeroconf(stype, name, str(host), getattr(info, "port", None),
                              getattr(info, "properties", None))
 
 
@@ -128,12 +128,12 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
             self._abort_if_unique_id_configured()
             if mode == MODE_CLOUD:
                 return await self.async_step_cloud_qr()     # inline QR step
-            options: dict[str, Any] = {}
-            if mode == MODE_LOCAL:
-                options["transports"] = {
+            options: dict[str, Any] = {
+                "transports": {
                     "cloud_http": {"enabled": False},
                     "cloud_mqtt": {"enabled": False},
                 }
+            }
             if self._central:
                 options["central_hosts"] = self._central
             if self._aqara:

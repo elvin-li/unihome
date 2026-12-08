@@ -92,10 +92,7 @@ def mgl03_entities() -> list[EntityDesc]:
 
 def decode_miio_props(payload: bytes | str | dict[str, Any], *, default_did: str | None = None) -> list[PropValue]:
     """Decode ``miio/report`` MIoT ``properties_changed`` or ``result`` frames."""
-    if isinstance(payload, dict):
-        data: dict[str, Any] | None = payload
-    else:
-        data = loads_object(payload)
+    data = payload if isinstance(payload, dict) else loads_object(payload)
     if not isinstance(data, dict):
         return []
 

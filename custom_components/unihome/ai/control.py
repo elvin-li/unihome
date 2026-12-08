@@ -67,12 +67,14 @@ PRIVACY = {
 
 
 def ai_options(options: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Return merged AI configuration from entry options."""
     opts = options or {}
     if "ai" in opts:
         raw = opts["ai"]
         if not isinstance(raw, Mapping):
             return {}
-        return {**fast_copy(DEFAULT_OPTIONS["ai"]), **fast_copy(dict(raw))}
+        copied = fast_copy(raw if isinstance(raw, dict) else dict(raw))
+        return {**fast_copy(DEFAULT_OPTIONS["ai"]), **copied}
     return fast_copy(DEFAULT_OPTIONS["ai"])
 
 
@@ -365,16 +367,27 @@ class AiManager:
         devices = []
         if self._allowed:
             dev_reg, area_reg = self.rt._reg_lookups()
-            excluded = getattr(self.rt, "excluded", ())
+            raw_excluded = getattr(self.rt, "excluded", ())
+            excluded = (
+                raw_excluded
+                if isinstance(raw_excluded, (set, frozenset))
+                else frozenset(raw_excluded)
+            )
+            device_fn = self.hub.device
+            spec_for = self.hub.spec_for
+            state_fn = self.hub.state
+            name_and_room = self.rt._reg_name_and_room
             for did in self._allowed:
-                info = self.hub.device(did)
-                spec = self.hub.spec_for(did)
-                if info is None or spec is None or did in excluded:
+                if did in excluded:
                     continue
-                name, room = self.rt._reg_name_and_room(did, info, _dev_reg=dev_reg,
-                                                        _area_reg=area_reg)
-                devices.append(device_from_spec(did, name, spec, room=room or "",
-                                                state=self.hub.state(did)))
+                info = device_fn(did)
+                spec = spec_for(did)
+                if info is None or spec is None:
+                    continue
+                name, room = name_and_room(did, info, _dev_reg=dev_reg, _area_reg=area_reg)
+                devices.append(
+                    device_from_spec(did, name, spec, room=room or "", state=state_fn(did))
+                )
         self._cat = build_catalog(devices)
         self._cat_at = now
         return self._cat
@@ -390,11 +403,39 @@ class AiManager:
         return async_get_clientsession(self.hass)
 
     def endpoint(self) -> tuple[str, str]:
-        base = str(self.cfg.get("base_url") or "") or str((self.detected or {}).get("base_url") or "")
+        base = (
+            str(self.cfg.get("base_url") or "")
+            or str((self.detected or {}).get("base_url") or "")
+        )
         model = str(self.cfg.get("model") or "")
         if not model and self.detected and self.detected.get("models"):
             model = str(self.detected["models"][0])
         return base, model
+
+    def _make_chat_client(
+        self,
+        base: str,
+        model: str,
+        *,
+        api_key: str,
+        protocol: str,
+        temperature: Any = None,
+        max_tokens: int = 0,
+    ) -> ChatClient | None:
+        from unihome.ai.client import ChatClient
+
+        try:
+            return ChatClient(
+                self._session(),
+                base,
+                api_key=api_key,
+                model=model,
+                protocol=protocol,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        except AiConfigError:
+            return None
 
     def client(self) -> ChatClient | None:
         if not self.enabled:
@@ -407,20 +448,17 @@ class AiManager:
         mtok = int(self.cfg.get("max_tokens") or 0)
         key = (base, model, str(self.cfg.get("api_key") or ""), proto, temp, mtok)
         if self._client is None or self._client_key != key:
-            from unihome.ai.client import ChatClient
-
-            try:
-                self._client = ChatClient(
-                    self._session(),
-                    base,
-                    api_key=key[2],
-                    model=model,
-                    protocol=proto,
-                    temperature=temp,
-                    max_tokens=mtok,
-                )
-            except AiConfigError:
+            created = self._make_chat_client(
+                base,
+                model,
+                api_key=key[2],
+                protocol=proto,
+                temperature=temp,
+                max_tokens=mtok,
+            )
+            if created is None:
                 return None
+            self._client = created
             self._client_key = key
         return self._client
 
@@ -488,20 +526,14 @@ class AiManager:
         if not base or not model:
             return None
         key = cfg.api_key or str(self.cfg.get("api_key") or "")
-        from unihome.ai.client import ChatClient
-
-        try:
-            return ChatClient(
-                self._session(),
-                base,
-                api_key=key,
-                model=model,
-                protocol=cfg.protocol,
-                temperature=cfg.temperature,
-                max_tokens=cfg.max_tokens,
-            )
-        except AiConfigError:
-            return None
+        return self._make_chat_client(
+            base,
+            model,
+            api_key=key,
+            protocol=cfg.protocol,
+            temperature=cfg.temperature,
+            max_tokens=cfg.max_tokens,
+        )
 
     def image_client(self) -> ChatClient | None:
         if not self.enabled or not self.task_cfg.enabled:
@@ -515,12 +547,7 @@ class AiManager:
         if not base:
             return None
         key = cfg.image_api_key or cfg.api_key or str(self.cfg.get("api_key") or "")
-        from unihome.ai.client import ChatClient
-
-        try:
-            return ChatClient(self._session(), base, api_key=key, model=model, protocol="openai")
-        except AiConfigError:
-            return None
+        return self._make_chat_client(base, model, api_key=key, protocol="openai")
 
     async def transcribe_audio(
         self,
@@ -556,30 +583,29 @@ class AiManager:
             raise AiConfigError("UniHome TTS is not configured")
         return await client.synthesize(text, voice=voice, language=language)
 
+    def _update_ai_option(self, key: str, value: Any) -> None:
+        ai = {**ai_options(self.rt.entry.options), key: value}
+        update_entry_options(self.hass, self.rt.entry, ai=ai)
+        self.cfg[key] = value
+
     def set_stt(self, raw: Any) -> SttConfig:
         prev = parse_stt(self.cfg.get("stt"))
         cfg = parse_stt(raw, strict=True, prev_key=prev.api_key)
-        ai = {**ai_options(self.rt.entry.options), "stt": cfg.to_store()}
-        update_entry_options(self.hass, self.rt.entry, ai=ai)
-        self.cfg["stt"] = cfg.to_store()
+        self._update_ai_option("stt", cfg.to_store())
         self._stt_cfg = cfg
         return cfg
 
     def set_tts(self, raw: Any) -> TtsConfig:
         prev = parse_tts(self.cfg.get("tts"))
         cfg = parse_tts(raw, strict=True, prev_key=prev.api_key)
-        ai = {**ai_options(self.rt.entry.options), "tts": cfg.to_store()}
-        update_entry_options(self.hass, self.rt.entry, ai=ai)
-        self.cfg["tts"] = cfg.to_store()
+        self._update_ai_option("tts", cfg.to_store())
         self._tts_cfg = cfg
         return cfg
 
     def set_task(self, raw: Any) -> TaskConfig:
         prev = parse_task(self.cfg.get("task"))
         cfg = parse_task(raw, strict=True, prev_key=prev.api_key, prev_image_key=prev.image_api_key)
-        ai = {**ai_options(self.rt.entry.options), "task": cfg.to_store()}
-        update_entry_options(self.hass, self.rt.entry, ai=ai)
-        self.cfg["task"] = cfg.to_store()
+        self._update_ai_option("task", cfg.to_store())
         self._task_cfg = cfg
         return cfg
 
@@ -678,9 +704,7 @@ class AiManager:
                 if d not in seen:
                     cur.append(d)
                     seen.add(d)
-        ai = {**ai_options(self.rt.entry.options), "allowed": cur}
-        update_entry_options(self.hass, self.rt.entry, ai=ai)
-        self.cfg["allowed"] = cur
+        self._update_ai_option("allowed", cur)
         self._sync_allowed()
         self._cat = None
         if self._book is not None:
@@ -692,9 +716,7 @@ class AiManager:
 
     def stop_all(self) -> None:
         """The one switch: AI actions off (rules and steward included), persisted."""
-        ai = {**ai_options(self.rt.entry.options), "actions_enabled": False}
-        update_entry_options(self.hass, self.rt.entry, ai=ai)
-        self.cfg["actions_enabled"] = False
+        self._update_ai_option("actions_enabled", False)
         self.executor.enabled = False
 
     # ------------------------------------------------------------ payload
@@ -732,14 +754,20 @@ class AiManager:
         from unihome.ai.catalog import _slug, risk_of
 
         allowed = self._allowed_set
+        spec_for = self.hub.spec_for
         out = []
         for did, info in self.hub.devices.items():
-            spec = self.hub.spec_for(did)
+            spec = spec_for(did)
             risk = None
             if spec is not None:
                 risk = risk_of(_slug(spec.urn.name), (svc.name for svc in spec.services.values()))
-            out.append({"did": did, "name": info.name or info.model or did, "allowed": did in allowed,
-                        "risk": risk, "has_spec": spec is not None})
+            out.append({
+                "did": did,
+                "name": info.name or info.model or did,
+                "allowed": did in allowed,
+                "risk": risk,
+                "has_spec": spec is not None,
+            })
         return out
 
 
@@ -750,4 +778,4 @@ def attach(hass: HomeAssistant, rt: Any) -> AiManager:
     return mgr
 
 
-__all__ = ["AiError", "AiManager", "PRIVACY", "RuleError", "ai_options", "attach"]
+__all__ = ["PRIVACY", "AiError", "AiManager", "RuleError", "ai_options", "attach"]

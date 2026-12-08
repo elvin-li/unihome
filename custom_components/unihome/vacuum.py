@@ -71,10 +71,7 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
-        spec_for = getattr(getattr(rt, "hub", None), "spec_for", None)
-        spec = spec_for(self.did) if callable(spec_for) else None
-        ref = (getattr(desc, "props", None) or {}).get("status")
-        st_prop = spec.prop(int(ref.siid), int(ref.piid)) if (spec is not None and ref is not None) else None
+        st_prop = self.role_prop("status")
         self._status_writable = bool(st_prop and getattr(st_prop, "writable", False))
         f = action_feature_flags(
             self,
@@ -83,9 +80,10 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
                 ("stop", VacuumEntityFeature.STOP),
                 ("pause", VacuumEntityFeature.PAUSE),
                 ("dock", VacuumEntityFeature.RETURN_HOME),
-                ("locate", getattr(VacuumEntityFeature, "LOCATE", VacuumEntityFeature(0))),
             ),
         )
+        if self.has_action("locate"):
+            f |= VacuumEntityFeature.LOCATE
         if self._status_writable:
             if self._status_value_for("stop") is not None:
                 f |= VacuumEntityFeature.STOP

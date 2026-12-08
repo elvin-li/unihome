@@ -134,15 +134,16 @@ class Conv:
         return parse_mi(self.mi)
 
 
-_CUBE_MAIN_RES = "13.1.85"
-_CUBE_ROTATE_RES = "0.3.85"
+CUBE_MAIN_RES = "13.1.85"
+CUBE_ROTATE_RES = "0.3.85"
 
 
-def _conv_effective_mi(conv: Conv) -> Any:
+def effective_mi(conv: Conv) -> Any:
+    """Return ``conv.mi``, substituting the lumi resource for ZCL-upstream cube converters."""
     if conv.mi is None and conv.conv == "ZLumiCubeMain":
-        return _CUBE_MAIN_RES
+        return CUBE_MAIN_RES
     if conv.mi is None and conv.conv == "ZLumiCubeRotate":
-        return _CUBE_ROTATE_RES
+        return CUBE_ROTATE_RES
     return conv.mi
 
 
@@ -161,7 +162,7 @@ class Profile:
     def __post_init__(self) -> None:
         idx: dict[Any, list[Conv]] = {}
         for c in self.spec:
-            mi = _conv_effective_mi(c)
+            mi = effective_mi(c)
             if isinstance(mi, (str, int, bytes, tuple)):
                 idx.setdefault(mi, []).append(c)
         object.__setattr__(self, "_by_mi", {k: tuple(v) for k, v in idx.items()})
@@ -174,21 +175,14 @@ class Profile:
 
 def _plain(v: Any) -> Any:
     """Turn the JSON ``{"$map": [[k, v]]}`` form back into a dict."""
-    tv = type(v)
-    if tv is dict:
+    if isinstance(v, dict):
         if not v:
             return {}
         if "$map" in v and len(v) == 1:
             return {_plain(k): _plain(x) for k, x in v["$map"]}
         return {k: _plain(x) for k, x in v.items()}
-    if tv is list:
-        return [_plain(x) for x in v] if v else []
-    if isinstance(v, dict):
-        if "$map" in v and len(v) == 1:
-            return {_plain(k): _plain(x) for k, x in v["$map"]}
-        return {k: _plain(x) for k, x in v.items()}
     if isinstance(v, list):
-        return [_plain(x) for x in v]
+        return [_plain(x) for x in v] if v else []
     return v
 
 
@@ -389,9 +383,7 @@ class Catalog:
                 )
                 for row in doc.get("convs") or ()
             )
-            entries: list[Any] = [*(doc.get("devices") or []), *_supplemental_entries()]
-        else:
-            entries = [*(doc.get("devices") or []), *_supplemental_entries()]
+        entries: list[Any] = [*(doc.get("devices") or []), *_supplemental_entries()]
         for raw in entries:
             if isinstance(raw, list):
                 section = _intern(raw[0] if len(raw) > 0 and raw[0] is not None else "")

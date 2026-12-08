@@ -49,10 +49,10 @@ def normalize_one(platform: str, body: Any) -> dict[str, Any]:
             raise DisplayError("this entity has no display options")
     if not isinstance(body, Mapping):
         raise DisplayError("display options must be an object")
-    allowed = set(defaults)
-    unknown = set(body) - allowed
-    if unknown:
-        raise DisplayError(f"unknown display option {min(unknown)}")
+    for k in body:
+        if k not in defaults:
+            unknown = min(x for x in body if x not in defaults)
+            raise DisplayError(f"unknown display option {unknown}")
     out: dict[str, Any] = {}
     if "binary" in body:
         if body["binary"] not in BINARY_MODES:
@@ -96,7 +96,7 @@ def stored(options: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
 
 def effective(platform: str, stored_body: Mapping[str, Any] | None) -> dict[str, Any]:
     base = DEFAULTS.get(platform) or OPTIONAL_DEFAULTS.get(platform) or {}
-    return {**base, **(stored_body or {})}
+    return {**base, **stored_body} if stored_body else dict(base)
 
 
 # ------------------------------------------------------------------ cover maths
@@ -165,6 +165,17 @@ def words(device_class: str | None, lang: str | None) -> tuple[str, str]:
     return table.get(device_class or "", table[""])
 
 
-__all__ = ["BINARY_MODES", "DEFAULTS", "DisplayError", "OPTIONAL_DEFAULTS", "TEXT_SUFFIX",
-           "cover_position", "cover_target", "effective", "expose_as_light", "normalize_one",
-           "stored", "words"]
+__all__ = [
+    "BINARY_MODES",
+    "DEFAULTS",
+    "OPTIONAL_DEFAULTS",
+    "TEXT_SUFFIX",
+    "DisplayError",
+    "cover_position",
+    "cover_target",
+    "effective",
+    "expose_as_light",
+    "normalize_one",
+    "stored",
+    "words",
+]

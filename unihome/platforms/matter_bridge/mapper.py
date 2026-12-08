@@ -554,19 +554,14 @@ def build_filter_preview(
 
 
 def _filter_rules_for_hamh(flt: BridgeFilter) -> dict[str, Any]:
-    scope: list[dict[str, str]] = []
-    for d in flt.domains:
-        scope.append({"type": "domain", "value": d})
-    for a in flt.areas:
-        scope.append({"type": "area", "value": a})
-    for lbl in flt.labels:
-        scope.append({"type": "label", "value": lbl})
+    scope: list[dict[str, str]] = [{"type": "domain", "value": d} for d in flt.domains]
+    scope.extend({"type": "area", "value": a} for a in flt.areas)
+    scope.extend({"type": "label", "value": lbl} for lbl in flt.labels)
     exclude = [{"type": "pattern", "value": eid} for eid in flt.exclude_entities]
     if flt.mode == "exclude":
         return {"include": [], "exclude": scope + exclude}
     include = list(scope)
-    for eid in flt.include_entities:
-        include.append({"type": "pattern", "value": eid})
+    include.extend({"type": "pattern", "value": eid} for eid in flt.include_entities)
     if flt.mode == "include" and not include:
         include.append({"type": "pattern", "value": "__unihome_none__"})
     scope_axes = sum(1 for x in (flt.domains, flt.areas, flt.labels) if x)
@@ -682,8 +677,7 @@ def export_google_assistant_yaml(
         ])
     lines.append(f"  expose_by_default: {'true' if bf.mode != 'include' else 'false'}")
     lines.append("  exposed_domains:")
-    for dom in domains:
-        lines.append(f"    - {dom}")
+    lines.extend(f"    - {dom}" for dom in domains)
     if lock_explicit:
         lines.append('  # secure_devices_pin: "1234"  # required by Google Assistant to unlock locks')
 
@@ -747,8 +741,8 @@ def build_export_config(
 
 
 __all__ = [
-    "BridgeFilter",
     "DOMAIN_TO_MATTER",
+    "BridgeFilter",
     "EntitySnapshot",
     "MappedEndpoint",
     "MatterClusterSpec",

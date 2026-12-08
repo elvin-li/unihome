@@ -44,7 +44,7 @@ DeviceCb = Callable[[str, Any], None]
 
 
 class _DidUnsub:
-    __slots__ = ("_listeners", "_did", "_cb")
+    __slots__ = ("_cb", "_did", "_listeners")
 
     def __init__(self, listeners: dict[str, tuple[DeviceCb, ...]], did: str, cb: DeviceCb) -> None:
         self._listeners = listeners
@@ -67,7 +67,7 @@ class _DidUnsub:
 
 
 class _EntUnsub:
-    __slots__ = ("_listeners", "_ent")
+    __slots__ = ("_ent", "_listeners")
 
     def __init__(self, listeners: dict[str, tuple[Any, ...]], ent: Any) -> None:
         self._listeners = listeners
@@ -1679,7 +1679,8 @@ class UniHomeRuntime:
 
     _LOCAL_BOOT_WAIT_WINDOW_S = 10.0
     _NON_XIAOMI_LOCAL_PREFIXES = (
-        "haier:", "gree:", "midea:", "daikin:", "broadlink:", "tuya:", "sgcc:", "csg:", "esphome:",
+        "haier:", "gree:", "midea:", "daikin:", "broadlink:", "tuya:", "homeconnect:",
+        "tplink:", "shelly:", "yeelight:", "wiz:", "hue:", "sgcc:", "csg:", "esphome:",
     )
 
     def _has_pending_local_boot(self, did: str) -> bool:
@@ -2171,7 +2172,11 @@ class UniHomeRuntime:
         for _, tr in router_trs:
             iid = str(getattr(getattr(tr, "health", None), "instance_id", "") or "")
             pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
-            if pfx in ("haier", "zhonghong", "aqara", "gree", "midea", "daikin", "broadlink", "tuya", "homeconnect"):
+            if pfx in (
+                "haier", "zhonghong", "aqara", "gree", "midea", "daikin",
+                "broadlink", "tuya", "homeconnect", "tplink", "shelly",
+                "yeelight", "wiz", "hue",
+            ):
                 prefix_counts[pfx] = prefix_counts.get(pfx, 0) + 1
         prefix_idx: dict[str, int] = {}
         for name, t in router_trs:
@@ -2181,7 +2186,11 @@ class UniHomeRuntime:
             d = decisions.get(kind, {})
             iid = str(getattr(h, "instance_id", "") or "")
             pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
-            if pfx in ("haier", "zhonghong", "aqara", "gree", "midea", "daikin", "broadlink", "tuya", "homeconnect"):
+            if pfx in (
+                "haier", "zhonghong", "aqara", "gree", "midea", "daikin",
+                "broadlink", "tuya", "homeconnect", "tplink", "shelly",
+                "yeelight", "wiz", "hue",
+            ):
                 prefix_idx[pfx] = prefix_idx.get(pfx, 0) + 1
                 label = f"{pfx}#{prefix_idx[pfx]}" if prefix_counts.get(pfx, 0) > 1 else pfx
             else:
@@ -2643,7 +2652,7 @@ class UniHomeRuntime:
             if not row.get("excluded") and row.get("room"):
                 rooms.add(str(row["room"]))
         if not self.hub.devices and self.account is not None:
-            rooms |= {r for r in (self.account.summary().get("rooms") or [])}
+            rooms |= set(self.account.summary().get("rooms") or ())
         return sorted(rooms)
 
     def devices_payload(self) -> dict[str, Any]:
@@ -2991,10 +3000,11 @@ class UniHomeRuntime:
         want = {str(k): str(v) for k, v in (self.option("pins") or {}).items() if v}
         for did in set(self.pins) - set(want):
             self._router_pin(did, None)
-        applied: dict[str, str] = {}
-        for did, name in want.items():
-            if self.pins.get(did) == name or self._router_pin(did, name):
-                applied[did] = name
+        applied = {
+            did: name
+            for did, name in want.items()
+            if self.pins.get(did) == name or self._router_pin(did, name)
+        }
         self.pins = applied
         self.pending_pins = {d: n for d, n in want.items() if d not in applied}
         return want
@@ -3368,4 +3378,10 @@ def manufacturer(model: str | None) -> str:
         "neff": "Neff",
         "gaggenau": "Gaggenau",
         "homeconnect": "Bosch / Siemens",
+        "tplink": "TP-Link",
+        "shelly": "Shelly",
+        "yeelight": "Yeelight",
+        "wiz": "WiZ",
+        "hue": "Philips Hue",
+        "signify": "Philips Hue",
     }.get(vendor, "Xiaomi")

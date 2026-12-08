@@ -105,7 +105,7 @@ class MqttClient(_n.MqttClient):
         )
         self._tasks: set[asyncio.Task] = set()
 
-    # the tests (and older callers) set the backoff knobs through these names
+    # Expose backoff configuration properties on the client.
     @property
     def backoff_min(self) -> float:
         return self.backoff.min_s

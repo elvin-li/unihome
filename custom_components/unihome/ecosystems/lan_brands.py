@@ -14,7 +14,19 @@ from unihome.platforms._lan_common import ipv4_broadcast_addrs, norm_mac_colon
 from .._util import update_entry_options
 from ..core.redact import MASK
 
-LAN_BRANDS: tuple[str, ...] = ("gree", "midea", "daikin", "broadlink", "tuya", "homeconnect")
+LAN_BRANDS: tuple[str, ...] = (
+    "gree",
+    "midea",
+    "daikin",
+    "broadlink",
+    "tuya",
+    "homeconnect",
+    "tplink",
+    "shelly",
+    "yeelight",
+    "wiz",
+    "hue",
+)
 ALL_ECOSYSTEM_BRANDS: tuple[str, ...] = (*LAN_BRANDS, "aqara", "haier")
 
 DEFAULT_PORTS: dict[str, int] = {
@@ -24,6 +36,11 @@ DEFAULT_PORTS: dict[str, int] = {
     "broadlink": 80,
     "tuya": 6668,
     "homeconnect": 443,
+    "tplink": 9999,
+    "shelly": 80,
+    "yeelight": 55443,
+    "wiz": 38899,
+    "hue": 443,
     "aqara": 9898,
     "haier": 56800,
 }
@@ -40,6 +57,13 @@ _HA_DOMAIN_MAP: dict[str, str] = {
     "localtuya": "tuya",
     "homeconnect_ws": "homeconnect",
     "homeconnect_local": "homeconnect",
+    "tplink": "tplink",
+    "kasa": "tplink",
+    "tapo": "tplink",
+    "shelly": "shelly",
+    "yeelight": "yeelight",
+    "wiz": "wiz",
+    "hue": "hue",
     "aqara_gateway": "aqara",
     "xiaomi_aqara": "aqara",
     "haier": "haier",
@@ -71,6 +95,12 @@ def _needs_key_for(brand: str, item: Mapping[str, Any]) -> str:
         return "" if (item.get("has_local_key") or item.get("local_key")) else "local_key"
     if brand == "homeconnect":
         return "" if (item.get("has_key") or item.get("key") or item.get("psk")) else "psk"
+    if brand == "hue":
+        return "" if (item.get("has_key") or item.get("key") or item.get("api_key") or item.get("username")) else "app_key"
+    if brand in ("tplink", "shelly"):
+        needs_pw = bool(item.get("auth_required") or item.get("auth_en") or item.get("klap"))
+        if needs_pw and not (item.get("has_password") or item.get("password")):
+            return "password"
     if brand == "midea":
         ver = str(item.get("version") or "").strip()
         is_v3 = ver in ("3", "v3", "0x8370") or bool(item.get("is_v3"))
@@ -237,6 +267,21 @@ def _extract_ha_brand_raw(hass: Any) -> list[dict[str, Any]]:
                     rec["key"] = key
                 if uuid:
                     rec["uuid"] = uuid
+            elif brand == "hue":
+                key = _opt_str(merged.get("api_key") or merged.get("username") or merged.get("key"))
+                if key:
+                    rec["key"] = key
+                if "use_ssl" in merged:
+                    rec["use_ssl"] = bool(merged.get("use_ssl"))
+            elif brand in ("tplink", "shelly"):
+                user = _opt_str(merged.get("username"))
+                pw = _opt_str(merged.get("password"))
+                if user:
+                    rec["username"] = user
+                if pw:
+                    rec["password"] = pw
+                if brand == "shelly" and merged.get("gen") not in (None, ""):
+                    rec["gen"] = int(merged.get("gen"))
             elif brand == "homeconnect":
                 psk = _opt_str(merged.get("psk") or merged.get("psk64") or merged.get("key"))
                 iv = _opt_str(merged.get("aes_iv") or merged.get("iv") or merged.get("iv64"))
@@ -281,6 +326,10 @@ def _strip_device_secrets(item: Mapping[str, Any]) -> dict[str, Any]:
         out["has_local_key"] = True
     elif "has_local_key" not in out:
         out["has_local_key"] = False
+    if item.get("password"):
+        out["has_password"] = True
+    elif "has_password" not in out:
+        out["has_password"] = False
     return out
 
 
@@ -325,25 +374,23 @@ def _transport_brand_stats(runtime: Any) -> dict[str, dict[str, int]]:
     stack = getattr(runtime, "stack", None) if runtime is not None else None
     transports = getattr(stack, "transports", None)
     t_iter = transports.values() if isinstance(transports, Mapping) else (transports or ())
+    brand_map = {
+        "GreeTransport": "gree",
+        "MideaTransport": "midea",
+        "DaikinTransport": "daikin",
+        "BroadlinkTransport": "broadlink",
+        "TuyaTransport": "tuya",
+        "HomeConnectTransport": "homeconnect",
+        "TpLinkTransport": "tplink",
+        "ShellyTransport": "shelly",
+        "YeelightTransport": "yeelight",
+        "WizTransport": "wiz",
+        "HueTransport": "hue",
+        "HaierLanTransport": "haier",
+        "AqaraLanTransport": "aqara",
+    }
     for tr in t_iter:
-        tname = type(tr).__name__
-        brand = ""
-        if tname == "GreeTransport":
-            brand = "gree"
-        elif tname == "MideaTransport":
-            brand = "midea"
-        elif tname == "DaikinTransport":
-            brand = "daikin"
-        elif tname == "BroadlinkTransport":
-            brand = "broadlink"
-        elif tname == "TuyaTransport":
-            brand = "tuya"
-        elif tname == "HomeConnectTransport":
-            brand = "homeconnect"
-        elif tname == "HaierLanTransport":
-            brand = "haier"
-        elif tname == "AqaraLanTransport":
-            brand = "aqara"
+        brand = brand_map.get(type(tr).__name__, "")
         if not brand:
             continue
         row = stats.setdefault(brand, {"transports": 0, "online": 0})
@@ -512,6 +559,107 @@ def _normalize_homeconnect_discovery(item: Any) -> dict[str, Any]:
     }
 
 
+def _normalize_tplink_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    mac = norm_mac_colon(_opt_str(getattr(item, "mac", "")))
+    dev_id = _opt_str(getattr(item, "device_id", ""))
+    proto = _opt_str(getattr(item, "protocol", ""))
+    klap = "klap" in proto.lower()
+    return {
+        "brand": "tplink",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 9999), 9999),
+        "mac": mac,
+        "device_id": dev_id or mac,
+        "name": _opt_str(getattr(item, "name", "")) or f"TP-Link ({host})",
+        "model": _opt_str(getattr(item, "model", "")) or "Kasa/Tapo",
+        "protocol": proto,
+        "ready_zero_key": not klap,
+        "needs_key": "password" if klap else "",
+        "source": "udp_9999",
+    }
+
+
+def _normalize_shelly_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    mac = norm_mac_colon(_opt_str(getattr(item, "mac", "")))
+    dev_id = _opt_str(getattr(item, "device_id", ""))
+    auth_en = bool(getattr(item, "auth_en", False))
+    gen = int(getattr(item, "gen", 0) or 0)
+    return {
+        "brand": "shelly",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 80), 80),
+        "mac": mac,
+        "device_id": dev_id or mac,
+        "name": _opt_str(getattr(item, "name", "")) or f"Shelly ({host})",
+        "model": _opt_str(getattr(item, "model", "")) or _opt_str(getattr(item, "app", "")) or "Shelly",
+        "version": f"gen{gen}" if gen else "",
+        "gen": gen,
+        "auth_en": auth_en,
+        "ready_zero_key": not auth_en,
+        "needs_key": "password" if auth_en else "",
+        "source": "mdns",
+    }
+
+
+def _normalize_yeelight_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    mac = norm_mac_colon(_opt_str(getattr(item, "mac", "")))
+    dev_id = _opt_str(getattr(item, "device_id", ""))
+    return {
+        "brand": "yeelight",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 55443), 55443),
+        "mac": mac,
+        "device_id": dev_id or mac,
+        "name": _opt_str(getattr(item, "name", "")) or f"Yeelight ({host})",
+        "model": _opt_str(getattr(item, "model", "")) or "yeelink.light",
+        "version": _opt_str(getattr(item, "fw_ver", "")),
+        "ready_zero_key": True,
+        "needs_key": "",
+        "source": "ssdp",
+    }
+
+
+def _normalize_wiz_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    mac = norm_mac_colon(_opt_str(getattr(item, "mac", "")))
+    return {
+        "brand": "wiz",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 38899), 38899),
+        "mac": mac,
+        "device_id": mac or host,
+        "name": _opt_str(getattr(item, "module_name", "")) or f"WiZ ({host})",
+        "model": _opt_str(getattr(item, "model", "")) or _opt_str(getattr(item, "module_name", "")) or "WiZ",
+        "version": _opt_str(getattr(item, "fw_version", "")),
+        "ready_zero_key": True,
+        "needs_key": "",
+        "source": "udp_38899",
+    }
+
+
+def _normalize_hue_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    mac = norm_mac_colon(_opt_str(getattr(item, "mac", "")))
+    bid = _opt_str(getattr(item, "bridge_id", ""))
+    return {
+        "brand": "hue",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 443), 443),
+        "mac": mac,
+        "bridge_id": bid,
+        "device_id": bid or mac,
+        "name": _opt_str(getattr(item, "name", "")) or f"Philips Hue ({host})",
+        "model": _opt_str(getattr(item, "model_id", "")) or "BSB002",
+        "use_ssl": bool(getattr(item, "use_ssl", True)),
+        "ready_zero_key": False,
+        "needs_key": "app_key",
+        "source": "mdns",
+    }
+
+
 async def async_scan_lan_brands(
     hass: Any,
     options: Mapping[str, Any] | None = None,
@@ -523,15 +671,37 @@ async def async_scan_lan_brands(
     """Concurrently discover LAN devices across supported ecosystems without raising."""
     t0 = time.monotonic()
     target_brands = tuple(
-        b for b in (brands or ("gree", "midea", "daikin", "broadlink", "tuya", "homeconnect", "aqara"))
+        b
+        for b in (
+            brands
+            or (
+                "gree",
+                "midea",
+                "daikin",
+                "broadlink",
+                "tuya",
+                "homeconnect",
+                "tplink",
+                "shelly",
+                "yeelight",
+                "wiz",
+                "hue",
+                "aqara",
+            )
+        )
     )
 
     from unihome.platforms.broadlink import async_discover_broadlink
     from unihome.platforms.daikin import async_discover_daikin
     from unihome.platforms.gree import async_discover_gree
     from unihome.platforms.homeconnect import async_discover_homeconnect
+    from unihome.platforms.hue import async_discover_hue
     from unihome.platforms.midea import async_discover_midea
+    from unihome.platforms.shelly import async_discover_shelly
+    from unihome.platforms.tplink import async_discover_tplink
     from unihome.platforms.tuya import async_discover_tuya
+    from unihome.platforms.wiz import async_discover_wiz
+    from unihome.platforms.yeelight import async_discover_yeelight
 
     default_calls: dict[str, Callable[[], Any]] = {
         "gree": lambda: async_discover_gree(timeout=timeout),
@@ -540,6 +710,11 @@ async def async_scan_lan_brands(
         "broadlink": lambda: async_discover_broadlink(timeout=timeout),
         "tuya": lambda: async_discover_tuya(timeout=timeout),
         "homeconnect": lambda: async_discover_homeconnect(timeout=min(timeout, 1.5)),
+        "tplink": lambda: async_discover_tplink(timeout=min(timeout, 1.5)),
+        "shelly": lambda: async_discover_shelly(timeout=min(timeout, 1.5)),
+        "yeelight": lambda: async_discover_yeelight(timeout=min(timeout, 1.5)),
+        "wiz": lambda: async_discover_wiz(timeout=min(timeout, 1.4)),
+        "hue": lambda: async_discover_hue(timeout=min(timeout, 1.5)),
         "aqara": lambda: async_discover_aqara_whois(timeout=min(timeout, 1.4)),
     }
     if discoverers:
@@ -555,6 +730,11 @@ async def async_scan_lan_brands(
         "broadlink": _normalize_broadlink_discovery,
         "tuya": _normalize_tuya_discovery,
         "homeconnect": _normalize_homeconnect_discovery,
+        "tplink": _normalize_tplink_discovery,
+        "shelly": _normalize_shelly_discovery,
+        "yeelight": _normalize_yeelight_discovery,
+        "wiz": _normalize_wiz_discovery,
+        "hue": _normalize_hue_discovery,
         "aqara": lambda d: dict(d) if isinstance(d, Mapping) else {},
     }
 
@@ -720,6 +900,31 @@ def _build_stored_device(
         feats = cfg.get("features") if isinstance(cfg.get("features"), Mapping) else prev.get("features")
         if isinstance(feats, Mapping) and feats:
             rec["features"] = dict(feats)
+    elif brand in ("tplink", "shelly"):
+        user = _opt_str(cfg.get("username") or prev.get("username"))
+        pw = _resolve_secret(cfg.get("password"), prev.get("password"))
+        if user:
+            rec["username"] = user
+        if pw:
+            rec["password"] = pw
+        if brand == "tplink":
+            proto = _opt_str(cfg.get("protocol") or prev.get("protocol"))
+            if proto:
+                rec["protocol"] = proto
+        else:
+            gen = cfg.get("gen", prev.get("gen"))
+            if gen not in (None, ""):
+                rec["gen"] = int(gen)
+    elif brand == "hue":
+        key = _resolve_secret(cfg.get("key") or cfg.get("api_key") or cfg.get("username"), prev.get("key"))
+        if not key:
+            raise ValueError("Hue application key is required (pair bridge first)")
+        rec["key"] = key
+        bid = _opt_str(cfg.get("bridge_id") or prev.get("bridge_id"))
+        if bid:
+            rec["bridge_id"] = bid
+        if "use_ssl" in cfg or "use_ssl" in prev:
+            rec["use_ssl"] = bool(cfg.get("use_ssl", prev.get("use_ssl", True)))
     return rec
 
 
@@ -809,6 +1014,45 @@ async def _probe_single_brand_device(
             iv=iv,
             tls=tls,
             timeout=2.5,
+        )
+    elif brand == "tplink":
+        from unihome.platforms.tplink import probe_tplink_lan
+
+        res = await probe_tplink_lan(
+            host=host,
+            port=port,
+            username=_opt_str(cfg.get("username") or prev.get("username")),
+            password=_resolve_secret(cfg.get("password"), prev.get("password")),
+            protocol=_opt_str(cfg.get("protocol") or prev.get("protocol")),
+            timeout=2.5,
+        )
+    elif brand == "shelly":
+        from unihome.platforms.shelly import probe_shelly_lan
+
+        res = await probe_shelly_lan(
+            host=host,
+            port=port,
+            username=_opt_str(cfg.get("username") or prev.get("username")) or "admin",
+            password=_resolve_secret(cfg.get("password"), prev.get("password")),
+            timeout=2.5,
+        )
+    elif brand == "yeelight":
+        from unihome.platforms.yeelight import probe_yeelight_lan
+
+        res = await probe_yeelight_lan(host=host, port=port, timeout=2.5)
+    elif brand == "wiz":
+        from unihome.platforms.wiz import probe_wiz_lan
+
+        res = await probe_wiz_lan(host=host, port=port, timeout=2.5)
+    elif brand == "hue":
+        from unihome.platforms.hue import probe_hue_lan
+
+        res = await probe_hue_lan(
+            host=host,
+            port=port,
+            key=_resolve_secret(cfg.get("key") or cfg.get("api_key") or cfg.get("username"), prev.get("key")),
+            timeout=2.5,
+            use_ssl=cfg.get("use_ssl", prev.get("use_ssl")),
         )
     elif brand == "haier":
         from unihome.platforms.haier import probe_haier_lan
@@ -973,6 +1217,45 @@ async def async_handle_lan_brands_action(
             "ok": True,
             "imported": len(saved_items),
             "devices": saved_items,
+            "lan_brands": build_lan_brands_summary(hass, opts, runtime),
+        }
+
+    if action == "hue_pair":
+        from unihome.platforms.hue import async_pair_hue_bridge
+
+        host = _opt_str(raw_cfg.get("host"))
+        if not host:
+            raise ValueError("host is required for hue_pair")
+        port = _valid_port(raw_cfg.get("port"), DEFAULT_PORTS["hue"])
+        pair_res = await async_pair_hue_bridge(
+            host,
+            port=port,
+            devicetype=_opt_str(raw_cfg.get("devicetype")) or "unihome#ha",
+            use_ssl=raw_cfg.get("use_ssl"),
+        )
+        if not pair_res.get("paired"):
+            return {
+                "ok": False,
+                "paired": False,
+                "host": host,
+                "port": port,
+                "error": str(pair_res.get("error") or "pairing failed"),
+            }
+        rec_in = {
+            "host": host,
+            "port": port,
+            "key": pair_res["key"],
+            "use_ssl": bool(pair_res.get("use_ssl", port == 443)),
+            "bridge_id": _opt_str(raw_cfg.get("bridge_id") or pair_res.get("bridge_id")),
+            "name": _opt_str(raw_cfg.get("name")) or f"Philips Hue ({host})",
+        }
+        _, saved_rec = _upsert_brand_device(opts, "hue", rec_in)
+        if entry is not None:
+            update_entry_options(hass, entry, hue=opts["hue"])
+        return {
+            "ok": True,
+            "paired": True,
+            "device": _strip_device_secrets(saved_rec),
             "lan_brands": build_lan_brands_summary(hass, opts, runtime),
         }
 

@@ -45,11 +45,15 @@ def _kind(k: Any) -> str:
     return str(getattr(k, "value", k))
 
 
-_ECOSYSTEM_PREFIXES = ("zhonghong:", "haier:", "aqara:", "gree:", "midea:", "daikin:", "broadlink:", "tuya:", "homeconnect:")
+_ECOSYSTEM_PREFIXES = (
+    "zhonghong:", "haier:", "aqara:", "gree:", "midea:", "daikin:",
+    "broadlink:", "tuya:", "homeconnect:", "tplink:", "shelly:",
+    "yeelight:", "wiz:", "hue:",
+)
 
 
 def _is_ecosystem_transport(t: Any) -> bool:
-    """True for ecosystem/plugin transports (ZhongHong/Haier/Aqara LAN) sharing ``miio_lan`` kind."""
+    """True for ecosystem/plugin transports sharing ``miio_lan`` kind."""
     if t is None:
         return False
     mod = str(getattr(type(t), "__module__", "") or "")
@@ -68,6 +72,11 @@ def _is_ecosystem_transport(t: Any) -> bool:
         "BroadlinkTransport",
         "TuyaTransport",
         "HomeConnectTransport",
+        "TpLinkTransport",
+        "ShellyTransport",
+        "YeelightTransport",
+        "WizTransport",
+        "HueTransport",
     )
 
 

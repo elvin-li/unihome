@@ -221,7 +221,7 @@ def build_publish(topic: str, payload: bytes, qos: int = 0, packet_id: int = 0,
 
 
 def valid_publish_topic(topic: str) -> bool:
-    """Not empty and no wildcard (the central hub path has always accepted anything else)."""
+    """Not empty and no wildcard (central hub paths accept any topic matching this rule)."""
     return bool(topic) and "+" not in topic and "#" not in topic
 
 
@@ -1018,7 +1018,7 @@ class MqttClient:
             part = await s.subscribe(batch, to)
             codes.extend(part)
             if any(c == 0x80 for c in part):
-                bad = [t for (t, _), c in zip(batch, part) if c == 0x80]
+                bad = [t for (t, _), c in zip(batch, part, strict=False) if c == 0x80]
                 _LOG.warning("broker refused subscription: %s", ", ".join(bad))
         return codes
 

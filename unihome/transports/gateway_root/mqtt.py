@@ -59,8 +59,17 @@ async def read_packet(reader: asyncio.StreamReader) -> tuple[int, bytes]:
 class AsyncMqttClient:
     """Real MQTT client for the gateway broker (QoS 0, clean session)."""
 
-    __slots__ = ("host", "port", "_username", "_password", "connect_timeout",
-                 "_handler", "_close_cb", "_ping_cb", "_s")
+    __slots__ = (
+        "_close_cb",
+        "_handler",
+        "_password",
+        "_ping_cb",
+        "_s",
+        "_username",
+        "connect_timeout",
+        "host",
+        "port",
+    )
 
     def __init__(
         self,

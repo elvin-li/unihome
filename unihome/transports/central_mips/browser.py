@@ -23,6 +23,8 @@ def build_ptr_query(service: str, qid: int = 0) -> bytes:
 
 
 class _Collector(asyncio.DatagramProtocol):
+    __slots__ = ("packets",)
+
     def __init__(self) -> None:
         self.packets: list[bytes] = []
 
@@ -33,6 +35,8 @@ class _Collector(asyncio.DatagramProtocol):
 
 class OneShotBrowser:
     """Browse-only. `targets` defaults to the mDNS group; tests override it."""
+
+    __slots__ = ("repeats", "targets")
 
     def __init__(self, targets: list[tuple[str, int]] | None = None, repeats: int = 2) -> None:
         self.targets = targets or [(MDNS_GROUP, MDNS_PORT)]

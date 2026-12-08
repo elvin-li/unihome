@@ -83,8 +83,19 @@ class RunResult:
 
 
 class Executor:
-    __slots__ = ("control", "clock", "wall", "cooldown_s", "rate_per_min", "enabled",
-                 "_audit", "_last_by_did", "_window", "_batches", "listeners")
+    __slots__ = (
+        "_audit",
+        "_batches",
+        "_last_by_did",
+        "_window",
+        "clock",
+        "control",
+        "cooldown_s",
+        "enabled",
+        "listeners",
+        "rate_per_min",
+        "wall",
+    )
 
     def __init__(
         self,
@@ -278,4 +289,4 @@ class Executor:
         return res
 
 
-__all__ = ["AuditEntry", "CONFIRM_SOURCES", "Executor", "RunResult", "SOURCE_UNDO"]
+__all__ = ["CONFIRM_SOURCES", "SOURCE_UNDO", "AuditEntry", "Executor", "RunResult"]

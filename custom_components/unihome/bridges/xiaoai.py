@@ -51,6 +51,7 @@ STORE_VERSION = 1
 _MANAGERS = "xiaoai_managers"
 ANSWER_NOT_READY = "UniHome AI 还没有准备好。"
 TTS_DEDUP_WINDOW_S = 5.0
+_ALLOWED_SETTINGS = frozenset({"enabled", "triggers", "interval_s", "stop_xiaoai"})
 
 
 class _BridgeMinaClient(MinaClient):
@@ -252,10 +253,9 @@ class XiaoAiManager:
         """Change bridge-wide settings (``enabled``, ``triggers``, ``interval_s``,
         ``stop_xiaoai``). Speakers are changed with :meth:`async_set_speaker`."""
         await self.async_load()
-        allowed = {"enabled", "triggers", "interval_s", "stop_xiaoai"}
-        extra = set(changes) - allowed
-        if extra:
-            raise XiaoAiSettingsError(f"unknown setting {min(extra)}")
+        for k in changes:
+            if k not in _ALLOWED_SETTINGS:
+                raise XiaoAiSettingsError(f"unknown setting {min(x for x in changes if x not in _ALLOWED_SETTINGS)}")
         s = parse_settings({**self.settings.to_store(), **dict(changes)}, strict=True)
         await self._save(s)
         return s

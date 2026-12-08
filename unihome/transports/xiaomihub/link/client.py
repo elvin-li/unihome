@@ -19,6 +19,7 @@ from unihome.net.engine import (
     safe_close_writer,
     unix_socket_present,
 )
+from unihome.transports._common import is_loopback_host, is_strict_int
 
 from . import codec as C
 
@@ -65,7 +66,7 @@ class Endpoint:
 
     @property
     def local(self) -> bool:
-        return self.kind == "unix" or self.address in ("127.0.0.1", "::1", "localhost")
+        return self.kind == "unix" or is_loopback_host(self.address)
 
 
 PushHandler = Callable[[int, Any], None]
@@ -135,7 +136,7 @@ class LinkClient:
         await self._writer.drain()
         ftype, _, body = await C.read_frame(self._reader)
         if ftype == C.ERROR:
-            raise _remote(body, LinkError)
+            raise _remote(body)
         if ftype != C.WELCOME or not isinstance(body, list) or len(body) < 5:
             raise LinkError("expected WELCOME")
         version, sname, snonce, auth_required, sproof = body[:5]
@@ -156,7 +157,7 @@ class LinkClient:
         await self._writer.drain()
         ftype, _, body = await C.read_frame(self._reader)
         if ftype == C.ERROR:
-            err = _remote(body, LinkError)
+            err = _remote(body)
             raise LinkAuthError(str(err)) if err.code == C.E_AUTH else err
         if ftype != C.READY:
             raise LinkError("expected READY")
@@ -260,7 +261,7 @@ class LinkClient:
                             fut.set_result(body)
                     elif ftype == C.ERROR:
                         fut = self._pending.get(seq) if seq else None
-                        err = _remote(body, LinkRemoteError)
+                        err = _remote(body)
                         if fut is not None and not fut.done():
                             fut.set_exception(err)
                         elif not seq:
@@ -322,10 +323,10 @@ class LinkClient:
                 wait = max(0.5, half - idle)
 
 
-def _remote(body: Any, _cls: type | None = None) -> LinkRemoteError:
+def _remote(body: Any) -> LinkRemoteError:
     code, msg = C.E_PROTOCOL, "error"
     if isinstance(body, list) and body:
-        code = body[0] if isinstance(body[0], int) and not isinstance(body[0], bool) else C.E_PROTOCOL
+        code = body[0] if is_strict_int(body[0]) else C.E_PROTOCOL
         msg = str(body[1])[:200] if len(body) > 1 else ""
     return LinkRemoteError(code, msg)
 

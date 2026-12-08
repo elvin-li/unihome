@@ -12,10 +12,7 @@ from homeassistant.core import callback
 
 from unihome.core.values import safe_bool, safe_float
 
-from ._platform_helpers import (
-    alias_legacy_temperature_props,
-    make_platform_setup,
-)
+from ._platform_helpers import make_platform_setup
 from .entity import UniHomeEntity, _value_matches, first_keyword
 
 _CELSIUS_UNITS = frozenset({str(UnitOfTemperature.CELSIUS), "°C", "℃", "C"})
@@ -55,7 +52,7 @@ def _build_fan_range(raw: Any) -> tuple[tuple[int | float, str], ...]:
         if v > hi + 1e-9:
             break
         if abs(v - round(v)) < 1e-6:
-            rv: int | float = int(round(v))
+            rv: int | float = round(v)
             lbl = str(rv)
         else:
             rv = round(v, 4)
@@ -213,9 +210,7 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
 
     async def async_will_remove_from_hass(self) -> None:
         self._unsub_temp_sensor_listener()
-        sup = getattr(super(), "async_will_remove_from_hass", None)
-        if callable(sup):
-            await sup()
+        await super().async_will_remove_from_hass()
 
     @callback
     def _on_push(self, kind: str, payload: Any = None) -> None:
@@ -403,7 +398,5 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     async def async_set_humidity(self, humidity: int) -> None:
         await self.async_set_roles({"target_humidity": humidity})
 
-
-alias_legacy_temperature_props(UniHomeClimate, ClimateEntity)
 
 async_setup_entry = make_platform_setup("climate", UniHomeClimate, esphome=True)

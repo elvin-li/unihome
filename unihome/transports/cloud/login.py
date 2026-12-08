@@ -86,6 +86,18 @@ class LoginManager:
             m.append("oauth")
         return m
 
+    @staticmethod
+    async def _dispose_flow(flow: _Flow | None, client: OAuthClient | None) -> None:
+        if flow and flow.task:
+            flow.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await flow.task
+        if flow and flow.api is not None:
+            await flow.api.close()
+            flow.api = None
+        if client is not None:
+            await client.close()
+
     async def _gc(self) -> None:
         now = self._clock()
         for fid, f in list(self._flows.items()):
@@ -96,15 +108,7 @@ class LoginManager:
             if now >= f.deadline + self.ttl:
                 self._flows.pop(fid, None)
                 client = self._oauth.pop(fid, None)
-                if f.task:
-                    f.task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await f.task
-                if f.api is not None:
-                    await f.api.close()
-                    f.api = None
-                if client is not None:
-                    await client.close()
+                await self._dispose_flow(f, client)
 
     async def start(self, method: Method = "qr") -> LoginStart:
         await self._gc()
@@ -204,15 +208,7 @@ class LoginManager:
     async def cancel(self, flow_id: str) -> None:
         f = self._flows.pop(flow_id, None)
         client = self._oauth.pop(flow_id, None)
-        if f and f.task:
-            f.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await f.task
-        if f and f.api is not None:
-            await f.api.close()
-            f.api = None
-        if client is not None:
-            await client.close()
+        await self._dispose_flow(f, client)
 
     async def close(self) -> None:
         for fid in list(self._flows):

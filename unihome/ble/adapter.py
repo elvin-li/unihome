@@ -22,6 +22,7 @@ device that BLE keeps current is not polled over another path.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections import deque
@@ -54,6 +55,7 @@ from .mibeacon import (
     parse_objects,
 )
 from .objects import PROPS, decode_object, event_args
+from .passive import PassiveBleFrame, decode_passive_adv
 from .sources import hub_node_id, parse_xiaomihub_datagram, parse_xiaomihub_state
 
 _LOG = logging.getLogger(__name__)
@@ -229,7 +231,7 @@ class BleAdapter:
         return dev
 
     def forget_cache(self) -> None:
-        """Drop resolved devices; call after the key provider refreshed."""
+        """Drop resolved devices; call after refreshing the key provider."""
         self._devs.clear()
         self._by_did.clear()
         self._by_hub_node.clear()
@@ -299,15 +301,16 @@ class BleAdapter:
 
     def best_proxy(self, mac_or_did: str, *, max_age_s: float = 60.0) -> tuple[str, ProxyObs] | None:
         """Return the highest-EWMA-RSSI fresh proxy observation for *mac_or_did*."""
-        obs_map = self.proxy_observations(mac_or_did)
+        dev = self._devs.get(mac_or_did)
+        obs_map = dev.proxy_obs if dev is not None else self._proxy_obs.get(mac_or_did)
         if not obs_map:
             return None
         cutoff = time.monotonic() - max(0.0, float(max_age_s))
-        fresh = [(k, o) for k, o in obs_map.items() if o.last_seen >= cutoff]
-        if not fresh:
-            return None
-        fresh.sort(key=lambda item: item[1].rssi_ewma, reverse=True)
-        return fresh[0]
+        best: tuple[str, ProxyObs] | None = None
+        for k, o in obs_map.items():
+            if o.last_seen >= cutoff and (best is None or o.rssi_ewma > best[1].rssi_ewma):
+                best = (k, o)
+        return best
 
     async def list_devices(self) -> list[DeviceInfo]:
         return [
@@ -369,6 +372,12 @@ class BleAdapter:
         dev.last_seen = now
         return True
 
+    def _record_duplicate(self, dev: _Dev, source_node: str, rssi: int, now: float) -> int:
+        if source_node:
+            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
+        self.stats["duplicate"] += 1
+        return 0
+
     def ingest_mibeacon(
         self,
         raw: bytes,
@@ -403,33 +412,26 @@ class BleAdapter:
             # Skip AES-CCM decrypt when an identical already-authenticated payload arrives from another proxy
             # (unless the device is currently inside a battery-swap reboot recovery window).
             if pre_cnt is not None and dev.reboot_cnt is None and frame.payload in dev.auth_payloads:
-                self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
-                self.stats["duplicate"] += 1
-                return 0
+                return self._record_duplicate(dev, source_node, rssi, now)
         elif pre_cnt is not None and pre_cnt in dev.recent:
-            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
-            self.stats["duplicate"] += 1
-            return 0
+            return self._record_duplicate(dev, source_node, rssi, now)
         try:
             plain, cnt = decrypt_payload(frame, dev.key or b"")
         except MiBeaconError:
             self.stats["decrypt_failed"] += 1
             return 0
-        now = time.monotonic()
         if frame.encrypted and frame.version >= 4:
             if not self._accept_v4_counter(dev, cnt, now):
-                self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
-                self.stats["duplicate"] += 1
-                return 0
-            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
+                return self._record_duplicate(dev, source_node, rssi, now)
+            if source_node:
+                self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
             dev.recent.append(cnt)
             dev.auth_payloads.append(frame.payload)
             return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if cnt in dev.recent:
-            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
-            self.stats["duplicate"] += 1
-            return 0
-        self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
+            return self._record_duplicate(dev, source_node, rssi, now)
+        if source_node:
+            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
         n = self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if n > 0:
             dev.recent.append(cnt)
@@ -543,11 +545,10 @@ class BleAdapter:
         if cnt is not None:
             dedup_key: Any = ("bt", cnt)
             if dedup_key in dev.recent:
-                self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
-                self.stats["duplicate"] += 1
-                return 0
+                return self._record_duplicate(dev, source_node, rssi, now)
             dev.recent.append(dedup_key)
-        self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
+        if source_node:
+            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
 
         src = source if source is not None else TransportKind.BLE
         props, events = bthome_to_updates(dev.did, frame, src)
@@ -556,6 +557,52 @@ class BleAdapter:
         for ev in events:
             self.bus.publish(busmod.EVENT, ev)
         n = len(props) + len(events)
+        if n and self.settings.publish_rssi and rssi is not None:
+            siid, piid = PROPS["rssi"]
+            self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), rssi, source=src))
+            n += 1
+        self.stats["published"] += n
+        return n
+
+    def ingest_passive_ble(
+        self,
+        frame: PassiveBleFrame,
+        rssi: int = -75,
+        *,
+        name: str = "",
+        source: TransportKind | None = None,
+        source_node: str = "",
+    ) -> int:
+        """Ingest one decoded multi-brand passive BLE frame (Qingping, ATC/PVVX, SwitchBot)."""
+        if not self.settings.enabled:
+            return 0
+        self.stats["frames"] += 1
+        if frame.encrypted:
+            self.stats["no_key"] += 1
+            return 0
+        dev = self._resolve(
+            frame.mac,
+            plain=True,
+            allow_plain_unknown=self.settings.accept_bthome_plain or self.settings.accept_unknown_plain,
+            default_name=name or f"{frame.brand} {frame.mac[-5:]}",
+            default_model=frame.model,
+        )
+        if dev is None:
+            return 0
+        now = time.monotonic()
+        if frame.frame_cnt is not None:
+            dedup_key: Any = (frame.protocol, frame.frame_cnt)
+            if dedup_key in dev.recent:
+                return self._record_duplicate(dev, source_node, rssi, now)
+            dev.recent.append(dedup_key)
+        if source_node:
+            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
+        src = source if source is not None else TransportKind.BLE
+        n = 0
+        for r in frame.readings:
+            siid, piid = r.spec_id
+            self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), r.value, source=src))
+            n += 1
         if n and self.settings.publish_rssi and rssi is not None:
             siid, piid = PROPS["rssi"]
             self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), rssi, source=src))
@@ -577,17 +624,24 @@ class BleAdapter:
             n += self.ingest_mibeacon(
                 raw, adv.rssi, fallback_mac=adv.mac, source=source, source_node=snode
             )
-        for uuid16, bth_raw in (
-            (BTHOME_V2_UUID16, adv.bthome_v2),
-            (BTHOME_V1_UUID16, adv.bthome_v1),
-            (BTHOME_V1_ENC_UUID16, adv.bthome_v1_enc),
-        ):
-            if bth_raw is not None:
-                n += self.ingest_bthome(
-                    uuid16,
-                    bth_raw,
+        if adv.service_data and not (raw is not None and len(adv.service_data) == 1):
+            for uuid16 in (BTHOME_V2_UUID16, BTHOME_V1_UUID16, BTHOME_V1_ENC_UUID16):
+                bth_raw = adv.service_data.get(uuid16)
+                if bth_raw is not None:
+                    n += self.ingest_bthome(
+                        uuid16,
+                        bth_raw,
+                        adv.rssi,
+                        mac=adv.mac,
+                        name=adv.name,
+                        source=source,
+                        source_node=snode,
+                    )
+        if adv.service_data or adv.manufacturer_data:
+            for pframe in decode_passive_adv(adv):
+                n += self.ingest_passive_ble(
+                    pframe,
                     adv.rssi,
-                    mac=adv.mac,
                     name=adv.name,
                     source=source,
                     source_node=snode,
@@ -606,10 +660,8 @@ class BleAdapter:
                 )
         if self._adv_listeners:
             for cb in list(self._adv_listeners):
-                try:
+                with contextlib.suppress(Exception):
                     cb(adv)
-                except Exception:
-                    pass
         return n
 
     def ingest_raw_adv(
@@ -722,4 +774,6 @@ class BleAdapter:
             return prop(2, 2, round(d["lightness"] * 100 / 65535)) + prop(2, 3, d["temperature"])
         if m.kind == "ctl_temp":
             return prop(2, 3, d["temperature"])
+        if m.kind == "light_hsl":
+            return prop(2, 2, round(d["lightness"] * 100 / 65535)) + prop(2, 4, d["rgb"])
         return 0

@@ -19,15 +19,6 @@ from unihome.transports.cloud.oauth import OAuthApi, OAuthClient
 from unihome.transports.cloud.regions import REGIONS, CloudEndpoints
 from unihome.transports.cloud.tokens import JsonFileTokenStore, MemoryTokenStore, TokenStore
 
-__all__ = [
-    "AccountSnapshot", "AuthError", "CentralCert", "CloudAccount", "CloudApi", "CloudEndpoints",
-    "CloudError", "CloudHttpTransport", "CloudMqttTransport", "CloudScene", "ConnectRefused", "Home",
-    "JsonFileTokenStore", "LegacyApi", "LegacyAuth", "LoginManager", "LoginStart", "LoginStatus",
-    "MemoryTokenStore", "MqttClient", "MqttError", "OAuthApi", "OAuthClient", "REGIONS", "Room",
-    "TokenStore", "TwoFactorRequired", "sync_account",
-]
-
-
 def create_transport(kind, bus, options=None, providers=None):
     """CLOUD_HTTP or CLOUD_MQTT from a cloud session.
 
@@ -39,31 +30,27 @@ def create_transport(kind, bus, options=None, providers=None):
     from unihome.core.types import TransportKind
 
     kind = TransportKind(kind)
-    o = dict(options or {})
-    session = o.get("session")
-    if not session and providers is not None and getattr(providers, "tokens", None) is not None:
-        session = providers.tokens.cloud()
+    tokens = getattr(providers, "tokens", None)
+    session = (options or {}).get("session")
+    if not session and tokens is not None:
+        session = tokens.cloud()
     if not isinstance(session, Mapping):
         raise LookupError("not logged in to the cloud")
     if kind is TransportKind.CLOUD_HTTP:
         api = session.get("api")
         if api is None:
             raise LookupError("cloud session has no API object")
-        initial_devices = (
-            list(providers.tokens.devices() or ())
-            if providers is not None and getattr(providers, "tokens", None) is not None
-            else ()
-        )
+        initial_devices = list(tokens.devices() or ()) if tokens is not None else ()
         return CloudHttpTransport(bus, api, initial_devices=initial_devices)
     if kind is TransportKind.CLOUD_MQTT:
         oauth = session.get("oauth")
         if oauth is None:
             raise LookupError("cloud push needs an OAuth login")
         dids: list[str] = []
-        if providers is not None and getattr(providers, "tokens", None) is not None:
-            for d in providers.tokens.devices() or ():
-                if getattr(d, "did", None):
-                    dids.append(str(d.did))
+        if tokens is not None:
+            dids.extend(
+                str(d.did) for d in tokens.devices() or () if getattr(d, "did", None)
+            )
         return CloudMqttTransport(
             bus,
             oauth,
@@ -74,4 +61,34 @@ def create_transport(kind, bus, options=None, providers=None):
     raise ValueError(f"cloud cannot build {kind}")
 
 
-__all__.append("create_transport")
+__all__ = [
+    "REGIONS",
+    "AccountSnapshot",
+    "AuthError",
+    "CentralCert",
+    "CloudAccount",
+    "CloudApi",
+    "CloudEndpoints",
+    "CloudError",
+    "CloudHttpTransport",
+    "CloudMqttTransport",
+    "CloudScene",
+    "ConnectRefused",
+    "Home",
+    "JsonFileTokenStore",
+    "LegacyApi",
+    "LegacyAuth",
+    "LoginManager",
+    "LoginStart",
+    "LoginStatus",
+    "MemoryTokenStore",
+    "MqttClient",
+    "MqttError",
+    "OAuthApi",
+    "OAuthClient",
+    "Room",
+    "TokenStore",
+    "TwoFactorRequired",
+    "create_transport",
+    "sync_account",
+]

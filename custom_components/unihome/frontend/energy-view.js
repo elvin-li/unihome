@@ -141,8 +141,10 @@ const ENG_CSS = `
 .eng-page .card,.eng-page .banner,.eng-page .row,.eng-page .form-grid,.eng-page .field{min-inline-size:0;max-inline-size:100%}
 .eng-page .card,.eng-page .sub-card,.eng-page .btn,.eng-page .pill,.eng-page .seg button.on,.eng-page .search input{box-shadow:none}
 .eng-page .card{overflow:hidden;background:var(--uh-s1);border:1px solid var(--uh-div)}
-.eng-page .card:hover,.eng-page .btn:hover:not([disabled]){box-shadow:none;transform:none}
+.eng-page .card:hover,.eng-page .btn:hover:not(:disabled){box-shadow:none;transform:none}
 .eng-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
+.eng-page .card>p.muted{margin:0 0 10px;font-size:13px}
+.eng-page .form-grid{margin-bottom:10px}
 .eng-page .banner{border:1px solid var(--uh-div)}
 .eng-page .banner.err{border-color:color-mix(in oklab,var(--uh-err) 28%,var(--uh-div))}
 .eng-page .pill{border:1px solid var(--uh-div)}
@@ -168,6 +170,7 @@ const ENG_CSS = `
 .eng-fold>summary::before{content:"▾";display:inline-block;font-size:11px;line-height:1;transform:rotate(-90deg)}
 .eng-fold[open]>summary::before{transform:rotate(0deg)}
 .eng-fold-body{padding-top:6px;display:grid;gap:6px;min-inline-size:0}
+.eng-fold-body .kv-rows,.eng-fold-body .meta-line{margin:0}
 .eng-page .stat-foot{margin-top:2px;padding-top:6px;border-top:1px solid var(--uh-div);font-size:11px;color:var(--uh-sec);overflow-wrap:anywhere;word-break:break-all;line-height:1.45}
 .ha-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;padding-top:8px;border-top:1px solid var(--uh-div)}
 .ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
@@ -234,14 +237,14 @@ const SGCC_SENSORS = [
 ];
 
 function acctTokens(a) {
-  const raw = [a.tag, a.cons_no, a.account_no, a.id, a.prefix].filter(Boolean).map(String);
-  const out = [];
-  for (const r of raw) {
-    for (const part of r.toLowerCase().split(/[^a-z0-9]+/)) {
-      if (part.length >= 2 && !out.includes(part)) out.push(part);
+  const out = new Set();
+  for (const val of [a.tag, a.cons_no, a.account_no, a.id, a.prefix]) {
+    if (!val) continue;
+    for (const part of String(val).toLowerCase().split(/[^a-z0-9]+/)) {
+      if (part.length >= 2) out.add(part);
     }
   }
-  return out;
+  return [...out];
 }
 
 const CSG_TARIFFS = [
@@ -255,27 +258,24 @@ const SGCC_TARIFFS = [
   ["fj_resident_tou", "t_res"], ["fj_ev_tou", "t_ev"], ["gd_resident_summer", "t_gd_s"], ["gd_resident_winter", "t_gd_w"],
 ];
 
-function findSgccSensors(haStates, a, singleAcct, eids) {
+function findSgccSensors(haStates, a, singleAcct, candidates) {
   if (!haStates || typeof haStates !== "object") return [];
   const tokens = acctTokens(a);
-  const sensorEids = eids || Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort();
-  const body = (eid) => eid.slice(7).toLowerCase();
-  const isSgccLike = (eid, st) => {
-    const fn = String(st?.attributes?.friendly_name || "").toLowerCase();
-    return /(?:sgcc|state_grid|southern_power_grid|csg|95598|unihome)/.test(eid.toLowerCase()) || /(?:state grid|southern power grid|95598|国网|南网)/.test(fn);
-  };
+  const items = candidates || Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort().map((eid) => {
+    const st = haStates[eid];
+    const fn = String(st?.attributes?.friendly_name || "");
+    return { eid, body: eid.slice(7).toLowerCase(), hay: `${eid} ${fn}`.toLowerCase(), fnLow: fn.toLowerCase(), st };
+  });
+  const isSgccLike = (c) => /(?:sgcc|state_grid|southern_power_grid|csg|95598|unihome)/.test(c.eid.toLowerCase())
+    || /(?:state grid|southern power grid|95598|国网|南网)/.test(c.fnLow);
   const matched = [];
   for (const [key, rx, lblKey] of SGCC_SENSORS) {
-    const hitToken = tokens.length ? sensorEids.find((eid) => {
-      if (!rx.test(body(eid))) return false;
-      const hay = `${eid} ${haStates[eid]?.attributes?.friendly_name || ""}`.toLowerCase();
-      return tokens.some((tk) => hay.includes(tk));
-    }) : null;
+    const hitToken = tokens.length ? items.find((c) => rx.test(c.body) && tokens.some((tk) => c.hay.includes(tk))) : null;
     const hitFallback = !hitToken && (singleAcct || !tokens.length)
-      ? sensorEids.find((eid) => rx.test(body(eid)) && isSgccLike(eid, haStates[eid]))
+      ? items.find((c) => rx.test(c.body) && isSgccLike(c))
       : null;
-    const eid = hitToken || hitFallback;
-    if (eid) matched.push({ key, eid, lblKey, st: haStates[eid] });
+    const hit = hitToken || hitFallback;
+    if (hit) matched.push({ key, eid: hit.eid, lblKey, st: hit.st });
   }
   return matched;
 }
@@ -286,18 +286,19 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   if (!data) return loadingMarkup(icon, s.loading, esc);
   const haStates = states || (panel && panel._hass && panel._hass.states) || {};
   const d = draft || {};
-  const prov = d.provider !== undefined ? d.provider : (data.provider || "sgcc");
+  const dv = (k, fb) => (d[k] !== undefined ? d[k] : fb);
+  const prov = dv("provider", data.provider || "sgcc");
   const isCsg = prov === "csg";
   const enabled = d.enabled !== undefined ? !!d.enabled : !!data.enabled;
-  const account = d.account !== undefined ? d.account : "";
-  const password = d.password !== undefined ? d.password : "";
-  const authToken = d.auth_token !== undefined ? d.auth_token : "";
-  const csgPhone = d.csg_phone !== undefined ? d.csg_phone : "";
-  const csgCode = d.csg_code !== undefined ? d.csg_code : "";
-  const csgChan = d.csg_chan !== undefined ? d.csg_chan : "app";
+  const account = dv("account", "");
+  const password = dv("password", "");
+  const authToken = dv("auth_token", "");
+  const csgPhone = dv("csg_phone", "");
+  const csgCode = dv("csg_code", "");
+  const csgChan = dv("csg_chan", "app");
   const csgQr = d.csg_qr || null;
-  const tariff = d.tariff_override !== undefined ? d.tariff_override : (data.tariff_override || "");
-  const fresh = d.fresh_hours !== undefined ? d.fresh_hours : (data.fresh_hours || 8);
+  const tariff = dv("tariff_override", data.tariff_override || "");
+  const fresh = dv("fresh_hours", data.fresh_hours || 8);
   const b = data.daily_budget || {};
   const isBusy = busy && busy.has("sgcc_sync");
   const isAuthBusy = busy && busy.has("csg_auth");
@@ -305,8 +306,12 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   const acctMasked = data.account_masked || "";
 
   const acctsList = data.accounts || [];
-  const sensorEids = acctsList.length && haStates && typeof haStates === "object"
-    ? Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort()
+  const sensorCandidates = acctsList.length && haStates && typeof haStates === "object"
+    ? Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort().map((eid) => {
+      const st = haStates[eid];
+      const fn = String(st?.attributes?.friendly_name || "");
+      return { eid, body: eid.slice(7).toLowerCase(), hay: `${eid} ${fn}`.toLowerCase(), fnLow: fn.toLowerCase(), st };
+    })
     : [];
   const accts = acctsList.length
     ? `<div class="grid gd">${acctsList.map((a) => {
@@ -318,7 +323,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
       const tariffTxt = fmtTariff(m.tariff, isZh);
       const meta = [a.org_name || "95598", tariffTxt].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("");
       const statIds = [a.statistic_usage_id, a.statistic_cost_id].filter(Boolean).map((id) => `<code>${esc(id)}</code>`).join(", ");
-      const chips = findSgccSensors(haStates, a, acctsList.length === 1, sensorEids);
+      const chips = findSgccSensors(haStates, a, acctsList.length === 1, sensorCandidates);
       const chipHtml = chips.length
         ? `<div class="ha-chips" aria-label="${esc(s.ha_sensors)}">${chips.map(({ eid, lblKey, st }) => {
           const raw = st && st.state != null ? String(st.state).trim() : "";
@@ -331,8 +336,8 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
       const tierTxt = fmtTier(m.tier_name, isZh);
       const priceEntries = m.prices && typeof m.prices === "object" ? Object.entries(m.prices) : [];
       const priceHtml = priceEntries.length
-        ? `<div class="kv-rows" style="margin:0"><div class="kv"><span>${esc(s.tou_prices)}</span><span>${esc(tierTxt)}</span></div></div><div class="eng-tou-grid">${priceEntries.map(([k, v]) => `<span class="eng-tou-item"><span>${esc(k)}</span><b class="num">¥${esc(v)}</b></span>`).join("")}</div>`
-        : `<div class="kv-rows" style="margin:0"><div class="kv"><span>${esc(s.tier)}</span><span>${esc(tierTxt)}</span></div></div>`;
+        ? `<div class="kv-rows"><div class="kv"><span>${esc(s.tou_prices)}</span><span>${esc(tierTxt)}</span></div></div><div class="eng-tou-grid">${priceEntries.map(([k, v]) => `<span class="eng-tou-item"><span>${esc(k)}</span><b class="num">¥${esc(v)}</b></span>`).join("")}</div>`
+        : `<div class="kv-rows"><div class="kv"><span>${esc(s.tier)}</span><span>${esc(tierTxt)}</span></div></div>`;
       return `<article class="card">
         <h2>${icon("flash", 20)}<span>${esc(a.tag || "–")}</span><span class="sp"></span>${balPill}</h2>
         <div class="eng-kpis">
@@ -347,7 +352,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
         <details class="eng-fold">
           <summary><span>${esc(s.acct_more)}</span><span class="sp"></span><span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(tierTxt)}</span></summary>
           <div class="eng-fold-body">
-            ${meta ? `<div class="meta-line" style="margin:0">${meta}</div>` : ""}
+            ${meta ? `<div class="meta-line">${meta}</div>` : ""}
             ${priceHtml}
             ${chipHtml}
             ${statIds ? `<div class="stat-foot">${esc(s.stat_ids)}: ${statIds}</div>` : ""}
@@ -382,9 +387,9 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
     <button type="button" class="${!isCsg ? "on" : ""}" data-a="lazy" data-mod="energy" data-fn="prov" data-prov="sgcc">${esc(s.prov_sgcc)}</button>
     <button type="button" class="${isCsg ? "on" : ""}" data-a="lazy" data-mod="energy" data-fn="prov" data-prov="csg">${esc(s.prov_csg)}</button>
   </div>
-  <p class="muted" style="margin:0 0 10px;font-size:13px">${esc(isCsg ? s.hint_csg : s.hint_sgcc)}</p>
+  <p class="muted">${esc(isCsg ? s.hint_csg : s.hint_sgcc)}</p>
   ${isCsg ? `
-  <div class="form-grid" style="margin-bottom:10px">
+  <div class="form-grid">
     <label class="field"><span>${esc(s.csg_phone)}</span>
       <input data-bind="lazy.energy.csg_phone" value="${esc(csgPhone)}" placeholder="138..." inputmode="tel" autocomplete="tel">
     </label>
@@ -406,9 +411,9 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
       <input type="password" data-bind="lazy.energy.auth_token" value="${esc(authToken)}" autocomplete="off">
     </label>
   </div>
-  ${csgQr && csgQr.qr_url ? `<div class="banner" style="margin-bottom:10px;align-items:center">${icon("qrcode", 20)}<div style="flex:1"><div>${esc(s.csg_qr_wait)}</div><div class="mt8"><img src="${esc(csgQr.qr_url)}" alt="CSG QR" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:4px" referrerpolicy="no-referrer"></div></div><button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_qr_poll" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_qr_poll)}</button></div>` : ""}
-  <div class="form-grid" style="margin-bottom:10px">${tariffSel(CSG_TARIFFS)}${freshFld}</div>` : `
-  <div class="form-grid" style="margin-bottom:10px">
+  ${csgQr && csgQr.qr_url ? `<div class="banner" style="margin-bottom:10px;align-items:center">${icon("qrcode", 20)}<div style="flex:1"><div>${esc(s.csg_qr_wait)}</div><div class="mt8"><img src="${esc(csgQr.qr_url)}" alt="CSG QR" width="140" height="140" style="width:140px;height:140px;border-radius:10px;background:#fff;padding:4px" referrerpolicy="no-referrer"></div></div><button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_qr_poll" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_qr_poll)}</button></div>` : ""}
+  <div class="form-grid">${tariffSel(CSG_TARIFFS)}${freshFld}</div>` : `
+  <div class="form-grid">
     <label class="field"><span>${esc(s.account)}${acctMasked ? ` <span class="pill num">${esc(acctMasked)}</span>` : ""}</span>
       <input data-bind="lazy.energy.account" value="${esc(account)}" placeholder="138..." autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false">
     </label>

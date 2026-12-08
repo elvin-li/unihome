@@ -37,7 +37,8 @@ def _serialize_payload(payload: Mapping[str, Any] | str | bytes) -> bytes:
         return payload
     if isinstance(payload, str):
         return payload.encode("utf-8")
-    return json.dumps(dict(payload), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    obj = payload if isinstance(payload, dict) else dict(payload)
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 def _pkcs7_pad(data: bytes) -> bytes:
@@ -74,7 +75,7 @@ class CipherV1:
         return self._key
 
     def set_key(self, key: str | bytes) -> None:
-        """Install per-device session key obtained from ``bindok``."""
+        """Install the per-device session key from ``bindok``."""
         self._key = _normalize_aes_key(key)
 
     def reset_key(self) -> None:
@@ -120,7 +121,7 @@ class CipherV2:
         return self._key
 
     def set_key(self, key: str | bytes) -> None:
-        """Install per-device session key obtained from ``bindok``."""
+        """Install the per-device session key from ``bindok``."""
         self._key = _normalize_aes_key(key)
 
     def reset_key(self) -> None:

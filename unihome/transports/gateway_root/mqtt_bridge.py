@@ -97,8 +97,9 @@ _WS_B6_MAP = _ws_map((
 ))
 
 
-def _catalog_kind(model: str | None) -> str:
-    return _cat_conv.model_kind(model)
+def is_mesh_urn(urn: str) -> bool:
+    """Return True when *urn* identifies a BLE Mesh device by its ``:0000c8xx`` suffix."""
+    return len(urn) >= 9 and urn[-9:-2] == ":0000c8" and all(c in "0123456789abcdef" for c in urn[-2:])
 
 
 def _wireless_switch_siid_map(model_low: str, has_urn: bool) -> dict[tuple[int, int], int]:
@@ -737,7 +738,7 @@ class MqttBridge:
                 (
                     d.did
                     for d in self.devices.values()
-                    if mgl03_conv.is_gateway_model(d.model) or _catalog_kind(d.model) == "gateway"
+                    if mgl03_conv.is_gateway_model(d.model) or _cat_conv.model_kind(d.model) == "gateway"
                 ),
                 None,
             )
@@ -764,7 +765,7 @@ class MqttBridge:
             else:
                 did = obj.get("did")
                 gdid = did if isinstance(did, str) and (
-                    did.startswith("group.") or _catalog_kind(getattr(self.devices.get(did), "model", None)) == "mesh_group"
+                    did.startswith("group.") or _cat_conv.model_kind(getattr(self.devices.get(did), "model", None)) == "mesh_group"
                 ) else None
             if not isinstance(gdid, str) or not gdid:
                 continue
@@ -1119,10 +1120,9 @@ class GatewayRootTransport(Transport):
         want = {(v.key.did, v.key.siid, v.key.piid): v for v in values}
         # listen before publishing so an echo during publish() is not lost
         t0 = time.monotonic()
+
         def _encode_zigbee_set(did: str, items: list[Any]) -> bytes:
-            dev = self.bridge.devices.get(did)
-            model = (dev.model or None) if dev is not None else None
-            return zigbee_conv.encode_set(did, items, model=model)
+            return zigbee_conv.encode_set(did, items, model=self._device_model(did))
 
         hit_ts: dict[tuple[str, int, int], float] = {}
         echoes = await self._publish_and_collect(
@@ -1200,8 +1200,7 @@ class GatewayRootTransport(Transport):
                 "params": {"did": call.did, "siid": call.siid, "aiid": call.aiid, "in": list(call.params)},
             })
         else:
-            dev = self.bridge.devices.get(call.did)
-            miot_map = zigbee_conv.lumi_miot_prop_map((dev.model or None) if dev is not None else None)
+            miot_map = zigbee_conv.lumi_miot_prop_map(self._device_model(call.did))
             mapped = miot_map.get((call.siid, 1)) if call.aiid == 1 else None
             if mapped is not None and mapped[0] in ("4.1.85", "4.2.85", "4.3.85") and mapped[1] == "bool":
                 pv = self.bridge.cache.get((call.did, call.siid, 1))
@@ -1225,9 +1224,7 @@ class GatewayRootTransport(Transport):
             await self.bridge.publish(topic, payload)
         except TimeoutError as exc:
             raise AmbiguousTransportError(f"gateway_root action timed out: {exc}") from exc
-        except (NotSupported, AmbiguousTransportError):
-            raise
-        except TransportError:
+        except (NotSupported, AmbiguousTransportError, TransportError):
             raise
         except OSError as exc:
             if "not connected" in str(exc).lower():
@@ -1246,6 +1243,10 @@ class GatewayRootTransport(Transport):
         if not self.bridge.connected:
             raise TransportError("gateway_root bridge is not connected")
 
+    def _device_model(self, did: str) -> str | None:
+        dev = self.bridge.devices.get(did)
+        return (dev.model or None) if dev is not None else None
+
     def _is_ble(self, did: str) -> bool:
         dev = self.bridge.devices.get(did)
         if dev is None:
@@ -1255,20 +1256,19 @@ class GatewayRootTransport(Transport):
             return True
         if proto in ("mesh", "ble_mesh"):
             return False
-        return _catalog_kind(dev.model) == "ble"
+        return _cat_conv.model_kind(dev.model) == "ble"
 
     def _is_mesh_subdevice(self, did: str) -> bool:
         if self._is_mesh_group(did):
             return False
         dev = self.bridge.devices.get(did)
-        if dev is None or mgl03_conv.is_gateway_model(dev.model) or _catalog_kind(dev.model) == "gateway":
+        if dev is None or mgl03_conv.is_gateway_model(dev.model) or _cat_conv.model_kind(dev.model) == "gateway":
             return False
         if (dev.protocol or "").strip().lower() in ("mesh", "ble_mesh"):
             return True
-        urn = (dev.urn or "").strip().lower()
-        if len(urn) >= 9 and urn[-9:-2] == ":0000c8" and all(c in "0123456789abcdef" for c in urn[-2:]):
+        if is_mesh_urn((dev.urn or "").strip().lower()):
             return True
-        return _catalog_kind(dev.model) == "mesh"
+        return _cat_conv.model_kind(dev.model) == "mesh"
 
     def _record_arrival_rtt(
         self,
@@ -1283,9 +1283,17 @@ class GatewayRootTransport(Transport):
             if self._has_ping_rtt and self.health.rtt_ms_ewma is not None
             else None
         )
-        for did_hit in {k[0] for k in items}:
-            ts_vals = [hit_ts[k] for k in items if k[0] == did_hit and k in hit_ts]
-            did_rtt = max(0.0, ((min(ts_vals) if ts_vals else now) - t0) * 1000.0)
+        min_ts_by_did: dict[str, float | None] = {}
+        for k in items:
+            did_hit = k[0]
+            ts = hit_ts.get(k)
+            cur = min_ts_by_did.get(did_hit)
+            if ts is not None and (cur is None or ts < cur):
+                min_ts_by_did[did_hit] = ts
+            elif did_hit not in min_ts_by_did:
+                min_ts_by_did[did_hit] = None
+        for did_hit, min_ts in min_ts_by_did.items():
+            did_rtt = max(0.0, ((min_ts if min_ts is not None else now) - t0) * 1000.0)
             self._last_op_rtt_ms[did_hit] = min(did_rtt, link_ms) if link_ms is not None else did_rtt
             op_rtts.append(did_rtt)
         if op_rtts and not self._has_ping_rtt:
@@ -1334,7 +1342,7 @@ class GatewayRootTransport(Transport):
             return bool(self.bridge.mesh_group_members_for(did))
         if (dev.protocol or "").strip().lower() == "mesh_group":
             return True
-        if _catalog_kind(dev.model) == "mesh_group":
+        if _cat_conv.model_kind(dev.model) == "mesh_group":
             return True
         return bool(self.bridge.mesh_group_members_for(did))
 
@@ -1344,7 +1352,7 @@ class GatewayRootTransport(Transport):
         dev = self.bridge.devices.get(did)
         if dev is None:
             return False
-        if mgl03_conv.is_gateway_model(dev.model) or _catalog_kind(dev.model) == "gateway":
+        if mgl03_conv.is_gateway_model(dev.model) or _cat_conv.model_kind(dev.model) == "gateway":
             return True
         if self._is_mesh_subdevice(did):
             return True
@@ -1367,9 +1375,7 @@ class GatewayRootTransport(Transport):
         grace = min(self.config.partial_grace, timeout) if self.config.partial_grace > 0 else None
 
         def _encode_zigbee_get(did: str, items: list[PropKey]) -> bytes:
-            dev = self.bridge.devices.get(did)
-            model = (dev.model or None) if dev is not None else None
-            return zigbee_conv.encode_get(did, items, model=model)
+            return zigbee_conv.encode_get(did, items, model=self._device_model(did))
 
         return await self._publish_and_collect(
             want, timeout, by_did, mgl03_conv.encode_miio_get, _encode_zigbee_get,

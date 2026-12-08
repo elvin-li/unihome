@@ -47,7 +47,7 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
         # MIoT contact-state is true while the contact is closed; HA "door" is on = open.
         base_inv = bool(self.desc_opts.get("invert", dc == "door"))
         self._invert = (not base_inv) if self.desc_opts.get("reverse_state") else base_inv
-        self._motion_timeout: float | None = _motion_timeout_for(info, dc)
+        self._motion_timeout = _motion_timeout_for(info, dc)
 
     def _cancel_motion_timer(self) -> None:
         if self._clear_handle is not None:

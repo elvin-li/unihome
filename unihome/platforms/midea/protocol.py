@@ -478,7 +478,7 @@ def build_cc_legacy_set(
     pwr_bit = 0x80 if power else 0
     mode_bit = 1 << (max(1, min(5, int(mode))) - 1)
     temp_int = int(target_temperature) & 0xFF
-    temp_dot = int(round((float(target_temperature) - int(target_temperature)) * 10)) & 0xFF
+    temp_dot = round((float(target_temperature) - int(target_temperature)) * 10) & 0xFF
 
     eco_bit = 0x01 if eco else 0
     swing_bit = 0x04 if swing else 0

@@ -13,13 +13,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.net.engine import record_connected
+from unihome.platforms._lan_common import register_platform_spec
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from . import converter as C
@@ -288,43 +289,39 @@ class ZhongHongTransport(Transport):
             if self._readback_tasks.get(addr) is current:
                 self._readback_tasks.pop(addr, None)
 
-    def _schedule_bus_query(self) -> None:
+    def _schedule_query(
+        self,
+        cooldown_attr: str,
+        cooldown_s: float,
+        coro_fn: Callable[[], Awaitable[None]],
+    ) -> None:
         if not self._started or not self.client.connected:
             return
         now = self._clock()
-        if now < self._bus_query_cooldown:
+        if now < getattr(self, cooldown_attr):
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._bus_query_cooldown = now + 2.0
-        task = loop.create_task(self._async_query_bus())
+        setattr(self, cooldown_attr, now + cooldown_s)
+        task = loop.create_task(self._run_query(coro_fn))
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
 
-    async def _async_query_bus(self) -> None:
+    @staticmethod
+    async def _run_query(coro_fn: Callable[[], Awaitable[None]]) -> None:
         with contextlib.suppress(TimeoutError, ConnectionError, OSError):
-            await self.client.query_bus()
+            await coro_fn()
 
-    def _schedule_fault_query(self) -> None:
-        if not self._started or not self.client.connected:
-            return
-        now = self._clock()
-        if now < self._fault_query_cooldown:
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self._fault_query_cooldown = now + 5.0
-        task = loop.create_task(self._async_query_faults())
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
-
-    async def _async_query_faults(self) -> None:
-        with contextlib.suppress(TimeoutError, ConnectionError, OSError):
-            await self.client.query_faults()
+    def _set_unit_online(self, unit: _Unit, online: bool, *, clear_raw: bool = True) -> None:
+        if unit.online is not online:
+            unit.online = online
+            if clear_raw:
+                unit.raw_status = None
+            self.bus.publish(
+                AVAILABILITY, AvailEvent(unit.info.did, online, self.kind, origin=self)
+            )
 
     def _on_frame(self, frame: P.Frame) -> None:
         self.health.last_ok = self._clock()
@@ -378,18 +375,8 @@ class ZhongHongTransport(Transport):
                             )
                             if not unit.pending and unit.online is True:
                                 unit.raw_status = cached_rec
-                if unit is not None and online_byte == P.ONLINE_OFF and unit.online is not False:
-                    unit.online = False
-                    unit.raw_status = None
-                    self.bus.publish(
-                        AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
-                    )
-                elif unit is not None and online_byte == P.ONLINE_OK and unit.online is not True:
-                    unit.online = True
-                    unit.raw_status = None
-                    self.bus.publish(
-                        AVAILABILITY, AvailEvent(unit.info.did, True, self.kind, origin=self)
-                    )
+                if unit is not None and online_byte in (P.ONLINE_OFF, P.ONLINE_OK):
+                    self._set_unit_online(unit, online_byte == P.ONLINE_OK)
             if seen_addrs:
                 self._bus_known = True
                 if bus_addrs != self._bus_addrs:
@@ -418,11 +405,7 @@ class ZhongHongTransport(Transport):
                                 AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
                             )
                     elif unit.online is not False:
-                        unit.online = False
-                        unit.raw_status = None
-                        self.bus.publish(
-                            AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
-                        )
+                        self._set_unit_online(unit, False)
             if new:
                 self._announce(new)
             return
@@ -484,12 +467,7 @@ class ZhongHongTransport(Transport):
                         need_bus_query = True
                     continue
             elif raw_on == P.ONLINE_OFF or raw_on > 0x03:
-                if unit.online is not False:
-                    unit.online = False
-                    unit.raw_status = None
-                    self.bus.publish(
-                        AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
-                    )
+                self._set_unit_online(unit, False)
                 continue
             online = raw_on != 0
             st = P.UnitStatus(
@@ -520,17 +498,15 @@ class ZhongHongTransport(Transport):
                 need_fault_query = True
 
         if need_bus_query:
-            self._schedule_bus_query()
+            self._schedule_query("_bus_query_cooldown", 2.0, self.client.query_bus)
         if need_fault_query:
-            self._schedule_fault_query()
+            self._schedule_query("_fault_query_cooldown", 5.0, self.client.query_faults)
         self._last_all_payload = (
             p if frame.control == P.ST_ALL and not self._pending_addrs else None
         )
 
     def _apply_status(self, unit: _Unit, st: P.UnitStatus) -> None:
-        if unit.online is not True:
-            unit.online = True
-            self.bus.publish(AVAILABILITY, AvailEvent(unit.info.did, True, self.kind, origin=self))
+        self._set_unit_online(unit, True, clear_raw=False)
         now = self._clock()
         for prop, v in C.status_values(st).items():
             old_shown = unit.shown(prop)
@@ -613,9 +589,7 @@ class ZhongHongTransport(Transport):
         self._last_all_payload = None
         for u in self._units.values():
             if u.online:
-                u.online = False
-                u.raw_status = None
-                self.bus.publish(AVAILABILITY, AvailEvent(u.info.did, False, self.kind, origin=self))
+                self._set_unit_online(u, False)
 
     def _cancel_offline(self) -> None:
         if self._offline_timer is not None:
@@ -664,11 +638,4 @@ class ZhongHongTransport(Transport):
 
 def register_spec(loader: Any) -> None:
     """Make the bundled indoor-unit spec available to the hub (idempotent, no I/O)."""
-    if loader is None:
-        return
-    cached = getattr(loader, "cached", None)
-    if callable(cached) and cached(C.URN) is not None:
-        return
-    add = getattr(loader, "add", None)
-    if callable(add):
-        add(C.SPEC_DOC, model=C.MODEL)
+    register_platform_spec(loader, C.URN, C.SPEC_DOC, C.MODEL)

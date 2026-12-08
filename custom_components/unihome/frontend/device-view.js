@@ -1,5 +1,5 @@
 // Lazy-loaded device control and settings dialog view.
-import { COMMON_STATE_ZH, ensureStyle, esc as _esc, fmtApplianceState, fmtEventTime, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtUnit, hasValState, isZhLang, lazyDraft, openMoreInfo, pickLocale } from "./view-utils.js";
+import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fmtApplianceState, fmtEventTime, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtStep, fmtUnit, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, sliderPct, sliderStyle } from "./view-utils.js";
 
 export { fmtUnit };
 
@@ -447,36 +447,12 @@ const ENT_ZH = {
 };
 const STATE_ZH = {
   ...COMMON_STATE_ZH,
-  opening: "正在打开",
-  closing: "正在关闭",
-  unknown: "未知",
-  unavailable: "不可用",
-  idle: "空闲",
-  standby: "待机",
-  playing: "播放中",
-  paused: "已暂停",
-  cleaning: "清扫中",
-  docked: "回充待命",
-  returning: "返回充电座",
-  error: "异常",
-  charging: "充电中",
-  full: "已充满",
-  otaing: "固件升级中",
-  updating: "更新中",
-  busy: "忙碌",
-  ready: "就绪",
-  normal: "正常",
-  none: "无",
-  home: "在家",
-  not_home: "离家",
   "no faults": "无故障",
   "no fault": "无故障",
   detected: "检测到",
   clear: "未检测到",
   occupied: "有人",
   unoccupied: "无人",
-  locked: "已上锁",
-  unlocked: "已解锁",
   breeze: "微风",
   low: "低",
   "medium low": "中低",
@@ -485,7 +461,6 @@ const STATE_ZH = {
   "medium high": "中高",
   medium_high: "中高",
   high: "高",
-  auto: "自动",
   quiet: "静音",
   silent: "静音",
   strong: "强力",
@@ -493,7 +468,6 @@ const STATE_ZH = {
   boost: "强力",
   eco: "节能",
   comfort: "舒适",
-  away: "离家",
   standard: "标准",
   sleep: "睡眠",
   natural: "自然风",
@@ -521,8 +495,6 @@ function connLabel(proto, isZh) {
   if (!isZh) return String(proto);
   return CONN_ZH[String(proto).toLowerCase()] || CONN_ZH[proto] || String(proto);
 }
-const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/;
-const isIsoTimestamp = (v) => ISO_TS_RE.test(String(v ?? "").trim());
 const EVENT_TYPE_ZH = {
   click: "单击", single: "单击", single_click: "单击", press: "按压", short_press: "短按",
   double: "双击", double_click: "双击", double_press: "双击",
@@ -591,15 +563,6 @@ function fmtState(val, isZh) {
   if (m) return `${m[1]} 档`;
   return s;
 }
-function fmtStep(val, step) {
-  const n = Number(val);
-  if (isNaN(n)) return String(val ?? "");
-  const m = String(step ?? "").match(/\.(\d+)/);
-  const dec = m ? Math.min(4, m[1].length) : (step && !isNaN(Number(step)) ? 0 : -1);
-  return dec >= 0 ? n.toFixed(dec) : String(n);
-}
-const sliderPct = (v, mn, mx) => Math.max(0, Math.min(100, ((v - mn) / ((mx - mn) || 1)) * 100));
-const sliderStyle = (pct) => `--p:${(pct / 100).toFixed(4)};--pct:${pct.toFixed(1)}%`;
 export function fmtHvacMode(val, isZh) {
   const s = String(val ?? "");
   if (!isZh || !s) return s;
@@ -733,10 +696,10 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .mi-topbar{display:flex;align-items:center;gap:12px;padding:15px 16px 12px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border-bottom:1px solid var(--uh-div);flex:none}
 .dlg-shell.lit .mi-topbar{background:color-mix(in oklab,var(--dlg-acc) 6%,var(--uh-s1))}
 .dlg-ic{width:44px;height:44px;border-radius:14px;display:flex;align-items:center;justify-content:center;background:color-mix(in oklab,var(--dlg-acc) 13%,transparent);color:var(--dlg-acc);border:1px solid color-mix(in oklab,var(--dlg-acc) 22%,transparent);flex:none;transition:background .2s,color .2s,border-color .2s}
-.dlg-ic.act{background:var(--dlg-acc);color:#fff;border-color:transparent;box-shadow:none}
+.dlg-ic.act{background:var(--dlg-acc);color:#fff;border-color:transparent}
 .dlg-hd-txt{flex:1;min-inline-size:0}
 .dlg-hd-txt h1{font-size:17px;font-weight:650;margin:0;line-height:1.22;letter-spacing:-.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dlg-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:11.5px;color:var(--uh-sec);font-variant-numeric:tabular-nums}
+.dlg-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:11.5px;color:var(--uh-sec)}
 .dlg-close,.dlg-fav{width:32px;height:32px;border-radius:50%;border:0;background:color-mix(in oklab,var(--uh-sec) 11%,transparent);color:var(--uh-sec);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:background .15s,color .15s,transform .12s}
 .dlg-close:hover,.dlg-fav:hover{background:color-mix(in oklab,var(--uh-sec) 20%,transparent);color:var(--primary-text-color)}
 .dlg-fav.on{background:color-mix(in oklab,var(--dlg-acc) 18%,transparent);color:var(--dlg-acc)}
@@ -745,31 +708,32 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .dev-tabs [role="tab"]:hover{color:var(--primary-text-color)}
 .dev-tabs [role="tab"][aria-selected="true"]{color:var(--uh-pri);font-weight:600}
 .dev-tabs [role="tab"][aria-selected="true"]::after{content:"";position:absolute;inset-inline:10px;bottom:0;border-block-end:2.5px solid currentColor;border-radius:2px}
-.dev-tabs .tcnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:color-mix(in oklab,currentColor 12%,transparent);font-variant-numeric:tabular-nums}
+.dev-tabs .tcnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:color-mix(in oklab,currentColor 12%,transparent)}
 .dlg-body{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:15px 16px calc(22px + env(safe-area-inset-bottom,0px));display:grid;gap:12px;align-content:start;overscroll-behavior:contain}
-.mi-stage{position:relative;overflow:hidden;border-radius:20px;padding:18px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);box-shadow:none;display:grid;gap:14px}
+.mi-stage,.ios-group,.bento-tile,.dev-fold{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);overflow:hidden}
+.mi-stage{position:relative;border-radius:20px;padding:18px;display:grid;gap:14px}
 .mi-stage.lit{background:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 6%,var(--uh-s1));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 28%,var(--uh-div))}
 .mi-stage-top{display:flex;align-items:center;gap:15px}
-.mi-lamp-orb{width:68px;height:68px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:color-mix(in oklab,var(--uh-sec) 10%,var(--uh-s1));color:var(--uh-sec);border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);box-shadow:none;flex:none;transition:background .2s,color .2s,border-color .2s}
-.mi-lamp-orb.on{background:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 16%,var(--uh-s1));color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 80%,var(--primary-text-color));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 36%,var(--uh-div));box-shadow:none}
+.mi-lamp-orb{width:68px;height:68px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:color-mix(in oklab,var(--uh-sec) 10%,var(--uh-s1));color:var(--uh-sec);border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);flex:none;transition:background .2s,color .2s,border-color .2s}
+.mi-lamp-orb.on{background:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 16%,var(--uh-s1));color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 80%,var(--primary-text-color));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 36%,var(--uh-div))}
 .mi-stage-kpi{flex:1;min-inline-size:0}
-.mi-stage-kpi .big{font-size:28px;font-weight:700;letter-spacing:-.025em;line-height:1.1;font-variant-numeric:tabular-nums}
-.mi-stage-kpi .sub{font-size:12.5px;color:var(--uh-sec);margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.mi-stage-kpi .big{font-size:28px;font-weight:700;letter-spacing:-.025em;line-height:1.1}
+.mi-stage-kpi .sub{font-size:12.5px;color:var(--uh-sec);margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .mi-pwr{width:46px;height:46px;border-radius:50%;border:1px solid var(--uh-div);background:var(--uh-s2);color:var(--uh-sec);font-size:18px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:background .15s,color .15s,border-color .15s}
 .mi-pwr:hover:not([disabled]){border-color:color-mix(in oklab,var(--dlg-acc) 45%,var(--uh-div));color:var(--primary-text-color)}
-.mi-pwr.on{background:var(--dlg-acc);border-color:transparent;color:#fff;box-shadow:none}
+.mi-pwr.on{background:var(--dlg-acc);border-color:transparent;color:#fff}
 .mi-scenes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 .mi-scene{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 6px;border-radius:14px;border:1px solid var(--uh-div);background:color-mix(in oklab,var(--uh-s0) 78%,var(--uh-s1));color:var(--primary-text-color);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
 .mi-scene:hover{border-color:color-mix(in oklab,var(--dlg-acc) 45%,var(--uh-div));background:color-mix(in oklab,var(--dlg-acc) 9%,var(--uh-s1))}
-.mi-scene.on{border-color:var(--dlg-acc);background:color-mix(in oklab,var(--dlg-acc) 14%,var(--uh-s1));color:var(--dlg-acc);font-weight:600;box-shadow:none}
+.mi-scene.on{border-color:var(--dlg-acc);background:color-mix(in oklab,var(--dlg-acc) 14%,var(--uh-s1));color:var(--dlg-acc);font-weight:600}
 .uh-ctl-block{display:grid;gap:7px}
 .uh-ctl-hd{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:var(--primary-text-color)}
-.uh-ctl-hd output{margin-inline-start:auto;font-weight:600;font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--dlg-acc)}
+.uh-ctl-hd output{margin-inline-start:auto;font-weight:600;font-size:12.5px;color:var(--dlg-acc)}
 .uh-slider{-webkit-appearance:none;appearance:none;box-sizing:border-box;width:100%;height:34px;min-height:0;padding:0 5px;border-radius:12px;border:1px solid color-mix(in oklab,var(--uh-div) 86%,transparent);background-origin:padding-box;background-clip:padding-box;background-repeat:no-repeat;overflow:hidden;background-image:linear-gradient(90deg,color-mix(in oklab,var(--dlg-acc) 76%,transparent) calc(16px + (100% - 32px) * var(--p,.5)),color-mix(in oklab,var(--uh-sec) 12%,transparent) calc(16px + (100% - 32px) * var(--p,.5)));cursor:pointer}
 .uh-slider.kt{background-image:linear-gradient(90deg,hsl(30 95% 68%),hsl(42 85% 95%) 50%,hsl(206 92% 76%))}
-.uh-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:none;border:1.5px solid color-mix(in oklab,var(--uh-div) 75%,var(--primary-text-color))}
+.uh-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;border:1.5px solid color-mix(in oklab,var(--uh-div) 75%,var(--primary-text-color))}
 .uh-slider::-moz-range-track{background:transparent;border:none}
-.uh-slider::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:none;border:1.5px solid color-mix(in oklab,var(--uh-div) 75%,var(--primary-text-color))}
+.uh-slider::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:#fff;border:1.5px solid color-mix(in oklab,var(--uh-div) 75%,var(--primary-text-color))}
 .uh-slider.kt::-webkit-slider-thumb,.uh-slider.kt::-moz-range-thumb{box-shadow:0 1px 3px rgba(0,0,0,.35)}
 .uh-slider:focus-visible{outline:2px solid var(--dlg-acc);outline-offset:2px}
 :dir(rtl) .uh-slider:not(.kt){background-image:linear-gradient(-90deg,color-mix(in oklab,var(--dlg-acc) 76%,transparent) calc(16px + (100% - 32px) * var(--p,.5)),color-mix(in oklab,var(--uh-sec) 12%,transparent) calc(16px + (100% - 32px) * var(--p,.5)))}
@@ -783,25 +747,25 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .mi-resn{border:1px solid var(--uh-div);border-radius:12px;padding:10px 12px;background:color-mix(in oklab,var(--uh-s0) 72%,var(--uh-s1));display:grid;gap:8px}
 .mi-chip-row{display:flex;flex-wrap:wrap;gap:6px}
 .swatches{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.swatch{width:28px;height:28px;border-radius:50%;border:2px solid color-mix(in oklab,var(--uh-div) 82%,transparent);box-shadow:none;cursor:pointer;padding:0;transition:transform .14s}
+.swatch{width:28px;height:28px;border-radius:50%;border:2px solid color-mix(in oklab,var(--uh-div) 82%,transparent);cursor:pointer;padding:0;transition:transform .14s}
 .swatch:hover{transform:scale(1.1)}
 .dev-color{width:34px;height:28px;min-height:0;padding:2px;border-radius:8px;cursor:pointer}
 .mi-curtain-box{position:relative;height:84px;border-radius:14px;background:color-mix(in oklab,var(--uh-sec) 10%,transparent);border:1px solid var(--uh-div);overflow:hidden;display:flex;justify-content:space-between;align-items:stretch}
 .mi-curt-l,.mi-curt-r{height:100%;background:repeating-linear-gradient(90deg,color-mix(in oklab,var(--dlg-acc) 26%,var(--uh-s1)) 0 10px,color-mix(in oklab,var(--dlg-acc) 40%,var(--uh-s1)) 10px 18px);transition:width .25s ease}
-.mi-curt-val{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none}
+.mi-curt-val{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;pointer-events:none}
 .mi-paddles{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:10px}
 .mi-paddle{display:flex;flex-direction:column;align-items:center;justify-content:space-between;min-height:112px;padding:12px 10px;border-radius:16px;border:1px solid var(--uh-div);background:color-mix(in oklab,var(--uh-s0) 75%,var(--uh-s1));cursor:pointer;transition:background .15s,border-color .15s}
 .mi-paddle.on{border-color:color-mix(in oklab,var(--dlg-acc) 55%,var(--uh-div));background:color-mix(in oklab,var(--dlg-acc) 11%,var(--uh-s1))}
 .mi-paddle-led{width:28px;height:4px;border-radius:999px;background:color-mix(in oklab,var(--uh-sec) 26%,transparent)}
-.mi-paddle.on .mi-paddle-led{background:var(--dlg-acc);box-shadow:none}
+.mi-paddle.on .mi-paddle-led{background:var(--dlg-acc)}
 .mi-metric-strip{display:flex;flex-wrap:wrap;gap:8px}
-.mi-metric{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:11px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px;font-variant-numeric:tabular-nums}
+.mi-metric{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:11px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px}
 .mi-seg-grid{display:flex;flex-wrap:wrap;gap:6px}
-.mi-seg-btn{border-radius:999px;padding:5px 12px;min-height:30px;font-size:12.5px;font-weight:500;font-variant-numeric:tabular-nums;border-color:color-mix(in oklab,var(--uh-div) 92%,var(--uh-bdr));background:color-mix(in oklab,var(--uh-s0) 72%,var(--uh-s2));color:var(--primary-text-color)}
+.mi-seg-btn{border-radius:999px;padding:5px 12px;min-height:30px;font-size:12.5px;font-weight:500;border-color:color-mix(in oklab,var(--uh-div) 92%,var(--uh-bdr));background:color-mix(in oklab,var(--uh-s0) 72%,var(--uh-s2));color:var(--primary-text-color)}
 .mi-seg-btn:hover:not([disabled]){border-color:color-mix(in oklab,var(--dlg-acc) 50%,var(--uh-div));background:color-mix(in oklab,var(--dlg-acc) 12%,var(--uh-s1));color:var(--dlg-acc)}
-.mi-seg-btn.on,.mi-seg-btn.pri{background:var(--dlg-acc);color:#fff;border-color:transparent;font-weight:600;box-shadow:none}
+.mi-seg-btn.on,.mi-seg-btn.pri{background:var(--dlg-acc);color:#fff;border-color:transparent;font-weight:600}
 .mi-seg-btn.on:hover:not([disabled]),.mi-seg-btn.pri:hover:not([disabled]){background:var(--dlg-acc);color:#fff;filter:brightness(1.06)}
-.ios-group{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:18px;box-shadow:none;overflow:hidden}
+.ios-group{border-radius:18px}
 .ios-hd{padding:12px 16px 6px;font-size:12px;font-weight:600;color:var(--uh-sec);letter-spacing:.02em;display:flex;align-items:center;gap:6px}
 .ios-row{display:grid;gap:8px;padding:11px 16px;border-top:1px solid color-mix(in oklab,var(--uh-div) 84%,transparent);transition:background .14s ease}
 .ios-row[data-a]:hover{background:color-mix(in oklab,var(--dlg-acc) 6%,transparent)}
@@ -810,27 +774,27 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .ios-ic{width:32px;height:32px;border-radius:9px;display:flex;align-items:center;justify-content:center;background:color-mix(in oklab,var(--dlg-acc) 12%,transparent);color:var(--dlg-acc);flex:none}
 .ios-info{flex:1;min-inline-size:0;display:grid;gap:2px}
 .ios-info b{font-size:13.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ios-info small{font-size:11.5px;color:var(--uh-sec);display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.ios-info small{font-size:11.5px;color:var(--uh-sec);display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .bento-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.bento-tile{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:16px;padding:12px 14px;display:grid;gap:8px;box-shadow:none;min-width:0;overflow:hidden}
+.bento-tile{border-radius:16px;padding:12px 14px;display:grid;gap:8px;min-width:0}
 .bento-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
 .bento-lbl{font-size:12px;color:var(--uh-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
-.bento-val{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere}
-.route-flow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-radius:14px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px;font-variant-numeric:tabular-nums}
+.bento-val{font-size:20px;font-weight:700;line-height:1.2;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere}
+.route-flow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-radius:14px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px}
 .route-flow>span:first-child,.route-flow>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:34%}
 .route-flow .pill{max-width:56%;overflow:hidden;text-overflow:ellipsis}
 .route-flow .line{flex:1;height:2px;background:color-mix(in oklab,var(--uh-ok) 55%,var(--uh-div));position:relative}
-.dev-fold{border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:16px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));overflow:hidden}
+.dev-fold{border-radius:16px}
 .dev-fold summary{list-style:none;cursor:pointer;padding:12px 16px;font-size:13px;font-weight:500;display:flex;align-items:center;gap:8px}
 .dev-fold summary::-webkit-details-marker{display:none}
 .dev-fold-body{padding:12px 16px 16px;border-top:1px solid var(--uh-div);display:grid;gap:10px}
 .raw-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .dev-presets{display:flex;flex-wrap:wrap;gap:6px}
 .dev-srow{display:flex;align-items:center;gap:10px;font-size:13px}
-.dev-srow output{min-width:46px;text-align:end;font-variant-numeric:tabular-nums;font-weight:600;font-size:12.5px}
-.dev-val{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dev-srow output{min-width:46px;text-align:end;font-weight:600;font-size:12.5px}
+.dev-val{font-size:14px;font-weight:600;white-space:nowrap}
 @media (max-width:600px){
-  dialog.dev-dlg{width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:auto 0 0 0;border-radius:24px 24px 0 0}
+  dialog.dev-dlg{width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:auto 0 0;border-radius:24px 24px 0 0}
   dialog.dev-dlg[open]{animation:none}
   dialog.dev-dlg::backdrop{backdrop-filter:none;-webkit-backdrop-filter:none}
   dialog.dev-dlg[open]:not(:modal){inset:auto 0 0 0;margin:0}
@@ -882,7 +846,7 @@ export function initDialog(dlg, panel) {
     if (panel._s.devDid) { panel._s.devDid = ""; panel._s.devTab = ""; }
     if (panel._scrim) panel._scrim.hidden = true;
     dlg.classList?.remove("ios-sheet");
-    dlg.innerHTML = "";
+    dlg.replaceChildren();
   });
   if (typeof HTMLDialogElement === "undefined" || !("closedBy" in HTMLDialogElement.prototype)) {
     dlg.addEventListener("click", (ev) => {
@@ -989,6 +953,25 @@ function entHint(e, st, activeInHa, isZh) {
   return "";
 }
 
+function ctlBlock({ ic = "", title, out = "", body }) {
+  return `<div class="uh-ctl-block"><div class="uh-ctl-hd">${ic}<span>${title}</span>${out}</div>${body}</div>`;
+}
+
+function segButtons({ items, cur, disHa, fn, eid, attr = "val", dv = "", fmt = (x) => x, esc }) {
+  return items.map((v) => {
+    const sel = v === cur;
+    return `<button type="button" class="btn sm mi-seg-btn ${sel ? "pri on" : ""}" ${disHa} aria-pressed="${sel}" data-a="lazy" data-mod="device" data-fn="${fn}" data-eid="${esc(eid)}" data-${attr}="${esc(v)}"${dv ? ` data-dv="${dv}"` : ""}>${esc(fmt(v))}</button>`;
+  }).join("");
+}
+
+function fmtEventParts(rawVal, sa, isZh, esc) {
+  const valid = hasValState(rawVal);
+  const evTxt = valid ? (fmtEventTime(rawVal, isZh) || fmtState(rawVal, isZh)) : (fmtState(rawVal, isZh) || "–");
+  const fullTitle = valid ? fmtLocalFullTime(rawVal) : "";
+  const evBadge = valid && sa.event_type ? `<span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(fmtEventType(sa.event_type, isZh))}</span>` : "";
+  return { evTxt, fullTitle, evBadge };
+}
+
 function renderControlRow(dev, e, st, s, esc, icon, isZh) {
   const a = st.attributes || {}, eid = e.entity_id || "", did = dev.did;
   const activeInHa = !!eid && !e.disabled && st.state !== "unavailable";
@@ -1022,7 +1005,7 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
     if (e.piid != null) {
       if (Array.isArray(e.choices) && e.choices.length) {
         const cur = e.cur_val;
-        const opts = e.choices.map((c) => `<option value="${esc(c.v)}" ${String(c.v) === String(cur) ? "selected" : ""}>${esc(optFmt(c.l, isZh))}</option>`).join("");
+        const opts = e.choices.map((c) => opt(c.v, optFmt(c.l, isZh), String(c.v) === String(cur), false, esc)).join("");
         return wrap(`<select data-ch="dev_ctl" data-mode="miot_prop" data-did="${esc(did)}" data-siid="${e.siid}" data-piid="${e.piid}" data-vtype="${typeof e.choices[0].v}" style="max-width:min(190px,44vw)">${opts}</select>`);
       }
       if (e.platform === "number" || Array.isArray(e.vrange)) {
@@ -1033,7 +1016,8 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
         const disp = fmtStep(cur, step);
         const u = fmtUnit(e.unit, isZh), unit = u ? ` ${esc(u)}` : "";
         const dispTxt = hasKnown ? `${esc(disp)}${unit}` : esc(fmtState("unknown", isZh) || "–");
-        return wrap(`<span class="dev-val num">${dispTxt}</span>`, `<div class="dev-srow"><input class="uh-slider" type="range" min="${mn}" max="${mx}" step="${step}" value="${esc(cur)}" style="${sliderStyle(pct)}" data-preview="1" data-unit="${unit}" data-ch="dev_ctl" data-mode="miot_prop" data-did="${esc(did)}" data-siid="${e.siid}" data-piid="${e.piid}" data-vtype="number"><output>${dispTxt}</output></div>`);
+        const inp = rangeSlider({ min: mn, max: mx, step, value: cur, pct, unit, mode: "miot_prop", attrs: `data-did="${esc(did)}" data-siid="${e.siid}" data-piid="${e.piid}" data-vtype="number"`, escFn: esc });
+        return wrap(`<span class="dev-val num">${dispTxt}</span>`, `<div class="dev-srow">${inp}<output>${dispTxt}</output></div>`);
       }
       if (e.platform === "switch" || e.platform === "light" || typeof e.cur_val === "boolean") {
         const on = e.cur_val === true || e.cur_val === 1 || st.state === "on";
@@ -1048,7 +1032,8 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
       const modes = Array.isArray(a.supported_color_modes) ? a.supported_color_modes : [];
       const hasBr = a.brightness != null || modes.some((m) => m !== "onoff");
       const br = a.brightness != null ? Math.round((a.brightness / 255) * 100) : (on ? 100 : 0);
-      const brRow = hasBr ? `<div class="dev-srow"><input class="uh-slider" type="range" min="0" max="100" value="${on ? br : 0}" style="${sliderStyle(sliderPct(on ? br : 0, 0, 100))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="light_br" data-eid="${esc(eid)}"><output>${on ? br : 0}%</output></div>` : "";
+      const brDisp = on ? br : 0;
+      const brRow = hasBr ? `<div class="dev-srow">${rangeSlider({ min: 0, max: 100, value: brDisp, pct: sliderPct(brDisp, 0, 100), unit: "%", mode: "light_br", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${brDisp}%</output></div>` : "";
       return wrap(`<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="light" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`, brRow);
     }
     case "switch":
@@ -1060,7 +1045,7 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
     case "select": {
       const opts = Array.isArray(a.options) && a.options.length ? a.options : (Array.isArray(e.choices) ? e.choices.map((c) => c.l) : []);
       if (!opts.length) return wrap(`<span class="dev-val">${esc(optFmt(st.state, isZh))}</span>`);
-      return wrap(`<select ${disHa} data-ch="dev_ctl" data-mode="sel_opt" data-eid="${esc(eid)}" style="max-width:min(195px,44vw)">${opts.map((v) => `<option value="${esc(v)}" ${String(v) === String(st.state) ? "selected" : ""}>${esc(optFmt(v, isZh))}</option>`).join("")}</select>`);
+      return wrap(`<select ${disHa} data-ch="dev_ctl" data-mode="sel_opt" data-eid="${esc(eid)}" style="max-width:min(195px,44vw)">${opts.map((v) => opt(v, optFmt(v, isZh), String(v) === String(st.state), false, esc)).join("")}</select>`);
     }
     case "number": {
       const mn = a.min ?? (e.vrange ? e.vrange[0] : 0), mx = a.max ?? (e.vrange ? e.vrange[1] : 100), step = a.step ?? (e.vrange ? e.vrange[2] : 1);
@@ -1070,7 +1055,7 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
       const disp = fmtStep(val, step);
       const u = fmtUnit(a.unit_of_measurement || e.unit, isZh), uTxt = u ? ` ${esc(u)}` : "";
       const dispTxt = hasKnown ? `${esc(disp)}${uTxt}` : esc(fmtState(st.state, isZh) || "–");
-      return wrap(`<span class="dev-val num">${dispTxt}</span>`, `<div class="dev-srow"><input class="uh-slider" type="range" min="${mn}" max="${mx}" step="${step}" value="${val}" style="${sliderStyle(pct)}" ${disHa} data-preview="1" data-unit="${uTxt}" data-ch="dev_ctl" data-mode="num_val" data-eid="${esc(eid)}"><output>${dispTxt}</output></div>`);
+      return wrap(`<span class="dev-val num">${dispTxt}</span>`, `<div class="dev-srow">${rangeSlider({ min: mn, max: mx, step, value: val, pct, unit: uTxt, mode: "num_val", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${dispTxt}</output></div>`);
     }
     case "water_heater": {
       const on = st.state !== "off" && st.state !== "unavailable" && st.state !== "unknown" && st.state !== "";
@@ -1089,8 +1074,8 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
       const togBtn = canOnOff
         ? `<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="water_heater" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`
         : `<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="lazy" data-mod="device" data-fn="wh_mode" data-eid="${esc(eid)}" data-mode="${esc(on ? "off" : (opList.find((m) => m !== "off") || "on"))}"></button>`;
-      const tRow = canTemp ? `<div class="dev-srow"><input class="uh-slider" type="range" min="${minT}" max="${maxT}" step="${step}" value="${tv}" style="${sliderStyle(hasT ? sliderPct(tv, minT, maxT) : 0)}" ${disHa} data-preview="1" data-unit="°C" data-ch="dev_ctl" data-mode="wh_temp" data-eid="${esc(eid)}"><output>${hasT ? `${esc(tvTxt)}°C` : "–"}</output></div>` : "";
-      const opRow = canOp ? `<div class="dev-srow"><span class="muted" style="font-size:12px">${esc(s.op_mode)}</span><select ${disHa} data-ch="dev_ctl" data-mode="wh_mode_sel" data-eid="${esc(eid)}" style="flex:1;max-width:min(195px,44vw)">${opList.map((mv) => `<option value="${esc(mv)}" ${String(mv) === String(st.state) ? "selected" : ""}>${esc(fmtWhMode(mv, isZh))}</option>`).join("")}</select></div>` : "";
+      const tRow = canTemp ? `<div class="dev-srow">${rangeSlider({ min: minT, max: maxT, step, value: tv, pct: hasT ? sliderPct(tv, minT, maxT) : 0, unit: "°C", mode: "wh_temp", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${hasT ? `${esc(tvTxt)}°C` : "–"}</output></div>` : "";
+      const opRow = canOp ? `<div class="dev-srow"><span class="muted" style="font-size:12px">${esc(s.op_mode)}</span><select ${disHa} data-ch="dev_ctl" data-mode="wh_mode_sel" data-eid="${esc(eid)}" style="flex:1;max-width:min(195px,44vw)">${opList.map((mv) => opt(mv, fmtWhMode(mv, isZh), String(mv) === String(st.state), false, esc)).join("")}</select></div>` : "";
       return wrap(`${infoTxt ? `<span class="dev-val num" style="margin-inline-end:6px">${esc(infoTxt)}</span>` : ""}${togBtn}`, `${tRow}${opRow}`);
     }
     case "climate": {
@@ -1101,8 +1086,8 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
       const tv = hasT ? Number(a.temperature) : mn;
       const tvTxt = hasT ? `${fmtStep(tv, step)}°C` : fmtHvacMode(st.state, isZh);
       const togBtn = `<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="climate" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`;
-      const tRow = `<div class="dev-srow"><input class="uh-slider" type="range" min="${mn}" max="${mx}" step="${step}" value="${tv}" style="${sliderStyle(hasT ? sliderPct(tv, mn, mx) : 0)}" ${disHa} data-preview="1" data-unit="°C" data-ch="dev_ctl" data-mode="clim_temp" data-eid="${esc(eid)}"><output>${esc(tvTxt)}</output></div>`;
-      const modeSel = hvacModes.length ? `<div class="dev-srow"><span class="muted" style="font-size:12px">${esc(s.hvac_mode)}</span><select ${disHa} data-ch="dev_ctl" data-mode="clim_mode_sel" data-eid="${esc(eid)}" style="flex:1;max-width:min(195px,44vw)">${hvacModes.map((mv) => `<option value="${esc(mv)}" ${String(mv) === String(st.state) ? "selected" : ""}>${esc(fmtHvacMode(mv, isZh))}</option>`).join("")}</select></div>` : "";
+      const tRow = `<div class="dev-srow">${rangeSlider({ min: mn, max: mx, step, value: tv, pct: hasT ? sliderPct(tv, mn, mx) : 0, unit: "°C", mode: "clim_temp", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${esc(tvTxt)}</output></div>`;
+      const modeSel = hvacModes.length ? `<div class="dev-srow"><span class="muted" style="font-size:12px">${esc(s.hvac_mode)}</span><select ${disHa} data-ch="dev_ctl" data-mode="clim_mode_sel" data-eid="${esc(eid)}" style="flex:1;max-width:min(195px,44vw)">${hvacModes.map((mv) => opt(mv, fmtHvacMode(mv, isZh), String(mv) === String(st.state), false, esc)).join("")}</select></div>` : "";
       return wrap(`<span class="dev-val num" style="margin-inline-end:6px">${esc(tvTxt)}</span>${togBtn}`, `${tRow}${modeSel}`);
     }
     case "fan": {
@@ -1110,19 +1095,19 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh) {
       const hasPct = a.percentage != null || ((a.supported_features || 0) & 1);
       const pctVal = a.percentage != null ? Number(a.percentage) : (on ? 50 : 0);
       const step = a.percentage_step || 1;
-      const pctRow = hasPct ? `<div class="dev-srow"><input class="uh-slider" type="range" min="0" max="100" step="${step}" value="${pctVal}" style="${sliderStyle(sliderPct(pctVal, 0, 100))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="fan_pct" data-eid="${esc(eid)}"><output>${fmtStep(pctVal, step)}%</output></div>` : "";
+      const pctRow = hasPct ? `<div class="dev-srow">${rangeSlider({ min: 0, max: 100, step, value: pctVal, pct: sliderPct(pctVal, 0, 100), unit: "%", mode: "fan_pct", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${fmtStep(pctVal, step)}%</output></div>` : "";
       return wrap(`<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="fan" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`, pctRow);
     }
     case "cover": {
       const hasPos = a.current_position != null || ((a.supported_features || 0) & 4);
       const pos = a.current_position != null ? Number(a.current_position) : (st.state === "open" ? 100 : 0);
       const cmds = `<div class="icbs"><button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="open_cover" data-eid="${esc(eid)}">${esc(s.open)}</button><button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="stop_cover" data-eid="${esc(eid)}">${esc(s.stop)}</button><button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="close_cover" data-eid="${esc(eid)}">${esc(s.close_cover)}</button></div>`;
-      const posRow = hasPos ? `<div class="dev-srow"><input class="uh-slider" type="range" min="0" max="100" value="${pos}" style="${sliderStyle(sliderPct(pos, 0, 100))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="cover_pos" data-eid="${esc(eid)}"><output>${pos}%</output></div>` : "";
+      const posRow = hasPos ? `<div class="dev-srow">${rangeSlider({ min: 0, max: 100, value: pos, pct: sliderPct(pos, 0, 100), unit: "%", mode: "cover_pos", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${pos}%</output></div>` : "";
       return wrap(cmds, posRow);
     }
     case "humidifier": {
       const on = st.state === "on", mn = a.min_humidity ?? 30, mx = a.max_humidity ?? 80, hv = a.humidity ?? 55;
-      const hRow = `<div class="dev-srow"><input class="uh-slider" type="range" min="${mn}" max="${mx}" value="${hv}" style="${sliderStyle(sliderPct(hv, mn, mx))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="hum_pct" data-eid="${esc(eid)}"><output>${hv}%</output></div>`;
+      const hRow = `<div class="dev-srow">${rangeSlider({ min: mn, max: mx, value: hv, pct: sliderPct(hv, mn, mx), unit: "%", mode: "hum_pct", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${hv}%</output></div>`;
       return wrap(`<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="humidifier" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`, hRow);
     }
     case "time": {
@@ -1220,8 +1205,8 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
   const a = st.attributes || {};
   const stripHtml = buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, Boolean(prim), prim?.platform);
 
-  if (!prim) return /cateye|doorbell/i.test(dev.model || "") ? renderCateyeHero(dev, sensEnts, [], panel, s, esc, icon, isZh) : "";
-  if (prim.platform !== "camera" && /cateye|doorbell/i.test(dev.model || "")) return renderCateyeHero(dev, sensEnts, [], panel, s, esc, icon, isZh);
+  if ((!prim || prim.platform !== "camera") && /cateye|doorbell/i.test(dev.model || "")) return renderCateyeHero(dev, sensEnts, [], panel, s, esc, icon, isZh);
+  if (!prim) return "";
 
   if (prim.platform === "light") {
     const on = st.state === "on";
@@ -1255,11 +1240,12 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
     }).join("")}</div>` : "";
 
     const brDisp = on ? br : 0;
-    const brHtml = hasBr ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("brightness-6", 16)}<span>${esc(s.brightness)}</span><output>${brDisp}%</output></div><input class="uh-slider" type="range" min="0" max="100" value="${brDisp}" style="${sliderStyle(sliderPct(brDisp, 0, 100))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="light_br" data-eid="${esc(eid)}"></div>` : "";
+    const brHtml = hasBr ? ctlBlock({ ic: icon("brightness-6", 16), title: esc(s.brightness), out: `<output>${brDisp}%</output>`, body: rangeSlider({ min: 0, max: 100, value: brDisp, pct: sliderPct(brDisp, 0, 100), unit: "%", mode: "light_br", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc }) }) : "";
     const ktPct = hasKt ? sliderPct(curK || minK, minK, maxK) : 50;
-    const ktHtml = hasKt ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("theme-light-dark", 16)}<span>${esc(s.color_temp)}</span><output>${curK || minK}K</output></div><input class="uh-slider kt" type="range" min="${minK}" max="${maxK}" step="50" value="${Math.max(minK, Math.min(maxK, curK || minK))}" style="${sliderStyle(ktPct)}" ${disHa} data-preview="1" data-unit="K" data-ch="dev_ctl" data-mode="light_kt" data-eid="${esc(eid)}"><div class="dev-presets">${[[2700, s.warm], [4000, s.neutral], [5700, s.cool]].map(([k, l]) => { const ck = Math.max(minK, Math.min(maxK, k)); return `<button type="button" class="btn sm" ${disHa} data-a="lazy" data-mod="device" data-fn="light_kt" data-eid="${esc(eid)}" data-k="${ck}">${esc(l)} ${ck}K</button>`; }).join("")}</div></div>` : "";
-    const rgbHtml = hasRgb ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.rgb_color)}</span></div><div class="swatches">${RGB_SWATCHES.map((c) => { const match = showRgb && Math.max(Math.abs(c[0] - rgbNums[0]), Math.abs(c[1] - rgbNums[1]), Math.abs(c[2] - rgbNums[2])) <= 8; return `<button type="button" class="swatch ${match ? "on" : ""}" style="background:rgb(${c.join(",")})" ${disHa} data-a="lazy" data-mod="device" data-fn="light_rgb_preset" data-eid="${esc(eid)}" data-rgb="${c.join(",")}" aria-label="rgb(${c.join(",")})"></button>`; }).join("")}<input class="dev-color" type="color" value="${esc(rgbToHex(a.rgb_color))}" ${disHa} data-ch="dev_ctl" data-mode="light_rgb" data-eid="${esc(eid)}"></div></div>` : "";
-    const fxHtml = effects.length ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.effect)}</span>${a.effect ? `<output>${esc(fmtState(a.effect, isZh))}</output>` : ""}</div><div class="dev-presets mi-seg-grid" role="group">${effects.map((fx) => `<button type="button" class="btn sm mi-seg-btn ${fx === a.effect ? "pri on" : ""}" ${disHa} aria-pressed="${fx === a.effect}" data-a="lazy" data-mod="device" data-fn="light_fx" data-mode="light_fx" data-eid="${esc(eid)}" data-val="${esc(fx)}">${esc(fmtState(fx, isZh))}</button>`).join("")}</div></div>` : "";
+    const ktPresets = hasKt ? `<div class="dev-presets">${[[2700, s.warm], [4000, s.neutral], [5700, s.cool]].map(([k, l]) => { const ck = Math.max(minK, Math.min(maxK, k)); return `<button type="button" class="btn sm" ${disHa} data-a="lazy" data-mod="device" data-fn="light_kt" data-eid="${esc(eid)}" data-k="${ck}">${esc(l)} ${ck}K</button>`; }).join("")}</div>` : "";
+    const ktHtml = hasKt ? ctlBlock({ ic: icon("theme-light-dark", 16), title: esc(s.color_temp), out: `<output>${curK || minK}K</output>`, body: `${rangeSlider({ min: minK, max: maxK, step: 50, value: Math.max(minK, Math.min(maxK, curK || minK)), pct: ktPct, unit: "K", mode: "light_kt", cls: "uh-slider kt", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}${ktPresets}` }) : "";
+    const rgbHtml = hasRgb ? ctlBlock({ title: esc(s.rgb_color), body: `<div class="swatches">${RGB_SWATCHES.map((c) => { const match = showRgb && Math.max(Math.abs(c[0] - rgbNums[0]), Math.abs(c[1] - rgbNums[1]), Math.abs(c[2] - rgbNums[2])) <= 8; return `<button type="button" class="swatch ${match ? "on" : ""}" style="background:rgb(${c.join(",")})" ${disHa} data-a="lazy" data-mod="device" data-fn="light_rgb_preset" data-eid="${esc(eid)}" data-rgb="${c.join(",")}" aria-label="rgb(${c.join(",")})"></button>`; }).join("")}<input class="dev-color" type="color" value="${esc(rgbToHex(a.rgb_color))}" ${disHa} data-ch="dev_ctl" data-mode="light_rgb" data-eid="${esc(eid)}"></div>` }) : "";
+    const fxHtml = effects.length ? ctlBlock({ title: esc(s.effect), out: a.effect ? `<output>${esc(fmtState(a.effect, isZh))}</output>` : "", body: `<div class="dev-presets mi-seg-grid" role="group">${effects.map((fx) => `<button type="button" class="btn sm mi-seg-btn ${fx === a.effect ? "pri on" : ""}" ${disHa} aria-pressed="${fx === a.effect}" data-a="lazy" data-mod="device" data-fn="light_fx" data-mode="light_fx" data-eid="${esc(eid)}" data-val="${esc(fx)}">${esc(fmtState(fx, isZh))}</button>`).join("")}</div>` }) : "";
 
     return `<section class="mi-stage ${on ? "lit" : ""}">
       <div class="mi-stage-top">
@@ -1292,7 +1278,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
       ? `<span class="pill ok" style="font-size:11px;padding:2px 7px;margin-inline-start:6px" title="${esc(prim.display.temp_sensor)}">${icon("thermometer", 12)}${esc(s.ext_temp_badge)}</span>`
       : "";
     const bigTxt = hasT ? `${tvTxt}°C` : (a.current_temperature != null ? `${fmtStep(a.current_temperature, step)}°C` : fmtHvacMode(st.state, isZh));
-    const modeGrid = hvacModes.length ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("air-conditioner", 15)}<span>${esc(s.hvac_mode)}</span><output>${esc(fmtHvacMode(st.state, isZh))}</output></div><div class="dev-presets mi-seg-grid" role="group" aria-label="${esc(s.hvac_mode)}">${hvacModes.map((m) => `<button type="button" class="btn sm mi-seg-btn ${st.state === m ? "pri on" : ""}" ${disHa} aria-pressed="${st.state === m}" data-a="lazy" data-mod="device" data-fn="clim_mode" data-eid="${esc(eid)}" data-mode="${esc(m)}" data-dv="clim_mode">${esc(fmtHvacMode(m, isZh))}</button>`).join("")}</div></div>` : "";
+    const modeGrid = hvacModes.length ? ctlBlock({ ic: icon("air-conditioner", 15), title: esc(s.hvac_mode), out: `<output>${esc(fmtHvacMode(st.state, isZh))}</output>`, body: `<div class="dev-presets mi-seg-grid" role="group" aria-label="${esc(s.hvac_mode)}">${segButtons({ items: hvacModes, cur: st.state, disHa, fn: "clim_mode", eid, attr: "mode", dv: "clim_mode", fmt: (m) => fmtHvacMode(m, isZh), esc })}</div>` }) : "";
     const pillGroups = [
       ["fan_modes", "fan_mode", s.fan_mode, "clim_fan", "fan", fmtFanMode],
       ["preset_modes", "preset_mode", s.preset_mode, "clim_preset", "tune", fmtPresetMode],
@@ -1301,11 +1287,11 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
     ].filter(([lk]) => Array.isArray(a[lk]) && a[lk].length)
       .map(([lk, ck, lbl, fn, ic, fmtFn]) => {
         const cur = a[ck];
-        return `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon(ic, 15)}<span>${esc(lbl)}</span>${cur != null ? `<output>${esc(fmtFn(cur, isZh))}</output>` : ""}</div><div class="dev-presets mi-seg-grid" role="group" aria-label="${esc(lbl)}">${a[lk].map((v) => `<button type="button" class="btn sm mi-seg-btn ${v === cur ? "pri on" : ""}" ${disHa} aria-pressed="${v === cur}" data-a="lazy" data-mod="device" data-fn="${fn}" data-eid="${esc(eid)}" data-val="${esc(v)}" data-dv="${fn}">${esc(fmtFn(v, isZh))}</button>`).join("")}</div></div>`;
+        return ctlBlock({ ic: icon(ic, 15), title: esc(lbl), out: cur != null ? `<output>${esc(fmtFn(cur, isZh))}</output>` : "", body: `<div class="dev-presets mi-seg-grid" role="group" aria-label="${esc(lbl)}">${segButtons({ items: a[lk], cur, disHa, fn, eid, dv: fn, fmt: (v) => fmtFn(v, isZh), esc })}</div>` });
       }).join("");
     const canHum = (((a.supported_features || 0) & 4) || a.humidity != null || a.target_humidity != null) && (a.min_humidity != null || a.max_humidity != null || a.humidity != null || a.target_humidity != null);
     const mnH = a.min_humidity ?? 30, mxH = a.max_humidity ?? 80, hv = Number(a.humidity ?? a.target_humidity ?? 50);
-    const humBlock = canHum ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("water-percent", 15)}<span>${esc(s.humidity)}</span><output>${hv}%</output></div><input class="uh-slider" type="range" min="${mnH}" max="${mxH}" step="1" value="${hv}" style="${sliderStyle(sliderPct(hv, mnH, mxH))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="clim_hum" data-eid="${esc(eid)}"></div>` : "";
+    const humBlock = canHum ? ctlBlock({ ic: icon("water-percent", 15), title: esc(s.humidity), out: `<output>${hv}%</output>`, body: rangeSlider({ min: mnH, max: mxH, step: 1, value: hv, pct: sliderPct(hv, mnH, mxH), unit: "%", mode: "clim_hum", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc }) }) : "";
     const acChips = ctlEnts.filter((ce) => ce !== prim && !ce.disabled && ce.platform === "switch" && ce.entity_id && /^(eco|heater|dryer|sleep|soft_wind|screen)/i.test(`${ce.key || ""} ${ce.name || ""}`));
     const acChipsHtml = acChips.length ? `<div class="mi-chip-row">${acChips.map((ce) => { const cst = entState(panel, ce), cOn = cst.state === "on"; return `<button type="button" class="btn sm mi-seg-btn ${cOn ? "pri on" : ""}" aria-pressed="${cOn}" data-a="svc" data-domain="switch" data-svc="${cOn ? "turn_off" : "turn_on"}" data-eid="${esc(ce.entity_id)}">${esc(cleanEntName(ce, isZh, dev.name))}</button>`; }).join("")}</div>` : "";
     return `<section class="mi-stage ${on ? "lit" : ""}" style="--orb-c:${climOrb}">
@@ -1315,7 +1301,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
         ${hasT ? `<div class="icbs"><button type="button" class="icb" ${disHa} data-a="lazy" data-mod="device" data-fn="clim_step" data-eid="${esc(eid)}" data-val="${stepDown}" aria-label="-">${icon("minus", 16)}</button><button type="button" class="icb" ${disHa} data-a="lazy" data-mod="device" data-fn="clim_step" data-eid="${esc(eid)}" data-val="${stepUp}" aria-label="+">${icon("plus", 16)}</button></div>` : ""}
         <button type="button" class="mi-pwr ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="climate" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}" aria-label="${esc(on ? s.power_off : s.power_on)}">⏻</button>
       </div>
-      <div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("thermometer", 15)}<span>${esc(s.target_temp)}</span><output>${hasT ? `${esc(tvTxt)}°C` : "–"}</output></div><input class="uh-slider" type="range" min="${minT}" max="${maxT}" step="${step}" value="${tv}" style="${sliderStyle(pct)}" ${disHa} data-preview="1" data-unit="°C" data-ch="dev_ctl" data-mode="clim_temp" data-eid="${esc(eid)}"></div>
+      ${ctlBlock({ ic: icon("thermometer", 15), title: esc(s.target_temp), out: `<output>${hasT ? `${esc(tvTxt)}°C` : "–"}</output>`, body: rangeSlider({ min: minT, max: maxT, step, value: tv, pct, unit: "°C", mode: "clim_temp", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc }) })}
       ${modeGrid}${pillGroups}${humBlock}${acChipsHtml}${stripHtml}
     </section>`;
   }
@@ -1356,8 +1342,9 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
       ? `<button type="button" class="mi-pwr ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="water_heater" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}" aria-label="${esc(on ? s.power_off : s.power_on)}">⏻</button>`
       : `<button type="button" class="mi-pwr ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="lazy" data-mod="device" data-fn="wh_mode" data-eid="${esc(eid)}" data-mode="${esc(on ? "off" : altMode)}" aria-label="${esc(on ? s.power_off : s.power_on)}">⏻</button>`;
     const whPresets = [40, 45, 50, 55, 60, 65, 75].filter((t) => t >= minT && t <= maxT);
-    const tempBlock = canTemp ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("thermometer", 15)}<span>${esc(s.target_temp)}</span><output>${hasTarget ? `${esc(tvTxt)}°C` : esc(fmtState(st.state, isZh) || "–")}</output></div><input class="uh-slider" type="range" min="${minT}" max="${maxT}" step="${step}" value="${tv}" style="${sliderStyle(pct)}" ${disHa} data-preview="1" data-unit="°C" data-ch="dev_ctl" data-mode="wh_temp" data-eid="${esc(eid)}">${whPresets.length ? `<div class="dev-presets">${whPresets.map((t) => `<button type="button" class="btn sm ${hasTarget && Math.abs(tv - t) < 0.5 ? "pri on" : ""}" ${disHa} data-a="lazy" data-mod="device" data-fn="wh_step" data-eid="${esc(eid)}" data-val="${t}">${t}°C</button>`).join("")}</div>` : ""}</div>` : "";
-    const opBlock = canOp ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("water-boiler", 15)}<span>${esc(s.op_mode)}</span><output>${esc(fmtWhMode(st.state, isZh))}</output></div><div class="dev-presets mi-seg-grid" role="group" aria-label="${esc(s.op_mode)}">${opList.map((m) => `<button type="button" class="btn sm mi-seg-btn ${st.state === m ? "pri on" : ""}" ${disHa} aria-pressed="${st.state === m}" data-a="lazy" data-mod="device" data-fn="wh_mode" data-eid="${esc(eid)}" data-mode="${esc(m)}" data-dv="wh_mode">${esc(fmtWhMode(m, isZh))}</button>`).join("")}</div></div>` : "";
+    const whPreHtml = whPresets.length ? `<div class="dev-presets">${whPresets.map((t) => `<button type="button" class="btn sm ${hasTarget && Math.abs(tv - t) < 0.5 ? "pri on" : ""}" ${disHa} data-a="lazy" data-mod="device" data-fn="wh_step" data-eid="${esc(eid)}" data-val="${t}">${t}°C</button>`).join("")}</div>` : "";
+    const tempBlock = canTemp ? ctlBlock({ ic: icon("thermometer", 15), title: esc(s.target_temp), out: `<output>${hasTarget ? `${esc(tvTxt)}°C` : esc(fmtState(st.state, isZh) || "–")}</output>`, body: `${rangeSlider({ min: minT, max: maxT, step, value: tv, pct, unit: "°C", mode: "wh_temp", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}${whPreHtml}` }) : "";
+    const opBlock = canOp ? ctlBlock({ ic: icon("water-boiler", 15), title: esc(s.op_mode), out: `<output>${esc(fmtWhMode(st.state, isZh))}</output>`, body: `<div class="dev-presets mi-seg-grid" role="group" aria-label="${esc(s.op_mode)}">${segButtons({ items: opList, cur: st.state, disHa, fn: "wh_mode", eid, attr: "mode", dv: "wh_mode", fmt: (m) => fmtWhMode(m, isZh), esc })}</div>` }) : "";
     return `<section class="mi-stage ${on ? "lit" : ""}" style="--orb-c:${whOrb}">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${on ? "on" : ""}" style="--orb-c:${whOrb}">${icon("water-boiler", 32)}</div>
@@ -1382,8 +1369,8 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
         ${canStop ? `<button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="stop_cover" data-eid="${esc(eid)}">${icon("stop", 15)}${esc(s.stop)}</button>` : ""}
         <button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="close_cover" data-eid="${esc(eid)}">${icon("arrow-down", 15)}${esc(s.close_cover)}</button>
       </div>
-      ${canPos ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.position)}</span><output>${pos}%</output></div><input class="uh-slider" type="range" min="0" max="100" value="${pos}" style="${sliderStyle(sliderPct(pos, 0, 100))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="cover_pos" data-eid="${esc(eid)}"><div class="dev-presets">${[0, 25, 50, 100].map((p) => `<button type="button" class="btn sm" ${disHa} data-a="lazy" data-mod="device" data-fn="cover_pos_preset" data-eid="${esc(eid)}" data-pos="${p}">${p}%</button>`).join("")}</div></div>` : ""}
-      ${a.current_tilt_position != null ? (() => { const tp = sliderPct(Number(a.current_tilt_position) || 0, 0, 100); return `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.tilt)}</span><output>${Math.round(tp)}%</output></div><input class="uh-slider" type="range" min="0" max="100" value="${Math.round(tp)}" style="${sliderStyle(tp)}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="cover_tilt" data-eid="${esc(eid)}"></div>`; })() : ""}
+      ${canPos ? ctlBlock({ title: esc(s.position), out: `<output>${pos}%</output>`, body: `${rangeSlider({ min: 0, max: 100, value: pos, pct: sliderPct(pos, 0, 100), unit: "%", mode: "cover_pos", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<div class="dev-presets">${[0, 25, 50, 100].map((p) => `<button type="button" class="btn sm" ${disHa} data-a="lazy" data-mod="device" data-fn="cover_pos_preset" data-eid="${esc(eid)}" data-pos="${p}">${p}%</button>`).join("")}</div>` }) : ""}
+      ${a.current_tilt_position != null ? (() => { const tp = sliderPct(Number(a.current_tilt_position) || 0, 0, 100); return ctlBlock({ title: esc(s.tilt), out: `<output>${Math.round(tp)}%</output>`, body: rangeSlider({ min: 0, max: 100, value: Math.round(tp), pct: tp, unit: "%", mode: "cover_tilt", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc }) }); })() : ""}
       ${stripHtml}
     </section>`;
   }
@@ -1411,9 +1398,10 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
     if (!isFan && a.current_humidity != null) subParts.push(`${isZh ? "当前湿度" : "RH"} ${a.current_humidity}%`);
     if (isDeh) subParts.push(s.dehumidifier);
     if (curMode) subParts.push(fmtMode(curMode, isZh));
-    const speedBlock = hasSpeed ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(isFan ? s.fan_speed : s.humidity)}</span><output>${esc(valTxt)}%</output></div><input class="uh-slider" type="range" min="${mn}" max="${mx}" step="${step}" value="${val}" style="${sliderStyle(pct)}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="${isFan ? "fan_pct" : "hum_pct"}" data-eid="${esc(eid)}">${!isFan ? `<div class="dev-presets">${[40, 50, 60, 70].filter((h) => h >= mn && h <= mx).map((h) => `<button type="button" class="btn sm ${Math.abs(val - h) < 2 ? "pri on" : ""}" ${disHa} data-a="lazy" data-mod="device" data-fn="hum_preset" data-eid="${esc(eid)}" data-val="${h}">${h}%</button>`).join("")}</div>` : ""}</div>` : "";
-    const dirBlock = isFan && (a.direction != null || Boolean(sf & 4)) ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("swap-horizontal", 15)}<span>${esc(s.direction)}</span><output>${esc(a.direction === "reverse" ? s.dir_reverse : s.dir_forward)}</output></div><div class="dev-presets mi-seg-grid">${[["forward", s.dir_forward], ["reverse", s.dir_reverse]].map(([dir, lbl]) => `<button type="button" class="btn sm mi-seg-btn ${a.direction === dir ? "pri on" : ""}" ${disHa} aria-pressed="${a.direction === dir}" data-a="lazy" data-mod="device" data-fn="fan_dir" data-eid="${esc(eid)}" data-dir="${dir}">${esc(lbl)}</button>`).join("")}</div></div>` : "";
-    const modePills = Array.isArray(modeList) && modeList.length ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("tune", 15)}<span>${esc(isFan ? s.preset_mode : s.op_mode)}</span>${curMode ? `<output>${esc(fmtMode(curMode, isZh))}</output>` : ""}</div><div class="dev-presets mi-seg-grid" role="group">${modeList.map((v) => `<button type="button" class="btn sm mi-seg-btn ${v === curMode ? "pri on" : ""}" ${disHa} aria-pressed="${v === curMode}" data-a="lazy" data-mod="device" data-fn="${isFan ? "fan_preset" : "hum_mode"}" data-eid="${esc(eid)}" data-val="${esc(v)}">${esc(fmtMode(v, isZh))}</button>`).join("")}</div></div>` : "";
+    const humPresets = !isFan ? `<div class="dev-presets">${[40, 50, 60, 70].filter((h) => h >= mn && h <= mx).map((h) => `<button type="button" class="btn sm ${Math.abs(val - h) < 2 ? "pri on" : ""}" ${disHa} data-a="lazy" data-mod="device" data-fn="hum_preset" data-eid="${esc(eid)}" data-val="${h}">${h}%</button>`).join("")}</div>` : "";
+    const speedBlock = hasSpeed ? ctlBlock({ title: esc(isFan ? s.fan_speed : s.humidity), out: `<output>${esc(valTxt)}%</output>`, body: `${rangeSlider({ min: mn, max: mx, step, value: val, pct, unit: "%", mode: isFan ? "fan_pct" : "hum_pct", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}${humPresets}` }) : "";
+    const dirBlock = isFan && (a.direction != null || Boolean(sf & 4)) ? ctlBlock({ ic: icon("swap-horizontal", 15), title: esc(s.direction), out: `<output>${esc(a.direction === "reverse" ? s.dir_reverse : s.dir_forward)}</output>`, body: `<div class="dev-presets mi-seg-grid">${segButtons({ items: ["forward", "reverse"], cur: a.direction, disHa, fn: "fan_dir", eid, attr: "dir", fmt: (d) => (d === "reverse" ? s.dir_reverse : s.dir_forward), esc })}</div>` }) : "";
+    const modePills = Array.isArray(modeList) && modeList.length ? ctlBlock({ ic: icon("tune", 15), title: esc(isFan ? s.preset_mode : s.op_mode), out: curMode ? `<output>${esc(fmtMode(curMode, isZh))}</output>` : "", body: `<div class="dev-presets mi-seg-grid" role="group">${segButtons({ items: modeList, cur: curMode, disHa, fn: isFan ? "fan_preset" : "hum_mode", eid, fmt: (v) => fmtMode(v, isZh), esc })}</div>` }) : "";
     return `<section class="mi-stage ${on ? "lit" : ""}">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${on ? "on" : ""}">${icon(isFan ? "fan" : "air-humidifier", 34)}</div>
@@ -1435,7 +1423,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
       ["locate", "radar", s.locate, sf == null || Boolean(sf & 512)],
       ["return_to_base", "home-import-outline", s.dock, sf == null || Boolean(sf & 16)],
     ].filter(([, , , ok]) => ok);
-    const speedPills = Array.isArray(a.fan_speed_list) && a.fan_speed_list.length ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("fan", 15)}<span>${esc(s.fan_speed)}</span>${a.fan_speed ? `<output>${esc(fmtFanMode(a.fan_speed, isZh))}</output>` : ""}</div><div class="dev-presets mi-seg-grid" role="group">${a.fan_speed_list.map((v) => `<button type="button" class="btn sm mi-seg-btn ${v === a.fan_speed ? "pri on" : ""}" ${disHa} aria-pressed="${v === a.fan_speed}" data-a="lazy" data-mod="device" data-fn="vac_speed" data-eid="${esc(eid)}" data-val="${esc(v)}">${esc(fmtFanMode(v, isZh))}</button>`).join("")}</div></div>` : "";
+    const speedPills = Array.isArray(a.fan_speed_list) && a.fan_speed_list.length ? ctlBlock({ ic: icon("fan", 15), title: esc(s.fan_speed), out: a.fan_speed ? `<output>${esc(fmtFanMode(a.fan_speed, isZh))}</output>` : "", body: `<div class="dev-presets mi-seg-grid" role="group">${segButtons({ items: a.fan_speed_list, cur: a.fan_speed, disHa, fn: "vac_speed", eid, fmt: (v) => fmtFanMode(v, isZh), esc })}</div>` }) : "";
     return `<section class="mi-stage lit">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb on">${icon("robot-vacuum", 34)}</div>
@@ -1487,7 +1475,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
         ${canNext ? `<button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="media_player" data-svc="media_next_track" data-eid="${esc(eid)}" aria-label="${esc(s.mp_next)}">${esc(s.mp_next)}${icon("chevron-right", 16, "mi-rtl-flip")}</button>` : ""}
         ${canMute ? `<button type="button" class="btn sm ${a.is_volume_muted ? "pri on" : ""}" ${disHa} aria-pressed="${!!a.is_volume_muted}" data-a="lazy" data-mod="device" data-fn="mp_mute" data-eid="${esc(eid)}" data-cur="${a.is_volume_muted ? "1" : "0"}">${esc(s.mp_mute)}</button>` : ""}
       </div>
-      ${vol != null ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.volume)}</span><output>${vol}%</output></div><input class="uh-slider" type="range" min="0" max="100" value="${vol}" style="${sliderStyle(sliderPct(vol, 0, 100))}" ${disHa} data-preview="1" data-unit="%" data-ch="dev_ctl" data-mode="mp_vol" data-eid="${esc(eid)}"></div>` : ""}
+      ${vol != null ? ctlBlock({ title: esc(s.volume), out: `<output>${vol}%</output>`, body: rangeSlider({ min: 0, max: 100, value: vol, pct: sliderPct(vol, 0, 100), unit: "%", mode: "mp_vol", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc }) }) : ""}
       ${stripHtml}
     </section>`;
   }
@@ -1598,10 +1586,10 @@ function renderDispBlock(dev, s, esc, icon, isZh, panel) {
         const cur = v.temp_sensor || "";
         const opts = cur && !tempChoices.some((x) => x.eid === cur)
           ? [{ eid: cur, label: cur }, ...tempChoices] : tempChoices;
-        return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(s.disp_temp_sensor)}</b><small>${esc(cleanEntName(e, isZh, dev && dev.name))}</small></div><select ${attrs(e, "temp_sensor")} style="max-width:min(240px,46vw)"><option value="">${esc(s.disp_temp_self)}</option>${opts.map((o) => `<option value="${esc(o.eid)}" ${cur === o.eid ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></div><small class="muted">${esc(s.disp_temp_hint)}</small></div>`;
+        return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(s.disp_temp_sensor)}</b><small>${esc(cleanEntName(e, isZh, dev && dev.name))}</small></div><select ${attrs(e, "temp_sensor")} style="max-width:min(240px,46vw)"><option value="">${esc(s.disp_temp_self)}</option>${opts.map((o) => opt(o.eid, o.label, cur === o.eid, false, esc)).join("")}</select></div><small class="muted">${esc(s.disp_temp_hint)}</small></div>`;
       }
       const ctl = e.platform === "binary_sensor"
-        ? `<select ${attrs(e, "binary")}>${["bool", "text", "both"].map((m) => `<option value="${m}" ${v.binary === m ? "selected" : ""}>${esc(s["disp_" + m])}</option>`).join("")}</select>`
+        ? `<select ${attrs(e, "binary")}>${["bool", "text", "both"].map((m) => opt(m, s["disp_" + m], v.binary === m, false, esc)).join("")}</select>`
         : `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><label style="font-size:12.5px">${esc(s.disp_dead_zone)} <input type="number" min="0" max="5" value="${esc(v.dead_zone)}" ${attrs(e, "dead_zone")} style="width:60px">%</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px"><input type="checkbox" ${v.reverse ? "checked" : ""} ${attrs(e, "reverse")}>${esc(s.disp_reverse)}</label></div>`;
       return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(cleanEntName(e, isZh, dev && dev.name))}</b></div>${ctl}</div></div>`;
     }).join("")}</div>`;
@@ -1609,7 +1597,7 @@ function renderDispBlock(dev, s, esc, icon, isZh, panel) {
 
 export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, localityOf, deviceType, deviceIcon, KIND_ICONS, lang, tab, draft, busy }) {
   const s = loc(lang);
-  const isZh = !!(lang && lang.startsWith("zh"));
+  const isZh = isZhLang(lang);
   const d = draft || {};
   const ents = dev.entities || [];
   const cfgEnts = ents.filter((e) => e.entity_category === "config");
@@ -1664,6 +1652,15 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
 
   const disabledFold = (list, ic, rowFn, bindKey = "disabled_open") => (list.length ? `<details class="dev-fold" data-bind="lazy.device.${bindKey}" ${d[bindKey] ? "open" : ""}><summary>${icon(ic, 15)}<span>${esc(s.hidden_disabled)} (${list.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${list.map(rowFn).join("")}</div></details>` : "");
   const isSchedEnt = (e) => /预约\d|resn\d|schedule|timer/i.test(`${e.name || ""} ${e.key || ""} ${e.entity_id || ""}`);
+  const splitEnts = (list) => {
+    const main = [], sched = [], dis = [];
+    for (const e of list) {
+      if (e.disabled) dis.push(e);
+      else if (isSchedEnt(e)) sched.push(e);
+      else main.push(e);
+    }
+    return { main, sched, dis };
+  };
   const schedFold = (list, bindKey = "sched_open") => {
     if (!list.length) return "";
     const resnGroups = new Map(), otherSched = [];
@@ -1692,11 +1689,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       const anyOn = gangSwitches.some((sw) => entState(panel, sw).state === "on");
       const allEids = gangSwitches.map((sw) => sw.entity_id).filter(Boolean);
       const gangSet = new Set(gangSwitches);
-      const restCtl = ctlEnts.filter((e) => !gangSet.has(e));
-      const restActive = restCtl.filter((e) => !e.disabled);
-      const restMain = restActive.filter((e) => !isSchedEnt(e));
-      const restSched = restActive.filter(isSchedEnt);
-      const restDisabled = restCtl.filter((e) => e.disabled);
+      const { main: restMain, sched: restSched, dis: restDisabled } = splitEnts(ctlEnts.filter((e) => !gangSet.has(e)));
       const heroStrip = buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, true, "switch");
       activeBody += `<section class="mi-stage ${anyOn ? "lit" : ""}">
         <div class="mi-paddles">${gangSwitches.map((sw) => {
@@ -1715,11 +1708,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     } else if (prim) {
       const heroHtml = renderHero(dev, prim, primSt, sensEnts, panel, s, esc, icon, lang, ctlEnts, d, deviceIcon);
       if (heroHtml) activeBody += heroHtml;
-      const restCtl = heroHtml ? ctlEnts.filter((e) => e !== prim) : ctlEnts;
-      const restActive = restCtl.filter((e) => !e.disabled);
-      const restMain = restActive.filter((e) => !isSchedEnt(e));
-      const restSched = restActive.filter(isSchedEnt);
-      const restDisabled = restCtl.filter((e) => e.disabled);
+      const { main: restMain, sched: restSched, dis: restDisabled } = splitEnts(heroHtml ? ctlEnts.filter((e) => e !== prim) : ctlEnts);
       if (restMain.length) {
         activeBody += `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.other_ctl)}</div>${restMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("")}</div>`;
       }
@@ -1731,7 +1720,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         <div class="ios-row">
           <div class="raw-grid">
             <label class="field span2"><span>${esc(s.speaker_text)}</span><input type="text" data-bind="lazy.device.spk_text" value="${esc(d.spk_text || "")}" placeholder="${esc(s.speaker_text)}"></label>
-            <label class="field"><span>${esc(s.op_mode)}</span><select data-bind="lazy.device.spk_mode"><option value="play" ${d.spk_mode !== "execute" && d.spk_mode !== "wake_up" ? "selected" : ""}>${esc(s.speaker_play)}</option><option value="execute" ${d.spk_mode === "execute" ? "selected" : ""}>${esc(s.speaker_exec)}</option><option value="wake_up" ${d.spk_mode === "wake_up" ? "selected" : ""}>${esc(s.speaker_wake)}</option></select></label>
+            <label class="field"><span>${esc(s.op_mode)}</span><select data-bind="lazy.device.spk_mode">${opt("play", s.speaker_play, d.spk_mode !== "execute" && d.spk_mode !== "wake_up", false, esc)}${opt("execute", s.speaker_exec, d.spk_mode === "execute", false, esc)}${opt("wake_up", s.speaker_wake, d.spk_mode === "wake_up", false, esc)}</select></label>
             <label class="tog-row" style="align-self:end"><input type="checkbox" class="sw" data-bind="lazy.device.spk_silent" ${d.spk_silent ? "checked" : ""}><span>${esc(s.speaker_silent)}</span></label>
           </div>
           <div><button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="spk_send" data-did="${esc(dev.did)}">${icon("play", 15)}${esc(s.speaker_send)}</button></div>
@@ -1748,10 +1737,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     if (!activeBody) activeBody = `<div class="empty" style="padding:32px 16px">${icon("tune", 36)}<p>${esc(s.no_controls)}</p></div>`;
   } else if (activeTab === "settings") {
     const specBusy = busy && busy.has("spec:" + dev.did);
-    const cfgActive = cfgEnts.filter((e) => !e.disabled);
-    const cfgMain = cfgActive.filter((e) => !isSchedEnt(e));
-    const cfgSched = cfgActive.filter(isSchedEnt);
-    const cfgDisabled = cfgEnts.filter((e) => e.disabled);
+    const { main: cfgMain, sched: cfgSched, dis: cfgDisabled } = splitEnts(cfgEnts);
     const cfgGroup = `<div class="ios-group"><div class="ios-hd">${icon("cog-outline", 15)}${esc(s.cfg_title)}</div>
       <div class="ios-row" style="padding-top:4px;padding-bottom:8px"><small class="muted">${esc(s.cfg_hint)}</small></div>
       ${cfgMain.length ? cfgMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh)).join("") : (!cfgSched.length && !cfgDisabled.length ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}
@@ -1794,10 +1780,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       </div>`;
       }
       if (e.platform === "event" || isIsoTimestamp(rawVal)) {
-        const valid = hasValState(rawVal);
-        const evTxt = valid ? (fmtEventTime(rawVal, isZh) || fmtState(rawVal, isZh)) : (fmtState(rawVal, isZh) || "–");
-        const fullTitle = valid ? fmtLocalFullTime(rawVal) : "";
-        const evBadge = valid && sa.event_type ? `<span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(fmtEventType(sa.event_type, isZh))}</span>` : "";
+        const { evTxt, fullTitle, evBadge } = fmtEventParts(rawVal, sa, isZh, esc);
         return `<div class="bento-tile">
         <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
         <div class="bento-val"><span style="font-size:15px;font-weight:600;line-height:1.3"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>${evBadge}</div>
@@ -1828,10 +1811,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       if (faultPill) {
         rightVal = faultPill;
       } else if (e.platform === "event" || isIsoTimestamp(rawVal)) {
-        const valid = hasValState(rawVal);
-        const evTxt = valid ? (fmtEventTime(rawVal, isZh) || fmtState(rawVal, isZh)) : (fmtState(rawVal, isZh) || "–");
-        const fullTitle = valid ? fmtLocalFullTime(rawVal) : "";
-        const evBadge = valid && sa.event_type ? `<span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(fmtEventType(sa.event_type, isZh))}</span>` : "";
+        const { evTxt, fullTitle, evBadge } = fmtEventParts(rawVal, sa, isZh, esc);
         rightVal = `${evBadge}<span class="dev-val num" style="font-size:15px;font-weight:600;line-height:1.3"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>`;
       } else {
         rightVal = `<span class="dev-val num">${esc(fmtState(rawVal, isZh))}${unit ? ` ${esc(unit)}` : ""}</span>`;
@@ -1856,7 +1836,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       </div><div><button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="save_general" data-did="${esc(dev.did)}">${esc(s.save_general)}</button></div></div></div>`;
 
     const paths = dev.paths || [];
-    const pathOpts = [`<option value="">${esc(s.path_auto)}</option>`].concat(paths.map((p) => `<option value="${esc(p.name)}" ${dev.pinned === p.name ? "selected" : ""} ${p.available === false ? "disabled" : ""}>${esc(pathLabel(p.name))} · ${fmtMs(p.p50_ms)} ${esc(s.ms)}</option>`));
+    const pathOpts = [`<option value="">${esc(s.path_auto)}</option>`].concat(paths.map((p) => opt(p.name, `${pathLabel(p.name)} · ${fmtMs(p.p50_ms)} ${s.ms}`, dev.pinned === p.name, p.available === false, esc)));
     const netGroup = `<div class="ios-group"><div class="ios-hd">${icon("lan-connect", 15)}${esc(s.route_title)}</div>
       <div class="ios-row">
         <div class="route-flow"><span>${esc(dev.name || dev.did)}</span><span class="line"></span><span class="pill ok">${esc(pathLabel(dev.path || "–"))} · ${fmtMs(dev.p50_ms)} ${esc(s.ms)}</span><span class="line"></span><span>${esc(s.ha_hub)}</span></div>
@@ -1929,6 +1909,12 @@ function closeDlg(panel) {
   else if (panel._dlg && panel._dlg.open) panel._dlg.close();
 }
 
+function setMiotCurVal(panel, did, siid, piid, val) {
+  const dev = (panel._s.devices || []).find((x) => x.did === did);
+  const ent = dev && (dev.entities || []).find((e) => e.siid === Number(siid) && e.piid === Number(piid));
+  if (ent) ent.cur_val = val;
+}
+
 export async function handleAction({ fn, ds, panel }) {
   const s = loc(panel._effLang && panel._effLang());
   const draft = lazyDraft(panel, "device");
@@ -1956,11 +1942,7 @@ export async function handleAction({ fn, ds, panel }) {
       closeDlg(panel);
       return panel._go("keys");
     case "copy_txt":
-      if (typeof navigator !== "undefined" && navigator.clipboard) {
-        await navigator.clipboard.writeText(ds.txt || "");
-        panel._toast(s.copied);
-      }
-      return;
+      return copyText(ds.txt || "", panel, s.copied);
     case "light_scene": {
       if (ds.fx) return panel._hass.callService("light", "turn_on", { entity_id: ds.eid, effect: ds.fx });
       const args = { entity_id: ds.eid, brightness_pct: Number(ds.br) };
@@ -2059,9 +2041,7 @@ export async function handleAction({ fn, ds, panel }) {
     case "miot_toggle": {
       const next = ds.cur !== "1";
       await panel._hass.callService("unihome", "set_property", { did: ds.did, siid: Number(ds.siid), piid: Number(ds.piid), value: next });
-      const dev = (panel._s.devices || []).find((x) => x.did === ds.did);
-      const ent = dev && (dev.entities || []).find((e) => e.siid === Number(ds.siid) && e.piid === Number(ds.piid));
-      if (ent) ent.cur_val = next;
+      setMiotCurVal(panel, ds.did, ds.siid, ds.piid, next);
       panel._toast(s.saved);
       return panel._render();
     }
@@ -2124,9 +2104,7 @@ export async function handleChange({ el, ds, panel }) {
     case "miot_prop": {
       const val = ds.vtype === "number" ? Number(el.value) : (ds.vtype === "boolean" ? el.value === "true" : el.value);
       await panel._hass.callService("unihome", "set_property", { did: ds.did, siid: Number(ds.siid), piid: Number(ds.piid), value: val });
-      const dev = (panel._s.devices || []).find((x) => x.did === ds.did);
-      const ent = dev && (dev.entities || []).find((e) => e.siid === Number(ds.siid) && e.piid === Number(ds.piid));
-      if (ent) ent.cur_val = val;
+      setMiotCurVal(panel, ds.did, ds.siid, ds.piid, val);
       return panel._toast(s.saved);
     }
   }

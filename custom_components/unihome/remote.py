@@ -15,8 +15,9 @@ from typing import Any
 from homeassistant.components.remote import RemoteEntity, RemoteEntityFeature
 from homeassistant.exceptions import HomeAssistantError
 
+from ._platform_helpers import make_platform_setup
 from .const import DOMAIN
-from .entity import UniHomeEntity, async_setup_platform_entities
+from .entity import UniHomeEntity
 
 _LOG = logging.getLogger(__name__)
 
@@ -248,5 +249,4 @@ class UniHomeRemote(UniHomeEntity, RemoteEntity):
         self.async_write_ha_state()
 
 
-async def async_setup_entry(hass: Any, entry: Any, async_add_entities: Any) -> None:
-    await async_setup_platform_entities(hass, entry, async_add_entities, "remote", UniHomeRemote)
+async_setup_entry = make_platform_setup("remote", UniHomeRemote)

@@ -23,7 +23,7 @@ from ._platform_helpers import (
     role_describe_prop,
     role_vlist_prop,
 )
-from .entity import UniHomeEntity, role_ref
+from .entity import UniHomeEntity
 
 
 def to_ha_brightness(v: Any, lo: float, hi: float) -> int | None:
@@ -108,14 +108,11 @@ class UniHomeLight(UniHomeEntity, LightEntity):
             ct = o.get("color_temp_kelvin") or (2700, 6500)
             unit = str(o.get("color_temp_unit") or "").strip().lower()
             if not unit:
-                ref = role_ref(desc, "color_temp")
-                spec_for = getattr(getattr(rt, "hub", None), "spec_for", None)
-                spec = spec_for(self.did) if callable(spec_for) else None
-                prop = spec.prop(*ref) if (spec is not None and ref is not None) else None
+                prop = self.role_prop("color_temp")
                 unit = str(getattr(prop, "unit", "") or "").strip().lower()
             lo_f = safe_float(ct[0])
             hi_f = safe_float(ct[1])
-            lo, hi = (int(round(lo_f)), int(round(hi_f))) if lo_f is not None and hi_f is not None else (2700, 6500)
+            lo, hi = (round(lo_f), round(hi_f)) if lo_f is not None and hi_f is not None else (2700, 6500)
             if unit in ("percentage", "%") or (unit not in ("mired", "mireds") and lo < 50 and hi <= 200):
                 self._ct_percent = True
                 self._ct_raw_range = (float(lo), float(max(lo + 1, hi)))
@@ -206,10 +203,7 @@ class UniHomeLight(UniHomeEntity, LightEntity):
         tf = safe_float(kwargs[attr_t])
         if tf is None or tf < 0:
             return None
-        ref = role_ref(self.desc, "transition")
-        spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
-        spec = spec_for(self.did) if callable(spec_for) else None
-        prop = spec.prop(*ref) if (spec is not None and ref is not None) else None
+        prop = self.role_prop("transition")
         unit = str(getattr(prop, "unit", "") or "").strip().lower()
         return tf * 1000.0 if unit in ("ms", "milliseconds") else tf
 

@@ -21,7 +21,7 @@ MAX_BODY = 1024 * 1024
 
 
 class HubHttp:
-    __slots__ = ("_s", "base", "_timeout")
+    __slots__ = ("_s", "_timeout", "base")
 
     def __init__(self, session: aiohttp.ClientSession, base: str, *, timeout: float = 2.0) -> None:
         import aiohttp

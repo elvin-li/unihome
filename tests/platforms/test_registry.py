@@ -122,8 +122,13 @@ def test_default_registry_has_aqara_and_skips_duplicate_entry_point():
         "gree",
         "haier",
         "homeconnect",
+        "hue",
         "midea",
+        "shelly",
+        "tplink",
         "tuya",
+        "wiz",
+        "yeelight",
         "zhonghong",
     }
     assert not reg.errors

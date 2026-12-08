@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import gzip
 import json
 import sys
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts._io import write_gzip_json  # noqa: E402
+
 DEFAULT_OUT = ROOT / "unihome/core/customizes/data/miot_models.json.gz"
 URL_TEMPLATE = "https://miot-spec.org/miot-spec-v2/instances?status={status}"
 
@@ -68,14 +72,6 @@ def fetch_instances(status: str = "released", timeout: float = 30.0) -> list[dic
     if not isinstance(instances, list):
         raise ValueError(f"unexpected miot-spec response for status={status!r}")
     return instances
-
-
-def write_gzip_json(out: Path, doc: dict) -> bytes:
-    raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    compressed = gzip.compress(raw, compresslevel=9, mtime=0)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(compressed)
-    return compressed
 
 
 def main(argv: list[str] | None = None) -> int:

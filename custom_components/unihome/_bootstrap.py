@@ -34,9 +34,7 @@ def ensure_core_importable() -> bool:
     if (vendor / "unihome" / "__init__.py").is_file():
         s = str(vendor)
         if sys.path[:1] != [s]:
-            while s in sys.path:
-                sys.path.remove(s)
-            sys.path.insert(0, s)
+            sys.path[:] = [s, *(p for p in sys.path if p != s)]
         _purge_stale_modules(vendor)
         return True
     if importlib.util.find_spec("unihome") is not None:

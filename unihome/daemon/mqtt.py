@@ -26,7 +26,6 @@ from unihome.net.mqtt_nibble import (  # noqa: F401
 _LOG = logging.getLogger(__name__)
 
 
-
 @dataclass(slots=True)
 class Message:
     topic: str

@@ -31,37 +31,31 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
-from ..const import DOMAIN
 from ..core.settings import AI_FIELDS, SettingsError, apply_flat, flat_options, schema
+from .common import MAX_DID, _fail as _common_fail, _need_ident, _need_rt
 
 _LOG = logging.getLogger(__name__)
 MAX_TEXT = 500
-MAX_ID = 64
+MAX_ID = MAX_DID
 
 
 def _ai(hass: HomeAssistant, connection: Any, msg: dict) -> Any:
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        rt = getattr(entry, "runtime_data", None)
-        if rt is not None and getattr(rt, "ai", None) is not None:
-            return rt.ai
-    connection.send_error(msg["id"], "not_loaded", "UniHome is not loaded")
-    return None
+    rt = _need_rt(hass, connection, msg, attr="ai")
+    return rt.ai if rt is not None else None
 
 
 def _text(connection: Any, msg: dict) -> str | None:
     t = msg.get("text")
     if not isinstance(t, str) or not t.strip() or len(t) > MAX_TEXT:
-        connection.send_error(msg["id"], "invalid_format", f"text must be 1..{MAX_TEXT} characters")
+        connection.send_error(
+            msg["id"], "invalid_format", f"text must be 1..{MAX_TEXT} characters"
+        )
         return None
     return t
 
 
 def _ident(connection: Any, msg: dict, key: str) -> str | None:
-    v = msg.get(key)
-    if not isinstance(v, str) or not 0 < len(v) <= MAX_ID:
-        connection.send_error(msg["id"], "invalid_format", f"{key} is required")
-        return None
-    return v
+    return _need_ident(connection, msg, key, max_len=MAX_ID)
 
 
 def _lang(ai: Any, msg: dict) -> str:
@@ -77,8 +71,7 @@ def _fail(connection: Any, msg: dict, e: Exception) -> None:
         connection.send_error(msg["id"], code, str(e)[:200])
         return
     # Surface errors to the panel without emitting noisy HA log entries.
-    _LOG.debug("%s failed: %s", msg.get("type"), type(e).__name__)
-    connection.send_error(msg["id"], "failed", f"failed: {type(e).__name__}")
+    _common_fail(connection, msg, e, logger=_LOG, level=logging.DEBUG)
 
 
 def _ai_settings(ai: Any) -> dict[str, Any]:
@@ -196,7 +189,9 @@ def ws_ai_allow(hass: HomeAssistant, connection: Any, msg: dict) -> None:
             or len(raw_dids) > 1000
             or any(not isinstance(d, str) or not 0 < len(d) <= MAX_ID for d in raw_dids)
         ):
-            connection.send_error(msg["id"], "invalid_format", "dids must be a list of valid device IDs")
+            connection.send_error(
+                msg["id"], "invalid_format", "dids must be a list of valid device IDs"
+            )
             return
         if allowed and any(ai.hub.device(d) is None for d in raw_dids):
             connection.send_error(msg["id"], "not_found", "unknown device")
@@ -216,7 +211,9 @@ def ws_ai_allow(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     vol.Required("text"): str,
     vol.Optional("language"): str,
 })
-async def ws_ai_plan(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
+async def ws_ai_plan(
+    hass: HomeAssistant, connection: Any, msg: dict, ai: Any
+) -> dict[str, Any] | None:
     text = _text(connection, msg)
     if text is None:
         return None
@@ -228,16 +225,21 @@ async def ws_ai_plan(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -
     vol.Required("confirm"): bool,
     vol.Optional("indices"): [int],
 })
-async def ws_ai_run(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
+async def ws_ai_run(
+    hass: HomeAssistant, connection: Any, msg: dict, ai: Any
+) -> dict[str, Any] | None:
     pid = _ident(connection, msg, "plan_id")
     if pid is None:
         return None
     if msg.get("confirm") is not True:
-        connection.send_error(msg["id"], "confirm_required", "running a plan needs confirm: true")
+        connection.send_error(
+            msg["id"], "confirm_required", "running a plan needs confirm: true"
+        )
         return None
     idx = msg.get("indices")
-    if idx is not None and (not isinstance(idx, list) or len(idx) > 20
-                            or any(type(i) is not int for i in idx)):
+    if idx is not None and (
+        not isinstance(idx, list) or len(idx) > 20 or any(type(i) is not int for i in idx)
+    ):
         connection.send_error(msg["id"], "invalid_format", "indices must be a list of numbers")
         return None
     try:
@@ -279,7 +281,9 @@ def ws_ai_audit(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 
 
 @_ai_async_cmd("unihome/ai_undo", {vol.Optional("batch"): int})
-async def ws_ai_undo(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
+async def ws_ai_undo(
+    hass: HomeAssistant, connection: Any, msg: dict, ai: Any
+) -> dict[str, Any] | None:
     batch = msg.get("batch")
     if batch is not None and type(batch) is not int:
         connection.send_error(msg["id"], "invalid_format", "batch must be a number")
@@ -311,7 +315,9 @@ def ws_ai_rules(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     vol.Required("text"): str,
     vol.Optional("language"): str,
 })
-async def ws_ai_rule_compile(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
+async def ws_ai_rule_compile(
+    hass: HomeAssistant, connection: Any, msg: dict, ai: Any
+) -> dict[str, Any] | None:
     from unihome.ai.rules import RuleError
 
     text = _text(connection, msg)
@@ -384,18 +390,19 @@ def ws_ai_voice_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     ai = _ai(hass, connection, msg)
     if ai is None:
         return
-    if not any(k in msg for k in ("voice", "stt", "tts", "task")):
+    setters = (
+        ("voice", ai.voice.set),
+        ("stt", ai.set_stt),
+        ("tts", ai.set_tts),
+        ("task", ai.set_task),
+    )
+    if not any(k in msg for k, _ in setters):
         connection.send_error(msg["id"], "invalid_voice", "voice, stt, tts, or task is required")
         return
     try:
-        if "voice" in msg:
-            ai.voice.set(msg.get("voice"))
-        if "stt" in msg:
-            ai.set_stt(msg.get("stt"))
-        if "tts" in msg:
-            ai.set_tts(msg.get("tts"))
-        if "task" in msg:
-            ai.set_task(msg.get("task"))
+        for key, fn in setters:
+            if key in msg:
+                fn(msg.get(key))
     except (VoiceError, SpeechError) as e:
         connection.send_error(msg["id"], "invalid_voice", str(e)[:200])
         return
@@ -407,7 +414,9 @@ def ws_ai_voice_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 
 
 @_ai_async_cmd("unihome/ai_voice_test", {vol.Optional("target"): str})
-async def ws_ai_voice_test(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
+async def ws_ai_voice_test(
+    hass: HomeAssistant, connection: Any, msg: dict, ai: Any
+) -> dict[str, Any] | None:
     target = msg.get("target")
     if target is not None and (not isinstance(target, str) or not 0 < len(target) <= MAX_ID):
         connection.send_error(msg["id"], "invalid_format", "target must be a saved target id")
@@ -420,7 +429,9 @@ async def ws_ai_voice_test(hass: HomeAssistant, connection: Any, msg: dict, ai: 
 
 
 @_ai_async_cmd("unihome/ai_pipeline_create", {vol.Optional("set_preferred", default=False): bool})
-async def ws_ai_pipeline_create(hass: HomeAssistant, connection: Any, msg: dict, ai: Any) -> dict[str, Any] | None:
+async def ws_ai_pipeline_create(
+    hass: HomeAssistant, connection: Any, msg: dict, ai: Any
+) -> dict[str, Any] | None:
     from ..ai.pipeline import PipelineError
 
     try:
@@ -481,10 +492,17 @@ def ws_ai_shortcut_recipes(hass: HomeAssistant, connection: Any, msg: dict) -> N
         return
     room = msg.get("room") or ""
     speaker = msg.get("speaker") or ""
-    if not isinstance(room, str) or len(room) > 64 or not isinstance(speaker, str) or len(speaker) > 80:
+    if (
+        not isinstance(room, str)
+        or len(room) > 64
+        or not isinstance(speaker, str)
+        or len(speaker) > 80
+    ):
         connection.send_error(msg["id"], "invalid_format", "room or speaker is invalid")
         return
-    connection.send_result(msg["id"], build_shortcut_recipes(hass, ai.rt, room=room, speaker=speaker))
+    connection.send_result(
+        msg["id"], build_shortcut_recipes(hass, ai.rt, room=room, speaker=speaker)
+    )
 
 
 AI_COMMANDS = (

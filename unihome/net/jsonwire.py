@@ -94,12 +94,10 @@ def loads_object(payload: Any, default: _D = None, *, lossy: bool = True) -> dic
             if _orjson is not None:
                 try:
                     obj = _orjson.loads(payload)
+                    return obj if isinstance(obj, dict) else default
                 except ValueError:
-                    text = payload.decode("utf-8", "replace" if lossy else "strict")
-                    obj = _stdlib_loads(text)
-            else:
-                text = payload.decode("utf-8", "replace" if lossy else "strict")
-                obj = _stdlib_loads(text)
+                    pass
+            obj = _stdlib_loads(payload.decode("utf-8", "replace" if lossy else "strict"))
         else:
             obj = loads(payload)
     except (TypeError, ValueError):   # JSONDecodeError and UnicodeDecodeError are ValueErrors

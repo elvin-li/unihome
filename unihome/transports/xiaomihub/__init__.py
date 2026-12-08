@@ -2,7 +2,7 @@
 from .config import XhubConfig
 from .transport import XiaomiHubTransport
 
-__all__ = ["XhubConfig", "XiaomiHubTransport"]
+__all__ = ["XhubConfig", "XiaomiHubTransport", "create_transport"]
 
 
 def create_transport(kind, bus, options=None, providers=None):
@@ -13,6 +13,7 @@ def create_transport(kind, bus, options=None, providers=None):
     hub host hint, the port is tried first among the MQTT ports. ``link: false`` turns the
     link channel off (plain MQTT)."""
     from unihome.core.types import TransportKind
+    from unihome.transports._common import is_loopback_host, is_strict_int
 
     from .link import LinkConfig, LinkedXiaomiHubTransport
 
@@ -20,11 +21,11 @@ def create_transport(kind, bus, options=None, providers=None):
         raise ValueError(f"xiaomihub cannot build {kind}")
     o = dict(options or {})
     host, port = o.pop("host", ""), o.pop("port", None)
-    if host and host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
+    if host and not is_loopback_host(host):
         o["host"] = host
-    if isinstance(port, int) and not isinstance(port, bool):
+    if is_strict_int(port):
         rest = tuple(p for p in (o.get("mqtt_ports") or (1883, 18883)) if p != port)
-        o["mqtt_ports"] = (port, *rest)     # the configured / detected port is tried first
+        o["mqtt_ports"] = (port, *rest)     # configured/detected port first
     if o.pop("link", True) is False:
         o["link_enabled"] = False
     t = LinkedXiaomiHubTransport(bus, XhubConfig.from_dict(o), LinkConfig.from_dict(o))
@@ -36,6 +37,3 @@ def create_transport(kind, bus, options=None, providers=None):
             if did:
                 t._known_dids.add(str(did))
     return t
-
-
-__all__.append("create_transport")

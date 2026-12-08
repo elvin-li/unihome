@@ -112,14 +112,11 @@ def decode_report(payload: bytes | str | dict, *, res_map: ResMap | None = None,
 def _lumi_items(data: dict) -> list[dict]:
     items: list[dict] = []
     for k in ("params", "results", "res_list"):
-        for item in _dicts(data, k):
-            if isinstance(item.get("res_name"), str) and not item.get("error_code"):
-                items.append(item)
+        items.extend(
+            item for item in _dicts(data, k)
+            if isinstance(item.get("res_name"), str) and not item.get("error_code")
+        )
     return items
-
-
-def _lumi_convs(prof: _catalog.Profile, res_name: str) -> list[_catalog.Conv]:
-    return prof.by_mi(res_name)
 
 
 def _lumi_props(did: str, prof: _catalog.Profile, items: list[dict]) -> list[PropValue]:
@@ -130,7 +127,7 @@ def _lumi_props(did: str, prof: _catalog.Profile, items: list[dict]) -> list[Pro
         if key is None:
             continue
         matched = False
-        for conv in _lumi_convs(prof, res_name):
+        for conv in prof.by_mi(res_name):
             if _sem.is_action(conv):
                 continue
             raw_val = item.get("value")
@@ -157,7 +154,7 @@ def _lumi_events(did: str, prof: _catalog.Profile, items: list[dict]) -> list[Ev
         key = _catalog.lumi_key(res_name)
         if key is None:
             continue
-        for conv in _lumi_convs(prof, res_name):
+        for conv in prof.by_mi(res_name):
             if not _sem.is_action(conv):
                 continue
             attrs = _sem.decode(conv, item.get("value"))
@@ -242,7 +239,7 @@ def lumi_miot_prop_map(model: str | None) -> dict[tuple[int, int], tuple[str, st
     prof = _catalog.profile(model) if model else None
     if prof is None or prof.section != "zigbee_lumi":
         return {}
-    res_set = {_sem.effective_mi(c) for c in prof.spec if isinstance(_sem.effective_mi(c), str)}
+    res_set = {mi for c in prof.spec if isinstance((mi := _sem.effective_mi(c)), str)}
     m = (model or "").strip().lower()
     out: dict[tuple[int, int], tuple[str, str]] = {}
     if "4.1.85" in res_set:
@@ -316,9 +313,9 @@ def _encode_miot_lumi_val(mode: str, val: Any) -> Any:
     if mode == "u8_power_on":
         return _encode_u8_power_on(val)
     if mode == "u8_1_100":
-        return max(1, min(100, int(round(float(val)))))
+        return max(1, min(100, round(float(val))))
     if mode == "u8_0_100":
-        return max(0, min(100, int(round(float(val)))))
+        return max(0, min(100, round(float(val))))
     if mode == "curtain_motor":
         if isinstance(val, str):
             return {"close": 0, "open": 1, "pause": 2, "stop": 2}.get(val.strip().lower(), 2)
@@ -336,9 +333,9 @@ def decode_miot_lumi_val(mode: str, val: Any) -> Any:
     if mode == "u8_power_on":
         return _encode_u8_power_on(val)
     if mode == "u8_1_100":
-        return max(1, min(100, int(round(float(val) * 100.0 / 255.0))))
+        return max(1, min(100, round(float(val) * 100.0 / 255.0)))
     if mode in ("u8_0_100", "u8_0_100_ro"):
-        return max(0, min(100, int(round(float(val)))))
+        return max(0, min(100, round(float(val))))
     if mode == "hpa_to_pa":
         return round(float(val) * 100.0, 2)
     if mode == "smoke_status":
@@ -384,7 +381,7 @@ def encode_set(did: str, values: Iterable[PropValue], *, model: str | None = Non
             mi_spec.append({"siid": v.key.siid, "piid": v.key.piid, "value": val_out})
             continue
         value = v.value
-        convs = _lumi_convs(prof, res_name) if prof is not None else []
+        convs = prof.by_mi(res_name) if prof is not None else []
         if convs:
             value = _sem.encode(convs[0], value)
         elif isinstance(value, bool):
@@ -418,16 +415,13 @@ def encode_get(did: str, keys: Iterable[PropKey], *, model: str | None = None) -
         res_name = _catalog.lumi_res_name(k.siid, k.piid)
         if res_name is None:
             mapped = miot_map.get((k.siid, k.piid))
-            if mapped is not None:
-                if mapped[0] not in seen_res:
-                    seen_res.add(mapped[0])
-                    params.append({"res_name": mapped[0]})
-            else:
+            if mapped is None:
                 mi_spec.append({"siid": k.siid, "piid": k.piid})
-        else:
-            if res_name not in seen_res:
-                seen_res.add(res_name)
-                params.append({"res_name": res_name})
+                continue
+            res_name = mapped[0]
+        if res_name not in seen_res:
+            seen_res.add(res_name)
+            params.append({"res_name": res_name})
     body: dict[str, Any] = {"cmd": "read", "did": did}
     if mi_spec or not params:
         body["mi_spec"] = mi_spec

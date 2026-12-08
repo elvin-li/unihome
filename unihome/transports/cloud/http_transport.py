@@ -104,7 +104,7 @@ class CloudHttpTransport(Transport):
     def _clear_outage(self, what: str) -> None:
         self._consec_fail_times.clear()
         if self._outage_reason is not None:
-            _LOG.info("cloud HTTP recovered during %s (previous: %s)", what, self._outage_reason)
+            _LOG.info("cloud HTTP recovered during %s (last error: %s)", what, self._outage_reason)
             self._outage_reason = None
 
     def _record_outage_failure(self, now: float) -> bool:
@@ -112,6 +112,14 @@ class CloudHttpTransport(Transport):
         self._consec_fail_times = [ts for ts in self._consec_fail_times if ts >= cutoff]
         self._consec_fail_times.append(now)
         return self.health.connected and len(self._consec_fail_times) >= _OUTAGE_CONSEC_FAILS
+
+    def _record_call_failure(self, what: str, exc: BaseException, recorded: Any) -> None:
+        self._log_outage(what, exc)
+        now = self._clock()
+        disc = (not self.health.connected) or self._record_outage_failure(now)
+        self._record_error(recorded, disconnect=disc)
+        if self.health.state != "error":
+            self.health.state = "error"
 
     async def _timed(self, coro: Awaitable[T], what: str = "request") -> T:
         t0 = self._clock()
@@ -121,27 +129,16 @@ class CloudHttpTransport(Transport):
         except asyncio.CancelledError:
             raise
         except DeviceOffline:
-            # the cloud answered; the device is offline. The path is fine: keep its health
-            # (no error, no disconnect) and let the router move on.
+            # The cloud answered that the device is offline, so the transport path stays healthy.
             self._clear_outage(what)
             now = self._clock()
             self._record_rtt((now - t0) * 1000.0, alpha=_EWMA, clock=lambda: now, update_state=True)
             raise
         except TransportError as e:
-            self._log_outage(what, e)
-            now = self._clock()
-            disc = (not self.health.connected) or self._record_outage_failure(now)
-            self._record_error(e, disconnect=disc)
-            if self.health.state != "error":
-                self.health.state = "error"
+            self._record_call_failure(what, e, e)
             raise
         except Exception as e:  # unexpected: surface as TransportError for failover
-            self._log_outage(what, e)
-            now = self._clock()
-            disc = (not self.health.connected) or self._record_outage_failure(now)
-            self._record_error(type(e).__name__, disconnect=disc)
-            if self.health.state != "error":
-                self.health.state = "error"
+            self._record_call_failure(what, e, type(e).__name__)
             raise TransportError(f"cloud request failed: {type(e).__name__}") from e
         self._clear_outage(what)
         now = self._clock()

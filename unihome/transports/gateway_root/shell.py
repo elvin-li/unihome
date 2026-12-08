@@ -259,9 +259,7 @@ class TelnetShell:
 
     async def _handle_negotiation(self, raw: bytes) -> None:
         i = 0
-        while i + 2 < len(raw) + 1:
-            if i + 2 >= len(raw):
-                break
+        while i + 2 < len(raw):
             if raw[i] == _IAC and raw[i + 1] in (_DO, _WILL, _DONT, _WONT):
                 await self._refuse(raw[i + 1], raw[i + 2])
                 i += 3

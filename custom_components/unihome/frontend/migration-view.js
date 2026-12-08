@@ -112,15 +112,19 @@ function boolOpt(draft, key, fallback) {
 }
 
 function sameSourceList(a, b) {
-  const sa = [...new Set(Array.isArray(a) && a.length ? a : SOURCES)].sort();
-  const sb = [...new Set(Array.isArray(b) && b.length ? b : SOURCES)].sort();
-  return sa.length === sb.length && sa.every((v, i) => v === sb[i]);
+  const sa = new Set(Array.isArray(a) && a.length ? a : SOURCES);
+  const sb = new Set(Array.isArray(b) && b.length ? b : SOURCES);
+  if (sa.size !== sb.size) return false;
+  for (const v of sa) if (!sb.has(v)) return false;
+  return true;
 }
 
 function evaluateRefs(plan, dryRun, optRename, optDisEnt, optDisEntry) {
   const raw = (plan && Array.isArray(plan.references) && plan.references.length)
     ? plan.references
     : ((dryRun && Array.isArray(dryRun.references) && dryRun.references) || []);
+  let preservedCount = 0;
+  let needsManualCount = 0;
   const items = raw.map((r) => {
     const refType = r.ref_type || "entity_id";
     let matchKind = r.match_kind || "";
@@ -135,25 +139,23 @@ function evaluateRefs(plan, dryRun, optRename, optDisEnt, optDisEntry) {
         matchKind = "unmatched";
       }
     }
-    let category = "needs_manual_update";
-    if (refType === "entity_id" && matchKind === "exact" && optRename) {
-      category = "preserved";
-    }
-    const status = category === "preserved" ? "preserved" : "rename_warning";
+    const isPreserved = refType === "entity_id" && matchKind === "exact" && optRename;
+    if (isPreserved) preservedCount++;
+    else needsManualCount++;
+    const category = isPreserved ? "preserved" : "needs_manual_update";
+    const status = isPreserved ? "preserved" : "rename_warning";
     let warning = r.warning || null;
-    if (category === "preserved") {
+    if (isPreserved) {
       warning = null;
     } else if (refType === "entity_id" && matchKind === "exact" && !optRename) {
       warning = `${r.entity_id || ""} (rename_entity_ids=False${optDisEnt || optDisEntry ? ", disabled" : ""})`;
     }
     return { ...r, ref_type: refType, match_kind: matchKind, category, status, warning };
   });
-  const preserved = items.filter((r) => r.category === "preserved");
-  const needsManual = items.filter((r) => r.category !== "preserved");
   const unscanned = (plan && Array.isArray(plan.unscanned) && plan.unscanned)
     || (dryRun && Array.isArray(dryRun.unscanned) && dryRun.unscanned)
     || [];
-  return { items, preserved, needsManual, unscanned };
+  return { items, preservedCount, needsManualCount, unscanned };
 }
 
 const SRC_ZH = {
@@ -199,12 +201,14 @@ const MIG_CSS = `
 .mig-page .card,.mig-page .banner,.mig-page .row,.mig-page .name,.mig-page .form-grid,.mig-page .field{min-inline-size:0;max-inline-size:100%}
 .mig-page .card,.mig-page .sub-card,.mig-page .btn,.mig-page .pill,.mig-page .tile .ic{box-shadow:none}
 .mig-page .card{background:var(--uh-s1);border:1px solid var(--uh-div)}
+.mig-page>article.card:not(:last-child){margin-bottom:16px}
+.mig-page .card>p.muted{margin:0 0 14px;font-size:13px}
 .mig-page .sub-card{background:var(--uh-s2);border:1px solid var(--uh-div)}
-.mig-page .card:hover,.mig-page .btn:hover:not([disabled]){box-shadow:none;transform:none}
+.mig-page .card:hover,.mig-page .btn:hover:not(:disabled){box-shadow:none;transform:none}
 .mig-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
 .mig-page .pill,.mig-page .cat-tag{border:1px solid var(--uh-div)}
 .mig-page .pill.ok .dot{box-shadow:none}
-.mig-page .banner{border:1px solid var(--uh-div)}
+.mig-page .banner{margin-bottom:12px;border:1px solid var(--uh-div)}
 .mig-page .banner.warn{border-color:color-mix(in oklab,var(--uh-warn) 28%,var(--uh-div))}
 .mig-page code{overflow-wrap:anywhere;word-break:break-word}
 .mig-src{padding:14px 16px;cursor:pointer;background:color-mix(in oklab,var(--uh-s2) 34%,var(--uh-s1));border:1px solid var(--uh-div);transition:border-color .16s ease,background .16s ease,opacity .16s ease;min-inline-size:0;max-inline-size:100%}
@@ -257,7 +261,7 @@ function renderKpi(icon, cls, num, label, esc) {
 function renderSources(plan, d, s, esc, isZh) {
   const bySrc = (plan && plan.by_source) || {};
   const selected = Array.isArray(d.sources) ? new Set(d.sources) : null;
-  return `<article class="card" style="margin-bottom:16px">
+  return `<article class="card">
     <h2><span>${esc(s.sources_title)}</span><span class="sp"></span>
       <button type="button" class="btn sm${!selected ? " pri" : ""}" data-a="lazy" data-mod="migration" data-fn="src_all">${esc(s.all_sources)}</button>
     </h2>
@@ -288,7 +292,7 @@ function renderPreview(plan, st, refState, s, icon, esc, isZh) {
   const lastRestore = st.last_restore || null;
   const matches = (plan && plan.matches) || [];
   const cross = (plan && plan.cross_domain) || [];
-  const { items: refs, preserved, needsManual, unscanned } = refState;
+  const { items: refs, preservedCount, needsManualCount, unscanned } = refState;
   const handovers = (dryRun && dryRun.entity_handovers) || [];
   const conflicts = [
     ...((dryRun && dryRun.conflicts) || []),
@@ -304,15 +308,15 @@ function renderPreview(plan, st, refState, s, icon, esc, isZh) {
 
   const subFold = (title, body, open) => `<details class="sub-card"${open ? " open" : ""}><summary><span>${title}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body">${body}</div></details>`;
 
-  return `<article class="card" style="margin-bottom:16px">
+  return `<article class="card">
     <h2>${icon("text-box-outline", 20)}<span>${esc(s.preview_title)}</span><span class="sp"></span>
       ${dryRun ? `<span class="pill pri">${esc(s.dry_badge || "DRY-RUN")}</span>` : ""}
     </h2>
     ${!hasContent ? `<div class="empty" style="padding:24px 16px"><p>${esc(plan ? s.preview_empty : s.no_scan)}</p></div>` : `
-      ${alreadyMigrated ? `<div class="banner" style="margin-bottom:12px">${icon("check", 18)}<div><b>${esc(s.already_migrated)}</b>${alreadyCount ? ` <span class="pill ok num">${esc(alreadyCount)}</span>` : ""}</div></div>` : ""}
-      ${conflicts.length ? `<div class="banner warn" style="margin-bottom:12px">${icon("alert-outline", 18)}<div><b>${esc(s.conflicts_title)} (${conflicts.length})</b><div style="margin-top:6px;display:grid;gap:4px">${conflicts.slice(0, 20).map((c) => `<div><code>${esc(c.entity_id || "")}</code> · <span class="cat-tag">${esc(fmtConflictReason(c.reason, isZh))}</span> <span class="muted">${esc(c.occupant_platform || "")} ${c.occupant_unique_id ? `(${esc(c.occupant_unique_id)})` : ""}</span></div>`).join("")}</div></div></div>` : ""}
-      ${cross.length ? `<div class="banner warn" style="margin-bottom:12px">${icon("alert-outline", 18)}<div><b>${esc(s.cross_list)} (${cross.length})</b><div style="margin-top:6px;display:grid;gap:4px">${cross.slice(0, 20).map((c) => `<div><code>${esc(c.source_entity_id)}</code> → <code>${esc(c.target_entity_id)}</code> <span class="muted">(${esc(c.source_domain)} → ${esc(c.target_domain)})</span></div>`).join("")}</div></div></div>` : ""}
-      ${refs.length ? subFold(`${esc(s.ref_list)} (${refs.length} · ${esc(s.preserved)} ${preserved.length} / ${esc(s.needs_manual)} ${needsManual.length})`, refs.slice(0, 30).map((r) => `<div class="row">
+      ${alreadyMigrated ? `<div class="banner">${icon("check", 18)}<div><b>${esc(s.already_migrated)}</b>${alreadyCount ? ` <span class="pill ok num">${esc(alreadyCount)}</span>` : ""}</div></div>` : ""}
+      ${conflicts.length ? `<div class="banner warn">${icon("alert-outline", 18)}<div><b>${esc(s.conflicts_title)} (${conflicts.length})</b><div style="margin-top:6px;display:grid;gap:4px">${conflicts.slice(0, 20).map((c) => `<div><code>${esc(c.entity_id || "")}</code> · <span class="cat-tag">${esc(fmtConflictReason(c.reason, isZh))}</span> <span class="muted">${esc(c.occupant_platform || "")} ${c.occupant_unique_id ? `(${esc(c.occupant_unique_id)})` : ""}</span></div>`).join("")}</div></div></div>` : ""}
+      ${cross.length ? `<div class="banner warn">${icon("alert-outline", 18)}<div><b>${esc(s.cross_list)} (${cross.length})</b><div style="margin-top:6px;display:grid;gap:4px">${cross.slice(0, 20).map((c) => `<div><code>${esc(c.source_entity_id)}</code> → <code>${esc(c.target_entity_id)}</code> <span class="muted">(${esc(c.source_domain)} → ${esc(c.target_domain)})</span></div>`).join("")}</div></div></div>` : ""}
+      ${refs.length ? subFold(`${esc(s.ref_list)} (${refs.length} · ${esc(s.preserved)} ${preservedCount} / ${esc(s.needs_manual)} ${needsManualCount})`, refs.slice(0, 30).map((r) => `<div class="row">
         <div class="name"><b><code>${esc(r.entity_id || r.device_id || "")}</code></b>${r.ref_type && r.ref_type !== "entity_id" ? ` <span class="cat-tag">${esc(fmtRefType(r.ref_type, isZh))}</span>` : ""}<small>${(r.locations || []).map((l) => `${esc(l.file)} ×${esc(l.count)}`).join(" · ")}</small></div>
         <span class="pill ${r.category === "preserved" ? "ok" : "warn"}">${esc(r.category === "preserved" ? s.preserved : s.needs_manual)}</span>
       </div>`).join(""), true) : ""}
@@ -375,19 +379,19 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
 
   const refState = evaluateRefs(plan, st.dry_run, optRename, optDisEnt, optDisEntry);
   const refTotal = refState.items.length || (counts.references_total ?? 0);
-  const refPreserved = refState.items.length ? refState.preserved.length : (counts.references_preserved ?? 0);
-  const refWarn = refState.items.length ? refState.needsManual.length : (counts.references_warn ?? 0);
+  const refPreserved = refState.items.length ? refState.preservedCount : (counts.references_preserved ?? 0);
+  const refWarn = refState.items.length ? refState.needsManualCount : (counts.references_warn ?? 0);
 
   const pendingMatches = Number(counts.matched_entities || 0);
   return `<style>${MIG_CSS}</style><div class="mig-page">
-<article class="card" style="margin-bottom:16px">
+<article class="card">
   <h2>${icon("swap-horizontal", 20)}<span>${esc(s.title)}</span><span class="sp"></span>
     <span class="acts">
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="migration" data-fn="scan" ${isBusy ? "disabled" : ""}>${icon("refresh", 14, busy && busy.has("migration_scan") ? "spin" : "")}${esc(s.scan)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="migration" data-fn="backup" ${isBusy || !plan ? "disabled" : ""}>${icon("shield-key-outline", 14)}${esc(s.backup_now)}</button>
     </span>
   </h2>
-  <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(s.hint)}</p>
+  <p class="muted">${esc(s.hint)}</p>
   <div class="grid g4" style="margin-bottom:14px">
     ${renderKpi(icon("devices", 22), "", `${counts.matched_devices ?? 0}/${counts.source_devices ?? 0}`, s.devices, esc)}
     ${renderKpi(icon("check", 22), "ok", counts.matched_entities ?? 0, s.exact, esc)}

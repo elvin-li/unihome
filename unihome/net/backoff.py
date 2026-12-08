@@ -56,6 +56,8 @@ def after_session(backoff: Backoff, lasted: float, *, stable_s: float, settle_s:
 
 
 class Backoff:
+    __slots__ = ("attempt", "factor", "jitter", "max_s", "min_s", "rng", "spread")
+
     def __init__(self, min_s: float, max_s: float, *, factor: float = 2.0, jitter: str = "none",
                  spread: float = 0.2, rng: Callable[[], float] = random.random) -> None:
         if jitter not in JITTER_STYLES:
