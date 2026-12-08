@@ -1006,6 +1006,37 @@ class EntityManager:
             out.append(row)
         return out
 
+    def entity_cur_vals(self, did: str, *, _ent_reg: Any = None) -> dict[str, Any]:
+        """Return ``{entity_key: cur_val}`` for disabled/hidden entities using cached row templates."""
+        cached = self._row_tpl_cache.get(did)
+        if cached is None:
+            return {}
+        entries = cached[3]
+        reg = _ent_reg
+        if reg is None:
+            try:
+                from homeassistant.helpers import entity_registry as er
+
+                reg = er.async_get(self.rt.hass)
+            except Exception:
+                reg = None
+        use_reg = bool(reg is not None and callable(getattr(reg, "async_get_entity_id", None)))
+        reg_arg = reg if use_reg else None
+        value_fn = self.rt.value
+        vals: dict[str, Any] = {}
+        for d, uid, platform, _is_disabled_default, has_value_ref, siid, piid, _tpl in entries:
+            if not has_value_ref:
+                continue
+            eid, disabled = self.resolved_entity_state(did, d, platform, reg_arg)
+            if eid is None or disabled:
+                try:
+                    val = value_fn(did, siid, piid)
+                except Exception:
+                    val = None
+                if isinstance(val, (bool, int, float)):
+                    vals[uid] = val
+        return vals
+
     async def _descriptions(self, did: str) -> list[Any]:
         info = self.rt.hub.device(did)
         spec = self.rt.hub.spec_for(did)

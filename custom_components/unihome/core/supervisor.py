@@ -30,6 +30,8 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from unihome.core.types import PropKey
+
 from .stack_adapter import kind_str
 
 _LOG = logging.getLogger(__name__)
@@ -300,9 +302,24 @@ class ReadScheduler:
 
     def has_only_cloud_state(self, did: str) -> bool:
         """Return True when every cached OK value for *did* came from ``cloud_http``."""
-        state = getattr(getattr(self.rt, "hub", None), "_state", None)
+        hub = getattr(self.rt, "hub", None)
+        state = getattr(hub, "_state", None)
         if not isinstance(state, Mapping):
             return False
+        dmap = getattr(hub, "_did_values", None)
+        if isinstance(dmap, Mapping):
+            pairs = dmap.get(did)
+            if not pairs:
+                return False
+            seen = False
+            for siid, piid in pairs:
+                pv = state.get(PropKey(did, siid, piid))
+                if pv is None or getattr(pv, "code", 0) != 0:
+                    continue
+                seen = True
+                if kind_str(getattr(pv, "source", "")) != "cloud_http":
+                    return False
+            return seen
         seen = False
         for k, pv in state.items():
             if getattr(k, "did", None) != did or getattr(pv, "code", 0) != 0:

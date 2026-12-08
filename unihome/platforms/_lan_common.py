@@ -256,6 +256,7 @@ class BaseLanPlatformTransport(Transport):
         spec_loader: Any = None,
         confirm_window: float = 6.0,
         poll_interval: float = 4.0,
+        poll_concurrency: int = 4,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(bus)
@@ -263,6 +264,7 @@ class BaseLanPlatformTransport(Transport):
         self._spec_loader = spec_loader
         self._confirm_window = float(confirm_window)
         self._poll_interval = float(poll_interval)
+        self._poll_concurrency = max(1, int(poll_concurrency))
         self._clock = clock
         self._devices: dict[str, ManagedLanDevice] = {}
         self._started = False
@@ -362,15 +364,33 @@ class BaseLanPlatformTransport(Transport):
 
     async def _write_props(self, dev: ManagedLanDevice, items: list[PropValue]) -> dict[tuple[int, int], int | None]: ...
 
-    async def _run_poll_cycle(self) -> None:
-        for dev in list(self._devices.values()):
-            if not self._started:
-                break
-            try:
+    async def _poll_one(self, dev: ManagedLanDevice, sem: asyncio.Semaphore | None = None) -> None:
+        if not self._started:
+            return
+        try:
+            if sem is None:
                 await self._poll_device(dev)
-            except Exception as exc:
-                self._set_online(dev, False)
-                self._record_error(exc, disconnect=False)
+            else:
+                async with sem:
+                    if not self._started:
+                        return
+                    await self._poll_device(dev)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._set_online(dev, False)
+            self._record_error(exc, disconnect=False)
+
+    async def _run_poll_cycle(self) -> None:
+        devs = list(self._devices.values())
+        if len(devs) <= 1 or self._poll_concurrency <= 1:
+            for dev in devs:
+                if not self._started:
+                    break
+                await self._poll_one(dev)
+            return
+        sem = asyncio.Semaphore(self._poll_concurrency)
+        await asyncio.gather(*(self._poll_one(dev, sem) for dev in devs))
 
     async def _poll_loop(self) -> None:
         while self._started:

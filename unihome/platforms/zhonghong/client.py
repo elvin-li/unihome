@@ -29,7 +29,8 @@ from unihome.net.engine import cancel_task, configure_tcp_socket, finish_cleanup
 
 from . import protocol as P
 
-READ_CHUNK = 4096
+READ_CHUNK = 1024
+_BUF_SHRINK_THRESHOLD = 256
 UDP_BUS_POLL_EVERY = 30
 
 
@@ -42,7 +43,7 @@ class ZhongHongConfig:
     name: str = ""
     key: str = ""                       # stable id used in device ids; default host_gw
     connect_timeout: float = 5.0
-    probe_interval: float = 60.0        # TCP: idle seconds before a health probe
+    probe_interval: float = 3.0         # TCP: idle seconds before a health probe
     poll_interval: float = 1.0          # UDP: status-of-all sync interval (s)
     probe_timeout: float = 10.0         # wait for any frame after a probe/poll
     max_probe_failures: int = 3
@@ -250,6 +251,18 @@ class _ZhongHongBaseClient:
         if not self._has_link():
             raise ConnectionError("zhonghong gateway not connected")
         await self._send_command_frame(P.query_faults(self.active_gateway))
+
+    async def query_all(self) -> None:
+        """Query full status table for all indoor units on the active gateway."""
+        if not self._has_link():
+            raise ConnectionError("zhonghong gateway not connected")
+        await self._send_command_frame(P.query_all(self.active_gateway))
+
+    async def query_bus(self) -> None:
+        """Query the bus address inventory on the active gateway."""
+        if not self._has_link():
+            raise ConnectionError("zhonghong gateway not connected")
+        await self._send_command_frame(P.query_bus(self.active_gateway))
 
 
 class ZhongHongClient(_ZhongHongBaseClient):
@@ -562,7 +575,7 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
         self.active_gateway = cfg.gateway_addr
 
         primary = cfg.gateway_addr
-        candidates = [primary, *(alt for alt in (0, 1) if alt != primary)]
+        candidates = [primary, *(alt for alt in (0, 1, 2) if alt != primary)]
         deadline = self._clock() + cfg.connect_timeout
         round_idx = 0
         while not self._got_frame_flag:

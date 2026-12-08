@@ -560,6 +560,8 @@ class SpecLoader:
         self._inflight: dict[str, asyncio.Future[DeviceSpec]] = {}
         self._model_urn: dict[str, str] = {}
         self._index_loaded_at: float | None = None
+        self._index_disk_checked: bool = False
+        self._stale_index_doc: dict[str, Any] | None = None
         self._index_lock = asyncio.Lock()
         self._trans: dict[str, dict[str, dict[str, str]]] = {}     # urn -> raw {lang: {tag: text}}
         self._trans_failed: dict[str, float] = {}
@@ -665,13 +667,19 @@ class SpecLoader:
 
         from unihome.core.customizes.catalog import bundled_model_urn, load_market_index
 
-        if self._index_loaded_at is None and self._dir is not None:
+        if self._index_loaded_at is None and not self._index_disk_checked and self._dir is not None:
             async with self._index_lock:
-                if self._index_loaded_at is None:
+                if self._index_loaded_at is None and not self._index_disk_checked:
+                    self._index_disk_checked = True
                     cached = _index_doc(await asyncio.to_thread(_read_json, self._dir / "index.json"))
-                    if cached and time.time() - cached["fetched_at"] < self._index_ttl:
-                        self._apply_index(cached["instances"])
-                        self._index_loaded_at = cached["fetched_at"]
+                    if cached:
+                        if time.time() - cached["fetched_at"] < self._index_ttl:
+                            self._stale_index_doc = None
+                            self._apply_index(cached["instances"])
+                            self._index_loaded_at = cached["fetched_at"]
+                        else:
+                            # Hold the parsed stale doc once so _ensure_index reuses it instead of re-reading index.json.
+                            self._stale_index_doc = cached
             urn = self._model_urn.get(model)
             if urn:
                 return urn
@@ -793,6 +801,8 @@ class SpecLoader:
             return 0
         dropped = len(self._trans)
         self._trans.clear()
+        self._index_disk_checked = False
+        self._stale_index_doc = None
         if self._model_urn and has_index:
             dropped += len(self._model_urn)
             self._model_urn.clear()
@@ -886,9 +896,13 @@ class SpecLoader:
             if self._index_loaded_at is not None and now - self._index_loaded_at < self._index_ttl:
                 return
             index_path = self._dir / "index.json" if self._dir else None
-            cached: dict[str, Any] | None = None
-            if index_path is not None:
+            cached: dict[str, Any] | None = self._stale_index_doc
+            self._stale_index_doc = None
+            if cached is None and index_path is not None and not self._index_disk_checked:
+                self._index_disk_checked = True
                 cached = _index_doc(await asyncio.to_thread(_read_json, index_path))
+            elif index_path is not None:
+                self._index_disk_checked = True
             if cached and now - cached["fetched_at"] < self._index_ttl:
                 self._apply_index(cached["instances"])
                 self._index_loaded_at = cached["fetched_at"]

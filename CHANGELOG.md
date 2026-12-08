@@ -5,6 +5,24 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.8] - 2026-12-08
+
+### Fixed
+- **Router Read-Coalescing Cancellation Race (`unihome/router/router.py`)**: Keyed `_read_waiters` by `asyncio.Task` instead of property tuple `(did, siid, piid)` so an overlapping wave after a device push cannot corrupt or prematurely cancel another waiter's flight counter.
+- **ESPHome Single BLE-Proxy Slot Contention**: Marked active HA-official `esphome` nodes (`official_active=True` when `disabled_by is None`) so `EspHomeManager` skips duplicate persistent `:6053` connections and `SubscribeBluetoothLEAdvertisementsRequest` on owned nodes while continuing to forward `HaBluetoothSource` `0x1828` proxy ads into `EspHomeProxyPool` without recursion.
+- **ZhongHong VRF (`v0.1.9` parity)**: Added `ST_BUS` gating against HAIF-Hi32 phantom units, strict `ONLINE_OFF` / `>0x03` online checks, `3.0s` default `probe_interval`, `READ_CHUNK = 1024` + drained buffer shrinkage, `query_all()`/`query_bus()` client helpers, UDP `0/1/2` gateway fallback, and `(0.7, 2.2)` post-write readback.
+- **Haier uSS (`v1.4.1` parity & `digitalModel` live upgrade)**: Added `hmac.compare_digest` + `memoryview.release()` in `biz_decrypt`, `<128` `_mqtt_encode_len` fast path, `IP Address` SAN certificate matching, and `had_silent_retry` offline state notification guard; added `HaierAccountManager.async_preload_profiles()`, external `.storage/haier/device_<id>.json` schema import, same-URN `SpecLoader` overwrite (`_prime_spec(..., overwrite=True)`), and live entity rebuild on `digitalModel` schema upgrades (`C1 HD10LZ6CLU1` & non-LHPA200 Haier/Casarte appliances).
+- **Xiaomi BLE Mesh (`v0.9.3`–`v0.9.5` parity & `0.01W` scaling)**: Added 11-byte `miot_payload_t` typed `0x038F` SET encoding, `0xCE`/`0xCF` indication decode & ACK generation, raw `0x2A` PDU deduplication prior to AES decryption in `MeshDecoder`, and automatic `0.01W` `value_ratio` + `precision=2` scaling for centiwatt integer `electric-power` sensors.
+
+### Performance & Scalability
+- **Cloud-Only Scan `O(k)` Index (`custom_components/unihome/core/supervisor.py`)**: `has_only_cloud_state()` now scans `hub._did_values[did]` directly instead of scanning all properties across all devices.
+- **Single-Pass Expired Spec Index Cache (`unihome/core/spec.py`)**: Expired `index.json` is parsed once per sweep and reused across `urn_for_model()` calls and `_ensure_index()`.
+- **Incremental Panel Push & Entity Value Fast-Path (`custom_components/unihome/{entity.py,runtime.py}`, `frontend/unihome-panel.js`)**: Separated slim state/route delta pushes (`device_state_payload`) from structural invalidation and avoided clearing panel device caches on unchanged-shape updates (`_sameEnts`).
+- **MQTT Daemon Incremental Route Sync (`unihome/daemon/bridge.py`)**: Indexed `_did_state_keys` / `_did_cmd_topics` for `O(k)` route cleanup and skipped unchanged devices during `sync()`.
+- **Bounded Concurrent LAN Polling & Parallel Transport Startup (`unihome/platforms/_lan_common.py`, `unihome/stack.py`)**: Added `poll_concurrency = 4` and concurrent `StackBuilder._build_all` probing while preserving `TransportKind` ordering.
+- **Delta Energy Statistics Publishing (`custom_components/unihome/ecosystems/sgcc_hub.py`)**: Filtered unchanged historical SGCC statistics points after computing cumulative sums.
+- **ESPHome API & macOS Bleak Hot-Paths (`unihome/transports/esphome_mesh/api.py`, `unihome/ble/sources.py`)**: Returned zero-copy `memoryview` slices for Noise packets, shrunk drained >64 KiB `StreamReader._buffer` buffers, switched packet sends to `writelines()`, inlined `<0x80` varint parsing on raw BLE adv bursts, and wrapped macOS CoreBluetooth callbacks in `objc.autorelease_pool()`.
+
 ## [0.2.7] - 2026-12-08
 
 ### Performance & Size

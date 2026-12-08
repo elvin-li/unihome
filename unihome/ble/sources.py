@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import logging
 import re
+import sys
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -36,6 +37,26 @@ class SourceUnavailable(RuntimeError):
     """The optional dependency for this source is not installed."""
 
 
+_CB_ARP_CHECKED = False
+_CB_ARP_FN: Any = None
+
+
+def _macos_autorelease_pool() -> Any:
+    """Return ``objc.autorelease_pool`` on macOS to release CoreBluetooth Cocoa objects promptly."""
+    global _CB_ARP_CHECKED, _CB_ARP_FN
+    if sys.platform != "darwin":
+        return None
+    if not _CB_ARP_CHECKED:
+        _CB_ARP_CHECKED = True
+        try:
+            import objc  # type: ignore[import-not-found]
+
+            _CB_ARP_FN = getattr(objc, "autorelease_pool", None)
+        except Exception:
+            _CB_ARP_FN = None
+    return _CB_ARP_FN
+
+
 def has_bleak() -> bool:
     try:
         import bleak  # noqa: F401
@@ -54,29 +75,32 @@ class BleakSource:
         self.running = False
 
     def _on_detect(self, device: Any, adv: Any) -> None:
-        try:
-            svc = adv.service_data or {}
-            addr = str(getattr(device, "address", "") or "")
-            mac = addr if is_mac(addr) else ""
-            rssi = getattr(adv, "rssi", None)
-            rssi_val = rssi if isinstance(rssi, int) else -75
-            raw = svc.get(FE95_UUID128)
-            if raw is None:
+        arp = _macos_autorelease_pool()
+        ctx = arp() if callable(arp) else contextlib.nullcontext()
+        with ctx:
+            try:
+                svc = adv.service_data or {}
+                addr = str(getattr(device, "address", "") or "")
+                mac = addr if is_mac(addr) else ""
+                rssi = getattr(adv, "rssi", None)
+                rssi_val = rssi if isinstance(rssi, int) else -75
+                raw = svc.get(FE95_UUID128)
+                if raw is None:
+                    for k, v in svc.items():
+                        if "fe95" in str(k).lower():
+                            raw = v
+                            break
+                if raw is not None:
+                    self.adapter.ingest_mibeacon(bytes(raw), rssi_val, fallback_mac=mac)
+                name = str(getattr(adv, "local_name", "") or getattr(device, "name", "") or "")
                 for k, v in svc.items():
-                    if "fe95" in str(k).lower():
-                        raw = v
-                        break
-            if raw is not None:
-                self.adapter.ingest_mibeacon(bytes(raw), rssi_val, fallback_mac=mac)
-            name = str(getattr(adv, "local_name", "") or getattr(device, "name", "") or "")
-            for k, v in svc.items():
-                u16 = BTHOME_UUID128_TO_16.get(str(k).lower())
-                if u16 is None and isinstance(k, int) and k in BTHOME_UUID128_TO_16.values():
-                    u16 = k
-                if u16 is not None:
-                    self.adapter.ingest_bthome(u16, bytes(v), rssi_val, mac=mac, name=name)
-        except Exception:  # a scanner callback must never raise into bleak
-            _LOG.exception("bleak callback failed")
+                    u16 = BTHOME_UUID128_TO_16.get(str(k).lower())
+                    if u16 is None and isinstance(k, int) and k in BTHOME_UUID128_TO_16.values():
+                        u16 = k
+                    if u16 is not None:
+                        self.adapter.ingest_bthome(u16, bytes(v), rssi_val, mac=mac, name=name)
+            except Exception:  # a scanner callback must never raise into bleak
+                _LOG.exception("bleak callback failed")
 
     async def start(self) -> None:
         if self._factory is None:

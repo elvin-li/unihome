@@ -88,6 +88,7 @@ def sync_esphome_specs(
                 _match_spec_id(by_id, raw_name, host, entry_mac, entry_title=entry_title)
                 or (raw_name or entry_id)
             )
+            official_active = getattr(entry, "disabled_by", None) is None
             existing = by_id.get(node_id)
             if existing is not None:
                 if host:
@@ -100,6 +101,7 @@ def sync_esphome_specs(
                 if entry_mac and not existing.mac:
                     existing.mac = entry_mac
                 existing.ha_entry_id = entry_id
+                existing.official_active = official_active
             elif node_id and host:
                 by_id[node_id] = EspHomeNodeSpec(
                     node_id=node_id,
@@ -111,6 +113,7 @@ def sync_esphome_specs(
                     noise_psk=str(noise_psk) if noise_psk else None,
                     password=password,
                     ha_entry_id=entry_id,
+                    official_active=official_active,
                 )
 
     specs = sorted(by_id.values(), key=lambda s: s.friendly_name or s.node_id)

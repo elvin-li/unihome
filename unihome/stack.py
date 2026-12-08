@@ -811,12 +811,9 @@ class Stack:
         return await self.rescan()
 
     async def _build_all(self, *, only_new: bool) -> list[Any]:
-        built = []
-        for kind in TransportKind:
-            if kind is TransportKind.BLE:   # BLE is the adapter below, not a Transport
-                continue
-            built.extend(await self._build_transport(kind, only_new=only_new))
-        return built
+        kinds = [kind for kind in TransportKind if kind is not TransportKind.BLE]
+        batches = await asyncio.gather(*(self._build_transport(kind, only_new=only_new) for kind in kinds))
+        return [tr for batch in batches for tr in batch]
 
     # -- lifecycle --------------------------------------------------------
     async def start(self) -> None:

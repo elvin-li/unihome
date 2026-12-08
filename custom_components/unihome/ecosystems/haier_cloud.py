@@ -72,6 +72,58 @@ def _extract_external_haier_creds(hass: HomeAssistant) -> HaierCredentials | Non
     return None
 
 
+async def async_apply_live_haier_profile(
+    rt: Any,
+    model: str,
+    *,
+    did: str = "",
+    raw_did: str = "",
+    fallback_loader: Any = None,
+) -> None:
+    """Prime *rt*'s SpecLoader with the registered profile for *model* and rebuild live HA entities."""
+    with contextlib.suppress(Exception):
+        from unihome.platforms.haier.profiles import profile_for
+        from unihome.platforms.haier.transport import _prime_spec
+
+        hub = getattr(rt, "hub", None)
+        if hub is None:
+            return
+        prof = profile_for(model)
+        loader = getattr(hub, "specs", None) or fallback_loader
+        new_spec = _prime_spec(loader, prof, overwrite=True)
+        if new_spec is None and callable(getattr(loader, "cached", None)):
+            new_spec = loader.cached(prof.urn)
+        cands: list[str] = []
+        for cand in (
+            did.strip(),
+            f"haier:{raw_did}" if raw_did else "",
+            f"haier:{raw_did.upper()}" if raw_did else "",
+            f"haier:{raw_did.lower()}" if raw_did else "",
+        ):
+            if cand and cand not in cands and hub.device(cand) is not None:
+                cands.append(cand)
+        if not cands:
+            for d in list(hub.devices):
+                if getattr(hub.device(d), "model", "") == model:
+                    cands.append(d)
+        rebuilt_any = False
+        excluded = getattr(rt, "excluded", ())
+        mgr = getattr(rt, "manager", None)
+        descs = getattr(mgr, "descs", {}) if mgr is not None else {}
+        for tdid in cands:
+            if tdid in excluded:
+                continue
+            if new_spec is not None:
+                hub.set_spec(tdid, new_spec)
+            if tdid in descs:
+                await rt._rebuild_entities(tdid)
+            else:
+                await rt.async_add_device(tdid)
+            rebuilt_any = True
+        if rebuilt_any:
+            rt.panel_push("devices", rt.devices_payload())
+
+
 class HaierAccountManager:
     """Private Store-backed Haier SmartHome account and localKey refresh coordinator."""
 
@@ -165,24 +217,55 @@ class HaierAccountManager:
             await self._store.async_save(data)
 
     async def async_preload_profiles(self) -> int:
-        """Load persisted Haier ``digitalModel`` schemas into :data:`HAIER_PROFILES` before transport startup."""
+        """Load persisted Haier ``digitalModel`` schemas (and optional standalone caches) into :data:`HAIER_PROFILES`."""
         raw = await self._store.async_load()
-        if not isinstance(raw, Mapping):
-            return 0
-        dms = raw.get("_digital_models")
-        if not isinstance(dms, Mapping):
-            return 0
+        dms = raw.get("_digital_models") if isinstance(raw, Mapping) else None
         loaded = 0
-        for model, rec in dms.items():
-            if not isinstance(rec, Mapping):
-                continue
-            m = str(model or "").strip()
-            attrs = rec.get("attrs")
-            if not m or m == "LHPA200-1.0HU1" or not isinstance(attrs, list) or not attrs:
-                continue
-            register_profile(profile_from_digital_model(m, str(rec.get("title") or m), attrs))
-            loaded += 1
+        if isinstance(dms, Mapping):
+            for model, rec in dms.items():
+                if not isinstance(rec, Mapping):
+                    continue
+                m = str(model or "").strip()
+                attrs = rec.get("attrs")
+                if not m or m == "LHPA200-1.0HU1" or not isinstance(attrs, list) or not attrs:
+                    continue
+                register_profile(profile_from_digital_model(m, str(rec.get("title") or m), attrs))
+                loaded += 1
+
+        haier_opts = (self.entry.options or {}).get("haier") if hasattr(self.entry, "options") else None
+        devs = haier_opts.get("devices") if isinstance(haier_opts, Mapping) else ()
+        if isinstance(devs, Sequence):
+            for d in devs:
+                if not isinstance(d, Mapping):
+                    continue
+                m = str(d.get("model") or "").strip()
+                if m == "LHPA200-1.0HU1" or (m and m in HAIER_PROFILES):
+                    continue
+                did = _norm_did(d.get("mac"))
+                if not did:
+                    continue
+                for cand in (did, did.lower()):
+                    ext_doc: Any = None
+                    with contextlib.suppress(Exception):
+                        ext_doc = await Store(self.hass, 1, f"haier/device_{cand}.json").async_load()
+                    if not isinstance(ext_doc, Mapping):
+                        continue
+                    attrs = ext_doc.get("attributes")
+                    if not isinstance(attrs, list) or not attrs:
+                        continue
+                    ext_dev = ext_doc.get("device") if isinstance(ext_doc.get("device"), Mapping) else {}
+                    eff_m = m or str(ext_dev.get("product_name") or "").strip()
+                    eff_title = str(d.get("name") or ext_dev.get("name") or eff_m).strip()
+                    if eff_m and eff_m != "LHPA200-1.0HU1":
+                        register_profile(profile_from_digital_model(eff_m, eff_title or eff_m, attrs))
+                        await self.async_save_digital_model(eff_m, eff_title or eff_m, attrs)
+                        loaded += 1
+                    break
         return loaded
+
+    async def async_load_digital_models(self) -> int:
+        """Backward-compatible alias for :meth:`async_preload_profiles`."""
+        return await self.async_preload_profiles()
 
     async def async_status(self) -> dict[str, Any]:
         creds = await self.async_load()
@@ -354,6 +437,7 @@ class HaierAccountManager:
         cloud_by_id = {_norm_did(c.device_id): c for c in cloud_devs}
         lan_by_id = {_norm_did(i.device_id): i for i in lan_found if i.device_id}
 
+        rt_obj = rt or getattr(self.entry, "runtime_data", None)
         all_ids: list[str] = list(dict.fromkeys([*lan_by_id.keys(), *cloud_by_id.keys()]))
         for did in all_ids:
             lan = lan_by_id.get(did)
@@ -394,19 +478,26 @@ class HaierAccountManager:
                         rec["localkey_version"] = int(new_vers)
                 except Exception as err:
                     _LOG.debug("Haier localKey fetch failed: %s", type(err).__name__)
-            if cld is not None and cld.model and cld.model not in HAIER_PROFILES and creds.has_auth and did:
+            eff_model = (cld.model if (cld is not None and cld.model) else str(rec.get("model") or "")).strip()
+            eff_title = (cld.name if (cld is not None and cld.name) else str(rec.get("name") or eff_model)).strip()
+            if eff_model and eff_model != "LHPA200-1.0HU1" and creds.has_auth and did and (eff_model not in HAIER_PROFILES or refresh_keys):
                 fetch_dm = getattr(client, "fetch_digital_model", None)
                 if callable(fetch_dm):
                     with contextlib.suppress(Exception):
                         raw_dm = await fetch_dm(creds, did)
                         if raw_dm:
                             register_profile(
-                                profile_from_digital_model(cld.model, cld.name or cld.model, raw_dm)
+                                profile_from_digital_model(eff_model, eff_title or eff_model, raw_dm)
                             )
-                            await self.async_save_digital_model(cld.model, cld.name or cld.model, raw_dm)
+                            await self.async_save_digital_model(eff_model, eff_title or eff_model, raw_dm)
+                            if rt_obj is not None and hasattr(self.hass, "async_create_task"):
+                                self.hass.async_create_task(
+                                    async_apply_live_haier_profile(
+                                        rt_obj, eff_model, raw_did=did
+                                    )
+                                )
 
         saved = {"enabled": bool(cur.get("enabled", False) or devs), "devices": devs}
-        rt_obj = rt or getattr(self.entry, "runtime_data", None)
         if rt_obj is not None:
             for d in devs:
                 if d.get("key"):

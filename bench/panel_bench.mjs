@@ -74,13 +74,25 @@ el._setDevices({ devices, rooms: [] });
 el._render(); flush();
 const first = ms(t0), firstCards = cards;
 
-// one "device" push (path flapped on one device), the page repaints
+// one "device" push (realistic state/route push including unchanged entities), the page repaints
 const pushT = [], pushCards = [];
 for (let r = 0; r < ROUNDS; r++) {
   cards = 0;
   const d = devices[(r * 37) % N];
   t0 = process.hrtime.bigint();
-  el._onPush({ event: "device", data: { did: d.did, p50_ms: 100 + r, online: true } });
+  el._onPush({
+    event: "device",
+    data: {
+      did: d.did,
+      p50_ms: 100 + r,
+      online: d.online,
+      path: d.path,
+      kind: d.kind,
+      paths: d.paths,
+      fallbacks: d.fallbacks,
+      entities: d.entities.map((e) => ({ ...e })),
+    },
+  });
   flush();
   pushT.push(ms(t0)); pushCards.push(cards);
 }

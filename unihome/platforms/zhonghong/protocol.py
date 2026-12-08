@@ -263,9 +263,13 @@ class Frame:
         if self.function != FN_STATUS or self.control not in _CLIMATE_CONTROLS:
             return []
         p = self.payload
-        return [UnitStatus(p[i], p[i + 1], bool(p[i + 2] & 1), p[i + 3], p[i + 4], p[i + 5],
-                           p[i + 6], p[i + 7], p[i + 8])
-                for i in range(0, len(p) - 9, 10)]
+        out: list[UnitStatus] = []
+        for i in range(0, len(p) - 9, 10):
+            raw_on = p[i + 2]
+            online = False if raw_on == ONLINE_OFF or raw_on > 0x03 else (raw_on != 0)
+            out.append(UnitStatus(p[i], p[i + 1], online, p[i + 3], p[i + 4], p[i + 5],
+                                  p[i + 6], p[i + 7], p[i + 8]))
+        return out
 
     def presence(self) -> list[UnitPresence]:
         if self.function != FN_STATUS or self.control != ST_BUS:
@@ -496,7 +500,10 @@ class FrameReader:
         finally:
             view.release()
         if pos:
+            had = len(buf)
             del buf[:pos]
+            if not buf and had > 256:
+                self._buf = bytearray()
         if len(buf) > MAX_FRAME:          # cannot happen with the length rules; belt and braces
             self.dropped += len(buf)
             buf.clear()

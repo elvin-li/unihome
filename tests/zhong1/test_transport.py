@@ -15,7 +15,7 @@ from unihome.platforms.zhonghong import protocol as P
 from unihome.platforms.zhonghong.transport import CODE_NO_DATA, CODE_NO_ECHO
 from unihome.transports.base import NotSupported, TransportError
 
-from .fake_gateway import FakeGateway, FakeUdpGateway, FakeUnit, status_frame
+from .fake_gateway import FakeGateway, FakeUdpGateway, FakeUnit, bus_frame, status_frame
 
 
 async def until(cond, timeout: float = 3.0) -> None:
@@ -123,6 +123,15 @@ async def test_push_updates_state_without_any_polling(gw) -> None:
 async def test_unit_first_seen_in_a_push_is_added(gw) -> None:
     t, _bus, rec = await started(gw)
     try:
+        # Phantom unit absent from ST_BUS is rejected once bus inventory is known.
+        await gw.push(status_frame(1, P.ST_ONE, [FakeUnit(9, 9, on=1, room=21)]))
+        await asyncio.sleep(0.05)
+        phantom_did = C.make_did("127.0.0.1_1", 9, 9)
+        assert not t.can_reach(phantom_did)
+
+        # Real newly added unit present in ST_BUS + ST_ONE is discovered cleanly.
+        gw.units[(2, 5)] = FakeUnit(2, 5, on=1, room=21)
+        await gw.push(bus_frame(1, list(gw.units.values())))
         await gw.push(status_frame(1, P.ST_ONE, [FakeUnit(2, 5, on=1, room=21)]))
         did = C.make_did("127.0.0.1_1", 2, 5)
         await until(lambda: any(d.did == did for d in rec.devices))
