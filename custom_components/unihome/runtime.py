@@ -3250,6 +3250,12 @@ def integration_version() -> str:
     return _INTEGRATION_VERSION
 
 
+def reset_integration_version() -> None:
+    """Clear the cached manifest version so in-place upgrades pick up new files on reload."""
+    global _INTEGRATION_VERSION
+    _INTEGRATION_VERSION = None
+
+
 def get_device_by_did(dev_reg: Any, did: str, config_entry_id: str | None = None) -> Any:
     """Resolve a HA DeviceEntry for ``(DOMAIN, did)`` by identifier."""
     if dev_reg is None or not did:

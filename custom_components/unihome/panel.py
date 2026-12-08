@@ -8,7 +8,7 @@ from pathlib import Path
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN, PANEL_ELEMENT, PANEL_ICON, PANEL_STATIC_URL, PANEL_TITLE, PANEL_URL_PATH
-from .runtime import integration_version
+from .runtime import integration_version, reset_integration_version
 
 _LOG = logging.getLogger(__name__)
 FRONTEND_DIR = Path(__file__).parent / "frontend"
@@ -56,16 +56,28 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         import asyncio
 
         ver = await asyncio.to_thread(_version)
-    if not data.get("static_registered"):
+    static_paths: set[str] = data.setdefault("static_paths", set())
+    if data.get("static_registered"):
+        static_paths.add(PANEL_STATIC_URL)
+    ver_path = f"{PANEL_STATIC_URL}/{ver}"
+    to_register = []
+    if PANEL_STATIC_URL not in static_paths or ver_path not in static_paths:
         from homeassistant.components.http import StaticPathConfig
 
-        await hass.http.async_register_static_paths([
-            StaticPathConfig(PANEL_STATIC_URL, str(FRONTEND_DIR), False),
-            StaticPathConfig(f"{PANEL_STATIC_URL}/{ver}", str(FRONTEND_DIR), True),
-        ])
+        if PANEL_STATIC_URL not in static_paths:
+            to_register.append(StaticPathConfig(PANEL_STATIC_URL, str(FRONTEND_DIR), False))
+        if ver_path not in static_paths:
+            to_register.append(StaticPathConfig(ver_path, str(FRONTEND_DIR), True))
+    if to_register:
+        await hass.http.async_register_static_paths(to_register)
+        static_paths.update(cfg.url_path for cfg in to_register)
         data["static_registered"] = True
     if data.get("panel_registered"):
-        return
+        if data.get("panel_ver") == ver:
+            return
+        from homeassistant.components import frontend
+
+        frontend.async_remove_panel(hass, PANEL_URL_PATH)
     from homeassistant.components import panel_custom
 
     await panel_custom.async_register_panel(
@@ -79,10 +91,15 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         config={},
     )
     data["panel_registered"] = True
+    data["panel_ver"] = ver
 
 
 def async_unregister_panel(hass: HomeAssistant) -> None:
+    global _VERSION
+    _VERSION = None
+    reset_integration_version()
     data = hass.data.get(DOMAIN, {})
+    data.pop("panel_ver", None)
     if not data.pop("panel_registered", False):
         return
     from homeassistant.components import frontend
