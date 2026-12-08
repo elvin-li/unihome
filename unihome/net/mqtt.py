@@ -370,6 +370,9 @@ async def read_packet(reader: asyncio.StreamReader,
     if length > max_size:
         raise MqttError("packet too large")
     body = await reader.readexactly(length) if length else b""
+    buf = getattr(reader, "_buffer", None)
+    if isinstance(buf, bytearray) and not buf and buf.__sizeof__() > 65536:
+        reader._buffer = bytearray()  # type: ignore[attr-defined]
     return head[0], body
 
 

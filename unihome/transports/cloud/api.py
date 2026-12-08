@@ -24,8 +24,13 @@ CODE_NO_RESULT = -1
 _PERMANENT_PROP_ERRORS = frozenset({-4004, -4005})
 # MIoT spec profile suffix for BLE Mesh devices (e.g. :0000C801, :0000C802).
 _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
+_WIFI_OVERRIDE_MODELS = frozenset({"xiaomi.light.bar2"})
 _SPLIT_DID_RE = re.compile(r"^(.+)\.s(\d+)$")
 _PID_PROTOCOLS = {"6": "ble", "16": "mesh", "3": "zigbee", "0": "wifi"}
+_ENDPOINTS = {
+    "blemesh_ctl_netkey_get": "/v2/blemesh/ctl_netkey_get",
+    "blemesh_ctl_appkey_get": "/v2/blemesh/ctl_appkey_get",
+}
 
 
 class CloudError(TransportError):
@@ -153,6 +158,9 @@ def infer_device_protocol(
     pid: Any = None,
 ) -> str:
     explicit_s = str(explicit or "").strip().lower()
+    model_low = str(model or "").strip().lower()
+    if model_low in _WIFI_OVERRIDE_MODELS and explicit_s in ("", "mesh"):
+        return "wifi"
     if explicit_s:
         return explicit_s
     did_s = str(did or "")
@@ -179,7 +187,6 @@ def infer_device_protocol(
         kind = _catalog_model_kind(model_s)
         if kind in ("mesh", "ble", "zigbee"):
             return kind
-        model_low = model_s.lower()
         if model_low.startswith(("linp.sensor_occupy.", "lemesh.", "yeelink.light.mbulb")):
             return "mesh"
         if (
@@ -511,6 +518,8 @@ class CloudApi(abc.ABC):
     path_scene_run = "/appgateway/miot/appsceneservice/AppSceneService/RunScene"
     path_statistics = "/v2/user/statistics"
     path_blemesh_ctl_info = "/v2/blemesh/ctl_info"
+    path_blemesh_ctl_netkey_get = _ENDPOINTS["blemesh_ctl_netkey_get"]
+    path_blemesh_ctl_appkey_get = _ENDPOINTS["blemesh_ctl_appkey_get"]
     path_blemesh_dev_ctl_info = "/v2/blemesh/get_dev_mesh_ctl_info"
     path_blemesh_query_dev = "/v2/blemesh/query_dev"
     path_blemesh_query_model = "/v2/blemesh/query_model"
@@ -631,23 +640,65 @@ class CloudApi(abc.ABC):
             payload["home_id"] = str(home_id)
         return _result(await self._call(self.path_blemesh_ctl_info, payload), "blemesh_ctl_info")
 
-    async def blemesh_query_dev(self, dids: Iterable[str]) -> list[dict[str, Any]]:
-        """Query BLE Mesh device details via ``/v2/blemesh/query_dev``."""
-        res = _result(
-            await self._call(self.path_blemesh_query_dev, {"dids": [str(d) for d in dids if d]}),
-            "blemesh_query_dev",
+    async def blemesh_ctl_netkey_get(self, *, offset: int = 0, limit: int = 20) -> Any:
+        """Fetch BLE Mesh controller network keys via ``/v2/blemesh/ctl_netkey_get``."""
+        payload = {"offset": int(offset), "limit": int(limit)}
+        return _result(
+            await self._call(self.path_blemesh_ctl_netkey_get, payload),
+            "blemesh_ctl_netkey_get",
         )
-        if isinstance(res, list):
-            return _rows(res)
-        if isinstance(res, dict):
-            for k in ("list", "devs", "devices"):
-                if isinstance(res.get(k), list):
-                    return _rows(res[k])
-        return []
 
-    async def blemesh_query_model(self, models: Iterable[str] | str) -> Any:
+    async def blemesh_ctl_appkey_get(self, *, offset: int = 0, limit: int = 20) -> Any:
+        """Fetch BLE Mesh controller application keys via ``/v2/blemesh/ctl_appkey_get``."""
+        payload = {"offset": int(offset), "limit": int(limit)}
+        return _result(
+            await self._call(self.path_blemesh_ctl_appkey_get, payload),
+            "blemesh_ctl_appkey_get",
+        )
+
+    async def blemesh_query_dev(self, did_or_dids: str | Iterable[str]) -> Any:
+        """Query BLE Mesh device details via ``/v2/blemesh/query_dev``."""
+        if isinstance(did_or_dids, str):
+            did = did_or_dids.strip()
+            if not did:
+                return {}
+            return _result(
+                await self._call(self.path_blemesh_query_dev, {"did": did}),
+                "blemesh_query_dev",
+            )
+        did_list = [str(d).strip() for d in did_or_dids if str(d).strip()]
+        if not did_list:
+            return []
+        sem = asyncio.Semaphore(4)
+
+        async def _query_one(d: str) -> list[dict[str, Any]]:
+            async with sem:
+                res = _result(
+                    await self._call(self.path_blemesh_query_dev, {"did": d}),
+                    "blemesh_query_dev",
+                )
+            if isinstance(res, list):
+                return _rows(res)
+            if isinstance(res, dict):
+                for k in ("list", "devs", "devices"):
+                    if isinstance(res.get(k), list):
+                        return _rows(res[k])
+                return [dict(res)] if res else []
+            return []
+
+        parts = await asyncio.gather(*(_query_one(d) for d in did_list))
+        return [row for part in parts for row in part]
+
+    async def blemesh_query_model(self, pdid_or_model: int | str) -> Any:
         """Query BLE Mesh model definitions via ``/v2/blemesh/query_model``."""
-        payload = {"model": models} if isinstance(models, str) else {"models": [str(m) for m in models if m]}
+        if isinstance(pdid_or_model, int) and not isinstance(pdid_or_model, bool):
+            payload: dict[str, Any] = {"pdid": pdid_or_model}
+        else:
+            raw = str(pdid_or_model or "").strip()
+            if raw.isdigit():
+                payload = {"pdid": int(raw)}
+            else:
+                payload = {"model": raw}
         return _result(await self._call(self.path_blemesh_query_model, payload), "blemesh_query_model")
 
     async def ble_mesh_keys(self, dids: Iterable[str] = (), *, home_id: str = "") -> Any:

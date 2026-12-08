@@ -22,6 +22,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -224,6 +225,22 @@ def match_proxy_adv(
     )[0]
 
 
+@lru_cache(maxsize=64)
+def _verify_secure_beacon_cached(
+    beacon: bytes,
+    network_id: bytes,
+    bkey: bytes,
+) -> tuple[bool, bool, int] | None:
+    calc = aes_cmac(bkey, beacon[1:14])[:8]
+    if not hmac.compare_digest(calc, beacon[14:22]):
+        return None
+    return (
+        bool(beacon[1] & 1),
+        bool(beacon[1] & 2),
+        _U32_BE.unpack_from(beacon, 10)[0],
+    )
+
+
 def verify_secure_beacon(
     beacon: bytes,
     network_id: bytes,
@@ -236,13 +253,13 @@ def verify_secure_beacon(
         return None
     if not hmac.compare_digest(beacon[2:10], network_id):
         return None
-    calc = aes_cmac(bkey, beacon[1:14], _aes_alg=_aes_alg)[:8]
-    if not hmac.compare_digest(calc, beacon[14:22]):
+    res = _verify_secure_beacon_cached(bytes(beacon[:22]), bytes(network_id), bytes(bkey))
+    if res is None:
         return None
     return {
-        "key_refresh": bool(beacon[1] & 1),
-        "iv_update": bool(beacon[1] & 2),
-        "iv_index": _U32_BE.unpack_from(beacon, 10)[0],
+        "key_refresh": res[0],
+        "iv_update": res[1],
+        "iv_index": res[2],
     }
 
 
@@ -861,6 +878,9 @@ def encode_miot_typed_value(fmt: str, value: Any) -> tuple[bytes, int]:
         if not math.isfinite(fv):
             raise ValueError(f"non-finite float value: {value!r}")
         return _FMT_STRUCTS["float"].pack(fv), MIOT_TYPE_FLOAT
+    if f == "hex":
+        raw = bytes(value)[:64] if isinstance(value, (bytes, bytearray)) else bytes.fromhex(str(value).strip())[:64]
+        return (raw.ljust(4, b"\x00") if len(raw) < 4 else raw), MIOT_TYPE_STRING
     raw = str(value).encode("utf-8")[:64]
     return (raw.ljust(4, b"\x00") if len(raw) < 4 else raw), MIOT_TYPE_STRING
 
@@ -972,6 +992,7 @@ class MeshDecoder:
         own_address: int = 0,
         controller_addr: int = 0,
         next_seq: Callable[[], int] | None = None,
+        ack_indications: Callable[[], bool] | bool = True,
     ) -> None:
         if len(net_key) != 16 or len(app_key) != 16:
             raise ValueError("net_key and app_key must be 16 bytes")
@@ -984,6 +1005,7 @@ class MeshDecoder:
         self.own_address = own_address
         self.controller_addr = int(controller_addr or own_address or 0)
         self._next_seq_cb = next_seq
+        self._ack_indications = ack_indications
         self.network_id = k3(net_key)
         self.identity_key = identity_key(net_key)
         self.aid = k4(app_key)
@@ -1097,8 +1119,8 @@ class MeshDecoder:
                 expired.append(k)
             elif (
                 _SEG_PARTIAL_ACK_AFTER_S <= age < SEG_TIMEOUT_S
-                and self.controller_addr
-                and seg.dst == self.controller_addr
+                and self.own_address
+                and seg.dst == self.own_address
                 and not is_group_address(seg.dst)
                 and 1 <= seg.src <= 0x7FFF
                 and not seg.partial_ack_sent
@@ -1110,7 +1132,7 @@ class MeshDecoder:
                     net_key=self.net_key,
                     iv_index=self.iv_index,
                     seq=self._next_seq_cb(),
-                    src=self.controller_addr,
+                    src=self.own_address,
                     dst=seg.src,
                     seq_zero=seg.seq_auth & 0x1FFF,
                     block_ack=mask,
@@ -1300,8 +1322,8 @@ class MeshDecoder:
         if msgs:
             self._record_net_dedup(dedup_key)
             if (
-                self.controller_addr
-                and s.dst == self.controller_addr
+                self.own_address
+                and s.dst == self.own_address
                 and not is_group_address(s.dst)
                 and 1 <= s.src <= 0x7FFF
                 and self._next_seq_cb is not None
@@ -1311,7 +1333,7 @@ class MeshDecoder:
                     net_key=self.net_key,
                     iv_index=self.iv_index,
                     seq=self._next_seq_cb(),
-                    src=self.controller_addr,
+                    src=self.own_address,
                     dst=s.src,
                     seq_zero=s.seq_auth & 0x1FFF,
                     block_ack=block_ack,
@@ -1322,6 +1344,10 @@ class MeshDecoder:
                 if ack_pdu:
                     self._pending_seg_acks.append(ack_pdu)
         return msgs
+
+    def _should_ack_indications(self) -> bool:
+        cb = self._ack_indications
+        return bool(cb()) if callable(cb) else bool(cb)
 
     def _finish(
         self,
@@ -1356,11 +1382,12 @@ class MeshDecoder:
             m.kind == "miot_status"
             and m.data.get("indication")
             and self.controller_addr
-            and dst in (self.own_address, self.controller_addr)
+            and dst in (0x0001, self.own_address, self.controller_addr)
             and not is_group_address(dst)
             and 1 <= src <= 0x7FFF
             and self._next_seq_cb is not None
             and isinstance(m.data.get("_raw_params"), bytes)
+            and self._should_ack_indications()
         ):
             ack_access = OP_MIOT_INDICATION_ACK + m.data["_raw_params"]
             ack_pdus, _ = self.build_access_pdus(

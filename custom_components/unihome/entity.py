@@ -47,6 +47,18 @@ _SNAP_BOOL: dict[tuple[bool, bool], tuple[bool, type, bool]] = {
 _ENTITY_CATS: dict[str, Any] | None = None
 _RAW_HELPERS: tuple[Any, ...] | None = None
 _EMPTY_MAP: Mapping[Any, Any] = MappingProxyType({})
+_BLE_DEDUP_DCS = frozenset({
+    "battery",
+    "door",
+    "lock",
+    "motion",
+    "occupancy",
+    "temperature",
+    "humidity",
+    "illuminance",
+    "moisture",
+    "smoke",
+})
 
 
 def _freeze_desc(d: Any) -> Any:
@@ -1069,6 +1081,7 @@ class EntityManager:
                 str(self.rt.language or ""),
                 has_gw,
                 did.startswith("lumi."),
+                did.startswith("blt."),
             )
             hit = self._model_desc_cache.get(key)
             if hit is not None and hit[0] is spec and hit[1] is overrides:
@@ -1163,6 +1176,38 @@ class EntityManager:
                     )
                     if bat is not None:
                         descs.append(copy.copy(bat))
+
+            if not is_gw_model and (proto == "ble" or did.startswith("blt.")):
+                from unihome.ble import catalog as ble_catalog
+
+                ble_descs = ble_catalog.ble_entities(model) if model else []
+                if not ble_descs:
+                    spec = self.rt.hub.spec_for(did)
+                    is_lock_spec = (
+                        spec is not None
+                        and getattr(getattr(spec, "urn", None), "name", None) == "lock"
+                    )
+                    if (model and ".lock." in model.lower()) or is_lock_spec:
+                        default_lock_fn = getattr(ble_catalog, "default_ble_lock_entities", None)
+                        if callable(default_lock_fn):
+                            ble_descs = list(default_lock_fn())
+                if not descs and ble_descs:
+                    descs = [copy.copy(d) for d in ble_descs]
+                elif ble_descs:
+                    seen_keys = {d.key for d in descs}
+                    existing_dc = {
+                        (d.platform, getattr(d, "device_class", None))
+                        for d in descs
+                        if getattr(d, "device_class", None) in _BLE_DEDUP_DCS
+                    }
+                    for bd in ble_descs:
+                        if bd.key in seen_keys:
+                            continue
+                        dc = getattr(bd, "device_class", None)
+                        if dc in _BLE_DEDUP_DCS and (bd.platform, dc) in existing_dc:
+                            continue
+                        descs.append(copy.copy(bd))
+                        seen_keys.add(bd.key)
 
             if is_ir_remote_model(model) and not any(d.platform == Platform.REMOTE for d in descs):
                 descs.insert(0, ir_remote_desc(info.name or "IR Remote"))

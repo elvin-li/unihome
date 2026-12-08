@@ -16,6 +16,7 @@ logged. Tests use loopback fakes, never a real host.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from dataclasses import dataclass
@@ -118,6 +119,7 @@ class TelnetShell:
         login_prompt: bytes = b"login:",
         password_prompt: bytes = b"assword:",
         shell_prompt: bytes = b"#",
+        connect_timeout: float = 5.0,
     ) -> None:
         self.host = validate_host(host)
         port_i = int(port)
@@ -135,6 +137,7 @@ class TelnetShell:
         self._login_prompt = login_prompt
         self._password_prompt = password_prompt
         self._shell_prompt = shell_prompt
+        self._connect_timeout = max(0.5, float(connect_timeout))
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._buf = bytearray()
@@ -146,7 +149,10 @@ class TelnetShell:
     async def connect(self) -> None:
         self._buf.clear()
         self._pending.clear()
-        self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
+        self._reader, self._writer = await asyncio.wait_for(
+            asyncio.open_connection(self.host, self.port),
+            timeout=self._connect_timeout,
+        )
         login_needles = (
             (self._login_prompt, b"Login:", b"Username:", b"username:")
             if self._login_prompt == b"login:"
@@ -180,7 +186,30 @@ class TelnetShell:
                     [("shell", shell_needles), ("fail", fail_needles), ("login", login_needles)],
                     timeout=10,
                 )
-            if kind in ("fail", "login"):
+            if kind in ("fail", "login") and self.username == "root":
+                # Realtek M1S (lumi.gateway.acn01) uses "admin" instead of "root".
+                if kind == "fail":
+                    with contextlib.suppress(ConnectionError, TimeoutError):
+                        kind, _ = await self._read_until_any([("login", login_needles)], timeout=2.0)
+                if kind == "login":
+                    admin_shell_needles = (
+                        (self._shell_prompt, b"$ ")
+                        if self._shell_prompt == b"#"
+                        else (self._shell_prompt,)
+                    )
+                    with contextlib.suppress(ConnectionError, TimeoutError):
+                        await self._send_line("admin")
+                        kind, _ = await self._read_until_any(
+                            [("password", pw_needles), ("shell", admin_shell_needles), ("fail", fail_needles)],
+                            timeout=10,
+                        )
+                        if kind == "password":
+                            await self._send_line(self._password)
+                            kind, _ = await self._read_until_any(
+                                [("shell", admin_shell_needles), ("fail", fail_needles), ("login", login_needles)],
+                                timeout=10,
+                            )
+            if kind != "shell":
                 raise PermissionError("telnet authentication failed")
         except BaseException:
             await self.close()

@@ -192,6 +192,7 @@ class TuyaLanClient:
         self._cmd_lock = asyncio.Lock()
         self._waiters: list[_PendingWaiter] = []
         self._ready_event = asyncio.Event()
+        self._rx_buf = bytearray()
 
         self.connected = False
         self.session_key: bytes | None = None
@@ -283,6 +284,7 @@ class TuyaLanClient:
     async def _open_session(self) -> None:
         self.session_key = None
         self._ready_event.clear()
+        self._rx_buf = bytearray()
         reader, writer = await asyncio.wait_for(
             self._open_connection(self.cfg.host, int(self.cfg.port)),
             self.cfg.connect_timeout,
@@ -327,6 +329,9 @@ class TuyaLanClient:
         if rd is not None and rd is not cur:
             await cancel_task(rd)
         await safe_close_writer(writer)
+        self._rx_buf.clear()
+        if self._rx_buf.__sizeof__() > 16384:
+            self._rx_buf = bytearray()
         self._fail_waiters(err or "connection closed")
         if was or err:
             self._on_state(False, err or "connection closed")
@@ -358,28 +363,44 @@ class TuyaLanClient:
         return True
 
     async def _read_loop(self, reader: asyncio.StreamReader) -> None:
-        buf = bytearray()
-        while True:
-            chunk = await reader.read(4096)
-            if not chunk:
-                break
-            buf.extend(chunk)
-            if len(buf) > MAX_RECV_BUF:
-                raise P.TuyaProtocolError("receive buffer overflow")
-            while buf:
-                try:
-                    frame, consumed = P.decode_command_frame(
-                        buf,
-                        version=self.version,
-                        local_key=self._local_key,
-                        session_key=self.session_key,
-                        has_retcode=True,
-                    )
-                except P.IncompleteFrameError:
+        buf = self._rx_buf
+        eof_err = "connection closed"
+        try:
+            while True:
+                chunk = await reader.read(4096)
+                if not chunk:
                     break
-                del buf[:consumed]
-                self.frames_rx += 1
-                self._dispatch_frame(frame)
+                buf.extend(chunk)
+                if len(buf) > MAX_RECV_BUF:
+                    raise P.TuyaProtocolError("receive buffer overflow")
+                while buf:
+                    try:
+                        frame, consumed = P.decode_command_frame(
+                            buf,
+                            version=self.version,
+                            local_key=self._local_key,
+                            session_key=self.session_key,
+                            has_retcode=True,
+                        )
+                    except P.IncompleteFrameError:
+                        break
+                    except P.TuyaProtocolError:
+                        if not P.resync_buffer(buf):
+                            if not buf and buf.__sizeof__() > 16384:
+                                self._rx_buf = buf = bytearray()
+                            break
+                        continue
+                    del buf[:consumed]
+                    if not buf and buf.__sizeof__() > 16384:
+                        self._rx_buf = buf = bytearray()
+                    self.frames_rx += 1
+                    self._dispatch_frame(frame)
+        except BaseException as exc:
+            if not isinstance(exc, asyncio.CancelledError):
+                eof_err = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            raise
+        finally:
+            self._fail_waiters(eof_err)
 
     def _dispatch_frame(self, frame: P.TuyaFrame) -> None:
         resolved = self._resolve_waiters(frame)

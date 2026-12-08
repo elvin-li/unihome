@@ -423,12 +423,28 @@ class CentralMipsTransport(Transport):
             services = await mdns.discover(self._browser, self._discover_timeout)
         except Exception as exc:  # injected browser failure
             discover_exc = exc
-        hub = mdns.pick_hub(services, uid_mid=self._home_mid, group_id=self.config.group_id) if services else None
-        if hub is not None:
-            cand = (hub.address, self._port or hub.port if self._host and not self._hubs_seeded else hub.port)
-            if cand != self._last_failed_endpoint:
-                self._hub_pool = [cand] + [ep for ep in self._hub_pool if ep != cand]
-                return cand
+        ranked = (
+            mdns.rank_hubs(services, uid_mid=self._home_mid, group_id=self.config.group_id)
+            if services
+            else []
+        )
+        if ranked:
+            ranked_eps: list[tuple[str, int]] = []
+            for svc in ranked:
+                ep = (
+                    svc.address,
+                    self._port or svc.port if self._host and not self._hubs_seeded else svc.port,
+                )
+                if ep not in ranked_eps:
+                    ranked_eps.append(ep)
+            self._hub_pool = ranked_eps + [ep for ep in self._hub_pool if ep not in ranked_eps]
+            for ep in ranked_eps:
+                if ep != self._last_failed_endpoint:
+                    return ep
+            for ep in self._hub_pool:
+                if ep != self._last_failed_endpoint:
+                    return ep
+            return ranked_eps[0]
         if self._hub_pool:
             for ep in self._hub_pool:
                 if ep != self._last_failed_endpoint:

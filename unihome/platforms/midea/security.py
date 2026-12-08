@@ -168,23 +168,32 @@ def decode_v2_packet(data: bytes) -> bytes:
 
 def extract_v2_packet(buf: bytearray) -> bytes | None:
     """Pop one complete V2 0x5A5A packet from *buf*, discarding leading noise."""
-    start = buf.find(b"\x5A\x5A")
-    if start < 0:
-        buf.clear()
-        return None
-    if start > 0:
-        del buf[:start]
-    if len(buf) < 6:
-        return None
-    length = int.from_bytes(buf[4:6], "little")
-    if length < _V2_HEADER_LEN + _V2_SIGN_LEN:
-        del buf[:2]
-        return None
-    if len(buf) < length:
-        return None
-    pkt = bytes(buf[:length])
-    del buf[:length]
-    return pkt
+    while True:
+        start = buf.find(b"\x5A\x5A")
+        if start < 0:
+            if buf.endswith(b"\x5A"):
+                if buf.__sizeof__() > 16384:
+                    buf[:] = b"\x5A"
+                elif len(buf) > 1:
+                    del buf[:-1]
+            else:
+                buf.clear()
+            return None
+        if start > 0:
+            del buf[:start]
+        if len(buf) < 6:
+            return None
+        length = int.from_bytes(buf[4:6], "little")
+        if length < _V2_HEADER_LEN + _V2_SIGN_LEN or length > 4096:
+            del buf[:2]
+            continue
+        if len(buf) < length:
+            return None
+        pkt = bytes(buf[:length])
+        del buf[:length]
+        if not buf and buf.__sizeof__() > 16384:
+            buf.clear()
+        return pkt
 
 
 def _build_v3_header(length: int, extra: int) -> bytes:
@@ -264,23 +273,32 @@ def decode_v3_packet(packet: bytes, local_key: bytes | None = None) -> tuple[V3P
 
 def extract_v3_packet(buf: bytearray) -> bytes | None:
     """Pop one complete V3 0x8370 packet from *buf*, discarding leading noise."""
-    start = buf.find(b"\x83\x70")
-    if start < 0:
-        buf.clear()
-        return None
-    if start > 0:
-        del buf[:start]
-    if len(buf) < _V3_HEADER_LEN:
-        return None
-    total_size = int.from_bytes(buf[2:4], "big") + 8
-    if total_size < _V3_HEADER_LEN + 2:
-        del buf[:2]
-        return None
-    if len(buf) < total_size:
-        return None
-    pkt = bytes(buf[:total_size])
-    del buf[:total_size]
-    return pkt
+    while True:
+        start = buf.find(b"\x83\x70")
+        if start < 0:
+            if buf.endswith(b"\x83"):
+                if buf.__sizeof__() > 16384:
+                    buf[:] = b"\x83"
+                elif len(buf) > 1:
+                    del buf[:-1]
+            else:
+                buf.clear()
+            return None
+        if start > 0:
+            del buf[:start]
+        if len(buf) < _V3_HEADER_LEN:
+            return None
+        total_size = int.from_bytes(buf[2:4], "big") + 8
+        if buf[4] != 0x20 or total_size < _V3_HEADER_LEN + 2 or total_size > 4096:
+            del buf[:2]
+            continue
+        if len(buf) < total_size:
+            return None
+        pkt = bytes(buf[:total_size])
+        del buf[:total_size]
+        if not buf and buf.__sizeof__() > 16384:
+            buf.clear()
+        return pkt
 
 
 def derive_local_key(key: bytes, handshake_payload: bytes) -> bytes:

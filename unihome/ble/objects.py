@@ -12,9 +12,11 @@ Properties (service id, property id)::
     3 battery     : 1 battery %
     4 state       : 1 door_open, 2 motion, 3 moisture_leak, 4 smoke, 5 gas,
                     6 bright, 7 locked, 8 switch, 9 armed, 11 sleep,
-                    12 occupancy_close_range, 13 door_left_open
+                    12 occupancy_close_range, 13 door_left_open,
+                    14 tamper, 15 door_stuck, 16 knock
     5 misc        : 1 no_motion_seconds, 2 consumable %, 3 light_raw, 4 rssi,
-                    5 occupancy_zones_mask, 6 occupancy_distance_m
+                    5 occupancy_zones_mask, 6 occupancy_distance_m,
+                    7 lock_action, 8 lock_method, 9 lock_key_id
 
 Events (service id, event id; args are ``{"piid": n, "value": v}``)::
 
@@ -56,12 +58,18 @@ PROPS: dict[str, tuple[int, int]] = {
     "sleep": (4, 11),
     "occupancy_close_range": (4, 12),
     "door_left_open": (4, 13),
+    "tamper": (4, 14),
+    "door_stuck": (4, 15),
+    "knock": (4, 16),
     "no_motion_seconds": (5, 1),
     "consumable": (5, 2),
     "light_raw": (5, 3),
     "rssi": (5, 4),
     "occupancy_zones_mask": (5, 5),
     "occupancy_distance_m": (5, 6),
+    "lock_action": (5, 7),
+    "lock_method": (5, 8),
+    "lock_key_id": (5, 9),
 }
 
 EVENTS: dict[str, tuple[int, int]] = {
@@ -175,7 +183,7 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         out.append(_prop("soil_moisture", d[0]))
     elif eid == 0x1009 and n == 2:
         out.append(_prop("conductivity", _U16_LE.unpack_from(d, 0)[0]))
-    elif eid in (0x100A, 0x4803) and n >= 1:
+    elif eid in (0x100A, 0x4803, 0x4C03) and n >= 1:
         out.append(_prop("battery", min(100, d[0])))
     elif eid == 0x000A and n == 2:
         out.append(_prop("body_temperature", round(_I16_LE.unpack_from(d, 0)[0] / 100.0, 2)))
@@ -230,27 +238,67 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
     elif eid == 0x000F and n == 3:
         out.append(_prop("motion", True))
         out.append(_prop("light_raw", int.from_bytes(d, "little")))
+    elif eid == 0x4A01 and n >= 1:
+        out.append(_prop("motion", d[0] != 0))
+    elif eid == 0x4A08:
+        out.append(_prop("motion", True))
+        if n == 4:
+            v = _f32(d)
+            if math.isfinite(v):
+                v = round(v, 1)
+                if 0.0 <= v <= 200000.0:
+                    out.append(_prop("illuminance", v))
+        elif n in (2, 3):
+            out.append(_prop("illuminance", int.from_bytes(d, "little")))
+    elif eid == 0x4818 and n >= 2:
+        idle = _U16_LE.unpack_from(d, 0)[0] if n < 4 else _U32_LE.unpack_from(d, 0)[0]
+        out.append(_prop("no_motion_seconds", idle))
+        out.append(_prop("motion", idle == 0))
+    elif eid == 0x4E16 and (n == 0 or d[0] != 0):
+        out.append(_prop("motion", True))
+    elif eid == 0x4E17 and (n == 0 or d[0] != 0):
+        out.append(_prop("motion", False))
     elif eid == 0x0007 and n >= 1:
-        if d[0] in (0, 4):
+        code = d[0]
+        if code == 0:
             out.append(_prop("door_open", True))
-        elif d[0] in (1, 2, 3, 5):
-            out.append(_prop("door_open", d[0] == 2))
-        if d[0] in DOOR_ALERTS:
-            out.append(_event("door_alert", kind=DOOR_ALERTS[d[0]]))
+            out.append(_prop("knock", False))
+            out.append(_prop("door_stuck", False))
+        elif code == 1:
+            out.append(_prop("door_open", False))
+            out.append(_prop("door_left_open", False))
+            out.append(_prop("door_stuck", False))
+        elif code == 2:
+            out.append(_prop("door_open", True))
+            out.append(_prop("door_left_open", True))
+        elif code == 3:
+            out.append(_prop("door_open", False))
+            out.append(_prop("knock", True))
+            out.append(_event("door_alert", kind=DOOR_ALERTS[3]))
+        elif code == 4:
+            out.append(_prop("door_open", True))
+            out.append(_prop("tamper", True))
+            out.append(_event("door_alert", kind=DOOR_ALERTS[4]))
+        elif code == 5:
+            out.append(_prop("door_open", False))
+            out.append(_prop("door_stuck", True))
+            out.append(_event("door_alert", kind=DOOR_ALERTS[5]))
     elif eid == 0x0008 and n >= 1:
         out.append(_prop("armed", bool(d[0] ^ 1)))
     elif eid == 0x100E and n == 1:
         out.append(_prop("locked", bool(d[0] & 0x01)))
-    elif eid == 0x000B and n == 9:
+    elif eid == 0x000B and n >= 9:
         action, method = d[0] & 0x0F, d[0] >> 4
-        if action in LOCK_ACTIONS and method in LOCK_METHODS:
+        if action in LOCK_ACTIONS:
+            act_name = LOCK_ACTIONS[action]
+            method_name = LOCK_METHODS.get(method, f"method_{method}")
             out.append(_event(
-                "lock", action=LOCK_ACTIONS[action], method=LOCK_METHODS[method],
+                "lock", action=act_name, method=method_name,
                 key_id=_key_id(d[1:5]), device_time=_U32_LE.unpack_from(d, 5)[0],
             ))
             if action in (0, 4):
                 out.append(_prop("locked", False))
-            elif action in (1, 5, 8):
+            elif action in (1, 2, 5, 6, 7, 8):
                 out.append(_prop("locked", True))
     elif eid == 0x0006 and n == 5:
         res = FINGERPRINT_RESULTS.get(d[4])

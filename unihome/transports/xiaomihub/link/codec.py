@@ -16,8 +16,8 @@ import struct
 from typing import Any
 
 VERSION = 1
-MAX_FRAME = 1 << 20          # 1 MiB, body + header
-MAX_ITEMS = 65536            # per list/map
+MAX_FRAME = 4 << 20          # 4 MiB, body + header
+MAX_ITEMS = 262144           # per list/map
 MAX_DEPTH = 16
 
 # value tags
@@ -378,6 +378,8 @@ class FrameDecoder:
         del mv
         if off:
             del buf[:off]
+        if not buf and (end > 65536 or buf.__sizeof__() > 65536):
+            self._buf = bytearray()
         return out
 
 

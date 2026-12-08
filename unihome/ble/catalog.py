@@ -21,11 +21,12 @@ from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
+from unihome.core.codes import LOCK_ACTIONS
 from unihome.core.entities import EntityDesc, EventRef, Platform, PropRef
 from unihome.transports.gateway_root.converters import catalog as _cat
 from unihome.transports.gateway_root.converters import semantics as _sem
 
-from .objects import EVENTS, PROPS, Reading
+from .objects import DOOR_ALERTS, EVENTS, PROPS, Reading
 
 # catalog attribute -> virtual spec key (see objects.PROPS)
 ATTR_KEYS: dict[str, str] = {
@@ -54,14 +55,22 @@ ATTR_KEYS: dict[str, str] = {
     "co2": "co2",
     "occupancy_close_range": "occupancy_close_range",
     "door_left_open": "door_left_open",
+    "tamper": "tamper",
+    "door_stuck": "door_stuck",
+    "knock": "knock",
+    "lock_action": "lock_action",
+    "lock_method": "lock_method",
+    "lock_key_id": "lock_key_id",
 }
 # upstream convention is "on = unlocked"; the virtual spec says "locked"
 INVERTED = {"lock"}
 BINARY_KEYS = {"moisture_leak", "smoke", "gas", "bright", "door_open", "locked", "motion",
-               "switch", "sleep", "armed", "occupancy_close_range", "door_left_open"}
+               "switch", "sleep", "armed", "occupancy_close_range", "door_left_open",
+               "tamper", "door_stuck", "knock"}
 BINARY_CLASS = {"moisture_leak": "moisture", "smoke": "smoke", "gas": "gas", "bright": "light",
                 "door_open": "door", "locked": "lock", "motion": "motion", "switch": "power",
-                "sleep": None, "occupancy_close_range": "occupancy", "door_left_open": "problem"}
+                "sleep": None, "occupancy_close_range": "occupancy", "door_left_open": "problem",
+                "tamper": "tamper", "door_stuck": "problem", "knock": "vibration"}
 SENSOR_ATTR = {"soil_moisture": "moisture", "consumable": "supply", "no_motion_seconds": "idle_time"}
 
 
@@ -217,8 +226,8 @@ def _virtual_entities(prof: _cat.Profile) -> tuple[list[EntityDesc], set[str]]:
             disabled = (conv.entity or {}).get("enabled") is False
             if key in BINARY_KEYS:
                 dc = BINARY_CLASS.get(key)
-                # HA "lock" on = unlocked, virtual "locked" true = locked
-                inv = key == "locked"
+                # HA "lock" on = unlocked, virtual "locked" true = locked; "door_open" true = open
+                inv = False if key == "door_open" else (key == "locked")
                 out.append(EntityDesc(Platform.BINARY_SENSOR, attr, attr.replace("_", " ").capitalize(),
                                       PROPS[key][0], props={"value": _ref(key)}, device_class=dc,
                                       options={"invert": inv, "xg3": conv.conv}, disabled=disabled))
@@ -298,6 +307,118 @@ def mesh_entities(model: str | int | None, *, default: bool = True) -> list[Enti
         for e in ents:
             e.options.setdefault("group", True)
     return ents
+
+
+def default_ble_lock_entities() -> list[EntityDesc]:
+    """Default virtual HA entity descriptions for MiBeacon BLE door locks."""
+    lock_types = list(dict.fromkeys(LOCK_ACTIONS.values()))
+    alert_types = list(DOOR_ALERTS.values())
+    all_event_types = list(dict.fromkeys([*lock_types, *alert_types]))
+    lock_ref = EventRef(*EVENTS["lock"])
+    alert_ref = EventRef(*EVENTS["door_alert"])
+    return [
+        EntityDesc(
+            Platform.BINARY_SENSOR,
+            "locked",
+            "Lock",
+            PROPS["locked"][0],
+            props={"value": _ref("locked")},
+            device_class="lock",
+            options={"invert": True},
+        ),
+        EntityDesc(
+            Platform.BINARY_SENSOR,
+            "door_open",
+            "Door",
+            PROPS["door_open"][0],
+            props={"value": _ref("door_open")},
+            device_class="door",
+            options={"invert": False},
+        ),
+        EntityDesc(
+            Platform.BINARY_SENSOR,
+            "door_left_open",
+            "Door left open",
+            PROPS["door_left_open"][0],
+            props={"value": _ref("door_left_open")},
+            device_class="problem",
+            options={"invert": False},
+        ),
+        EntityDesc(
+            Platform.BINARY_SENSOR,
+            "door_stuck",
+            "Door stuck",
+            PROPS["door_stuck"][0],
+            props={"value": _ref("door_stuck")},
+            device_class="problem",
+            options={"invert": False},
+        ),
+        EntityDesc(
+            Platform.BINARY_SENSOR,
+            "tamper",
+            "Tamper",
+            PROPS["tamper"][0],
+            props={"value": _ref("tamper")},
+            device_class="tamper",
+            options={"invert": False},
+        ),
+        EntityDesc(
+            Platform.BINARY_SENSOR,
+            "knock",
+            "Knock",
+            PROPS["knock"][0],
+            props={"value": _ref("knock")},
+            device_class="vibration",
+            options={"invert": False},
+        ),
+        EntityDesc(
+            Platform.SENSOR,
+            "battery",
+            "Battery",
+            PROPS["battery"][0],
+            props={"value": _ref("battery")},
+            device_class="battery",
+            unit="%",
+            options={"state_class": "measurement"},
+        ),
+        EntityDesc(
+            Platform.SENSOR,
+            "lock_action",
+            "Lock action",
+            PROPS["lock_action"][0],
+            props={"value": _ref("lock_action")},
+        ),
+        EntityDesc(
+            Platform.SENSOR,
+            "lock_method",
+            "Lock method",
+            PROPS["lock_method"][0],
+            props={"value": _ref("lock_method")},
+        ),
+        EntityDesc(
+            Platform.SENSOR,
+            "lock_key_id",
+            "Lock key id",
+            PROPS["lock_key_id"][0],
+            props={"value": _ref("lock_key_id")},
+        ),
+        EntityDesc(
+            Platform.EVENT,
+            "action",
+            "Action",
+            lock_ref.siid,
+            events={"event": lock_ref, "door_alert": alert_ref},
+            options={
+                "event_types": all_event_types,
+                "event_map": {
+                    f"{lock_ref.siid}.{lock_ref.eiid}": lock_types,
+                    f"{alert_ref.siid}.{alert_ref.eiid}": alert_types,
+                },
+                "event_type": all_event_types[0],
+                "type_arg": 1,
+            },
+        ),
+    ]
 
 
 def entities_for(model: str | int | None, protocol: str = "") -> list[EntityDesc]:

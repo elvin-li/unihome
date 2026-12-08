@@ -523,19 +523,24 @@ async def _handle_esphome_proxy_or_mesh(
                     key_count = int(res.get("count") or 0)
             except Exception as err:
                 _LOG.debug("cloud mesh key sync skipped: %s", err)
-        target = pool or mesh_tr
-        fn = (
-            getattr(target, "sync_keys", None)
-            or getattr(target, "async_sync_keys", None)
-            or getattr(target, "refresh_keys", None)
-        )
+        targets: list[Any] = []
+        if mesh_tr is not None:
+            targets.append(mesh_tr)
+        if pool is not None and pool is not mesh_tr:
+            targets.append(pool)
         pool_synced = False
-        if callable(fn):
-            try:
-                await maybe_await(fn())
-                pool_synced = True
-            except Exception as err:
-                _LOG.debug("mesh_pool sync_keys skipped: %s", err)
+        for target in targets:
+            fn = (
+                getattr(target, "sync_keys", None)
+                or getattr(target, "async_sync_keys", None)
+                or getattr(target, "refresh_keys", None)
+            )
+            if callable(fn):
+                try:
+                    await maybe_await(fn())
+                    pool_synced = True
+                except Exception as err:
+                    _LOG.debug("mesh_sync_keys %s skipped: %s", type(target).__name__, err)
         connection.send_result(
             msg["id"],
             {

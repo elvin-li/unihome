@@ -162,6 +162,34 @@ def parse_header(data: bytes | bytearray | memoryview) -> TuyaHeader:
     return TuyaHeader(prefix=prefix, seqno=seqno, cmd=cmd, length=length, total_length=total_length)
 
 
+def resync_buffer(buf: bytearray) -> bool:
+    """Discard stray or corrupt leading bytes up to the next 0x000055AA or 0x00006699 magic.
+
+    Returns True when a candidate magic sits at offset 0 of *buf*, False when more bytes
+    are needed (preserving up to 3 trailing bytes across split TCP chunk boundaries).
+    """
+    if not buf:
+        return False
+    search_from = 1 if buf[:4] in (PREFIX_55AA_BYTES, PREFIX_6699_BYTES) else 0
+    i55 = buf.find(PREFIX_55AA_BYTES, search_from)
+    i66 = buf.find(PREFIX_6699_BYTES, search_from)
+    if i55 < 0:
+        idx = i66
+    elif i66 < 0:
+        idx = i55
+    else:
+        idx = min(i55, i66)
+    if idx >= 0:
+        if idx > 0:
+            del buf[:idx]
+        return True
+    if len(buf) > 3:
+        del buf[:-3]
+    elif search_from:
+        del buf[:1]
+    return False
+
+
 def pack_frame(
     seqno: int,
     cmd: int,

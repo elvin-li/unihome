@@ -659,7 +659,13 @@ class Stack:
         if kind is TransportKind.ESPHOME_MESH:
             topts = o["transports"].get(kind, {}).get("options", {})
             proxies = [p for p in (topts.get("proxies") or ()) if isinstance(p, Mapping) and p.get("host")]
-            if proxies or (topts.get("net_key") and topts.get("app_key")):
+            has_cloud_keys = False
+            if p.tokens is not None:
+                mesh_fn = getattr(p.tokens, "ble_mesh_keys", None)
+                if callable(mesh_fn):
+                    with contextlib.suppress(Exception):
+                        has_cloud_keys = bool(mesh_fn())
+            if (proxies and has_cloud_keys) or (topts.get("net_key") and topts.get("app_key")):
                 extra_mesh: dict[str, Any] = {"proxies": proxies}
                 if self.ble is not None:
                     extra_mesh["adapter"] = self.ble

@@ -308,6 +308,24 @@ HAIER_PROFILES: dict[str, HaierProfile] = {
     LHPA200_PROFILE.model: LHPA200_PROFILE,
 }
 _FALLBACK_PROFILES: dict[str, HaierProfile] = {}
+_BY_CLOUD_CACHE: dict[int, tuple[HaierProfile, dict[str, tuple[HaierAttrSpec, ...]]]] = {}
+
+
+def cloud_attr_index(profile: HaierProfile) -> dict[str, tuple[HaierAttrSpec, ...]]:
+    """Return cached ``cloud_key -> tuple[HaierAttrSpec, ...]`` index for *profile*."""
+    pid = id(profile)
+    cached = _BY_CLOUD_CACHE.get(pid)
+    if cached is not None and cached[0] is profile:
+        return cached[1]
+    grouped: dict[str, list[HaierAttrSpec]] = {}
+    for attr in profile.attrs:
+        if attr.cloud_key:
+            grouped.setdefault(attr.cloud_key, []).append(attr)
+    index = {k: tuple(v) for k, v in grouped.items()}
+    if len(_BY_CLOUD_CACHE) > 256:
+        _BY_CLOUD_CACHE.clear()
+    _BY_CLOUD_CACHE[pid] = (profile, index)
+    return index
 
 _MODEL_WASHER_RE = re.compile(
     r"(?:^|[\s_-])(?:xqg|xqb|eg\d|eb\d|hd\d|hb\d|hbd|g100|b100|c1\s*hd|c1\s*hb|c8\b|c9\b|mate)"
@@ -893,8 +911,10 @@ _MIOT_PROP_MAP: dict[str, tuple[str, str]] = {
     "swing": ("vertical-swing", "00000032"),
     "vertical_swing": ("vertical-swing", "00000032"),
     "wind_direction_vertical": ("vertical-swing", "00000032"),
+    "wind_direction_vertical_l": ("vertical-swing", "00000032"),
     "horizontal_swing": ("horizontal-swing", "00000033"),
     "wind_direction_horizontal": ("horizontal-swing", "00000033"),
+    "wind_direction_horizontal_l": ("horizontal-swing", "00000033"),
     "oscillating": ("oscillating", "00000034"),
     "target_position": ("target-position", "00000041"),
     "open_degree": ("target-position", "00000041"),

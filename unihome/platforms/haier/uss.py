@@ -790,16 +790,29 @@ async def _read_uss_until(
 ) -> UssMessage:
     deadline = time.monotonic() + max(0.1, float(timeout))
     while True:
-        while buf:
+        if buf:
+            pos = 0
+            mv = memoryview(buf)
             try:
-                msg, consumed = decode_uss(buf)
-            except HaierProtocolError as err:
-                if "incomplete" in str(err):
-                    break
-                raise
-            del buf[:consumed]
-            if msg.info_type == expect_type:
-                return msg
+                while pos < len(mv):
+                    sub = mv[pos:]
+                    try:
+                        msg, consumed = decode_uss(sub)
+                    except HaierProtocolError as err:
+                        if "incomplete" in str(err):
+                            break
+                        raise
+                    finally:
+                        sub.release()
+                    pos += consumed
+                    if msg.info_type == expect_type:
+                        return msg
+            finally:
+                mv.release()
+                if pos:
+                    del buf[:pos]
+                    if not buf and buf.__sizeof__() > 16384:
+                        buf[:] = b""
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise TimeoutError(f"timed out waiting for uSS info_type={expect_type}")
@@ -875,30 +888,43 @@ async def _uss_session(
             passive_wait_until = min(deadline, time.monotonic() + 0.5)
 
             while True:
-                while buf:
+                if buf:
+                    pos = 0
+                    mv = memoryview(buf)
                     try:
-                        msg, consumed = decode_uss(buf)
-                    except HaierProtocolError as err:
-                        if "incomplete" in str(err):
-                            break
-                        raise
-                    del buf[:consumed]
-                    if len(msg.payload) < 48:
-                        continue
-                    _, body = biz_decrypt(msg.payload, local_key)
-                    parts = _epp_frame_parts(body)
-                    if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
-                        refused = True
-                        continue
-                    decoded = _decode_status_for_target(
-                        body, model=model, category=category, _parts=parts
-                    )
-                    if decoded is not None:
-                        ft = parts[0] if parts is not None else 0
-                        if ft == 0x02 or (ft != 0x06 and cached_attrs is not None):
-                            live_attrs = decoded
-                        elif cached_attrs is None:
-                            cached_attrs = decoded
+                        while pos < len(mv):
+                            sub = mv[pos:]
+                            try:
+                                msg, consumed = decode_uss(sub)
+                            except HaierProtocolError as err:
+                                if "incomplete" in str(err):
+                                    break
+                                raise
+                            finally:
+                                sub.release()
+                            pos += consumed
+                            if len(msg.payload) < 48:
+                                continue
+                            _, body = biz_decrypt(msg.payload, local_key)
+                            parts = _epp_frame_parts(body)
+                            if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
+                                refused = True
+                                continue
+                            decoded = _decode_status_for_target(
+                                body, model=model, category=category, _parts=parts
+                            )
+                            if decoded is not None:
+                                ft = parts[0] if parts is not None else 0
+                                if ft == 0x02 or (ft != 0x06 and cached_attrs is not None):
+                                    live_attrs = decoded
+                                elif cached_attrs is None:
+                                    cached_attrs = decoded
+                    finally:
+                        mv.release()
+                        if pos:
+                            del buf[:pos]
+                            if not buf and buf.__sizeof__() > 16384:
+                                buf = bytearray()
 
                 if live_attrs is not None or (not auto_queried and cached_attrs is not None):
                     break
@@ -1303,43 +1329,56 @@ class HaierUssSession:
 
     async def _read_loop(self, reader: asyncio.StreamReader, buf: bytearray, initial_ev: asyncio.Event) -> None:
         while not self._stopped:
-            while buf:
+            if buf:
+                pos = 0
+                mv = memoryview(buf)
                 try:
-                    msg, consumed = decode_uss(buf)
-                except HaierProtocolError as err:
-                    if "incomplete" in str(err):
-                        break
-                    raise
-                del buf[:consumed]
-                self._last_rx_at = self._clock()
-                if msg.info_type == INFO_HEARTBEAT_RESP:
-                    if self._hb_fut is not None and not self._hb_fut.done():
-                        self._hb_fut.set_result(self._last_rx_at)
-                    continue
-                if msg.info_type != INFO_BIZ or len(msg.payload) < 48:
-                    continue
-                _, body = biz_decrypt(msg.payload, self.local_key)
-                self._notify_biz_waiters()
-                parts = _epp_frame_parts(body)
-                if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
-                    if self._cmd_fut is not None and not self._cmd_fut.done():
-                        self._cmd_fut.set_exception(
-                            HaierProtocolError("haier appliance refused outbound command")
+                    while pos < len(mv):
+                        sub = mv[pos:]
+                        try:
+                            msg, consumed = decode_uss(sub)
+                        except HaierProtocolError as err:
+                            if "incomplete" in str(err):
+                                break
+                            raise
+                        finally:
+                            sub.release()
+                        pos += consumed
+                        self._last_rx_at = self._clock()
+                        if msg.info_type == INFO_HEARTBEAT_RESP:
+                            if self._hb_fut is not None and not self._hb_fut.done():
+                                self._hb_fut.set_result(self._last_rx_at)
+                            continue
+                        if msg.info_type != INFO_BIZ or len(msg.payload) < 48:
+                            continue
+                        _, body = biz_decrypt(msg.payload, self.local_key)
+                        self._notify_biz_waiters()
+                        parts = _epp_frame_parts(body)
+                        if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
+                            if self._cmd_fut is not None and not self._cmd_fut.done():
+                                self._cmd_fut.set_exception(
+                                    HaierProtocolError("haier appliance refused outbound command")
+                                )
+                            continue
+                        decoded = _decode_status_for_target(
+                            body, model=self.model, category=self.category, _parts=parts
                         )
-                    continue
-                decoded = _decode_status_for_target(
-                    body, model=self.model, category=self.category, _parts=parts
-                )
-                if decoded is not None:
-                    ft = parts[0] if parts is not None else 0
-                    self._attrs.update(decoded)
-                    self._ready_ev.set()
-                    initial_ev.set()
-                    if self._on_status is not None:
-                        with contextlib.suppress(Exception):
-                            self._on_status(dict(decoded), ft)
-                    if self._cmd_fut is not None and not self._cmd_fut.done() and (ft == 0x02 or ft != 0x06):
-                        self._cmd_fut.set_result(dict(decoded))
+                        if decoded is not None:
+                            ft = parts[0] if parts is not None else 0
+                            self._attrs.update(decoded)
+                            self._ready_ev.set()
+                            initial_ev.set()
+                            if self._on_status is not None:
+                                with contextlib.suppress(Exception):
+                                    self._on_status(dict(decoded), ft)
+                            if self._cmd_fut is not None and not self._cmd_fut.done() and (ft == 0x02 or ft != 0x06):
+                                self._cmd_fut.set_result(dict(decoded))
+                finally:
+                    mv.release()
+                    if pos:
+                        del buf[:pos]
+                        if not buf and buf.__sizeof__() > 16384:
+                            buf = bytearray()
 
             chunk = await reader.read(4096)
             if not chunk:
@@ -1644,32 +1683,40 @@ async def fetch_china_local_key(
 
         deadline = time.monotonic() + max(0.5, float(timeout))
         while True:
-            while len(buf) >= 2:
-                hdr_byte = buf[0]
-                pkt_type = hdr_byte >> 4
-                mult, rem_len, idx = 1, 0, 1
-                complete = False
-                while idx < len(buf):
-                    b = buf[idx]
-                    rem_len += (b & 0x7F) * mult
-                    mult *= 128
-                    idx += 1
-                    if not (b & 0x80):
-                        complete = True
-                        break
-                if not complete or idx + rem_len > len(buf):
-                    break
-                pkt = bytes(buf[idx : idx + rem_len])
-                del buf[: idx + rem_len]
-                if pkt_type == 3 and len(pkt) >= 2:
-                    tlen = _U16_BE.unpack_from(pkt, 0)[0]
-                    qos = (hdr_byte >> 1) & 3
-                    payload = pkt[2 + tlen + (2 if qos > 0 else 0) :]
-                    key, vers, err_no = parse_localkey_response(payload)
-                    if key:
-                        return key, vers
-                    if err_no not in (None, 0):
-                        raise HaierProtocolError(f"gateway devLocalkey refused (errNo={err_no})")
+            if len(buf) >= 2:
+                pos = 0
+                try:
+                    while len(buf) - pos >= 2:
+                        hdr_byte = buf[pos]
+                        pkt_type = hdr_byte >> 4
+                        mult, rem_len, idx = 1, 0, pos + 1
+                        complete = False
+                        while idx < len(buf):
+                            b = buf[idx]
+                            rem_len += (b & 0x7F) * mult
+                            mult *= 128
+                            idx += 1
+                            if not (b & 0x80):
+                                complete = True
+                                break
+                        if not complete or idx + rem_len > len(buf):
+                            break
+                        pkt = bytes(buf[idx : idx + rem_len])
+                        pos = idx + rem_len
+                        if pkt_type == 3 and len(pkt) >= 2:
+                            tlen = _U16_BE.unpack_from(pkt, 0)[0]
+                            qos = (hdr_byte >> 1) & 3
+                            payload = pkt[2 + tlen + (2 if qos > 0 else 0) :]
+                            key, vers, err_no = parse_localkey_response(payload)
+                            if key:
+                                return key, vers
+                            if err_no not in (None, 0):
+                                raise HaierProtocolError(f"gateway devLocalkey refused (errNo={err_no})")
+                finally:
+                    if pos:
+                        del buf[:pos]
+                        if not buf and buf.__sizeof__() > 16384:
+                            buf = bytearray()
 
             rem = deadline - time.monotonic()
             if rem <= 0:

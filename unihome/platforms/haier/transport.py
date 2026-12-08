@@ -20,6 +20,7 @@ from .cloud import HaierCloudWsSession
 from .profiles import (
     HaierAttrSpec,
     HaierProfile,
+    cloud_attr_index,
     decode_cloud_value,
     encode_cloud_value,
     is_lhpa200_digital_model,
@@ -368,22 +369,40 @@ class HaierLanClient:
         deadline = time.monotonic() + max(0.05, float(self.cfg.timeout))
         while True:
             if self._recv_buf:
+                pos = 0
+                clear_buf = False
+                mv = memoryview(self._recv_buf)
                 try:
-                    frame, consumed = unpack_frame(self._recv_buf, aes_key=self._aes_key)
-                except HaierProtocolError as err:
-                    if "incomplete" not in str(err) and "truncated" not in str(err):
+                    while pos < len(mv):
+                        sub = mv[pos:]
+                        try:
+                            frame, consumed = unpack_frame(sub, aes_key=self._aes_key)
+                        except HaierProtocolError as err:
+                            if "incomplete" in str(err) or "truncated" in str(err):
+                                break
+                            clear_buf = True
+                            raise TransportError(str(err)) from err
+                        finally:
+                            sub.release()
+                        pos += consumed
+                        if frame.msg_type != expect:
+                            clear_buf = True
+                            raise TransportError(f"unexpected haier reply type 0x{frame.msg_type:02x}")
+                        if frame.seq not in (0, seq):
+                            continue
+                        try:
+                            return decode_json_payload(frame)
+                        except HaierProtocolError as err:
+                            clear_buf = True
+                            raise TransportError(str(err)) from err
+                finally:
+                    mv.release()
+                    if clear_buf:
                         self._recv_buf.clear()
-                        raise TransportError(str(err)) from err
-                else:
-                    del self._recv_buf[:consumed]
-                    if frame.msg_type != expect:
-                        raise TransportError(f"unexpected haier reply type 0x{frame.msg_type:02x}")
-                    if frame.seq not in (0, seq):
-                        continue
-                    try:
-                        return decode_json_payload(frame)
-                    except HaierProtocolError as err:
-                        raise TransportError(str(err)) from err
+                    elif pos:
+                        del self._recv_buf[:pos]
+                        if not self._recv_buf and self._recv_buf.__sizeof__() > 16384:
+                            self._recv_buf = bytearray()
             rem = deadline - time.monotonic()
             if rem <= 0:
                 raise TimeoutError("haier response timed out")
@@ -828,10 +847,7 @@ class HaierLanTransport(Transport):
         lan_up = dev.session is not None and dev.session.connected
         prof = self._profile_for_dev(dev)
         is_lhpa200 = prof.model == "LHPA200-1.0HU1"
-        by_cloud: dict[str, list[HaierAttrSpec]] = {}
-        for a in prof.attrs:
-            if a.cloud_key:
-                by_cloud.setdefault(a.cloud_key, []).append(a)
+        by_cloud = cloud_attr_index(prof)
         mapped: dict[str, Any] = {}
         for ckey, raw_val in raw_attrs.items():
             specs = by_cloud.get(ckey)
@@ -1110,11 +1126,13 @@ class HaierLanTransport(Transport):
     ) -> PropValue:
         if not spec.cloud_key or self._cloud_ws is None or not self._cloud_ws.connected:
             raise TransportError("haier cloud session not connected for digital-model control")
+        delay_s = 0
         if spec.cloud_key == "heatingMode" and (
             dev.attrs.get("on_off_status") is False or dev.attrs.get("power") is False
         ):
             on_ok = await self._cloud_ws.send_command(cloud_id, {"onOffStatus": True})
             if on_ok:
+                delay_s = 3
                 prof_attrs = self._profile_for_dev(dev).attrs
                 for idx, attr_spec in enumerate(prof_attrs, 1):
                     if attr_spec.key in ("on_off_status", "power"):
@@ -1128,9 +1146,37 @@ class HaierLanTransport(Transport):
                                 source=self.kind,
                             ),
                         )
-        ok = await self._cloud_ws.send_command(
-            cloud_id, {spec.cloud_key: encode_cloud_value(spec, norm_val)}
-        )
+        cmd_args: dict[str, Any] = {spec.cloud_key: encode_cloud_value(spec, norm_val)}
+        mirrored_spec: HaierAttrSpec | None = None
+        mirror_ckey = {
+            "windSpeedL": "windSpeedR",
+            "windDirectionVerticalL": "windDirectionVerticalR",
+            "windDirectionHorizontalL": "windDirectionHorizontalR",
+        }.get(spec.cloud_key)
+        mirror_key = {
+            "wind_speed_l": "wind_speed_r",
+            "wind_direction_vertical_l": "wind_direction_vertical_r",
+            "wind_direction_horizontal_l": "wind_direction_horizontal_r",
+        }.get(spec.key)
+        if mirror_ckey or mirror_key:
+            prof = self._profile_for_dev(dev)
+            by_cloud = cloud_attr_index(prof)
+            if mirror_ckey and mirror_ckey in by_cloud:
+                mirrored_spec = by_cloud[mirror_ckey][0]
+            elif mirror_key:
+                mirrored_spec = next(
+                    (a for a in prof.attrs if a.key == mirror_key and a.cloud_key),
+                    None,
+                )
+            if mirrored_spec is not None and mirrored_spec.writable and mirrored_spec.cloud_key:
+                cmd_args[mirrored_spec.cloud_key] = encode_cloud_value(mirrored_spec, norm_val)
+        if delay_s > 0 and (
+            isinstance(self._cloud_ws, HaierCloudWsSession)
+            or "delay_seconds" in inspect.signature(self._cloud_ws.send_command).parameters
+        ):
+            ok = await self._cloud_ws.send_command(cloud_id, cmd_args, delay_seconds=delay_s)
+        else:
+            ok = await self._cloud_ws.send_command(cloud_id, cmd_args)
         if not ok:
             raise TransportError("haier cloud command failed")
         dev.attrs[spec.key] = norm_val
@@ -1138,6 +1184,9 @@ class HaierLanTransport(Transport):
         if publish:
             self.bus.publish(PROP, pv)
         self._sync_paired_attrs(dev, spec.key, norm_val, publish=True)
+        if mirrored_spec is not None and mirrored_spec.cloud_key in cmd_args:
+            dev.attrs[mirrored_spec.key] = norm_val
+            self._publish_attr(dev, mirrored_spec.key, norm_val)
         return pv
 
     async def set_props(self, values: Iterable[PropValue | tuple[PropKey, Any]]) -> list[PropValue]:

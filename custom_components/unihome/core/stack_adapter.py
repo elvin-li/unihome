@@ -138,6 +138,31 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
     if options.get("central_client_id"):
         cm = transports.setdefault("central_mips", {"enabled": None})
         cm.setdefault("options", {}).setdefault("client_id", str(options["central_client_id"]))
+    esp_opt = options.get("esphome")
+    if isinstance(esp_opt, Mapping) and bool(esp_opt.get("enabled", True)):
+        mesh_tr = transports.get("esphome_mesh")
+        mesh_opts = dict(mesh_tr.get("options") or {}) if isinstance(mesh_tr, Mapping) else {}
+        if not mesh_opts.get("proxies"):
+            raw_proxies = esp_opt.get("proxies") or esp_opt.get("nodes") or ()
+            proxies_out: list[dict[str, Any]] = []
+            for p in raw_proxies:
+                if not isinstance(p, Mapping) or p.get("enabled") is False or bool(p.get("official_active")):
+                    continue
+                host = str(p.get("host") or "").strip()
+                if not host:
+                    continue
+                row_p: dict[str, Any] = {"host": host, "port": int(p.get("port") or 6053)}
+                pid = str(p.get("proxy_id") or p.get("node_id") or p.get("name") or "").strip()
+                if pid:
+                    row_p["proxy_id"] = pid
+                    row_p["name"] = str(p.get("name") or pid)
+                if p.get("noise_psk"):
+                    row_p["noise_psk"] = str(p["noise_psk"])
+                proxies_out.append(row_p)
+            if proxies_out:
+                mesh_tr = transports.setdefault("esphome_mesh", {"enabled": None})
+                mesh_opts["proxies"] = proxies_out
+                mesh_tr["options"] = mesh_opts
     xh = options.get("xiaomihub") or {}
     gateways = [dict(g) for g in options.get("gateways") or () if isinstance(g, Mapping) and g.get("host")]
     raw_pins = options.get("central_pins")
@@ -233,49 +258,64 @@ class DiscoveredCentralHubs:
             for entry in zc.cache.async_entries_with_name(stype):
                 if isinstance(entry, DNSPointer) and entry.alias not in names:
                     names.append(entry.alias)
-            if not names:
+            from unihome.transports.central_mips.mdns import decode_profile
+
+            async def _resolve_records(target_names: list[str], *, force_request: bool = False) -> tuple[list[Any], set[str]]:
+                recs: list[Any] = []
+                sb: set[str] = set()
+                for name in target_names:
+                    info = AsyncServiceInfo(stype, name)
+                    if force_request or not info.load_from_cache(zc):
+                        await info.async_request(zc, 1500)
+                    props = info.properties or {}
+                    raw_prof = props.get(b"profile") or props.get("profile")
+                    addrs = [socket.inet_ntoa(a) for a in (info.addresses or ()) if len(a) == 4]
+                    if raw_prof is not None:
+                        prof_s = raw_prof.decode("utf-8", "ignore") if isinstance(raw_prof, (bytes, bytearray)) else str(raw_prof)
+                        prof = decode_profile(prof_s)
+                        if prof is not None and not prof.usable:
+                            for ip in addrs:
+                                if not ip.startswith("127."):
+                                    sb.add(ip)
+                            continue
+                    port = int(info.port or 8883)
+                    for ip in addrs:
+                        if ip.startswith("127."):
+                            continue
+                        label = name.removesuffix(f".{stype}").removesuffix(f".{service_type}")
+                        recs.append(ServiceRecord(name=label or ip, host=ip, port=port))
+                        break
+                return recs, sb
+
+            async def _browse_names(existing: list[str]) -> list[str]:
                 found_ev = asyncio.Event()
+                discovered: list[str] = list(existing)
 
                 def _on_state(_zc: Any, _stype: str, name: str, state_change: Any) -> None:
-                    if state_change is ServiceStateChange.Added and name not in names:
-                        names.append(name)
+                    if state_change in (ServiceStateChange.Added, ServiceStateChange.Updated):
+                        if name not in discovered:
+                            discovered.append(name)
                         found_ev.set()
 
                 browser = AsyncServiceBrowser(zc, [stype], handlers=[_on_state])
                 try:
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(found_ev.wait(), min(max(timeout, 0.3), 1.5))
-                        # brief grace window to catch a second hub if present
                         await asyncio.sleep(0.15)
                 finally:
                     await browser.async_cancel()
-            from unihome.transports.central_mips.mdns import decode_profile
+                return discovered
 
-            records: list[Any] = []
-            standby: set[str] = set()
-            for name in names:
-                info = AsyncServiceInfo(stype, name)
-                if not info.load_from_cache(zc):
-                    await info.async_request(zc, 1000)
-                props = info.properties or {}
-                raw_prof = props.get(b"profile") or props.get("profile")
-                addrs = [socket.inet_ntoa(a) for a in (info.addresses or ()) if len(a) == 4]
-                if raw_prof is not None:
-                    prof_s = raw_prof.decode("utf-8", "ignore") if isinstance(raw_prof, (bytes, bytearray)) else str(raw_prof)
-                    prof = decode_profile(prof_s)
-                    if prof is not None and not prof.usable:
-                        for ip in addrs:
-                            if not ip.startswith("127."):
-                                standby.add(ip)
-                        # Skip standby hubs during initial discovery; reconnect re-browses Zeroconf on promotion.
-                        continue
-                port = int(info.port or 8883)
-                for ip in addrs:
-                    if ip.startswith("127."):
-                        continue
-                    label = name.removesuffix(f".{stype}").removesuffix(f".{service_type}")
-                    records.append(ServiceRecord(name=label or ip, host=ip, port=port))
-                    break
+            had_cached = bool(names)
+            if not names:
+                names = await _browse_names(names)
+            records, standby = await _resolve_records(names, force_request=False)
+            if not records and had_cached:
+                # Cached names produced no usable primary hubs (e.g. standby promotion); force-refresh & browse.
+                records, standby = await _resolve_records(names, force_request=True)
+                if not records:
+                    names = await _browse_names(names)
+                    records, standby = await _resolve_records(names, force_request=True)
             self._standby_hosts = standby
             return records
         except Exception as exc:

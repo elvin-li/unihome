@@ -77,6 +77,7 @@ def _clean_sensor_float(v: Any, prec: int | None, dc: str | None) -> Any:
 
 
 class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
+    _unrecorded_attributes = frozenset({"full_value"})
     _restored: Any = None
     _enum: bool = False
     _ratio: float | None = None
@@ -211,6 +212,8 @@ class UniHomeBinaryText(UniHomeEntity, SensorEntity):
 
 class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
     """Diagnostic: why this device has no spec, with what a bug report needs."""
+
+    _unrecorded_attributes = frozenset({"model", "urn", "reason", "hint"})
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)

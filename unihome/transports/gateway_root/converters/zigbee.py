@@ -54,7 +54,10 @@ def _decode_single_report(did: str, data: dict, *, res_map: ResMap | None = None
             code = int(item.get("code", 0))
         except _BAD_INT:
             continue
-        out.append(PropValue(key=key, value=item.get("value"), code=code,
+        val = item.get("value")
+        if isinstance(val, str):
+            val = val.rstrip("\x00\x08")
+        out.append(PropValue(key=key, value=val, code=code,
                              source=TransportKind.GATEWAY_ROOT))
 
     if res_map:
@@ -66,9 +69,12 @@ def _decode_single_report(did: str, data: dict, *, res_map: ResMap | None = None
                     _LOG.debug("zigbee: unmapped res_name %r on %s", res_name, did)
                     continue
                 siid, piid = mapped
+                val = item.get("value")
+                if isinstance(val, str):
+                    val = val.rstrip("\x00\x08")
                 out.append(
                     PropValue(key=PropKey(did=did, siid=siid, piid=piid),
-                              value=item.get("value"), source=TransportKind.GATEWAY_ROOT)
+                              value=val, source=TransportKind.GATEWAY_ROOT)
                 )
     elif model:
         prof = _catalog.profile(model)
@@ -127,11 +133,17 @@ def _lumi_props(did: str, prof: _catalog.Profile, items: list[dict]) -> list[Pro
         for conv in _lumi_convs(prof, res_name):
             if _sem.is_action(conv):
                 continue
-            attrs = _sem.decode(conv, item.get("value"))
+            raw_val = item.get("value")
+            if isinstance(raw_val, str):
+                raw_val = raw_val.rstrip("\x00\x08")
+            attrs = _sem.decode(conv, raw_val)
             if conv.attr not in attrs:
                 continue
+            val = attrs[conv.attr]
+            if isinstance(val, str):
+                val = val.rstrip("\x00\x08")
             out.append(PropValue(key=PropKey(did=did, siid=key[0], piid=key[1]),
-                                 value=attrs[conv.attr], source=TransportKind.GATEWAY_ROOT))
+                                 value=val, source=TransportKind.GATEWAY_ROOT))
             matched = True
         if not matched:
             _LOG.debug("zigbee: no catalog converter for %r on %s", res_name, did)
@@ -449,6 +461,10 @@ _BAD_INT = (KeyError, TypeError, ValueError, OverflowError)
 
 
 def _as_dict(payload: bytes | str | dict) -> dict:
+    if isinstance(payload, (bytes, bytearray)):
+        payload = payload.rstrip(b"\x00\x08")
+    elif isinstance(payload, str):
+        payload = payload.rstrip("\x00\x08")
     return loads_object(payload, {})
 
 

@@ -189,6 +189,8 @@ class MideaLanClient:
         self._writer = None
         self._local_key = None
         self._rx_buf.clear()
+        if self._rx_buf.__sizeof__() > 16384:
+            self._rx_buf = bytearray()
         await safe_close_writer(writer)
 
     async def _read_packet_bytes(self) -> bytes:
@@ -201,6 +203,8 @@ class MideaLanClient:
                 raise ConnectionError(f"Midea peer {self.host}:{self.port} closed connection")
             self._rx_buf.extend(chunk)
             pkt = extractor(self._rx_buf)
+        if not self._rx_buf and self._rx_buf.__sizeof__() > 16384:
+            self._rx_buf = bytearray()
         return pkt
 
     async def authenticate(self) -> None:
@@ -255,6 +259,8 @@ class MideaLanClient:
                 extractor = S.extract_v3_packet if self.version == 3 else S.extract_v2_packet
                 while (extra := extractor(self._rx_buf)) is not None:
                     responses.append(self._decode_wire_packet(extra))
+                if not self._rx_buf and self._rx_buf.__sizeof__() > 16384:
+                    self._rx_buf = bytearray()
                 return responses
             except (TimeoutError, ConnectionError, OSError, S.MideaProtocolError):
                 await self.close()

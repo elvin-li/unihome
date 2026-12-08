@@ -10,10 +10,12 @@
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import logging
 import re
+import struct
 import sys
 import time
 from collections.abc import Callable
@@ -31,30 +33,158 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 _EID_KEY = re.compile(r"^eid_([0-9a-fA-F]{4})$")
+_XHUB_BIN_HDR = struct.Struct("<BBbH")
+_SEEN_DEVICES_MAX = 256
+_CB_FILTER_UUID_STRS = ("FE95", "FCD2", "181C", "181E", "1828")
+MESH_PROXY_UUID128 = "00001828-0000-1000-8000-00805f9b34fb"
+MESH_PROV_UUID128 = "00001827-0000-1000-8000-00805f9b34fb"
+_RELEVANT_UUID16 = frozenset({0xFE95, 0xFCD2, 0x181C, 0x181E, 0x1828, 0x1827})
+_RELEVANT_UUID16_HEX = frozenset({"fe95", "fcd2", "181c", "181e", "1828", "1827"})
 
 
 class SourceUnavailable(RuntimeError):
     """The optional dependency for this source is not installed."""
 
 
-_CB_ARP_CHECKED = False
 _CB_ARP_FN: Any = None
+_CB_UUIDS: tuple[Any, ...] | None = None
 
 
 def _macos_autorelease_pool() -> Any:
     """Return ``objc.autorelease_pool`` on macOS to release CoreBluetooth Cocoa objects promptly."""
-    global _CB_ARP_CHECKED, _CB_ARP_FN
+    global _CB_ARP_FN
     if sys.platform != "darwin":
         return None
-    if not _CB_ARP_CHECKED:
-        _CB_ARP_CHECKED = True
-        try:
-            import objc  # type: ignore[import-not-found]
+    mod = sys.modules.get("objc")
+    if mod is not None:
+        return getattr(mod, "autorelease_pool", None)
+    if _CB_ARP_FN is not None:
+        return _CB_ARP_FN
+    try:
+        import objc  # type: ignore[import-not-found]
 
-            _CB_ARP_FN = getattr(objc, "autorelease_pool", None)
-        except Exception:
-            _CB_ARP_FN = None
+        _CB_ARP_FN = getattr(objc, "autorelease_pool", None)
+    except Exception:
+        return None
     return _CB_ARP_FN
+
+
+def _install_macos_autorelease_loop(loop: Any) -> bool:
+    """Wrap ``loop._run_once`` inside ``objc.autorelease_pool()`` on macOS (idempotent)."""
+    arp = _macos_autorelease_pool()
+    run_once = getattr(loop, "_run_once", None)
+    if arp is None or not callable(run_once) or getattr(loop, "_uh_arp_installed", False):
+        return False
+
+    def _wrapped_run_once(_orig: Any = run_once, _pool: Any = arp) -> Any:
+        with _pool():
+            return _orig()
+
+    try:
+        loop._run_once = _wrapped_run_once
+        loop._uh_arp_installed = True
+        return True
+    except (AttributeError, TypeError):
+        return False
+
+
+def _cb_target_uuids() -> tuple[Any, ...] | None:
+    global _CB_UUIDS
+    if sys.platform != "darwin":
+        return None
+    mod = sys.modules.get("CoreBluetooth")
+    if mod is not None:
+        cb_cls = getattr(mod, "CBUUID", None)
+        fn = getattr(cb_cls, "UUIDWithString_", None) if cb_cls is not None else None
+        if callable(fn):
+            try:
+                return tuple(fn(u) for u in _CB_FILTER_UUID_STRS)
+            except Exception:
+                return None
+        return None
+    if _CB_UUIDS is not None:
+        return _CB_UUIDS
+    try:
+        from CoreBluetooth import CBUUID  # type: ignore[import-not-found]
+
+        _CB_UUIDS = tuple(CBUUID.UUIDWithString_(u) for u in _CB_FILTER_UUID_STRS)
+    except Exception:
+        return None
+    return _CB_UUIDS
+
+
+def _install_cb_service_data_filter(scanner: Any) -> None:
+    """Filter CoreBluetooth ads on CBUUIDs inside ``objc.autorelease_pool()`` before Bleak marshaling."""
+    backend = getattr(scanner, "_backend", None)
+    manager = getattr(backend, "_manager", None)
+    cb_map = getattr(manager, "callbacks", None)
+    if not isinstance(cb_map, dict) or not cb_map:
+        return
+    arp = _macos_autorelease_pool()
+    uuids = _cb_target_uuids()
+    for key, orig_cb in list(cb_map.items()):
+        if not callable(orig_cb) or getattr(orig_cb, "_uh_sd_filtered", False):
+            continue
+
+        def _filtered(
+            p: Any,
+            a: Any,
+            r: Any,
+            _orig: Any = orig_cb,
+            _pool: Any = arp,
+            _uuids: tuple[Any, ...] | None = uuids,
+        ) -> Any:
+            ctx = _pool() if callable(_pool) else contextlib.nullcontext()
+            with ctx:
+                obj_for_key = getattr(a, "objectForKey_", None)
+                if obj_for_key is not None:
+                    sd = obj_for_key("kCBAdvDataServiceData")
+                    if not sd:
+                        return None
+                    sd_get = getattr(sd, "objectForKey_", None)
+                    if sd_get is not None and _uuids is not None:
+                        if not any(sd_get(u) is not None for u in _uuids):
+                            return None
+                    return _orig(p, a, r)
+                if isinstance(a, dict):
+                    sd = a.get("kCBAdvDataServiceData")
+                    if not sd:
+                        return None
+                    if isinstance(sd, dict) and not any(
+                        any(t in str(k).upper() for t in _CB_FILTER_UUID_STRS)
+                        for k in sd
+                    ):
+                        return None
+                    return _orig(p, a, r)
+                return _orig(p, a, r)
+
+        _filtered._uh_sd_filtered = True  # type: ignore[attr-defined]
+        cb_map[key] = _filtered
+
+
+def _trim_seen_devices(scanner: Any) -> int:
+    """Clear Bleak's ``_backend.seen_devices`` when it grows past 256 entries."""
+    seen = getattr(getattr(scanner, "_backend", None), "seen_devices", None)
+    if not isinstance(seen, dict) or len(seen) <= _SEEN_DEVICES_MAX:
+        return 0
+    dropped = len(seen)
+    seen.clear()
+    return dropped
+
+
+def _service_uuid16(key: Any) -> int | None:
+    if isinstance(key, int) and not isinstance(key, bool):
+        return key if key in _RELEVANT_UUID16 else None
+    ks = str(key).lower().strip()
+    if ks == "fe95" or "0000fe95-" in ks or "fe95" in ks:
+        return 0xFE95
+    if ks == "1828" or "00001828-" in ks:
+        return 0x1828
+    if ks == "1827" or "00001827-" in ks:
+        return 0x1827
+    if ks in _RELEVANT_UUID16_HEX:
+        return int(ks, 16)
+    return BTHOME_UUID128_TO_16.get(ks)
 
 
 def has_bleak() -> bool:
@@ -79,11 +209,14 @@ class BleakSource:
         ctx = arp() if callable(arp) else contextlib.nullcontext()
         with ctx:
             try:
+                if self._scanner is not None:
+                    _trim_seen_devices(self._scanner)
                 svc = adv.service_data or {}
                 addr = str(getattr(device, "address", "") or "")
                 mac = addr if is_mac(addr) else ""
                 rssi = getattr(adv, "rssi", None)
                 rssi_val = rssi if isinstance(rssi, int) else -75
+                name = str(getattr(adv, "local_name", "") or getattr(device, "name", "") or "")
                 raw = svc.get(FE95_UUID128)
                 if raw is None:
                     for k, v in svc.items():
@@ -92,13 +225,27 @@ class BleakSource:
                             break
                 if raw is not None:
                     self.adapter.ingest_mibeacon(bytes(raw), rssi_val, fallback_mac=mac)
-                name = str(getattr(adv, "local_name", "") or getattr(device, "name", "") or "")
+                mesh_sdata: dict[int, bytes] = {}
                 for k, v in svc.items():
                     u16 = BTHOME_UUID128_TO_16.get(str(k).lower())
                     if u16 is None and isinstance(k, int) and k in BTHOME_UUID128_TO_16.values():
                         u16 = k
                     if u16 is not None:
                         self.adapter.ingest_bthome(u16, bytes(v), rssi_val, mac=mac, name=name)
+                        continue
+                    mu16 = _service_uuid16(k)
+                    if mu16 in (0x1828, 0x1827):
+                        mesh_sdata[mu16] = bytes(v)
+                if mesh_sdata:
+                    self.adapter.ingest_advertisement(
+                        Advertisement(
+                            mac=mac,
+                            rssi=rssi_val,
+                            name=name,
+                            service_data=mesh_sdata,
+                            rx_mono=time.monotonic(),
+                        )
+                    )
             except Exception:  # a scanner callback must never raise into bleak
                 _LOG.exception("bleak callback failed")
 
@@ -112,7 +259,9 @@ class BleakSource:
         scanner = self._factory(detection_callback=self._on_detect)
         self._scanner = scanner
         try:
+            _install_macos_autorelease_loop(asyncio.get_running_loop())
             await scanner.start()
+            _install_cb_service_data_filter(scanner)
         except BaseException:
             self._scanner = None
             await finish_cleanup(scanner.stop())
@@ -133,13 +282,98 @@ class HaBluetoothSource:
         self.adapter = adapter
         self.hass = hass
         self._unsub: Callable[[], None] | None = None
+        self._last_fp: tuple[str, str, Any, float] | None = None
 
     @property
     def active(self) -> bool:
         return self._unsub is not None
 
+    def _is_tracked_mac(self, norm_mac: str) -> bool:
+        if not norm_mac:
+            return False
+        devs = getattr(self.adapter, "_devs", None)
+        if isinstance(devs, dict) and norm_mac in devs:
+            return True
+        keys = getattr(self.adapter, "keys", None)
+        lookup = getattr(keys, "lookup", None) if keys is not None else None
+        if callable(lookup):
+            try:
+                return lookup(norm_mac) is not None
+            except Exception:
+                return False
+        return False
+
+    def _on_service_info(self, service_info: Any, _change: Any = None) -> None:
+        try:
+            svc = getattr(service_info, "service_data", None) or {}
+            mac = str(getattr(service_info, "address", "") or "")
+            norm_mac = mac.upper() if is_mac(mac) else ""
+            sdata: dict[int, bytes] = {}
+            for k, v in svc.items():
+                u16 = _service_uuid16(k)
+                if u16 is not None:
+                    sdata[u16] = bytes(v)
+            mesh_msgs: list[bytes] = list(getattr(service_info, "mesh_messages", ()) or ())
+            mesh_bcns: list[bytes] = list(getattr(service_info, "mesh_beacons", ()) or ())
+            svc_uuids = getattr(service_info, "service_uuids", None) or ()
+            has_relevant_uuid = any(_service_uuid16(u) is not None for u in svc_uuids)
+            raw = getattr(service_info, "raw", None)
+            if raw is None:
+                raw = getattr(getattr(service_info, "advertisement", None), "raw", None)
+            has_raw = isinstance(raw, (bytes, bytearray, memoryview)) and bool(raw)
+            tracked = self._is_tracked_mac(norm_mac)
+            if not sdata and not mesh_msgs and not mesh_bcns and not has_relevant_uuid and not tracked and not has_raw:
+                return
+
+            rssi = getattr(service_info, "rssi", -75)
+            rssi_val = rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else -75
+            name = str(getattr(service_info, "name", "") or "")
+            source_node = str(getattr(service_info, "source", "") or "")
+            rx_mono = time.monotonic()
+            if has_raw:
+                parsed = parse_ad_structures(
+                    norm_mac, rssi_val, bytes(raw), source_node=source_node, rx_mono=rx_mono
+                )
+                for uk, uv in parsed.service_data.items():
+                    if uk in _RELEVANT_UUID16:
+                        sdata.setdefault(uk, uv)
+                if not mesh_msgs:
+                    mesh_msgs = parsed.mesh_messages
+                if not mesh_bcns:
+                    mesh_bcns = parsed.mesh_beacons
+                if not name:
+                    name = parsed.name
+                if not sdata and not mesh_msgs and not mesh_bcns and not has_relevant_uuid and not tracked:
+                    return
+
+            fp = (tuple(sorted(sdata.items())), tuple(mesh_msgs), tuple(mesh_bcns))
+            if self._last_fp is not None:
+                prev_mac, prev_node, prev_fp, prev_ts = self._last_fp
+                if (
+                    prev_mac == norm_mac
+                    and prev_node == source_node
+                    and prev_fp == fp
+                    and (rx_mono - prev_ts) < 0.1
+                ):
+                    return
+            self._last_fp = (norm_mac, source_node, fp, rx_mono)
+
+            adv = Advertisement(
+                mac=norm_mac,
+                rssi=rssi_val,
+                name=name,
+                service_data=sdata,
+                mesh_messages=mesh_msgs,
+                mesh_beacons=mesh_bcns,
+                source_node=source_node,
+                rx_mono=rx_mono,
+            )
+            self.adapter.ingest_advertisement(adv, source_node=source_node)
+        except Exception:  # a bluetooth callback must never raise into HA
+            _LOG.exception("HA bluetooth callback failed")
+
     def start(self) -> bool:
-        """Register passive callback for MiBeacon + BTHome frames; returns True if active."""
+        """Register passive callback for MiBeacon + BTHome + Mesh frames; returns True if active."""
         if self._unsub is not None or self.hass is None:
             return self._unsub is not None
         try:
@@ -148,68 +382,17 @@ class HaBluetoothSource:
             return False
         unsubs: list[Callable[[], None]] = []
 
-        def _cb(service_info: Any, _change: Any) -> None:
-            try:
-                svc = getattr(service_info, "service_data", None) or {}
-                mac = str(getattr(service_info, "address", "") or "")
-                rssi = getattr(service_info, "rssi", -75)
-                rssi_val = rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else -75
-                name = str(getattr(service_info, "name", "") or "")
-                source_node = str(getattr(service_info, "source", "") or "")
-                rx_mono = time.monotonic()
-                norm_mac = mac.upper() if is_mac(mac) else ""
-                sdata: dict[int, bytes] = {}
-                for k, v in svc.items():
-                    ks = str(k).lower()
-                    if k == 0xFE95 or "fe95" in ks:
-                        sdata[0xFE95] = bytes(v)
-                    elif k == 0x1828 or "00001828-" in ks:
-                        sdata[0x1828] = bytes(v)
-                    else:
-                        u16 = BTHOME_UUID128_TO_16.get(ks)
-                        if u16 is not None:
-                            sdata[u16] = bytes(v)
-                mesh_msgs: list[bytes] = list(getattr(service_info, "mesh_messages", ()) or ())
-                mesh_bcns: list[bytes] = list(getattr(service_info, "mesh_beacons", ()) or ())
-                raw = getattr(service_info, "raw", None)
-                if raw is None:
-                    raw = getattr(getattr(service_info, "advertisement", None), "raw", None)
-                if isinstance(raw, (bytes, bytearray, memoryview)) and raw:
-                    parsed = parse_ad_structures(
-                        norm_mac, rssi_val, bytes(raw), source_node=source_node, rx_mono=rx_mono
-                    )
-                    for uk, uv in parsed.service_data.items():
-                        sdata.setdefault(uk, uv)
-                    if not mesh_msgs:
-                        mesh_msgs = parsed.mesh_messages
-                    if not mesh_bcns:
-                        mesh_bcns = parsed.mesh_beacons
-                    if not name:
-                        name = parsed.name
-                adv = Advertisement(
-                    mac=norm_mac,
-                    rssi=rssi_val,
-                    name=name,
-                    service_data=sdata,
-                    mesh_messages=mesh_msgs,
-                    mesh_beacons=mesh_bcns,
-                    source_node=source_node,
-                    rx_mono=rx_mono,
-                )
-                self.adapter.ingest_advertisement(adv, source_node=source_node)
-            except Exception:  # a bluetooth callback must never raise into HA
-                _LOG.exception("HA bluetooth callback failed")
-
         for matcher in (
             *({"service_data_uuid": u} for u in (FE95_UUID128, *BTHOME_UUID128_TO_16)),
-            {"service_data_uuid": "00001828-0000-1000-8000-00805f9b34fb"},
+            {"service_data_uuid": MESH_PROXY_UUID128},
+            {"service_data_uuid": MESH_PROV_UUID128},
             {"connectable": False},
         ):
             try:
                 unsubs.append(
                     bluetooth.async_register_callback(
                         self.hass,
-                        _cb,
+                        self._on_service_info,
                         matcher,
                         bluetooth.BluetoothScanningMode.PASSIVE,
                     )
@@ -231,11 +414,8 @@ class HaBluetoothSource:
             try:
                 for info in discovered_fn(self.hass, connectable=False) or ():
                     svc = getattr(info, "service_data", None) or {}
-                    if any(
-                        k == 0xFE95 or "fe95" in str(k).lower() or str(k).lower() in BTHOME_UUID128_TO_16
-                        for k in svc
-                    ):
-                        _cb(info, None)
+                    if any(_service_uuid16(k) is not None for k in svc):
+                        self._on_service_info(info, None)
             except Exception as err:
                 _LOG.debug("HA bluetooth initial replay skipped: %s", err)
         return True
@@ -273,10 +453,30 @@ def parse_xiaomihub_state(
     return parts[1], rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else None, objs
 
 
-def parse_xiaomihub_datagram(data: bytes | str) -> Advertisement | None:
-    """Parse the scanner JSON ``{"m": mac, "p": product_id, "r": rssi, "d": fe95_hex}``."""
+def parse_xiaomihub_datagram(data: bytes | bytearray | memoryview | str) -> Advertisement | None:
+    """Parse XiaomiHub binary ``0x95 0x01`` or legacy JSON ``{"m": mac, "p": product_id, "r": rssi, "d": fe95_hex}``."""
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        mv = data if isinstance(data, memoryview) else memoryview(data)
+        if len(mv) >= 2 and mv[0] == 0x95 and mv[1] == 0x01:
+            if len(mv) < 16 or len(mv) > 11 + 256:
+                return None
+            _magic, _ver, rssi_b, _pdid = _XHUB_BIN_HDR.unpack_from(mv, 0)
+            mac_b = bytes(mv[5:11])
+            raw_fe95 = bytes(mv[11:])
+            if any(mac_b):
+                mac = mac_b.hex(":").upper()
+            elif len(raw_fe95) >= 11 and (raw_fe95[0] & 0x10):
+                mac = raw_fe95[5:11][::-1].hex(":").upper()
+            else:
+                return None
+            return Advertisement(mac=mac, rssi=int(rssi_b), service_data={0xFE95: raw_fe95})
+        text_src = bytes(mv)
+    else:
+        text_src = data
     try:
-        doc = loads(data if isinstance(data, str) else data.decode("utf-8"))
+        doc = loads(text_src if isinstance(text_src, str) else text_src.decode("utf-8"))
+        if not isinstance(doc, dict):
+            return None
         mac = normalize_mac(str(doc["m"]))
         raw = bytes.fromhex(str(doc["d"]))
         rssi = int(doc.get("r", -75))

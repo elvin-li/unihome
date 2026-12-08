@@ -39,6 +39,7 @@ OAUTH_REFRESH_APP_ID = "MB-ISP72111109101-0004"
 OAUTH_REFRESH_APP_VERSION = "1.0.0"
 
 TOKEN_REFRESH_MARGIN_S = 120.0
+OAUTH_REFRESH_COOLDOWN_S = 300.0
 _MAX_BODY_BYTES = 256_000
 
 
@@ -211,11 +212,12 @@ def _token_bundle(
         or data.get("clientId")
         or fallback_client_id
     ).strip()
-    expires_raw = tok_src.get("expiresIn") or tok_src.get("expires_in") or 7200
+    default_ttl = 86400 if (app_source or DEFAULT_APP_SOURCE).strip().lower() == APP_SOURCE_OAUTH else 7200
+    expires_raw = tok_src.get("expiresIn") or tok_src.get("expires_in") or default_ttl
     try:
         ttl = max(60.0, float(expires_raw))
     except (TypeError, ValueError):
-        ttl = 7200.0
+        ttl = float(default_ttl)
     if not access and not refresh:
         raise HaierCloudError("haier_auth", "cloud reply did not contain tokens")
     cur = time.time() if now is None else float(now)
@@ -255,6 +257,7 @@ class HaierCloudClient:
         self.gw_port = int(gw_port)
         self.app_id = app_id
         self.timeout = max(2.0, float(timeout))
+        self._refresh_cooldown_until: dict[str, float] = {}
 
     async def _req_json(
         self,
@@ -369,6 +372,7 @@ class HaierCloudClient:
             headers = {
                 "Connection": "keep-alive",
                 "Content-Type": "application/json;charset=utf-8",
+                "User-Agent": "Apache-HttpClient/4.5.14 (Java/1.8.0_442)",
                 "appId": OAUTH_REFRESH_APP_ID,
                 "appVersion": OAUTH_REFRESH_APP_VERSION,
                 "clientId": cid,
@@ -400,12 +404,25 @@ class HaierCloudClient:
         cur = time.time() if now is None else float(now)
         if creds.access_token and (creds.expires_at <= 0.0 or cur + TOKEN_REFRESH_MARGIN_S < creds.expires_at):
             return creds.access_token, creds, False
+        cooldown_key = creds.refresh_token or creds.client_id or creds.account_hint
+        if (
+            creds.access_token
+            and cur < creds.expires_at
+            and cur < self._refresh_cooldown_until.get(cooldown_key, 0.0)
+        ):
+            return creds.access_token, creds, False
         if creds.refresh_token:
             try:
                 updated = await self.refresh_tokens(creds)
+                self._refresh_cooldown_until.pop(cooldown_key, None)
                 return updated.access_token, updated, True
-            except HaierCloudError:
-                if not (creds.username and creds.password):
+            except HaierCloudError as err:
+                if creds.username and creds.password:
+                    pass
+                elif creds.access_token and cur < creds.expires_at and err.code != "haier_auth":
+                    self._refresh_cooldown_until[cooldown_key] = cur + OAUTH_REFRESH_COOLDOWN_S
+                    return creds.access_token, creds, False
+                else:
                     raise
         if creds.username and creds.password:
             updated = await self.login_password(
@@ -413,8 +430,11 @@ class HaierCloudClient:
                 creds.password,
                 client_id=creds.client_id,
             )
+            self._refresh_cooldown_until.pop(cooldown_key, None)
             return updated.access_token, updated, True
-        if creds.access_token:
+        if creds.access_token and cur < creds.expires_at:
+            return creds.access_token, creds, False
+        if creds.access_token and creds.expires_at <= 0.0:
             return creds.access_token, creds, False
         raise HaierCloudError("haier_auth", "Haier account credentials expired")
 
@@ -600,6 +620,7 @@ class HaierCloudWsSession:
         self._task: asyncio.Task[None] | None = None
         self._hb_task: asyncio.Task[None] | None = None
         self._send_lock = asyncio.Lock()
+        self._last_cloud_attrs: dict[str, dict[str, Any]] = {}
 
     @property
     def connected(self) -> bool:
@@ -628,8 +649,15 @@ class HaierCloudWsSession:
                     await t
         self._hb_task = None
         self._task = None
+        self._last_cloud_attrs.clear()
 
-    async def send_command(self, device_id: str, cmd_args: Mapping[str, Any]) -> bool:
+    async def send_command(
+        self,
+        device_id: str,
+        cmd_args: Mapping[str, Any],
+        *,
+        delay_seconds: int = 0,
+    ) -> bool:
         """Send a ``BatchCmdReq`` command over the live cloud WebSocket."""
         ws = self._ws
         if ws is None or not self._connected or not cmd_args:
@@ -646,7 +674,7 @@ class HaierCloudWsSession:
                     {
                         "sn": sn,
                         "index": 0,
-                        "delaySeconds": 0,
+                        "delaySeconds": max(0, int(delay_seconds)),
                         "subSn": f"{sn}:0",
                         "deviceId": did,
                         "cmdArgs": dict(cmd_args),
@@ -664,13 +692,19 @@ class HaierCloudWsSession:
     def _emit_raw_attrs(self, did: str, raw_attrs: list[dict[str, Any]]) -> None:
         if self._on_attrs is None:
             return
+        prev = self._last_cloud_attrs.setdefault(did, {})
         out: dict[str, Any] = {}
         for attr in raw_attrs:
             if not isinstance(attr, Mapping) or "value" not in attr:
                 continue
             name = attr.get("name")
-            if name:
-                out[str(name)] = attr["value"]
+            if not name:
+                continue
+            key = str(name)
+            val = attr["value"]
+            if key not in prev or type(prev[key]) is not type(val) or prev[key] != val:
+                prev[key] = val
+                out[key] = val
         if out:
             with contextlib.suppress(Exception):
                 self._on_attrs(did, out)
@@ -814,6 +848,7 @@ class HaierCloudWsSession:
                 finally:
                     self._connected = False
                     self._ws = None
+                    self._last_cloud_attrs.clear()
                     if self._hb_task is not None and not self._hb_task.done():
                         self._hb_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError, Exception):

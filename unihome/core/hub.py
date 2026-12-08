@@ -72,6 +72,8 @@ _BLE_TO_VIRTUAL_PIID: dict[tuple[int, int], int] = {
     (3, 1): 3,   # battery
     (4, 1): 5,   # contact
     (4, 2): 6,   # motion
+    (4, 3): 8,   # moisture_leak
+    (4, 4): 9,   # smoke
     (5, 1): 7,   # no_motion
 }
 
@@ -496,7 +498,7 @@ class Hub:
                 val_raw = pv.value
                 ble_adapter_val = (
                     isinstance(val_raw, bool)
-                    if vpiid in (5, 6)
+                    if vpiid in (5, 6, 8, 9)
                     else (isinstance(val_raw, (int, float)) and not isinstance(val_raw, bool))
                 )
                 if ble_adapter_val:
@@ -510,6 +512,13 @@ class Hub:
                     p = spec.prop(siid, key.piid)
                     if p is not None and (p.format != "bool" or isinstance(val_raw, bool)):
                         self._store(pv, _spec=spec)
+                    elif p is None:
+                        self._store(pv, _spec=None)
+                    return
+            else:
+                spec = self._dev_specs.get(did)
+                if spec is not None and spec.prop(siid, key.piid) is None:
+                    self._store(pv, _spec=None)
                     return
         state = self._state
         cur = state.get(key)
@@ -561,7 +570,8 @@ class Hub:
         spec = self._dev_specs.get(pv.key.did)
         if spec is None:
             return
-        hit = self._virtual_target(spec, pv.key.piid if vpiid is None else vpiid)
+        eff_vpiid = pv.key.piid if vpiid is None else vpiid
+        hit = self._virtual_target(spec, eff_vpiid)
         if hit is None:
             return
         siid, piid, prop = hit
@@ -605,12 +615,16 @@ class Hub:
                 if not _is_ble_source(pv.source):
                     continue
                 hit = self._virtual_target(spec, vpiid) if spec is not None else None
-                if hit is None or (hit[0], hit[1]) != (vk.siid, vk.piid):
+                if hit is None:
+                    if spec is not None and spec.prop(vk.siid, vk.piid) is None:
+                        continue
                     self._state.pop(vk, None)
                     dmap.pop((vk.siid, vk.piid), None)
-                    if hit is None:
-                        continue
-                elif (hit[0], hit[1]) == (vk.siid, vk.piid):
+                    continue
+                if (hit[0], hit[1]) != (vk.siid, vk.piid):
+                    self._state.pop(vk, None)
+                    dmap.pop((vk.siid, vk.piid), None)
+                else:
                     continue
             self._bridge_virtual_prop(pv, vpiid)
 

@@ -383,7 +383,27 @@ def normalize_spec_descriptions(spec: DeviceSpec) -> DeviceSpec:
     return spec
 
 
-def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
+_MAX_CENTIWATT_HINTS = 2048
+_CENTIWATT_COMMENT_TOKENS = ("0.01w", "0.01 w", "100倍", "0.01倍", "centiwatt")
+_PROP_CENTIWATT_HINTS: dict[tuple[str, int, int], bool] = {}
+
+
+def is_centiwatt_comment_prop(dev_urn: str, siid: int, piid: int) -> bool:
+    """Return True if ``(dev_urn, siid, piid)`` had a centiwatt ``comment`` hint when parsed."""
+    return bool(_PROP_CENTIWATT_HINTS.get((dev_urn, siid, piid), False))
+
+
+def _record_centiwatt_hint(dev_urn_raw: str, siid: int, piid: int, comment: Any) -> None:
+    key = (dev_urn_raw, siid, piid)
+    if isinstance(comment, str) and any(tok in comment.lower() for tok in _CENTIWATT_COMMENT_TOKENS):
+        if key not in _PROP_CENTIWATT_HINTS and len(_PROP_CENTIWATT_HINTS) >= _MAX_CENTIWATT_HINTS:
+            _PROP_CENTIWATT_HINTS.pop(next(iter(_PROP_CENTIWATT_HINTS)), None)
+        _PROP_CENTIWATT_HINTS[key] = True
+    else:
+        _PROP_CENTIWATT_HINTS.pop(key, None)
+
+
+def _parse_property(siid: int, sname: str, d: dict[str, Any], *, dev_urn_raw: str = "") -> SpecProperty:
     d = _obj(d, "property")
     piid = _int(d.get("iid"), "piid")
     fmt = sys.intern(str(d.get("format") or "string"))
@@ -428,6 +448,7 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any]) -> SpecProperty:
     )
     raw_transform = d.get("x-unihome-transform")
     urn = Urn.parse(str(d.get("type") or ""))
+    _record_centiwatt_hint(dev_urn_raw, siid, piid, d.get("comment"))
     return SpecProperty(
         siid=siid,
         piid=piid,
@@ -464,7 +485,7 @@ def parse_spec(doc: dict[str, Any]) -> DeviceSpec:
         )
         sname = svc.name
         for pd in _seq(sd.get("properties"), "properties"):
-            p = _parse_property(siid, sname, pd)
+            p = _parse_property(siid, sname, pd, dev_urn_raw=dev_urn.raw)
             svc.properties[p.piid] = p
         for ad in _seq(sd.get("actions"), "actions"):
             ad = _obj(ad, "action")

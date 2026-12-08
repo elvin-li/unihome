@@ -120,7 +120,24 @@ def parse_did(did: str) -> tuple[str, int, int] | None:
     return key, out, ind
 
 
-_ROOM_SUFFIXES = ("中央空调", "风管机", "内机", "空调")
+_ROOM_SUFFIXES = (
+    "中央空调室内机",
+    "空调室内机",
+    "中央空调",
+    "室内机",
+    "风管机",
+    "多联机",
+    "新风机",
+    "内机",
+    "空调",
+    "air conditioner",
+    "indoor unit",
+    "fan coil",
+    "hvac",
+    "vrf",
+    "fcu",
+    "ac",
+)
 _GENERIC_PREFIXES = ("中弘", "中宏", "zhonghong", "空调")
 
 
@@ -129,10 +146,15 @@ def unit_name(outdoor: int, indoor: int) -> str:
 
 
 def _infer_room(name: str) -> str:
-    """Extract room prefix from unit names like ``餐厅空调`` or ``客厅中央空调``."""
+    """Extract room prefix from unit names like ``餐厅空调`` or ``Living Room AC``."""
     s = (name or "").strip()
+    low = s.lower()
     for suf in _ROOM_SUFFIXES:
-        if s.endswith(suf):
+        if low.endswith(suf):
+            if suf.isascii() and len(s) > len(suf):
+                prev = s[-len(suf) - 1]
+                if prev.isascii() and prev.isalnum() and not s[-len(suf)].isupper():
+                    continue
             pre = s[: -len(suf)].strip(" -_·/")
             if not pre or pre.lower().startswith(_GENERIC_PREFIXES):
                 return ""

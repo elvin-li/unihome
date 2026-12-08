@@ -1,6 +1,7 @@
 """Persisted Mesh state: SEQ/IV tracking, learned rules, 0x7E88 RPL isolation & +64 stride."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -74,7 +75,7 @@ def _read_json_capped(path: Path) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
-def _atomic_write_0600(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write_0600(path: Path, payload: dict[str, Any], *, fsync: bool = True) -> None:
     if path.is_symlink():
         raise OSError(f"refusing to write symlink: {path.name}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,7 +88,8 @@ def _atomic_write_0600(path: Path, payload: dict[str, Any]) -> None:
         with os.fdopen(fd, "wb") as fh:
             fh.write(raw)
             fh.flush()
-            os.fsync(fh.fileno())
+            if fsync:
+                os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         if fd_owned:
@@ -114,6 +116,7 @@ class MeshStateStore:
     ) -> None:
         self.path = Path(path) if path is not None else None
         self._lock = threading.RLock()
+        self._io_lock = threading.Lock()
         self.net_key = bytes(net_key)
         self.app_key = bytes(app_key)
         self.iv_index = max(0, int(iv_index)) & 0xFFFFFFFF
@@ -125,6 +128,10 @@ class MeshStateStore:
         self._tid = 1
         self._persisted_seq = self.seq
         self._persisted_iv = self.iv_index
+        self._dirty = False
+        self._save_debounce_s = 10.0
+        self._save_handle: asyncio.TimerHandle | None = None
+        self._save_task: asyncio.Task[None] | None = None
         if self.path is not None and self.path.exists():
             self.load()
 
@@ -199,7 +206,7 @@ class MeshStateStore:
                 val = max(1, 0xFFFFFF - n)
             self.seq = min(0xFFFFFF, val + n)
             if ((self.seq - self._persisted_seq) & 0xFFFFFF) >= SEQ_PERSIST_STEP or self.iv_index != self._persisted_iv:
-                self.save()
+                self._schedule_debounced_save()
             return val
 
     def next_tid(self) -> int:
@@ -218,11 +225,11 @@ class MeshStateStore:
                 self.iv_update_in_progress = iv_update
                 if not iv_update:
                     self.seq = 1
-                self.save()
+                self._schedule_urgent_save()
             elif self.iv_update_in_progress and not iv_update:
                 self.iv_update_in_progress = False
                 self.seq = 1
-                self.save()
+                self._schedule_urgent_save()
             elif iv_update and not self.iv_update_in_progress:
                 self.iv_update_in_progress = True
 
@@ -238,7 +245,7 @@ class MeshStateStore:
                 dev.learned_proto = learned_proto
                 changed = True
             if changed:
-                self.save()
+                self._schedule_debounced_save()
 
     def register_device(self, spec: MeshDeviceSpec) -> None:
         with self._lock:
@@ -256,44 +263,128 @@ class MeshStateStore:
                         return dev, addr - dev.pri_address
             return None
 
-    def save(self) -> None:
+    def _build_payload_locked(self) -> dict[str, Any]:
+        payload = {
+            "iv_index": self.iv_index,
+            "iv_update_in_progress": self.iv_update_in_progress,
+            "unicast_address": self.unicast_address,
+            "seq": self.seq,
+            "devices": [
+                {
+                    "did": d.did,
+                    "mac": d.mac,
+                    "pri_address": d.pri_address,
+                    "ele_num": d.ele_num,
+                    "pdid": d.pdid,
+                    "model": d.model,
+                    "category": d.category,
+                    "proto": d.proto,
+                    "learned_proto": d.learned_proto,
+                    "learned_rules": [
+                        {
+                            "siid": r.siid,
+                            "piid": r.piid,
+                            "fmt": r.fmt,
+                            "index": r.index,
+                            "notify": r.notify,
+                        }
+                        for r in d.learned_rules.values()
+                    ],
+                }
+                for d in self.devices.values()
+            ],
+            "proxy_health_seeds": self.proxy_health_seeds,
+        }
+        self._persisted_seq = self.seq
+        self._persisted_iv = self.iv_index
+        self._dirty = False
+        return payload
+
+    def save(self, *, fsync: bool = True) -> None:
         if self.path is None:
             return
         with self._lock:
-            payload = {
-                "iv_index": self.iv_index,
-                "iv_update_in_progress": self.iv_update_in_progress,
-                "unicast_address": self.unicast_address,
-                "seq": self.seq,
-                "devices": [
-                    {
-                        "did": d.did,
-                        "mac": d.mac,
-                        "pri_address": d.pri_address,
-                        "ele_num": d.ele_num,
-                        "pdid": d.pdid,
-                        "model": d.model,
-                        "category": d.category,
-                        "proto": d.proto,
-                        "learned_proto": d.learned_proto,
-                        "learned_rules": [
-                            {
-                                "siid": r.siid,
-                                "piid": r.piid,
-                                "fmt": r.fmt,
-                                "index": r.index,
-                                "notify": r.notify,
-                            }
-                            for r in d.learned_rules.values()
-                        ],
-                    }
-                    for d in self.devices.values()
-                ],
-                "proxy_health_seeds": self.proxy_health_seeds,
-            }
-            _atomic_write_0600(self.path, payload)
-            self._persisted_seq = self.seq
-            self._persisted_iv = self.iv_index
+            payload = self._build_payload_locked()
+        with self._io_lock:
+            _atomic_write_0600(self.path, payload, fsync=fsync)
+
+    def _schedule_debounced_save(self) -> None:
+        if self.path is None:
+            return
+        with self._lock:
+            self._dirty = True
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is None:
+                self.save(fsync=False)
+                return
+            if self._save_handle is not None and not self._save_handle.cancelled():
+                return
+            self._save_handle = loop.call_later(self._save_debounce_s, self._on_save_timer)
+
+    def _schedule_urgent_save(self) -> None:
+        if self.path is None:
+            return
+        with self._lock:
+            self._dirty = True
+            if self._save_handle is not None:
+                self._save_handle.cancel()
+                self._save_handle = None
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is None:
+                self.save(fsync=True)
+                return
+            self._start_bg_save(loop, fsync=True)
+
+    def _on_save_timer(self) -> None:
+        self._save_handle = None
+        if not self._dirty or self.path is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.save(fsync=False)
+            return
+        self._start_bg_save(loop, fsync=False)
+
+    def _start_bg_save(self, loop: asyncio.AbstractEventLoop, *, fsync: bool) -> None:
+        prev = self._save_task
+
+        async def _run() -> None:
+            if prev is not None and not prev.done():
+                with contextlib.suppress(BaseException):
+                    await prev
+            await asyncio.to_thread(self.save, fsync=fsync)
+
+        task = loop.create_task(_run(), name="mesh-state-save")
+        self._save_task = task
+
+        def _done(t: asyncio.Task[None]) -> None:
+            if self._save_task is t:
+                self._save_task = None
+            if not t.cancelled():
+                with contextlib.suppress(BaseException):
+                    t.exception()
+
+        task.add_done_callback(_done)
+
+    async def flush(self, *, fsync: bool = True) -> None:
+        """Cancel pending debounced save and flush state off the event loop."""
+        handle = self._save_handle
+        self._save_handle = None
+        if handle is not None:
+            handle.cancel()
+        prev = self._save_task
+        if prev is not None and not prev.done():
+            with contextlib.suppress(BaseException):
+                await prev
+        if self.path is not None and (self._dirty or fsync):
+            await asyncio.to_thread(self.save, fsync=fsync)
 
     def load(self) -> None:
         if self.path is None:

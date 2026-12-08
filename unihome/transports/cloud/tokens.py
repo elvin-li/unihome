@@ -5,8 +5,11 @@ import asyncio
 import contextlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+
+from unihome.core._io import atomic_write_json
 
 
 @runtime_checkable
@@ -40,6 +43,7 @@ class JsonFileTokenStore:
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self.path = Path(path)
+        self._io_lock = threading.Lock()
 
     def _load(self) -> dict[str, Any] | None:
         try:
@@ -49,18 +53,14 @@ class JsonFileTokenStore:
         return doc if isinstance(doc, dict) else None
 
     def _save(self, data: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with contextlib.suppress(OSError):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-        os.replace(tmp, self.path)
+        payload = dict(data)
+        with self._io_lock:
+            atomic_write_json(self.path, payload, mode=0o600)
 
     def _clear(self) -> None:
-        with contextlib.suppress(FileNotFoundError):
-            self.path.unlink()
+        with self._io_lock:
+            with contextlib.suppress(FileNotFoundError):
+                self.path.unlink()
 
     async def load(self) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._load)

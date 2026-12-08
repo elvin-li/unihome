@@ -1393,6 +1393,11 @@ class UniHomeRuntime:
         old_rules = get_user_customizes() or {}
         affected_models = {str(k).partition(":")[0] for k in old_rules} | {str(k).partition(":")[0] for k in rules}
         set_user_customizes(rules)
+        for tr in getattr(getattr(self, "stack", None), "transports", None) or ():
+            refresh_hints = getattr(tr, "async_refresh_model_hints", None)
+            if callable(refresh_hints):
+                with contextlib.suppress(Exception):
+                    await refresh_hints()
         mgr = getattr(self, "manager", None)
         trim_mgr = getattr(mgr, "trim_caches", None)
         if callable(trim_mgr):
@@ -3243,6 +3248,12 @@ def integration_version() -> str:
     except Exception:
         _INTEGRATION_VERSION = "0"
     return _INTEGRATION_VERSION
+
+
+def reset_integration_version() -> None:
+    """Clear the cached manifest version so in-place upgrades pick up new files on reload."""
+    global _INTEGRATION_VERSION
+    _INTEGRATION_VERSION = None
 
 
 def get_device_by_did(dev_reg: Any, did: str, config_entry_id: str | None = None) -> Any:

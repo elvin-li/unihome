@@ -24,7 +24,6 @@ the reader below only has to understand what the gateway sends.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 DEFAULT_PORT = 9999
@@ -80,6 +79,19 @@ _HB1 = _HEARTBEAT_BYTES[1]
 #: largest frame we accept: 255 status records plus header and checksum
 MAX_FRAME = HEADER_LEN + 10 * 255 + 1
 _QUERY_GW_ID = b"\xff\xb0\x00\x00\x00\x00\xaf"
+_PREBUILT_GWS = (0, 1, 2)
+_QUERY_ALL_TUPLE: tuple[bytes, ...] = tuple(
+    bytes((gw, FN_STATUS, ST_ALL, 0xFF, 0xFF, 0xFF, (gw + 0x34C) & 0xFF))
+    for gw in _PREBUILT_GWS
+)
+_QUERY_BUS_TUPLE: tuple[bytes, ...] = tuple(
+    bytes((gw, FN_STATUS, ST_BUS, 0xFF, 0xFF, 0xFF, (gw + 0x24F) & 0xFF))
+    for gw in _PREBUILT_GWS
+)
+_QUERY_FAULTS_TUPLE: tuple[bytes, ...] = tuple(
+    bytes((gw, FN_STATUS, ST_FAULT, 0xFF, 0xFF, 0xFF, (gw + 0x251) & 0xFF))
+    for gw in _PREBUILT_GWS
+)
 _QUERY_ALL: dict[int, bytes] = {}
 _QUERY_BUS: dict[int, bytes] = {}
 _QUERY_FAULTS: dict[int, bytes] = {}
@@ -108,40 +120,49 @@ def build(gateway: int, function: int, control: int, count: int, payload: bytes 
 
 def query_all(gateway: int) -> bytes:
     """Status of every unit; also the idle health probe."""
-    if type(gateway) is int and 0 <= gateway <= 0xFF:
-        frame = _QUERY_ALL.get(gateway)
-        if frame is None:
-            frame = bytes(
-                (gateway, FN_STATUS, ST_ALL, 0xFF, 0xFF, 0xFF, (gateway + 0x34C) & 0xFF)
-            )
-            _QUERY_ALL[gateway] = frame
-        return frame
+    if type(gateway) is int:
+        if 0 <= gateway <= 2:
+            return _QUERY_ALL_TUPLE[gateway]
+        if 0 <= gateway <= 0xFF:
+            frame = _QUERY_ALL.get(gateway)
+            if frame is None:
+                frame = bytes(
+                    (gateway, FN_STATUS, ST_ALL, 0xFF, 0xFF, 0xFF, (gateway + 0x34C) & 0xFF)
+                )
+                _QUERY_ALL[gateway] = frame
+            return frame
     return build(gateway, FN_STATUS, ST_ALL, 0xFF, b"\xff\xff")
 
 
 def query_bus(gateway: int) -> bytes:
     """Which indoor units are on the gateway's bus."""
-    if type(gateway) is int and 0 <= gateway <= 0xFF:
-        frame = _QUERY_BUS.get(gateway)
-        if frame is None:
-            frame = bytes(
-                (gateway, FN_STATUS, ST_BUS, 0xFF, 0xFF, 0xFF, (gateway + 0x24F) & 0xFF)
-            )
-            _QUERY_BUS[gateway] = frame
-        return frame
+    if type(gateway) is int:
+        if 0 <= gateway <= 2:
+            return _QUERY_BUS_TUPLE[gateway]
+        if 0 <= gateway <= 0xFF:
+            frame = _QUERY_BUS.get(gateway)
+            if frame is None:
+                frame = bytes(
+                    (gateway, FN_STATUS, ST_BUS, 0xFF, 0xFF, 0xFF, (gateway + 0x24F) & 0xFF)
+                )
+                _QUERY_BUS[gateway] = frame
+            return frame
     return build(gateway, FN_STATUS, ST_BUS, 0xFF, b"\xff\xff")
 
 
 def query_faults(gateway: int) -> bytes:
     """Build V2.37 OEM ASCII fault-code query."""
-    if type(gateway) is int and 0 <= gateway <= 0xFF:
-        frame = _QUERY_FAULTS.get(gateway)
-        if frame is None:
-            frame = bytes(
-                (gateway, FN_STATUS, ST_FAULT, 0xFF, 0xFF, 0xFF, (gateway + 0x251) & 0xFF)
-            )
-            _QUERY_FAULTS[gateway] = frame
-        return frame
+    if type(gateway) is int:
+        if 0 <= gateway <= 2:
+            return _QUERY_FAULTS_TUPLE[gateway]
+        if 0 <= gateway <= 0xFF:
+            frame = _QUERY_FAULTS.get(gateway)
+            if frame is None:
+                frame = bytes(
+                    (gateway, FN_STATUS, ST_FAULT, 0xFF, 0xFF, 0xFF, (gateway + 0x251) & 0xFF)
+                )
+                _QUERY_FAULTS[gateway] = frame
+            return frame
     return build(gateway, FN_STATUS, ST_FAULT, 0xFF, b"\xff\xff")
 
 
@@ -476,21 +497,29 @@ class FrameReader:
         byte and decode what follows. The client calls this when bytes sit idle too long."""
         if self._buf == _HEARTBEAT_BYTES:
             self._buf.clear()
+            if self._buf.__sizeof__() > 4096:
+                self._buf = bytearray()
             self.heartbeats += 1
             return []
         if self._buf:
             del self._buf[:1]
             self.dropped += 1
-        return list(self._drain())
+            if not self._buf and self._buf.__sizeof__() > 4096:
+                self._buf = bytearray()
+        return self._drain()
 
     def feed(self, data: bytes) -> list[Frame]:
+        if not data and not self._buf:
+            return []
         self._buf += data
-        return list(self._drain())
+        return self._drain()
 
-    def _drain(self) -> Iterator[Frame]:
+    def _drain(self) -> list[Frame]:
         buf = self._buf
         if not buf:
-            return iter(())
+            if buf.__sizeof__() > 4096:
+                self._buf = bytearray()
+            return []
         frames: list[Frame] = []
         view = memoryview(buf)
         try:
@@ -500,14 +529,15 @@ class FrameReader:
         finally:
             view.release()
         if pos:
-            had = len(buf)
             del buf[:pos]
-            if not buf and had > 256:
+            if not buf and buf.__sizeof__() > 4096:
                 self._buf = bytearray()
         if len(buf) > MAX_FRAME:          # cannot happen with the length rules; belt and braces
             self.dropped += len(buf)
             buf.clear()
-        return iter(frames)
+            if buf.__sizeof__() > 4096:
+                self._buf = bytearray()
+        return frames
 
 
 def decode_datagram(

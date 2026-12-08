@@ -5,6 +5,25 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.9] - 2026-12-08
+
+### Fixed
+- **Issue [#92](https://github.com/elvin-li/unihome/issues/92) (`xiaomi.light.bar2` & `cuco.plug.cp1md`)**:
+  - Corrected `xiaomi.light.bar2` Wi-Fi classification and cached snapshot healing so local Wi-Fi lighting devices are not misrouted or stuck on stale snapshots.
+  - Added per-model `chunk_properties: 1` sequential single-property miIO LAN reads for `cuco.plug.cp1md` with automatic invalid-JSON fast stepdown.
+- **Sidebar Panel Hot-Upgrade Static Routing (`custom_components/unihome/panel.py`)**:
+  - Track registered versioned static prefixes per `ver` and reset cached version/asset hashes on panel unload so in-place HACS/Marketplace upgrades and config-entry reloads register `/unihome_static/<new-ver>` instead of serving a 404 until full Home Assistant restart.
+- **Cross-Ecosystem Parity & Stability**:
+  - **`xiaomihub v0.4.3`**: Added `unihome_link` `4 MiB` / `256K` limits and contiguous `SET` coalescing, `0x95 0x01` binary MiBeacon UDP datagrams, macOS CoreBluetooth native heap leak fix, Central MIPS `rank_hubs` failover, symlink-safe `atomic_write_json`, and thread-safe `JsonFileTokenStore`.
+  - **`esphome-xiaomi-mesh v0.9.4`–`v0.9.5`**: Added full Mi Cloud BLE Mesh key resolution & `EspHomeMeshTransport` wiring, `dst=0x0001` `0xCE -> 0xCF` indication ACK, BLE door lock catalog/default entities + polarity fixes, zero-alloc BLE ad pre-filter, pre-decrypt counter deduplication, event-driven GATT loop & off-loop `MeshStateStore`, and `0.01W` `"comment"` power scaling.
+  - **`zhonghong-local v0.1.8`–`v0.1.9`**: Added `ONLINE_OFF` / `ST_BUS` gating, Keil-EWEB `query_all` anti-starvation, `0ms` TCP EOF handling, and gateway-agnostic 5-byte echo ACK support.
+  - **`haier v1.4.1`**: Added unexpired token resilience, WebSocket delta filter, water heater `3s` `heatingMode` delay, and dual-vent sync.
+  - **`aqara_gateway`**: Added `5s` Telnet connect timeout, rooted camera / M1S / M2 / M3 / P3 support, and `origin=self` event emission.
+  - **Tuya & Midea**: Added `0ms` Tuya TCP EOF/resync handling and fixed Midea split-magic frame boundary parsing.
+
+### Performance & Scalability
+- **HA Recorder SQLite Churn Reduction (`_unrecorded_attributes`)**: Excluded high-churn and static diagnostic/metadata attributes (`monthly_history`, `monthly_usage`, `monthly_cost`, `prices`, `statistic_usage_id`, `statistic_cost_id`, `synced_at`, `full_value`, `model`, `urn`, `reason`, `hint`, `host`, `port`, `stored_devices`, `stored_commands`, `scene_id`, `home_id`) from Home Assistant Recorder history via `_unrecorded_attributes` on `UniHomeSgccSensor`, `UniHomeSensor`, `UniHomeSpecMissing`, `UniHomeEspSensor`, `UniHomeGatewayConnectivity`, `UniHomeRemote`, and `UniHomeScene`.
+
 ## [0.2.8] - 2026-12-08
 
 ### Fixed

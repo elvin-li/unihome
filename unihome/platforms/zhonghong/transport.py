@@ -69,6 +69,7 @@ class ZhongHongTransport(Transport):
         self._readback_delays = readback_delays
         self._units: dict[tuple[int, int], _Unit] = {}
         self._by_did: dict[str, tuple[int, int]] = {}
+        self._configured_addrs: set[tuple[int, int]] = set()
         self._started = False
         self._offline_timer: asyncio.TimerHandle | None = None
         self._last_all_payload: bytes | None = None
@@ -96,6 +97,7 @@ class ZhongHongTransport(Transport):
         for item in units:
             out, ind, name = item[0], item[1], item[2]
             room = item[3] if len(item) > 3 else ""
+            self._configured_addrs.add((out, ind))
             self._unit(out, ind, name=name, room=room, announce=False)
 
     # -------------------------------------------------------------- contract
@@ -346,18 +348,22 @@ class ZhongHongTransport(Transport):
                 if p[i + 2] not in (0x00, P.ONLINE_OK, P.ONLINE_OFF):
                     return
             self._last_all_payload = None
+            was_bus_known = self._bus_known
             seen_addrs: set[tuple[int, int]] = set()
+            bus_addrs: set[tuple[int, int]] = set()
             online_addrs: set[tuple[int, int]] = set()
             for i in range(0, len(p), 3):
                 addr = (p[i], p[i + 1])
                 online_byte = p[i + 2]
                 seen_addrs.add(addr)
+                if online_byte in (P.ONLINE_OK, P.ONLINE_OFF):
+                    bus_addrs.add(addr)
                 if online_byte == P.ONLINE_OK:
                     online_addrs.add(addr)
                 unit = self._units.get(addr)
                 if unit is None:
                     cached_rec = self._pending_discovery.pop(addr, None)
-                    if online_byte:
+                    if online_byte == P.ONLINE_OK:
                         unit = self._unit(*addr, announce=False)
                         new.append(unit.info)
                         if cached_rec is not None:
@@ -386,16 +392,32 @@ class ZhongHongTransport(Transport):
                     )
             if seen_addrs:
                 self._bus_known = True
-                if online_addrs != self._bus_addrs:
+                if bus_addrs != self._bus_addrs:
                     self._rejected_bus_addrs.clear()
-                self._bus_addrs = set(online_addrs)
+                self._bus_addrs = set(bus_addrs)
                 for pend_addr in list(self._pending_discovery):
                     if pend_addr not in online_addrs:
                         self._pending_discovery.pop(pend_addr, None)
-                        if len(self._rejected_bus_addrs) < 256:
+                        if pend_addr not in bus_addrs and len(self._rejected_bus_addrs) < 256:
                             self._rejected_bus_addrs.add(pend_addr)
-                for addr, unit in self._units.items():
-                    if addr not in seen_addrs and unit.online is not False:
+                for addr, unit in list(self._units.items()):
+                    if addr in seen_addrs:
+                        continue
+                    if not was_bus_known and addr not in self._configured_addrs:
+                        if unit.timer is not None:
+                            unit.timer.cancel()
+                            unit.timer = None
+                        self._cancel_readback(addr)
+                        self._pending_addrs.discard(addr)
+                        self._units.pop(addr, None)
+                        self._by_did.pop(unit.info.did, None)
+                        if len(self._rejected_bus_addrs) < 256:
+                            self._rejected_bus_addrs.add(addr)
+                        if unit.online is True:
+                            self.bus.publish(
+                                AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
+                            )
+                    elif unit.online is not False:
                         unit.online = False
                         unit.raw_status = None
                         self.bus.publish(
@@ -427,16 +449,17 @@ class ZhongHongTransport(Transport):
         need_bus_query = False
         for i in range(0, len(p) - 9, 10):
             addr = (p[i], p[i + 1])
-            rec = p[i : i + 9]
-            raw_on = p[i + 2]
             unit = self._units.get(addr)
             if (
                 unit is not None
                 and unit.online is True
                 and not unit.pending
-                and unit.raw_status == rec
+                and unit.raw_status is not None
+                and p.startswith(unit.raw_status, i)
             ):
                 continue
+            rec = p[i : i + 9]
+            raw_on = p[i + 2]
             if unit is None:
                 room_raw = p[i + 6]
                 room_s = room_raw - 256 if room_raw >= 0x80 else room_raw
@@ -444,10 +467,15 @@ class ZhongHongTransport(Transport):
                     raw_on in (0x00, 0x01, 0x03)
                     and P.TEMP_MIN <= p[i + 3] <= P.TEMP_MAX
                     and p[i + 4] in P.MODES
-                    and p[i + 5] in P.FANS
+                    and p[i + 5] in P._FANS
                     and -40 <= room_s <= 100
                 )
                 if not valid_fields:
+                    continue
+                if not self._bus_known and frame.control in (P.ST_ONE, P.ST_SOME) and addr not in self._configured_addrs:
+                    if len(self._pending_discovery) < 16:
+                        self._pending_discovery[addr] = rec
+                    need_bus_query = True
                     continue
                 if self._bus_known and addr not in self._bus_addrs:
                     if addr not in self._rejected_bus_addrs:
@@ -455,7 +483,15 @@ class ZhongHongTransport(Transport):
                             self._pending_discovery[addr] = rec
                         need_bus_query = True
                     continue
-            online = False if raw_on == P.ONLINE_OFF or raw_on > 0x03 else (raw_on != 0)
+            elif raw_on == P.ONLINE_OFF or raw_on > 0x03:
+                if unit.online is not False:
+                    unit.online = False
+                    unit.raw_status = None
+                    self.bus.publish(
+                        AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
+                    )
+                continue
+            online = raw_on != 0
             st = P.UnitStatus(
                 p[i],
                 p[i + 1],
@@ -541,6 +577,7 @@ class ZhongHongTransport(Transport):
             addr = self._by_did.get(unit.info.did)
             if addr is not None:
                 self._pending_addrs.discard(addr)
+                self._cancel_readback(addr)
         self._arm(unit)
 
     def _publish(self, unit: _Unit, prop: tuple[int, int], value: Any) -> None:

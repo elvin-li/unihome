@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 import struct
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from unihome.core.values import accepts
@@ -134,6 +135,7 @@ class MiBeaconObject:
     data: bytes
 
 
+@lru_cache(maxsize=512)
 def normalize_mac(mac: str) -> str:
     m = mac.strip()
     if _MAC_RE.fullmatch(m):
@@ -282,8 +284,34 @@ def decrypt_payload(frame: MiBeaconFrame, bindkey: bytes) -> tuple[bytes, int]:
         ct, ext = p[:-4], p[-4:-1]
         nonce = frame.raw[0:5] + ext + frame.mac_le[:5]
         plain = _ccm_keystream_xor(key, nonce, ct)
+        pos, objs_ok, n_plain = 0, 0, len(plain)
+        while pos + 3 <= n_plain:
+            _eid, ln = _OBJ_STRUCT.unpack_from(plain, pos)
+            pos += 3
+            if ln == 0 or pos + ln > n_plain:
+                break
+            pos += ln
+            objs_ok += 1
+        if pos != n_plain or objs_ok == 0:
+            raise MiBeaconError("v2/v3 decrypted payload failed TLV boundary check")
     full = frame.frame_cnt | (ext[0] << 8) | (ext[1] << 16) | (ext[2] << 24)
     return plain, full
+
+
+def frame_counter(frame: MiBeaconFrame) -> int | None:
+    """Return the full 32-bit MiBeacon frame counter without decrypting or mutating state."""
+    if not frame.has_object or not frame.encrypted:
+        return frame.frame_cnt
+    p = frame.payload
+    if frame.version >= 4:
+        if len(p) < 8:
+            return None
+        ext = p[-7:-4]
+    else:
+        if len(p) < 5:
+            return None
+        ext = p[-4:-1]
+    return frame.frame_cnt | (ext[0] << 8) | (ext[1] << 16) | (ext[2] << 24)
 
 
 def parse_objects(plain: bytes) -> list[MiBeaconObject]:
