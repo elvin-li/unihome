@@ -1016,12 +1016,14 @@ class EntityManager:
         if model:
             is_ir = bool(_raw_desc_helpers()[4](model))
         rt_dict = getattr(self.rt, "__dict__", {})
+        hub_dict = getattr(self.rt.hub, "__dict__", {})
         cacheable = (
             info is not None
             and spec is not None
             and bool(model)
             and not is_ir
             and "localize" not in rt_dict
+            and "entities" not in hub_dict
         )
         if cacheable:
             overrides = getattr(self.rt.hub, "overrides", None)
