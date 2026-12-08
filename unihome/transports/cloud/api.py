@@ -27,10 +27,6 @@ _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _WIFI_OVERRIDE_MODELS = frozenset({"xiaomi.light.bar2"})
 _SPLIT_DID_RE = re.compile(r"^(.+)\.s(\d+)$")
 _PID_PROTOCOLS = {"6": "ble", "16": "mesh", "3": "zigbee", "0": "wifi"}
-_ENDPOINTS = {
-    "blemesh_ctl_netkey_get": "/v2/blemesh/ctl_netkey_get",
-    "blemesh_ctl_appkey_get": "/v2/blemesh/ctl_appkey_get",
-}
 
 
 class CloudError(TransportError):
@@ -359,19 +355,20 @@ class CloudApi(abc.ABC):
     async def device_list(self) -> list[DeviceInfo]: ...
 
     @staticmethod
+    def _row_key_code(r: dict[str, Any]) -> tuple[tuple[str, int, int], int]:
+        raw_code = r.get("code", 0)
+        code = 0 if raw_code in (None, "") else _int_field(raw_code)
+        return (_did_field(r["did"]), _int_field(r["siid"]), _int_field(r["piid"])), code
+
+    @staticmethod
     def _parse_prop_rows(res: Any) -> dict[tuple[str, int, int], tuple[Any, int, float | None]]:
         """Index valid property rows from a ``prop/get`` result while preserving falsy values."""
         by_key: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
         for r in _rows(res):
             try:
                 ut = _parse_update_time(r.get("updateTime", r.get("update_time")))
-                raw_code = r.get("code", 0)
-                code = 0 if raw_code in (None, "") else _int_field(raw_code)
-                by_key[(_did_field(r["did"]), _int_field(r["siid"]), _int_field(r["piid"]))] = (
-                    r.get("value"),
-                    code,
-                    ut,
-                )
+                kt, code = CloudApi._row_key_code(r)
+                by_key[kt] = (r.get("value"), code, ut)
             except _BAD_ROW:
                 continue
         return by_key
@@ -445,8 +442,10 @@ class CloudApi(abc.ABC):
                     non_readable[kt] = got[1]
             by_key.update(chunk_by_key)
         now_wall = time.time()
-        seen_ut: dict[tuple[str, int, int], float] = getattr(self, "_motion_ut", None) or {}
-        self._motion_ut = seen_ut
+        seen_ut: dict[tuple[str, int, int], float] | None = getattr(self, "_motion_ut", None)
+        if seen_ut is None:
+            seen_ut = {}
+            self._motion_ut = seen_ut
         did_models: dict[str, str] = getattr(self, "_did_models", None) or {}
         out: list[PropValue] = []
         for k in keys:
@@ -474,8 +473,8 @@ class CloudApi(abc.ABC):
                     and ut is not None
                     and is_lumi_motion_model(did_models.get(k.did))
                 ):
-                    prev_ut = seen_ut.get((k.did, 2, 1))
-                    seen_ut[(k.did, 2, 1)] = ut
+                    prev_ut = seen_ut.get(kt)
+                    seen_ut[kt] = ut
                     if (now_wall - ut) > 90.0 or (prev_ut is not None and ut <= prev_ut and (now_wall - ut) > 5.0):
                         val = False
                 out.append(PropValue(k, val, code=code, source=source))
@@ -494,12 +493,11 @@ class CloudApi(abc.ABC):
                 out.extend(PropValue(v.key, v.value, code=e.code or CODE_NO_RESULT, source=source)
                            for v in chunk)
                 continue
-            codes = {}
+            codes: dict[tuple[str, int, int], int] = {}
             for r in _rows(res):
                 try:
-                    raw_code = r.get("code", 0)
-                    code = 0 if raw_code in (None, "") else _int_field(raw_code)
-                    codes[(_did_field(r["did"]), _int_field(r["siid"]), _int_field(r["piid"]))] = code
+                    kt, code = self._row_key_code(r)
+                    codes[kt] = code
                 except _BAD_ROW:
                     continue
             for v in chunk:
@@ -518,8 +516,8 @@ class CloudApi(abc.ABC):
     path_scene_run = "/appgateway/miot/appsceneservice/AppSceneService/RunScene"
     path_statistics = "/v2/user/statistics"
     path_blemesh_ctl_info = "/v2/blemesh/ctl_info"
-    path_blemesh_ctl_netkey_get = _ENDPOINTS["blemesh_ctl_netkey_get"]
-    path_blemesh_ctl_appkey_get = _ENDPOINTS["blemesh_ctl_appkey_get"]
+    path_blemesh_ctl_netkey_get = "/v2/blemesh/ctl_netkey_get"
+    path_blemesh_ctl_appkey_get = "/v2/blemesh/ctl_appkey_get"
     path_blemesh_dev_ctl_info = "/v2/blemesh/get_dev_mesh_ctl_info"
     path_blemesh_query_dev = "/v2/blemesh/query_dev"
     path_blemesh_query_model = "/v2/blemesh/query_model"
@@ -702,10 +700,7 @@ class CloudApi(abc.ABC):
             payload: dict[str, Any] = {"pdid": pdid_or_model}
         else:
             raw = str(pdid_or_model or "").strip()
-            if raw.isdigit():
-                payload = {"pdid": int(raw)}
-            else:
-                payload = {"model": raw}
+            payload = {"pdid": int(raw)} if raw.isdigit() else {"model": raw}
         return _result(await self._call(self.path_blemesh_query_model, payload), "blemesh_query_model")
 
     async def ble_mesh_keys(self, dids: Iterable[str] = (), *, home_id: str = "") -> Any:

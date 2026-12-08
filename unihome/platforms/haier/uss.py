@@ -104,6 +104,20 @@ CHINA_GW_PORT = 56262
 CHINA_GW_SNI = "gw.haier.net"
 CHINA_PACKAGE = "com.haier.uhome.uplus"
 _GATEWAY_SALT = b"haier_sdk"
+_GATEWAY_AUTH_BLOCK = (
+    _U16_BE.pack(len(_GATEWAY_SALT))
+    + _GATEWAY_SALT
+    + b"\x00" * (-(2 + len(_GATEWAY_SALT)) % 16)
+)
+
+
+def _opt_int(val: object) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 # Trust anchor for Haier's China uSDK MQTT gateway (gw.haier.net).
 _CHINA_GW_CA_PEM = """-----BEGIN CERTIFICATE-----
@@ -397,7 +411,7 @@ def _uss_cipher(key: bytes) -> Cipher:
     return Cipher(algorithms.AES(key), modes.CBC(_ZERO_IV))
 
 
-def _aes_cbc(key: bytes, data: bytes, *, decrypt: bool) -> bytes:
+def _aes_cbc(key: bytes, data: bytes | bytearray | memoryview, *, decrypt: bool) -> bytes:
     cipher = _uss_cipher(key)
     op = cipher.decryptor() if decrypt else cipher.encryptor()
     return op.update(data) + op.finalize()
@@ -430,19 +444,15 @@ def biz_decrypt(ciphertext: bytes, local_key: str) -> tuple[int, bytes]:
     if n < 48:
         raise HaierProtocolError("uSS biz ciphertext too short")
     pt = _aes_cbc(uss_aes_key(local_key), ciphertext[:n], decrypt=True)
-    mv = memoryview(pt)
-    try:
-        rawlen, sn = _BIZ_HDR_STRUCT.unpack_from(mv, 0)
-        datalen = rawlen - 0x28
-        if not 0x28 < rawlen <= min(len(ciphertext) - 2, 0xE028) or 0x2A + datalen > len(mv):
-            raise HaierProtocolError(
-                f"uSS biz decrypt bad rawlen={rawlen} (payload={len(ciphertext)}B); check localKey"
-            )
-        if not hmac.compare_digest(hashlib.md5(mv[0x26 : 0x26 + datalen + 4]).digest(), mv[6:22]):
-            raise HaierProtocolError("uSS biz MD5 integrity check failed; wrong or stale localKey")
-        return sn, destuff_epp(bytes(mv[0x2A : 0x2A + datalen]))
-    finally:
-        mv.release()
+    rawlen, sn = _BIZ_HDR_STRUCT.unpack_from(pt, 0)
+    datalen = rawlen - 0x28
+    if not 0x28 < rawlen <= min(len(ciphertext) - 2, 0xE028) or 0x2A + datalen > len(pt):
+        raise HaierProtocolError(
+            f"uSS biz decrypt bad rawlen={rawlen} (payload={len(ciphertext)}B); check localKey"
+        )
+    if not hmac.compare_digest(hashlib.md5(pt[0x26 : 0x26 + datalen + 4]).digest(), pt[6:22]):
+        raise HaierProtocolError("uSS biz MD5 integrity check failed; wrong or stale localKey")
+    return sn, destuff_epp(pt[0x2A : 0x2A + datalen])
 
 
 def biz_encrypt(sn: int, data: bytes, local_key: str, *, pre4: bytes | None = None) -> bytes:
@@ -495,7 +505,10 @@ def read_epp_field(data: bytes, start_word: int, start_bit: int, length: int) ->
     end = 2 * high
     if low < 1 or end > len(data):
         return None
-    raw = int.from_bytes(data[2 * (low - 1) : end], "big")
+    if high == low:
+        raw = _U16_BE.unpack_from(data, 2 * (low - 1))[0]
+    else:
+        raw = int.from_bytes(data[2 * (low - 1) : end], "big")
     return (raw >> (start_bit % 16)) & ((1 << length) - 1)
 
 
@@ -1316,7 +1329,7 @@ class HaierUssSession:
                 cycle_t0 = self._clock()
                 # 4D01 refreshes all attributes and resets the module's 17s INFO_BIZ watchdog.
                 await self._query_4d01()
-                if self._clock() - self._last_rx_at > self.keepalive_s + max(self.timeout, 6.0):
+                if (self._clock() - self._last_rx_at) > (self.keepalive_s + max(self.timeout, 6.0)):
                     await self._close_writer()
                     break
                 await self.probe_heartbeat(timeout_s=min(self.timeout, 1.5))
@@ -1352,7 +1365,8 @@ class HaierUssSession:
                         if msg.info_type != INFO_BIZ or len(msg.payload) < 48:
                             continue
                         _, body = biz_decrypt(msg.payload, self.local_key)
-                        self._notify_biz_waiters()
+                        if self._biz_waiters:
+                            self._notify_biz_waiters()
                         parts = _epp_frame_parts(body)
                         if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
                             if self._cmd_fut is not None and not self._cmd_fut.done():
@@ -1555,12 +1569,10 @@ def _mqtt_encode_len(n: int) -> bytes:
 
 def derive_gateway_auth(username_body: str | None = None) -> tuple[str, str]:
     """Derive ``(username, password)`` for Haier's uSDK MQTT gateway CONNECT packet."""
-    body = username_body if username_body is not None else "".join(str(secrets.randbelow(10)) for _ in range(8))
-    block = len(_GATEWAY_SALT).to_bytes(2, "big") + _GATEWAY_SALT
-    block += b"\x00" * (-len(block) % 16)
+    body = username_body if username_body is not None else f"{secrets.randbelow(100_000_000):08d}"
     key = hashlib.md5(body.encode("ascii")).digest()
     enc = Cipher(algorithms.AES(key), modes.CBC(_ZERO_IV)).encryptor()
-    return "01" + body, (enc.update(block) + enc.finalize()).hex()
+    return "01" + body, (enc.update(_GATEWAY_AUTH_BLOCK) + enc.finalize()).hex()
 
 
 def localkey_request_payload(device_id: str, access_token: str, *, sn: str | int) -> str:
@@ -1588,11 +1600,10 @@ def parse_localkey_response(payload: bytes | str) -> tuple[str | None, int | Non
         return None, None, None
 
     key = inner.get("key") or inner.get("localkey")
-    vers_raw = inner.get("vers") or inner.get("localkey_vers")
-    err_raw = inner.get("errNo")
-    vers = int(vers_raw) if vers_raw is not None else None
-    err_no = int(err_raw) if err_raw is not None else None
-    return (str(key) if key else None), vers, err_no
+    vers_raw = inner.get("vers")
+    if vers_raw is None:
+        vers_raw = inner.get("localkey_vers")
+    return (str(key) if key else None), _opt_int(vers_raw), _opt_int(inner.get("errNo"))
 
 
 def _china_gateway_ssl_context() -> ssl.SSLContext:

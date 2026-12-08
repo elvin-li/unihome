@@ -1,7 +1,7 @@
-// Lazy-loaded root gateway wizard view (detect, plan, confirm).
-import { esc as _esc } from "./view-utils.js";
+// Lazy-loaded root wizard, logs, import filters, keys, settings, and cloud views.
+import { copyText, esc as _esc, isZhLang } from "./view-utils.js";
 
-const ROOT_CSS = `.steps{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px}.steps span{font-size:13px;color:var(--uh-sec);border-radius:999px;padding:6px 12px;background:var(--um)}.steps span.on{background:var(--uh-pri);color:#fff}.steps span.done{background:var(--us);color:var(--uh-pri)}ol.plan{display:grid;margin:0;padding-left:22px;gap:10px}ol.plan li{padding-left:4px}`;
+const ROOT_CSS = `.steps{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px}.steps span{font-size:13px;color:var(--uh-sec);border-radius:999px;padding:6px 12px;background:var(--um)}.steps span.on{background:var(--uh-pri);color:#fff}.steps span.done{background:var(--us);color:var(--uh-pri)}ol.plan{display:grid;margin:0;padding-left:22px;gap:10px}ol.plan li{padding-left:4px}.subcard{background:color-mix(in oklab,var(--uh-s2) 36%,var(--uh-s1))}`;
 const LOGS_CSS = `.logs{font-family:var(--code-font-family,monospace);font-size:12.5px;scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--uh-sec) 40%,transparent) transparent;line-height:1.55;max-height:calc(100dvh - 260px);min-height:300px;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;padding:8px 0}.logs div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px;white-space:pre-wrap;word-break:break-word}.logs div:hover{background:var(--um)}.logs .lv{font-weight:600;width:58px}.lv.INFO{color:var(--uh-pri)}.lv.DEBUG{color:var(--uh-sec)}.lv.WARNING{color:var(--uh-warn)}.lv.ERROR{color:var(--uh-err)}`;
 const SUB_CSS = `.qr{display:flex;align-items:center;flex-wrap:wrap;gap:20px}.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div);display:inline-flex;align-items:center;justify-content:center;color:var(--uh-sec)}.sticky-foot{position:sticky;bottom:12px;z-index:2;padding:12px 18px;border-radius:14px;background:color-mix(in oklab,var(--uh-s1) 94%,transparent);border:1px solid var(--upb);backdrop-filter:blur(12px)}.dirty{color:var(--uh-warn);font-size:13px}.kin{width:250px;font-family:var(--code-font-family,monospace);font-size:12.5px}.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,230px) 36px;gap:8px 12px;align-items:center;padding:11px 0;border-top:1px solid var(--uh-div)}.set:first-of-type{border-top:0}.set input[type=checkbox]{justify-self:end;appearance:none;position:relative;width:40px;height:22px;min-height:0;padding:0;border-radius:999px;border:1.5px solid var(--uh-bdr);background:var(--um);cursor:pointer;transition:background .15s,border-color .15s}.set input[type=checkbox]::before{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;border:1px solid var(--uh-div);transition:transform .15s}.set input[type=checkbox]:checked{background:var(--uh-pri);border-color:var(--uh-pri)}.set input[type=checkbox]:checked::before{transform:translateX(18px);border-color:transparent}.set input[type=checkbox]:focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}.set b{font-weight:500;font-size:14px}.set small{display:block;font-size:12px;margin-top:2px;color:var(--uh-sec)}.set input:not([type=checkbox]),.set select{width:100%}.flt-sec{padding:14px 0;border-top:1px solid var(--uh-div)}.flt-sec:first-of-type{border-top:0;padding-top:4px}.flt-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.flt-hd select{width:auto;min-height:32px;padding:4px 12px;font-size:12.5px;border-radius:999px;background:var(--uh-s2);border-color:var(--uh-div);font-weight:500}.chips label{position:relative;display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:500;padding:6px 13px;min-height:34px;border-radius:999px;background:var(--uh-s2);border:1.5px solid var(--uh-div);color:var(--uh-pt);max-width:100%;overflow-wrap:anywhere;cursor:pointer;transition:background .15s,border-color .15s}.chips label:hover{border-color:var(--upb)}.chips label:is(.on,:has(:checked)){background:var(--us);border-color:var(--uh-pri);color:var(--uh-pri);font-weight:600}.chips label:is(.on,:has(:checked))::before{content:"✓";font-size:11.5px;font-weight:700}.chips label:has(:focus-visible){outline:2px solid var(--uh-pri);outline-offset:2px}.chips input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}@container(max-width:640px){.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}}@media(max-width:640px){.kform{flex-wrap:nowrap}.kin{flex:1;min-width:0;width:auto}}`;
 
@@ -14,7 +14,7 @@ const det = w.det;
 body = `<div class="form"><label>${t.wiz_host}<input data-bind="wiz.host" data-enter="wiz_detect" value="${esc(w.host)}" placeholder="10.0.0.20" inputmode="decimal" autocomplete="off"></label>
 <label>${t.wiz_model_hint}<input data-bind="wiz.model" data-enter="wiz_detect" value="${esc(w.model)}" autocomplete="off"></label>
 <div><button class="btn" data-a="wiz_detect" ${busy || !w.host.trim() ? "disabled" : ""}>${spin || icon("magnify", 16)}${t.wiz_detect}</button></div></div>
-${det ? `<div class="card" style="margin-top:16px;background:color-mix(in oklab,var(--uh-s2) 36%,var(--uh-s1))"><div class="kv"><span>${t.wiz_host}</span><span><code>${esc(det.host)}</code></span><span>${t.wiz_model}</span><span><code>${esc(det.model || "–")}</code></span><span>${t.wiz_profile}</span><span><span class="pill pri">${esc(det.profile || "–")}</span></span><span>${t.wiz_method}</span><span><code>${esc(det.method || "–")}</code></span></div>
+${det ? `<div class="card subcard" style="margin-top:16px"><div class="kv"><span>${t.wiz_host}</span><span><code>${esc(det.host)}</code></span><span>${t.wiz_model}</span><span><code>${esc(det.model || "–")}</code></span><span>${t.wiz_profile}</span><span><span class="pill pri">${esc(det.profile || "–")}</span></span><span>${t.wiz_method}</span><span><code>${esc(det.method || "–")}</code></span></div>
 ${det.recognised ? "" : `<div class="banner warn" style="margin:12px 0 0">${icon("alert-outline")}<div>${t.wiz_unrecognised}</div></div>`}
 ${det.mqtt_open ? `<div class="banner ok" style="margin:12px 0 0">${icon("check")}<div>${t.wiz_mqtt_open}</div></div>` : ""}
 <div class="acts" style="margin-top:12px">${det.mqtt_open ? `<button class="btn pri" data-a="wiz_attach" ${busy ? "disabled" : ""}>${spin || icon("check", 16)}${t.wiz_attach}</button>` : ""}<button class="btn ${det.mqtt_open ? "" : "pri"}" data-a="wiz_plan" ${busy ? "disabled" : ""}>${spin}${t.wiz_make_plan}${icon("chevron-right", 16)}</button></div></div>` : ""}`;
@@ -22,7 +22,7 @@ ${det.mqtt_open ? `<div class="banner ok" style="margin:12px 0 0">${icon("check"
 const p = w.plan || {};
 body = `<div class="banner">${icon("information-outline")}<div>${t.wiz_plan_note}</div></div>
 ${(p.warnings || []).map((x) => `<div class="banner warn">${icon("alert-outline")}<div>${esc(x)}</div></div>`).join("")}
-<div class="card" style="background:color-mix(in oklab,var(--uh-s2) 36%,var(--uh-s1))"><div class="kv" style="margin-bottom:12px"><span>${t.wiz_profile}</span><span><span class="pill pri">${esc(p.model_class || "–")}</span></span><span>${t.wiz_method}</span><span><code>${esc(p.method || "–")}</code></span></div>
+<div class="card subcard"><div class="kv" style="margin-bottom:12px"><span>${t.wiz_profile}</span><span><span class="pill pri">${esc(p.model_class || "–")}</span></span><span>${t.wiz_method}</span><span><code>${esc(p.method || "–")}</code></span></div>
 <ol class="plan">${(p.steps || []).map((st) => `<li>${esc(st.description)} ${st.manual ? `<span class="pill warn">${t.wiz_manual}</span>` : ""}${st.command ? `<pre>${esc(st.command)}</pre>` : ""}</li>`).join("")}</ol></div>
 <div class="acts mt"><button class="btn" data-a="wiz_back">${t.back}</button>
 ${p.auto_runnable ? `<button class="btn pri" data-a="wiz_to_confirm">${t.next}${icon("chevron-right", 16)}</button>` : `<span class="pill warn">${t.wiz_not_auto}</span>`}</div>`;
@@ -31,7 +31,7 @@ const p = w.plan || {}, r = w.result, ok = w.confirm === p.confirm_token;
 body = `<div class="banner err">${icon("alert-circle-outline")}<div><p style="margin:0 0 6px">${t.wiz_safety}</p>${t.wiz_confirm_hint} <code><b>${esc(p.confirm_token)}</b></code></div></div>
 <div class="form"><input data-bind="wiz.confirm" value="${esc(w.confirm)}" autocomplete="off" spellcheck="false" placeholder="${esc(p.confirm_token)}">
 <div class="acts"><button class="btn" data-a="wiz_back">${t.back}</button><button class="btn danger" data-a="wiz_exec" ${!ok || busy ? "disabled" : ""}>${spin || icon("console", 16)}${t.wiz_execute}</button></div></div>
-${r ? `<div class="card mt" style="background:color-mix(in oklab,var(--uh-s2) 36%,var(--uh-s1))"><h2>${r.executed && r.message === "ok" ? `<span class="ok">${icon("check")}</span>${t.wiz_done}` : `<span class="err">${icon("alert-circle-outline")}</span>${t.wiz_failed}`}</h2>${r.message && r.message !== "ok" ? `<p class="muted">${esc(r.message)}</p>` : ""}
+${r ? `<div class="card mt subcard"><h2>${r.executed && r.message === "ok" ? `<span class="ok">${icon("check")}</span>${t.wiz_done}` : `<span class="err">${icon("alert-circle-outline")}</span>${t.wiz_failed}`}</h2>${r.message && r.message !== "ok" ? `<p class="muted">${esc(r.message)}</p>` : ""}
 ${(r.results || []).map((x) => `<div class="row" style="display:block"><b class="${x.ok ? "ok" : "err"}">${x.ok ? "✓" : "✗"} ${esc(x.description)}</b>${x.stdout || x.stderr ? `<pre>${esc(x.stdout)}${esc(x.stderr)}</pre>` : ""}</div>`).join("")}</div>` : ""}`;
 }
 return `<style>${ROOT_CSS}</style><div class="card" style="font-variant-numeric:tabular-nums"><h2>${icon("router-wireless")}${t.wiz_title}<span class="sp"></span><button class="ib" data-a="wiz_close" title="${t.close}">${icon("close")}</button></h2>
@@ -124,21 +124,22 @@ export function renderKeys({ t, s, devs, deviceIcon, icon, esc = _esc, bn, zh })
   );
 }
 
+async function getFrontendCore(hass, type) {
+  try {
+    const r = await hass.connection.sendMessagePromise({ type, key: "core" });
+    return r && typeof r.value === "object" && r.value ? r.value : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadSettings(panel) {
   const h = panel?._hass;
   if (!h?.connection?.sendMessagePromise) return;
   const isAdmin = h.user ? !!h.user.is_admin : true;
-  const get = async (tp) => {
-    try {
-      const r = await h.connection.sendMessagePromise({ type: tp, key: "core" });
-      return r && typeof r.value === "object" && r.value ? r.value : null;
-    } catch {
-      return null;
-    }
-  };
   const [uVal, sVal] = await Promise.all([
-    get("frontend/get_user_data"),
-    isAdmin ? get("frontend/get_system_data") : Promise.resolve(null),
+    getFrontendCore(h, "frontend/get_user_data"),
+    isAdmin ? getFrontendCore(h, "frontend/get_system_data") : Promise.resolve(null),
   ]);
   panel._s.homeDef = {
     user: uVal ?? h.userData ?? null,
@@ -150,9 +151,8 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
   const so = s.settings;
   if (!so) return "";
   const tr = (o, d = "") => o?.[lang] || o?.en || o?.zh || d;
-  const sections = {};
+  const sections = Object.groupBy(s.schema || [], (f) => f.section || "general");
   const dirty = Object.keys(s.draft).length;
-  for (const f of s.schema) (sections[f.section || "general"] ||= []).push(f);
   const field = (f) => {
     const v = f.key in s.draft ? s.draft[f.key] : so[f.key] ?? f.default;
     const label = tr(f.label, f.key);
@@ -174,7 +174,7 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
     return `<div class="set"><div><b>${esc(label)}${f.key in s.draft ? ' <span class="dirty">●</span>' : ""}</b>${help ? `<small>${esc(help)}</small>` : ""}</div><div>${input}</div><button class="ib" data-a="set_default" data-key="${f.key}" title="${t.reset_default}: ${esc(JSON.stringify(f.default))}" ${eq(v, f.default) ? 'style="visibility:hidden"' : ""}>${icon("refresh", 18)}</button></div>`;
   };
   const secTitle = (k) => tr(s.schema.find((x) => (x.section || "general") === k && x.section_label)?.section_label, k);
-  const isZh = String(lang || "").startsWith("zh");
+  const isZh = isZhLang(lang);
   const isHant = lang === "zh-Hant";
   const uCore = s.homeDef?.user ?? panel?._hass?.userData ?? null;
   const sCore = s.homeDef?.sys ?? panel?._hass?.systemData ?? null;
@@ -204,7 +204,7 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
     `<style>${SUB_CSS}</style>` +
     bn(t.settings_hint) +
     `<div class="grid g1">${Object.entries(sections)
-      .map(([k, fs]) => `<div class="card"><h2>${esc(secTitle(k))}</h2>${fs.map(field).join("")}</div>`)
+      .map(([k, fs]) => `<div class="card"><h2>${esc(secTitle(k))}</h2>${(fs ?? []).map(field).join("")}</div>`)
       .join("")}<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang">${opt("auto", t.lang_auto, s.langPref === "auto")}${LANGS.map(([code, name]) => opt(code, name, s.langPref === code)).join("")}</select></div><span></span></div><div class="set"><div><b>${esc(lblUser)}</b><small>${esc(hlpUser)}</small></div><div><input type="checkbox" role="switch" aria-label="${esc(lblUser)}" data-ch="set_home" data-scope="user" ${userOn ? "checked" : ""} ${busyHome ? "disabled" : ""}></div><span></span></div>${isAdmin ? `<div class="set"><div><b>${esc(lblSys)}</b><small>${esc(hlpSys)}</small></div><div><input type="checkbox" role="switch" aria-label="${esc(lblSys)}" data-ch="set_home" data-scope="system" ${sysOn ? "checked" : ""} ${busyHome ? "disabled" : ""}></div><span></span></div>` : ""}<div class="set"><div><b>${esc(lblCard)}</b><small>${esc(hlpCard)}</small></div><div class="acts" style="justify-content:flex-end"><code style="font-size:12px">custom:unihome-panel</code><button type="button" class="btn sm" data-a="set_card_copy">${t.logs_copy}</button></div><span></span></div></div></div>${
       dirty
         ? `<div class="card mt acts sticky-foot"><span class="dirty">● ${t.changed} (${dirty})</span><span class="sp"></span><button class="btn" data-a="set_discard">${t.cancel}</button><button class="btn pri" data-a="set_save">${t.save}</button></div>`
@@ -401,11 +401,7 @@ export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
       const getTp = isSys ? "frontend/get_system_data" : "frontend/get_user_data";
       const setTp = isSys ? "frontend/set_system_data" : "frontend/set_user_data";
       await panel._withBusy("set_home", async () => {
-        let cur = null;
-        try {
-          const r = await panel._hass.connection.sendMessagePromise({ type: getTp, key: "core" });
-          if (r && typeof r.value === "object" && r.value) cur = r.value;
-        } catch {}
+        let cur = await getFrontendCore(panel._hass, getTp);
         if (!cur) {
           const fb = isSys ? (s.homeDef?.sys ?? panel._hass?.systemData) : (s.homeDef?.user ?? panel._hass?.userData);
           cur = fb && typeof fb === "object" ? fb : {};
@@ -437,8 +433,7 @@ export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
       return false;
     }
     case "set_card_copy":
-      await navigator.clipboard.writeText("type: custom:unihome-panel\n");
-      panel._toast(panel.t.copied);
+      await copyText("type: custom:unihome-panel\n", panel, panel.t.copied);
       return false;
     case "flt_save": {
       const r = await w(WS.FILTERS_SET, { filters: s.flt.draft });
@@ -461,8 +456,7 @@ export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
       return false;
     case "log_copy": {
       const txt = panel._fl().map((l) => `${l.ts || ""} ${l.level} ${l.logger || ""} ${l.msg}`).join("\n");
-      await navigator.clipboard.writeText(txt);
-      panel._toast(panel.t.copied);
+      await copyText(txt, panel, panel.t.copied);
       return false;
     }
     case "log_reload":

@@ -61,7 +61,7 @@ SENDER = "local"
 # fields asked for in a device-list request; the hub returns only these
 DEVLIST_INFO = ("name", "model", "urn", "online", "specV2Access", "pushAvailable")
 
-CODE_HUB_TIMEOUT = -10006  # what the hub path reports for a request that never got an answer
+CODE_HUB_TIMEOUT = -10006  # hub code for a request that receives no answer
 
 # frame record types
 F_ID, F_RET_TOPIC, F_PAYLOAD, F_FROM = 0, 1, 2, 3
@@ -117,17 +117,19 @@ _MAX_RET_TOPIC_LEN = 512
 
 def unpack_frame(raw: bytes | bytearray | memoryview) -> Frame | None:
     """Decode a MIPS frame; None when the bytes are malformed or non-UTF-8."""
-    if not raw or len(raw) > _MAX_FRAME_BYTES:
+    rlen = len(raw)
+    if not rlen or rlen > _MAX_FRAME_BYTES:
         return None
     fr = Frame()
     off, seen = 0, False
-    rlen = len(raw)
-    mv = raw if isinstance(raw, memoryview) else memoryview(raw)
+    is_buf = isinstance(raw, (bytes, bytearray))
+    mv = raw if is_buf or isinstance(raw, memoryview) else memoryview(raw)
+    unpack_hdr = _HDR_STR.unpack_from
     try:
         while off < rlen:
             if off + 5 > rlen:
                 return None
-            ln, rtype = _HDR_STR.unpack_from(mv, off)
+            ln, rtype = unpack_hdr(mv, off)
             off += 5
             if off + ln > rlen:
                 return None
@@ -152,8 +154,6 @@ def unpack_frame(raw: bytes | bytearray | memoryview) -> Frame | None:
                 if rtype == F_PAYLOAD:
                     fr.payload = text
                 elif rtype == F_RET_TOPIC:
-                    if len(text) > _MAX_RET_TOPIC_LEN:
-                        return None
                     fr.ret_topic = text
                 else:
                     fr.sender = text
@@ -161,7 +161,8 @@ def unpack_frame(raw: bytes | bytearray | memoryview) -> Frame | None:
             seen = True
         return fr if seen else None
     finally:
-        del mv
+        if mv is not raw:
+            del mv
 
 
 @lru_cache(maxsize=64)

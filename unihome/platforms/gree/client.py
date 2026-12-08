@@ -124,6 +124,24 @@ async def async_discover_gree(
     return list(by_mac.values())
 
 
+def _probe_error(host: str, port: int, error: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "reachable": False,
+        "host": host,
+        "port": port,
+        "mac": "",
+        "name": "",
+        "model": "",
+        "mid": "",
+        "ver": "",
+        "cipher": None,
+        "sub_cnt": 0,
+        "rtt_ms": None,
+        "error": error,
+    }
+
+
 async def probe_gree_lan(
     host: str,
     port: int = DEFAULT_PORT,
@@ -133,21 +151,7 @@ async def probe_gree_lan(
     host_clean = str(host or "").strip()
     port_i = int(port)
     if not host_clean:
-        return {
-            "ok": False,
-            "reachable": False,
-            "host": "",
-            "port": port_i,
-            "mac": "",
-            "name": "",
-            "model": "",
-            "mid": "",
-            "ver": "",
-            "cipher": None,
-            "sub_cnt": 0,
-            "rtt_ms": None,
-            "error": "missing host",
-        }
+        return _probe_error("", port_i, "missing host")
     loop = asyncio.get_running_loop()
     proto = _ClientUdpProtocol()
     transport: asyncio.DatagramTransport | None = None
@@ -179,21 +183,7 @@ async def probe_gree_lan(
             "error": "",
         }
     except Exception as exc:
-        return {
-            "ok": False,
-            "reachable": False,
-            "host": host_clean,
-            "port": port_i,
-            "mac": "",
-            "name": "",
-            "model": "",
-            "mid": "",
-            "ver": "",
-            "cipher": None,
-            "sub_cnt": 0,
-            "rtt_ms": None,
-            "error": str(exc) or type(exc).__name__,
-        }
+        return _probe_error(host_clean, port_i, str(exc) or type(exc).__name__)
     finally:
         if transport is not None:
             transport.close()
@@ -300,8 +290,6 @@ class GreeLanClient:
             cipher=None,
             expect_types={"dev"},
         )
-        if inner.get("t") != "dev":
-            raise ValueError(f"expected 'dev' reply, got {inner.get('t')!r}")
         mac = norm_mac_compact(inner.get("mac") or inner.get("cid") or outer.get("cid") or "").lower()
         if not mac:
             raise ValueError("Gree scan reply missing mac")
@@ -460,13 +448,10 @@ class GreeLanClient:
         raw = await self._query_status_raw(mac, query_cols, parent_mac=parent)
         valid = valid_status_columns(raw)
         if valid:
-            merged = list(self.active_cols.get(mac, ()))
-            changed = False
-            for c in valid:
-                if c not in merged and c in ALL_PROBE_COLS:
-                    merged.append(c)
-                    changed = True
-            if changed:
+            cur = set(self.active_cols.get(mac, ()))
+            new_cols = {c for c in valid if c in ALL_PROBE_COLS} - cur
+            if new_cols:
+                merged = cur | new_cols
                 self.active_cols[mac] = tuple(c for c in ALL_PROBE_COLS if c in merged)
             self._update_temp_meta(mac, valid)
         return valid or raw

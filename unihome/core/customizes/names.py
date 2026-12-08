@@ -282,11 +282,12 @@ def match_props(
     plan = _match_plan(patterns if isinstance(patterns, tuple) else tuple(patterns))
     only_s = set(only_format) if only_format else None
     excl_s = set(exclude_format) if exclude_format else None
-    out: list[SpecProperty] = []
-    for svc in (spec.services.values() if services is None else services):
-        for p in svc.properties.values():
-            if _plan_matches(_prop_key(svc, p), plan) and _only_exclude(p, only_s, excl_s):
-                out.append(p)
+    out = [
+        p
+        for svc in (spec.services.values() if services is None else services)
+        for p in svc.properties.values()
+        if _plan_matches(_prop_key(svc, p), plan) and _only_exclude(p, only_s, excl_s)
+    ]
     return out
 
 
@@ -303,9 +304,9 @@ def first_prop(spec: DeviceSpec, *patterns: str) -> SpecProperty | None:
 
 def match_actions(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecAction]:
     plan = _match_plan(patterns if isinstance(patterns, tuple) else tuple(patterns))
-    out: list[SpecAction] = []
-    for svc in spec.services.values():
-        for a in svc.actions.values():
-            if _plan_matches(_act_key(svc, a), plan):
-                out.append(a)
-    return out
+    return [
+        a
+        for svc in spec.services.values()
+        for a in svc.actions.values()
+        if _plan_matches(_act_key(svc, a), plan)
+    ]

@@ -76,8 +76,8 @@ def decode_ble_event(
 
     With ``model`` (MIoT model or BLE product id) the frame is decoded through the per-model
     catalog (:mod:`unihome.ble.catalog`) onto the same virtual BLE spec the passive BLE adapter
-    uses (:mod:`unihome.ble.objects`), so one device has one set of keys whichever path saw it.
-    Objects the catalog does not cover then use the generic MiBeacon decoder.
+    uses (:mod:`unihome.ble.objects`), so one device has one set of keys regardless of which
+    path receives it. Objects the catalog does not cover then use the generic MiBeacon decoder.
     """
     if model is not None and model != "":
         return _decode_virtual(payload, model, _parsed=_parsed)

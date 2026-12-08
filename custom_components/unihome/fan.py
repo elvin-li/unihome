@@ -15,7 +15,7 @@ from ._platform_helpers import (
     make_platform_setup,
     set_role_arg_method,
 )
-from .entity import UniHomeEntity, _value_matches, role_ref
+from .entity import UniHomeEntity, _value_matches
 
 _AUTO_LEVEL_RE = re.compile(r"[\s_-]+")
 
@@ -30,7 +30,7 @@ def pct_from_speed(v: Any, lo: int, hi: int, step: int = 1) -> int | None:
         return None
     iv = round(fv)
     step_f = safe_float(step)
-    step = max(1, int(round(step_f))) if step_f is not None else 1
+    step = max(1, round(step_f)) if step_f is not None else 1
     if step == 1:
         n = hi - lo + 1
         return max(0, min(100, (iv - lo + 1) * 100 // n))
@@ -72,11 +72,11 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             pr = self.prange("speed")
             raw_step = sr[2] if len(sr) > 2 and sr[2] else (pr[2] if pr and pr[2] else 1)
             sf = safe_float(raw_step)
-            step = max(1, int(round(sf))) if sf is not None and sf > 0 else 1
+            step = max(1, round(sf)) if sf is not None and sf > 0 else 1
             lo_f = safe_float(sr[0]) if len(sr) >= 2 else None
             hi_f = safe_float(sr[1]) if len(sr) >= 2 else None
             if lo_f is not None and hi_f is not None and hi_f >= lo_f:
-                self._speed = (int(round(lo_f)), int(round(hi_f)))
+                self._speed = (round(lo_f), round(hi_f))
                 self._speed_step = step
             else:
                 self._speed = None
@@ -211,10 +211,7 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             raise ValueError(f"{direction!r} is not a valid direction")
         if want not in ("forward", "reverse"):
             raise ValueError(f"{direction!r} is not a valid direction")
-        spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
-        spec = spec_for(self.did) if callable(spec_for) else None
-        ref = role_ref(self.desc, "direction")
-        prop = spec.prop(*ref) if (spec is not None and ref is not None) else None
+        prop = self.role_prop("direction")
         fmt = getattr(prop, "format", None)
         if fmt == "string":
             out: Any = want

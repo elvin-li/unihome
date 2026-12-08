@@ -21,7 +21,15 @@ from typing import Any
 from unihome.core.codes import LOCK_ACTIONS
 from unihome.core.entities import EntityDesc, EventRef, Platform, PropRef
 
-from .catalog import Conv, MiRef, Profile, parse_mi
+from .catalog import (
+    CUBE_MAIN_RES as CUBE_MAIN_RES,
+    CUBE_ROTATE_RES as CUBE_ROTATE_RES,
+    Conv,
+    MiRef,
+    Profile,
+    effective_mi as effective_mi,
+    parse_mi,
+)
 
 UNKNOWN = "unknown"
 BUTTON = {1: "single", 2: "double", 3: "triple", 4: "quadruple", 5: "quintuple",
@@ -43,11 +51,6 @@ ACTION_CONVS = {
     "BLEToothbrush", "BLEFinger", "BLEDoor", "BLELock", "BLELockAction", "BLELockError",
     "BLELockDoorbell", "LockActionConv",
 }
-
-# res names the old lumi firmware uses for the cube (the upstream spec decodes the cube from
-# ZCL; on lumi firmware the same values arrive as these resources)
-CUBE_MAIN_RES = "13.1.85"
-CUBE_ROTATE_RES = "0.3.85"
 
 
 def _num(v: Any) -> float | int | None:
@@ -128,10 +131,7 @@ def _bat_volt(conv: Conv, value: Any) -> dict[str, Any]:
     v = _norm_mv(v)
     lo = _norm_mv(conv.params.get("min", 2700))
     hi = _norm_mv(conv.params.get("max", 3200))
-    if hi <= lo:
-        pct = 0
-    else:
-        pct = 0 if v <= lo else 100 if v >= hi else int(100.0 * (v - lo) / (hi - lo))
+    pct = 0 if hi <= lo else 0 if v <= lo else 100 if v >= hi else int(100.0 * (v - lo) / (hi - lo))
     return {"battery_voltage": v, conv.attr: pct}
 
 
@@ -292,7 +292,7 @@ def _z_bat_perc(conv: Conv, value: Any) -> dict[str, Any]:
     v = _num(value)
     if v is None or (isinstance(v, float) and not math.isfinite(v)):
         return {}
-    return {conv.attr: max(0, min(100, int(round(v))))}
+    return {conv.attr: max(0, min(100, round(v)))}
 
 
 def _z_magnet_bat(conv: Conv, value: Any) -> dict[str, Any]:
@@ -301,7 +301,7 @@ def _z_magnet_bat(conv: Conv, value: Any) -> dict[str, Any]:
         return {}
     if v > 500 or 1.5 <= v <= 5.0:
         return _bat_volt(conv, v)
-    return {conv.attr: max(0, min(100, int(round(v))))}
+    return {conv.attr: max(0, min(100, round(v)))}
 
 
 _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
@@ -371,7 +371,7 @@ def encode(conv: Conv, value: Any) -> Any:
         return value / p["multiply"]
     if conv.conv == "BrightnessConv":
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-            return int(round(value / 255.0 * float(p.get("max", 100.0))))
+            return round(value / 255.0 * float(p.get("max", 100.0)))
         return value
     if conv.conv == "ColorTempKelvin":
         iv = _num(value)
@@ -394,7 +394,7 @@ def event_types(conv: Conv) -> list[str]:
     c, a = conv.conv, conv.attr
     if c == "ButtonConv":
         if a == "button":
-            return [v for v in BUTTON.values()]
+            return list(BUTTON.values())
         if a.startswith("button_both"):
             return [f"{a}_{v}" for v in BUTTON_BOTH.values()]
         if a.startswith("button"):
@@ -411,9 +411,7 @@ def event_types(conv: Conv) -> list[str]:
         if a == "action":
             return [str(v)] if v is not None else []
         return [a] if v is True else []   # e.g. motion detected (2.e.1 -> motion=True)
-    if c == "BLEMapConv" and a == "action":
-        return [str(v) for v in (conv.params.get("map") or {}).values()]
-    if c == "MapConv" and a == "action":
+    if c in ("BLEMapConv", "MapConv") and a == "action":
         return [str(v) for v in (conv.params.get("map") or {}).values()]
     if c == "BLEToothbrush":
         return list(TOOTHBRUSH_ACTIONS)
@@ -451,15 +449,6 @@ def event_action(conv: Conv) -> str | None:
         return None
     ts = event_types(conv)
     return ts[0] if ts else None
-
-
-def effective_mi(conv: Conv) -> Any:
-    """``conv.mi``, filling in the lumi resource for the cube converters (ZCL upstream)."""
-    if conv.mi is None and conv.conv == "ZLumiCubeMain":
-        return CUBE_MAIN_RES
-    if conv.mi is None and conv.conv == "ZLumiCubeRotate":
-        return CUBE_ROTATE_RES
-    return conv.mi
 
 
 # ------------------------------------------------------------------ entity sets
@@ -530,9 +519,7 @@ def event_ref(ref: MiRef | None) -> EventRef | None:
     synthetic key; a MiBeacon object uses service ``0`` and the object id."""
     if ref is None:
         return None
-    if ref.kind in ("event", "event_arg"):
-        return EventRef(ref.siid, ref.iid)
-    if ref.kind in ("lumi", "prop"):
+    if ref.kind in ("event", "event_arg", "lumi", "prop"):
         return EventRef(ref.siid, ref.iid)
     if ref.kind == "mibeacon":
         return EventRef(0, ref.iid)

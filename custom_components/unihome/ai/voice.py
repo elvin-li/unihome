@@ -3,12 +3,13 @@
 Backends:
 
 * ``media_player``:
-  1. Music Assistant AirPlay 2 (``via == "music_assistant"`` + ``music_assistant.play_announcement``)
+  1. Music Assistant AirPlay 2 (``via == "music_assistant"`` +
+     ``music_assistant.play_announcement``)
   2. Pre-warmed cached local-file ``apple_tv`` HomePod TTS (chunked + ``media_player.play_media``
      with top-level ``announce=True``)
   3. Standard ``tts.speak(..., cache=True)`` for Cast / Sonos / DLNA / ESPHome, with
      ``media_player.play_media`` fallback
-* ``xiaoai``: the speaker's own ``play-text`` action (the same call as ``unihome.intelligent_speaker``).
+* ``xiaoai``: the speaker's own ``play-text`` action (same as ``unihome.intelligent_speaker``).
 
 Nothing is logged except debug lines without the text. Voice is off until the user turns it on.
 """
@@ -56,7 +57,8 @@ _SPEAK_OVERRIDE: ContextVar[tuple[bool | None, VoiceTarget | None] | None] = Con
 )
 
 MAX_CANDIDATES = 60
-SPEAK_SOURCES = frozenset({"panel", "service"})   # typed commands; Assist voice already speaks itself
+# Typed commands only; Assist voice already speaks itself.
+SPEAK_SOURCES = frozenset({"panel", "service"})
 
 
 @contextlib.contextmanager
@@ -72,7 +74,7 @@ def speak_override(speak: bool | None, target: VoiceTarget | None = None) -> Ite
 def _kind_hint(eid: str, via: str, name: str, attrs: Mapping[str, Any]) -> str:
     via_low = via.lower()
     hay = f"{eid} {name} {attrs.get('model_name', '')} {attrs.get('manufacturer', '')}".lower()
-    if via_low == "esphome" or "assist_satellite" in hay or ("voice" in hay and via_low == "esphome"):
+    if via_low == "esphome" or "assist_satellite" in hay:
         return "esphome_voice"
     if via_low == "cast" or any(k in hay for k in ("nest", "chromecast", "google")):
         return "nest_cast"
@@ -124,12 +126,14 @@ def _now_hhmm() -> str:
 
         return dt_util.now().strftime("%H:%M")
     except Exception:
-        import time
-
         return time.strftime("%H:%M")
 
 
 class AiVoice:
+    """HA voice output adapter for spoken AI answers and steward alerts."""
+
+    __slots__ = ("_cfg_cache", "_cfg_raw", "hass", "mgr", "speaker")
+
     def __init__(self, hass: Any, mgr: Any) -> None:
         self.hass = hass
         self.mgr = mgr
@@ -214,12 +218,20 @@ class AiVoice:
                     blocking=True,
                 )
                 play_ms = round((time.monotonic() - t1) * 1000)
-                return {"method": "music_assistant.play_announcement", "tts_ms": tts_ms, "play_ms": play_ms}
+                return {
+                    "method": "music_assistant.play_announcement",
+                    "tts_ms": tts_ms,
+                    "play_ms": play_ms,
+                }
             except Exception as e:
                 first = e
-                _LOG.debug("music_assistant.play_announcement on %s failed: %s", t.id, type(e).__name__)
+                _LOG.debug(
+                    "music_assistant.play_announcement on %s failed: %s",
+                    t.id,
+                    type(e).__name__,
+                )
 
-        # Route 2: Pre-warmed cached local-file apple_tv HomePod TTS (chunked, top-level announce=True).
+        # Route 2: Pre-warmed cached local-file apple_tv HomePod TTS (chunked, announce=True).
         if via == "apple_tv" and svc.has_service("media_player", "play_media"):
             chunks = split_tts_chunks(text) or [text]
             tts_s = 0.0
@@ -250,7 +262,11 @@ class AiVoice:
                 }
             except Exception as e:
                 first = e
-                _LOG.debug("apple_tv local_file play_media on %s failed: %s", t.id, type(e).__name__)
+                _LOG.debug(
+                    "apple_tv local_file play_media on %s failed: %s",
+                    t.id,
+                    type(e).__name__,
+                )
                 hint = airplay_access_hint(type(e).__name__, str(e))
                 raise SpeakError("tts_failed").with_hint(hint) from None
 
@@ -261,7 +277,11 @@ class AiVoice:
                 await svc.async_call("tts", "speak", {
                     "entity_id": tts, "media_player_entity_id": t.id, "message": text,
                     "cache": True}, blocking=True)
-                return {"method": "tts.speak", "tts_ms": 0, "play_ms": round((time.monotonic() - t0) * 1000)}
+                return {
+                    "method": "tts.speak",
+                    "tts_ms": 0,
+                    "play_ms": round((time.monotonic() - t0) * 1000),
+                }
             except Exception as e:
                 first = e
                 _LOG.debug("tts.speak on %s failed: %s", t.id, type(e).__name__)
@@ -272,7 +292,11 @@ class AiVoice:
                     "entity_id": t.id, "media_content_type": "music",
                     "media_content_id": f"media-source://tts/{tts}?message={quote(text, safe='')}",
                     "extra": {"announce": True}}, blocking=True)
-                return {"method": "play_media", "tts_ms": 0, "play_ms": round((time.monotonic() - t0) * 1000)}
+                return {
+                    "method": "play_media",
+                    "tts_ms": 0,
+                    "play_ms": round((time.monotonic() - t0) * 1000),
+                }
             except Exception as e:
                 first = first or e
                 _LOG.debug("play_media on %s failed: %s", t.id, type(e).__name__)
@@ -310,21 +334,12 @@ class AiVoice:
         if not text:
             return
         ov = _SPEAK_OVERRIDE.get()
-        if ov is not None:
-            speak_flag, only_target = ov
-            if speak_flag is False:
-                return
-            if only_target is not None:
-                if speak_flag is True or self.cfg.enabled:
-                    self.mgr._spawn(self._safe(
-                        text, KIND_ANSWER, lang, only=only_target, force=(speak_flag is True)
-                    ))
-                return
-            if speak_flag is True:
-                self.mgr._spawn(self._safe(text, KIND_ANSWER, lang, force=True))
-                return
-        if self.cfg.enabled:
-            self.mgr._spawn(self._safe(text, KIND_ANSWER, lang))
+        speak_flag, only_target = ov if ov is not None else (None, None)
+        if speak_flag is False:
+            return
+        force = speak_flag is True
+        if force or self.cfg.enabled:
+            self.mgr._spawn(self._safe(text, KIND_ANSWER, lang, only=only_target, force=force))
 
     async def speak_alert(self, text: str) -> None:
         if text and self.cfg.enabled:
@@ -354,9 +369,16 @@ class AiVoice:
         text = TEST_TEXT["zh" if self.lang == "zh" else "en"]
         res = await self.speaker.say(cfg, text, self.lang, kind=KIND_TEST, only=only)
         attempts = res.get("attempts") or []
-        chosen = next((a for a in attempts if a.get("ok")), None) or (attempts[0] if attempts else {})
+        chosen = (
+            next((a for a in attempts if a.get("ok")), None)
+            or (attempts[0] if attempts else {})
+        )
         err = "" if res.get("ok") else str(chosen.get("error") or res.get("skipped") or "failed")
-        hint = str(chosen.get("hint") or next((a.get("hint") for a in attempts if a.get("hint")), "") or "")
+        hint = str(
+            chosen.get("hint")
+            or next((a.get("hint") for a in attempts if a.get("hint")), "")
+            or ""
+        )
         if not res.get("ok") and not hint:
             checked = [only] if only is not None else list(cfg.targets)
             if any(self._is_airplay_target(tg) for tg in checked):
@@ -374,15 +396,20 @@ class AiVoice:
 
     def set(self, raw: Any) -> VoiceConfig:
         cfg = parse_voice(raw, strict=True)
-        from .control import ai_options
+        stored = cfg.to_dict()
+        update_opt = getattr(self.mgr, "_update_ai_option", None)
+        if callable(update_opt):
+            update_opt("voice", stored)
+        else:
+            from .control import ai_options
 
-        ai = {**ai_options(self.mgr.rt.entry.options), "voice": cfg.to_dict()}
-        update_entry_options(self.hass, self.mgr.rt.entry, ai=ai)
-        self.mgr.cfg["voice"] = cfg.to_dict()
+            ai = {**ai_options(self.mgr.rt.entry.options), "voice": stored}
+            update_entry_options(self.hass, self.mgr.rt.entry, ai=ai)
+            self.mgr.cfg["voice"] = stored
         return cfg
 
     def candidates(self) -> dict[str, Any]:
-        """What the page can offer: media players (with their integration), XiaoAI speakers, TTS."""
+        """Return candidate media players, XiaoAI speakers, and TTS entities for the AI page."""
         players: list[dict[str, Any]] = []
         st = self._states()
         if st is not None:
@@ -412,18 +439,21 @@ class AiVoice:
                 if len(players) >= MAX_CANDIDATES:
                     break
             if any(p["kind_hint"] == "homepod_ma" for p in players):
-                players.sort(key=lambda p: (
-                    0 if p["kind_hint"] == "homepod_ma" else (2 if p["kind_hint"] == "homepod_atv" else 1),
-                    p["id"],
-                ))
+                rank = {"homepod_ma": 0, "homepod_atv": 2}
+                players.sort(key=lambda p: (rank.get(p["kind_hint"], 1), p["id"]))
         xiaoai = []
         hub = self.mgr.hub
         for did, info in hub.devices.items():
             spec = hub.spec_for(did)
             if spec is not None and spec.services_named("intelligent-speaker"):
                 xiaoai.append({"did": did, "name": clean_text(info.name or info.model or did, 40)})
-        return {"media_players": players, "xiaoai": xiaoai[:MAX_CANDIDATES],
-                "tts": self._tts_entities()[:MAX_CANDIDATES]}
+                if len(xiaoai) >= MAX_CANDIDATES:
+                    break
+        return {
+            "media_players": players,
+            "xiaoai": xiaoai,
+            "tts": self._tts_entities()[:MAX_CANDIDATES],
+        }
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -439,4 +469,4 @@ class AiVoice:
         }
 
 
-__all__ = ["AiVoice", "SPEAK_SOURCES", "speak_override"]
+__all__ = ["SPEAK_SOURCES", "AiVoice", "speak_override"]

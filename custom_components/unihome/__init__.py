@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
@@ -179,8 +180,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         async def _preload_haier() -> None:
             if isinstance(options.get("haier"), Mapping) and options["haier"].get("devices"):
-                import contextlib
-
                 from .ecosystems.haier_cloud import haier_manager
 
                 with contextlib.suppress(Exception):
@@ -231,7 +230,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         try:
             await async_migrate_unique_ids(hass, entry)
         except Exception:
-            _LOG.exception("unique id migration failed; entities keep their old ids")
+            _LOG.exception("unique id migration failed; entities keep their existing ids")
         try:
             await async_prune_ghost_registry_entries(hass, entry)
         except Exception:
@@ -313,14 +312,14 @@ async def _ensure_ai_agent(hass: HomeAssistant, entry: ConfigEntry, rt: Any) -> 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
-        old, rt.applied_options = rt.applied_options, dict(entry.options)
-        if (old.get("ble_bindkeys") or old.get("bindkeys")) != (
+        prev_opts, rt.applied_options = rt.applied_options, dict(entry.options)
+        if (prev_opts.get("ble_bindkeys") or prev_opts.get("bindkeys")) != (
             entry.options.get("ble_bindkeys") or entry.options.get("bindkeys")
         ):
             rt.invalidate_ble_cache()
         rt.apply_pins()          # live changes (pins, import filters, display): no stack rebuild
         await rt.async_apply_filters()
-        await rt.async_apply_display(old)
+        await rt.async_apply_display(prev_opts)
         ai = getattr(rt, "ai", None)
         if ai is not None:
             ai.apply_options()

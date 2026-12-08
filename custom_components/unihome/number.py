@@ -75,7 +75,7 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
             val = invert_value_ratio(val, self._ratio)
             if not math.isfinite(val):
                 return
-        out: Any = int(round(val)) if self._int else val
+        out: Any = round(val) if self._int else val
         await self.async_set_roles({"value": out})
 
 

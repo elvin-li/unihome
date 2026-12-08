@@ -20,6 +20,8 @@ class TokenStore(Protocol):
 
 
 class MemoryTokenStore:
+    __slots__ = ("_data", "saves")
+
     def __init__(self, data: dict[str, Any] | None = None) -> None:
         self._data = dict(data) if data else None
         self.saves = 0
@@ -41,6 +43,8 @@ class MemoryTokenStore:
 class JsonFileTokenStore:
     """One JSON file, mode 0600, atomic replace. Blocking I/O runs in a thread."""
 
+    __slots__ = ("_io_lock", "path")
+
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self.path = Path(path)
         self._io_lock = threading.Lock()
@@ -58,9 +62,8 @@ class JsonFileTokenStore:
             atomic_write_json(self.path, payload, mode=0o600)
 
     def _clear(self) -> None:
-        with self._io_lock:
-            with contextlib.suppress(FileNotFoundError):
-                self.path.unlink()
+        with self._io_lock, contextlib.suppress(FileNotFoundError):
+            self.path.unlink()
 
     async def load(self) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._load)

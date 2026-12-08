@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from unihome.core.spec import (
+    _CENTIWATT_COMMENT_TOKENS,
     INT_FORMATS,
     DeviceSpec,
     SpecAction,
@@ -264,9 +265,12 @@ _DIAGNOSTIC_SUFFIXES = (
 )
 
 
-def _default_entity_category(svc: SpecService, p: SpecProperty) -> str | None:
+def _default_entity_category(
+    svc: SpecService, p: SpecProperty, *, p_norm: str | None = None
+) -> str | None:
     """Return built-in default HA entity_category (config/diagnostic) for generic properties."""
-    p_norm = p.name.replace("_", "-").lower()
+    if p_norm is None:
+        p_norm = p.name.replace("_", "-").lower()
     s_norm = svc.name.replace("_", "-").lower()
     if p_norm in _DIAGNOSTIC_PROPS or p_norm.endswith(_DIAGNOSTIC_SUFFIXES):
         return "diagnostic"
@@ -511,10 +515,26 @@ def _merge(ovs: Iterable[Mapping[str, Any]]) -> _Merged:
 # ----------------------------------------------------------------- builder
 
 
+_COVER_OPEN_WORDS = ("open", "up", "rise", "raise", "ascend")
+_COVER_CLOSE_WORDS = ("close", "down", "lower", "drop", "fall", "descend")
+_COVER_STOP_WORDS = ("pause", "stop")
+_COVER_EXACT = (
+    ("open", _COVER_OPEN_WORDS),
+    ("close", _COVER_CLOSE_WORDS),
+    ("stop", _COVER_STOP_WORDS),
+)
+
+
 class _Builder:
     __slots__ = (
-        "spec", "ov", "hide_non_standard", "used_props",
-        "used_actions", "entities", "_name_count",
+        "_has_primary",
+        "_name_count",
+        "entities",
+        "hide_non_standard",
+        "ov",
+        "spec",
+        "used_actions",
+        "used_props",
     )
 
     def __init__(self, spec: DeviceSpec, ov: _Merged, hide_non_standard: bool = True) -> None:
@@ -524,6 +544,7 @@ class _Builder:
         self.used_props: set[tuple[int, int]] = set()
         self.used_actions: set[tuple[int, int]] = set()
         self.entities: list[EntityDesc] = []
+        self._has_primary = False
         self._name_count: dict[str, int] = {}
         for s in spec.services.values():
             self._name_count[s.name] = self._name_count.get(s.name, 0) + 1
@@ -566,11 +587,16 @@ class _Builder:
                 return a
         return None
 
-    def take_sibling(self, ent: EntityDesc, role: str, service_names: Iterable[str], *names: str) -> None:
+    def take_sibling(
+        self, ent: EntityDesc, role: str, service_names: Iterable[str], *names: str
+    ) -> SpecProperty | None:
         for sname in service_names:
             for svc in self.spec.services_named(sname):
-                if not self.excluded_service(svc) and self.take(svc, ent, role, *names):
-                    return
+                if not self.excluded_service(svc):
+                    p = self.take(svc, ent, role, *names)
+                    if p is not None:
+                        return p
+        return None
 
     def add(self, ent: EntityDesc) -> None:
         ent.name = self.ov.names.get(ent.key, ent.name)
@@ -578,6 +604,8 @@ class _Builder:
             ent.disabled = True
         if ent.key in self.ov.options:
             ent.options.update(self.ov.options[ent.key])
+        if ent.primary:
+            self._has_primary = True
         self.entities.append(ent)
 
     # -- primary
@@ -589,6 +617,9 @@ class _Builder:
         return _PRIMARY_SERVICES.get(svc.name)
 
     def build_primary(self, svc: SpecService, platform: Platform) -> None:
+        fn = _PRIMARY_BUILDERS.get(platform)
+        if fn is None:
+            return
         ent = EntityDesc(
             platform=platform,
             key=f"{platform.value}_{svc.siid}",
@@ -596,8 +627,7 @@ class _Builder:
             siid=svc.siid,
             primary=True,
         )
-        fn = getattr(self, f"_p_{platform.value}", None)
-        if fn is None or not fn(svc, ent):
+        if not fn(self, svc, ent):
             # roll back claimed elements
             for r in ent.props.values():
                 self.used_props.discard((r.siid, r.piid))
@@ -662,12 +692,9 @@ class _Builder:
         pr = self.take(svc, ent, "preset", "preset", "heat-level")
         if pr and pr.value_list:
             ent.options["preset_modes"] = [i.description for i in pr.value_list]
-        fl = self.take(svc, ent, "fan_level", "fan-level")
-        if not fl:
-            self.take_sibling(ent, "fan_level", ("fan-control",), "fan-level")
-        if fl is None and "fan_level" in ent.props:
-            r = ent.props["fan_level"]
-            fl = self.spec.prop(r.siid, r.piid)
+        fl = self.take(svc, ent, "fan_level", "fan-level") or self.take_sibling(
+            ent, "fan_level", ("fan-control",), "fan-level"
+        )
         if fl and fl.value_list:
             ent.options["fan_modes"] = [i.description for i in fl.value_list]
         elif fl is not None:
@@ -733,26 +760,21 @@ class _Builder:
         )
         cmds: dict[str, Any] = {}
         if motor and motor.value_list:
-            exact = (
-                ("open", ("open", "up", "rise", "raise", "ascend")),
-                ("close", ("close", "down", "lower", "drop", "fall", "descend")),
-                ("stop", ("pause", "stop")),
-            )
-            for item in motor.value_list:
-                d = item.description.strip().lower()
-                for role, words in exact:
+            norm_items = [(item.value, item.description.strip().lower()) for item in motor.value_list]
+            for val, d in norm_items:
+                for role, words in _COVER_EXACT:
                     if d in words:
-                        cmds.setdefault(role, item.value)
-            for item in motor.value_list:
-                d = item.description.strip().lower()
-                if "jog" in d:
-                    continue
-                if any(w in d for w in ("open", "up", "rise", "raise", "ascend")):
-                    cmds.setdefault("open", item.value)
-                elif any(w in d for w in ("close", "down", "lower", "drop", "fall", "descend")):
-                    cmds.setdefault("close", item.value)
-                elif any(w in d for w in ("pause", "stop")):
-                    cmds.setdefault("stop", item.value)
+                        cmds.setdefault(role, val)
+            if len(cmds) < 3:
+                for val, d in norm_items:
+                    if "jog" in d:
+                        continue
+                    if any(w in d for w in _COVER_OPEN_WORDS):
+                        cmds.setdefault("open", val)
+                    elif any(w in d for w in _COVER_CLOSE_WORDS):
+                        cmds.setdefault("close", val)
+                    elif any(w in d for w in _COVER_STOP_WORDS):
+                        cmds.setdefault("stop", val)
             ent.options["motor_values"] = cmds
         if svc.name in ("airer", "clothes-dryer"):
             if "open" not in cmds:
@@ -811,12 +833,9 @@ class _Builder:
         if "dock" not in ent.actions:
             for b in self.spec.services_named("battery"):
                 self.take_action(b, ent, "dock", "start-charge")
-        fl = self.take(svc, ent, "fan_level", "fan-level", "suction-level")
-        if not fl:
-            self.take_sibling(ent, "fan_level", ("sweep",), "suction-level", "suction-state", "fan-level")
-            if "fan_level" in ent.props:
-                r = ent.props["fan_level"]
-                fl = self.spec.prop(r.siid, r.piid)
+        fl = self.take(svc, ent, "fan_level", "fan-level", "suction-level") or self.take_sibling(
+            ent, "fan_level", ("sweep",), "suction-level", "suction-state", "fan-level"
+        )
         if not fl:
             m_prop = svc.prop("mode")
             if m_prop and self.ok_prop(m_prop) and m_prop.writable and m_prop.value_list:
@@ -957,7 +976,7 @@ class _Builder:
                         )
                         or any(
                             tok in (p.description or "").lower()
-                            for tok in ("0.01w", "0.01 w", "100倍", "0.01倍", "centiwatt")
+                            for tok in _CENTIWATT_COMMENT_TOKENS
                         )
                         or is_centiwatt_comment_prop(self.spec.urn.raw, p.siid, p.piid)
                     )
@@ -976,13 +995,14 @@ class _Builder:
         elif platform is Platform.NUMBER and p.value_range:
             r = p.value_range
             ent.options.update(min=r.min, max=r.max, step=r.step or 1)
+        p_norm = p.name.replace("_", "-").lower()
         if (
             platform in (Platform.BINARY_SENSOR, Platform.SENSOR)
-            and p.name.replace("_", "-").lower() in _PRIMARY_SENSING_PROPS
-            and not any(e.primary for e in self.entities)
+            and p_norm in _PRIMARY_SENSING_PROPS
+            and not self._has_primary
         ):
             ent.primary = True
-        default_cat = _default_entity_category(svc, p)
+        default_cat = _default_entity_category(svc, p, p_norm=p_norm)
         if default_cat is not None:
             ent.options.setdefault("entity_category", default_cat)
         if self.hide_non_standard and not (is_standard(p.urn) and is_standard(svc.urn)):
@@ -1003,7 +1023,7 @@ class _Builder:
             elif p.value_range:
                 lo, hi = p.value_range.min, p.value_range.max
                 val = 1 if lo <= 1 <= hi else lo
-                params.append(int(round(val)) if p.format in INT_FORMATS else val)
+                params.append(round(val) if p.format in INT_FORMATS else val)
             elif p.is_bool:
                 params.append(True)
             elif p.is_numeric:
@@ -1165,6 +1185,8 @@ class _Builder:
             for a in s.actions.values()
             for piid in a.in_
         }
+        dev_name = (self.spec.urn.name or "").lower()
+        dev_is_feeder = "feeder" in dev_name or "pet" in dev_name
         for svc in services:
             for p in svc.properties.values():
                 if not self.ok_prop(p):
@@ -1174,8 +1196,8 @@ class _Builder:
                 if is_router_dev and p.name in ("connected-device-list", "connect-device-ids", "device-inactive-config"):
                     continue
                 self.generic_prop(svc, p)
-            dev_name = getattr(self.spec.urn, "name", "").lower()
-            is_feeder = "feeder" in dev_name or "pet" in dev_name or "feeder" in svc.name.lower() or "pet" in svc.name.lower()
+            svc_low = svc.name.lower()
+            is_feeder = dev_is_feeder or "feeder" in svc_low or "pet" in svc_low
             for a in svc.actions.values():
                 if not self.ok_action(a):
                     continue
@@ -1225,6 +1247,21 @@ class _Builder:
                     disabled=self.hide_non_standard and not is_standard(e.urn),
                 ))
         return self.entities
+
+
+_PRIMARY_BUILDERS = {
+    Platform.SWITCH: _Builder._p_switch,
+    Platform.LIGHT: _Builder._p_light,
+    Platform.CLIMATE: _Builder._p_climate,
+    Platform.FAN: _Builder._p_fan,
+    Platform.COVER: _Builder._p_cover,
+    Platform.HUMIDIFIER: _Builder._p_humidifier,
+    Platform.VACUUM: _Builder._p_vacuum,
+    Platform.LOCK: _Builder._p_lock,
+    Platform.MEDIA_PLAYER: _Builder._p_media_player,
+    Platform.WATER_HEATER: _Builder._p_water_heater,
+    Platform.ALARM_CONTROL_PANEL: _Builder._p_alarm_control_panel,
+}
 
 
 IR_REMOTE_MODELS: tuple[str, ...] = (

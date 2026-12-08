@@ -64,6 +64,7 @@ _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _NON_HEX_RE = re.compile(r"[^0-9a-f]")
 _SPACE_SEP_RE = re.compile(r"[\s_\-]+")
 _LEGACY_SUBDEV_TAIL_RE = re.compile(r"@\d+$")
+_TAIL_DIGITS_RE = re.compile(r"(\d+)$")
 _UNLOADING_ENTRY_STATES = frozenset({"loaded", "unload_in_progress", "setup_in_progress"})
 
 __all__ = [
@@ -240,7 +241,7 @@ def _coerce_entity_category(raw: Any) -> EntityCategory | None:
 def _mireds_to_kelvin(mireds: float | None) -> int | None:
     if not mireds or mireds <= 0:
         return None
-    return max(1, int(round(1_000_000.0 / float(mireds))))
+    return max(1, round(1_000_000.0 / float(mireds)))
 
 
 def _kelvin_to_mireds(kelvin: float | None) -> float | None:
@@ -263,7 +264,7 @@ def _ratio_to_pct(val: Any) -> int | None:
     f = _finite_float(val)
     if f is None:
         return None
-    return max(0, min(100, int(round(f * 100.0))))
+    return max(0, min(100, round(f * 100.0)))
 
 
 def _esp_int(raw: Any) -> int | None:
@@ -616,7 +617,7 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
         b = getattr(st, "brightness", None) if st is not None else None
         if b is None or (isinstance(b, float) and math.isnan(b)):
             return None
-        return max(0, min(255, int(round(float(b) * 255.0))))
+        return max(0, min(255, round(float(b) * 255.0)))
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:
@@ -629,9 +630,9 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
         if r is None or g is None or b is None:
             return None
         return (
-            max(0, min(255, int(round(float(r) * 255.0)))),
-            max(0, min(255, int(round(float(g) * 255.0)))),
-            max(0, min(255, int(round(float(b) * 255.0)))),
+            max(0, min(255, round(float(r) * 255.0))),
+            max(0, min(255, round(float(g) * 255.0))),
+            max(0, min(255, round(float(b) * 255.0))),
         )
 
     @property
@@ -989,7 +990,7 @@ class UniHomeEspFan(_UniHomeEspEntity, FanEntity):
         lvl = _esp_int(getattr(st, "speed_level", None))
         if lvl is None:
             return None
-        return max(0, min(100, int(round(lvl * 100.0 / float(self._attr_speed_count)))))
+        return max(0, min(100, round(lvl * 100.0 / float(self._attr_speed_count))))
 
     @property
     def current_direction(self) -> str | None:
@@ -1016,7 +1017,7 @@ class UniHomeEspFan(_UniHomeEspEntity, FanEntity):
             if percentage <= 0:
                 await self.async_turn_off()
                 return
-            cmd["speed_level"] = max(1, min(self._attr_speed_count, int(round(percentage * self._attr_speed_count / 100.0))))
+            cmd["speed_level"] = max(1, min(self._attr_speed_count, round(percentage * self._attr_speed_count / 100.0)))
         if preset_mode is not None:
             cmd["preset_mode"] = str(preset_mode)
         await self._bridge.manager.send_fan(self._node_id, self._key, **cmd)
@@ -1406,7 +1407,7 @@ def _looks_like_collision_suffix(eid: str, base_eid: str, suffix: str, *names: A
         text = str(raw or "").strip()
         if not text:
             continue
-        m_tail = re.search(r"(\d+)$", text)
+        m_tail = _TAIL_DIGITS_RE.search(text)
         if m_tail and m_tail.group(1) == suffix and not base_tail.endswith(suffix):
             return False
     return True
@@ -1494,11 +1495,9 @@ def _official_entry_matches(
     edata = getattr(entry, "data", None) or {}
     ehost = _util.norm_host(edata.get("host") if isinstance(edata, Mapping) else "")
     euid_hex = _clean_hex_mac(str(getattr(entry, "unique_id", "") or ""))
-    ename_variants = _util.name_variants(
+    ename_variants = _entry_name_variants(
         edata.get("device_name") if isinstance(edata, Mapping) else "",
         getattr(entry, "title", ""),
-        sep="_",
-        include_compact=True,
     )
     return (
         bool(spec_host and ehost and ehost == spec_host)
@@ -1684,13 +1683,11 @@ def _collect_official_esphome_entries(
 ) -> list[Any]:
     ha_entry_id = str(getattr(spec, "ha_entry_id", "") or "").strip() if spec is not None else ""
     spec_host = _util.norm_host(getattr(spec, "host", "")) if spec is not None else ""
-    spec_names = _util.name_variants(
+    spec_names = _entry_name_variants(
         getattr(spec, "node_id", "") if spec is not None else "",
         getattr(spec, "name", "") if spec is not None else "",
         getattr(spec, "friendly_name", "") if spec is not None else "",
         *extra_names,
-        sep="_",
-        include_compact=True,
     )
     hex_mac = _clean_hex_mac(mac)
     active_official_cids = _active_official_esphome_cids(hass) if disabled_only else set()
@@ -1715,15 +1712,18 @@ def _collect_official_esphome_entries(
             for dev in _util.iter_device_entries(dev_reg):
                 conns = getattr(dev, "connections", None) or ()
                 idents = getattr(dev, "identifiers", None) or ()
-                mac_hit = any(
+                mac_hit = bool(hex_mac) and any(
                     isinstance(c, (tuple, list)) and len(c) >= 2 and c[0] == "mac" and _clean_hex_mac(str(c[1])) == hex_mac
                     for c in conns
                 )
-                ident_hit = any(
+                ident_hit = bool(hex_mac) and any(
                     isinstance(i, (tuple, list)) and len(i) >= 2 and i[0] == "esphome" and _clean_hex_mac(str(i[1])) == hex_mac
                     for i in idents
                 )
-                entry_hit = bool(matched_entry_ids and set(_util.device_config_entry_ids(dev)) & matched_entry_ids)
+                entry_hit = bool(
+                    matched_entry_ids
+                    and any(cid in matched_entry_ids for cid in _util.device_config_entry_ids(dev))
+                )
                 if mac_hit or ident_hit or entry_hit:
                     did = getattr(dev, "id", None)
                     if did:
@@ -1799,12 +1799,10 @@ class EspHomeHaBridge:
             dinfo = self._manager.device_info(node_id)
             spec_hex = _clean_hex_mac(spec.mac or str(dinfo.get("mac_address") or ""))
             spec_host = _util.norm_host(getattr(spec, "host", ""))
-            spec_names = _util.name_variants(
+            spec_names = _entry_name_variants(
                 node_id,
                 getattr(spec, "name", ""),
                 getattr(spec, "friendly_name", ""),
-                sep="_",
-                include_compact=True,
             )
             matched = (
                 str(getattr(spec, "ha_entry_id", "") or "").strip() == eid
@@ -1914,14 +1912,12 @@ class EspHomeHaBridge:
         spec_hex = _clean_hex_mac(
             (getattr(spec, "mac", "") or "") or str((dinfo or {}).get("mac_address") or "")
         )
-        spec_names = _util.name_variants(
+        spec_names = _entry_name_variants(
             getattr(spec, "node_id", ""),
             getattr(spec, "name", ""),
             getattr(spec, "friendly_name", ""),
             (dinfo or {}).get("name", ""),
             (dinfo or {}).get("friendly_name", ""),
-            sep="_",
-            include_compact=True,
         )
         try:
             esp_entries = entries_fn("esphome") or ()
@@ -1997,7 +1993,7 @@ class EspHomeHaBridge:
         existing = self._reclaim_task
         if existing is not None and not existing.done():
             return
-        task = _schedule_hass_task(hass, lambda: self._async_reclaim_suffixed())
+        task = _schedule_hass_task(hass, self._async_reclaim_suffixed)
         if task is None:
             return
         self._reclaim_task = task
@@ -2090,20 +2086,8 @@ class EspHomeHaBridge:
         ha_entry_id = str(getattr(spec, "ha_entry_id", "") or "").strip() if spec is not None else ""
         if not ha_entry_id:
             return False
-        ce = getattr(getattr(rt, "hass", None), "config_entries", None)
-        if ce is None:
-            return False
-        entry = None
-        get_fn = getattr(ce, "async_get_entry", None)
-        if callable(get_fn):
-            entry = get_fn(ha_entry_id)
-        if entry is None:
-            entries_fn = getattr(ce, "async_entries", None)
-            if callable(entries_fn):
-                for cand in entries_fn("esphome") or ():
-                    if getattr(cand, "entry_id", None) == ha_entry_id:
-                        entry = cand
-                        break
+        hass = getattr(rt, "hass", None)
+        entry = _get_config_entry(hass, ha_entry_id)
         if entry is None:
             return False
         return getattr(entry, "disabled_by", None) is None and getattr(entry, "source", None) != "ignore"
@@ -2259,16 +2243,23 @@ class EspHomeHaBridge:
         if not callable(upd_fn):
             return 0
 
+        suffixed = self._suffixed_esphome_entries(ent_reg, domain)
+        if not suffixed:
+            return 0
+        mem_by_uid: dict[str, list[Any]] = {}
+        for node_ents in self._entities_by_node.values():
+            for mem_ent in node_ents:
+                m_uid = getattr(mem_ent, "unique_id", None)
+                if m_uid:
+                    mem_by_uid.setdefault(m_uid, []).append(mem_ent)
+
         active_official_cids = _active_official_esphome_cids(hass)
         entry = getattr(self._rt, "entry", None)
         reclaimed = 0
 
-        for ent_entry, uid, eid, base_eid in self._suffixed_esphome_entries(ent_reg, domain):
-            is_live = any(
-                getattr(m, "unique_id", None) == uid and getattr(m, "hass", None) is not None
-                for node_ents in self._entities_by_node.values()
-                for m in node_ents
-            )
+        for ent_entry, uid, eid, base_eid in suffixed:
+            mems = mem_by_uid.get(uid, ())
+            is_live = any(getattr(m, "hass", None) is not None for m in mems)
             if not self._reclaim_base_entity_id(
                 hass,
                 ent_reg,
@@ -2282,10 +2273,9 @@ class EspHomeHaBridge:
             ):
                 continue
 
-            for node_ents in self._entities_by_node.values():
-                for mem_ent in node_ents:
-                    if getattr(mem_ent, "unique_id", None) == uid and getattr(mem_ent, "hass", None) is None:
-                        mem_ent.entity_id = base_eid
+            for mem_ent in mems:
+                if getattr(mem_ent, "hass", None) is None:
+                    mem_ent.entity_id = base_eid
             reclaimed += 1
         return reclaimed
 
@@ -2321,41 +2311,31 @@ class EspHomeHaBridge:
         )
         active_official_cids = _active_official_esphome_cids(hass)
 
+        kinds_by_dom: dict[str, set[str]] = {}
+        for dom_p, kind_p, _info_p, _ent_p in pending:
+            kinds_by_dom.setdefault(dom_p, set()).add(kind_p)
+
         by_target_eid: dict[str, Any] = {}
         by_uid: dict[tuple[str, str], Any] = {}
         by_tail: dict[tuple[str, str, str], list[Any]] = {}
         by_name: dict[tuple[str, str], list[Any]] = {}
+        disabled_obj_by_dom: dict[str, list[tuple[Any, str]]] = {}
         for old in disabled:
             raw_old_eid = str(getattr(old, "entity_id", "") or "")
             dom, _, _obj = raw_old_eid.partition(".")
-            if not dom:
+            if not dom or dom not in kinds_by_dom:
                 continue
             m_bak = _ESP_BACKUP_RE.match(raw_old_eid)
             t_eid = m_bak.group(1) if m_bak else raw_old_eid
             if t_eid not in by_target_eid or not m_bak:
                 by_target_eid[t_eid] = old
+            disabled_obj_by_dom.setdefault(dom, []).append((old, t_eid.split(".", 1)[1]))
             uid = str(getattr(old, "unique_id", "") or "")
             if uid:
                 by_uid[(dom, uid.lower())] = old
-            for kind_guess in (
-                "sensor",
-                "binary_sensor",
-                "switch",
-                "number",
-                "button",
-                "light",
-                "select",
-                "climate",
-                "cover",
-                "fan",
-                "lock",
-                "text",
-                "water_heater",
-                "text_sensor",
-                "update",
-            ):
-                for tail in _official_esphome_tail_variants(uid, kind_guess):
-                    by_tail.setdefault((dom, kind_guess, tail), []).append(old)
+                for kind_guess in kinds_by_dom[dom]:
+                    for tail in _official_esphome_tail_variants(uid, kind_guess):
+                        by_tail.setdefault((dom, kind_guess, tail), []).append(old)
             oname = _norm_esp_name(str(getattr(old, "original_name", "") or ""))
             if oname:
                 by_name.setdefault((dom, oname), []).append(old)
@@ -2443,16 +2423,12 @@ class EspHomeHaBridge:
                         cand = hit
                         break
             if cand is None and obj_tok:
-                cands = []
-                for old in disabled:
-                    if old.entity_id in claimed:
-                        continue
-                    t_eid = _target_eid_for_backup(str(old.entity_id))
-                    if not t_eid.startswith(f"{domain}."):
-                        continue
-                    t_obj = t_eid.split(".", 1)[1]
-                    if t_obj == obj_tok or any(t_obj == f"{ns}_{obj_tok}" for ns in node_slugs):
-                        cands.append(old)
+                cands = [
+                    old
+                    for old, t_obj in disabled_obj_by_dom.get(domain, ())
+                    if old.entity_id not in claimed
+                    and (t_obj == obj_tok or any(t_obj == f"{ns}_{obj_tok}" for ns in node_slugs))
+                ]
                 if len(cands) == 1:
                     cand = cands[0]
             if cand is None and name_tok:
@@ -2600,9 +2576,10 @@ class EspHomeHaBridge:
             domain, esp_kind = mapping
             if only_domain is not None and domain != only_domain:
                 continue
+            int_key = int(key)
             name = str(getattr(info, "name", "") or f"{esp_kind}_{key}")
             uid = esphome_unique_id(mac, esp_kind, name)
-            existing_ent = self._entities_by_key.get((node_id, int(key)))
+            existing_ent = self._entities_by_key.get((node_id, int_key))
             pending_adopt.append((domain, esp_kind, info, existing_ent))
             if existing_ent is not None:
                 continue
@@ -2615,7 +2592,7 @@ class EspHomeHaBridge:
                 continue
             ent = cls(self, node_id, mac, info, esp_kind)
             self._added_uids.add(uid)
-            self._entities_by_key[(node_id, int(key))] = ent
+            self._entities_by_key[(node_id, int_key)] = ent
             self._entities_by_node.setdefault(node_id, []).append(ent)
             to_add.setdefault(domain, []).append(ent)
             pending_adopt[-1] = (domain, esp_kind, info, ent)

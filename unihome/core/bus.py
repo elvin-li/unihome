@@ -55,7 +55,8 @@ class EventBus:
         self._subs: dict[str, tuple[Handler, ...]] = {}
 
     def subscribe(self, topic: str, handler: Handler) -> Callable[[], None]:
-        self._subs[topic] = (*self._subs.get(topic, ()), handler)
+        cur = self._subs.get(topic)
+        self._subs[topic] = (*cur, handler) if cur else (handler,)
         active = True
 
         def _unsub() -> None:
@@ -65,6 +66,10 @@ class EventBus:
             active = False
             cur = self._subs.get(topic)
             if not cur:
+                return
+            if len(cur) == 1:
+                if cur[0] == handler:
+                    self._subs.pop(topic, None)
                 return
             try:
                 idx = cur.index(handler)
@@ -82,6 +87,7 @@ class EventBus:
         subs = self._subs.get(topic)
         if not subs:
             return
+        # Iterate the immutable tuple directly; subscribe/unsubscribe rebind self._subs.
         for h in subs:
             try:
                 h(payload)
@@ -89,7 +95,7 @@ class EventBus:
                 _LOG.exception("bus handler failed on %s", topic)
 
     async def wait_for(self, topic: str, pred: Callable[[Any], bool], timeout: float) -> Any:
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
 
         def _h(p: Any) -> None:
             if not fut.done() and pred(p):

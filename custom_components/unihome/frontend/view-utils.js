@@ -187,7 +187,12 @@ export function fmtTs(ts, neverLabel = "–", opts = { hour12: false }) {
 }
 
 const ISO_DT_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/;
 const pad2 = (n) => String(n).padStart(2, "0");
+const fmtHHMM = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const sameLocalDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+export const isIsoTimestamp = (v) => ISO_TS_RE.test(String(v ?? "").trim());
 
 function parseIsoDate(raw) {
   if (typeof raw !== "string") return null;
@@ -207,12 +212,8 @@ export function fmtEventTime(raw, isZh) {
     return isZh ? `${m}分钟前` : `${m}m ago`;
   }
   const now = new Date();
-  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  if (
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
-  ) {
+  const hhmm = fmtHHMM(d);
+  if (sameLocalDay(d, now)) {
     return isZh ? `今天 ${hhmm}` : `Today ${hhmm}`;
   }
   const mmdd = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hhmm}`;
@@ -222,17 +223,15 @@ export function fmtEventTime(raw, isZh) {
 export function fmtLocalFullTime(raw) {
   const d = parseIsoDate(raw);
   if (!d) return "";
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${fmtHHMM(d)}:${pad2(d.getSeconds())}`;
 }
 
 export function fmtIsoFinishTime(raw, isZh) {
   const d = parseIsoDate(raw);
   if (!d) return "";
   const diffMin = Math.round((d.getTime() - Date.now()) / 60000);
-  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  const now = new Date();
-  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  const datePart = sameDay ? hhmm : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hhmm}`;
+  const hhmm = fmtHHMM(d);
+  const datePart = sameLocalDay(d, new Date()) ? hhmm : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hhmm}`;
   if (diffMin > 0 && diffMin < 24 * 60) {
     const h = Math.floor(diffMin / 60);
     const m = diffMin % 60;
@@ -242,6 +241,29 @@ export function fmtIsoFinishTime(raw, isZh) {
     return `${datePart} (${rem})`;
   }
   return datePart;
+}
+
+export function fmtStep(val, step) {
+  const n = Number(val);
+  if (isNaN(n)) return String(val ?? "");
+  const m = String(step ?? "").match(/\.(\d+)/);
+  const dec = m ? Math.min(4, m[1].length) : (step && !isNaN(Number(step)) ? 0 : -1);
+  return dec >= 0 ? n.toFixed(dec) : String(n);
+}
+
+export const sliderPct = (v, mn, mx) => Math.max(0, Math.min(100, ((v - mn) / ((mx - mn) || 1)) * 100));
+
+export const sliderStyle = (pct) => `--p:${(pct / 100).toFixed(4)};--pct:${pct.toFixed(1)}%`;
+
+export function rangeSlider({ min, max, step, value, pct, unit = "", mode, cls = "uh-slider", dis = "", attrs = "", escFn = esc }) {
+  return `<input class="${cls}" type="range" min="${min}" max="${max}"${step != null ? ` step="${step}"` : ""} value="${escFn(value)}" style="${sliderStyle(pct)}"${dis ? ` ${dis}` : ""} data-preview="1" data-unit="${unit}" data-ch="dev_ctl" data-mode="${escFn(mode)}"${attrs ? ` ${attrs}` : ""}>`;
+}
+
+export async function copyText(text, panel, toastMsg) {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(String(text ?? ""));
+    panel?._toast?.(toastMsg ?? panel?.t?.copied ?? "");
+  }
 }
 
 export function openMoreInfo(panel, eid) {

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import math
@@ -236,6 +237,12 @@ class OAuthApi(CloudApi):
 
     def __init__(self, auth: OAuthClient) -> None:
         self.auth = auth
+        self._base_headers = {
+            "Content-Type": "application/json",
+            "User-Agent": f"ha_xiaomi_home/0.5.0 client/{auth.device_id}",
+            "X-Client-BizId": "haapi",
+            "X-Client-AppId": auth.client_id,
+        }
 
     async def close(self) -> None:
         await self.auth.close()
@@ -245,13 +252,7 @@ class OAuthApi(CloudApi):
         return str(tok.get("user_id") or "")
 
     async def _post(self, path: str, payload: dict[str, Any], token: str):
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": f"ha_xiaomi_home/0.5.0 client/{self.auth.device_id}",
-            "X-Client-BizId": "haapi",
-            "X-Client-AppId": self.auth.client_id,
-            "Authorization": f"Bearer{token}",
-        }
+        headers = {**self._base_headers, "Authorization": f"Bearer{token}"}
         url = self.auth.endpoints.oauth_api_base + path
         async with self.auth.session().post(url, json=payload, headers=headers) as r:
             if r.status == 401:
@@ -277,7 +278,6 @@ class OAuthApi(CloudApi):
     path_central_crt = "/v2/ha/oauth/get_central_crt"
 
     async def central_cert(self, csr_pem: bytes) -> str | None:
-        import base64
         res = _result(await self._call(self.path_central_crt,
                                        {"csr": base64.b64encode(csr_pem).decode()}), "central_crt")
         cert = res.get("cert") if isinstance(res, dict) else None

@@ -276,12 +276,7 @@ class DaikinLanClient:
             await self.get_basic_info()
         ctrl = await self.get_control_info()
         sensor = await self.get_sensor_info()
-        merged: dict[str, str] = {}
-        merged.update(self.basic_info)
-        merged.update(sensor)
-        merged.update(ctrl)
-        merged["_variant"] = self.variant
-        return merged
+        return {**self.basic_info, **sensor, **ctrl, "_variant": self.variant}
 
     async def set_control_info(self, updates: Mapping[str, Any]) -> dict[str, str]:
         """Send a full six-field ``set_control_info`` request preserving sibling parameters."""

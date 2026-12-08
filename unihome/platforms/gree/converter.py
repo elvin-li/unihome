@@ -5,9 +5,16 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.platforms._lan_common import RW, climate_spec_doc, norm_mac_colon, norm_mac_compact, spec_prop
+from unihome.platforms._lan_common import (
+    RW,
+    climate_spec_doc,
+    norm_mac_colon,
+    norm_mac_compact,
+    parse_prefixed_did,
+    spec_prop,
+)
 
-from .protocol import decode_temsen, parse_status_response
+from .protocol import CORE_COLS, decode_temsen, parse_status_response
 
 MODEL = "gree.ac.lan"
 URN = "urn:miot-spec-v2:device:air-conditioner:0000A004:gree-lan:1"
@@ -112,10 +119,9 @@ def make_did(mac_or_host: str) -> str:
 
 
 def parse_did(did: str) -> str | None:
-    if not isinstance(did, str) or not did.startswith(DID_PREFIX):
+    if not isinstance(did, str):
         return None
-    tail = did[len(DID_PREFIX) :].strip()
-    return tail or None
+    return parse_prefixed_did(DID_PREFIX, did)
 
 
 def make_device_info(
@@ -157,7 +163,7 @@ def _as_int(value: Any, default: int | None = None) -> int | None:
     if isinstance(value, bool):
         return int(value)
     try:
-        return int(round(float(value)))
+        return round(float(value))
     except (TypeError, ValueError):
         return default
 
@@ -194,42 +200,49 @@ def decode_status_with_state(
     next_offset = tem_offset
     next_un = tem_un
 
-    if "TemUn" in status and status["TemUn"] is not None and status["TemUn"] != "":
-        parsed_un = _as_int(status["TemUn"])
+    raw_un = status.get("TemUn")
+    if raw_un is not None and raw_un != "":
+        parsed_un = _as_int(raw_un)
         if parsed_un in (0, 1):
             next_un = parsed_un
     effective_un = 1 if next_un == 1 else 0
 
     for col, prop in _COL_TO_BOOL_PROP.items():
-        if col in status and status[col] is not None and status[col] != "":
-            iv = _as_int(status[col])
+        raw_bool = status.get(col)
+        if raw_bool is not None and raw_bool != "":
+            iv = _as_int(raw_bool)
             if iv is not None:
                 props[prop] = iv != 0
 
-    if "Mod" in status and status["Mod"] is not None and status["Mod"] != "":
-        mod = _as_int(status["Mod"])
+    raw_mod = status.get("Mod")
+    if raw_mod is not None and raw_mod != "":
+        mod = _as_int(raw_mod)
         if mod is not None:
             props[PROP_MODE] = mod if mod in _MODE_MAP else None
 
-    if "WdSpd" in status and status["WdSpd"] is not None and status["WdSpd"] != "":
-        fan = _as_int(status["WdSpd"])
+    raw_fan = status.get("WdSpd")
+    if raw_fan is not None and raw_fan != "":
+        fan = _as_int(raw_fan)
         if fan is not None:
             props[PROP_FAN] = fan if fan in _FAN_MAP else None
 
     # Target temperature priority: SetDeciTem -> StTem -> SetTem (+ TemRec / TemUn)
-    if "SetDeciTem" in status and status["SetDeciTem"] is not None and status["SetDeciTem"] != "":
-        deci = _as_float(status["SetDeciTem"])
+    raw_deci = status.get("SetDeciTem")
+    raw_st = status.get("StTem")
+    raw_set = status.get("SetTem")
+    if raw_deci is not None and raw_deci != "":
+        deci = _as_float(raw_deci)
         if deci is not None and deci > 0:
             props[PROP_TARGET_TEMP] = round(deci / 10.0, 1)
-    elif "StTem" in status and status["StTem"] is not None and status["StTem"] != "":
-        st_val = _as_float(status["StTem"])
+    elif raw_st is not None and raw_st != "":
+        st_val = _as_float(raw_st)
         if st_val is not None and st_val > 0:
             if effective_un == 1 and st_val > 45.0:
                 props[PROP_TARGET_TEMP] = round((st_val - 32.0) * 5.0 / 9.0 * 2.0) / 2.0
             else:
                 props[PROP_TARGET_TEMP] = round(st_val, 1)
-    elif "SetTem" in status and status["SetTem"] is not None and status["SetTem"] != "":
-        set_val = _as_float(status["SetTem"])
+    elif raw_set is not None and raw_set != "":
+        set_val = _as_float(raw_set)
         if set_val is not None and set_val > 0:
             rec = 1 if (_as_int(status.get("TemRec"), 0) or 0) != 0 else 0
             if effective_un == 1:
@@ -241,8 +254,9 @@ def decode_status_with_state(
     # Indoor temperature priority: InTem (when non-zero or TemSen invalid) / TemSen
     temsen_val, next_offset = decode_temsen(status.get("TemSen"), next_offset)
     intem_val: float | None = None
-    if "InTem" in status and status["InTem"] is not None and status["InTem"] != "":
-        raw_in = _as_float(status["InTem"])
+    raw_in_val = status.get("InTem")
+    if raw_in_val is not None and raw_in_val != "":
+        raw_in = _as_float(raw_in_val)
         if raw_in is not None and -40.0 <= raw_in <= 100.0:
             intem_val = round(raw_in, 1)
 
@@ -275,10 +289,11 @@ def encode_commands(
     active_set = {str(c) for c in active_cols}
     cmd: dict[str, int] = {}
 
-    if isinstance(values, Mapping):
-        pairs = list(values.items())
-    else:
-        pairs = [((pv.key.siid, pv.key.piid), pv.value) for pv in values]
+    pairs = (
+        values.items()
+        if isinstance(values, Mapping)
+        else [((pv.key.siid, pv.key.piid), pv.value) for pv in values]
+    )
 
     for prop, value in pairs:
         if prop in _SWITCH_COL_MAP:
@@ -308,9 +323,9 @@ def encode_commands(
                 raise ValueError("target temperature must be numeric")
             temp_c = max(TEMP_MIN, min(TEMP_MAX, float(value)))
             if "SetDeciTem" in active_set:
-                cmd["SetDeciTem"] = int(round(temp_c * 10.0))
+                cmd["SetDeciTem"] = round(temp_c * 10.0)
             elif "StTem" in active_set:
-                cmd["StTem"] = int(round(temp_c))
+                cmd["StTem"] = round(temp_c)
             else:
                 if tem_un == 1:
                     f_half = round((temp_c * 9.0 / 5.0 + 32.0) * 2.0) / 2.0
@@ -393,6 +408,6 @@ class GreeConverter:
         cols = (
             list(device.extra["active_cols"])
             if device is not None and device.extra.get("active_cols")
-            else ["Pow", "Mod", "SetTem", "WdSpd", "TemSen", "TemUn", "TemRec"]
+            else list(CORE_COLS)
         )
         return {"t": "status", "mac": target_mac, "cols": cols}

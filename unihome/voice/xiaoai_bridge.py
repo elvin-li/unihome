@@ -1,9 +1,8 @@
 """XiaoAI speakers talk to UniHome AI: poll chosen speakers' conversation records, answer the
 utterances that start with a trigger word, speak the answer on that speaker.
 
-Method learned from xiaogpt / mi-gpt (MIT; behaviour only): the speaker itself still hears and
-transcribes ("小爱同学, 管家 把客厅灯关了"); the cloud keeps the transcript; we read it, stop XiaoAI's
-own reply, ask our AI, and speak our answer.
+Poll workflow: the speaker hears and transcribes ("小爱同学, 管家 把客厅灯关了"); the cloud keeps
+the transcript; the bridge reads it, stops XiaoAI's own reply, asks UniHome AI, and speaks the answer.
 
 Safety limits (all pinned by tests):
 
@@ -210,8 +209,9 @@ class XiaoAiBridge:
     def configure(self, settings: BridgeSettings) -> None:
         """Apply settings: start the loop when active, end it when not. Never does I/O itself."""
         self.settings = settings
+        wanted = set(settings.speakers)
         for did in list(self._speakers):
-            if did not in settings.speakers:
+            if did not in wanted:
                 sp = self._speakers.pop(did)
                 if sp.task is not None:
                     sp.task.cancel()
@@ -322,10 +322,11 @@ class XiaoAiBridge:
             except MinaAuthError as e:
                 return self._auth_failed(e)
             except MinaError as e:
+                err_name = type(e).__name__
                 sp.fails += 1
-                sp.errors[type(e).__name__] = sp.errors.get(type(e).__name__, 0) + 1
+                sp.errors[err_name] = sp.errors.get(err_name, 0) + 1
                 sp.next_at = self._clock() + min(MAX_BACKOFF_S, self._round_s() * 2 ** sp.fails)
-                self.last_error = type(e).__name__
+                self.last_error = err_name
                 continue
             sp.fails = 0
             sp.next_at = 0.0
@@ -389,8 +390,8 @@ class XiaoAiBridge:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    sp.errors["ask_" + type(e).__name__] = sp.errors.get(
-                        "ask_" + type(e).__name__, 0) + 1
+                    key = "ask_" + type(e).__name__
+                    sp.errors[key] = sp.errors.get(key, 0) + 1
                     answer = ANSWER_FAILED
             if quiet is not None:
                 quiet.cancel()
@@ -420,6 +421,13 @@ class XiaoAiBridge:
 
 
 __all__ = [
-    "ANSWER_EMPTY", "ANSWER_FAILED", "BridgeSettings", "BridgeSettingsError", "DEFAULT_TRIGGERS",
-    "MAX_SPEAKERS", "XiaoAiBridge", "match_trigger", "parse_settings",
+    "ANSWER_EMPTY",
+    "ANSWER_FAILED",
+    "DEFAULT_TRIGGERS",
+    "MAX_SPEAKERS",
+    "BridgeSettings",
+    "BridgeSettingsError",
+    "XiaoAiBridge",
+    "match_trigger",
+    "parse_settings",
 ]

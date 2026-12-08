@@ -12,3 +12,4 @@ docs/review/AUDIT_*.md
 build/
 *.egg-info/
 .local/
+.collab/

@@ -34,7 +34,7 @@ from unihome.core.bus import EventBus
 
 from .common import env_info, peak_rss_mb, rss_mb
 
-# Pre-computed deterministic test material (never touches real hardware or network).
+# Deterministic test keys and payloads (never touch hardware or network).
 _KEY_16 = bytes.fromhex("00112233445566778899aabbccddeeff")
 _KEY_12 = bytes.fromhex("00112233445566778899aabb")
 _NET_KEY = bytes.fromhex("7dd7364cd842ad18c17c2b820c84c3d6")
@@ -69,18 +69,37 @@ def _bench_loop(fn: Any, n: int, warmup: int) -> tuple[float, float]:
     return time.perf_counter() - w0, time.process_time() - c0
 
 
-def bench_mibeacon_v5(n: int = 4000, warmup: int = 200) -> dict[str, Any]:
-    """Benchmark MiBeacon v5 AES-CCM parse + decrypt + object decode."""
-    mac = _MAC_BASE.format(1)
+def _frame_metrics(n: int, wall_s: float, cpu_s: float) -> dict[str, Any]:
+    """Compute per-frame timing summary metrics."""
+    return {
+        "frames": n,
+        "wall_s": round(wall_s, 4),
+        "us_per_frame": round((wall_s * 1e6) / n, 2),
+        "cpu_us_per_frame": round((cpu_s * 1e6) / n, 2),
+        "frames_per_s": round(n / wall_s, 1),
+    }
+
+
+def _bench_mibeacon(
+    *,
+    version: int,
+    product_id: int,
+    mac_suffix: int,
+    bindkey: bytes,
+    n: int,
+    warmup: int,
+) -> dict[str, Any]:
+    """Benchmark MiBeacon parse, payload decryption, and object decode for a frame version."""
+    mac = _MAC_BASE.format(mac_suffix)
     pool = [
         build_frame(
-            version=5,
-            product_id=0x055B,
+            version=version,
+            product_id=product_id,
             frame_cnt=i & 0xFF,
             ext_cnt=i >> 8,
             mac=mac,
             objects=_MI_OBJECTS,
-            bindkey=_KEY_16,
+            bindkey=bindkey,
         )
         for i in range(64)
     ]
@@ -92,59 +111,40 @@ def bench_mibeacon_v5(n: int = 4000, warmup: int = 200) -> dict[str, Any]:
         raw = pool[idx & mask]
         idx += 1
         frame = parse_frame(raw)
-        plain, _cnt = decrypt_payload(frame, _KEY_16)
+        plain, _cnt = decrypt_payload(frame, bindkey)
         objs = parse_objects(plain)
         assert len(objs) == 1
 
     wall_s, cpu_s = _bench_loop(_one, n, warmup)
-    return {
-        "frames": n,
-        "wall_s": round(wall_s, 4),
-        "us_per_frame": round((wall_s * 1e6) / n, 2),
-        "cpu_us_per_frame": round((cpu_s * 1e6) / n, 2),
-        "frames_per_s": round(n / wall_s, 1),
-    }
+    return _frame_metrics(n, wall_s, cpu_s)
+
+
+def bench_mibeacon_v5(n: int = 4000, warmup: int = 200) -> dict[str, Any]:
+    """Benchmark MiBeacon v5 AES-CCM parse, decrypt, and object decode."""
+    return _bench_mibeacon(
+        version=5,
+        product_id=0x055B,
+        mac_suffix=1,
+        bindkey=_KEY_16,
+        n=n,
+        warmup=warmup,
+    )
 
 
 def bench_mibeacon_v3(n: int = 4000, warmup: int = 200) -> dict[str, Any]:
-    """Benchmark MiBeacon v3 legacy AES-CTR parse + decrypt + object decode."""
-    mac = _MAC_BASE.format(2)
-    pool = [
-        build_frame(
-            version=3,
-            product_id=0x01AA,
-            frame_cnt=i & 0xFF,
-            ext_cnt=i >> 8,
-            mac=mac,
-            objects=_MI_OBJECTS,
-            bindkey=_KEY_12,
-        )
-        for i in range(64)
-    ]
-    idx = 0
-    mask = 63
-
-    def _one() -> None:
-        nonlocal idx
-        raw = pool[idx & mask]
-        idx += 1
-        frame = parse_frame(raw)
-        plain, _cnt = decrypt_payload(frame, _KEY_12)
-        objs = parse_objects(plain)
-        assert len(objs) == 1
-
-    wall_s, cpu_s = _bench_loop(_one, n, warmup)
-    return {
-        "frames": n,
-        "wall_s": round(wall_s, 4),
-        "us_per_frame": round((wall_s * 1e6) / n, 2),
-        "cpu_us_per_frame": round((cpu_s * 1e6) / n, 2),
-        "frames_per_s": round(n / wall_s, 1),
-    }
+    """Benchmark MiBeacon v3 AES-CTR parse, decrypt, and object decode."""
+    return _bench_mibeacon(
+        version=3,
+        product_id=0x01AA,
+        mac_suffix=2,
+        bindkey=_KEY_12,
+        n=n,
+        warmup=warmup,
+    )
 
 
 def bench_bthome_v2(n: int = 4000, warmup: int = 200) -> dict[str, Any]:
-    """Benchmark encrypted BTHome v2 (0xFCD2) AES-CCM decrypt + decode."""
+    """Benchmark encrypted BTHome v2 (0xFCD2) AES-CCM decrypt and decode."""
     mac = _MAC_BASE.format(3)
     pool = [_build_bthome_v2_encrypted(mac, _KEY_16, i + 1) for i in range(64)]
     idx = 0
@@ -158,13 +158,7 @@ def bench_bthome_v2(n: int = 4000, warmup: int = 200) -> dict[str, Any]:
         assert len(frame.measurements) == 2
 
     wall_s, cpu_s = _bench_loop(_one, n, warmup)
-    return {
-        "frames": n,
-        "wall_s": round(wall_s, 4),
-        "us_per_frame": round((wall_s * 1e6) / n, 2),
-        "cpu_us_per_frame": round((cpu_s * 1e6) / n, 2),
-        "frames_per_s": round(n / wall_s, 1),
-    }
+    return _frame_metrics(n, wall_s, cpu_s)
 
 
 def bench_ble_mesh(n: int = 2000, warmup: int = 100) -> dict[str, Any]:
@@ -180,7 +174,7 @@ def bench_ble_mesh(n: int = 2000, warmup: int = 100) -> dict[str, Any]:
         built, _used = tx.build_access_pdus(0xFFFF, _MIOT_ACCESS, seq=seq)
         pdus.append(built[0])
 
-    # Warmup + measured decrypt_network_pdu using cached MeshDecoder keys/ciphers.
+    # Measure decrypt_network_pdu using cached MeshDecoder keys and ciphers.
     for i in range(warmup):
         pdu_obj = decrypt_network_pdu(
             pdus[i],
@@ -207,7 +201,7 @@ def bench_ble_mesh(n: int = 2000, warmup: int = 100) -> dict[str, Any]:
     net_wall_s = time.perf_counter() - w0
     net_cpu_s = time.process_time() - c0
 
-    # Warmup + measured ingest_network_pdu (network + access decrypt + replay window + decode).
+    # Measure ingest_network_pdu (network and access decrypt, replay window, and decode).
     for i in range(warmup):
         msgs = rx_ingest.ingest_network_pdu(pdus[i])
         assert len(msgs) == 1
@@ -264,7 +258,7 @@ def bench_multi_proxy_dedup(
         for i in range(n_devices)
     ]
 
-    # Pre-generate deterministic encrypted MiBeacon v5 frames and replicate across 4 proxies.
+    # Generate deterministic encrypted MiBeacon v5 frames and replicate across 4 proxies.
     ordered_advs: list[tuple[bytes, int, str]] = []
     for seq in range(1, frames_per_device + 1):
         for kinfo in keys:
@@ -293,7 +287,7 @@ def bench_multi_proxy_dedup(
 
     bus = EventBus()
     adapter = BleAdapter(bus, CachedKeyProvider(keys), BleSettings(publish_rssi=False))
-    # Warm device cache + cryptography objects cleanly before measuring burst RSS & CPU.
+    # Warm device cache and cipher objects before measuring burst RSS and CPU.
     warm_mac = keys[0].mac
     warm_raw = build_frame(
         version=5,
@@ -306,7 +300,7 @@ def bench_multi_proxy_dedup(
     )
     adapter.ingest_mibeacon(warm_raw, -51, source_node="proxy-living")
     adapter.forget_cache()
-    adapter.stats.update({k: 0 for k in adapter.stats})
+    adapter.stats.update(dict.fromkeys(adapter.stats, 0))
 
     gc.collect()
     rss_before = rss_mb()

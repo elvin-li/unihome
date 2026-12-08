@@ -114,12 +114,12 @@ def assemble_migration_plan(
                 "confidence": conf,
             })
 
-    warnings: list[str] = []
-    for c in cross_domain:
-        warnings.append(c["warning"])
-    for ref in references:
-        if ref["status"] == "rename_warning" and ref.get("warning"):
-            warnings.append(ref["warning"])
+    warnings = [c["warning"] for c in cross_domain]
+    warnings.extend(
+        ref["warning"]
+        for ref in references
+        if ref["status"] == "rename_warning" and ref.get("warning")
+    )
 
     return {
         "schema_version": BACKUP_SCHEMA_VERSION,
@@ -183,12 +183,8 @@ def _collect_affected_snapshots(
             entry_ids.append(m["target_config_entry_id"])
     for dm in plan.get("device_matches") or []:
         dev_ids.extend([dm["source_device_id"], dm["target_device_id"]])
-    for ce in plan.get("source_entries") or []:
-        if ce.get("entry_id"):
-            entry_ids.append(ce["entry_id"])
-    for ce in plan.get("target_entries") or []:
-        if ce.get("entry_id"):
-            entry_ids.append(ce["entry_id"])
+    entry_ids.extend(ce["entry_id"] for ce in (plan.get("source_entries") or []) if ce.get("entry_id"))
+    entry_ids.extend(ce["entry_id"] for ce in (plan.get("target_entries") or []) if ce.get("entry_id"))
 
     return (
         dedup_lookup(ent_ids, all_entities_by_id),

@@ -15,7 +15,6 @@ from unihome.core.values import safe_float
 from ._platform_helpers import make_platform_setup
 from .entity import UniHomeEntity
 
-
 _num = safe_float
 
 
@@ -46,7 +45,7 @@ class UniHomeTracker(UniHomeEntity, TrackerEntity):
 
     @property
     def location_accuracy(self) -> int:
-        acc = _num(self.pv("accuracy")) if self.has("accuracy") else None
+        acc = safe_float(self.pv("accuracy")) if self.has("accuracy") else None
         return int(acc) if acc is not None and acc >= 0 else 0
 
     @property

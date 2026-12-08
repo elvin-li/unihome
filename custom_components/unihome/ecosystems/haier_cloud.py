@@ -103,9 +103,11 @@ async def async_apply_live_haier_profile(
             if cand and cand not in cands and hub.device(cand) is not None:
                 cands.append(cand)
         if not cands:
-            for d in list(hub.devices):
-                if getattr(hub.device(d), "model", "") == model:
-                    cands.append(d)
+            cands.extend(
+                d
+                for d in list(hub.devices)
+                if getattr(hub.device(d), "model", "") == model
+            )
         rebuilt_any = False
         excluded = getattr(rt, "excluded", ())
         mgr = getattr(rt, "manager", None)
@@ -529,4 +531,4 @@ def haier_manager(hass: HomeAssistant, entry: Any) -> HaierAccountManager:
     return mgr
 
 
-__all__ = ["HaierAccountManager", "INJECT_HAIER_CLOUD", "STORE_KEY", "haier_manager"]
+__all__ = ["INJECT_HAIER_CLOUD", "STORE_KEY", "HaierAccountManager", "haier_manager"]

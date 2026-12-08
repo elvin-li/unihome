@@ -21,6 +21,7 @@ from functools import lru_cache
 from typing import Any
 
 from unihome.net.jsonwire import dumps_bytes, loads_object
+from unihome.transports._common import is_strict_int
 
 BRIDGE_DEVICE_ID = "xiaomihub_bridge"
 NODE_ID_RE = re.compile(r"^xh_[0-9a-f]{10}$")
@@ -49,6 +50,11 @@ ERR_INVALID = -4005         # prop/value cannot be encoded as a hub command
 @lru_cache(maxsize=2048)
 def node_id_for_did(did: str) -> str:
     return "xh_" + hashlib.sha1(did.strip().encode("utf-8")).hexdigest()[:10]
+
+
+def nid_for_did(did: str) -> str:
+    """Return ``did`` when it is already an ``xh_`` node id, else its derived node id."""
+    return did if NODE_ID_RE.fullmatch(did) else node_id_for_did(did)
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +115,7 @@ def _extract_pdid(dev: dict[str, Any], model: str) -> int:
         return int(m.group(1))
     for k in ("pdid", "model_id"):
         val = dev.get(k)
-        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        if is_strict_int(val) and val > 0:
             return val
         if isinstance(val, str) and val.strip().isdigit():
             return int(val.strip())
@@ -158,6 +164,19 @@ def _onoff(v: Any) -> Any:
     return v
 
 
+def clean_event_args(args: Any, *, limit: int = 32) -> list[dict[str, Any]]:
+    """Filter event argument list to at most ``limit`` dict entries."""
+    if not isinstance(args, list):
+        return []
+    clean: list[dict[str, Any]] = []
+    for item in args:
+        if isinstance(item, dict):
+            clean.append(item)
+            if len(clean) >= limit:
+                break
+    return clean
+
+
 def parse_state(payload: bytes) -> StateUpdate | None:
     doc = loads_object(payload, lossy=False)
     if doc is None:
@@ -172,11 +191,9 @@ def parse_state(payload: bytes) -> StateUpdate | None:
             if _is_int(siid) and _is_int(eiid):
                 upd.events.append((siid, eiid))
                 upd.mesh = True
-                args = ev.get("arguments")
-                if isinstance(args, list):
-                    clean = [a for a in args if isinstance(a, dict)][:32]
-                    if clean:
-                        upd.event_args[(siid, eiid)] = clean
+                clean = clean_event_args(ev.get("arguments"))
+                if clean:
+                    upd.event_args[(siid, eiid)] = clean
     for key, val in doc.items():
         if key.startswith("s") and "_p" in key:
             m = _PROP_KEY_RE.fullmatch(key)
@@ -191,11 +208,9 @@ def parse_state(payload: bytes) -> StateUpdate | None:
                     siid, eiid = int(em.group(1)), int(em.group(2))
                     upd.events.append((siid, eiid))
                     upd.mesh = True
-                    args = doc.get("event_args")
-                    if isinstance(args, list):
-                        clean = [a for a in args if isinstance(a, dict)][:32]
-                        if clean:
-                            upd.event_args[(siid, eiid)] = clean
+                    clean = clean_event_args(doc.get("event_args"))
+                    if clean:
+                        upd.event_args[(siid, eiid)] = clean
             continue
         if key in ("events", "event_args", "switch"):
             continue  # handled above/below
@@ -209,7 +224,7 @@ def parse_state(payload: bytes) -> StateUpdate | None:
 
 
 def _is_int(v: Any) -> bool:
-    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 0xFFFF_FFFF
+    return is_strict_int(v) and 0 <= v <= 0xFFFF_FFFF
 
 
 def build_set_command(*, nid: str, did: str | None, siid: int, piid: int, value: Any) -> bytes:

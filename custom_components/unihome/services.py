@@ -357,15 +357,14 @@ async def _secret(hass: HomeAssistant, call: ServiceCall, what: str) -> dict[str
     if reveal:
         await _require_admin(hass, call)
     acc = rt.account
+    info = rt.hub.device(did)
     value, source = None, None
     if what == "token":
-        info = rt.hub.device(did)
         if info is not None and info.token:
             value, source = info.token, "device"
         elif acc is not None and hasattr(acc, "tokens") and acc.tokens().get(did):
             value, source = acc.tokens()[did], "cloud"
     else:
-        info = rt.hub.device(did)
         manual = {k.upper(): v for k, v in (rt.option("ble_bindkeys") or {}).items()}
         if info is not None and info.mac and manual.get(info.mac.upper()):
             value, source = manual[info.mac.upper()], "manual"

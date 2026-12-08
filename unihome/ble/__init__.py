@@ -22,6 +22,13 @@ if TYPE_CHECKING:
         bthome_to_updates,
         parse_bthome,
     )
+    from .passive import (
+        PassiveBleFrame,
+        decode_atc_pvvx,
+        decode_passive_adv,
+        decode_qingping,
+        decode_switchbot,
+    )
     from .sources import BleakSource, HaBluetoothSource, SourceUnavailable, has_bleak
 
 __all__ = [
@@ -39,8 +46,13 @@ __all__ = [
     "HaBluetoothSource",
     "KeyProvider",
     "MeshNode",
+    "PassiveBleFrame",
     "SourceUnavailable",
     "bthome_to_updates",
+    "decode_atc_pvvx",
+    "decode_passive_adv",
+    "decode_qingping",
+    "decode_switchbot",
     "has_bleak",
     "parse_bthome",
 ]
@@ -64,6 +76,11 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "HaBluetoothSource": (".sources", "HaBluetoothSource"),
     "SourceUnavailable": (".sources", "SourceUnavailable"),
     "has_bleak": (".sources", "has_bleak"),
+    "PassiveBleFrame": (".passive", "PassiveBleFrame"),
+    "decode_atc_pvvx": (".passive", "decode_atc_pvvx"),
+    "decode_passive_adv": (".passive", "decode_passive_adv"),
+    "decode_qingping": (".passive", "decode_qingping"),
+    "decode_switchbot": (".passive", "decode_switchbot"),
 }
 
 
@@ -76,6 +93,8 @@ def __getattr__(name: str) -> Any:
         from . import adapter as mod
     elif mod_name == ".bthome":
         from . import bthome as mod
+    elif mod_name == ".passive":
+        from . import passive as mod
     else:
         from . import sources as mod
     val = getattr(mod, attr_name)

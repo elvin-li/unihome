@@ -57,19 +57,15 @@ class Urn:
     version: int | None = None
 
     @classmethod
-    def parse(cls, raw: str) -> Urn:
-        if not raw:
-            return _EMPTY_URN if cls is Urn else cls(raw="", name="")
-        if cls is Urn and type(raw) is str:
-            return _parse_urn_cached(raw)
-        parts = str(raw).split(":")
+    def _from_str(cls, raw: str, *, intern_raw: bool = False) -> Urn:
+        parts = raw.split(":")
         if len(parts) < 4 or parts[0] != "urn":
             return cls(raw=raw, name=raw)
         ver: int | None = None
         if len(parts) > 6 and parts[6].isdigit():
             ver = int(parts[6])
         return cls(
-            raw=raw,
+            raw=sys.intern(raw) if intern_raw else raw,
             namespace=sys.intern(parts[1]),
             kind=sys.intern(parts[2]),
             name=sys.intern(parts[3]),
@@ -77,6 +73,14 @@ class Urn:
             vendor=sys.intern(parts[5]) if len(parts) > 5 and parts[5] else "",
             version=ver,
         )
+
+    @classmethod
+    def parse(cls, raw: str) -> Urn:
+        if not raw:
+            return _EMPTY_URN if cls is Urn else cls(raw="", name="")
+        if cls is Urn and type(raw) is str:
+            return _parse_urn_cached(raw)
+        return cls._from_str(str(raw) if type(raw) is not str else raw)
 
     @property
     def model_hint(self) -> str:
@@ -92,21 +96,7 @@ _EMPTY_URN = Urn(raw="", name="")
 
 @lru_cache(maxsize=4096)
 def _parse_urn_cached(raw: str) -> Urn:
-    parts = raw.split(":")
-    if len(parts) < 4 or parts[0] != "urn":
-        return Urn(raw=raw, name=raw)
-    ver: int | None = None
-    if len(parts) > 6 and parts[6].isdigit():
-        ver = int(parts[6])
-    return Urn(
-        raw=sys.intern(raw),
-        namespace=sys.intern(parts[1]),
-        kind=sys.intern(parts[2]),
-        name=sys.intern(parts[3]),
-        value=parts[4] if len(parts) > 4 else "",
-        vendor=sys.intern(parts[5]) if len(parts) > 5 and parts[5] else "",
-        version=ver,
-    )
+    return Urn._from_str(raw, intern_raw=True)
 
 
 # --------------------------------------------------------------- elements
@@ -208,8 +198,14 @@ class SpecEvent:
         return self.urn.name
 
 
+class _ServiceNameCache:
+    """Lazy name-lookup indices stored outside dataclass fields."""
+
+    __slots__ = ("_action_by_name", "_event_by_name", "_prop_by_name")
+
+
 @dataclass(slots=True)
-class SpecService:
+class SpecService(_ServiceNameCache):
     siid: int
     urn: Urn
     description: str = ""
@@ -222,26 +218,62 @@ class SpecService:
         return self.urn.name
 
     def prop(self, name: str) -> SpecProperty | None:
-        for p in self.properties.values():
-            if p.name == name:
-                return p
-        return None
+        props = self.properties
+        if not props:
+            return None
+        try:
+            cached = self._prop_by_name
+        except AttributeError:
+            cached = None
+        if cached is None or cached[0] != len(props):
+            by_name: dict[str, SpecProperty] = {}
+            for p in props.values():
+                by_name.setdefault(p.name, p)
+            cached = (len(props), by_name)
+            self._prop_by_name = cached
+        return cached[1].get(name)
 
     def action(self, name: str) -> SpecAction | None:
-        for a in self.actions.values():
-            if a.name == name:
-                return a
-        return None
+        actions = self.actions
+        if not actions:
+            return None
+        try:
+            cached = self._action_by_name
+        except AttributeError:
+            cached = None
+        if cached is None or cached[0] != len(actions):
+            by_name: dict[str, SpecAction] = {}
+            for a in actions.values():
+                by_name.setdefault(a.name, a)
+            cached = (len(actions), by_name)
+            self._action_by_name = cached
+        return cached[1].get(name)
 
     def event(self, name: str) -> SpecEvent | None:
-        for e in self.events.values():
-            if e.name == name:
-                return e
-        return None
+        events = self.events
+        if not events:
+            return None
+        try:
+            cached = self._event_by_name
+        except AttributeError:
+            cached = None
+        if cached is None or cached[0] != len(events):
+            by_name: dict[str, SpecEvent] = {}
+            for e in events.values():
+                by_name.setdefault(e.name, e)
+            cached = (len(events), by_name)
+            self._event_by_name = cached
+        return cached[1].get(name)
+
+
+class _DeviceSpecCache:
+    """Lazy service-name index stored outside dataclass fields."""
+
+    __slots__ = ("_services_by_name",)
 
 
 @dataclass(slots=True)
-class DeviceSpec:
+class DeviceSpec(_DeviceSpecCache):
     urn: Urn
     description: str = ""
     services: dict[int, SpecService] = field(default_factory=dict)
@@ -250,16 +282,33 @@ class DeviceSpec:
     def type(self) -> str:
         return self.urn.raw
 
+    def _svc_map(self) -> dict[str, list[SpecService]]:
+        svcs = self.services
+        try:
+            cached = self._services_by_name
+        except AttributeError:
+            cached = None
+        if cached is None or cached[0] != len(svcs):
+            by_name: dict[str, list[SpecService]] = {}
+            for s in svcs.values():
+                by_name.setdefault(s.name, []).append(s)
+            cached = (len(svcs), by_name)
+            self._services_by_name = cached
+        return cached[1]
+
     def service(self, key: int | str) -> SpecService | None:
         if isinstance(key, int):
             return self.services.get(key)
-        for s in self.services.values():
-            if s.name == key:
-                return s
-        return None
+        if not self.services:
+            return None
+        hit = self._svc_map().get(key)
+        return hit[0] if hit else None
 
     def services_named(self, name: str) -> list[SpecService]:
-        return [s for s in self.services.values() if s.name == name]
+        if not self.services:
+            return []
+        hit = self._svc_map().get(name)
+        return list(hit) if hit else []
 
     def prop(self, siid: int, piid: int) -> SpecProperty | None:
         s = self.services.get(siid)
@@ -274,7 +323,9 @@ class DeviceSpec:
         return s.events.get(eiid) if s else None
 
     def find_prop(self, service: str, prop: str) -> SpecProperty | None:
-        for s in self.services_named(service):
+        if not self.services:
+            return None
+        for s in self._svc_map().get(service, ()):
             p = s.prop(prop)
             if p:
                 return p
@@ -776,6 +827,13 @@ class SpecLoader:
             task.add_done_callback(_cleanup)
         return await asyncio.shield(task)
 
+    def _prune_trans_failed(self, now: float) -> None:
+        if not self._trans_failed:
+            return
+        cutoff = now - TRANSLATION_RETRY_S
+        for u_old in [u for u, ts in self._trans_failed.items() if ts <= cutoff]:
+            del self._trans_failed[u_old]
+
     async def _load_translations(self, urn: str) -> dict[str, dict[str, str]]:
         path = self._lang_path(urn)
         if path is not None:
@@ -793,11 +851,10 @@ class SpecLoader:
         try:
             data = await fetch(urn)
         except Exception as e:
-            self._trans_failed[urn] = time.time()
+            now = time.time()
+            self._trans_failed[urn] = now
             if len(self._trans_failed) > 1024:
-                cutoff = time.time() - TRANSLATION_RETRY_S
-                for u_old in [u_old for u_old, ts_old in self._trans_failed.items() if ts_old <= cutoff]:
-                    del self._trans_failed[u_old]
+                self._prune_trans_failed(now)
                 if len(self._trans_failed) > 1024:
                     drop_n = len(self._trans_failed) // 2
                     for u_old, _ in sorted(self._trans_failed.items(), key=lambda kv: kv[1])[:drop_n]:
@@ -814,10 +871,7 @@ class SpecLoader:
         return data
 
     def _reset_transient_caches(self, has_index: bool) -> int:
-        if self._trans_failed:
-            cutoff = time.time() - TRANSLATION_RETRY_S
-            for u_old in [u_old for u_old, ts_old in self._trans_failed.items() if ts_old <= cutoff]:
-                del self._trans_failed[u_old]
+        self._prune_trans_failed(time.time())
         if self._dir is None:
             return 0
         dropped = len(self._trans)
@@ -1019,7 +1073,7 @@ def _write_json(path: Path, doc: Any) -> None:
 class HttpSpecFetcher:
     """aiohttp fetcher for the public miot-spec site. Not used by tests."""
 
-    __slots__ = ("_session", "_base", "_timeout")
+    __slots__ = ("_base", "_session", "_timeout")
     BASE = "https://miot-spec.org/miot-spec-v2"
 
     def __init__(self, session: Any, base: str | None = None, timeout: float = 15.0) -> None:

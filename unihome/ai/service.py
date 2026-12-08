@@ -92,7 +92,7 @@ def build_messages(
 class ConversationMemory:
     """Bounded volatile memory of recent conversation turns keyed by ``conversation_id``."""
 
-    __slots__ = ("clock", "ttl_s", "max_sessions", "max_turns", "_sessions")
+    __slots__ = ("_sessions", "clock", "max_sessions", "max_turns", "ttl_s")
 
     def __init__(
         self,
@@ -206,14 +206,14 @@ def compose_answer(lang: str | None, *, done: list[dict], pending: list[dict],
 
 class AiService:
     __slots__ = (
-        "_client",
         "_catalog",
-        "executor",
-        "clock",
-        "pending_ttl",
+        "_client",
         "_pending",
+        "clock",
+        "executor",
         "fast_enabled",
         "memory",
+        "pending_ttl",
         "strip_emoji",
     )
 
@@ -384,11 +384,11 @@ class AiService:
 
 
 __all__ = [
+    "DEFAULT_HISTORY_TURNS",
+    "SYSTEM_PROMPT",
     "AiDisabled",
     "AiService",
     "ConversationMemory",
-    "DEFAULT_HISTORY_TURNS",
-    "SYSTEM_PROMPT",
     "build_messages",
     "compose_answer",
     "is_zh",

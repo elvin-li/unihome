@@ -1,6 +1,7 @@
 """Sidebar panel: the single UniHome UI (vanilla web component, no build step)."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import logging
@@ -54,8 +55,6 @@ async def async_register_panel(hass: HomeAssistant) -> None:
     elif callable(exec_job):
         ver = await exec_job(_version)
     else:
-        import asyncio
-
         ver = await asyncio.to_thread(_version)
     static_paths: set[str] = data.setdefault("static_paths", set())
     if data.get("static_registered"):
@@ -79,15 +78,11 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         from homeassistant.components import frontend
 
         if old_extra:
-            rem_extra = getattr(frontend, "remove_extra_js_url", None)
-            if callable(rem_extra):
-                with contextlib.suppress(KeyError):
-                    rem_extra(hass, old_extra)
-        add_extra = getattr(frontend, "add_extra_js_url", None)
-        if callable(add_extra):
             with contextlib.suppress(KeyError):
-                add_extra(hass, mod_url)
-                data["extra_js_url"] = mod_url
+                frontend.remove_extra_js_url(hass, old_extra)
+        with contextlib.suppress(KeyError):
+            frontend.add_extra_js_url(hass, mod_url)
+            data["extra_js_url"] = mod_url
     if data.get("panel_registered"):
         if data.get("panel_ver") == ver:
             return
@@ -120,10 +115,8 @@ def async_unregister_panel(hass: HomeAssistant) -> None:
     if old_extra:
         from homeassistant.components import frontend
 
-        rem_extra = getattr(frontend, "remove_extra_js_url", None)
-        if callable(rem_extra):
-            with contextlib.suppress(KeyError):
-                rem_extra(hass, old_extra)
+        with contextlib.suppress(KeyError):
+            frontend.remove_extra_js_url(hass, old_extra)
     if not data.pop("panel_registered", False):
         return
     from homeassistant.components import frontend

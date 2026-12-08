@@ -31,6 +31,7 @@ from unihome.core.types import (
 from unihome.net.backoff import Backoff, after_session, stable_after
 from unihome.net.engine import cancel_tasks, finish_cleanup
 from unihome.transports._common import (
+    is_strict_int,
     mark_connected,
     mark_error,
     normalize_excluded,
@@ -214,7 +215,7 @@ class XiaomiHubTransport(Transport):
                 raise
             except Exception as exc:
                 client = None
-                self._note_error(f"{type(exc).__name__}")
+                mark_error(self, type(exc).__name__)
             self._first_sweep.set()
             if client is None:
                 if self._state != "auth_required":
@@ -228,7 +229,7 @@ class XiaomiHubTransport(Transport):
             self._on_disconnected()
             await client.close()
             if reason is not None and not self._stopping:
-                self._note_error(type(reason).__name__)
+                mark_error(self, type(reason).__name__)
             await asyncio.sleep(after_session(backoff, time.monotonic() - connected_at, stable_s=stable_s,
                                               settle_s=min(1.0, self.cfg.rediscover_min_s)))
 
@@ -288,7 +289,7 @@ class XiaomiHubTransport(Transport):
             if chosen is None:
                 if auth_failed:
                     self._state = "auth_required"
-                    self._note_error("broker refused credentials")
+                    mark_error(self, "broker refused credentials")
                 return None
             client, topics, buf = winners.pop(chosen)
             self._activate_candidate(cands[chosen], client, topics, buf)
@@ -395,7 +396,7 @@ class XiaomiHubTransport(Transport):
             if defer_auth_state:
                 raise
             self._state = "auth_required"
-            self._note_error("broker refused credentials")
+            mark_error(self, "broker refused credentials")
             return None
         except (MqttError, ValueError):
             return None
@@ -418,9 +419,6 @@ class XiaomiHubTransport(Transport):
         if self._state == "connected":
             self._state = "searching"
         self.health.state = self._state
-
-    def _note_error(self, msg: str) -> None:
-        mark_error(self, msg)
 
     # ---- HTTP extras --------------------------------------------------
     async def _http_loop(self) -> None:
@@ -489,7 +487,7 @@ class XiaomiHubTransport(Transport):
     def set_excluded(self, excluded: Iterable[str]) -> None:
         """Skip excluded DIDs in reachability checks and push decoding."""
         self._excluded = normalize_excluded(excluded)
-        self._excluded_nids = {self._nid_for(d) for d in self._excluded}
+        self._excluded_nids = {P.nid_for_did(d) for d in self._excluded}
 
     def _is_excluded(self, did: str, nid: str | None = None) -> bool:
         if not self._excluded:
@@ -497,7 +495,7 @@ class XiaomiHubTransport(Transport):
         return (
             did in self._excluded
             or (nid is not None and nid in self._excluded_nids)
-            or self._nid_for(did) in self._excluded_nids
+            or P.nid_for_did(did) in self._excluded_nids
         )
 
     def _on_devices(self, payload: Any) -> None:
@@ -508,9 +506,6 @@ class XiaomiHubTransport(Transport):
         if source == self.kind:
             return
         self.register_dids(d.did for d in devices if getattr(d, "did", ""))
-
-    def _nid_for(self, did: str) -> str:
-        return did if P.NODE_ID_RE.fullmatch(did) else P.node_id_for_did(did)
 
     def _real_did(self, node: _Node) -> str | None:
         return None if P.NODE_ID_RE.fullmatch(node.did) else node.did
@@ -683,7 +678,7 @@ class XiaomiHubTransport(Transport):
             not self._is_excluded(did)
             and self._connected
             and self._bridge_online is not False
-            and self._nid_for(did) in self._nodes
+            and P.nid_for_did(did) in self._nodes
         )
 
     def _require_connected(self) -> MqttClient:
@@ -692,7 +687,7 @@ class XiaomiHubTransport(Transport):
         return self._client
 
     def _node_for(self, did: str, *, need_mesh: bool = False) -> _Node:
-        node = self._nodes.get(self._nid_for(did))
+        node = self._nodes.get(P.nid_for_did(did))
         if node is None or (need_mesh and not node.mesh):
             raise NotSupported(f"xiaomihub cannot reach {'writable ' if need_mesh else ''}device")
         return node
@@ -702,7 +697,7 @@ class XiaomiHubTransport(Transport):
         self._require_connected()
         nodes = [self._node_for(k.did) for k in keys]
         out = []
-        for k, node in zip(keys, nodes):
+        for k, node in zip(keys, nodes, strict=True):
             hit = node.last.get((k.siid, k.piid))
             if hit is None:
                 out.append(PropValue(k, None, P.ERR_NO_VALUE, source=self.kind))
@@ -716,7 +711,7 @@ class XiaomiHubTransport(Transport):
         spec = self._spec_lookup(did, siid, piid)
         if spec is None:
             return None, None
-        if isinstance(spec, (int, float)) and not isinstance(spec, bool):
+        if is_strict_int(spec) or isinstance(spec, float):
             return None, float(spec)
         vr = getattr(spec, "value_range", None)
         step = getattr(vr, "step", None) if vr is not None else getattr(spec, "step", None)
@@ -741,7 +736,7 @@ class XiaomiHubTransport(Transport):
         waits: list[tuple[int, tuple[str, int, int], _PendingWrite]] = []
         loop = asyncio.get_running_loop()
         confirm = self.cfg.confirm_timeout_s > 0
-        for v, node in zip(vals, nodes):
+        for v, node in zip(vals, nodes, strict=True):
             k = v.key
             real_did = self._real_did(node)
             try:

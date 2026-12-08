@@ -53,6 +53,10 @@ ATTR_KEYS: dict[str, str] = {
     "power": "switch",
     "sleep": "sleep",
     "co2": "co2",
+    "pressure": "pressure",
+    "pm25": "pm25",
+    "pm10": "pm10",
+    "voltage": "voltage",
     "occupancy_close_range": "occupancy_close_range",
     "door_left_open": "door_left_open",
     "tamper": "tamper",
@@ -256,11 +260,109 @@ def _virtual_actions(prof: _cat.Profile) -> list[str]:
     return types
 
 
+def _passive_sensor_desc(
+    key: str,
+    name: str,
+    device_class: str | None = None,
+    unit: str | None = None,
+) -> EntityDesc:
+    return EntityDesc(
+        Platform.SENSOR,
+        key,
+        name,
+        PROPS[key][0],
+        props={"value": _ref(key)},
+        device_class=device_class,
+        unit=unit,
+        options={"state_class": "measurement"},
+    )
+
+
+def _passive_binary_desc(
+    key: str,
+    name: str,
+    device_class: str | None = None,
+) -> EntityDesc:
+    return EntityDesc(
+        Platform.BINARY_SENSOR,
+        key,
+        name,
+        PROPS[key][0],
+        props={"value": _ref(key)},
+        device_class=device_class,
+        options={"invert": False},
+    )
+
+
+def _passive_ble_entities(model: str) -> list[EntityDesc]:
+    m = model.lower()
+    if m.startswith(("atc.", "pvvx.")):
+        return [
+            _passive_sensor_desc("temperature", "Temperature", "temperature", "°C"),
+            _passive_sensor_desc("humidity", "Humidity", "humidity", "%"),
+            _passive_sensor_desc("battery", "Battery", "battery", "%"),
+            _passive_sensor_desc("voltage", "Voltage", "voltage", "V"),
+        ]
+    if m.startswith("qingping."):
+        return [
+            _passive_sensor_desc("temperature", "Temperature", "temperature", "°C"),
+            _passive_sensor_desc("humidity", "Humidity", "humidity", "%"),
+            _passive_sensor_desc("pressure", "Pressure", "pressure", "hPa"),
+            _passive_sensor_desc("pm25", "PM2.5", "pm25", "µg/m³"),
+            _passive_sensor_desc("pm10", "PM10", "pm10", "µg/m³"),
+            _passive_sensor_desc("co2", "CO2", "carbon_dioxide", "ppm"),
+            _passive_sensor_desc("illuminance", "Illuminance", "illuminance", "lx"),
+            _passive_sensor_desc("battery", "Battery", "battery", "%"),
+            _passive_binary_desc("door_open", "Door", "door"),
+            _passive_binary_desc("motion", "Motion", "motion"),
+        ]
+    if m == "switchbot.contact":
+        return [
+            _passive_binary_desc("door_open", "Door", "door"),
+            _passive_binary_desc("motion", "Motion", "motion"),
+            _passive_binary_desc("bright", "Light", "light"),
+            _passive_sensor_desc("battery", "Battery", "battery", "%"),
+        ]
+    if m == "switchbot.motion":
+        return [
+            _passive_binary_desc("motion", "Motion", "motion"),
+            _passive_binary_desc("bright", "Light", "light"),
+            _passive_sensor_desc("battery", "Battery", "battery", "%"),
+        ]
+    if m == "switchbot.water_leak":
+        return [
+            _passive_binary_desc("moisture_leak", "Moisture", "moisture"),
+            _passive_sensor_desc("battery", "Battery", "battery", "%"),
+        ]
+    if m.startswith("switchbot."):
+        ents = [
+            _passive_sensor_desc("temperature", "Temperature", "temperature", "°C"),
+            _passive_sensor_desc("humidity", "Humidity", "humidity", "%"),
+            _passive_sensor_desc("battery", "Battery", "battery", "%"),
+        ]
+        if "co2" in m:
+            ents.append(_passive_sensor_desc("co2", "CO2", "carbon_dioxide", "ppm"))
+        return ents
+    if m.startswith("bthome."):
+        from .bthome import SIID_BINARY, SIID_NUMERIC
+
+        return [
+            EntityDesc(Platform.SENSOR, "temperature", "Temperature", SIID_NUMERIC, props={"value": PropRef(SIID_NUMERIC, 0x02)}, device_class="temperature", unit="°C", options={"state_class": "measurement"}),
+            EntityDesc(Platform.SENSOR, "humidity", "Humidity", SIID_NUMERIC, props={"value": PropRef(SIID_NUMERIC, 0x03)}, device_class="humidity", unit="%", options={"state_class": "measurement"}),
+            EntityDesc(Platform.SENSOR, "pressure", "Pressure", SIID_NUMERIC, props={"value": PropRef(SIID_NUMERIC, 0x04)}, device_class="pressure", unit="hPa", options={"state_class": "measurement"}),
+            EntityDesc(Platform.SENSOR, "battery", "Battery", SIID_NUMERIC, props={"value": PropRef(SIID_NUMERIC, 0x01)}, device_class="battery", unit="%", options={"state_class": "measurement"}),
+            EntityDesc(Platform.BINARY_SENSOR, "opening", "Opening", SIID_BINARY, props={"value": PropRef(SIID_BINARY, 0x11)}, device_class="opening", options={"invert": False}),
+            EntityDesc(Platform.BINARY_SENSOR, "motion", "Motion", SIID_BINARY, props={"value": PropRef(SIID_BINARY, 0x21)}, device_class="motion", options={"invert": False}),
+            EntityDesc(Platform.BINARY_SENSOR, "moisture", "Moisture", SIID_BINARY, props={"value": PropRef(SIID_BINARY, 0x20)}, device_class="moisture", options={"invert": False}),
+        ]
+    return []
+
+
 def ble_entities(model: str | int | None) -> list[EntityDesc]:
     """Entity set for a BLE model; ``[]`` when the catalog does not know it."""
     prof = ble_profile(model)
     if prof is None:
-        return []
+        return _passive_ble_entities(model) if isinstance(model, str) else []
     out, attrs = _virtual_entities(prof)
     # MIoT-addressed items (MiBeacon v2 devices that also report spec properties)
     miot = replace(prof, spec=tuple(c for c in prof.spec
@@ -288,8 +390,16 @@ def _merge_actions(virtual: list[str], miot: EntityDesc | None) -> EntityDesc | 
         for ref in miot.events.values():
             events["event" if not events else f"e{len(events)}"] = ref
         for tag, ts in miot.options.get("event_map", {}).items():
-            event_map.setdefault(tag, []).extend(t for t in ts if t not in event_map[tag])
-            types.extend(t for t in ts if t not in types)
+            bucket = event_map.get(tag)
+            if bucket is None:
+                bucket = []
+                event_map[tag] = bucket
+            for t in ts:
+                if t not in bucket:
+                    bucket.append(t)
+            for t in ts:
+                if t not in types:
+                    types.append(t)
     first = next(iter(events.values()))
     opts: dict[str, Any] = {"event_types": types, "event_map": event_map, "event_type": types[0]}
     if virtual:

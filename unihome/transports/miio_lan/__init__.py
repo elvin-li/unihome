@@ -5,26 +5,39 @@ from .protocol import Codec, FrameError, HelloReply
 from .transport import BATCH, MiioError, MiioLanTransport
 
 __all__ = [
-    "AdaptivePoller",
     "BATCH",
+    "AdaptivePoller",
     "Codec",
     "Found",
     "FrameError",
     "HelloReply",
     "MiioError",
     "MiioLanTransport",
+    "create_transport",
     "discover",
 ]
 
 
-_KWARGS = {"bind_host", "timeout", "max_timeout", "retries", "retry_delay", "max_inflight", "offline_after",
-           "subscribe", "client_id"}
+_KWARGS = frozenset({
+    "bind_host",
+    "client_id",
+    "max_inflight",
+    "max_timeout",
+    "offline_after",
+    "retries",
+    "retry_delay",
+    "subscribe",
+    "timeout",
+})
+_EXTRA_SKIP = frozenset({"did", "ip", "token", "model", "name", "protocol", "parent_did"})
 
 
 def create_transport(kind, bus, options=None, providers=None):
-    """MIIO_LAN. Devices: ``options["devices"]`` (DeviceInfo or ``{did, ip, token, ...}`` dicts),
-    else every device with ip and token (or eligible token-only Wi-Fi device) from
-    ``providers.tokens.devices()``. Other keys: MiioLanTransport keyword arguments."""
+    """Build a ``MiioLanTransport`` from ``options`` and optional ``providers.tokens``.
+
+    Reads ``options["devices"]`` (``DeviceInfo`` or ``{did, ip, token, ...}`` dicts) or
+    eligible devices from ``providers.tokens.devices()``. Remaining keys map to
+    ``MiioLanTransport`` keyword arguments."""
     from unihome.core.types import DeviceInfo, TransportKind
     from unihome.stack import _is_token_only_miio_candidate, _miio_lan_subdevices
 
@@ -38,7 +51,7 @@ def create_transport(kind, bus, options=None, providers=None):
     devices = []
     for d in raw_list:
         if isinstance(d, dict):
-            if not (d.get("did") and d.get("token")) or ("ip" not in d and d.get("ip") is not None):
+            if not (d.get("did") and d.get("token")):
                 continue
             raw_ip = d.get("ip")
             if raw_ip == "":
@@ -51,10 +64,7 @@ def create_transport(kind, bus, options=None, providers=None):
                 token=str(d["token"]),
                 protocol=str(d.get("protocol") or "wifi"),
                 parent_did=d.get("parent_did"),
-                extra={
-                    k: v for k, v in d.items()
-                    if k not in ("did", "ip", "token", "model", "name", "protocol", "parent_did")
-                },
+                extra={k: v for k, v in d.items() if k not in _EXTRA_SKIP},
             )
         if (d.ip and d.token) or (d.ip is None and _is_token_only_miio_candidate(d)):
             devices.append(d)
@@ -67,6 +77,3 @@ def create_transport(kind, bus, options=None, providers=None):
         if isinstance(sub, DeviceInfo):
             t.add_subdevice(sub)
     return t
-
-
-__all__.append("create_transport")

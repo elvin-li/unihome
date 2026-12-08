@@ -315,10 +315,34 @@ def default_ac_state() -> P.AuxHvacState:
     )
 
 
-class BroadlinkAcConverter:
+class _BaseBroadlinkConverter:
+    """Shared base for Broadlink / AUX converters."""
+
+    _get_primary_key: str = ""
+    _get_secondary_key: str = ""
+    _get_secondary_prop: tuple[int, int] = (0, 0)
+
+    def encode_get(
+        self,
+        did: str,
+        keys: Iterable[PropKey],
+        *,
+        device: DeviceInfo | None = None,
+    ) -> dict[str, bool]:
+        key_props = {(k.siid, k.piid) for k in keys}
+        return {
+            self._get_primary_key: True,
+            self._get_secondary_key: not key_props or self._get_secondary_prop in key_props,
+        }
+
+
+class BroadlinkAcConverter(_BaseBroadlinkConverter):
     """Converter for AUX / Broadlink Wi-Fi air conditioners (``aux.ac.lan``)."""
 
     name = "broadlink_ac"
+    _get_primary_key = "state"
+    _get_secondary_key = "ac_info"
+    _get_secondary_prop = AC_AMBIENT_TEMP
 
     def decode(
         self,
@@ -412,14 +436,14 @@ class BroadlinkAcConverter:
             else:
                 raise ValueError(f"unsupported/read-only property {prop[0]}.{prop[1]} on {did}")
 
-        if not explicit_preset:
-            if state.preset == P.HvacPreset.MUTE and state.mode != P.HvacMode.FAN:
-                state = replace(state, preset=P.HvacPreset.NORMAL)
-            elif state.preset == P.HvacPreset.TURBO and state.mode not in (
-                P.HvacMode.COOL,
-                P.HvacMode.HEAT,
-            ):
-                state = replace(state, preset=P.HvacPreset.NORMAL)
+        if not explicit_preset and (
+            (state.preset == P.HvacPreset.MUTE and state.mode != P.HvacMode.FAN)
+            or (
+                state.preset == P.HvacPreset.TURBO
+                and state.mode not in (P.HvacMode.COOL, P.HvacMode.HEAT)
+            )
+        ):
+            state = replace(state, preset=P.HvacPreset.NORMAL)
 
         # Validate preset/mode constraints via wire encoder before returning.
         P.encode_aux_state_bytes(state)
@@ -428,24 +452,14 @@ class BroadlinkAcConverter:
     def encode_action(self, call: ActionCall, *, device: DeviceInfo | None = None) -> Any:
         raise ValueError("AUX / Broadlink HVAC units have no actions")
 
-    def encode_get(
-        self,
-        did: str,
-        keys: Iterable[PropKey],
-        *,
-        device: DeviceInfo | None = None,
-    ) -> dict[str, bool]:
-        key_props = {(k.siid, k.piid) for k in keys}
-        return {
-            "state": True,
-            "ac_info": not key_props or AC_AMBIENT_TEMP in key_props,
-        }
 
-
-class BroadlinkPlugConverter:
+class BroadlinkPlugConverter(_BaseBroadlinkConverter):
     """Converter for Broadlink smart plugs and power strips (``broadlink.plug.lan``)."""
 
     name = "broadlink_plug"
+    _get_primary_key = "power"
+    _get_secondary_key = "energy"
+    _get_secondary_prop = PLUG_POWER_W
 
     def decode(
         self,
@@ -499,16 +513,3 @@ class BroadlinkPlugConverter:
 
     def encode_action(self, call: ActionCall, *, device: DeviceInfo | None = None) -> Any:
         raise ValueError("Broadlink smart plugs have no actions")
-
-    def encode_get(
-        self,
-        did: str,
-        keys: Iterable[PropKey],
-        *,
-        device: DeviceInfo | None = None,
-    ) -> dict[str, bool]:
-        key_props = {(k.siid, k.piid) for k in keys}
-        return {
-            "power": True,
-            "energy": not key_props or PLUG_POWER_W in key_props,
-        }

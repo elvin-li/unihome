@@ -9,6 +9,12 @@ from pathlib import Path
 from typing import Any
 
 
+def _close_quietly(fd: int | None) -> None:
+    if fd is not None and fd >= 0:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
 def atomic_write_json(
     path: str | os.PathLike[str],
     data: Any,
@@ -36,7 +42,13 @@ def atomic_write_json(
         text += "\n"
     raw = text.encode("utf-8")
     target.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
     fd: int | None = None
     tmp = ""
     for _ in range(16):
@@ -53,8 +65,9 @@ def atomic_write_json(
     try:
         with contextlib.suppress(OSError, AttributeError):
             os.fchmod(fd, mode)
+        fh = os.fdopen(fd, "wb")
         fd_owned = False
-        with os.fdopen(fd, "wb") as fh:
+        with fh:
             fh.write(raw)
             fh.flush()
             if fsync:
@@ -62,8 +75,7 @@ def atomic_write_json(
         os.replace(tmp, target)
     except BaseException:
         if fd_owned:
-            with contextlib.suppress(OSError):
-                os.close(fd)
+            _close_quietly(fd)
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise

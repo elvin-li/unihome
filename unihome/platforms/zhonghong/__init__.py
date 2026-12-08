@@ -19,6 +19,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
+from unihome.platforms._lan_common import extract_spec_loader
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
@@ -178,10 +179,9 @@ class ZhongHongPlatform(Platform):
         for k in _TIMING_KEYS:
             if k in opts:
                 setattr(cfg, k, float(opts[k]))
-        loader = getattr(providers, "spec_loader", None) if providers is not None else None
-        if loader is None and isinstance(providers, Mapping):
-            loader = providers.get("spec_loader")
-        return ZhongHongTransport(bus, cfg, units=_units(opts.get("units")), spec_loader=loader)
+        return ZhongHongTransport(
+            bus, cfg, units=_units(opts.get("units")), spec_loader=extract_spec_loader(providers)
+        )
 
     def _make_udp(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from . import protocol

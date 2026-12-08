@@ -100,7 +100,7 @@ class UniHomeConversationAgent(_UniHomeAiEntityMixin, conversation.ConversationE
                 )
                 answer = out.get("answer") or ""
                 if not out.get("error"):
-                    cont = bool(out.get("pending_confirm")) or answer.rstrip().endswith(("?", "？"))
+                    cont = bool(out.get("pending_confirm")) or answer.rstrip().endswith(("?", "\uff1f"))
             except Exception as e:     # never let Assist see a traceback
                 answer = (f"AI 出错了({type(e).__name__})。" if zh
                           else f"AI failed ({type(e).__name__}).")

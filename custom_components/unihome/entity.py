@@ -312,11 +312,12 @@ def _apply_split_names(info: Any, descs: list[Any]) -> list[Any]:
 class UniHomeEntity(Entity):
     """One HA entity backed by one core ``EntityDesc``."""
 
-    __slots__ = ("rt", "did", "desc", "_attr_unique_id", "_attr_name", "_attr_device_info")
+    __slots__ = ("_attr_device_info", "_attr_name", "_attr_unique_id", "desc", "did", "rt")
 
     _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_entity_registry_enabled_default = True
+    _unrecorded_attributes: frozenset[str] = frozenset()
     _refs: frozenset[tuple[int, int]] = frozenset()
     _sorted_refs: tuple[tuple[int, int], ...] = ()
     _last_snap: tuple[Any, ...] | None = None
@@ -649,11 +650,19 @@ class UniHomeEntity(Entity):
             return [(k, str(v)) for k, v in vals.items()]
         return []
 
+    def _spec_prop(self, ref: tuple[int, int]) -> Any | None:
+        spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
+        spec = spec_for(self.did) if callable(spec_for) else None
+        return spec.prop(*ref) if spec is not None else None
+
+    def role_prop(self, role: str) -> Any | None:
+        """Return the MIoT spec property object for *role*, or None if unavailable."""
+        ref = role_ref(self.desc, role)
+        return self._spec_prop(ref) if ref is not None else None
+
     def prange(self, role: str) -> tuple[float, float, float | None] | None:
         """(min, max, step) of a role's spec value range, if the spec has one."""
-        ref = role_ref(self.desc, role)
-        spec = self.rt.hub.spec_for(self.did) if ref is not None else None
-        p = spec.prop(*ref) if spec is not None else None
+        p = self.role_prop(role)
         r = getattr(p, "value_range", None)
         if r is None:
             return None
@@ -685,9 +694,7 @@ class UniHomeEntity(Entity):
         raise ValueError(f"{description!r} is not a valid option")
 
     def _coerce_for_role_write(self, ref: tuple[int, int], value: Any) -> Any:
-        spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
-        spec = spec_for(self.did) if callable(spec_for) else None
-        p = spec.prop(*ref) if spec is not None else None
+        p = self._spec_prop(ref)
         if p is None:
             return value
         try:
@@ -716,9 +723,7 @@ class UniHomeEntity(Entity):
 
     def _shown(self, ref: tuple[int, int], value: Any, *, coerced: bool = False) -> Any:
         """``value`` as the cache would hold it after the write (same type and units)."""
-        spec_for = getattr(getattr(self.rt, "hub", None), "spec_for", None)
-        spec = spec_for(self.did) if callable(spec_for) else None
-        p = spec.prop(*ref) if spec is not None else None
+        p = self._spec_prop(ref)
         if p is None or not getattr(p, "readable", True):
             return value
         try:
@@ -1123,8 +1128,6 @@ class EntityManager:
                 if callable(exec_job):
                     await exec_job(_shipped)
                 else:
-                    import asyncio
-
                     await asyncio.to_thread(_shipped)
         if self.rt.option("hide_non_standard", True):
             descs = list(await self.rt.hub.entities(did))
@@ -1291,7 +1294,7 @@ class EntityManager:
         pend = self._pending.pop(platform, None)
         if pend:
             with self._one_device():
-                ents = [e for e in (self._make(factory, *p) for p in pend) if e is not None]
+                ents = [e for p in pend if (e := self._make(factory, *p)) is not None]
             for e in ents:
                 self.objects[e.unique_id] = e
             if ents:
@@ -1362,7 +1365,7 @@ class EntityManager:
             # Keep devices whose MIoT spec failed to resolve visible via a diagnostic entity.
             descs = [spec_missing_desc()]
         if self.rt.option("link_stats"):
-            descs = list(descs) + link_descs(info)
+            descs = [*descs, *link_descs(info)]
         if descs and self.rt.hub.spec_for(did) is not None:
             model_l = (info.model or "").lower()
             is_router = ".router." in model_l or "minet" in model_l
@@ -1378,14 +1381,14 @@ class EntityManager:
                         if getattr(reg_e, "platform", "") == DOMAIN
                         and str(getattr(reg_e, "unique_id", "") or "").startswith(prefix)
                     ]
-                    removed_legacy = False
+                    removed_stale = False
                     for reg_e in router_entries:
                         ruid = str(getattr(reg_e, "unique_id", "") or "")
                         if ruid not in valid_uids:
                             ent_reg.async_remove(reg_e.entity_id)
-                            removed_legacy = True
-                    if removed_legacy:
-                        dis = getattr(er.RegistryEntryDisabler, "INTEGRATION", "integration")
+                            removed_stale = True
+                    if removed_stale:
+                        dis = er.RegistryEntryDisabler.INTEGRATION
                         for reg_e in router_entries:
                             ruid = str(getattr(reg_e, "unique_id", "") or "")
                             d_match = valid_uids.get(ruid)

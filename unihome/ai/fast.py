@@ -191,13 +191,16 @@ def _find_device(text: str, cat: Catalog) -> tuple[str, AiDevice, int, int] | No
         norm_name, pat, room_nospace = _device_matcher(d.name, d.room)
         if pat is None or norm_name not in text_nospace:
             continue
-        if room_nospace:
-            for m in pat.finditer(text):
-                with_room = room_nospace in m.group(0).replace(" ", "")
-                hits.append(_MatchCandidate(m.start(), m.end(), alias, d, with_room))
-        else:
-            for m in pat.finditer(text):
-                hits.append(_MatchCandidate(m.start(), m.end(), alias, d, False))
+        hits.extend(
+            _MatchCandidate(
+                m.start(),
+                m.end(),
+                alias,
+                d,
+                bool(room_nospace and room_nospace in m.group(0).replace(" ", "")),
+            )
+            for m in pat.finditer(text)
+        )
     if not hits:
         return None
     # longest spans first; a span inside a longer one (a name inside another name) is dropped
@@ -327,7 +330,7 @@ def fast_plan(text: str, cat: Catalog) -> FastPlan | None:
             lo = prop.min or 0.0
             value = lo + num / 100.0 * (prop.max - lo)       # "50 %" of a 0..255 scale
         if prop is not None and prop.type == "int":
-            value = int(round(value))
+            value = round(value)
         elif float(value).is_integer():
             value = int(value)
     if prop is None:
@@ -342,5 +345,13 @@ def fast_plan(text: str, cat: Catalog) -> FastPlan | None:
     return FastPlan(plan=plan, kind=kind, name=clean_text(dev.name), value=value)
 
 
-__all__ = ["FastPlan", "KIND_BRIGHTNESS", "KIND_OFF", "KIND_ON", "KIND_TEMPERATURE", "fast_plan",
-           "normalize", "zh_int"]
+__all__ = [
+    "KIND_BRIGHTNESS",
+    "KIND_OFF",
+    "KIND_ON",
+    "KIND_TEMPERATURE",
+    "FastPlan",
+    "fast_plan",
+    "normalize",
+    "zh_int",
+]

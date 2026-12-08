@@ -46,6 +46,7 @@ _LEGAL_FILES: tuple[tuple[Path, str], ...] = (
     (ROOT / "third_party" / "xg3" / "NOTICE.md", "third_party/xg3/NOTICE.md"),
 )
 
+_FSTRING_MIDDLE = getattr(tokenize, "FSTRING_MIDDLE", -1)
 _REGEX_AFTER = frozenset("=(:,[!&|?{};~^+-*%<>")
 _REGEX_WORDS = frozenset({
     "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "else", "do", "yield", "await",
@@ -363,22 +364,16 @@ def minify_js(src: str) -> str:
             if out and out[-1] not in ("\n", " "):
                 prev_c = out[-1][-1]
                 nxt_c = src[j] if j < n else ""
-                if nxt_c and nxt_c != "\n":
-                    need = False
-                    if (prev_c.isalnum() or prev_c in "_$") and (nxt_c.isalnum() or nxt_c in "_$"):
-                        need = True
-                    elif prev_c == nxt_c and prev_c in "+-/":
-                        need = True
-                    elif (prev_c == "/" and nxt_c == "*") or (prev_c == "!" and nxt_c == "="):
-                        need = True
-                    elif prev_c in "+-" and nxt_c in "+-":
-                        need = True
-                    elif prev_c in ("'", '"', "`") and nxt_c in ("'", '"', "`"):
-                        need = True
-                    elif prev_c not in _NO_SPACE_AFTER and nxt_c not in _NO_SPACE_BEFORE:
-                        need = True
-                    if need:
-                        out.append(" ")
+                if nxt_c and nxt_c != "\n" and (
+                    ((prev_c.isalnum() or prev_c in "_$") and (nxt_c.isalnum() or nxt_c in "_$"))
+                    or (prev_c == nxt_c and prev_c in "+-/")
+                    or (prev_c == "/" and nxt_c == "*")
+                    or (prev_c == "!" and nxt_c == "=")
+                    or (prev_c in "+-" and nxt_c in "+-")
+                    or (prev_c in ("'", '"', "`") and nxt_c in ("'", '"', "`"))
+                    or (prev_c not in _NO_SPACE_AFTER and nxt_c not in _NO_SPACE_BEFORE)
+                ):
+                    out.append(" ")
             i = j
             continue
         if ch.isalnum() or ch in "_$":
@@ -396,45 +391,110 @@ def minify_js(src: str) -> str:
     return "".join(out).strip() + "\n"
 
 
+def _ast_col_char(lines: list[str], offs: list[int], lineno: int, col_bytes: int) -> int:
+    ln = lines[lineno - 1]
+    char_col = col_bytes if ln.isascii() else len(ln.encode("utf-8")[:col_bytes].decode("utf-8"))
+    return offs[lineno - 1] + char_col
+
+
 def strip_python(src: str) -> str:
-    """Strip comments, standalone docstrings, and blank lines using exact source spans."""
+    """Strip comments, standalone docstrings, type-only blocks, and excess indentation."""
     tree = ast.parse(src)
-    doc_nodes: set[tuple[int, int, int, int]] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            if len(node.body) > 1 and isinstance(node.body[0], ast.Expr):
-                val = node.body[0].value
-                if isinstance(val, ast.Constant) and isinstance(val.value, str):
-                    doc_nodes.add((
-                        node.body[0].lineno,
-                        node.body[0].col_offset,
-                        node.body[0].end_lineno,
-                        node.body[0].end_col_offset,
-                    ))
+    has_future_annotations = any(
+        isinstance(n, ast.ImportFrom)
+        and n.module == "__future__"
+        and any(a.name == "annotations" for a in n.names)
+        for n in tree.body
+    )
+    lines = src.splitlines(keepends=True)
     offs = [0]
-    for ln in src.splitlines(keepends=True):
+    for ln in lines:
         offs.append(offs[-1] + len(ln))
-    cuts: list[tuple[int, int]] = []
+
+    cuts: list[tuple[int, int, str]] = []
+    doc_nodes: set[tuple[int, int, int, int]] = set()
+    stripped_tc_nodes: set[int] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and len(node.body) > 1
+            and isinstance(node.body[0], ast.Expr)
+        ):
+            val = node.body[0].value
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                doc_nodes.add((
+                    node.body[0].lineno,
+                    node.body[0].col_offset,
+                    node.body[0].end_lineno,
+                    node.body[0].end_col_offset,
+                ))
+        if (
+            has_future_annotations
+            and isinstance(node, ast.If)
+            and not node.orelse
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "TYPE_CHECKING"
+            and node.end_lineno is not None
+            and node.end_col_offset is not None
+        ):
+            cuts.append((
+                _ast_col_char(lines, offs, node.lineno, node.col_offset),
+                _ast_col_char(lines, offs, node.end_lineno, node.end_col_offset),
+                "",
+            ))
+            for sub in ast.walk(node):
+                stripped_tc_nodes.add(id(sub))
+
+    if stripped_tc_nodes:
+        # Remove `from typing import TYPE_CHECKING` only if no other reference exists outside stripped blocks.
+        other_tc_refs = any(
+            isinstance(n, ast.Name) and n.id == "TYPE_CHECKING" and id(n) not in stripped_tc_nodes
+            for n in ast.walk(tree)
+        )
+        if not other_tc_refs:
+            for node in tree.body:
+                if (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module == "typing"
+                    and len(node.names) == 1
+                    and node.names[0].name == "TYPE_CHECKING"
+                    and node.names[0].asname is None
+                    and node.end_lineno is not None
+                    and node.end_col_offset is not None
+                ):
+                    cuts.append((
+                        _ast_col_char(lines, offs, node.lineno, node.col_offset),
+                        _ast_col_char(lines, offs, node.end_lineno, node.end_col_offset),
+                        "",
+                    ))
+
     for tok in tokenize.generate_tokens(io.StringIO(src).readline):
         if tok.type == tokenize.COMMENT:
             if tok.start[0] <= 2 and "coding" in tok.string:
                 continue
-            cuts.append((offs[tok.start[0] - 1] + tok.start[1], offs[tok.end[0] - 1] + tok.end[1]))
+            cuts.append((offs[tok.start[0] - 1] + tok.start[1], offs[tok.end[0] - 1] + tok.end[1], ""))
         elif tok.type == tokenize.STRING and (
             tok.start[0], tok.start[1], tok.end[0], tok.end[1]
         ) in doc_nodes:
-            cuts.append((offs[tok.start[0] - 1] + tok.start[1], offs[tok.end[0] - 1] + tok.end[1]))
+            cuts.append((offs[tok.start[0] - 1] + tok.start[1], offs[tok.end[0] - 1] + tok.end[1], ""))
     buf: list[str] = []
     prev = 0
-    for s, e in sorted(cuts):
+    for s, e, repl in sorted(cuts):
         if s > prev:
             buf.append(src[prev:s])
-        prev = max(prev, e)
+        if s >= prev:
+            if repl:
+                buf.append(repl)
+            prev = e
     buf.append(src[prev:])
     cleaned = "".join(buf)
+    try:
+        ast.parse(cleaned)
+    except SyntaxError:
+        return src
     str_lines: set[int] = set()
     for tok in tokenize.generate_tokens(io.StringIO(cleaned).readline):
-        if tok.type == tokenize.STRING and tok.start[0] != tok.end[0]:
+        if tok.type in (tokenize.STRING, _FSTRING_MIDDLE) and tok.start[0] != tok.end[0]:
             str_lines.update(range(tok.start[0], tok.end[0] + 1))
     out_lines: list[str] = []
     for idx, ln in enumerate(cleaned.splitlines(), 1):
@@ -445,7 +505,31 @@ def strip_python(src: str) -> str:
             if s:
                 out_lines.append(s)
     res = "\n".join(out_lines) + "\n"
-    ast.parse(res)
+    res_tree = ast.parse(res)
+    res_dump = ast.dump(res_tree)
+    res_str_lines: set[int] = set()
+    for tok in tokenize.generate_tokens(io.StringIO(res).readline):
+        if tok.type in (tokenize.STRING, _FSTRING_MIDDLE) and tok.start[0] != tok.end[0]:
+            res_str_lines.update(range(tok.start[0], tok.end[0] + 1))
+    res_lines = res.splitlines()
+    indents = [
+        len(ln) - len(ln.lstrip(" "))
+        for idx, ln in enumerate(res_lines, 1)
+        if idx not in res_str_lines and ln and not ln.startswith("\t")
+    ]
+    for div in (4, 2):
+        if indents and all(n % div == 0 for n in indents):
+            compact = "\n".join(
+                ln
+                if idx in res_str_lines
+                else (" " * ((len(ln) - len(ln.lstrip(" "))) // div) + ln.lstrip(" "))
+                for idx, ln in enumerate(res_lines, 1)
+            ) + "\n"
+            try:
+                if ast.dump(ast.parse(compact)) == res_dump:
+                    return compact
+            except SyntaxError:
+                pass
     return res
 
 
@@ -538,14 +622,15 @@ def _transform_entry(
     if name.endswith(".js") and name.startswith("frontend/"):
         text = data.decode("utf-8")
         fname = name.rsplit("/", 1)[-1]
-        if fname.startswith("i18n-") and locale_keys[0]:
-            packed = pack_locale_module(text, locale_keys[0])
-            if packed is not None:
-                return name, packed.encode("utf-8"), zipfile.ZIP_DEFLATED
-        elif fname.startswith("ai-i18n-") and locale_keys[1]:
-            packed = pack_locale_module(text, locale_keys[1])
-            if packed is not None:
-                return name, packed.encode("utf-8"), zipfile.ZIP_DEFLATED
+        keys = (
+            locale_keys[0]
+            if fname.startswith("i18n-")
+            else locale_keys[1]
+            if fname.startswith("ai-i18n-")
+            else ()
+        )
+        if keys and (packed := pack_locale_module(text, keys)) is not None:
+            return name, packed.encode("utf-8"), zipfile.ZIP_DEFLATED
         return name, minify_js(text).encode("utf-8"), zipfile.ZIP_DEFLATED
     if name.endswith(".py") and name not in _KEEP_DOC_PY:
         return name, strip_python(data.decode("utf-8")).encode("utf-8"), zipfile.ZIP_DEFLATED
@@ -557,7 +642,7 @@ def build(tag: str, out: Path) -> Path:
     entries = _entries()
     locale_keys = _locale_key_tables()
     out.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p, name in entries:
             arcname, data, ctype = _transform_entry(p, name, manifest, locale_keys)
             info = zipfile.ZipInfo(arcname, _FIXED_TIME)

@@ -143,20 +143,29 @@ const LOGGERS = ["unihome.router", "unihome.xiaomihub", "unihome.central_mips", 
 const MSGS = [["INFO", "route 100001 -> xiaomihub 5.8 ms"], ["DEBUG", "push prop 100004 2.1 = 23.4"], ["INFO", "central_mips connected (tls)"], ["WARNING", "miio_lan timeout 10.0.0.57, hedging cloud_http"], ["INFO", "cloud sync: 15 devices, 6 rooms"], ["ERROR", "100011 circuit open after 5 failures"], ["DEBUG", "ble adv 58:2D:00:00:00:04 ignored: no bindkey"]];
 const logs = Array.from({ length: 80 }, (_, i) => { const [level, msg] = MSGS[i % MSGS.length]; return { ts: now() - (80 - i) * 13, level, logger: LOGGERS[i % LOGGERS.length], msg }; });
 
-const status = () => ({
-  version: "0.1.0-demo",
-  counts: { devices: DEVICES.length, online: DEVICES.filter((d) => d.online).length, offline: DEVICES.filter((d) => !d.online).length, entities: DEVICES.reduce((a, d) => a + d.entities.length, 0) },
-  transports: TRANSPORTS.map(({ base, ...t }) => ({ ...t, devices: DEVICES.filter((d) => d.path === t.name).length })),
-  latency_history: hist,
-  cloud: cloudState,
-  hubs: {
-    xiaomihub: { found: true, name: "xiaomihub", host: "10.0.0.5", state: options.xiaomihub_enabled !== false && options.xiaomihub_enabled !== "off" ? "connected" : "disabled", rtt_ms: 6.2, devices: 4, channel: "link-tcp" },
-    central: [{ did: "central-1", name: "米家中枢网关", host: "10.0.0.8", state: options.central_enabled !== false && options.central_enabled !== "off" ? "connected" : "disabled", channel: centralSsh.enabled ? centralSsh.mode : "mtls", rtt_ms: 18.4, devices: 2 }],
-    central_ssh: { ...centralSsh },
-    gateways: [{ host: "10.0.0.20", name: "多模网关", model: "lumi.gateway.mcn001", rooted: true, state: "connected", devices: 4 }],
-    zhonghong: { enabled: options.zhonghong_enabled !== false, host: options.zhonghong_host || "", transport: options.zhonghong_transport || "udp", port: options.zhonghong_port || 0, eff_port: (options.zhonghong_port || 0) || (options.zhonghong_transport === "tcp" ? 9999 : 43708), gateway_addr: options.zhonghong_gateway_addr || 0, state: options.zhonghong_enabled === false ? "disabled" : options.zhonghong_host ? "connected" : "idle", connected: options.zhonghong_enabled !== false && !!options.zhonghong_host, rtt_ms: options.zhonghong_host ? 0.8 : null, units: options.zhonghong_host ? 2 : 0 },
-  },
-});
+const status = () => {
+  let online = 0, entities = 0;
+  const byPath = new Map();
+  for (const d of DEVICES) {
+    if (d.online) online++;
+    entities += d.entities.length;
+    if (d.path) byPath.set(d.path, (byPath.get(d.path) || 0) + 1);
+  }
+  return {
+    version: "0.1.0-demo",
+    counts: { devices: DEVICES.length, online, offline: DEVICES.length - online, entities },
+    transports: TRANSPORTS.map(({ base, ...t }) => ({ ...t, devices: byPath.get(t.name) || 0 })),
+    latency_history: hist,
+    cloud: cloudState,
+    hubs: {
+      xiaomihub: { found: true, name: "xiaomihub", host: "10.0.0.5", state: options.xiaomihub_enabled !== false && options.xiaomihub_enabled !== "off" ? "connected" : "disabled", rtt_ms: 6.2, devices: 4, channel: "link-tcp" },
+      central: [{ did: "central-1", name: "米家中枢网关", host: "10.0.0.8", state: options.central_enabled !== false && options.central_enabled !== "off" ? "connected" : "disabled", channel: centralSsh.enabled ? centralSsh.mode : "mtls", rtt_ms: 18.4, devices: 2 }],
+      central_ssh: { ...centralSsh },
+      gateways: [{ host: "10.0.0.20", name: "多模网关", model: "lumi.gateway.mcn001", rooted: true, state: "connected", devices: 4 }],
+      zhonghong: { enabled: options.zhonghong_enabled !== false, host: options.zhonghong_host || "", transport: options.zhonghong_transport || "udp", port: options.zhonghong_port || 0, eff_port: (options.zhonghong_port || 0) || (options.zhonghong_transport === "tcp" ? 9999 : 43708), gateway_addr: options.zhonghong_gateway_addr || 0, state: options.zhonghong_enabled === false ? "disabled" : options.zhonghong_host ? "connected" : "idle", connected: options.zhonghong_enabled !== false && !!options.zhonghong_host, rtt_ms: options.zhonghong_host ? 0.8 : null, units: options.zhonghong_host ? 2 : 0 },
+    },
+  };
+};
 let cloudState = { logged_in: qs.get("cloud") !== "0", user: "demo-user (1234****)", region: "cn", devices: 15, last_sync: now() - 420, methods: ["qr", "oauth"] };
 
 const PNG_QR = "data:image/svg+xml;utf8," + encodeURIComponent(qrPlaceholder());
@@ -178,11 +187,11 @@ const fltPreview = (f) => { const keep = DEVICES.filter((d) => !(f.homes?.length
 const fltChoices = () => { const cnt = (k) => { const m = {}; for (const d of DEVICES) if (d[k]) m[d[k]] = (m[d[k]] || 0) + 1; return Object.entries(m).map(([value, count]) => ({ value, count })); };
   return { homes: cnt("home"), rooms: cnt("room"), connection: cnt("protocol"), models: cnt("model"), model_names: { "xiaomi.light.ceiling1": "米家LED吸顶灯", "lumi.plug.v1": "米家智能插座（Zigbee版）", "xiaomi.airpurifier.mb3": "米家空气净化器3", "xiaomi.vacuum.b108cn": "米家扫拖机器人", "lumi.sensor_ht.v1": "米家温湿度传感器" }, devices: DEVICES.map((d) => ({ did: d.did, name: d.name, model: d.model, room: d.room || "", home: d.home || "", connection: d.protocol })) }; };
 
-// AI page (fake: no model is ever called; the plan is canned)
+// AI page mock state (returns canned plans without calling any model)
 const AI = { enabled: true, actions_enabled: true, steward: false, model: "", allowed: [], rules: [], pending: [], audit: [], batch: 0, plans: {} };
 const AIV = { enabled: false, targets: [], mode: "first", speak_answers: true, speak_alerts: true, tts_entity: "", quiet: { from: "", to: "" } };
 const AIP = { exists: false };
-const aiVoice = () => ({ voice: JSON.parse(JSON.stringify(AIV)), last: null, pipeline: { agent: "conversation.unihome_ai", available: true, exists: AIP.exists, id: AIP.exists ? "p1" : null, prefer_local_intents: AIP.exists, name: AIP.exists ? "UniHome AI" : "" }, candidates: {
+const aiVoice = () => ({ voice: structuredClone(AIV), last: null, pipeline: { agent: "conversation.unihome_ai", available: true, exists: AIP.exists, id: AIP.exists ? "p1" : null, prefer_local_intents: AIP.exists, name: AIP.exists ? "UniHome AI" : "" }, candidates: {
   media_players: [{ id: "media_player.ke_ting", name: "客厅 HomePod", via: "music_assistant", kind_hint: "homepod_ma", recommended: true, state: "idle" }, { id: "media_player.nest_hub", name: "Nest Hub", via: "cast", kind_hint: "nest_cast", recommended: false, state: "idle" }],
   xiaoai: [{ did: "sp1", name: "小爱音箱" }], tts: ["tts.edge_tts"] } });
 const aiVoiceAudit = () => ({
@@ -461,11 +470,11 @@ const HANDLERS = {
   "unihome/display_set": (m) => ({ did: m.did, key: m.key, display: m.options }),
   "unihome/gateway_control": (m) => ({ plan: { action: m.action, gateway: m.gateway || "10.0.0.20", warning: m.action === "force_pair" ? "Local force pairing without cloud approval." : "", steps: [{ via: "mqtt", target: "zigbee/send", summary: `(demo) ${m.action}` }] }, ran: m.dry_run === false && m.confirm === m.action, dry_run: m.dry_run !== false, results: [] }),
   "unihome/spec_refresh": (m) => ({ devices: m.did ? 1 : DEVICES.length, entities: 0, failed: [], specs: 1 }),
-  "unihome/filters_get": () => ({ filters: JSON.parse(JSON.stringify(filters)), choices: fltChoices(), preview: fltPreview(filters) }),
+  "unihome/filters_get": () => ({ filters: structuredClone(filters), choices: fltChoices(), preview: fltPreview(filters) }),
   "unihome/filters_preview": (m) => fltPreview(m.filters),
-  "unihome/filters_set": (m) => { filters = JSON.parse(JSON.stringify(m.filters)); return { filters, preview: fltPreview(filters) }; },
+  "unihome/filters_set": (m) => { filters = structuredClone(m.filters); return { filters, preview: fltPreview(filters) }; },
   "unihome/status": () => status(),
-  "unihome/devices": () => ({ devices: JSON.parse(JSON.stringify(DEVICES)), rooms: ["客厅", "餐厅", "卧室", "书房", "走廊", "玄关"] }),
+  "unihome/devices": () => ({ devices: structuredClone(DEVICES), rooms: ["客厅", "餐厅", "卧室", "书房", "走廊", "玄关"] }),
   "unihome/settings_get": () => ({ options: { ...options }, schema: SCHEMA }),
   "unihome/settings_set": (m) => { options = { ...options, ...m.options }; return { options: { ...options } }; },
   "unihome/logs": (m) => ({ lines: logs.slice(-(m.limit || 500)) }),

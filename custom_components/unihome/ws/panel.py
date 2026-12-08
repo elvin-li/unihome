@@ -1,4 +1,4 @@
-"""Panel WebSocket commands: devices, status, logs, push, settings, path pins, filters, display, customizes."""
+"""Panel WebSocket commands: devices, status, logs, settings, path pins, filters, display."""
 
 from __future__ import annotations
 
@@ -11,8 +11,23 @@ from homeassistant.core import HomeAssistant, callback
 from .._util import run_blocking as _run_blocking
 from .._util import update_entry_options
 from ..const import LOG_BUFFER
-from ..core.settings import SettingsError, apply_flat, flat_options, hidden_tabs_from_options, schema
-from .common import _fail, make_ws_cmd, MAX_DID
+from ..core.settings import (
+    SettingsError,
+    apply_flat,
+    flat_options,
+    hidden_tabs_from_options,
+    schema,
+)
+from .common import MAX_DID, _answer, _fail, make_ws_cmd
+
+
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    n = val if isinstance(val, int) and not isinstance(val, bool) else default
+    return max(lo, min(n, hi))
+
+
+def _valid_device(rt: Any, did: Any) -> bool:
+    return isinstance(did, str) and 0 < len(did) <= MAX_DID and rt.hub.device(did) is not None
 
 
 @make_ws_cmd("unihome/devices", pass_rt=True)
@@ -27,9 +42,7 @@ def ws_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
 
 @make_ws_cmd("unihome/logs", {vol.Optional("limit"): int}, pass_rt=True)
 def ws_logs(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
-    limit = msg.get("limit")
-    limit = limit if isinstance(limit, int) and not isinstance(limit, bool) else 200
-    limit = max(1, min(limit, LOG_BUFFER))
+    limit = _clamp_int(msg.get("limit"), 200, 1, LOG_BUFFER)
     connection.send_result(msg["id"], {"lines": list(rt.logs.records)[-limit:]})
 
 
@@ -50,8 +63,14 @@ def ws_subscribe(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> No
 
 @make_ws_cmd("unihome/settings_get", pass_rt=True)
 def ws_settings_get(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
-    connection.send_result(msg["id"], {"options": flat_options(dict(rt.entry.options)),
-                                       "schema": schema(), "mode": rt.entry.data.get("mode")})
+    connection.send_result(
+        msg["id"],
+        {
+            "options": flat_options(dict(rt.entry.options)),
+            "schema": schema(),
+            "mode": rt.entry.data.get("mode"),
+        },
+    )
 
 
 @make_ws_cmd("unihome/settings_set", {vol.Required("options"): dict}, pass_rt=True)
@@ -61,9 +80,12 @@ def ws_settings_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) ->
     except SettingsError as e:
         connection.send_error(msg["id"], "invalid_settings", str(e))
         return
-    # the update listener rebuilds the stack when a stack setting changed
+    # The entry update listener rebuilds the stack when a stack setting changes.
     hass.config_entries.async_update_entry(rt.entry, options=new)
-    connection.send_result(msg["id"], {"options": flat_options(new), "hidden_tabs": hidden_tabs_from_options(new)})
+    connection.send_result(
+        msg["id"],
+        {"options": flat_options(new), "hidden_tabs": hidden_tabs_from_options(new)},
+    )
 
 
 # ------------------------------------------------------------------ path pin
@@ -75,7 +97,7 @@ def ws_settings_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) ->
 def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Pin a device to one router path (``path``) or back to automatic choice (``null``)."""
     did, path = msg.get("did"), msg.get("path")
-    if not isinstance(did, str) or not 0 < len(did) <= MAX_DID or rt.hub.device(did) is None:
+    if not _valid_device(rt, did):
         connection.send_error(msg["id"], "not_found", "unknown device")
         return
     if path is not None and not isinstance(path, str):
@@ -105,7 +127,11 @@ def _filters_body(rt: Any, f: dict[str, Any]) -> dict[str, Any]:
 
     devs = list(rt.hub.devices.values())
     mnames_fn = getattr(rt, "model_names_map", None)
-    mnames = mnames_fn(d.model for d in devs if getattr(d, "model", None)) if callable(mnames_fn) else None
+    mnames = (
+        mnames_fn(d.model for d in devs if getattr(d, "model", None))
+        if callable(mnames_fn)
+        else None
+    )
     lang_fn = getattr(rt, "_ui_lang", None)
     lang = lang_fn() if callable(lang_fn) else "zh"
     return {
@@ -145,22 +171,19 @@ def ws_filters_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> 
         connection.send_error(msg["id"], "invalid_filters", str(e))
         return
     update_entry_options(hass, rt.entry, filters=f)
-    connection.send_result(msg["id"], {"filters": f, "preview": flt.preview(rt.hub.devices.values(), f)})
+    connection.send_result(
+        msg["id"], {"filters": f, "preview": flt.preview(rt.hub.devices.values(), f)}
+    )
 
 
 @make_ws_cmd("unihome/spec_refresh", {vol.Optional("did"): str}, pass_rt=True)
 async def ws_spec_refresh(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Re-fetch the spec of one device (``did``) or of all devices and rebuild entities."""
     did = msg.get("did")
-    if did is not None and (not isinstance(did, str) or not 0 < len(did) <= MAX_DID or rt.hub.device(did) is None):
+    if did is not None and not _valid_device(rt, did):
         connection.send_error(msg["id"], "not_found", "unknown device")
         return
-    try:
-        res = await rt.async_refresh_spec([did] if did else None)
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], res)
+    await _answer(connection, msg, lambda: rt.async_refresh_spec([did] if did else None))
 
 
 @make_ws_cmd("unihome/display_set", {
@@ -176,9 +199,16 @@ def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> 
 
     did, key = msg.get("did"), msg.get("key")
     key = key.removesuffix(disp.TEXT_SUFFIX) if isinstance(key, str) else key
-    # in "text" mode only the text twin (key + "_text") exists; it carries the binary's options
-    desc = next((d for d in rt.manager.descs.get(did, ()) if d.key in (key, f"{key}{disp.TEXT_SUFFIX}")
-                 and d.key.removesuffix(disp.TEXT_SUFFIX) == key), None) if isinstance(did, str) else None
+    # In "text" mode only the text twin (key + "_text") carries the binary entity's options.
+    text_key = f"{key}{disp.TEXT_SUFFIX}"
+    desc = (
+        next(
+            (d for d in rt.manager.descs.get(did, ()) if d.key in (key, text_key)),
+            None,
+        )
+        if isinstance(did, str)
+        else None
+    )
     if desc is None:
         connection.send_error(msg["id"], "not_found", "unknown entity")
         return
@@ -223,7 +253,7 @@ def _device_model_counts(rt: Any) -> dict[str, dict[str, Any]]:
 
 @make_ws_cmd("unihome/customizes_get", pass_rt=True)
 async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
-    """Return shipped/market model catalog summary, loaded models with spec links, and user rules."""
+    """Return shipped/market model catalogs, loaded models with spec links, and user rules."""
     from unihome.core.customizes.catalog import market_catalog_summary
     from unihome.core.customizes.store import get_user_customizes, load_customizes, shipped_summary
     from unihome.core.spec import spec_page_url
@@ -246,7 +276,10 @@ async def ws_customizes_get(hass: HomeAssistant, connection: Any, msg: dict, rt:
             "model": model,
             "name": meta["name"],
             "count": meta["count"],
-            "spec_url": spec_page_url(model, meta["urn"]) or f"https://home.miot-spec.com/spec/{model}",
+            "spec_url": (
+                spec_page_url(model, meta["urn"])
+                or f"https://home.miot-spec.com/spec/{model}"
+            ),
             "has_shipped": model in shipped_models or cz.has_model(model),
             "has_user": model in user or model in user_prefixes,
             "effective": cz.model_options(model),
@@ -271,9 +304,7 @@ async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict, 
     from unihome.core.customizes.store import get_user_customizes, shipped_summary
 
     query = str(msg.get("query") or "")
-    raw_limit = msg.get("limit", 60)
-    limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 60
-    limit = max(1, min(limit, 200))
+    limit = _clamp_int(msg.get("limit", 60), 60, 1, 200)
     opt_user = dict(rt.option("customizes") or {})
     loaded = {
         model: {"count": meta["count"], "name": meta["name"]}
@@ -292,12 +323,7 @@ async def ws_customizes_search(hass: HomeAssistant, connection: Any, msg: dict, 
             loaded=loaded,
         )
 
-    try:
-        res = await _run_blocking(hass, _search)
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], res)
+    await _answer(connection, msg, lambda: _run_blocking(hass, _search))
 
 
 @make_ws_cmd("unihome/customizes_set", {vol.Required("customizes"): dict}, pass_rt=True)
@@ -305,13 +331,17 @@ async def ws_customizes_set(hass: HomeAssistant, connection: Any, msg: dict, rt:
     """Validate and apply per-model user customizes rules live."""
     raw = msg.get("customizes")
     if not isinstance(raw, dict) or len(raw) > 512:
-        connection.send_error(msg["id"], "invalid_settings", "customizes must be a mapping (<= 512 entries)")
+        connection.send_error(
+            msg["id"], "invalid_settings", "customizes must be a mapping (<= 512 entries)"
+        )
         return
     clean: dict[str, dict[str, Any]] = {}
     for k, v in raw.items():
         key = str(k).strip()
         if not key or len(key) > 128 or not isinstance(v, dict):
-            connection.send_error(msg["id"], "invalid_settings", f"invalid customizes rule for {k!r}")
+            connection.send_error(
+                msg["id"], "invalid_settings", f"invalid customizes rule for {k!r}"
+            )
             return
         if v:
             clean[key] = dict(v)

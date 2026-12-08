@@ -31,7 +31,7 @@ _DROP_ZEROS = b"\x00" * _DROP
 
 
 class RC4:
-    __slots__ = ("_s", "_i", "_j")
+    __slots__ = ("_i", "_j", "_s")
 
     def __init__(self, key: bytes) -> None:
         if not key:
@@ -66,9 +66,12 @@ class RC4:
 
 
 def _crypt_raw(key: bytes, data: bytes, *, arc4_alg: Any = None) -> bytes:
+    if arc4_alg is not None:
+        enc = _Cipher(arc4_alg, mode=None).encryptor()
+        enc.update(_DROP_ZEROS)
+        return enc.update(data) + enc.finalize()
     if _ARC4 is not None and _Cipher is not None and (len(key) * 8) in _ARC4.key_sizes:
-        alg = arc4_alg if arc4_alg is not None else _ARC4(key)
-        enc = _Cipher(alg, mode=None).encryptor()
+        enc = _Cipher(_ARC4(key), mode=None).encryptor()
         enc.update(_DROP_ZEROS)
         return enc.update(data) + enc.finalize()
     r = RC4(key)
@@ -76,20 +79,17 @@ def _crypt_raw(key: bytes, data: bytes, *, arc4_alg: Any = None) -> bytes:
     return r.crypt(data)
 
 
-def _stream(signed_nonce: str) -> RC4:
-    r = RC4(base64.b64decode(signed_nonce))
-    r.drop(_DROP)
-    return r
-
-
 def make_nonce(now: float | None = None, rand: Callable[[int], bytes] = os.urandom) -> str:
     minutes = int((time.time() if now is None else now) // 60)
     return base64.b64encode(rand(8) + minutes.to_bytes(4, "big")).decode()
 
 
+def _sign_nonce_bytes(ssecurity: str, nonce: str) -> bytes:
+    return hashlib.sha256(base64.b64decode(ssecurity) + base64.b64decode(nonce)).digest()
+
+
 def sign_nonce(ssecurity: str, nonce: str) -> str:
-    h = hashlib.sha256(base64.b64decode(ssecurity) + base64.b64decode(nonce)).digest()
-    return base64.b64encode(h).decode()
+    return base64.b64encode(_sign_nonce_bytes(ssecurity, nonce)).decode()
 
 
 def encrypt(signed_nonce: str, text: str) -> str:
@@ -112,11 +112,11 @@ def encrypt_params(
     method: str, path: str, ssecurity: str, nonce: str, params: Mapping[str, str]
 ) -> tuple[dict[str, str], str]:
     """Return (wire params, signed_nonce). signed_nonce is needed to decrypt the reply."""
-    sn = sign_nonce(ssecurity, nonce)
-    sn_raw = base64.b64decode(sn)
+    sn_raw = _sign_nonce_bytes(ssecurity, nonce)
+    sn = base64.b64encode(sn_raw).decode()
     alg = (
         _ARC4(sn_raw)
-        if (_ARC4 is not None and (len(sn_raw) * 8) in _ARC4.key_sizes)
+        if (_ARC4 is not None and _Cipher is not None and (len(sn_raw) * 8) in _ARC4.key_sizes)
         else None
     )
     p = dict(params)

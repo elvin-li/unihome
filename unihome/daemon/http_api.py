@@ -13,10 +13,12 @@ Binding a non-loopback address without a token is refused at start().
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from typing import Any
 
 from aiohttp import web
@@ -43,7 +45,7 @@ def prop_json(pv: PropValue) -> dict[str, Any]:
 
 
 class ApiError(Exception):
-    __slots__ = ("status", "message")
+    __slots__ = ("message", "status")
 
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
@@ -145,8 +147,6 @@ class HttpApi:
         t0 = time.monotonic()
         try:
             if self.cfg.token and request.path != "/healthz":
-                import hmac
-
                 supplied = request.headers.get("Authorization", "")
                 expected = f"Bearer {self.cfg.token}"
                 if not hmac.compare_digest(supplied.encode(), expected.encode()):
@@ -234,8 +234,6 @@ class HttpApi:
         return web.json_response({"result": result})
 
     async def latency(self, _r: web.Request) -> web.Response:
-        from dataclasses import asdict
-
         out: dict[str, Any] = {}
         for h in health_rows(self.hub):
             row = asdict(h)

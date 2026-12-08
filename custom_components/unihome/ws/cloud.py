@@ -9,7 +9,14 @@ from homeassistant.core import HomeAssistant
 
 from .._util import update_entry_options
 from ..const import CLOUD_REGIONS, CONF_CENTRAL_CLIENT_ID
-from .common import _activate_cloud_after_login, _LOG, _need_cloud_flow, _need_rt, make_ws_cmd
+from .common import (
+    _LOG,
+    _activate_cloud_after_login,
+    _fail,
+    _need_cloud_flow,
+    _need_cloud_rt,
+    make_ws_cmd,
+)
 
 
 @make_ws_cmd("unihome/cloud_login_start", {
@@ -17,11 +24,8 @@ from .common import _activate_cloud_after_login, _LOG, _need_cloud_flow, _need_r
     vol.Optional("region"): vol.In(CLOUD_REGIONS),
 })
 async def ws_cloud_login_start(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    rt = _need_rt(hass, connection, msg)
+    rt = _need_cloud_rt(hass, connection, msg)
     if rt is None:
-        return
-    if rt.account is None:
-        connection.send_error(msg["id"], "not_supported", "cloud login is not available")
         return
     region = msg.get("region") or rt.option("cloud_region") or "cn"
     method = msg.get("method") or "qr"
@@ -31,9 +35,11 @@ async def ws_cloud_login_start(hass: HomeAssistant, connection: Any, msg: dict) 
     try:
         res = await rt.account.async_login_start(region, method)
     except Exception as e:
-        _LOG.warning("cloud login start failed: %s", type(e).__name__)
-        connection.send_error(msg["id"], "failed", str(e) if type(e).__name__ == "LoginError" else
-                              f"cloud login failed: {type(e).__name__}")
+        if type(e).__name__ == "LoginError":
+            _LOG.warning("cloud login start failed: %s", type(e).__name__)
+            connection.send_error(msg["id"], "failed", str(e))
+            return
+        _fail(connection, msg, e, prefix="cloud login failed", log_label="cloud login start")
         return
     rt.pending_region = region if region != (rt.option("cloud_region") or "cn") else None
     if method == "oauth":
@@ -54,8 +60,7 @@ async def ws_cloud_login_poll(hass: HomeAssistant, connection: Any, msg: dict) -
     try:
         res = await rt.account.async_login_poll(flow_id)
     except Exception as e:
-        _LOG.warning("cloud login poll failed: %s", type(e).__name__)
-        connection.send_error(msg["id"], "failed", f"cloud login failed: {type(e).__name__}")
+        _fail(connection, msg, e, prefix="cloud login failed", log_label="cloud login poll")
         return
     connection.send_result(msg["id"], res)
     if res.get("state") == "done" and not rt.reload_scheduled:
@@ -84,20 +89,18 @@ async def ws_cloud_oauth_submit(hass: HomeAssistant, connection: Any, msg: dict)
     try:
         res = await fn(flow_id, code_or_url, state=str(msg.get("state") or ""))
     except Exception as e:
-        _LOG.warning("cloud OAuth submit failed: %s", type(e).__name__)
-        connection.send_error(msg["id"], "failed", f"OAuth login failed: {type(e).__name__}")
+        _fail(connection, msg, e, prefix="OAuth login failed", log_label="cloud OAuth submit")
         return
     connection.send_result(msg["id"], res)
     if res.get("state") == "done" and not rt.reload_scheduled:
         _activate_cloud_after_login(hass, rt)
 
 
-@make_ws_cmd("unihome/cloud_xh_accounts", {})
-async def ws_cloud_xh_accounts(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+@make_ws_cmd("unihome/cloud_xh_accounts", {}, pass_rt=True)
+async def ws_cloud_xh_accounts(
+    hass: HomeAssistant, connection: Any, msg: dict, _rt: Any
+) -> None:
     """List discoverable ``xiaomi_home`` accounts stored on this HA host (secret-free)."""
-    rt = _need_rt(hass, connection, msg)
-    if rt is None:
-        return
     from ..core.cloud import mask_user
     from ..migration.import_xh import async_discover_all_from_ha
 
@@ -122,11 +125,8 @@ async def ws_cloud_xh_accounts(hass: HomeAssistant, connection: Any, msg: dict) 
 @make_ws_cmd("unihome/cloud_logout", {})
 async def ws_cloud_logout(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Sign out of the current Xiaomi cloud account and disable xiaomi_home auto-import."""
-    rt = _need_rt(hass, connection, msg)
+    rt = _need_cloud_rt(hass, connection, msg)
     if rt is None:
-        return
-    if rt.account is None:
-        connection.send_error(msg["id"], "not_supported", "cloud login is not available")
         return
     await rt.account.async_logout()
     rt.reload_scheduled = True
@@ -142,11 +142,8 @@ async def ws_cloud_logout(hass: HomeAssistant, connection: Any, msg: dict) -> No
 })
 async def ws_cloud_import_xh(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Import a chosen ``xiaomi_home`` account and reload the entry."""
-    rt = _need_rt(hass, connection, msg)
+    rt = _need_cloud_rt(hass, connection, msg)
     if rt is None:
-        return
-    if rt.account is None:
-        connection.send_error(msg["id"], "not_supported", "cloud login is not available")
         return
     uid = str(msg.get("user_id") or "").strip()
     region = str(msg.get("region") or "").strip().lower()

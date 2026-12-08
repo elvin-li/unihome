@@ -9,6 +9,7 @@ checking is off; the chain is still verified against the home CA.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import shutil
@@ -52,11 +53,11 @@ class CertSlot:
     with no restart and no user field.
     """
 
-    __slots__ = ("_bundle", "_waiters", "_gen")
+    __slots__ = ("_bundle", "_gen", "_waiters")
 
     def __init__(self, bundle: CertBundle | None = None) -> None:
         self._bundle = bundle
-        self._waiters: list = []
+        self._waiters: list[asyncio.Future[None]] = []
         self._gen = 0
 
     def set(self, bundle: CertBundle | None) -> None:
@@ -78,7 +79,6 @@ class CertSlot:
 
     async def wait_changed(self, timeout: float | None = None, since: int | None = None) -> bool:
         """Wait for the next `set()`; returns at once if one happened after `since`."""
-        import asyncio
         if since is not None and since != self._gen:
             return True
         fut = asyncio.get_running_loop().create_future()
@@ -263,14 +263,15 @@ def _openssl_accepts_ca(block: bytes) -> bool:
         return False
 
 
-def _is_usable_ca_block(block: bytes) -> bool:
+def _is_usable_ca_block(block: bytes, *, der: bytes | None = None) -> bool:
     """Return True if a single PEM cert block is a usable CA (known Xiaomi root or OpenSSL-valid CA)."""
     from cryptography import x509
 
-    try:
-        der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
-    except (ValueError, UnicodeDecodeError):
-        return False
+    if der is None:
+        try:
+            der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            return False
     if hashlib.sha256(der).hexdigest() in _KNOWN_CA_DER_SHA256:
         return True
     try:
@@ -298,10 +299,10 @@ def _classify_cert_blocks(pem: bytes | str) -> tuple[list[bytes], list[bytes]]:
     leaf_blocks: list[bytes] = []
     for block in _pem_cert_blocks(pem):
         try:
-            ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+            der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
         except (ValueError, UnicodeDecodeError):
             continue
-        if _is_usable_ca_block(block):
+        if _is_usable_ca_block(block, der=der):
             ca_blocks.append(block)
         else:
             leaf_blocks.append(block)

@@ -277,8 +277,17 @@ class Speaker:
     anything else, reported by its type name only) when the target could not speak.
     """
 
-    __slots__ = ("backends", "clock", "local_hhmm", "attempt_timeout_s", "rate_per_min",
-                 "repeat_s", "_window", "_alerts", "last")
+    __slots__ = (
+        "_alerts",
+        "_window",
+        "attempt_timeout_s",
+        "backends",
+        "clock",
+        "last",
+        "local_hhmm",
+        "rate_per_min",
+        "repeat_s",
+    )
 
     def __init__(
         self,
@@ -396,8 +405,29 @@ def alert_text(res: Mapping[str, Any]) -> str:
     return ""
 
 
-__all__ = ["ALERT_REPEAT_S", "ATTEMPT_TIMEOUT_S", "KINDS", "KIND_ALERT", "KIND_ANSWER",
-           "KIND_MEDIA_PLAYER", "KIND_TEST", "KIND_XIAOAI", "MAX_SPEAK", "MAX_TARGETS", "MODES",
-           "SpeakError", "Speaker", "TEST_TEXT", "TTS_CHUNK_MAX", "TTS_CHUNK_MIN",
-           "VoiceConfig", "VoiceError", "VoiceTarget", "airplay_access_hint",
-           "alert_text", "in_quiet", "parse_voice", "split_tts_chunks"]
+__all__ = [
+    "ALERT_REPEAT_S",
+    "ATTEMPT_TIMEOUT_S",
+    "KINDS",
+    "KIND_ALERT",
+    "KIND_ANSWER",
+    "KIND_MEDIA_PLAYER",
+    "KIND_TEST",
+    "KIND_XIAOAI",
+    "MAX_SPEAK",
+    "MAX_TARGETS",
+    "MODES",
+    "TEST_TEXT",
+    "TTS_CHUNK_MAX",
+    "TTS_CHUNK_MIN",
+    "SpeakError",
+    "Speaker",
+    "VoiceConfig",
+    "VoiceError",
+    "VoiceTarget",
+    "airplay_access_hint",
+    "alert_text",
+    "in_quiet",
+    "parse_voice",
+    "split_tts_chunks",
+]

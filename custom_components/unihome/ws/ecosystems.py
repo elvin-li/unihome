@@ -58,6 +58,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "hc_oauth_start",
         "hc_oauth_submit",
         "hc_import_profile",
+        "hue_pair",
     )),
     vol.Optional("brand", default=""): str,
     vol.Optional("enabled"): vol.Any(bool, str, None),

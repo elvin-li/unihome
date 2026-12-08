@@ -128,14 +128,7 @@ class HomeConnectLanClient:
             mid = msg.msg_id
             self._pending[mid] = fut
             try:
-                svc = msg.resource.lstrip("/").split("/", 1)[0]
-                if svc in self.service_versions:
-                    msg.version = self.service_versions[svc]
-                text = msg.dump()
-                if self._aes is not None:
-                    await self._ws.send_bytes(self._aes.encrypt(text))
-                else:
-                    await self._ws.send_str(text)
+                await self._send_raw_msg(msg)
             except Exception:
                 self._pending.pop(mid, None)
                 raise
@@ -249,13 +242,17 @@ class HomeConnectLanClient:
                     if fut is not None and not fut.done():
                         fut.set_result(msg)
                     continue
-                if msg.action == "NOTIFY" and msg.resource in ("/ro/values", "/ro/descriptionChange"):
-                    if isinstance(msg.data, list) and self._on_values is not None:
-                        rows = [dict(x) for x in msg.data if isinstance(x, Mapping)]
-                        if rows:
-                            res = self._on_values(rows)
-                            if asyncio.iscoroutine(res):
-                                await res
+                if (
+                    msg.action == "NOTIFY"
+                    and msg.resource in ("/ro/values", "/ro/descriptionChange")
+                    and isinstance(msg.data, list)
+                    and self._on_values is not None
+                ):
+                    rows = [dict(x) for x in msg.data if isinstance(x, Mapping)]
+                    if rows:
+                        res = self._on_values(rows)
+                        if asyncio.iscoroutine(res):
+                            await res
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -273,23 +270,25 @@ class HomeConnectLanClient:
     async def set_value(self, uid: int, value: Any) -> None:
         await self._send_sync(HCMessage(resource="/ro/values", action="POST", data={"uid": int(uid), "value": value}))
 
-    async def select_program(self, program_uid: int, options: list[dict[str, Any]] | None = None) -> None:
+    async def _post_program(
+        self,
+        resource: str,
+        program_uid: int,
+        options: list[dict[str, Any]] | None = None,
+    ) -> None:
         await self._send_sync(
             HCMessage(
-                resource="/ro/selectedProgram",
+                resource=resource,
                 action="POST",
                 data={"program": int(program_uid), "options": options or []},
             )
         )
 
+    async def select_program(self, program_uid: int, options: list[dict[str, Any]] | None = None) -> None:
+        await self._post_program("/ro/selectedProgram", program_uid, options)
+
     async def start_program(self, program_uid: int, options: list[dict[str, Any]] | None = None) -> None:
-        await self._send_sync(
-            HCMessage(
-                resource="/ro/activeProgram",
-                action="POST",
-                data={"program": int(program_uid), "options": options or []},
-            )
-        )
+        await self._post_program("/ro/activeProgram", program_uid, options)
 
     async def run_command(self, uid: int, value: Any = True) -> None:
         await self.set_value(uid, value)

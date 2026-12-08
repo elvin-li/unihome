@@ -96,7 +96,7 @@ class Transport(abc.ABC):
     def on_health_change(self, cb: Callable[[Transport, str], None]) -> Callable[[], None] | None:
         """Call ``cb(transport, field)`` right after ``health.connected``, ``health.state`` or
         ``health.last_error`` changes value (``field`` is ``"health"`` when the whole health
-        object was replaced). Runs synchronously in the writer's context, so keep it short.
+        object is replaced). Runs synchronously in the writer's context, so keep it short.
         Returns the unsubscribe function, or ``None`` when this health object cannot notify
         (the caller then has to poll)."""
         h = self.__dict__.get("_health")

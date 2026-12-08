@@ -4,7 +4,7 @@ The miot-spec site publishes per-instance translations as ``{lang: {tag: text}}`
 names one spec element: ``service:002``, ``service:002:property:001``, ``service:002:action:001``,
 ``service:002:event:001`` or ``service:002:property:001:valuelist:000`` (value-list *position*).
 :func:`pick_language` turns that into short keys for one language, :func:`localize` rewrites the
-English names the entity rules built. Entity keys (and so unique ids) never change.
+English names produced by the entity rules. Entity keys (and so unique ids) never change.
 
 Only names are translated. Value-list descriptions inside the spec stay English, because the
 entity rules read them (cover status words, alarm modes); translated value labels are attached
@@ -211,11 +211,14 @@ def pick_language(raw: Mapping[str, Mapping[str, str]] | None, lang: str) -> dic
     lower = {str(k).lower(): v for k, v in raw.items()}
     body: Mapping[str, str] | None = None
     for k in site_keys(str(lang)):
-        if lower.get(k) and isinstance(lower[k], Mapping):
-            body = lower[k]
+        cand = lower.get(k)
+        if cand and isinstance(cand, Mapping):
+            body = cand
             break
+    if not body:
+        return {}
     out: dict[str, str] = {}
-    for tag, text in (body or {}).items():
+    for tag, text in body.items():
         if not isinstance(text, str) or not text.strip():
             continue
         key = _short(str(tag))
@@ -228,15 +231,18 @@ def _cjk(text: str) -> bool:
     return any("\u3000" <= ch <= "\u9fff" or "\uac00" <= ch <= "\ud7af" for ch in text)
 
 
-def _elements(spec: DeviceSpec, key: str) -> tuple[int | None, str | None]:
+def _elements(key: str) -> tuple[int | None, str | None]:
     """(siid, short key of the element) from an entity key built by the core rules."""
     parts = key.split("_")
-    nums = []
+    nums: list[int] = []
     for p in reversed(parts):
         if p.isdigit():
-            nums.insert(0, int(p))
+            nums.append(int(p))
         else:
             break
+    if not nums:
+        return None, None
+    nums.reverse()
     kind = "_".join(parts[: len(parts) - len(nums)])
     if len(nums) == 1:
         return nums[0], None
@@ -306,14 +312,16 @@ def localize(spec: DeviceSpec, descs: Iterable[Any], tr: Mapping[str, str],
     The English spec text inside each generated name is swapped for its translation; a name that
     does not contain it (a hand written override, keys in ``locked``) is left as it is. Keys and
     roles are untouched, so unique ids stay the same in every language."""
-    locked = set(locked)
     fb = _fallback_tables(lang)
+    if not tr and fb is None:
+        return list(descs)
+    locked_set = set(locked)
     out = []
     for d in descs:
-        if (not tr and fb is None) or d.key in locked:
+        if d.key in locked_set:
             out.append(d)
             continue
-        siid, short = _elements(spec, d.key)
+        siid, short = _elements(d.key)
         orig_name = d.name or ""
         name = orig_name
         svc = spec.service(siid) if siid is not None else None
@@ -371,7 +379,7 @@ def localize(spec: DeviceSpec, descs: Iterable[Any], tr: Mapping[str, str],
                         name = prefix + el_tr
                     else:
                         name = f"{prefix} {el_tr}"
-        labels = _value_labels(spec, d, tr)
+        labels = _value_labels(spec, d, tr) if tr else {}
         if name == orig_name and not labels:
             out.append(d)
             continue

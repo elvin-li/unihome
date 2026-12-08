@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from unihome.transports._common import is_loopback_host, is_valid_port
+
 from .config import XhubConfig
 
 LOOPBACK = "127.0.0.1"
@@ -31,7 +33,7 @@ class Candidate:
 
     @property
     def loopback(self) -> bool:
-        return self.host in (LOOPBACK, "localhost", "::1", "[::1]")
+        return is_loopback_host(self.host)
 
     @property
     def label(self) -> str:
@@ -46,8 +48,7 @@ def http_bases(cfg: XhubConfig) -> list[str]:
 def reported_candidate(cfg: XhubConfig, bridge: dict) -> Candidate | None:
     """Candidate from the hub's own ``/api/ha-bridge`` answer (None if bridge off)."""
     host, port = bridge.get("host"), bridge.get("port")
-    if not (bridge.get("enabled") and isinstance(host, str) and host
-            and isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536):
+    if not (bridge.get("enabled") and isinstance(host, str) and host and is_valid_port(port)):
         return None
     tp, dp = bridge.get("topic_prefix"), bridge.get("discovery_prefix")
     return Candidate(host, port, bool(bridge.get("tls")),
@@ -57,10 +58,14 @@ def reported_candidate(cfg: XhubConfig, bridge: dict) -> Candidate | None:
 
 def build_candidates(cfg: XhubConfig, bridge: dict | None, last_good: Candidate | None) -> list[Candidate]:
     out: list[Candidate] = []
+    seen: set[tuple[str, int]] = set()
 
     def add(c: Candidate | None) -> None:
-        if c is not None and all((c.host, c.port) != (o.host, o.port) for o in out):
-            out.append(c)
+        if c is not None:
+            key = (c.host, c.port)
+            if key not in seen:
+                seen.add(key)
+                out.append(c)
 
     add(last_good)
     if bridge:

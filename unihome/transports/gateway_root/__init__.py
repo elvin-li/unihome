@@ -15,25 +15,11 @@ from typing import TYPE_CHECKING, Any
 
 from unihome.net.engine import make_lazy_getattr
 
-from .mqtt_bridge import GatewayRootConfig, GatewayRootTransport, MqttBridge
+from .mqtt_bridge import GatewayRootConfig, GatewayRootTransport, MqttBridge, is_mesh_urn
 
 if TYPE_CHECKING:
     from .root import RootManager, RootPlan, RootResult, RootStep
     from .shell import ShellResult, ShellRunner, SshShell, TelnetShell
-
-__all__ = [
-    "GatewayRootConfig",
-    "GatewayRootTransport",
-    "MqttBridge",
-    "RootManager",
-    "RootPlan",
-    "RootResult",
-    "RootStep",
-    "ShellResult",
-    "ShellRunner",
-    "SshShell",
-    "TelnetShell",
-]
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "RootManager": (".root", "RootManager"),
@@ -76,7 +62,7 @@ def _is_mesh_or_ble_device(d: Any) -> bool:
     if proto in ("ble", "ble_mesh", "mesh"):
         return True
     urn = str(getattr(d, "urn", "") or "").strip().lower()
-    if len(urn) >= 9 and urn[-9:-2] == ":0000c8" and all(c in "0123456789abcdef" for c in urn[-2:]):
+    if is_mesh_urn(urn):
         return True
     model = str(getattr(d, "model", "") or "").strip().lower()
     if model:
@@ -175,7 +161,7 @@ def create_transport(kind, bus, options=None, providers=None):
     o = dict(options or {})
     gws = o.pop("gateways", None) or []
     if gws:
-        o = {**o, **dict(gws[0])}
+        o.update(gws[0])
     if not o.get("host"):
         raise LookupError("no rooted gateway host")
     names = {f.name for f in dataclasses.fields(GatewayRootConfig)}
@@ -190,4 +176,17 @@ def create_transport(kind, bus, options=None, providers=None):
     return GatewayRootTransport(bus, GatewayRootConfig(**kw))
 
 
-__all__.append("create_transport")
+__all__ = [
+    "GatewayRootConfig",
+    "GatewayRootTransport",
+    "MqttBridge",
+    "RootManager",
+    "RootPlan",
+    "RootResult",
+    "RootStep",
+    "ShellResult",
+    "ShellRunner",
+    "SshShell",
+    "TelnetShell",
+    "create_transport",
+]

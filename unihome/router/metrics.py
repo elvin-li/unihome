@@ -145,7 +145,7 @@ class PathStats:
         self._sorted = None
         self.gen += 1
 
-    def _pct(self, q: float) -> float | None:
+    def _percentile(self, q: float) -> float | None:
         lat = self.lat_ms
         n = len(lat)
         if n == 0:
@@ -159,9 +159,12 @@ class PathStats:
             if n == 2:
                 a, b = lat[0], lat[1]
                 s = self._sorted = [b, a] if b < a else [a, b]
-                return s[0] if q <= 50.0 else s[1]
+                return s[0] if q <= 0.5 else s[1]
             s = self._sorted = sorted(lat)
-        return _ranked(s, q)
+        ns = len(s)
+        if ns <= 2:
+            return s[0] if (ns == 1 or q <= 0.5) else s[1]
+        return s[min(max(1, math.ceil(q * ns)), ns) - 1]
 
     @property
     def samples(self) -> int:
@@ -186,46 +189,10 @@ class PathStats:
         return s[(len(s) - 1) >> 1]
 
     def p95(self) -> float | None:
-        lat = self.lat_ms
-        n = len(lat)
-        if n == 0:
-            return None
-        s = self._sorted
-        if s is None:
-            if n == 1:
-                v = lat[0]
-                self._sorted = [v]
-                return v
-            if n == 2:
-                a, b = lat[0], lat[1]
-                s = self._sorted = [b, a] if b < a else [a, b]
-                return s[1]
-            s = self._sorted = sorted(lat)
-        ns = len(s)
-        if ns <= 2:
-            return s[-1]
-        return s[min(max(1, math.ceil(0.95 * ns)), ns) - 1]
+        return self._percentile(0.95)
 
     def p99(self) -> float | None:
-        lat = self.lat_ms
-        n = len(lat)
-        if n == 0:
-            return None
-        s = self._sorted
-        if s is None:
-            if n == 1:
-                v = lat[0]
-                self._sorted = [v]
-                return v
-            if n == 2:
-                a, b = lat[0], lat[1]
-                s = self._sorted = [b, a] if b < a else [a, b]
-                return s[1]
-            s = self._sorted = sorted(lat)
-        ns = len(s)
-        if ns <= 2:
-            return s[-1]
-        return s[min(max(1, math.ceil(0.99 * ns)), ns) - 1]
+        return self._percentile(0.99)
 
     def fast_p50(self) -> float | None:
         """Median of the short recent sliding window."""

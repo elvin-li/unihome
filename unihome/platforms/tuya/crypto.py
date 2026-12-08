@@ -1,6 +1,7 @@
 """Clean-room Tuya LAN cryptographic primitives (AES-128-ECB, AES-128-GCM, HMAC, CRC32)."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -32,10 +33,8 @@ def coerce_local_key(key: str | bytes | bytearray) -> bytes:
     elif isinstance(key, str):
         raw = key.encode("utf-8")
         if len(raw) == 32:
-            try:
+            with contextlib.suppress(ValueError):
                 raw = bytes.fromhex(key)
-            except ValueError:
-                pass
     else:
         raise TuyaCryptoError(f"unsupported local_key type: {type(key).__name__}")
     if len(raw) != AES_BLOCK_SIZE:
@@ -140,7 +139,7 @@ def xor_bytes(a: bytes, b: bytes) -> bytes:
     """XOR two equal-length byte sequences."""
     if len(a) != len(b):
         raise TuyaCryptoError(f"XOR length mismatch: {len(a)} != {len(b)}")
-    return bytes(x ^ y for x, y in zip(a, b))
+    return bytes(x ^ y for x, y in zip(a, b, strict=True))
 
 
 def derive_session_key(

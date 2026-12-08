@@ -248,7 +248,7 @@ def sm2_encrypt_raw(message: bytes, public_key: str, k: int | None = None) -> by
             break
         if k is not None:
             raise ValueError("SM2 KDF produced all zeroes")
-    c2 = bytes(m ^ s for m, s in zip(message, t))
+    c2 = bytes(m ^ s for m, s in zip(message, t, strict=True))
     c3 = sm3_digest(xb + message + yb)
     return c1[0].to_bytes(32, "big") + c1[1].to_bytes(32, "big") + c3 + c2
 
@@ -268,7 +268,7 @@ def sm2_decrypt_raw(cipher: bytes, private_key: int) -> bytes:
         raise ValueError("invalid SM2 point")
     x2, y2 = shared
     xb, yb = x2.to_bytes(32, "big"), y2.to_bytes(32, "big")
-    message = bytes(c ^ s for c, s in zip(c2, _kdf(xb + yb, len(c2))))
+    message = bytes(c ^ s for c, s in zip(c2, _kdf(xb + yb, len(c2)), strict=True))
     if sm3_digest(xb + message + yb) != c3:
         raise ValueError("SM2 decrypt MAC check failed")
     return message

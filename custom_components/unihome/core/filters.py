@@ -23,7 +23,7 @@ How a device is judged:
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from ..const import fast_copy
@@ -55,13 +55,15 @@ def _items(v: Any, what: str) -> list[str]:
     if not isinstance(v, (list, tuple)) or len(v) > MAX_ITEMS:
         raise FilterError(f"{what} must be a list")
     out: list[str] = []
+    seen: set[str] = set()
     for x in v:
         if isinstance(x, bool) or not isinstance(x, (str, int)):
             raise FilterError(f"{what} items must be text")
         s = str(x).strip()
         if not s or len(s) > MAX_ITEM_LEN:
             raise FilterError(f"{what} has an empty or too long item")
-        if s not in out:
+        if s not in seen:
+            seen.add(s)
             out.append(s)
     return out
 
@@ -138,10 +140,14 @@ def _join(sets: list[set[str]], logic: str) -> set[str]:
 
 def included(devices: Iterable[Any], f: Mapping[str, Any]) -> set[str]:
     """dids that pass the filter (``f`` must already be normalized)."""
-    rows = [facts(d) for d in devices]
     homes = set(f.get("homes") or ())
-    pool = {r["did"] for r in rows if not homes or not r["home"] or r["home"] in homes}
-    by_did = {r["did"]: r for r in rows if r["did"] in pool}
+    by_did: dict[str, dict[str, str]] = {}
+    for d in devices:
+        r = facts(d)
+        if not homes or not r["home"] or r["home"] in homes:
+            by_did[r["did"]] = r
+    if not by_did:
+        return set()
     logic = f.get("logic", "or")
     inc: list[set[str]] = []
     exc: list[set[str]] = []
@@ -150,7 +156,10 @@ def included(devices: Iterable[Any], f: Mapping[str, Any]) -> set[str]:
         items = set(body.get("items") or ())
         if not items:
             continue
-        hit = {did for did, r in by_did.items() if r[c] in items}
+        if c == "devices":
+            hit = items & by_did.keys()
+        else:
+            hit = {did for did, r in by_did.items() if r[c] in items}
         (inc if body.get("mode") == "include" else exc).append(hit)
     keep = _join(inc, logic) if inc else set(by_did)
     if exc:
@@ -159,7 +168,7 @@ def included(devices: Iterable[Any], f: Mapping[str, Any]) -> set[str]:
 
 
 def preview(devices: Iterable[Any], f: Mapping[str, Any]) -> dict[str, Any]:
-    devs = list(devices)
+    devs = devices if isinstance(devices, Collection) else list(devices)
     keep = included(devs, f)
     return {"total": len(devs), "included": len(keep), "excluded": len(devs) - len(keep),
             "included_dids": sorted(keep)}

@@ -91,7 +91,7 @@ def clamp_step(value: float, lo: float, hi: float, step: float | None) -> float:
     if step and step > 0:
         value = lo + round((value - lo) / step) * step
         value = min(max(value, lo), hi)
-        decimals = max(0, -int(math.floor(math.log10(step)))) if step < 1 else 0
+        decimals = max(0, -math.floor(math.log10(step))) if step < 1 else 0
         value = round(value, decimals + 1)
     return value
 
@@ -187,7 +187,7 @@ def hvac_mode_from_text(text: str) -> str | None:
 class ClimateConverter(Converter):
     """Air conditioners, heaters, thermostats, bath heaters."""
 
-    __slots__ = ("mode_to_value", "value_to_mode", "_svc", "has_off_item", "default_mode", "hvac_modes")
+    __slots__ = ("_svc", "default_mode", "has_off_item", "hvac_modes", "mode_to_value", "value_to_mode")
     platform = Platform.CLIMATE
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
@@ -287,7 +287,7 @@ class ClimateConverter(Converter):
             temperature = clamp_step(float(temperature), rng[0], rng[1], rng[2])
         prop = self.prop("target_temperature")
         if prop is not None and prop.format not in ("float", "double"):
-            temperature = int(round(temperature))
+            temperature = round(temperature)
         return self.write("target_temperature", temperature)
 
     def set_fan_mode(self, mode: str) -> list[Command]:
@@ -310,7 +310,7 @@ class ClimateConverter(Converter):
 class FanConverter(Converter):
     """Fans and air purifiers: percentage from a speed range or from discrete levels."""
 
-    __slots__ = ("_speed_range", "_levels", "preset_modes")
+    __slots__ = ("_levels", "_speed_range", "preset_modes")
     platform = Platform.FAN
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
@@ -425,9 +425,16 @@ class CoverConverter(Converter):
     """Curtains, window openers, airers with reverse direction and position mapping."""
 
     __slots__ = (
-        "motor_reverse", "position_reverse", "open_texts", "close_texts",
-        "position_mapping", "deviated", "target_range", "current_range",
-        "target2current", "is_airer",
+        "close_texts",
+        "current_range",
+        "deviated",
+        "is_airer",
+        "motor_reverse",
+        "open_texts",
+        "position_mapping",
+        "position_reverse",
+        "target2current",
+        "target_range",
     )
     platform = Platform.COVER
 
@@ -694,7 +701,7 @@ class MediaPlayerConverter(Converter):
 class HumidifierConverter(Converter):
     """Humidifiers and dehumidifiers, with ``target_humidity_ratio`` for odd scales."""
 
-    __slots__ = ("ratio", "raw_range", "min_humidity", "max_humidity", "modes")
+    __slots__ = ("max_humidity", "min_humidity", "modes", "ratio", "raw_range")
     platform = Platform.HUMIDIFIER
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:

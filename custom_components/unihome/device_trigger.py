@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
 from .const import DOMAIN
+from .core.stack_adapter import kind_str
 from .event import event_attributes, event_types, resolve_event_type
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -122,8 +123,7 @@ def _matches_event_trigger(raw_type: str | None, want_type: str) -> bool:
 
 
 def _platform_str(desc: Any) -> str:
-    plat = getattr(desc, "platform", None)
-    return str(getattr(plat, "value", plat) or "")
+    return kind_str(getattr(desc, "platform", None))
 
 
 def _did_of(hass: Any, device_id: str) -> str | None:
@@ -218,32 +218,22 @@ async def async_get_triggers(hass: HomeAssistant, device_id: str) -> list[dict[s
     seen: set[tuple[str, str]] = set()
     for desc in await _device_descs(rt, did):
         if _platform_str(desc) == "event":
-            for etype in _trigger_event_types(desc):
-                pair = (desc.key, etype)
-                if pair not in seen:
-                    seen.add(pair)
-                    out.append({
-                        CONF_PLATFORM: "device",
-                        CONF_DOMAIN: DOMAIN,
-                        CONF_DEVICE_ID: device_id,
-                        CONF_TYPE: etype,
-                        CONF_SUBTYPE: desc.key,
-                    })
+            etypes: Iterable[str] = _trigger_event_types(desc)
+        elif (state_spec := _state_trigger_specs(desc)) is not None:
+            etypes = state_spec[1]
+        else:
             continue
-        state_spec = _state_trigger_specs(desc)
-        if state_spec is not None:
-            _, (on_type, off_type), _ = state_spec
-            for etype in (on_type, off_type):
-                pair = (desc.key, etype)
-                if pair not in seen:
-                    seen.add(pair)
-                    out.append({
-                        CONF_PLATFORM: "device",
-                        CONF_DOMAIN: DOMAIN,
-                        CONF_DEVICE_ID: device_id,
-                        CONF_TYPE: etype,
-                        CONF_SUBTYPE: desc.key,
-                    })
+        for etype in etypes:
+            pair = (desc.key, etype)
+            if pair not in seen:
+                seen.add(pair)
+                out.append({
+                    CONF_PLATFORM: "device",
+                    CONF_DOMAIN: DOMAIN,
+                    CONF_DEVICE_ID: device_id,
+                    CONF_TYPE: etype,
+                    CONF_SUBTYPE: desc.key,
+                })
     return out
 
 

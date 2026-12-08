@@ -108,10 +108,6 @@ async def _call(args: argparse.Namespace, method: str, path: str, *,
         raise CliError(f"cannot reach daemon at {args.url}: {type(exc).__name__}", EXIT_USAGE) from None
 
 
-def _print(args: argparse.Namespace, data: Any, table: str | None = None) -> None:
-    emit_output(args.json, data, table)
-
-
 def _fmt_devices(devs: list[dict[str, Any]]) -> str:
     rows = [("DID", "MODEL", "NAME", "PROTO", "ONLINE")]
     for d in devs:
@@ -132,11 +128,11 @@ def _fmt_latency(data: dict[str, Any]) -> str:
 async def run_client(args: argparse.Namespace) -> int:
     if args.cmd == "devices":
         data = await _call(args, "GET", "/api/devices")
-        _print(args, data, _fmt_devices(data["devices"]))
+        emit_output(args.json, data, _fmt_devices(data["devices"]))
     elif args.cmd == "get":
         data = await _call(args, "GET", "/api/props", params=[("key", f"{args.did}:{args.siid}:{args.piid}")])
         p = data["props"][0]
-        _print(args, data, str(p["value"]) if p["code"] == 0 else None)
+        emit_output(args.json, data, str(p["value"]) if p["code"] == 0 else None)
         return EXIT_OK if p["code"] == 0 else EXIT_API
     elif args.cmd == "set":
         body = {"props": [{"did": args.did, "siid": args.siid, "piid": args.piid,
@@ -149,15 +145,15 @@ async def run_client(args: argparse.Namespace) -> int:
             msg = "accepted (MIoT code 1)"
         else:
             msg = f"failed (MIoT code {code})"
-        _print(args, data, msg)
+        emit_output(args.json, data, msg)
         return EXIT_OK if is_write_ok(code) else EXIT_API
     elif args.cmd == "action":
         body = {"did": args.did, "siid": args.siid, "aiid": args.aiid,
                 "params": [parse_value(x) for x in args.params]}
-        _print(args, await _call(args, "POST", "/api/action", body=body))
+        emit_output(args.json, await _call(args, "POST", "/api/action", body=body))
     elif args.cmd == "latency":
         data = await _call(args, "GET", "/api/latency")
-        _print(args, data, _fmt_latency(data))
+        emit_output(args.json, data, _fmt_latency(data))
     return EXIT_OK
 
 
@@ -177,13 +173,13 @@ GENERIC_PLAN = (
 
 
 def build_root_plan(host: str, model: str) -> list[str]:
-    """Prefer the gateway_root lane's own plan when installed; otherwise the generic one."""
+    """Return the gateway_root transport plan when installed; otherwise return the generic plan."""
     try:
         fn = importlib.import_module("unihome.transports.gateway_root").build_root_plan
         lines = [str(x) for x in fn(host, model)]
         if lines:
             return lines
-    except Exception:  # missing module, missing function or lane bug: fall back, stay offline
+    except Exception:  # missing module, missing function, or transport error: fall back offline
         pass
     return list(GENERIC_PLAN)
 

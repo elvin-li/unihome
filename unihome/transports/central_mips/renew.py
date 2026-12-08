@@ -1,9 +1,9 @@
 """Keep the central hub client certificate fresh.
 
-The hub accepts an app client whose cert was signed by the Mijia CA through the
+The hub accepts an app client whose cert is signed by the Mijia CA through the
 cloud (`get_central_cert`). That cert expires. :class:`CertRenewer` asks the
-cloud for a new one when less than 3 days are left, or at once when the hub
-rejected the current cert during the TLS handshake. The transport re-reads its
+cloud for a new one when less than 3 days are left, or immediately when the hub
+rejects the current cert during the TLS handshake. The transport re-reads its
 cert provider and reconnects with the new identity.
 
 The client id never changes on renewal: it is the persistent install id that
@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from unihome.net.backoff import Backoff
+from unihome.net.engine import maybe_await
 
 _LOG = logging.getLogger(__name__)
 
@@ -45,10 +45,6 @@ def cert_not_after(cert_pem: bytes | str | None) -> float | None:
         return x509.load_pem_x509_certificate(data).not_valid_after_utc.timestamp()
     except ValueError:
         return None
-
-
-async def _maybe(v: Any) -> Any:
-    return await v if inspect.isawaitable(v) else v
 
 
 class CertRenewer:
@@ -117,19 +113,19 @@ class CertRenewer:
             _LOG.info("central hub client cert renewed (%s)", reason)
         if self._on_renewed is not None:
             try:
-                await _maybe(self._on_renewed())
+                await maybe_await(self._on_renewed())
             except Exception:
                 _LOG.exception("central cert renewed hook failed")
         return True
 
     async def check(self) -> bool:
-        """Renew when due. True when a renewal happened."""
+        """Renew when due. True when a renewal happens."""
         if self._current() is None or not self.needs_renewal():
             return False
         return await self.renew("expiry")
 
     def report_auth_failure(self) -> bool:
-        """The hub refused our cert in the TLS handshake: renew now (rate limited)."""
+        """Request an immediate rate-limited renewal when the hub rejects the client cert."""
         now = self._clock()
         if 0.0 <= now - self._last_forced < AUTH_FAILURE_COOLDOWN:   # < 0: the clock stepped back
             return False
@@ -189,4 +185,4 @@ class CertRenewer:
             await self._wait(delay)
 
 
-__all__ = ["CertRenewer", "cert_not_after", "RENEW_MARGIN"]
+__all__ = ["RENEW_MARGIN", "CertRenewer", "cert_not_after"]

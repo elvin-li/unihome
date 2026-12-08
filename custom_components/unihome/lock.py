@@ -5,12 +5,11 @@ from typing import Any
 
 from homeassistant.components import lock as ha_lock
 from homeassistant.components.lock import LockEntity
-from homeassistant.exceptions import HomeAssistantError
 
 from unihome.core.values import safe_bool
 
-from ._platform_helpers import action_or_role_method, make_platform_setup
-from .entity import UniHomeEntity, role_ref
+from ._platform_helpers import action_or_role_method, make_platform_setup, unsupported_error
+from .entity import UniHomeEntity
 
 
 class UniHomeLock(UniHomeEntity, LockEntity):
@@ -24,10 +23,7 @@ class UniHomeLock(UniHomeEntity, LockEntity):
         super().__init__(rt, info, desc, use_device_name)
         locked_writable = False
         if self.has("locked"):
-            spec_for = getattr(getattr(rt, "hub", None), "spec_for", None)
-            spec = spec_for(self.did) if callable(spec_for) else None
-            ref = role_ref(desc, "locked")
-            prop = spec.prop(*ref) if (spec is not None and ref is not None) else None
+            prop = self.role_prop("locked")
             locked_writable = True if prop is None else bool(getattr(prop, "writable", False))
         self._can_lock = bool(self.has_action("lock") or locked_writable)
         self._can_unlock = bool(self.has_action("unlock") or locked_writable)
@@ -38,14 +34,12 @@ class UniHomeLock(UniHomeEntity, LockEntity):
 
     async def async_lock(self, **kwargs: Any) -> None:
         if not self._can_lock:
-            target = getattr(self, "entity_id", None) or getattr(self, "did", "")
-            raise HomeAssistantError(f"UniHome: {target} does not support lock")
+            raise unsupported_error(self, "lock")
         await self._do_lock(**kwargs)
 
     async def async_unlock(self, **kwargs: Any) -> None:
         if not self._can_unlock:
-            target = getattr(self, "entity_id", None) or getattr(self, "did", "")
-            raise HomeAssistantError(f"UniHome: {target} does not support unlock")
+            raise unsupported_error(self, "unlock")
         await self._do_unlock(**kwargs)
 
     async def async_open(self, **kwargs: Any) -> None:
@@ -55,8 +49,7 @@ class UniHomeLock(UniHomeEntity, LockEntity):
         if self.has_action("unlock"):
             await self.async_run_action("unlock")
             return
-        target = getattr(self, "entity_id", None) or getattr(self, "did", "")
-        raise HomeAssistantError(f"UniHome: {target} does not support open")
+        raise unsupported_error(self, "open")
 
     @property
     def is_locked(self) -> bool | None:

@@ -232,33 +232,33 @@ class Hub:
 
     # ------------------------------------------------------------- registry
 
-    def on_device(self, cb: Callable[[DeviceInfo, bool], None]) -> Callable[[], None]:
-        """``cb(info, is_new)`` after a device is added or changed."""
-        self._device_listeners = (*self._device_listeners, cb)
+    def _add_listener(self, attr: str, cb: Any) -> Callable[[], None]:
+        setattr(self, attr, (*getattr(self, attr), cb))
 
         def _unsub() -> None:
-            cur = self._device_listeners
+            cur = getattr(self, attr)
             try:
                 idx = cur.index(cb)
             except ValueError:
                 return
-            self._device_listeners = cur[:idx] + cur[idx + 1:]
+            setattr(self, attr, cur[:idx] + cur[idx + 1:])
 
         return _unsub
+
+    def on_device(self, cb: Callable[[DeviceInfo, bool], None]) -> Callable[[], None]:
+        """``cb(info, is_new)`` after a device is added or changed."""
+        return self._add_listener("_device_listeners", cb)
 
     def on_spec(self, cb: Callable[[str, DeviceSpec], None]) -> Callable[[], None]:
         """``cb(did, spec)`` after a device's MIoT spec is resolved or set."""
-        self._spec_listeners = (*self._spec_listeners, cb)
+        return self._add_listener("_spec_listeners", cb)
 
-        def _unsub() -> None:
-            cur = self._spec_listeners
+    def _emit_device(self, info: DeviceInfo, is_new: bool) -> None:
+        for cb in self._device_listeners:
             try:
-                idx = cur.index(cb)
-            except ValueError:
-                return
-            self._spec_listeners = cur[:idx] + cur[idx + 1:]
-
-        return _unsub
+                cb(info, is_new)
+            except Exception:
+                _LOG.exception("device listener failed")
 
     @property
     def devices(self) -> Mapping[str, DeviceInfo]:
@@ -292,17 +292,12 @@ class Hub:
         self, source: TransportKind | None, infos: Iterable[DeviceInfo], *, origin: Any = None
     ) -> None:
         now = time.monotonic()
-        listeners = self._device_listeners
         for info in infos:
             if not info.did:
                 continue
             is_new, changed, merged_info = self._merge_one_rec(source, info, origin=origin, now=now)
-            if changed and listeners:
-                for cb in listeners:
-                    try:
-                        cb(merged_info, is_new)
-                    except Exception:
-                        _LOG.exception("device listener failed")
+            if changed and self._device_listeners:
+                self._emit_device(merged_info, is_new)
 
     def _merge_one_rec(
         self, source: TransportKind | None, new: DeviceInfo, *, origin: Any = None, now: float
@@ -463,12 +458,8 @@ class Hub:
         rec = self._devices.get(did)
         if rec is None:
             return
-        if self._set_avail(rec, source, bool(online), origin=origin):
-            for cb in self._device_listeners:
-                try:
-                    cb(rec.info, False)
-                except Exception:
-                    _LOG.exception("device listener failed")
+        if self._set_avail(rec, source, bool(online), origin=origin) and self._device_listeners:
+            self._emit_device(rec.info, False)
 
     def _on_prop(self, pv: Any) -> None:
         if type(pv) is not PropValue and not isinstance(pv, PropValue):
@@ -805,13 +796,15 @@ class Hub:
     ) -> list[PropValue]:
         """Set ``{(siid, piid): value}`` on one device after spec validation."""
         spec = await self.ensure_spec(did) if self.validate else None
-        dev = self.device(did)
-        is_mgl03_gw = bool(dev and str(dev.model or "").lower().startswith("lumi.gateway.mgl03"))
+        is_mgl03_gw: bool | None = None
         out: list[PropValue] = []
         for (siid, piid), v in values.items():
             if spec is not None:
                 p = spec.prop(siid, piid)
                 if p is None:
+                    if is_mgl03_gw is None:
+                        dev = self.device(did)
+                        is_mgl03_gw = bool(dev and str(dev.model or "").lower().startswith("lumi.gateway.mgl03"))
                     # Synthetic lumi keys (>= 0x10000) and rooted mgl03 buzzer/LED controls bypass spec checks.
                     if siid >= 0x10000 or (is_mgl03_gw and (siid, piid) in ((3, 22), (6, 6))):
                         out.append(PropValue(key=PropKey(did, siid, piid), value=v))
@@ -899,4 +892,4 @@ class HubError(Exception):
     """Control call completed but the device reported failure."""
 
 
-__all__ = ["Hub", "HubError", "DeviceRecord", "Router", "is_placeholder_model", "is_placeholder_name"]
+__all__ = ["DeviceRecord", "Hub", "HubError", "Router", "is_placeholder_model", "is_placeholder_name"]

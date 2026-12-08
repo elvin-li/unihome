@@ -88,5 +88,5 @@ def warn_path(health: Any, topic: str, etype: str, reason: Any) -> bool:
 
 
 def reset() -> None:
-    """Forget what was logged (tests)."""
+    """Clear logged rate-limit state (used by tests)."""
     _last.clear()

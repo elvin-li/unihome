@@ -7,6 +7,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
+from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -38,6 +39,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 
 __all__ = [
     "DID_PREFIX",
+    "MODEL",
+    "SPEC_DOC",
+    "UDP_DISCOVERY_PAYLOAD",
+    "UDP_DISCOVERY_PORT",
+    "URN",
     "DaikinConfig",
     "DaikinConverter",
     "DaikinDiscoveryInfo",
@@ -46,11 +52,6 @@ __all__ = [
     "DaikinProtocolError",
     "DaikinTransport",
     "DaikinUdpDiscovery",
-    "MODEL",
-    "SPEC_DOC",
-    "UDP_DISCOVERY_PAYLOAD",
-    "UDP_DISCOVERY_PORT",
-    "URN",
     "async_discover_daikin",
     "build_set_control_params",
     "entry_platform_options",
@@ -182,10 +183,7 @@ class DaikinPlatform(Platform):
             poll_interval=float(opts.get("poll_interval", 4.0)),
             confirm_window=float(opts.get("confirm_window", 6.0)),
         )
-        loader = getattr(providers, "spec_loader", None) if providers is not None else None
-        if loader is None and isinstance(providers, Mapping):
-            loader = providers.get("spec_loader")
-        return DaikinTransport(bus, [cfg], spec_loader=loader)
+        return DaikinTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 
 
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -210,25 +208,7 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     """Convert ``options["daikin"]`` into ``platforms["daikin"]`` or ``None`` if disabled."""
-    raw = options.get("daikin")
-    if not isinstance(raw, Mapping) or raw.get("enabled") is False:
-        return None
-
-    entries: list[dict[str, Any]] = []
-    if isinstance(raw.get("devices"), list):
-        for item in raw["devices"]:
-            if isinstance(item, Mapping):
-                norm = _normalize_device_entry(item)
-                if norm is not None:
-                    entries.append(norm)
-    else:
-        norm = _normalize_device_entry(raw)
-        if norm is not None:
-            entries.append(norm)
-
-    if not entries:
-        return None
-    return {"enabled": True, "transports": {"lan": entries}}
+    return normalize_lan_platform_options(options, "daikin", _normalize_device_entry)
 
 
 def __getattr__(name: str) -> Any:

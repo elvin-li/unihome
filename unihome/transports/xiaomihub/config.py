@@ -12,16 +12,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from unihome.transports._common import is_valid_port, validate_host_hint
+
 DEFAULT_TOPIC_PREFIX = "xiaomihub"
 DEFAULT_DISCOVERY_PREFIX = "homeassistant"
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_HOST_RE = re.compile(r"^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]{1,253})$")
 _STOK_RE = re.compile(r"^[A-Za-z0-9]{1,128}$")
-
-
-def _port_ok(p: Any) -> bool:
-    return isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535
 
 
 @dataclass(slots=True)
@@ -60,9 +57,8 @@ class XhubConfig:
         self.validate()
 
     def validate(self) -> None:
-        if self.host and (self.host.startswith("-") or not _HOST_RE.fullmatch(self.host)):
-            raise ValueError("invalid host: expected bare hostname or IP literal")
-        if not all(_port_ok(p) for p in self.mqtt_ports + self.http_ports):
+        validate_host_hint(self.host, error_msg="invalid host: expected bare hostname or IP literal")
+        if not all(is_valid_port(p) for p in self.mqtt_ports + self.http_ports):
             raise ValueError("invalid port list")
         for name in ("topic_prefix", "discovery_prefix"):
             if not _TOKEN_RE.fullmatch(getattr(self, name)):
@@ -82,7 +78,7 @@ class XhubConfig:
     def from_dict(cls, data: dict[str, Any] | None) -> XhubConfig:
         """Build from a (possibly empty) options dict; unknown keys are ignored."""
         data = data or {}
-        names = {f for f in cls.__dataclass_fields__}
+        names = set(cls.__dataclass_fields__)
         kw = {k: v for k, v in data.items() if k in names}
         for k in ("mqtt_ports", "http_ports"):
             if k in kw and isinstance(kw[k], (list, tuple)):

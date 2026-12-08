@@ -391,8 +391,8 @@ def scan_references_report(
             "locations": reg_locs[hid],
         })
 
-    for did in sorted(dev_locs):
-        raw_items.append({
+    raw_items.extend(
+        {
             "entity_id": None,
             "device_id": did,
             "target_device_id": matched_dev_targets[did],
@@ -400,7 +400,9 @@ def scan_references_report(
             "match_kind": "device",
             "target_entity_id": None,
             "locations": dev_locs[did],
-        })
+        }
+        for did in sorted(dev_locs)
+    )
 
     evaluated, _, _ = evaluate_references_for_options(
         raw_items,

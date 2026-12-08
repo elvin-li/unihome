@@ -62,6 +62,22 @@ _STALE_BLE_CONNECT_ERR_CODES = frozenset(
 )
 
 
+def _finite_float(val: Any) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        fval = float(val)
+        if math.isfinite(fval):
+            return fval
+    return None
+
+
+def _prune_stale_entries(mapping: dict[tuple[str, str], Any], cutoff: float, *, cap_to: int = 0) -> None:
+    stale = [k for k, v in mapping.items() if v.last_seen < cutoff]
+    for k in stale:
+        mapping.pop(k, None)
+    if cap_to and len(mapping) > cap_to:
+        mapping.pop(next(iter(mapping)))
+
+
 def _is_stale_gatt_connect_error(exc: Exception, client: Any) -> bool:
     """Return True when a BLE connect failure indicates HCI ``0x3E`` or a stale/refused session."""
     code = int(getattr(exc, "error_code", 0) or getattr(client, "last_ble_error", 0) or 0)
@@ -119,7 +135,7 @@ class ConnectionBackoff:
         return self.next()
 
 
-class BreakerState(str, enum.Enum):
+class BreakerState(enum.StrEnum):
     """Per-proxy circuit breaker state."""
 
     CLOSED = "closed"
@@ -606,19 +622,18 @@ class EspHomeProxyPool:
         return h
 
     def _effective_rtt(self, proxy_key: str, client: Any | None) -> float | None:
-        rtt = getattr(client, "rtt_ms", None) if client is not None else None
-        if isinstance(rtt, (int, float)) and not isinstance(rtt, bool) and math.isfinite(float(rtt)):
-            return float(rtt)
-        seed_rtt = self._health_seeds.get(proxy_key, {}).get("rtt_ms")
-        if isinstance(seed_rtt, (int, float)) and math.isfinite(float(seed_rtt)):
-            return float(seed_rtt)
-        return None
+        if client is not None:
+            rtt = _finite_float(getattr(client, "rtt_ms", None))
+            if rtt is not None:
+                return rtt
+        return _finite_float(self._health_seeds.get(proxy_key, {}).get("rtt_ms"))
 
     def _snapshot_client_rtt(self, proxy_key: str, client: Any | None) -> None:
-        rtt = getattr(client, "rtt_ms", None) if client is not None else None
-        if isinstance(rtt, (int, float)) and not isinstance(rtt, bool) and math.isfinite(float(rtt)):
-            clamped = round(max(1.0, min(2000.0, float(rtt))), 2)
-            self._health_seeds.setdefault(proxy_key, {})["rtt_ms"] = clamped
+        if client is None:
+            return
+        rtt = _finite_float(getattr(client, "rtt_ms", None))
+        if rtt is not None:
+            self._health_seeds.setdefault(proxy_key, {})["rtt_ms"] = round(max(1.0, min(2000.0, rtt)), 2)
 
     def export_health_seeds(self) -> dict[str, dict[str, float]]:
         """Export bounded per-proxy RTT, RSSI, and success-rate hints for fast restart warm-up."""
@@ -630,13 +645,13 @@ class EspHomeProxyPool:
             if rtt is not None:
                 entry["rtt_ms"] = round(max(1.0, min(2000.0, rtt)), 2)
             h = self._health.get(key)
-            ema_rssi = h.ema_rssi if (h is not None and h.ema_rssi is not None) else seed.get("ema_rssi")
-            if isinstance(ema_rssi, (int, float)) and math.isfinite(float(ema_rssi)):
-                entry["ema_rssi"] = round(max(-127.0, min(0.0, float(ema_rssi))), 2)
+            ema_rssi = h.ema_rssi if (h is not None and h.ema_rssi is not None) else _finite_float(seed.get("ema_rssi"))
+            if ema_rssi is not None:
+                entry["ema_rssi"] = round(max(-127.0, min(0.0, ema_rssi)), 2)
             if h is not None and (h.successes > 0.0 or h.failures > 0.0):
                 entry["success_rate"] = round(max(0.0, min(1.0, h.success_rate)), 4)
-            elif isinstance(seed.get("success_rate"), (int, float)) and math.isfinite(float(seed["success_rate"])):
-                entry["success_rate"] = round(max(0.0, min(1.0, float(seed["success_rate"]))), 4)
+            elif (seed_sr := _finite_float(seed.get("success_rate"))) is not None:
+                entry["success_rate"] = round(max(0.0, min(1.0, seed_sr)), 4)
             if entry:
                 out[key] = entry
         return out
@@ -652,23 +667,20 @@ class EspHomeProxyPool:
             if len(self._health_seeds) >= _MAX_HEALTH_SEEDS and key not in self._health_seeds:
                 break
             cleaned: dict[str, float] = {}
-            raw_rtt = raw_vals.get("rtt_ms")
-            if isinstance(raw_rtt, (int, float)) and not isinstance(raw_rtt, bool) and math.isfinite(float(raw_rtt)):
-                rtt = round(max(1.0, min(2000.0, float(raw_rtt))), 2)
+            if (raw_rtt := _finite_float(raw_vals.get("rtt_ms"))) is not None:
+                rtt = round(max(1.0, min(2000.0, raw_rtt)), 2)
                 cleaned["rtt_ms"] = rtt
                 cl = self._clients.get(key)
                 if cl is not None and getattr(cl, "rtt_ms", None) is None:
                     cl.rtt_ms = rtt
-            raw_rssi = raw_vals.get("ema_rssi")
-            if isinstance(raw_rssi, (int, float)) and not isinstance(raw_rssi, bool) and math.isfinite(float(raw_rssi)):
-                rssi = round(max(-127.0, min(0.0, float(raw_rssi))), 2)
+            if (raw_rssi := _finite_float(raw_vals.get("ema_rssi"))) is not None:
+                rssi = round(max(-127.0, min(0.0, raw_rssi)), 2)
                 cleaned["ema_rssi"] = rssi
                 h = self._health_for(key)
                 if h.ema_rssi is None:
                     h.ema_rssi = rssi
-            raw_sr = raw_vals.get("success_rate")
-            if isinstance(raw_sr, (int, float)) and not isinstance(raw_sr, bool) and math.isfinite(float(raw_sr)):
-                sr = round(max(0.0, min(1.0, float(raw_sr))), 4)
+            if (raw_sr := _finite_float(raw_vals.get("success_rate"))) is not None:
+                sr = round(max(0.0, min(1.0, raw_sr)), 4)
                 cleaned["success_rate"] = sr
                 h = self._health_for(key)
                 if h.successes == 0.0 and h.failures == 0.0:
@@ -842,10 +854,11 @@ class EspHomeProxyPool:
                 target_mac = dev.mac.upper()
         best = None
         if target_mac:
-            matches = [c for c in self._candidates.values() if c.ble_mac.upper() == target_mac]
-            if matches:
-                matches.sort(key=lambda c: c.rssi, reverse=True)
-                best = matches[0]
+            best = max(
+                (c for c in self._candidates.values() if c.ble_mac.upper() == target_mac),
+                key=lambda c: c.rssi,
+                default=None,
+            )
         if best is None:
             best = self.select_best_candidate(ignore_backoff=True)
         if best is None:
@@ -884,7 +897,7 @@ class EspHomeProxyPool:
         return _detach
 
     def _bind_shared_node(self, manager: Any, node_id: str) -> None:
-        # Stop any redundant standalone socket for this node if one existed.
+        # Stop any redundant standalone socket for this node.
         if node_id in self._tasks:
             self._stop_proxy_task(node_id)
         self._shared_nodes.add(node_id)
@@ -893,10 +906,9 @@ class EspHomeProxyPool:
     def _unbind_shared_node(self, node_id: str) -> None:
         self._shared_nodes.discard(node_id)
         client = self._clients.pop(node_id, None)
-        if isinstance(client, SharedProxyAdapter):
-            if self._session is not None and self._session.proxy_key == node_id:
-                self._session = None
-                self._notify_gatt_disconnected()
+        if isinstance(client, SharedProxyAdapter) and self._session is not None and self._session.proxy_key == node_id:
+            self._session = None
+            self._notify_gatt_disconnected()
 
     def set_proxies(self, proxies: list[ProxyConfig]) -> None:
         """Configure standalone proxy endpoints (skips nodes already shared by ``EspHomeManager``)."""
@@ -1087,11 +1099,7 @@ class EspHomeProxyPool:
                 service_data=bytes(adv.mesh_proxy),
             )
             if len(self._nearby_proxies) > _MAX_CANDIDATES:
-                cutoff = now - self._candidate_ttl_s
-                for k in [nk for nk, nv in self._nearby_proxies.items() if nv.last_seen < cutoff]:
-                    self._nearby_proxies.pop(k, None)
-                if len(self._nearby_proxies) > _MAX_CANDIDATES:
-                    self._nearby_proxies.pop(next(iter(self._nearby_proxies)))
+                _prune_stale_entries(self._nearby_proxies, now - self._candidate_ttl_s, cap_to=_MAX_CANDIDATES)
         if self.decoder is not None and adv.mesh_proxy:
             matched, matched_addr = self.decoder.match_proxy_adv(adv.mesh_proxy)
             if matched and snode and adv.mac:
@@ -1123,9 +1131,7 @@ class EspHomeProxyPool:
                 ):
                     self._session.rssi = adv.rssi
                 if len(self._candidates) > _MAX_CANDIDATES:
-                    cutoff = now - self._candidate_ttl_s
-                    for k in [ck for ck, cv in self._candidates.items() if cv.last_seen < cutoff]:
-                        self._candidates.pop(k, None)
+                    _prune_stale_entries(self._candidates, now - self._candidate_ttl_s)
         count = (
             self.adapter.ingest_advertisement(adv, source=self._source, source_node=snode)
             if forward_to_adapter
@@ -1211,14 +1217,18 @@ class EspHomeProxyPool:
     def _clear_cand_failure(self, proxy_key: str, ble_mac: str) -> None:
         self._cand_backoff.pop((proxy_key, ble_mac), None)
 
-    def _candidate_score(self, cand: ProxyCandidate, client: Any) -> tuple[int, float, float, float]:
-        br = self._breakers.get(cand.proxy_key)
+    def _proxy_score(self, proxy_key: str, client: Any) -> tuple[int, float, float]:
+        br = self._breakers.get(proxy_key)
         healthy = 1 if (br is None or br.healthy) else 0
-        rssi_val = cand.ema_rssi if cand.ema_rssi is not None else float(cand.rssi)
-        rate = self._health_for(cand.proxy_key).success_rate
-        eff_rtt = self._effective_rtt(cand.proxy_key, client)
+        rate = self._health_for(proxy_key).success_rate
+        eff_rtt = self._effective_rtt(proxy_key, client)
         rtt = float(eff_rtt if eff_rtt is not None else 20.0)
-        return (healthy, rssi_val, rate, -rtt)
+        return healthy, rate, -rtt
+
+    def _candidate_score(self, cand: ProxyCandidate, client: Any) -> tuple[int, float, float, float]:
+        healthy, rate, neg_rtt = self._proxy_score(cand.proxy_key, client)
+        rssi_val = cand.ema_rssi if cand.ema_rssi is not None else float(cand.rssi)
+        return (healthy, rssi_val, rate, neg_rtt)
 
     def select_best_candidate(
         self,
@@ -1229,11 +1239,14 @@ class EspHomeProxyPool:
         """Select strongest-RSSI fresh ``0x1828`` candidate on a connected proxy with free slots."""
         t = time.monotonic() if now is None else now
         cutoff = t - self._candidate_ttl_s
-        ready: list[tuple[tuple[int, float, float, float], ProxyCandidate]] = []
-        backed_off: list[tuple[float, int, ProxyCandidate]] = []
-        for k, cand in list(self._candidates.items()):
+        expired: list[tuple[str, str]] = []
+        best_score: tuple[int, float, float, float] | None = None
+        best_cand: ProxyCandidate | None = None
+        best_bo_key: tuple[float, int] | None = None
+        best_bo_cand: ProxyCandidate | None = None
+        for k, cand in self._candidates.items():
             if cand.last_seen < cutoff:
-                self._candidates.pop(k, None)
+                expired.append(k)
                 continue
             client = self._clients.get(cand.proxy_key)
             if client is None or not getattr(client, "connected", False) or int(getattr(client, "connections_free", 0)) <= 0:
@@ -1243,17 +1256,21 @@ class EspHomeProxyPool:
                 continue
             bo = self._cand_backoff.get(k)
             if bo is not None and bo[1] > t:
-                if ignore_backoff:
-                    backed_off.append((bo[1], -cand.rssi, cand))
+                if ignore_backoff and best_cand is None:
+                    bo_key = (bo[1], -cand.rssi)
+                    if best_bo_key is None or bo_key < best_bo_key:
+                        best_bo_key = bo_key
+                        best_bo_cand = cand
                 continue
-            ready.append((self._candidate_score(cand, client), cand))
-        if ready:
-            ready.sort(key=lambda item: item[0], reverse=True)
-            return ready[0][1]
-        if ignore_backoff and backed_off:
-            backed_off.sort(key=lambda x: (x[0], x[1]))
-            return backed_off[0][2]
-        return None
+            score = self._candidate_score(cand, client)
+            if best_score is None or score > best_score:
+                best_score = score
+                best_cand = cand
+        for k in expired:
+            self._candidates.pop(k, None)
+        if best_cand is not None:
+            return best_cand
+        return best_bo_cand if ignore_backoff else None
 
     def should_roam(self, best: ProxyCandidate, now: float | None = None) -> bool:
         """Return True when *best* beats the active GATT session by >=6 dB after 30s cooldown."""
@@ -1504,17 +1521,15 @@ class EspHomeProxyPool:
 
     def _select_adv_tx_clients(self) -> list[tuple[str, Any]]:
         candidates: list[tuple[tuple[int, float, float], str, Any]] = []
-        for key, client in list(self._clients.items()):
+        for key, client in self._clients.items():
             if not (getattr(client, "connected", False) and getattr(client, "supports_adv_tx", False)):
                 continue
             br = self._breakers.get(key)
             if br is not None and br.state is BreakerState.OPEN:
                 continue
-            healthy = 1 if (br is None or br.healthy) else 0
-            rate = self._health_for(key).success_rate
-            eff_rtt = self._effective_rtt(key, client)
-            rtt = float(eff_rtt if eff_rtt is not None else 20.0)
-            candidates.append(((healthy, rate, -rtt), key, client))
+            candidates.append((self._proxy_score(key, client), key, client))
+        if len(candidates) <= 1:
+            return [(k, cl) for _, k, cl in candidates]
         candidates.sort(key=lambda x: x[0], reverse=True)
         return [(k, cl) for _, k, cl in candidates[:_MAX_CONCURRENT_ADV_PROXIES]]
 

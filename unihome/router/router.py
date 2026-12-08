@@ -216,7 +216,7 @@ class TransportRouter:
         self._guards: dict[str, dict[str, _WriteGuard]] = {}         # did -> path -> guard
         # path -> token -> (t0, threshold, did, device was healthy on the path at t0)
         self._inflight: dict[str, dict[int, tuple[float, float, str, bool]]] = {}
-        # path -> did -> (time an attempt was cut, device was healthy on the path before it)
+        # path -> did -> (cut timestamp, device healthy on this path at attempt start)
         self._stall: dict[str, dict[str, tuple[float, bool]]] = {}
         self._stall_memo: dict[str, tuple[bool, set[str]]] | None = None
         self._confirmed: dict[PropKey, tuple[Any, float, TransportKind | None]] = {}
@@ -335,7 +335,7 @@ class TransportRouter:
 
     async def start(self) -> None:
         res = await asyncio.gather(*(t.start() for t in self._transports), return_exceptions=True)
-        for t, r in zip(self._transports, res):
+        for t, r in zip(self._transports, res, strict=False):
             if isinstance(r, BaseException):
                 _LOG.warning("transport %s failed to start: %s", self.name_of(t), type(r).__name__)
 
@@ -377,7 +377,7 @@ class TransportRouter:
             self._did_gen.clear()
             self._unsub()
         res = await asyncio.gather(*(t.stop() for t in self._transports), return_exceptions=True)
-        for t, r in zip(self._transports, res):
+        for t, r in zip(self._transports, res, strict=False):
             if isinstance(r, BaseException):
                 _LOG.warning("transport %s failed to stop: %s", self.name_of(t), type(r).__name__)
 
@@ -806,14 +806,25 @@ class TransportRouter:
             return (t0,), ((t0, st),), (sn0,)
 
         mask = 0
-        for bit, t, tname, _, _ in t_sorted:
+        hit_count = 0
+        hit_entry = None
+        for entry in t_sorted:
+            bit, t, tname, _, _ = entry
             try:
                 if t.can_reach(did):
                     mask |= bit
+                    hit_count += 1
+                    hit_entry = entry
             except Exception:
                 _LOG.warning("can_reach failed on %s", tname, exc_info=True)
         if mask == 0:
             return (), (), ()
+        if hit_count == 1:
+            _, t0, tname0, _, _ = hit_entry  # type: ignore[misc]
+            ch0 = self.channel_of(t0)
+            sn0 = f"{tname0}@{ch0}" if ch0 is not None else tname0
+            st0 = self._eff_state(self._breaker(t0, did, sn0), self._tbreaker(t0, sn0))
+            return (t0,), ((t0, st0),), (sn0,)
 
         now: float | None = None
         can_cache = True
@@ -1619,7 +1630,7 @@ class TransportRouter:
         return to, th
 
     async def _attempt(self, t: Transport, did: str, fn: Callable[[Transport], Awaitable[T]],
-                       op: str = "read", timeout: float | None | str = "cap",
+                       op: str = "read", timeout: float | str | None = "cap",
                        *, _sname: str | None = None, _th: Any = _UNSET,
                        _is_probe: bool = True, _t_probe: bool = False,
                        _released: list[bool] | None = None) -> T:
@@ -1791,6 +1802,21 @@ class TransportRouter:
         if not task.cancelled():
             task.exception()
 
+    def _has_usable_next(
+        self,
+        did: str,
+        cands: Sequence[Transport],
+        start: int = 0,
+        snames: Sequence[str] | None = None,
+    ) -> bool:
+        n = len(cands)
+        for j in range(start, n):
+            cj = cands[j]
+            snj = snames[j] if snames is not None else self.stats_name(cj)
+            if self._eff_state(self._breaker(cj, did, snj), self._tbreaker(cj, snj)) is not BreakerState.OPEN:
+                return True
+        return False
+
     # ------------------------------------------------------------ routing loop
     async def _route(
         self,
@@ -1807,7 +1833,7 @@ class TransportRouter:
         if not cands_t:
             raise NoRoute(f"{op} {did}: no transport can reach it")
         cands: Sequence[Transport] = cands_t
-        if kind_op == "write" and self._guards:
+        if kind_op == "write" and len(cands_t) > 1 and self._guards:
             gs = self._guards.get(did)
             if gs:
                 kept = [t for t in cands if self.name_of(t) not in gs]
@@ -1856,16 +1882,9 @@ class TransportRouter:
                     else:
                         cap = self.config.timeout_for(t.kind)
                         th = adaptive if cap is None else min(adaptive, cap)
-                        has_next = False
-                        for j in range(qi, n_cands):
-                            cj = cands[j]
-                            snj = snames_t[j] if use_snames else self.stats_name(cj)
-                            stj = self._eff_state(
-                                self._breaker(cj, did, snj), self._tbreaker(cj, snj)
-                            )
-                            if stj is not BreakerState.OPEN:
-                                has_next = True
-                                break
+                        has_next = qi < n_cands and self._has_usable_next(
+                            did, cands, qi, snames_t if use_snames else None
+                        )
                         to = th if has_next else cap
                     return await self._attempt(
                         t, did, fn, kind_op, to, _sname=sname, _th=th,
@@ -1930,16 +1949,12 @@ class TransportRouter:
                 self._bump(cand, did, "skipped_open", op=kind_op)
             return None
 
-        def has_usable_next() -> bool:
-            return any(
-                self._eff_state(self._breaker(r, did), self._tbreaker(r)) is not BreakerState.OPEN
-                for r in remaining
-            )
-
         running: dict[asyncio.Task, tuple[Transport, bool, list[bool], bool, bool, list[bool], float, str]] = {}
 
         def launch(t: Transport, is_hedge: bool, d_probe: bool, t_probe: bool, sname: str) -> None:
-            to, th = self._timeout_and_th(t, did, kind_op, has_usable_next(), sname)
+            to, th = self._timeout_and_th(
+                t, did, kind_op, self._has_usable_next(did, remaining), sname
+            )
             started = [False]
             released = [False]
             launch_t0 = self._clock()
@@ -2081,7 +2096,7 @@ class TransportRouter:
         got: dict[PropKey, PropValue] = {}
         first_err: BaseException | None = None
         failed = 0
-        for d, r in zip(dids, res_all):
+        for d, r in zip(dids, res_all, strict=True):
             if isinstance(r, BaseException):
                 if isinstance(r, asyncio.CancelledError):
                     raise r
@@ -2155,48 +2170,47 @@ class TransportRouter:
                                    hedge=self.config.hedge_reads)
         out = _align(keys, res, t.kind)
         missing = [pv.key for pv in out if pv.code == _ERR_NO_VALUE]
-        if missing and self._pins.get(did) is None:
+        if missing and self._pins.get(did) is None and len(self._transports) > 1:
             # Push-only caches (e.g. xiaomihub) return -4001 before any push arrived.
             # Fall through to remaining readable paths without penalizing t's breaker.
-            rest = [c for c in self.candidates(did, "read") if c is not t]
-            by_key = {pv.key: pv for pv in out}
-            for i, nxt in enumerate(rest):
-                if not missing:
-                    break
-                sn_nxt = self.stats_name(nxt)
-                ok_acq, d_probe, t_probe = self._acquire_path(nxt, did, sn_nxt)
-                if not ok_acq:
-                    self._bump(nxt, did, "skipped_open", op="read")
-                    continue
-                cloud_miss_probe = is_cloud(nxt.kind) and not is_cloud(t.kind)
-                if cloud_miss_probe and self._cloud_miss_held(did):
-                    self._release_path(nxt, did, d_probe, t_probe, sn_nxt)
-                    continue            # the local path answered; the cloud was asked lately
-                has_more = any(
-                    self._eff_state(self._breaker(r, did), self._tbreaker(r)) is not BreakerState.OPEN
-                    for r in rest[i + 1:]
-                )
-                to = self.attempt_timeout(nxt, did, "read", has_more)
-                try:
-                    sub_res = await self._attempt(
-                        nxt, did, lambda tr, ks=list(missing): tr.get_props(ks), "read", to,
-                        _sname=sn_nxt, _is_probe=d_probe, _t_probe=t_probe,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
+            cands_r, _, _ = self._get_order_cached(did, "read")
+            rest = [c for c in cands_r if c is not t] if len(cands_r) > 1 else []
+            if rest:
+                by_key = {pv.key: pv for pv in out}
+                for i, nxt in enumerate(rest):
+                    if not missing:
+                        break
+                    sn_nxt = self.stats_name(nxt)
+                    ok_acq, d_probe, t_probe = self._acquire_path(nxt, did, sn_nxt)
+                    if not ok_acq:
+                        self._bump(nxt, did, "skipped_open", op="read")
+                        continue
+                    cloud_miss_probe = is_cloud(nxt.kind) and not is_cloud(t.kind)
+                    if cloud_miss_probe and self._cloud_miss_held(did):
+                        self._release_path(nxt, did, d_probe, t_probe, sn_nxt)
+                        continue            # the local path answered; the cloud was asked lately
+                    has_more = self._has_usable_next(did, rest, i + 1)
+                    to = self.attempt_timeout(nxt, did, "read", has_more)
+                    try:
+                        sub_res = await self._attempt(
+                            nxt, did, lambda tr, ks=list(missing): tr.get_props(ks), "read", to,
+                            _sname=sn_nxt, _is_probe=d_probe, _t_probe=t_probe,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        if cloud_miss_probe and self.config.cloud_miss_gap_s > 0:
+                            self._cloud_miss[did] = self._clock() + min(15.0, self.config.cloud_miss_gap_s)
+                        _LOG.debug("cache-miss fallthrough %s via %s failed: %s",
+                                   did, self.name_of(nxt), type(exc).__name__)
+                        continue
                     if cloud_miss_probe and self.config.cloud_miss_gap_s > 0:
-                        self._cloud_miss[did] = self._clock() + min(15.0, self.config.cloud_miss_gap_s)
-                    _LOG.debug("cache-miss fallthrough %s via %s failed: %s",
-                               did, self.name_of(nxt), type(exc).__name__)
-                    continue
-                if cloud_miss_probe and self.config.cloud_miss_gap_s > 0:
-                    self._cloud_miss[did] = self._clock() + self.config.cloud_miss_gap_s
-                for pv in _align(missing, sub_res, nxt.kind):
-                    if pv.code == 0 or by_key[pv.key].code == _ERR_NO_VALUE:
-                        by_key[pv.key] = pv
-                missing = [k for k in missing if by_key[k].code != 0]
-            out = [by_key[k] for k in keys]
+                        self._cloud_miss[did] = self._clock() + self.config.cloud_miss_gap_s
+                    for pv in _align(missing, sub_res, nxt.kind):
+                        if pv.code == 0 or by_key[pv.key].code == _ERR_NO_VALUE:
+                            by_key[pv.key] = pv
+                    missing = [k for k in missing if by_key[k].code != 0]
+                out = [by_key[k] for k in keys]
         if self._guards and did in self._guards:
             for pv in out:
                 if pv.code == 0:
@@ -2234,7 +2248,7 @@ class TransportRouter:
         out: list[PropValue | None] = [None] * len(values)
         failed = 0
         first_err: BaseException | None = None
-        for d, r in zip(dids, res):
+        for d, r in zip(dids, res, strict=True):
             idxs = by_did[d]
             if isinstance(r, BaseException):
                 if isinstance(r, asyncio.CancelledError):
@@ -2244,7 +2258,7 @@ class TransportRouter:
                 for i in idxs:
                     out[i] = PropValue(key=values[i].key, value=values[i].value, code=ROUTER_ERROR)
             else:
-                for i, pv in zip(idxs, r):
+                for i, pv in zip(idxs, r, strict=False):
                     out[i] = pv
         if failed == len(dids) and first_err is not None:
             raise first_err
@@ -2353,8 +2367,9 @@ class TransportRouter:
                         raise
                     return
                 by_key.update(routed_by_key)
-                for t_used, t_send, t_res in landed_batches:
-                    self._guard_landed(b.did, t_send, t_res, t_used, cuts, sent_at)
+                if cuts or (self._guards and b.did in self._guards):
+                    for t_used, t_send, t_res in landed_batches:
+                        self._guard_landed(b.did, t_send, t_res, t_used, cuts, sent_at)
                 if win > 0:
                     for v in to_send:
                         pv = by_key.get(v.key)
@@ -2416,54 +2431,57 @@ class TransportRouter:
         *,
         cuts: list[tuple[Transport, float]],
     ) -> tuple[dict[PropKey, PropValue], list[tuple[Transport, list[PropValue], list[PropValue]]]]:
-        cands = self.candidates(did, "write")
-        if not cands:
+        cands_t, _, snames_t = self._get_order_cached(did, "write")
+        if not cands_t:
             raise NoRoute(f"set_props {did}: no transport can reach it")
-        if self._guards:
+        cands: Sequence[Transport] = cands_t
+        use_snames = True
+        if len(cands_t) > 1 and self._guards:
             gs = self._guards.get(did)
             if gs:
-                kept = [t for t in cands if self.name_of(t) not in gs]
+                kept = [t for t in cands_t if self.name_of(t) not in gs]
                 if kept:
                     cands = kept
-        queue = list(cands)
-        pending: list[PropValue] = list(send)
+                    use_snames = False
+        n_cands = len(cands)
+        qi = 0
+        pending: list[PropValue] = send
         landed: dict[PropKey, PropValue] = {}
-        failed_pvs: dict[PropKey, PropValue] = {}
+        failed_pvs: dict[PropKey, PropValue] | None = None
         landed_batches: list[tuple[Transport, list[PropValue], list[PropValue]]] = []
-        errors: list[tuple[Transport, BaseException]] = []
+        errors: list[tuple[Transport, BaseException]] | None = None
         skipped = 0
 
-        def has_usable_next() -> bool:
-            return any(
-                self._eff_state(self._breaker(q, did), self._tbreaker(q)) is not BreakerState.OPEN
-                for q in queue
-            )
-
-        while queue and pending:
-            t = queue.pop(0)
-            sn_t = self.stats_name(t)
+        while qi < n_cands and pending:
+            idx_used = qi
+            t = cands[qi]
+            qi += 1
+            sn_t = snames_t[idx_used] if use_snames else self.stats_name(t)
             ok_acq, d_probe, t_probe = self._acquire_path(t, did, sn_t)
             if not ok_acq:
                 skipped += 1
                 self._bump(t, did, "skipped_open", op="write")
                 continue
-            batch = list(pending)
-            attempt_pvs: dict[PropKey, PropValue] = {}
+            batch = list(pending) if pending is send else pending
+            attempt_pvs: dict[PropKey, PropValue] | None = None
 
-            async def _attempt_write(tr: Transport, *, _batch: list[PropValue] = batch,
-                                     _out: dict[PropKey, PropValue] = attempt_pvs) -> list[PropValue]:
-                raw = list(await tr.set_props(_batch))
+            async def _attempt_write(tr: Transport, *, _batch: list[PropValue] = batch) -> list[PropValue]:
+                nonlocal attempt_pvs
+                raw_res = await tr.set_props(_batch)
+                raw = raw_res if isinstance(raw_res, list) else list(raw_res)
                 if len(_batch) == 1 and len(raw) == 1 and raw[0].key == _batch[0].key:
                     v = _batch[0]
                     pv = raw[0]
-                    _out[v.key] = PropValue(
-                        key=v.key,
-                        value=pv.value if pv.value is not None else v.value,
-                        code=pv.code,
-                        source=pv.source or tr.kind,
-                    )
                     if is_write_ok(pv.code):
                         return raw
+                    attempt_pvs = {
+                        v.key: PropValue(
+                            key=v.key,
+                            value=pv.value if pv.value is not None else v.value,
+                            code=pv.code,
+                            source=pv.source or tr.kind,
+                        )
+                    }
                     codes = [pv.code]
                 else:
                     by_k = {pv.key: pv for pv in raw}
@@ -2472,18 +2490,22 @@ class TransportRouter:
                     for v in _batch:
                         pv = by_k.get(v.key)
                         if pv is not None:
-                            _out[v.key] = PropValue(
-                                key=v.key,
-                                value=pv.value if pv.value is not None else v.value,
-                                code=pv.code,
-                                source=pv.source or tr.kind,
-                            )
                             if is_write_ok(pv.code):
                                 ok_n += 1
                             else:
                                 codes.append(pv.code)
                     if ok_n > 0:
                         return raw
+                    attempt_pvs = {}
+                    for v in _batch:
+                        pv = by_k.get(v.key)
+                        if pv is not None:
+                            attempt_pvs[v.key] = PropValue(
+                                key=v.key,
+                                value=pv.value if pv.value is not None else v.value,
+                                code=pv.code,
+                                source=pv.source or tr.kind,
+                            )
                 if codes and all(c in _UNSUPPORTED_CODES for c in codes):
                     raise NotSupported(f"{self.name_of(tr)}: write unsupported ({codes[0]})")
                 # Only the cloud: its "offline" is about the device. A hub or LAN path that
@@ -2497,25 +2519,36 @@ class TransportRouter:
                 raise TransportError(f"{self.name_of(tr)}: write failed (code {bad_code})")
 
             try:
-                to = self.attempt_timeout(t, did, "write", has_usable_next())
+                has_next = qi < n_cands and self._has_usable_next(
+                    did, cands, qi, snames_t if use_snames else None
+                )
+                to, th = self._timeout_and_th(t, did, "write", has_next, sn_t)
                 res = await self._attempt(
                     t, did, _attempt_write, "write", to,
-                    _sname=sn_t, _is_probe=d_probe, _t_probe=t_probe,
+                    _sname=sn_t, _th=th, _is_probe=d_probe, _t_probe=t_probe,
                 )
             except asyncio.CancelledError:
                 self._bump(t, did, "cancelled", op="write")
                 raise
             except NotSupported:
-                for v in batch:
-                    if v.key in attempt_pvs:
-                        failed_pvs[v.key] = attempt_pvs[v.key]
+                if attempt_pvs:
+                    if failed_pvs is None:
+                        failed_pvs = {}
+                    for v in batch:
+                        if v.key in attempt_pvs:
+                            failed_pvs[v.key] = attempt_pvs[v.key]
                 continue
             except Exception as exc:
+                if errors is None:
+                    errors = []
                 errors.append((t, exc))
                 _LOG.debug("set_props %s via %s failed: %s", did, self.name_of(t), type(exc).__name__)
-                for v in batch:
-                    if v.key in attempt_pvs and v.key not in failed_pvs:
-                        failed_pvs[v.key] = attempt_pvs[v.key]
+                if attempt_pvs:
+                    if failed_pvs is None:
+                        failed_pvs = {}
+                    for v in batch:
+                        if v.key in attempt_pvs and v.key not in failed_pvs:
+                            failed_pvs[v.key] = attempt_pvs[v.key]
                 if _is_timeout(exc):
                     cuts.append((t, self._clock()))
                 continue
@@ -2534,6 +2567,8 @@ class TransportRouter:
                     landed_batches.append((t, [v], [norm]))
                     pending = []
                 else:
+                    if failed_pvs is None:
+                        failed_pvs = {}
                     failed_pvs[v.key] = PropValue(
                         key=v.key,
                         value=v.value,
@@ -2555,6 +2590,8 @@ class TransportRouter:
                     t_send.append(v)
                     t_res.append(norm)
                 else:
+                    if failed_pvs is None:
+                        failed_pvs = {}
                     failed_pvs[v.key] = PropValue(
                         key=v.key,
                         value=v.value,
@@ -2569,12 +2606,12 @@ class TransportRouter:
         if pending:
             if not landed:
                 if not failed_pvs or errors:
-                    self._route_failed("set_props", did, errors, skipped)
+                    self._route_failed("set_props", did, errors or [], skipped)
                 # Every path returned an explicit per-prop rejection (e.g. -4003) without transport errors.
                 return {v.key: failed_pvs[v.key] for v in send}, []
             for v in pending:
-                landed[v.key] = failed_pvs.get(
-                    v.key, PropValue(key=v.key, value=v.value, code=ROUTER_ERROR)
+                landed[v.key] = (failed_pvs.get(v.key) if failed_pvs is not None else None) or PropValue(
+                    key=v.key, value=v.value, code=ROUTER_ERROR
                 )
         return landed, landed_batches
 
@@ -3320,7 +3357,7 @@ def _reason(op: str | None, main: dict[str, Any] | None, ops: dict[str, Any] | N
         return {"code": "push_only", "text_en": f"Push only, via {name}.",
                 "text_zh": f"仅接收推送,来自{zh}。"}
     why = main.get("why") or []
-    rest = [p for p in ops[op]["paths"][1:]]
+    rest = list(ops[op]["paths"][1:])
     lat = main.get("p50_ms")
     lat_en = f", {lat:g} ms typical" if lat is not None else ""
     lat_zh = f",通常 {lat:g} 毫秒" if lat is not None else ""
@@ -3428,7 +3465,7 @@ def _align(keys: list[PropKey], res: Iterable[PropValue], kind: TransportKind) -
                     return [pv]
             else:
                 aligned = True
-                for k, pv in zip(keys, res):
+                for k, pv in zip(keys, res, strict=True):
                     if pv.key != k:
                         aligned = False
                         break

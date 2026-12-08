@@ -6,6 +6,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
+from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -38,11 +39,15 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 }
 
 __all__ = [
-    "CCControlId",
     "DID_PREFIX",
-    "DeviceType",
     "MODEL_AC",
     "MODEL_CC",
+    "SPEC_DOC_AC",
+    "SPEC_DOC_CC",
+    "URN_AC",
+    "URN_CC",
+    "CCControlId",
+    "DeviceType",
     "MideaAcConverter",
     "MideaAuthError",
     "MideaCcConverter",
@@ -52,10 +57,6 @@ __all__ = [
     "MideaProtocolError",
     "MideaTransport",
     "MideaUdpDiscovery",
-    "SPEC_DOC_AC",
-    "SPEC_DOC_CC",
-    "URN_AC",
-    "URN_CC",
     "async_discover_midea",
     "entry_platform_options",
     "platform",
@@ -214,13 +215,10 @@ class MideaPlatform(Platform):
             is_fe=is_fe,
             timeout=float(opts.get("timeout", 2.5)),
         )
-        loader = getattr(providers, "spec_loader", None) if providers is not None else None
-        if loader is None and isinstance(providers, Mapping):
-            loader = providers.get("spec_loader")
         return MideaTransport(
             bus,
             [cfg],
-            spec_loader=loader,
+            spec_loader=extract_spec_loader(providers),
             poll_interval=float(opts.get("poll_interval", 4.0)),
             readback_delay=float(opts.get("readback_delay", 0.4)),
             confirm_window=float(opts.get("confirm_window", 6.0)),
@@ -247,25 +245,7 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     """Convert ``options["midea"]`` into ``platforms["midea"]`` or ``None`` if disabled."""
-    raw = options.get("midea")
-    if not isinstance(raw, Mapping) or raw.get("enabled") is False:
-        return None
-
-    entries: list[dict[str, Any]] = []
-    if isinstance(raw.get("devices"), list):
-        for item in raw["devices"]:
-            if isinstance(item, Mapping):
-                norm = _normalize_device_entry(item)
-                if norm is not None:
-                    entries.append(norm)
-    else:
-        norm = _normalize_device_entry(raw)
-        if norm is not None:
-            entries.append(norm)
-
-    if not entries:
-        return None
-    return {"enabled": True, "transports": {"lan": entries}}
+    return normalize_lan_platform_options(options, "midea", _normalize_device_entry)
 
 
 def __getattr__(name: str) -> Any:

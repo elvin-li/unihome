@@ -4,8 +4,8 @@ This module never opens a socket. The caller injects a `Browser` that returns
 raw mDNS response packets (from zeroconf, a daemon-owned socket, or a test
 fixture); we parse PTR/SRV/TXT/A/AAAA and pick the hub to connect to.
 
-TXT carries one `profile=<base64>` string (23 bytes seen), decoded as
-(facts confirmed against the real hub path, see docs/central-protocol.md):
+TXT carries one `profile=<base64>` string (23-byte binary payload), decoded as
+(protocol facts for the hub path, see docs/central-protocol.md):
   [1:9]   hub DID, u64 big-endian
   [9:17]  home group id, little-endian: hex of the reversed bytes equals the
           cloud home's `group_id`
@@ -85,7 +85,7 @@ class CentralService:
         return (v4 or self.addresses or [""])[0]
 
 
-def _read_name(buf: bytes, off: int, depth: int = 0) -> tuple[str, int]:
+def _read_name(buf: bytes, off: int) -> tuple[str, int]:
     labels: list[str] = []
     end: int | None = None
     hops = 0
@@ -207,7 +207,10 @@ def decode_profile(value: str) -> HubProfile | None:
 
 def services_from_records(recs: list[Record], service: str = SERVICE) -> list[CentralService]:
     svc = service.lower().rstrip(".")
-    instances = [r.data for r in recs if r.rtype == T_PTR and r.name == svc]
+    by_name: dict[str, list[Record]] = {}
+    for r in recs:
+        by_name.setdefault(r.name, []).append(r)
+    instances = [r.data for r in by_name.get(svc, ()) if r.rtype == T_PTR]
     # SRV/TXT without PTR (unicast answers) still name an instance
     for r in recs:
         if r.rtype in (T_SRV, T_TXT) and r.name.endswith("." + svc) and r.name not in instances:
@@ -216,9 +219,8 @@ def services_from_records(recs: list[Record], service: str = SERVICE) -> list[Ce
     for inst in dict.fromkeys(str(i).lower() for i in instances):
         cs = CentralService(instance=inst, ttl=0)
         saw_live_srv = False
-        for r in recs:
-            if r.name != inst:
-                continue
+        inst_recs = by_name.get(inst, ())
+        for r in inst_recs:
             if r.rtype == T_SRV:
                 if saw_live_srv and r.ttl == 0:
                     continue
@@ -230,10 +232,10 @@ def services_from_records(recs: list[Record], service: str = SERVICE) -> list[Ce
             elif r.rtype == T_TXT:
                 cs.txt.update(r.data)  # type: ignore[arg-type]
         if cs.host:
-            addr_recs = [r for r in recs if r.rtype in (T_A, T_AAAA) and r.name == cs.host]
+            addr_recs = [r for r in by_name.get(cs.host, ()) if r.rtype in (T_A, T_AAAA)]
             live_addrs = [str(r.data) for r in addr_recs if r.ttl > 0]
             cs.addresses = live_addrs or [str(r.data) for r in addr_recs]
-        if not saw_live_srv and cs.ttl == 0 and any(r.name == inst and r.rtype == T_PTR and r.ttl > 0 for r in recs):
+        if not saw_live_srv and cs.ttl == 0 and any(r.rtype == T_PTR and r.ttl > 0 for r in inst_recs):
             cs.ttl = 120
         if "profile" in cs.txt:
             cs.profile = decode_profile(cs.txt["profile"])

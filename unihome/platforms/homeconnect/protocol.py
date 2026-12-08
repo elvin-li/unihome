@@ -31,7 +31,7 @@ MAX_PROFILE_UPLOAD_BYTES = 4 * 1024 * 1024
 ENCRYPT_DIRECTION = b"E"
 DECRYPT_DIRECTION = b"C"
 
-# Standard BSH Home Connect feature map fallback when no FeatureMapping XML was imported.
+# Standard BSH Home Connect feature map fallback when no FeatureMapping XML is imported.
 DEFAULT_BSH_FEATURES: dict[int, dict[str, Any]] = {
     512: {"name": "BSH.Common.Setting.PowerState", "kind": "setting", "access": "readwrite", "values": {"1": "Off", "2": "On", "3": "Standby"}},
     513: {"name": "BSH.Common.Status.DoorState", "kind": "status", "access": "read", "values": {"0": "Open", "1": "Closed", "2": "Locked"}},

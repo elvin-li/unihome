@@ -102,7 +102,11 @@ const CUS_CSS = `
 .cus-page .card,.cus-page .row,.cus-page .name,.cus-page .form-grid,.cus-page .field{min-inline-size:0;max-inline-size:100%}
 .cus-page .card,.cus-page .btn,.cus-page .pill,.cus-page .seg button.on,.cus-page .search input{box-shadow:none}
 .cus-page .card{background:var(--uh-s1);border:1px solid var(--uh-div)}
-.cus-page .card:hover,.cus-page .btn:hover:not([disabled]){box-shadow:none;transform:none}
+.cus-page .card+.card{margin-top:16px}
+.cus-page .card>p.muted{margin:0 0 14px;font-size:13px}
+.cus-page .form-grid{margin-bottom:14px}
+.cus-page .empty{padding:28px 16px}
+.cus-page .card:hover,.cus-page .btn:hover:not(:disabled){box-shadow:none;transform:none}
 .cus-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
 .cus-page .pill,.cus-page .cat-tag{border:1px solid var(--uh-div)}
 .cus-page .seg{background:var(--uh-s2);border:1px solid var(--uh-div)}
@@ -153,7 +157,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
   const searchRes = d.searchRes || null;
   const marketItems = searchRes && Array.isArray(searchRes.items) ? searchRes.items : [];
   const user = data.user || {};
-  const selModel = d.model ?? (loaded[0] ? loaded[0].model : (marketItems[0] ? marketItems[0].model : ""));
+  const selModel = d.model ?? loaded[0]?.model ?? marketItems[0]?.model ?? "";
   const curRule = user[selModel] || {};
   const excludeVal = d.exclude !== undefined ? d.exclude : asCsv(curRule.exclude_properties);
   const sensorVal = d.sensors !== undefined ? d.sensors : asCsv(curRule.sensor_properties);
@@ -165,15 +169,15 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
   let listHtml;
   if (scope === "market") {
     if (!searchRes) {
-      listHtml = `<div class="empty" style="padding:28px 16px">${icon("magnify", 34)}<p>${esc(s.search_hint)}</p></div>`;
+      listHtml = `<div class="empty">${icon("magnify", 34)}<p>${esc(s.search_hint)}</p></div>`;
     } else if (marketItems.length) {
       listHtml = `<div class="meta-line num" style="margin:0 0 8px">${esc(s.matches)}: ${marketItems.length} / ${searchRes.total ?? marketItems.length}</div>`
         + marketItems.map((m) => renderRow(m, s, esc, selModel, isZh)).join("");
     } else {
-      listHtml = `<div class="empty" style="padding:28px 16px"><p>${esc(s.no_models)}</p></div>`;
+      listHtml = `<div class="empty"><p>${esc(s.no_models)}</p></div>`;
     }
   } else {
-    listHtml = loaded.length ? loaded.map((m) => renderRow(m, s, esc, selModel, isZh)).join("") : `<div class="empty" style="padding:28px 16px"><p>${esc(s.no_models)}</p></div>`;
+    listHtml = loaded.length ? loaded.map((m) => renderRow(m, s, esc, selModel, isZh)).join("") : `<div class="empty"><p>${esc(s.no_models)}</p></div>`;
   }
 
   const noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
@@ -185,14 +189,14 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
     ["extra", s.extra_json, extraVal, '{"chunk_properties": 1}', " span2"],
   ];
   return `<style>${CUS_CSS}</style><div class="cus-page">
-<article class="card" style="margin-bottom:16px">
+<article class="card">
   <h2>${icon("tune", 20)}<span>${esc(s.title)}</span><span class="sp"></span>
     ${mk.model_count ? `<span class="pill pri num">${esc(s.market)}: ${mk.model_count}</span>` : ""}
     <span class="pill num">${esc(s.shipped)}: ${sh.model_count || 0}</span>
     <span class="pill num">${esc(s.user_rules)}: ${Object.keys(user).length}</span>
   </h2>
-  <p class="muted" style="margin:0 0 14px;font-size:13px">${esc(s.hint)}</p>
-  <div class="form-grid" style="margin-bottom:14px">
+  <p class="muted">${esc(s.hint)}</p>
+  <div class="form-grid">
     ${fields.map(([key, label, val, ph, cls]) => `<label class="field${cls}"><span>${esc(label)}</span><input data-bind="lazy.customizes.${key}" value="${esc(val)}"${ph ? ` placeholder="${esc(ph)}"` : ""} ${noAuto}></label>`).join("")}
   </div>
   <div class="card-foot">
@@ -225,22 +229,21 @@ export async function handleAction({ fn, ds, panel, WS }) {
   const data = s.customizes || { user: {}, loaded_models: [] };
   if (fn === "scope") {
     d.scope = ds.scope === "market" ? "market" : "home";
-    if (d.scope === "market" && !d.searchRes) {
-      await runSearch(panel, WS, d);
-    }
+    if (d.scope === "market" && !d.searchRes) return runSearch(panel, WS, d);
     return panel._render();
   }
   if (fn === "search") {
     d.scope = "market";
-    await runSearch(panel, WS, d);
-    return panel._render();
+    return runSearch(panel, WS, d);
   }
   if (fn === "pick") {
     d.model = ds.model || "";
     delete d.exclude; delete d.sensors; delete d.switches; delete d.extra;
     return panel._render();
   }
-  const model = (d.model || (data.loaded_models[0] && data.loaded_models[0].model) || "").trim();
+  const loaded = data.loaded_models || [];
+  const marketItems = d.searchRes?.items || [];
+  const model = (d.model ?? loaded[0]?.model ?? marketItems[0]?.model ?? "").trim();
   if (!model) return;
   const next = { ...(data.user || {}) };
   if (fn === "remove") {

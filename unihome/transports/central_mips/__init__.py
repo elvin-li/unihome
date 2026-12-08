@@ -3,15 +3,9 @@ from .certs import CertBundle, CertProvider, CertSlot, CertsUnavailable, StaticC
 from .ssh_bridge import CentralSshBridge, CentralSshConfig, CentralSshError, CentralSshProbe, probe_central_ssh
 from .transport import CentralMipsConfig, CentralMipsTransport
 
-__all__ = [
-    "CentralMipsTransport", "CentralMipsConfig",
-    "CentralSshBridge", "CentralSshConfig", "CentralSshError", "CentralSshProbe", "probe_central_ssh",
-    "CertBundle", "CertProvider", "CertSlot", "CertsUnavailable", "StaticCertProvider",
-]
-
 
 class _SyncCertAdapter:
-    """Wraps a sync ``central_cert()`` provider (stack / HA account) as an async CertProvider."""
+    """Wrap a sync ``central_cert()`` provider (stack / HA account) as an async CertProvider."""
 
     def __init__(self, provider) -> None:
         self._p = provider
@@ -63,4 +57,18 @@ def create_transport(kind, bus, options=None, providers=None):
     )
 
 
-__all__.append("create_transport")
+__all__ = [
+    "CentralMipsConfig",
+    "CentralMipsTransport",
+    "CentralSshBridge",
+    "CentralSshConfig",
+    "CentralSshError",
+    "CentralSshProbe",
+    "CertBundle",
+    "CertProvider",
+    "CertSlot",
+    "CertsUnavailable",
+    "StaticCertProvider",
+    "create_transport",
+    "probe_central_ssh",
+]

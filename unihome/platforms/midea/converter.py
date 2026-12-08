@@ -6,7 +6,7 @@ from dataclasses import asdict
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.platforms._lan_common import RO, RW, climate_spec_doc, spec_prop
+from unihome.platforms._lan_common import RO, RW, climate_spec_doc, parse_prefixed_did, spec_prop
 
 from . import protocol as P
 
@@ -126,10 +126,9 @@ def make_did(ident: int | str) -> str:
 
 def parse_did(did: str) -> str | None:
     """Extract the device identifier suffix from ``midea:<id>`` or return ``None``."""
-    if not isinstance(did, str) or not did.startswith(DID_PREFIX):
+    if not isinstance(did, str):
         return None
-    ident = did[len(DID_PREFIX) :].strip()
-    return ident or None
+    return parse_prefixed_did(DID_PREFIX, did)
 
 
 def model_for_device_type(device_type: int) -> str:
@@ -260,10 +259,7 @@ def encode_ac_set(
     current: Mapping[tuple[int, int], Any] | P.ACState | None = None,
 ) -> bytes:
     """Encode property updates into an 0xAC 0x40 UART control frame."""
-    if isinstance(current, P.ACState):
-        base = ac_state_to_props(current)
-    else:
-        base = dict(current or {})
+    base = ac_state_to_props(current) if isinstance(current, P.ACState) else dict(current or {})
     kwargs = _merged_ac_kwargs(base, updates)
     return P.build_ac_set(**kwargs)
 
@@ -290,7 +286,7 @@ def encode_cc_set(
             controls.append((P.CCControlId.MODE, P.INDEX_TO_FE_MODE.get(m, 0x05)))
         if TARGET_TEMP in updates:
             temp = max(16.0, min(32.0, float(updates[TARGET_TEMP])))
-            controls.append((P.CCControlId.TARGET_TEMPERATURE, int(round((temp + 40.0) * 2.0))))
+            controls.append((P.CCControlId.TARGET_TEMPERATURE, round((temp + 40.0) * 2.0)))
         if FAN_LEVEL in updates:
             lvl = max(1, min(8, int(updates[FAN_LEVEL])))
             controls.append((P.CCControlId.FAN_SPEED, lvl))
@@ -336,9 +332,7 @@ class _MideaBaseConverter:
                 if self.device_type == P.DeviceType.COMMERCIAL_AC
                 else P.decode_ac_state(bytes(payload))
             )
-        elif isinstance(payload, P.ACState):
-            state = payload
-        elif isinstance(payload, P.CCState):
+        elif isinstance(payload, (P.ACState, P.CCState)):
             state = payload
         else:
             return [], []

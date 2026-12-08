@@ -87,9 +87,7 @@ def _secret_key(k: str, v: Any) -> bool:
         return True
     # Redact secret-named text/bytes and non-empty collections (e.g. passwords/tokens dicts),
     # while keeping numeric/bool counters and flags (e.g. with_token: 3, central_cert: True).
-    if isinstance(v, (str, bytes)):
-        return bool(_SECRET_RE.search(lk))
-    if isinstance(v, (dict, list, tuple)):
+    if isinstance(v, (str, bytes, dict, list, tuple)):
         return bool(_SECRET_RE.search(lk))
     return False
 
@@ -350,10 +348,9 @@ async def async_get_device_diagnostics(
     from .const import DOMAIN
 
     for dom, did in getattr(device, "identifiers", set()):
-        if dom == DOMAIN and rt.hub.device(did) is not None:
-            info = rt.hub.device(did)
+        if dom == DOMAIN and (info := rt.hub.device(did)) is not None:
             customizes_data = await _async_customizes(
-                hass, rt.hub.spec_for(did), info.model if info is not None else ""
+                hass, rt.hub.spec_for(did), info.model
             )
             row = _device_row(rt, did, detail=True, _customizes_data=customizes_data)
             row["state"] = {f"{s}.{p}": v for (s, p), v in rt.hub.state(did).items()}

@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.platforms._lan_common import RO, RW, parse_prefixed_did, spec_prop
 
 from . import protocol as P
 
@@ -53,16 +54,6 @@ _FAN_TEXT = {
 }
 
 
-def _prop(iid: int, name: str, code: str, fmt: str, access: list[str], **kw: Any) -> dict[str, Any]:
-    d = {"iid": iid, "type": f"urn:miot-spec-v2:property:{name}:{code}:zhonghong-vrf:1",
-         "description": kw.pop("description", name), "format": fmt, "access": access}
-    d.update(kw)
-    return d
-
-
-RW = ["read", "write", "notify"]
-RO = ["read", "notify"]
-
 SPEC_DOC: dict[str, Any] = {
     "type": URN,
     "description": "ZhongHong VRF indoor unit",
@@ -72,29 +63,30 @@ SPEC_DOC: dict[str, Any] = {
         {"iid": 2, "type": "urn:miot-spec-v2:service:air-conditioner:0000780F:zhonghong-vrf:1",
          "description": "Air Conditioner",
          "properties": [
-             _prop(1, "on", "00000006", "bool", RW, description="Switch Status"),
-             _prop(2, "mode", "00000008", "uint8", RW, description="Mode",
-                   **{"value-list": [{"value": v, "description": t}
-                                     for v, t in _MODE_TEXT.items()]}),
-             _prop(3, "target-temperature", "00000021", "uint8", RW,
-                   description="Target Temperature", unit="celsius",
-                   **{"value-range": [P.TEMP_MIN, P.TEMP_MAX, 1]}),
-             _prop(4, "fault", "00000009", "uint8", RO, description="Device Fault",
-                   **{"value-range": [0, 255, 1]}),
+             spec_prop(1, "on", "00000006", "bool", RW, "zhonghong-vrf", description="Switch Status"),
+             spec_prop(2, "mode", "00000008", "uint8", RW, "zhonghong-vrf", description="Mode",
+                       **{"value-list": [{"value": v, "description": t}
+                                         for v, t in _MODE_TEXT.items()]}),
+             spec_prop(3, "target-temperature", "00000021", "uint8", RW, "zhonghong-vrf",
+                       description="Target Temperature", unit="celsius",
+                       **{"value-range": [P.TEMP_MIN, P.TEMP_MAX, 1]}),
+             spec_prop(4, "fault", "00000009", "uint8", RO, "zhonghong-vrf",
+                       description="Device Fault", **{"value-range": [0, 255, 1]}),
          ]},
         {"iid": 3, "type": "urn:miot-spec-v2:service:fan-control:00007808:zhonghong-vrf:1",
          "description": "Fan Control",
          "properties": [
-             _prop(1, "fan-level", "00000016", "uint8", RW, description="Fan Level",
-                   **{"value-list": [{"value": v, "description": t}
-                                     for v, t in _FAN_TEXT.items()]}),
+             spec_prop(1, "fan-level", "00000016", "uint8", RW, "zhonghong-vrf",
+                       description="Fan Level",
+                       **{"value-list": [{"value": v, "description": t}
+                                         for v, t in _FAN_TEXT.items()]}),
          ]},
         {"iid": 4, "type": "urn:miot-spec-v2:service:environment:0000780A:zhonghong-vrf:1",
          "description": "Environment",
          "properties": [
-             _prop(1, "temperature", "00000020", "float", RO,
-                   description="Indoor Temperature", unit="celsius",
-                   **{"value-range": [-40, 100, 1]}),
+             spec_prop(1, "temperature", "00000020", "float", RO, "zhonghong-vrf",
+                       description="Indoor Temperature", unit="celsius",
+                       **{"value-range": [-40, 100, 1]}),
          ]},
     ],
 }
@@ -107,10 +99,13 @@ def make_did(gateway_key: str, outdoor: int, indoor: int) -> str:
 
 
 def parse_did(did: str) -> tuple[str, int, int] | None:
-    """``(gateway_key, outdoor, indoor)`` or None when ``did`` is not one of ours."""
-    if not isinstance(did, str) or not did.startswith(DID_PREFIX):
+    """Return ``(gateway_key, outdoor, indoor)`` or ``None`` when ``did`` is not ours."""
+    if not isinstance(did, str):
         return None
-    key, sep, addr = did[len(DID_PREFIX):].rpartition(":")
+    tail = parse_prefixed_did(DID_PREFIX, did)
+    if tail is None:
+        return None
+    key, sep, addr = tail.rpartition(":")
     out_s, dash, in_s = addr.partition("-")
     if not sep or not dash or not out_s.isdigit() or not in_s.isdigit():
         return None
@@ -212,7 +207,7 @@ def encode_value(prop: tuple[int, int], value: Any) -> tuple[int, int]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"property {prop[0]}.{prop[1]} needs a number")
     if prop == TARGET:
-        v = int(round(float(value)))
+        v = round(float(value))
         return fn, max(P.TEMP_MIN, min(P.TEMP_MAX, v))
     v = int(value)
     if prop == SWING:
@@ -226,7 +221,7 @@ def encode_value(prop: tuple[int, int], value: Any) -> tuple[int, int]:
 
 
 def decoded_value(prop: tuple[int, int], raw: int) -> Any:
-    """What a confirmed write of ``raw`` reads back as."""
+    """Return the decoded value expected when ``raw`` is confirmed."""
     if prop == ON:
         return bool(raw & 1)
     return raw

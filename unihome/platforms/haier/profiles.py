@@ -537,11 +537,11 @@ def encode_cloud_value(spec: HaierAttrSpec, value: Any) -> Any:
     if spec.int_value and not isinstance(value, bool):
         fv = safe_float(value)
         if fv is not None:
-            return str(int(round(fv)))
+            return str(round(fv))
     if spec.platform == "number" and not isinstance(value, bool):
         fv = safe_float(value)
         if fv is not None:
-            return str(int(round(fv))) if float(spec.step or 1.0).is_integer() else str(fv)
+            return str(round(fv)) if float(spec.step or 1.0).is_integer() else str(fv)
     return str(value)
 
 

@@ -79,9 +79,11 @@ def _apply_haier_locks_to_platforms(platforms: dict[str, Any], raw_locks: Any) -
         s = str(k or "").strip()
         if not s:
             continue
-        norm_locks[s] = bool(v)
-        norm_locks[s.upper()] = bool(v)
-        norm_locks[s.replace(":", "").replace("-", "").upper()] = bool(v)
+        bv = bool(v)
+        s_up = s.upper()
+        norm_locks[s] = bv
+        norm_locks[s_up] = bv
+        norm_locks[s_up.replace(":", "").replace("-", "")] = bv
     for dev_opt in lan_list:
         if not isinstance(dev_opt, dict):
             continue
@@ -255,8 +257,10 @@ class DiscoveredCentralHubs:
             zc = getattr(azc, "zeroconf", azc)
             stype = service_type if service_type.endswith(".") else f"{service_type}."
             names: list[str] = []
+            seen_names: set[str] = set()
             for entry in zc.cache.async_entries_with_name(stype):
-                if isinstance(entry, DNSPointer) and entry.alias not in names:
+                if isinstance(entry, DNSPointer) and entry.alias not in seen_names:
+                    seen_names.add(entry.alias)
                     names.append(entry.alias)
             from unihome.transports.central_mips.mdns import decode_profile
 
@@ -269,31 +273,33 @@ class DiscoveredCentralHubs:
                         await info.async_request(zc, 1500)
                     props = info.properties or {}
                     raw_prof = props.get(b"profile") or props.get("profile")
-                    addrs = [socket.inet_ntoa(a) for a in (info.addresses or ()) if len(a) == 4]
+                    addrs = [
+                        ip
+                        for a in (info.addresses or ())
+                        if len(a) == 4 and not (ip := socket.inet_ntoa(a)).startswith("127.")
+                    ]
                     if raw_prof is not None:
                         prof_s = raw_prof.decode("utf-8", "ignore") if isinstance(raw_prof, (bytes, bytearray)) else str(raw_prof)
                         prof = decode_profile(prof_s)
                         if prof is not None and not prof.usable:
-                            for ip in addrs:
-                                if not ip.startswith("127."):
-                                    sb.add(ip)
+                            sb.update(addrs)
                             continue
-                    port = int(info.port or 8883)
-                    for ip in addrs:
-                        if ip.startswith("127."):
-                            continue
+                    if addrs:
+                        ip = addrs[0]
+                        port = int(info.port or 8883)
                         label = name.removesuffix(f".{stype}").removesuffix(f".{service_type}")
                         recs.append(ServiceRecord(name=label or ip, host=ip, port=port))
-                        break
                 return recs, sb
 
             async def _browse_names(existing: list[str]) -> list[str]:
                 found_ev = asyncio.Event()
                 discovered: list[str] = list(existing)
+                seen_disc = set(existing)
 
                 def _on_state(_zc: Any, _stype: str, name: str, state_change: Any) -> None:
                     if state_change in (ServiceStateChange.Added, ServiceStateChange.Updated):
-                        if name not in discovered:
+                        if name not in seen_disc:
+                            seen_disc.add(name)
                             discovered.append(name)
                         found_ev.set()
 
@@ -643,11 +649,11 @@ def health_rows(stack: Any) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     status_rows = getattr(stack, "status_rows", None)
     seen: set[str] = set()
+    base = {"connected": False, "rtt_ms": None, "errors": 0, "last_error": "", "last_error_type": "",
+            "state": "", "push": False}
     for row in (status_rows() if callable(status_rows) else []):
         k = row["kind"]
         seen.add(k)
-        base = {"connected": False, "rtt_ms": None, "errors": 0, "last_error": "", "last_error_type": "",
-                "state": "", "push": False}
         rows.append({**row, **base, **live.get(k, {})})
     for k, h in live.items():
         if k not in seen:

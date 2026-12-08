@@ -262,17 +262,18 @@ def unpack_frame(
             raise TuyaProtocolError(str(exc)) from exc
         retcode: int | None = None
         payload = decrypted
-        strip_ret = False
-        if has_retcode is True and len(decrypted) >= RETCODE_STRUCT.size:
-            strip_ret = True
-        elif has_retcode is None and len(decrypted) >= RETCODE_STRUCT.size:
-            if decrypted[:1] != b"{" and (
-                decrypted[4:5] == b"{"
-                or decrypted[4:7] == b"3.5"
-                or decrypted[:4] == b"\x00\x00\x00\x00"
-            ):
-                strip_ret = True
-        if strip_ret:
+        if len(decrypted) >= RETCODE_STRUCT.size and (
+            has_retcode is True
+            or (
+                has_retcode is None
+                and decrypted[:1] != b"{"
+                and (
+                    decrypted[4:5] == b"{"
+                    or decrypted[4:7] == b"3.5"
+                    or decrypted[:4] == b"\x00\x00\x00\x00"
+                )
+            )
+        ):
             retcode = RETCODE_STRUCT.unpack_from(decrypted, 0)[0]
             payload = decrypted[RETCODE_STRUCT.size :]
         return (
@@ -430,7 +431,7 @@ def decode_command_frame(
     if hdr.prefix == PREFIX_6699 or ver == "3.5":
         frame, consumed = unpack_frame(buf, gcm_key=key, has_retcode=has_retcode)
         plain = frame.payload
-        if plain.startswith(PROTOCOL_35_HEADER) or plain.startswith(b"3.5\x00"):
+        if plain.startswith((PROTOCOL_35_HEADER, b"3.5\x00")):
             plain = plain[len(PROTOCOL_35_HEADER) :]
         return (
             TuyaFrame(
@@ -448,7 +449,7 @@ def decode_command_frame(
     if ver == "3.4":
         frame, consumed = unpack_frame(buf, hmac_key=key, has_retcode=has_retcode)
         plain = aes_ecb_decrypt(key, frame.payload, unpad=True) if frame.payload else b""
-        if plain.startswith(PROTOCOL_34_HEADER) or plain.startswith(b"3.4\x00"):
+        if plain.startswith((PROTOCOL_34_HEADER, b"3.4\x00")):
             plain = plain[len(PROTOCOL_34_HEADER) :]
         return (
             TuyaFrame(
@@ -466,7 +467,7 @@ def decode_command_frame(
     frame, consumed = unpack_frame(buf, hmac_key=None, has_retcode=has_retcode)
     payload = frame.payload
     if ver == "3.3":
-        if payload.startswith(PROTOCOL_33_HEADER) or payload.startswith(b"3.3\x00"):
+        if payload.startswith((PROTOCOL_33_HEADER, b"3.3\x00")):
             payload = payload[len(PROTOCOL_33_HEADER) :]
         plain = aes_ecb_decrypt(local_key, payload, unpad=True) if payload else b""
     else:

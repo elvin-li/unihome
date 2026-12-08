@@ -52,7 +52,7 @@ def mask_ip(v: str) -> str:
     except ValueError:
         return v
     if ip.version == 4:
-        return ".".join(str(ip).split(".")[:3] + ["x"])
+        return str(ip).rsplit(".", 1)[0] + ".x"
     return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address) + "x"
 
 

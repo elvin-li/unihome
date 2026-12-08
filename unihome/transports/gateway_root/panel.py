@@ -146,8 +146,8 @@ async def plan(
 ) -> dict[str, Any]:
     """Return the dry-run plan for a host.
 
-    ``profile`` accepts a model string, a model-class string, or the dict that
-    :func:`detect` returned (its ``model``/``did`` are reused). The result is a
+    ``profile`` accepts a model string, a model-class string, or the dict returned by
+    :func:`detect` (its ``model``/``did`` are reused). The result is a
     JSON-serialisable plan the panel renders; nothing runs. The token is never
     in the result. Raises ``ValueError`` for a malformed host, token or key.
     """
@@ -217,6 +217,6 @@ async def execute(
             "exit_code": r.exit_code,
             "ok": r.ok,
         }
-        for step, r in zip(ordered, res.results)
+        for step, r in zip(ordered, res.results, strict=False)
     ]
     return {"executed": res.executed, "host": host, "message": res.message, "results": results}

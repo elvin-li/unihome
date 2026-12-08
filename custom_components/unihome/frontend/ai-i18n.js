@@ -20,7 +20,7 @@ export function aiLangLoaded(code) {
   return Object.hasOwn(AI_STR, code);
 }
 
-const _pending = {};
+const _pending = new Map();
 const _u = typeof import.meta !== "undefined" ? String(import.meta.url || "") : "";
 const _qi = _u.indexOf("?");
 const _qs = _qi < 0 ? "" : _u.slice(_qi);
@@ -31,26 +31,27 @@ export async function ensureAiLang(lang) {
   const code = resolveAiLangCode(lang);
   if (aiLangLoaded(code)) return AI_STR[code];
   if (!CODES.has(code)) return null;
-  if (!_pending[code]) {
-    _pending[code] = (async () => {
+  if (!_pending.has(code)) {
+    const task = (async () => {
       let mod;
       try {
         mod = await import(`./ai-i18n-${code}.js${_qs}`);
-      } catch (e) {
+      } catch {
         mod = await import(`/unihome_static/ai-i18n-${code}.js?t=${Date.now()}`);
       }
       AI_STR[code] = _U(mod.default);
       return AI_STR[code];
     })().finally(() => {
-      delete _pending[code];
+      _pending.delete(code);
     });
+    _pending.set(code, task);
   }
-  return _pending[code];
+  return _pending.get(code);
 }
 
 export const loadAiLang = ensureAiLang;
 
 export async function loadAllAiLangs() {
-  await Promise.all([...CODES].map((c) => ensureAiLang(c)));
+  await Promise.all(AI_LANGS.map(([c]) => ensureAiLang(c)));
   return AI_STR;
 }

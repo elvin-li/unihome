@@ -287,7 +287,7 @@ def _parse_float(raw: Any) -> float | None:
 
 def _parse_int(raw: Any) -> int | None:
     val = _parse_float(raw)
-    return None if val is None else int(round(val))
+    return None if val is None else round(val)
 
 
 def decode_payload(
@@ -315,10 +315,7 @@ def decode_payload(
 
     fan_map = _AIRBASE_FAN_FROM_WIRE if variant == P.VARIANT_AIRBASE else _BRP_FAN_FROM_WIRE
     raw_fan = str(payload.get("f_rate") or "").strip()
-    if variant == P.VARIANT_AIRBASE:
-        raw_fan = raw_fan.lower()
-    else:
-        raw_fan = raw_fan.upper()
+    raw_fan = raw_fan.lower() if variant == P.VARIANT_AIRBASE else raw_fan.upper()
     if raw_fan in fan_map:
         out[FAN_LEVEL] = fan_map[raw_fan]
 
@@ -393,14 +390,14 @@ def encode_prop_update(
             temp = float(value)
         clamped = max(10.0, min(40.0, temp))
         if variant == P.VARIANT_AIRBASE:
-            return {"stemp": str(int(round(clamped)))}
+            return {"stemp": str(round(clamped))}
         return {"stemp": f"{round(clamped * 2.0) / 2.0:.1f}"}
 
     if prop == TARGET_HUMIDITY:
         if isinstance(value, bool):
             raise ValueError(f"invalid target humidity: {value!r}")
         try:
-            hum = int(round(float(value)))
+            hum = round(float(value))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"invalid target humidity: {value!r}") from exc
         return {"shum": str(max(0, min(100, hum)))}

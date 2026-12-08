@@ -227,7 +227,7 @@ class CentralMipsTransport(Transport):
 
     @property
     def connected(self) -> bool:
-        # True only after session setup (subscriptions + device list) finished.
+        # True only while connected with session setup (subscriptions + device list) complete.
         return self.state == "connected" and self._mqtt is not None and self._mqtt.connected
 
     def pop_op_rtt_ms(self, did: str) -> float | None:
@@ -339,7 +339,7 @@ class CentralMipsTransport(Transport):
                     await bridge.stop()
         try:
             probe = await probe_central_ssh(ssh_cfg)
-            return bool(probe.ssh_ok and probe.recommended_mode)
+            return bool(probe.reachable and probe.recommended_mode)
         except (CentralSshError, TimeoutError, ValueError, OSError):
             return False
 
@@ -1071,6 +1071,20 @@ class CentralMipsTransport(Transport):
         return (dev is not None and dev.online is not False
                 and _flag_enabled(dev.extra.get("specV2Access")))
 
+    def _record_did_rtts(self, rtt_by_did: dict[str, list[float]]) -> None:
+        link_ms = (
+            float(self.health.rtt_ms_ewma)
+            if self.health.rtt_ms_ewma is not None and not self._rtt_seed
+            else None
+        )
+        for did, samples in rtt_by_did.items():
+            med_ms = statistics.median(samples)
+            dev_info = self._devices.get(did)
+            if link_ms is not None and dev_info is not None and dev_info.parent_did:
+                self._last_op_rtt_ms[did] = min(med_ms, link_ms)
+            else:
+                self._last_op_rtt_ms[did] = med_ms
+
     # ------------------------------------------------------------------ control
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
         keys = list(keys)
@@ -1118,27 +1132,17 @@ class CentralMipsTransport(Transport):
             results = await asyncio.gather(*(one(k) for k in keys))
         finally:
             self._drain_stale_pending(batch_rids)
-        link_ms = (
-            float(self.health.rtt_ms_ewma)
-            if self.health.rtt_ms_ewma is not None and not self._rtt_seed
-            else None
-        )
-        for did, samples in rtt_by_did.items():
-            med_ms = statistics.median(samples)
-            dev_info = self._devices.get(did)
-            if link_ms is not None and dev_info is not None and dev_info.parent_did:
-                self._last_op_rtt_ms[did] = min(med_ms, link_ms)
-            else:
-                self._last_op_rtt_ms[did] = med_ms
+        self._record_did_rtts(rtt_by_did)
         if keys and all(isinstance(r, BaseException) for r in results):
             if countable_errs:
                 first_msg = str(countable_errs[0])
                 self._note_error(f"{P.M_GET} timeout" if "timed out" in first_msg else first_msg)
             raise TransportError(f"get_props failed: {results[0]}")
-        out = []
-        for k, r in zip(keys, results):
-            out.append(r if isinstance(r, PropValue)
-                       else PropValue(key=k, value=None, code=CODE_TIMEOUT, source=self.kind))
+        out = [
+            r if isinstance(r, PropValue)
+            else PropValue(key=k, value=None, code=CODE_TIMEOUT, source=self.kind)
+            for k, r in zip(keys, results, strict=True)
+        ]
         if out and all(o.code in (-4003, -4004) for o in out):
             raise NotSupported("central_mips: property not supported on hub")
         if out and all(o.code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036) for o in out):
@@ -1183,18 +1187,7 @@ class CentralMipsTransport(Transport):
         if values and len(errs) == len(values):
             first_msg = str(errs[0])
             self._note_error(f"{P.M_SET} timeout" if "timed out" in first_msg else first_msg)
-        link_ms = (
-            float(self.health.rtt_ms_ewma)
-            if self.health.rtt_ms_ewma is not None and not self._rtt_seed
-            else None
-        )
-        for did, samples in rtt_by_did.items():
-            med_ms = statistics.median(samples)
-            dev_info = self._devices.get(did)
-            if link_ms is not None and dev_info is not None and dev_info.parent_did:
-                self._last_op_rtt_ms[did] = min(med_ms, link_ms)
-            else:
-                self._last_op_rtt_ms[did] = med_ms
+        self._record_did_rtts(rtt_by_did)
         if out and all(o.code in (-4003, -4004) for o in out):
             raise NotSupported("central_mips: device not bound to hub")
         if out and all(o.code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036) for o in out):
@@ -1407,4 +1400,4 @@ def _parse_devlist(result: Any) -> list[DeviceInfo]:
     return out
 
 
-__all__ = ["CentralMipsConfig", "CentralMipsTransport", "CODE_TIMEOUT", "CODE_NO_RESULT"]
+__all__ = ["CODE_NO_RESULT", "CODE_TIMEOUT", "CentralMipsConfig", "CentralMipsTransport"]

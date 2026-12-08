@@ -1,9 +1,9 @@
-"""One click: create the "UniHome AI" Assist voice pipeline (settings in ``unihome/ai/pipeline.py``).
+"""One click: create the "UniHome AI" Assist voice pipeline.
 
-Uses Home Assistant's ``assist_pipeline`` storage: the pipeline list, and its storage collection
-to create one (``async_update_pipeline`` to change one). Nothing else is touched and the user's
-preferred (default) pipeline stays as it is. ``hass.data["unihome"]["pipeline_api"]`` can replace
-the HA adapter (tests).
+Settings live in ``unihome/ai/pipeline.py``. Uses Home Assistant's ``assist_pipeline``
+storage to list, create, and update pipelines (``async_update_pipeline``). The user's
+preferred (default) pipeline stays untouched unless ``set_preferred=True``.
+``hass.data["unihome"]["pipeline_api"]`` can replace the HA adapter for tests.
 """
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ class PipelineError(Exception):
 class HaPipelines:
     """The few assist_pipeline calls we need."""
 
+    __slots__ = ("hass",)
+
     def __init__(self, hass: Any) -> None:
         self.hass = hass
 
@@ -37,7 +39,10 @@ class HaPipelines:
 
             return assist_pipeline
         except Exception:
-            raise PipelineError("ai_assist_unavailable", "Assist is not available in this Home Assistant") from None
+            raise PipelineError(
+                "ai_assist_unavailable",
+                "Assist is not available in this Home Assistant",
+            ) from None
 
     def _store(self) -> Any:
         mod = self._mod()
@@ -77,6 +82,10 @@ class HaPipelines:
 
 
 class AiPipeline:
+    """Manage creation and status reporting of the UniHome AI Assist pipeline."""
+
+    __slots__ = ("hass", "mgr")
+
     def __init__(self, hass: Any, mgr: Any) -> None:
         self.hass = hass
         self.mgr = mgr
@@ -112,7 +121,10 @@ class AiPipeline:
     async def create(self, *, set_preferred: bool = False) -> dict[str, Any]:
         agent = self.agent_id()
         if agent is None:
-            raise PipelineError("ai_agent_missing", "Turn on AI control first; the UniHome AI agent appears then")
+            raise PipelineError(
+                "ai_agent_missing",
+                "Turn on AI control first; the UniHome AI agent appears then",
+            )
         api = self.api()
         try:
             pipes = list(api.pipelines())
@@ -120,7 +132,10 @@ class AiPipeline:
         except PipelineError:
             raise
         except Exception:
-            raise PipelineError("ai_assist_unavailable", "Assist is not available in this Home Assistant") from None
+            raise PipelineError(
+                "ai_assist_unavailable",
+                "Assist is not available in this Home Assistant",
+            ) from None
         plan = plan_pipeline(
             pipes,
             agent_id=agent,
@@ -146,10 +161,19 @@ class AiPipeline:
             raise
         except Exception as e:
             _LOG.debug("creating the voice pipeline failed: %s", type(e).__name__)
-            raise PipelineError("ai_pipeline_failed", f"Home Assistant refused the pipeline ({type(e).__name__})") from None
-        return {"action": plan["action"], "id": pid, "name": plan["settings"].get("name", ""),
-                "warnings": plan["warnings"], "source": plan["source"], "status": self.status(),
-                "preferred": bool(set_preferred)}
+            raise PipelineError(
+                "ai_pipeline_failed",
+                f"Home Assistant refused the pipeline ({type(e).__name__})",
+            ) from None
+        return {
+            "action": plan["action"],
+            "id": pid,
+            "name": plan["settings"].get("name", ""),
+            "warnings": plan["warnings"],
+            "source": plan["source"],
+            "status": self.status(),
+            "preferred": bool(set_preferred),
+        }
 
 
-__all__ = ["AiPipeline", "HaPipelines", "INJECT_PIPELINES", "PipelineError"]
+__all__ = ["INJECT_PIPELINES", "AiPipeline", "HaPipelines", "PipelineError"]

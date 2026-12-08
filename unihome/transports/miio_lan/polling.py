@@ -27,6 +27,24 @@ _LOG = logging.getLogger(__name__)
 
 
 class AdaptivePoller:
+    """Adaptive per-device poller that skips devices with active push."""
+
+    __slots__ = (
+        "_forced",
+        "_interval",
+        "_keys",
+        "_last",
+        "_sem",
+        "_tasks",
+        "_wake",
+        "factor",
+        "max_interval",
+        "min_interval",
+        "push_sources",
+        "skipped",
+        "transport",
+    )
+
     def __init__(
         self,
         transport: Transport,

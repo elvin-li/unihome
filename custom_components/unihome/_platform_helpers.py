@@ -15,6 +15,7 @@ def make_platform_setup(
     factory: EntityFactory,
     *,
     esphome: bool = False,
+    post_setup: Callable[[Any, Any, Any], Coroutine[Any, Any, None]] | None = None,
 ) -> Callable[[Any, Any, Any], Coroutine[Any, Any, None]]:
     """Build the standard ``async_setup_entry`` coroutine function for *platform*."""
 
@@ -22,6 +23,21 @@ def make_platform_setup(
         await async_setup_platform_entities(
             hass, entry, async_add_entities, platform, factory, esphome=esphome
         )
+        if post_setup is not None:
+            await post_setup(hass, entry, async_add_entities)
+
+    return async_setup_entry
+
+
+def make_esphome_platform_setup(
+    platform: str,
+) -> Callable[[Any, Any, Any], Coroutine[Any, Any, None]]:
+    """Build ``async_setup_entry`` for ESPHome-only platforms such as ``update``."""
+
+    async def async_setup_entry(hass: Any, entry: Any, async_add_entities: Any) -> None:
+        from .bridges.esphome import async_setup_esphome_entities
+
+        await async_setup_esphome_entities(hass, entry, async_add_entities, platform)
 
     return async_setup_entry
 
@@ -35,7 +51,7 @@ def set_temperature_unit(entity: Any, base_cls: type[Any], unit: Any) -> None:
 
 
 def alias_legacy_temperature_props(entity_cls: type[Any], base_cls: type[Any]) -> None:
-    """Expose legacy temperature properties on HA releases without ``native_*``."""
+    """Alias ``*temperature`` properties to ``native_*`` when *base_cls* omits ``native_current_temperature``."""
     if not hasattr(base_cls, "native_current_temperature"):
         entity_cls.target_temperature = entity_cls.native_target_temperature  # type: ignore[attr-defined]
         entity_cls.current_temperature = entity_cls.native_current_temperature  # type: ignore[attr-defined]
@@ -163,6 +179,14 @@ def run_action_method(action_role: str) -> AsyncMethod:
     return _method
 
 
+def unsupported_error(entity: Any, action: str) -> Exception:
+    """Return a ``HomeAssistantError`` stating *entity* does not support *action*."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    target = getattr(entity, "entity_id", None) or getattr(entity, "did", "")
+    return HomeAssistantError(f"UniHome: {target} does not support {action}")
+
+
 def action_or_role_method(action_role: str, prop_role: str, value: Any) -> AsyncMethod:
     """Async entity method preferring *action_role* when present, else setting *prop_role*."""
 
@@ -172,9 +196,6 @@ def action_or_role_method(action_role: str, prop_role: str, value: Any) -> Async
         elif self.has(prop_role):
             await self.async_set_roles({prop_role: value})
         else:
-            from homeassistant.exceptions import HomeAssistantError
-
-            target = getattr(self, "entity_id", None) or getattr(self, "did", "")
-            raise HomeAssistantError(f"UniHome: {target} does not support {action_role}")
+            raise unsupported_error(self, action_role)
 
     return _method

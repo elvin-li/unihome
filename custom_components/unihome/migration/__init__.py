@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import inspect
-import json
 import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -209,7 +208,10 @@ def _runtime_hints(hass: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """Collect optional live UniHomeRuntime device & EntityDesc metadata."""
     dev_by_did: dict[str, Any] = {}
     ent_by_uid: dict[str, Any] = {}
-    entries = hass.config_entries.async_entries(TARGET_DOMAIN) if getattr(hass, "config_entries", None) else []
+    cfg_entries = getattr(hass, "config_entries", None)
+    entries = cfg_entries.async_entries(TARGET_DOMAIN) if cfg_entries else []
+    ents_map = getattr(cfg_entries, "entities", None)
+    ents_is_mapping = isinstance(ents_map, Mapping)
     for entry in entries:
         rt = getattr(entry, "runtime_data", None)
         if rt is not None and getattr(rt, "hub", None) is not None:
@@ -226,8 +228,7 @@ def _runtime_hints(hass: Any) -> tuple[dict[str, Any], dict[str, Any]]:
             for uid, ent in objs.items():
                 if uid:
                     ent_by_uid[str(uid)] = ent
-        ents_map = getattr(getattr(hass, "config_entries", None), "entities", None)
-        if isinstance(ents_map, Mapping):
+        if ents_is_mapping:
             for ent in ents_map.get(entry.entry_id, []):
                 uid = getattr(ent, "unique_id", None)
                 if uid:
@@ -244,14 +245,13 @@ def _snapshot_hass_state(
     from homeassistant.helpers import entity_registry as er
 
     active_sources = tuple(sources) if sources else SUPPORTED_SOURCES
-    active_set = set(active_sources)
     config_dir = _config_dir_of(hass)
 
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     area_reg = ar.async_get(hass)
 
-    buckets = SnapshotBuckets(frozenset(active_set))
+    buckets = SnapshotBuckets(frozenset(active_sources))
     if getattr(hass, "config_entries", None) is not None:
         for entry in hass.config_entries.async_entries():
             snap = ConfigEntrySnapshot(
@@ -270,15 +270,15 @@ def _snapshot_hass_state(
         cfg_ids = device_config_entry_ids(dev)
         extra_dids: list[str] = []
         extra_macs: list[str] = []
-        for dom, val in idents:
-            if dom == TARGET_DOMAIN and val in rt_devs:
-                info = rt_devs[val]
-                extra_dids.append(str(info.did))
-                if getattr(info, "mac", None):
-                    extra_macs.append(str(info.mac))
-                ble_mac = (getattr(info, "extra", None) or {}).get("ble_mac")
-                if ble_mac:
-                    extra_macs.append(str(ble_mac))
+        if rt_devs:
+            for dom, val in idents:
+                if dom == TARGET_DOMAIN and (info := rt_devs.get(val)) is not None:
+                    extra_dids.append(str(info.did))
+                    if getattr(info, "mac", None):
+                        extra_macs.append(str(info.mac))
+                    ble_mac = (getattr(info, "extra", None) or {}).get("ble_mac")
+                    if ble_mac:
+                        extra_macs.append(str(ble_mac))
         snap = DeviceSnapshot(
             id=str(dev.id),
             identifiers=idents,
@@ -309,12 +309,15 @@ def _snapshot_hass_state(
             if desc is not None:
                 siid = getattr(desc, "siid", None)
                 orig_dc = orig_dc or getattr(desc, "device_class", None)
-                for ref in (getattr(desc, "props", None) or {}).values():
-                    claimed_props.append((int(ref.siid), int(ref.piid)))
-                for ref in (getattr(desc, "actions", None) or {}).values():
-                    claimed_actions.append((int(ref.siid), int(ref.aiid)))
-                for ref in (getattr(desc, "events", None) or {}).values():
-                    claimed_events.append((int(ref.siid), int(ref.eiid)))
+                claimed_props.extend(
+                    (int(ref.siid), int(ref.piid)) for ref in (getattr(desc, "props", None) or {}).values()
+                )
+                claimed_actions.extend(
+                    (int(ref.siid), int(ref.aiid)) for ref in (getattr(desc, "actions", None) or {}).values()
+                )
+                claimed_events.extend(
+                    (int(ref.siid), int(ref.eiid)) for ref in (getattr(desc, "events", None) or {}).values()
+                )
 
         ent_reg_id = getattr(ent, "id", None)
         snap = EntitySnapshot(
@@ -333,7 +336,7 @@ def _snapshot_hass_state(
             aliases=sorted(str(x) for x in (getattr(ent, "aliases", None) or ())),
             disabled_by=_enum_str(getattr(ent, "disabled_by", None)),
             hidden_by=_enum_str(getattr(ent, "hidden_by", None)),
-            options=json.loads(json.dumps(_plain_json(getattr(ent, "options", None) or {}))),
+            options=_plain_json(getattr(ent, "options", None) or {}),
             device_class=dc,
             original_device_class=orig_dc,
             entity_category=_enum_str(getattr(ent, "entity_category", None)),

@@ -8,8 +8,9 @@ Properties (service id, property id)::
 
     2 environment : 1 temperature C, 2 humidity %, 3 illuminance lx,
                     4 soil_moisture %, 5 conductivity uS/cm, 6 formaldehyde mg/m3,
-                    7 body_temperature C, 8 co2 ppm
-    3 battery     : 1 battery %
+                    7 body_temperature C, 8 co2 ppm, 9 pressure hPa,
+                    10 pm25 ug/m3, 11 pm10 ug/m3
+    3 battery     : 1 battery %, 2 voltage V
     4 state       : 1 door_open, 2 motion, 3 moisture_leak, 4 smoke, 5 gas,
                     6 bright, 7 locked, 8 switch, 9 armed, 11 sleep,
                     12 occupancy_close_range, 13 door_left_open,
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import math
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -45,7 +47,11 @@ PROPS: dict[str, tuple[int, int]] = {
     "formaldehyde": (2, 6),
     "body_temperature": (2, 7),
     "co2": (2, 8),
+    "pressure": (2, 9),
+    "pm25": (2, 10),
+    "pm10": (2, 11),
     "battery": (3, 1),
+    "voltage": (3, 2),
     "door_open": (4, 1),
     "motion": (4, 2),
     "moisture_leak": (4, 3),
@@ -121,18 +127,6 @@ _EVENT_ARG_ORDER: dict[str, tuple[str, ...]] = {
 }
 
 
-def _f32(data: bytes) -> float:
-    return _F32_LE.unpack_from(data, 0)[0]
-
-
-def _prop(key: str, value: Any) -> Reading:
-    return Reading(key, value, "prop")
-
-
-def _event(key: str, **args: Any) -> Reading:
-    return Reading(key, args, "event")
-
-
 def _key_id(raw: bytes) -> str:
     v = int.from_bytes(raw, "little")
     if v == 0:
@@ -144,205 +138,413 @@ def _key_id(raw: bytes) -> str:
     return str(v)
 
 
-def decode_object(eid: int, d: bytes) -> list[Reading]:
-    """Decode one MiBeacon object. Unknown ids and malformed lengths return ``[]``."""
-    n = len(d)
-    out: list[Reading] = []
-    if eid == 0x1004 and n == 2:
-        out.append(_prop("temperature", round(_I16_LE.unpack_from(d, 0)[0] / 10.0, 1)))
-    elif eid == 0x1006 and n == 2:
-        out.append(_prop("humidity", round(_U16_LE.unpack_from(d, 0)[0] / 10.0, 1)))
-    elif eid == 0x100D and n == 4:
-        t, h = _TH_LE.unpack_from(d, 0)
-        out.append(_prop("temperature", round(t / 10.0, 1)))
-        out.append(_prop("humidity", round(h / 10.0, 1)))
-    elif eid in (0x4801, 0x4C01) and n >= 4:
-        v = _f32(d)
-        if math.isfinite(v):
-            v = round(v, 1)
-            if -60.0 <= v <= 125.0:
-                out.append(_prop("temperature", v))
-    elif eid in (0x4802, 0x4C02) and n in (1, 4):
-        v = float(d[0]) if n == 1 else _f32(d)
-        if math.isfinite(v):
-            v = round(v, 1) if n == 4 else v
-            if 0.0 <= v <= 100.0:
-                out.append(_prop("humidity", v))
-    elif eid in (0x4808, 0x4C08) and n >= 4:
-        v = _f32(d)
-        if math.isfinite(v):
-            v = round(v, 1)
-            if 0.0 <= v <= 100.0:
-                out.append(_prop("humidity", v))
-    elif eid == 0x1005 and n >= 2:  # power on/off + temperature
-        out.append(_prop("switch", bool(d[0])))
-        out.append(_prop("temperature", float(d[1])))
-    elif eid == 0x1007 and n == 3:
-        out.append(_prop("illuminance", int.from_bytes(d, "little")))
-    elif eid in (0x4805, 0x4807) and n >= 4:
-        v = _f32(d)
+_BOOL_KEYS: dict[int, str] = {
+    0x1012: "switch",
+    0x1014: "moisture_leak",
+    0x4A12: "moisture_leak",
+    0x4806: "moisture_leak",
+    0x487B: "moisture_leak",
+    0x1015: "smoke",
+    0x1016: "gas",
+    0x1018: "bright",
+    0x483C: "motion",
+    0x5412: "occupancy_close_range",
+    0x5413: "occupancy_close_range",
+    0x4A01: "motion",
+}
+
+_FLOAT_SPECS: dict[int, tuple[str, float, float]] = {
+    0x4801: ("temperature", -60.0, 125.0),
+    0x4C01: ("temperature", -60.0, 125.0),
+    0x4808: ("humidity", 0.0, 100.0),
+    0x4C08: ("humidity", 0.0, 100.0),
+    0x4805: ("illuminance", 0.0, 200000.0),
+    0x4807: ("illuminance", 0.0, 200000.0),
+}
+
+_BTN_PRESS_NIBBLE: dict[int, str] = {0xC: "single", 0xD: "double", 0xE: "long"}
+
+
+def _dec_temp_x10(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("temperature", round(_I16_LE.unpack_from(d, 0)[0] / 10.0, 1), "prop")] if n == 2 else []
+
+
+def _dec_humi_x10(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("humidity", round(_U16_LE.unpack_from(d, 0)[0] / 10.0, 1), "prop")] if n == 2 else []
+
+
+def _dec_temp_humi(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n != 4:
+        return []
+    t, h = _TH_LE.unpack_from(d, 0)
+    return [
+        Reading("temperature", round(t / 10.0, 1), "prop"),
+        Reading("humidity", round(h / 10.0, 1), "prop"),
+    ]
+
+
+def _dec_float_range(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 4:
+        return []
+    v = _F32_LE.unpack_from(d, 0)[0]
+    if not math.isfinite(v):
+        return []
+    v = round(v, 1)
+    key, lo, hi = _FLOAT_SPECS[eid]
+    return [Reading(key, v, "prop")] if lo <= v <= hi else []
+
+
+def _dec_humi_flex(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n not in (1, 4):
+        return []
+    v = float(d[0]) if n == 1 else _F32_LE.unpack_from(d, 0)[0]
+    if not math.isfinite(v):
+        return []
+    if n == 4:
+        v = round(v, 1)
+    return [Reading("humidity", v, "prop")] if 0.0 <= v <= 100.0 else []
+
+
+def _dec_switch_temp(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 2:
+        return []
+    return [
+        Reading("switch", bool(d[0]), "prop"),
+        Reading("temperature", float(d[1]), "prop"),
+    ]
+
+
+def _dec_lux_24(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("illuminance", d[0] | (d[1] << 8) | (d[2] << 16), "prop")] if n == 3 else []
+
+
+def _dec_soil(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("soil_moisture", d[0], "prop")] if n == 1 else []
+
+
+def _dec_conductivity(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("conductivity", _U16_LE.unpack_from(d, 0)[0], "prop")] if n == 2 else []
+
+
+def _dec_battery(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("battery", min(100, d[0]), "prop")] if n >= 1 else []
+
+
+def _dec_body_temp(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("body_temperature", round(_I16_LE.unpack_from(d, 0)[0] / 100.0, 2), "prop")] if n == 2 else []
+
+
+def _dec_formaldehyde(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("formaldehyde", round(_U16_LE.unpack_from(d, 0)[0] / 100.0, 2), "prop")] if n == 2 else []
+
+
+def _dec_consumable(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("consumable", min(100, d[0]), "prop")] if n >= 1 else []
+
+
+def _dec_bool(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading(_BOOL_KEYS[eid], d[0] != 0, "prop")] if n >= 1 else []
+
+
+def _dec_no_motion_u32(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n != 4:
+        return []
+    idle = _U32_LE.unpack_from(d, 0)[0]
+    if idle > 0:
+        return [Reading("no_motion_seconds", idle, "prop"), Reading("motion", False, "prop")]
+    return [Reading("no_motion_seconds", idle, "prop")]
+
+
+def _dec_door_1019(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 1:
+        return []
+    code = d[0]
+    if code == 0:
+        return [Reading("door_open", True, "prop")]
+    if code == 1:
+        return [Reading("door_open", False, "prop"), Reading("door_left_open", False, "prop")]
+    if code == 2:
+        return [Reading("door_open", True, "prop"), Reading("door_left_open", True, "prop")]
+    return []
+
+
+def _dec_door_4804(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 1:
+        return []
+    code = d[0]
+    if code == 1:
+        return [Reading("door_open", True, "prop")]
+    if code == 2:
+        return [
+            Reading("door_open", False, "prop"),
+            Reading("door_left_open", False, "prop"),
+            Reading("tamper", False, "prop"),
+        ]
+    return []
+
+
+def _dec_door_480c(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 1:
+        return []
+    if d[0] == 0:
+        return [Reading("door_open", True, "prop")]
+    if d[0] == 1:
+        return [Reading("door_open", False, "prop")]
+    return []
+
+
+def _dec_door_4a0f(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("door_open", True, "prop"), Reading("tamper", True, "prop")] if n >= 1 and d[0] == 1 else []
+
+
+def _dec_door_4a1a(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("door_open", True, "prop"), Reading("door_left_open", True, "prop")] if n >= 1 and d[0] == 1 else []
+
+
+def _dec_radar_484e(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 1:
+        return []
+    mask = d[0]
+    out = [Reading("motion", mask > 0, "prop"), Reading("occupancy_zones_mask", mask, "prop")]
+    if mask > 0:
+        low_bit = (mask & -mask).bit_length() - 1
+        dist_m = round((low_bit + 1) * 0.75, 2)
+        if math.isfinite(dist_m) and 0.0 < dist_m <= 10.0:
+            out.append(Reading("occupancy_distance_m", dist_m, "prop"))
+    return out
+
+
+def _dec_co2(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 2:
+        return []
+    co2 = _U16_LE.unpack_from(d, 0)[0]
+    return [Reading("co2", co2, "prop")] if 200 <= co2 <= 10000 else []
+
+
+def _dec_door_100f(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("door_open", d[0] == 0, "prop")] if n == 1 and d[0] in (0, 1) else []
+
+
+def _dec_motion_on(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("motion", True, "prop")]
+
+
+def _dec_motion_light(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n != 3:
+        return []
+    return [
+        Reading("motion", True, "prop"),
+        Reading("light_raw", d[0] | (d[1] << 8) | (d[2] << 16), "prop"),
+    ]
+
+
+def _dec_motion_lux_4a08(eid: int, d: bytes, n: int) -> list[Reading]:
+    out = [Reading("motion", True, "prop")]
+    if n == 4:
+        v = _F32_LE.unpack_from(d, 0)[0]
         if math.isfinite(v):
             v = round(v, 1)
             if 0.0 <= v <= 200000.0:
-                out.append(_prop("illuminance", v))
-    elif eid == 0x1008 and n == 1:
-        out.append(_prop("soil_moisture", d[0]))
-    elif eid == 0x1009 and n == 2:
-        out.append(_prop("conductivity", _U16_LE.unpack_from(d, 0)[0]))
-    elif eid in (0x100A, 0x4803, 0x4C03, 0x5003) and n >= 1:
-        out.append(_prop("battery", min(100, d[0])))
-    elif eid == 0x000A and n == 2:
-        out.append(_prop("body_temperature", round(_I16_LE.unpack_from(d, 0)[0] / 100.0, 2)))
-    elif eid == 0x1010 and n == 2:
-        out.append(_prop("formaldehyde", round(_U16_LE.unpack_from(d, 0)[0] / 100.0, 2)))
-    elif eid == 0x1012 and n >= 1:
-        out.append(_prop("switch", bool(d[0])))
-    elif eid == 0x1013 and n >= 1:
-        out.append(_prop("consumable", min(100, d[0])))
-    elif eid in (0x1014, 0x4A12, 0x4806, 0x487B) and n >= 1:
-        out.append(_prop("moisture_leak", d[0] != 0))
-    elif eid == 0x1015 and n >= 1:
-        out.append(_prop("smoke", d[0] != 0))
-    elif eid == 0x1016 and n >= 1:
-        out.append(_prop("gas", d[0] != 0))
-    elif eid == 0x1017 and n == 4:
-        idle = _U32_LE.unpack_from(d, 0)[0]
-        out.append(_prop("no_motion_seconds", idle))
-        if idle > 0:
-            out.append(_prop("motion", False))
-    elif eid == 0x1018 and n >= 1:
-        out.append(_prop("bright", d[0] != 0))
-    elif eid == 0x1019 and n >= 1:
-        # 0 open, 1 closed, 2 open too long, >2 reset/unknown (ignored)
-        if d[0] == 0:
-            out.append(_prop("door_open", True))
-        elif d[0] == 1:
-            out.append(_prop("door_open", False))
-            out.append(_prop("door_left_open", False))
-        elif d[0] == 2:
-            out.append(_prop("door_open", True))
-            out.append(_prop("door_left_open", True))
-    elif eid == 0x4804 and n >= 1:
-        if d[0] == 1:
-            out.append(_prop("door_open", True))
-        elif d[0] == 2:
-            out.append(_prop("door_open", False))
-            out.append(_prop("door_left_open", False))
-            out.append(_prop("tamper", False))
-    elif eid == 0x480C and n >= 1:
-        if d[0] == 0:
-            out.append(_prop("door_open", True))
-        elif d[0] == 1:
-            out.append(_prop("door_open", False))
-    elif eid == 0x4A0F and n >= 1 and d[0] == 1:
-        out.append(_prop("door_open", True))
-        out.append(_prop("tamper", True))
-    elif eid == 0x4A1A and n >= 1 and d[0] == 1:
-        out.append(_prop("door_open", True))
-        out.append(_prop("door_left_open", True))
-    elif eid == 0x484E and n >= 1:
-        mask = d[0]
-        out.append(_prop("motion", mask > 0))
-        out.append(_prop("occupancy_zones_mask", mask))
-        if mask > 0:
-            low_bit = (mask & -mask).bit_length() - 1
-            dist_m = round((low_bit + 1) * 0.75, 2)
-            if math.isfinite(dist_m) and 0.0 < dist_m <= 10.0:
-                out.append(_prop("occupancy_distance_m", dist_m))
-    elif eid == 0x483C and n >= 1:
-        out.append(_prop("motion", d[0] > 0))
-    elif eid in (0x5412, 0x5413) and n >= 1:
-        out.append(_prop("occupancy_close_range", d[0] > 0))
-    elif eid == 0x4C1D and n >= 2:
-        co2 = _U16_LE.unpack_from(d, 0)[0]
-        if 200 <= co2 <= 10000:
-            out.append(_prop("co2", co2))
-    elif eid == 0x100F and n == 1 and d[0] in (0, 1):
-        out.append(_prop("door_open", d[0] == 0))
-    elif eid == 0x0003:
-        out.append(_prop("motion", True))
-    elif eid == 0x000F and n == 3:
-        out.append(_prop("motion", True))
-        out.append(_prop("light_raw", int.from_bytes(d, "little")))
-    elif eid == 0x4A01 and n >= 1:
-        out.append(_prop("motion", d[0] != 0))
-    elif eid == 0x4A08:
-        out.append(_prop("motion", True))
-        if n == 4:
-            v = _f32(d)
-            if math.isfinite(v):
-                v = round(v, 1)
-                if 0.0 <= v <= 200000.0:
-                    out.append(_prop("illuminance", v))
-        elif n in (2, 3):
-            out.append(_prop("illuminance", int.from_bytes(d, "little")))
-    elif eid == 0x4818 and n >= 2:
-        idle = _U16_LE.unpack_from(d, 0)[0] if n < 4 else _U32_LE.unpack_from(d, 0)[0]
-        out.append(_prop("no_motion_seconds", idle))
-        out.append(_prop("motion", idle == 0))
-    elif eid == 0x4E16 and (n == 0 or d[0] != 0):
-        out.append(_prop("motion", True))
-    elif eid == 0x4E17 and (n == 0 or d[0] != 0):
-        out.append(_prop("motion", False))
-    elif eid == 0x0007 and n >= 1:
-        code = d[0]
-        if code == 0:
-            out.append(_prop("door_open", True))
-            out.append(_prop("knock", False))
-            out.append(_prop("door_stuck", False))
-        elif code == 1:
-            out.append(_prop("door_open", False))
-            out.append(_prop("door_left_open", False))
-            out.append(_prop("door_stuck", False))
-        elif code == 2:
-            out.append(_prop("door_open", True))
-            out.append(_prop("door_left_open", True))
-        elif code == 3:
-            out.append(_prop("door_open", False))
-            out.append(_prop("knock", True))
-            out.append(_event("door_alert", kind=DOOR_ALERTS[3]))
-        elif code == 4:
-            out.append(_prop("door_open", True))
-            out.append(_prop("tamper", True))
-            out.append(_event("door_alert", kind=DOOR_ALERTS[4]))
-        elif code == 5:
-            out.append(_prop("door_open", False))
-            out.append(_prop("door_stuck", True))
-            out.append(_event("door_alert", kind=DOOR_ALERTS[5]))
-    elif eid == 0x0008 and n >= 1:
-        out.append(_prop("armed", bool(d[0] ^ 1)))
-    elif eid == 0x100E and n == 1:
-        out.append(_prop("locked", bool(d[0] & 0x01)))
-    elif eid == 0x000B and n >= 9:
-        action, method = d[0] & 0x0F, d[0] >> 4
-        if action in LOCK_ACTIONS:
-            act_name = LOCK_ACTIONS[action]
-            method_name = LOCK_METHODS.get(method, f"method_{method}")
-            out.append(_event(
-                "lock", action=act_name, method=method_name,
-                key_id=_key_id(d[1:5]), device_time=_U32_LE.unpack_from(d, 5)[0],
-            ))
-            if action in (0, 4):
-                out.append(_prop("locked", False))
-            elif action in (1, 2, 5, 6, 7, 8):
-                out.append(_prop("locked", True))
-    elif eid == 0x0006 and n == 5:
-        res = FINGERPRINT_RESULTS.get(d[4])
-        if res is not None:
-            out.append(_event("fingerprint", key_id=_key_id(d[0:4]), result=res))
-    elif eid == 0x1001 and n == 3:
-        out.append(_event(
-            "button", button=d[0], value=d[1], press=BUTTON_PRESS.get(d[2], f"type_{d[2]}"),
-        ))
-    elif eid in (0x4E01, 0x4E02):
-        out.append(_event("button", button=d[0] if n else 0, value=0,
-                          press="single" if eid == 0x4E01 else "double"))
-    elif eid in (0x0010, 0x3003) and n >= 2:
-        out.append(_event("action", action="start" if d[0] == 0 else "finish"))
-    elif eid in (0x4E0C, 0x4E0D, 0x4E0E, 0x4A0C, 0x4A0D, 0x4A0E, 0x560C, 0x560D, 0x560E):
-        press = {0xC: "single", 0xD: "double", 0xE: "long"}[eid & 0xF]
-        out.append(_event("button", button=d[0] if n else 0, value=0, press=press))
+                out.append(Reading("illuminance", v, "prop"))
+    elif n in (2, 3):
+        out.append(Reading("illuminance", int.from_bytes(d, "little"), "prop"))
     return out
+
+
+def _dec_no_motion_4818(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 2:
+        return []
+    idle = _U16_LE.unpack_from(d, 0)[0] if n < 4 else _U32_LE.unpack_from(d, 0)[0]
+    return [Reading("no_motion_seconds", idle, "prop"), Reading("motion", idle == 0, "prop")]
+
+
+def _dec_motion_4e16(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("motion", True, "prop")] if n == 0 or d[0] != 0 else []
+
+
+def _dec_motion_4e17(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("motion", False, "prop")] if n == 0 or d[0] != 0 else []
+
+
+def _dec_door_0007(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 1:
+        return []
+    code = d[0]
+    if code == 0:
+        return [
+            Reading("door_open", True, "prop"),
+            Reading("knock", False, "prop"),
+            Reading("door_stuck", False, "prop"),
+        ]
+    if code == 1:
+        return [
+            Reading("door_open", False, "prop"),
+            Reading("door_left_open", False, "prop"),
+            Reading("door_stuck", False, "prop"),
+        ]
+    if code == 2:
+        return [Reading("door_open", True, "prop"), Reading("door_left_open", True, "prop")]
+    if code == 3:
+        return [
+            Reading("door_open", False, "prop"),
+            Reading("knock", True, "prop"),
+            Reading("door_alert", {"kind": DOOR_ALERTS[3]}, "event"),
+        ]
+    if code == 4:
+        return [
+            Reading("door_open", True, "prop"),
+            Reading("tamper", True, "prop"),
+            Reading("door_alert", {"kind": DOOR_ALERTS[4]}, "event"),
+        ]
+    if code == 5:
+        return [
+            Reading("door_open", False, "prop"),
+            Reading("door_stuck", True, "prop"),
+            Reading("door_alert", {"kind": DOOR_ALERTS[5]}, "event"),
+        ]
+    return []
+
+
+def _dec_armed(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("armed", bool(d[0] ^ 1), "prop")] if n >= 1 else []
+
+
+def _dec_locked(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("locked", bool(d[0] & 0x01), "prop")] if n == 1 else []
+
+
+def _dec_lock(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n < 9:
+        return []
+    action, method = d[0] & 0x0F, d[0] >> 4
+    act_name = LOCK_ACTIONS.get(action)
+    if act_name is None:
+        return []
+    method_name = LOCK_METHODS.get(method, f"method_{method}")
+    out = [
+        Reading(
+            "lock",
+            {
+                "action": act_name,
+                "method": method_name,
+                "key_id": _key_id(d[1:5]),
+                "device_time": _U32_LE.unpack_from(d, 5)[0],
+            },
+            "event",
+        )
+    ]
+    if action in (0, 4):
+        out.append(Reading("locked", False, "prop"))
+    elif action in (1, 2, 5, 6, 7, 8):
+        out.append(Reading("locked", True, "prop"))
+    return out
+
+
+def _dec_fingerprint(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n != 5:
+        return []
+    res = FINGERPRINT_RESULTS.get(d[4])
+    if res is None:
+        return []
+    return [Reading("fingerprint", {"key_id": _key_id(d[0:4]), "result": res}, "event")]
+
+
+def _dec_button_1001(eid: int, d: bytes, n: int) -> list[Reading]:
+    if n != 3:
+        return []
+    return [
+        Reading(
+            "button",
+            {"button": d[0], "value": d[1], "press": BUTTON_PRESS.get(d[2], f"type_{d[2]}")},
+            "event",
+        )
+    ]
+
+
+def _dec_button_pair(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [
+        Reading(
+            "button",
+            {"button": d[0] if n else 0, "value": 0, "press": "single" if eid == 0x4E01 else "double"},
+            "event",
+        )
+    ]
+
+
+def _dec_action(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [Reading("action", {"action": "start" if d[0] == 0 else "finish"}, "event")] if n >= 2 else []
+
+
+def _dec_button_nibble(eid: int, d: bytes, n: int) -> list[Reading]:
+    return [
+        Reading(
+            "button",
+            {"button": d[0] if n else 0, "value": 0, "press": _BTN_PRESS_NIBBLE[eid & 0xF]},
+            "event",
+        )
+    ]
+
+
+_DECODERS: dict[int, Callable[[int, bytes, int], list[Reading]]] = {
+    0x0003: _dec_motion_on,
+    0x0006: _dec_fingerprint,
+    0x0007: _dec_door_0007,
+    0x0008: _dec_armed,
+    0x000A: _dec_body_temp,
+    0x000B: _dec_lock,
+    0x000F: _dec_motion_light,
+    0x0010: _dec_action,
+    0x1001: _dec_button_1001,
+    0x1004: _dec_temp_x10,
+    0x1005: _dec_switch_temp,
+    0x1006: _dec_humi_x10,
+    0x1007: _dec_lux_24,
+    0x1008: _dec_soil,
+    0x1009: _dec_conductivity,
+    0x100A: _dec_battery,
+    0x100D: _dec_temp_humi,
+    0x100E: _dec_locked,
+    0x100F: _dec_door_100f,
+    0x1010: _dec_formaldehyde,
+    0x1013: _dec_consumable,
+    0x1017: _dec_no_motion_u32,
+    0x1019: _dec_door_1019,
+    0x3003: _dec_action,
+    0x4802: _dec_humi_flex,
+    0x4803: _dec_battery,
+    0x4804: _dec_door_4804,
+    0x480C: _dec_door_480c,
+    0x4818: _dec_no_motion_4818,
+    0x484E: _dec_radar_484e,
+    0x4A08: _dec_motion_lux_4a08,
+    0x4A0C: _dec_button_nibble,
+    0x4A0D: _dec_button_nibble,
+    0x4A0E: _dec_button_nibble,
+    0x4A0F: _dec_door_4a0f,
+    0x4A1A: _dec_door_4a1a,
+    0x4C02: _dec_humi_flex,
+    0x4C03: _dec_battery,
+    0x4C1D: _dec_co2,
+    0x4E01: _dec_button_pair,
+    0x4E02: _dec_button_pair,
+    0x4E0C: _dec_button_nibble,
+    0x4E0D: _dec_button_nibble,
+    0x4E0E: _dec_button_nibble,
+    0x4E16: _dec_motion_4e16,
+    0x4E17: _dec_motion_4e17,
+    0x5003: _dec_battery,
+    0x560C: _dec_button_nibble,
+    0x560D: _dec_button_nibble,
+    0x560E: _dec_button_nibble,
+    **dict.fromkeys(_BOOL_KEYS, _dec_bool),
+    **dict.fromkeys(_FLOAT_SPECS, _dec_float_range),
+}
+
+
+def decode_object(eid: int, d: bytes) -> list[Reading]:
+    """Decode one MiBeacon object. Unknown ids and malformed lengths return ``[]``."""
+    fn = _DECODERS.get(eid)
+    return fn(eid, d, len(d)) if fn is not None else []
 
 
 def event_args(args: dict[str, Any], key: str) -> list[dict[str, Any]]:

@@ -92,7 +92,7 @@ def _series(rows: list[dict[str, Any]], states: list[float], *, statistic_id: st
         "unit_of_measurement": unit,
         "stats": [
             {"start": f'{r["date"]}T00:00:00{tz_suffix}', "state": s_state, "sum": s}
-            for r, s_state, s in zip(rows, states, sums)
+            for r, s_state, s in zip(rows, states, sums, strict=True)
         ],
     }
 

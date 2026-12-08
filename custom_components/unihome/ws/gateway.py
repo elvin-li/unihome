@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from .._util import update_entry_options
 from ..const import DOMAIN, ROOT_CONFIRM_WORD, fast_copy
 from .common import (
+    _answer,
     _fail,
     _is_valid_port,
     _need_rt as _need_rt,
@@ -27,13 +28,11 @@ from .common import (
     vol.Optional("model"): str,
 }, pass_rt=True)
 async def ws_root_detect(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
-    try:
-        connection.send_result(
-            msg["id"],
-            await rt.wizard.detect(msg.get("host"), msg.get("model"), probe_mqtt=True),
-        )
-    except Exception as e:
-        _fail(connection, msg, e)
+    await _answer(
+        connection,
+        msg,
+        lambda: rt.wizard.detect(msg.get("host"), msg.get("model"), probe_mqtt=True),
+    )
 
 
 @make_ws_cmd("unihome/root_attach", {
@@ -57,10 +56,11 @@ async def ws_root_attach(hass: HomeAssistant, connection: Any, msg: dict, rt: An
     vol.Optional("profile"): object,
 }, pass_rt=True)
 async def ws_root_plan(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
-    try:
-        connection.send_result(msg["id"], await rt.wizard.plan(msg.get("host"), msg.get("profile")))
-    except Exception as e:
-        _fail(connection, msg, e)
+    await _answer(
+        connection,
+        msg,
+        lambda: rt.wizard.plan(msg.get("host"), msg.get("profile")),
+    )
 
 
 @make_ws_cmd("unihome/root_execute", {
@@ -93,7 +93,9 @@ async def ws_root_execute(hass: HomeAssistant, connection: Any, msg: dict, rt: A
 
 
 @make_ws_cmd("unihome/gateway_control", {
-    vol.Required("action"): vol.In(("pair", "pair_stop", "force_pair", "parent_scan", "remove", "reboot")),
+    vol.Required("action"): vol.In((
+        "pair", "pair_stop", "force_pair", "parent_scan", "remove", "reboot"
+    )),
     vol.Optional("gateway"): str,
     vol.Optional("device"): str,
     vol.Optional("seconds"): int,
@@ -165,10 +167,15 @@ async def ws_central_ssh_probe(hass: HomeAssistant, connection: Any, msg: dict, 
     pwd = str(msg.get("password") or "")
     if (not pwd or pwd == MASK) and host and host == str(stored.get("host") or ""):
         pwd = str(stored.get("password") or "")
-    raw_lan = msg["lan_port"] if "lan_port" in msg and msg["lan_port"] is not None else stored.get("lan_port", 18889)
+    raw_lan = (
+        msg["lan_port"]
+        if "lan_port" in msg and msg["lan_port"] is not None
+        else stored.get("lan_port", 18889)
+    )
     try:
         port = _strict_port(msg.get("port"), 22)
         lan_port = _strict_port(raw_lan, 18889)
+        cfg_dir = getattr(getattr(hass, "config", None), "config_dir", None)
         cfg = CentralSshConfig(
             enabled=True,
             host=host,
@@ -177,17 +184,15 @@ async def ws_central_ssh_probe(hass: HomeAssistant, connection: Any, msg: dict, 
             user=str(msg.get("user") or "root"),
             key_path=str(msg.get("key_path") or ""),
             password=pwd,
-            known_hosts=central_ssh_known_hosts(getattr(getattr(hass, "config", None), "config_dir", None)),
+            known_hosts=central_ssh_known_hosts(cfg_dir),
         ).validated()
     except ValueError as e:
         connection.send_error(msg["id"], "invalid_settings", str(e))
         return
-    try:
-        res = await probe_central_ssh(cfg)
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    connection.send_result(msg["id"], res.to_dict())
+    async def _probe() -> dict[str, Any]:
+        return (await probe_central_ssh(cfg)).to_dict()
+
+    await _answer(connection, msg, _probe)
 
 
 @make_ws_cmd("unihome/central_ssh_save", {
@@ -208,7 +213,11 @@ def ws_central_ssh_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
     from unihome.transports.central_mips.ssh_bridge import CentralSshConfig
 
     stored = rt.option("central_ssh") or {}
-    pwd = _resolve_masked_secret(msg.get("password"), stored.get("password"), keep=bool(msg.get("keep_password")))
+    pwd = _resolve_masked_secret(
+        msg.get("password"),
+        stored.get("password"),
+        keep=bool(msg.get("keep_password")),
+    )
     try:
         port = _strict_port(msg.get("port"), 22)
         remote_port = _strict_port(msg.get("remote_port"), 0, allow_zero=True)
@@ -241,7 +250,9 @@ def ws_central_ssh_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "plaintext": cfg.plaintext,
     }
     update_entry_options(hass, rt.entry, central_ssh=saved)
-    connection.send_result(msg["id"], {"central_ssh": rt.central_ssh_payload({"central_ssh": saved})})
+    connection.send_result(
+        msg["id"], {"central_ssh": rt.central_ssh_payload({"central_ssh": saved})}
+    )
 
 
 @make_ws_cmd("unihome/central_ssh_clear", pass_rt=True)
@@ -251,10 +262,14 @@ def ws_central_ssh_clear(hass: HomeAssistant, connection: Any, msg: dict, rt: An
 
     blank = fast_copy(DEFAULT_OPTIONS["central_ssh"])
     update_entry_options(hass, rt.entry, central_ssh=blank)
-    connection.send_result(msg["id"], {"ok": True, "central_ssh": rt.central_ssh_payload({"central_ssh": blank})})
+    connection.send_result(
+        msg["id"], {"ok": True, "central_ssh": rt.central_ssh_payload({"central_ssh": blank})}
+    )
 
 
-async def _tcp_port_open(host: str, port: int, timeout: float = 0.8, hass: HomeAssistant | None = None) -> bool:
+async def _tcp_port_open(
+    host: str, port: int, timeout: float = 0.8, hass: HomeAssistant | None = None
+) -> bool:
     """Return True when a TCP handshake succeeds within ``timeout`` seconds."""
     if hass is not None:
         probe_fn = (hass.data.get(DOMAIN) or {}).get("probe")
@@ -294,7 +309,11 @@ async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict, 
         if await _tcp_port_open(host, alt, 0.8, hass):
             port = alt
     name = str(msg.get("name") or host).strip()[:80]
-    hosts = [dict(h) for h in (rt.option("central_hosts") or []) if isinstance(h, dict) and h.get("host") != host]
+    hosts = [
+        dict(h)
+        for h in (rt.option("central_hosts") or [])
+        if isinstance(h, dict) and h.get("host") != host
+    ]
     hosts.append({"host": host, "port": port, "name": name, "manual": True})
     before_tasks = set(getattr(hass, "_tasks", ()))
     try:
@@ -316,7 +335,11 @@ def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict, rt: A
     """Remove saved central hub host entries and optionally clear stored TLS pins for re-trust."""
     target = str(msg.get("host") or "").strip()
     if target:
-        hosts = [dict(h) for h in (rt.option("central_hosts") or []) if isinstance(h, dict) and h.get("host") != target]
+        hosts = [
+            dict(h)
+            for h in (rt.option("central_hosts") or [])
+            if isinstance(h, dict) and h.get("host") != target
+        ]
     else:
         hosts = []
     next_opts: dict[str, Any] = {**rt.entry.options, "central_hosts": hosts}
@@ -357,4 +380,6 @@ def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict, rt: A
                     else:
                         cp.retrust(None)
     hass.config_entries.async_update_entry(rt.entry, options=next_opts)
-    connection.send_result(msg["id"], {"ok": True, "central_hosts": hosts, "retrust_cleared": retrust_cleared})
+    connection.send_result(
+        msg["id"], {"ok": True, "central_hosts": hosts, "retrust_cleared": retrust_cleared}
+    )

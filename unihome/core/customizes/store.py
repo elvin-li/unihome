@@ -271,19 +271,22 @@ _LAYERED: tuple[Customizes, int, Customizes] | None = None   # (base, generation
 
 def set_user_customizes(user: Mapping[str, Mapping[str, Any]] | None) -> dict[str, dict[str, Any]]:
     """Store user model/entity customization overrides in process memory."""
-    global _USER_GEN
-    _USER_OVERRIDES.clear()
-    _USER_GEN += 1
-    if isinstance(user, Mapping):
-        for k, v in user.items():
-            if isinstance(v, Mapping):
-                _USER_OVERRIDES[str(k)] = dict(v)
-    return get_user_customizes()
+    global _USER_GEN, _LAYERED
+    with _SHIPPED_LOCK:
+        _USER_OVERRIDES.clear()
+        _USER_GEN += 1
+        _LAYERED = None
+        if isinstance(user, Mapping):
+            for k, v in user.items():
+                if isinstance(v, Mapping):
+                    _USER_OVERRIDES[str(k)] = dict(v)
+        return {k: dict(v) for k, v in _USER_OVERRIDES.items()}
 
 
 def get_user_customizes() -> dict[str, dict[str, Any]]:
     """Return a shallow copy of current user customization overrides."""
-    return {k: dict(v) for k, v in _USER_OVERRIDES.items()}
+    with _SHIPPED_LOCK:
+        return {k: dict(v) for k, v in _USER_OVERRIDES.items()}
 
 
 def shipped_summary() -> dict[str, Any]:
@@ -333,16 +336,16 @@ def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Cust
     base = _shipped()
     if user is not None:
         return base.with_user(user) if user else base
-    if not _USER_OVERRIDES:
-        return base
-    # the stored user data only changes through set_user_customizes, so one layered object is
-    # shared until then (its lookup and plan caches live on it)
-    got = _LAYERED
-    if got is not None and got[0] is base and got[1] == _USER_GEN:
-        return got[2]
-    layered = base.with_user(_USER_OVERRIDES)
-    _LAYERED = (base, _USER_GEN, layered)
-    return layered
+    with _SHIPPED_LOCK:
+        if not _USER_OVERRIDES:
+            return base
+        # Shared until set_user_customizes changes the stored user overrides.
+        got = _LAYERED
+        if got is not None and got[0] is base and got[1] == _USER_GEN:
+            return got[2]
+        layered = base.with_user(_USER_OVERRIDES)
+        _LAYERED = (base, _USER_GEN, layered)
+        return layered
 
 
 def clear_shipped_cache() -> None:

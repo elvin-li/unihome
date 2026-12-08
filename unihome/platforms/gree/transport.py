@@ -4,17 +4,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import PropValue, TransportKind
-from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
+from unihome.platforms._lan_common import (
+    BaseLanPlatformTransport,
+    ManagedLanDevice,
+    norm_mac_compact,
+)
 from unihome.transports.base import TransportError
 
 from . import converter as C
 from .client import GreeConfig, GreeLanClient
-from .protocol import SUB_GATEWAY_MIDS, norm_mac_compact
+from .protocol import SUB_GATEWAY_MIDS
 
 
 class GreeTransport(BaseLanPlatformTransport):
@@ -111,24 +115,34 @@ class GreeTransport(BaseLanPlatformTransport):
             registered.append(dev)
         return registered
 
+    def _apply_raw_status(
+        self,
+        client: GreeLanClient,
+        dev: ManagedLanDevice,
+        target_mac: str,
+        raw: Mapping[str, Any],
+        *,
+        always_apply: bool = False,
+    ) -> None:
+        props, next_off, next_un = C.decode_status_with_state(
+            raw,
+            tem_offset=client.tem_offsets.get(target_mac),
+            tem_un=client.tem_units.get(target_mac),
+        )
+        if next_off is not None:
+            client.tem_offsets[target_mac] = next_off
+        if next_un is not None:
+            client.tem_units[target_mac] = next_un
+            dev.info.extra["tem_un"] = next_un
+        if props or always_apply:
+            self._apply_reported(dev, props)
+
     def _apply_initial_statuses(self, client: GreeLanClient, devs: list[ManagedLanDevice]) -> None:
         for dev in devs:
             target_mac = str(dev.meta.get("target_mac") or "")
             raw = client.initial_statuses.get(target_mac)
-            if not raw:
-                continue
-            props, next_off, next_un = C.decode_status_with_state(
-                raw,
-                tem_offset=client.tem_offsets.get(target_mac),
-                tem_un=client.tem_units.get(target_mac),
-            )
-            if next_off is not None:
-                client.tem_offsets[target_mac] = next_off
-            if next_un is not None:
-                client.tem_units[target_mac] = next_un
-                dev.info.extra["tem_un"] = next_un
-            if props:
-                self._apply_reported(dev, props)
+            if raw:
+                self._apply_raw_status(client, dev, target_mac, raw)
 
     async def _connect_client(self, client: GreeLanClient) -> list[ManagedLanDevice]:
         await client.connect()
@@ -177,20 +191,10 @@ class GreeTransport(BaseLanPlatformTransport):
         raw = await client.get_status(target_mac)
         rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
         self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
-        props, next_off, next_un = C.decode_status_with_state(
-            raw,
-            tem_offset=client.tem_offsets.get(target_mac),
-            tem_un=client.tem_units.get(target_mac),
-        )
-        if next_off is not None:
-            client.tem_offsets[target_mac] = next_off
-        if next_un is not None:
-            client.tem_units[target_mac] = next_un
-            dev.info.extra["tem_un"] = next_un
         cols = list(client.active_cols.get(target_mac, ()))
         if cols:
             dev.info.extra["active_cols"] = cols
-        self._apply_reported(dev, props)
+        self._apply_raw_status(client, dev, target_mac, raw, always_apply=True)
 
     async def _confirm_after_write(self, dev: ManagedLanDevice) -> None:
         try:

@@ -23,9 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from scripts._io import write_gzip_json  # noqa: E402
 from unihome.core.customizes.product_names import (  # noqa: E402
     BUILTIN_NAMES,
-    _SKIP_PREFIXES,  # noqa: F401
     is_queryable_miot_model as _is_queryable,
 )
 
@@ -112,14 +112,6 @@ def _fetch_one(model: str, timeout: float = 8.0) -> tuple[str, str]:
         return model, ""
 
 
-def write_gzip_json(out: Path, doc: dict) -> bytes:
-    raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    compressed = gzip.compress(raw, compresslevel=9, mtime=0)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(compressed)
-    return compressed
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
@@ -147,9 +139,11 @@ def main(argv: list[str] | None = None) -> int:
     to_query = sorted(m for m in models if _is_queryable(m) and m not in zh_map)
     if to_query:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
-            for model, name in ex.map(_fetch_one, to_query):
-                if name:
-                    zh_map[model] = name
+            zh_map.update(
+                (model, name)
+                for model, name in ex.map(_fetch_one, to_query)
+                if name
+            )
 
     zh_sorted = dict(sorted(zh_map.items()))
     en_sorted = dict(sorted((k, v) for k, v in en_map.items() if v))

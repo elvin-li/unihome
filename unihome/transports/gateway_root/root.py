@@ -337,8 +337,11 @@ class RootManager:
             token = device.token if reveal_token else TOKEN_PLACEHOLDER
         if pubkey is not None:
             pubkey = validate_pubkey(pubkey)
-        builder = getattr(self, f"_plan_{klass}", self._plan_unknown)
-        plan = builder(ip, token, pubkey)
+        if klass in _MULTIMODE_PLANS:
+            plan = self._plan_multimode(klass, ip, token, pubkey)
+        else:
+            builder = getattr(self, f"_plan_{klass}", self._plan_unknown)
+            plan = builder(ip, token, pubkey)
         if ensure_daemons and klass in ("multimode_gw1", "multimode_gw2", "aqara_hub"):
             dsteps = self.daemon_startup_steps(klass)
             if plan.steps:
@@ -475,12 +478,6 @@ class RootManager:
             ],
             warnings=[warning],
         )
-
-    def _plan_multimode_gw1(self, ip: str, token: str, pubkey: str | None) -> RootPlan:
-        return self._plan_multimode("multimode_gw1", ip, token, pubkey)
-
-    def _plan_multimode_gw2(self, ip: str, token: str, pubkey: str | None) -> RootPlan:
-        return self._plan_multimode("multimode_gw2", ip, token, pubkey)
 
     def _plan_aqara_hub(self, ip: str, token: str, pubkey: str | None) -> RootPlan:
         argv, shown = _miio_raw(ip, token, "enable_telnet_service", "")

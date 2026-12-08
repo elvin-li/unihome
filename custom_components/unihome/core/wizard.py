@@ -111,8 +111,9 @@ class RootWizard:
 
     async def detect(self, host: Any, model: Any = None, *, probe_mqtt: bool = False) -> dict[str, Any]:
         host = _check_host(host)
-        hint = _str(model) or getattr(self._known(host), "model", "") or None
-        did = getattr(self._known(host), "did", None)
+        known = self._known(host)
+        hint = _str(model) or getattr(known, "model", "") or None
+        did = getattr(known, "did", None)
         res = await self._panel().detect(host, model=hint, did=did)
         if probe_mqtt:
             res["mqtt_open"] = await self._tcp_probe(host, 1883, 1.0)
@@ -204,4 +205,4 @@ def gateway_entry(host: str, plan: dict[str, Any]) -> dict[str, Any]:
     return {"host": host, "port": 1883, "model_class": plan.get("model_class", "")}
 
 
-__all__ = ["RootWizard", "WizardError", "gateway_entry", "default_runner", "CLASS_MODEL"]
+__all__ = ["CLASS_MODEL", "RootWizard", "WizardError", "default_runner", "gateway_entry"]

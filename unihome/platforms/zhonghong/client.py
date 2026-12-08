@@ -92,6 +92,16 @@ def _pop_ack(acks: dict[_AckKey, deque[asyncio.Future[None]]], key: _AckKey) -> 
     acks.pop(key, None)
 
 
+def _cleanup_future(fut: asyncio.Future[None] | None) -> None:
+    if fut is None:
+        return
+    if not fut.done():
+        fut.cancel()
+    elif not fut.cancelled():
+        with contextlib.suppress(BaseException):
+            _ = fut.exception()
+
+
 def _discard_ack(
     acks: dict[_AckKey, deque[asyncio.Future[None]]],
     key: _AckKey,
@@ -103,11 +113,7 @@ def _discard_ack(
             queue.remove(fut)
         if not queue:
             acks.pop(key, None)
-    if fut.done() and not fut.cancelled():
-        with contextlib.suppress(BaseException):
-            _ = fut.exception()
-    elif not fut.done():
-        fut.cancel()
+    _cleanup_future(fut)
 
 
 def _fail_all_acks(acks: dict[_AckKey, deque[asyncio.Future[None]]], msg: str) -> None:
@@ -142,7 +148,6 @@ class _ZhongHongBaseClient:
         self._cmd_lock = asyncio.Lock()
         self._last_cmd_ts: float | None = None
         self._acks: dict[_AckKey, deque[asyncio.Future[None]]] = _AckMap()
-        self._got_frame = asyncio.Event()
         self._rx = asyncio.Event()
         self.connected = False
         self.active_gateway = cfg.gateway_addr
@@ -261,29 +266,26 @@ class _ZhongHongBaseClient:
             if ack_key is not None:
                 _discard_ack(self._acks, ack_key, fut)
 
-    async def query_unit(self, outdoor: int, indoor: int) -> None:
-        """One status query for one unit (used only for a unit with no state yet)."""
+    async def _send_query(self, frame: bytes) -> None:
         if not self._has_link():
             raise ConnectionError("zhonghong gateway not connected")
-        await self._send_command_frame(P.query_one(self.active_gateway, outdoor, indoor))
+        await self._send_command_frame(frame)
+
+    async def query_unit(self, outdoor: int, indoor: int) -> None:
+        """One status query for one unit (used only for a unit with no state yet)."""
+        await self._send_query(P.query_one(self.active_gateway, outdoor, indoor))
 
     async def query_faults(self) -> None:
         """Send a V2.37 OEM ASCII fault-code query."""
-        if not self._has_link():
-            raise ConnectionError("zhonghong gateway not connected")
-        await self._send_command_frame(P.query_faults(self.active_gateway))
+        await self._send_query(P.query_faults(self.active_gateway))
 
     async def query_all(self) -> None:
         """Query full status table for all indoor units on the active gateway."""
-        if not self._has_link():
-            raise ConnectionError("zhonghong gateway not connected")
-        await self._send_command_frame(P.query_all(self.active_gateway))
+        await self._send_query(P.query_all(self.active_gateway))
 
     async def query_bus(self) -> None:
         """Query the bus address inventory on the active gateway."""
-        if not self._has_link():
-            raise ConnectionError("zhonghong gateway not connected")
-        await self._send_command_frame(P.query_bus(self.active_gateway))
+        await self._send_query(P.query_bus(self.active_gateway))
 
 
 class ZhongHongClient(_ZhongHongBaseClient):
@@ -348,7 +350,6 @@ class ZhongHongClient(_ZhongHongBaseClient):
         configure_tcp_socket(writer)
         self.decoder = P.FrameReader(None)
         self.active_gateway = cfg.gateway_addr
-        self._got_frame.clear()
         self._got_bus.clear()
         self._got_all.clear()
         self._rx.clear()
@@ -425,7 +426,6 @@ class ZhongHongClient(_ZhongHongBaseClient):
         finally:
             self._got_bus.set()
             self._got_all.set()
-            self._got_frame.set()
             self._rx.set()
 
     def _deliver(self, frames: list[P.Frame]) -> None:
@@ -434,7 +434,6 @@ class ZhongHongClient(_ZhongHongBaseClient):
             self.active_gateway = gw
             if self.decoder.gateway is None:
                 self.decoder.gateway = gw
-            self._got_frame.set()
             for f in frames:
                 if f.function == P.FN_STATUS:
                     if f.control == P.ST_BUS:
@@ -538,14 +537,8 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
         self.dropped_bytes = 0
 
     def _clear_waiters(self) -> None:
-        for waiter in (self._rx_waiter, self._sleep_waiter):
-            if waiter is None:
-                continue
-            if not waiter.done():
-                waiter.cancel()
-            elif not waiter.cancelled():
-                with contextlib.suppress(BaseException):
-                    _ = waiter.exception()
+        _cleanup_future(self._rx_waiter)
+        _cleanup_future(self._sleep_waiter)
         self._rx_waiter = None
         self._sleep_waiter = None
 
@@ -582,11 +575,7 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
         finally:
             if self._rx_waiter is fut:
                 self._rx_waiter = None
-            if not fut.done():
-                fut.cancel()
-            elif not fut.cancelled():
-                with contextlib.suppress(BaseException):
-                    _ = fut.exception()
+            _cleanup_future(fut)
 
     async def _sleep(self, delay: float) -> None:
         if self._udp_error is not None:
@@ -603,11 +592,7 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
         finally:
             if self._sleep_waiter is fut:
                 self._sleep_waiter = None
-            if not fut.done():
-                fut.cancel()
-            elif not fut.cancelled():
-                with contextlib.suppress(BaseException):
-                    _ = fut.exception()
+            _cleanup_future(fut)
 
     async def _session(self) -> None:
         cfg = self.cfg

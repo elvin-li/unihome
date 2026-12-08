@@ -312,7 +312,7 @@ def tier_cost(tariff: Tariff, start_kwh: float, end_kwh: float) -> float:
     cost = 0.0
     lower = 0.0
     bounds = [*tariff.tier_limits, float("inf")]
-    for price, upper in zip(tariff.tier_prices, bounds):
+    for price, upper in zip(tariff.tier_prices, bounds, strict=False):
         a = max(start_kwh, lower)
         b = min(end_kwh, upper)
         if b > a:
@@ -340,7 +340,7 @@ def day_cost(tariff: Tariff, row: dict[str, Any], month_kwh_before: float) -> fl
 
 def day_period_costs(tariff: Tariff, row: dict[str, Any], month_kwh_before: float) -> dict[str, float]:
     """Split a day's cost across TOU periods summing strictly to day_cost."""
-    costs = {p: 0.0 for p in PERIODS}
+    costs = dict.fromkeys(PERIODS, 0.0)
     total = float(row.get("total_usage") or 0.0)
     if total <= 0:
         return costs
@@ -533,7 +533,7 @@ def _periods_to(day_periods: dict[str, float], target: float) -> dict[str, float
         scale = target / base
         scaled = {p: round(day_periods.get(p, 0.0) * scale, 4) for p in PERIODS}
     else:
-        scaled = {p: 0.0 for p in PERIODS}
+        scaled = dict.fromkeys(PERIODS, 0.0)
         scaled["flat"] = round(target, 4)
     resid = round(target - sum(scaled.values()), 4)
     if resid:
@@ -579,7 +579,7 @@ def daily_costs(
         rounded[-1] = round(rounded[-1] + (charge - sum(rounded)), 4)
         out.extend(
             {"date": d["date"], "cost": c, "estimated": False, "periods": _periods_to(d["periods"], c)}
-            for d, c in zip(est, rounded)
+            for d, c in zip(est, rounded, strict=True)
         )
     return out
 
@@ -614,7 +614,7 @@ def month_status(
     if rows and usage > 0:
         share = {p: sum(float(r.get(PERIOD_FIELDS[p]) or 0.0) for r in rows) / usage for p in PERIODS}
     else:
-        share = {p: 0.0 for p in PERIODS}
+        share = dict.fromkeys(PERIODS, 0.0)
     projected_cost = (
         tier_cost(tariff, base_kwh, base_kwh + projected_usage)
         + sum(projected_usage * share[p] * tariff.adj(p) for p in PERIODS)

@@ -13,7 +13,7 @@ caller's event loop and starts no thread.
   set to ``true`` / ``false`` overrides detection.
 * Detection is read-only: loopback or configured TCP connect, zeroconf *browse* (never
   advertise), data held by providers. Nothing is sent to a device by the builder.
-* Other lanes are imported lazily; a missing or failing transport is reported in
+* Transport modules and collaborators are imported lazily; a missing or failing transport is reported in
   ``Stack.status`` and never prevents the others from starting.
 """
 from __future__ import annotations
@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import dataclasses
 import importlib
+import ipaddress
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -77,8 +78,6 @@ def _is_miio_lan_candidate(d: DeviceInfo) -> bool:
         return False
     if d.ip is None:
         return _is_token_only_miio_candidate(d)
-    import ipaddress
-
     try:
         addr = ipaddress.ip_address(str(d.ip).strip())
     except ValueError:
@@ -286,7 +285,7 @@ TRANSPORT_MODULES: dict[TransportKind, str] = {
 
 
 class FactoryUnavailable(RuntimeError):
-    """The lane that implements this transport is not installed (yet)."""
+    """The transport module is not installed."""
 
 
 class SourceUnavailable(FactoryUnavailable):
@@ -396,8 +395,6 @@ def _device_from_dict(d: Mapping[str, Any]) -> DeviceInfo:
 def _is_loopback_host(host: str) -> bool:
     if host.lower() == "localhost":
         return True
-    import ipaddress
-
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
@@ -877,7 +874,7 @@ class Stack:
                     _LOG.exception("stopping %s failed", name)
 
     async def rescan(self) -> list[TransportKind]:
-        """Re-run detection (e.g. after a cloud login) and add transports that became available.
+        """Re-run detection (e.g. after a cloud login) and add newly available transports.
 
         Already running transports are left alone; switching one off needs a rebuild of the stack.
         """
@@ -953,7 +950,7 @@ class Stack:
         return snap
 
 
-# ---- default collaborators (lazy imports of the other lanes) ------------------
+# ---- default collaborators (lazy imports) -----------------------------------
 
 def _router_default(transports: list[Any], bus: EventBus, router_options: dict[str, Any],
                     priorities: dict[TransportKind, int],
@@ -1015,7 +1012,7 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
     """Build (but do not start) the stack. Safe to call with ``options=None``.
 
     Raises :class:`StackOptionsError` for malformed options. Missing transports, a missing BLE
-    lane or a failing detection never raise; they show up in ``Stack.status`` / ``Stack.warnings``.
+    adapter or a failing detection never raise; they show up in ``Stack.status`` / ``Stack.warnings``.
     """
     opts, warnings = normalize_options(options)
     parts = parts or StackParts()
@@ -1054,5 +1051,5 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
                 if stack.ble_source is None:
                     stack.warnings.append("local_radio requested but bleak is not installed")
         except ImportError as exc:
-            stack.warnings.append(f"BLE lane not installed: {exc}")
+            stack.warnings.append(f"BLE module not installed: {exc}")
     return stack

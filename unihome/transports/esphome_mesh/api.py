@@ -87,6 +87,7 @@ _SINGLE_BYTE_VARINTS = tuple(bytes([i]) for i in range(128))
 _U32_LE = struct.Struct("<I")
 _NOISE_NONCE = struct.Struct("<IQ")
 _NOISE_DATA_HDR = struct.Struct(">HH")
+_ST_NOISE_FRAME_HDR = struct.Struct(">BH")
 _LARGE_BYTEARRAY_BYTES = 65536
 
 
@@ -745,7 +746,7 @@ class EspHomeProxyClient:
         hs = NoiseNNpsk0Handshake(psk, initiator=True)
         msg1 = hs.write_message_1(b"")
         frame1_len = len(msg1) + 1
-        frame1_hdr = bytes((0x01, (frame1_len >> 8) & 0xFF, frame1_len & 0xFF))
+        frame1_hdr = _ST_NOISE_FRAME_HDR.pack(0x01, frame1_len & 0xFFFF)
         self._writer.write(NOISE_CLIENT_HELLO + frame1_hdr + b"\x00" + msg1)
         await self._writer.drain()
 
@@ -839,7 +840,7 @@ class EspHomeProxyClient:
         if self._enc_cs is not None:
             data_hdr = _NOISE_DATA_HDR.pack(msg_type & 0xFFFF, len(payload) & 0xFFFF)
             ct = self._enc_cs.encrypt_with_ad(b"", data_hdr + payload)
-            hdr = bytes((0x01, (len(ct) >> 8) & 0xFF, len(ct) & 0xFF))
+            hdr = _ST_NOISE_FRAME_HDR.pack(0x01, len(ct) & 0xFFFF)
             if callable(writelines):
                 writelines((hdr, ct))
             else:

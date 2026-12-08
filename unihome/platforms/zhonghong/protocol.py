@@ -1,8 +1,7 @@
-"""ZhongHong (中宏/中弘) VRF gateway wire format, written from protocol facts only.
+"""ZhongHong (中宏/中弘) VRF gateway wire format and frame codec.
 
-Facts come from reading the Apache-2.0 driver ``zhong-hong-hvac`` 1.0.21 (crhan /
-azureology ``ZhongHongHVAC``) and Home Assistant's ``zhong_hong`` platform. No code is
-copied; see ``docs/zhonghong.md`` for the fact list and the licence note.
+Specs follow the public V2.37 protocol and clean-room frame rules documented in
+``docs/zhonghong.md``.
 
 Every frame on the TCP socket (default port 9999) is::
 
@@ -16,11 +15,11 @@ payload layout:
   ``control`` 0x02 (bus list): ``count`` records of 3 bytes ``outdoor, indoor, online``.
 * ``0x31`` power, ``0x32`` target temperature, ``0x33`` mode, ``0x34`` fan speed: the new
   value sits in ``control``; the payload is ``count`` 2-byte unit addresses. The gateway
-  echoes a write back byte for byte, then pushes a status frame once the unit changed.
+  echoes a write back byte for byte, then pushes a status frame once the unit updates.
 
 Requests the client sends use the same header; a query for "every unit" puts 0xFF in
 ``count`` and one 2-byte address ``FF FF`` as payload. Requests are never received, so
-the reader below only has to understand what the gateway sends.
+the reader decodes only gateway replies and pushes.
 """
 from __future__ import annotations
 
@@ -80,21 +79,14 @@ _HB1 = _HEARTBEAT_BYTES[1]
 MAX_FRAME = HEADER_LEN + 10 * 255 + 1
 _QUERY_GW_ID = b"\xff\xb0\x00\x00\x00\x00\xaf"
 _PREBUILT_GWS = (0, 1, 2)
-_QUERY_ALL_TUPLE: tuple[bytes, ...] = tuple(
-    bytes((gw, FN_STATUS, ST_ALL, 0xFF, 0xFF, 0xFF, (gw + 0x34C) & 0xFF))
-    for gw in _PREBUILT_GWS
-)
-_QUERY_BUS_TUPLE: tuple[bytes, ...] = tuple(
-    bytes((gw, FN_STATUS, ST_BUS, 0xFF, 0xFF, 0xFF, (gw + 0x24F) & 0xFF))
-    for gw in _PREBUILT_GWS
-)
-_QUERY_FAULTS_TUPLE: tuple[bytes, ...] = tuple(
-    bytes((gw, FN_STATUS, ST_FAULT, 0xFF, 0xFF, 0xFF, (gw + 0x251) & 0xFF))
-    for gw in _PREBUILT_GWS
-)
-_QUERY_ALL: dict[int, bytes] = {}
-_QUERY_BUS: dict[int, bytes] = {}
-_QUERY_FAULTS: dict[int, bytes] = {}
+_PREBUILT_QUERIES: dict[int, tuple[bytes, ...]] = {
+    ctl: tuple(
+        bytes((gw, FN_STATUS, ctl, 0xFF, 0xFF, 0xFF, (gw + FN_STATUS + ctl + 0x2FD) & 0xFF))
+        for gw in _PREBUILT_GWS
+    )
+    for ctl in (ST_ALL, ST_BUS, ST_FAULT)
+}
+_QUERY_CACHE: dict[tuple[int, int], bytes] = {}
 
 
 class ZhongHongProtocolError(ValueError):
@@ -118,52 +110,41 @@ def build(gateway: int, function: int, control: int, count: int, payload: bytes 
     return body + bytes((checksum(body),))
 
 
-def query_all(gateway: int) -> bytes:
-    """Status of every unit; also the idle health probe."""
+def _query_frame(gateway: int, control: int) -> bytes:
     if type(gateway) is int:
         if 0 <= gateway <= 2:
-            return _QUERY_ALL_TUPLE[gateway]
+            return _PREBUILT_QUERIES[control][gateway]
         if 0 <= gateway <= 0xFF:
-            frame = _QUERY_ALL.get(gateway)
+            key = (control, gateway)
+            frame = _QUERY_CACHE.get(key)
             if frame is None:
-                frame = bytes(
-                    (gateway, FN_STATUS, ST_ALL, 0xFF, 0xFF, 0xFF, (gateway + 0x34C) & 0xFF)
-                )
-                _QUERY_ALL[gateway] = frame
+                frame = bytes((
+                    gateway,
+                    FN_STATUS,
+                    control,
+                    0xFF,
+                    0xFF,
+                    0xFF,
+                    (gateway + FN_STATUS + control + 0x2FD) & 0xFF,
+                ))
+                _QUERY_CACHE[key] = frame
             return frame
-    return build(gateway, FN_STATUS, ST_ALL, 0xFF, b"\xff\xff")
+    return build(gateway, FN_STATUS, control, 0xFF, b"\xff\xff")
+
+
+def query_all(gateway: int) -> bytes:
+    """Status of every unit; also the idle health probe."""
+    return _query_frame(gateway, ST_ALL)
 
 
 def query_bus(gateway: int) -> bytes:
     """Which indoor units are on the gateway's bus."""
-    if type(gateway) is int:
-        if 0 <= gateway <= 2:
-            return _QUERY_BUS_TUPLE[gateway]
-        if 0 <= gateway <= 0xFF:
-            frame = _QUERY_BUS.get(gateway)
-            if frame is None:
-                frame = bytes(
-                    (gateway, FN_STATUS, ST_BUS, 0xFF, 0xFF, 0xFF, (gateway + 0x24F) & 0xFF)
-                )
-                _QUERY_BUS[gateway] = frame
-            return frame
-    return build(gateway, FN_STATUS, ST_BUS, 0xFF, b"\xff\xff")
+    return _query_frame(gateway, ST_BUS)
 
 
 def query_faults(gateway: int) -> bytes:
     """Build V2.37 OEM ASCII fault-code query."""
-    if type(gateway) is int:
-        if 0 <= gateway <= 2:
-            return _QUERY_FAULTS_TUPLE[gateway]
-        if 0 <= gateway <= 0xFF:
-            frame = _QUERY_FAULTS.get(gateway)
-            if frame is None:
-                frame = bytes(
-                    (gateway, FN_STATUS, ST_FAULT, 0xFF, 0xFF, 0xFF, (gateway + 0x251) & 0xFF)
-                )
-                _QUERY_FAULTS[gateway] = frame
-            return frame
-    return build(gateway, FN_STATUS, ST_FAULT, 0xFF, b"\xff\xff")
+    return _query_frame(gateway, ST_FAULT)
 
 
 def query_gateway_id() -> bytes:
@@ -463,11 +444,11 @@ def _scan_frames(
         total = HEADER_LEN + plen + 1
         if rem < total:
             break
-        raw = bytes(view[pos : pos + total])
-        if ((sum(raw) - raw[-1]) & 0xFF) != raw[-1]:
+        if (sum(view[pos : pos + total - 1]) & 0xFF) != view[pos + total - 1]:
             pos += 1
             dropped += 1
             continue
+        raw = bytes(view[pos : pos + total])
         frames.append(Frame(gw, fn, ctl, n, raw[HEADER_LEN : total - 1], raw))
         pos += total
     return pos, dropped, heartbeats
@@ -493,8 +474,7 @@ class FrameReader:
         return len(self._buf)
 
     def resync(self) -> list[Frame]:
-        """Give up on a head frame that never completed (a corrupt length byte): skip one
-        byte and decode what follows. The client calls this when bytes sit idle too long."""
+        """Skip one leading byte of an incomplete head frame and decode the remainder."""
         if self._buf == _HEARTBEAT_BYTES:
             self._buf.clear()
             if self._buf.__sizeof__() > 4096:
@@ -508,10 +488,25 @@ class FrameReader:
                 self._buf = bytearray()
         return self._drain()
 
-    def feed(self, data: bytes) -> list[Frame]:
-        if not data and not self._buf:
+    def feed(self, data: bytes | bytearray | memoryview) -> list[Frame]:
+        if not data:
             return []
-        self._buf += data
+        buf = self._buf
+        if not buf:
+            frames: list[Frame] = []
+            own_view = not isinstance(data, memoryview)
+            view = memoryview(data) if own_view else data
+            try:
+                pos, dropped, hbs = _scan_frames(view, self.gateway, frames)
+                self.dropped += dropped
+                self.heartbeats += hbs
+                if pos < len(view):
+                    buf.extend(view[pos:])
+            finally:
+                if own_view:
+                    view.release()
+            return frames
+        buf += data
         return self._drain()
 
     def _drain(self) -> list[Frame]:
@@ -574,13 +569,16 @@ def decode_datagram(
                 if count > 1 and nbytes == 7 and raw[4] == 0xFF and raw[5] == 0xFF:
                     if ((sum(raw) - raw[-1]) & 0xFF) == raw[-1]:
                         return [Frame(gw, fn, ctl, count, b"\xff\xff", raw)], None, 0
-                elif count < 0xFF and nbytes == HEADER_LEN + _ADDR_RECORD * count + 1:
-                    if ((sum(raw) - raw[-1]) & 0xFF) == raw[-1]:
-                        return (
-                            [Frame(gw, fn, ctl, count, raw[HEADER_LEN : nbytes - 1], raw)],
-                            None,
-                            0,
-                        )
+                elif (
+                    count < 0xFF
+                    and nbytes == HEADER_LEN + _ADDR_RECORD * count + 1
+                    and ((sum(raw) - raw[-1]) & 0xFF) == raw[-1]
+                ):
+                    return (
+                        [Frame(gw, fn, ctl, count, raw[HEADER_LEN : nbytes - 1], raw)],
+                        None,
+                        0,
+                    )
     reader = FrameReader(gateway)
     frames = reader.feed(raw)
     if not frames and expect_uid and nbytes == GW_UID_LEN:

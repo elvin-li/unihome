@@ -18,8 +18,14 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ..const import DOMAIN
-from ..core.redact import MAC_RE as _MAC_RE, REDACTED, mask_ip, scrub
+from ..core.redact import MAC_RE as _MAC_RE
+from ..core.redact import REDACTED, mask_ip, scrub
 from ..core.stack_adapter import kind_str
+
+try:
+    from unihome.core.hub import is_placeholder_name as _core_is_placeholder_name
+except Exception:
+    _core_is_placeholder_name = None  # type: ignore[assignment]
 
 _IPV4_CANDIDATE_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _HEX_SUFFIX_RE = re.compile(r"_[0-9a-fA-F]{4,}$")
@@ -76,13 +82,12 @@ def is_placeholder_voice_name(name: str, model: str = "") -> bool:
         return True
     if _MODEL_SLUG_RE.match(s):
         return True
-    try:
-        from unihome.core.hub import is_placeholder_name
-
-        if is_placeholder_name(s, model=model):
-            return True
-    except Exception:
-        pass
+    if _core_is_placeholder_name is not None:
+        try:
+            if _core_is_placeholder_name(s, model=model):
+                return True
+        except Exception:
+            pass
     return False
 
 
@@ -99,7 +104,7 @@ def suggested_room_alias(room: str, name: str) -> str | None:
     # Guard against mid-word Latin matches (e.g. room "Bath" inside "Bathroom Light").
     if r[-1].isascii() and r[-1].isalnum() and rest[0].isascii() and rest[0].isalnum():
         return None
-    short = rest.lstrip(" \t-_·:：/").strip()
+    short = rest.lstrip(" \t-_·:/\uff1a").strip()
     if len(short) < 2:
         return None
     return short
@@ -186,18 +191,14 @@ def _resolve_name_and_room(
     return name, room
 
 
-def _device_descs(rt: Any, did: str) -> list[Any]:
-    mgr = getattr(rt, "manager", None)
-    if mgr is None:
-        return []
-    descs_map = getattr(mgr, "descs", None)
+def _device_descs(descs_map: Any, did: str) -> Iterable[Any]:
     if isinstance(descs_map, Mapping) and did in descs_map:
-        return list(descs_map.get(did) or ())
-    return []
+        return descs_map.get(did) or ()
+    return ()
 
 
 def _entity_info(
-    rt: Any,
+    objects: Mapping[str, Any] | None,
     did: str,
     desc: Any,
     *,
@@ -206,22 +207,22 @@ def _entity_info(
     """Return ``(disabled, platform, effective_label, entity_id, aliases)`` without network I/O."""
     opts = _field(desc, "options", None) or {}
     raw_plat = _field(desc, "platform", "")
-    platform = "sensor" if (isinstance(opts, Mapping) and opts.get("binary_text")) else kind_str(raw_plat)
+    is_bin_text = isinstance(opts, Mapping) and opts.get("binary_text")
+    platform = "sensor" if is_bin_text else kind_str(raw_plat)
     disabled = bool(_field(desc, "disabled", False))
     desc_key = str(_field(desc, "key", None) or _field(desc, "entity_key", "") or "")
     label = str(_field(desc, "name", "") or "").strip()
 
-    mgr = getattr(rt, "manager", None)
-    objects = getattr(mgr, "objects", None) if mgr is not None else None
     uid = f"{did}_{desc_key}" if desc_key else ""
-    ent = objects.get(uid) if (uid and isinstance(objects, Mapping)) else None
+    ent = objects.get(uid) if (uid and objects is not None) else None
     eid = getattr(ent, "entity_id", None) if ent is not None else _field(desc, "entity_id", None)
     reg_eid: str | None = str(eid) if eid else None
     aliases: list[str] = []
 
-    if ent_reg is not None and (eid or uid):
+    if ent_reg is not None and (reg_eid is not None or uid):
         try:
-            reg_eid = str(eid) if eid else ent_reg.async_get_entity_id(platform, DOMAIN, uid)
+            if reg_eid is None:
+                reg_eid = ent_reg.async_get_entity_id(platform, DOMAIN, uid)
             if reg_eid:
                 reg_entry = ent_reg.async_get(reg_eid)
                 if reg_entry is not None:
@@ -231,28 +232,22 @@ def _entity_info(
                     if custom_ent_name:
                         label = custom_ent_name
                     raw_aliases = getattr(reg_entry, "aliases", None) or ()
-                    aliases = sorted({a for a in raw_aliases if isinstance(a, str) and a.strip()})
+                    aliases = sorted(
+                        {a for a in raw_aliases if isinstance(a, str) and a.strip()}
+                    )
         except Exception:
             pass
     return disabled, platform, label, reg_eid, aliases
-
-
-def _entity_state_and_label(
-    rt: Any,
-    did: str,
-    desc: Any,
-    *,
-    ent_reg: Any = None,
-) -> tuple[bool, str, str]:
-    """Return ``(disabled, platform, effective_label)`` for ``desc`` without network I/O."""
-    disabled, platform, label, _eid, _aliases = _entity_info(rt, did, desc, ent_reg=ent_reg)
-    return disabled, platform, label
 
 
 def audit_voice_readiness(rt: Any, *, include_entities: bool = False) -> dict[str, Any]:
     """Audit voice assistant & HomeKit Bridge readiness across non-excluded devices."""
     excluded = {str(d) for d in (getattr(rt, "excluded", None) or ())}
     dev_reg, area_reg, ent_reg = _registries(rt)
+    mgr = getattr(rt, "manager", None)
+    descs_map = getattr(mgr, "descs", None) if mgr is not None else None
+    raw_objects = getattr(mgr, "objects", None) if mgr is not None else None
+    objects = raw_objects if isinstance(raw_objects, Mapping) else None
 
     room_name_counts: collections.Counter[tuple[str, str]] = collections.Counter()
     placeholder_names: list[dict[str, str]] = []
@@ -291,13 +286,14 @@ def audit_voice_readiness(rt: Any, *, include_entities: bool = False) -> dict[st
         elif raw_room:
             short = suggested_room_alias(raw_room, raw_name)
 
-        descs = _device_descs(rt, did)
         gang_candidates: list[tuple[str, str, str | None, list[str]]] = []
         primary_eid: str | None = None
         primary_aliases: list[str] = []
 
-        for desc in descs:
-            disabled, platform, label, reg_eid, aliases = _entity_info(rt, did, desc, ent_reg=ent_reg)
+        for desc in _device_descs(descs_map, did):
+            disabled, platform, label, reg_eid, aliases = _entity_info(
+                objects, did, desc, ent_reg=ent_reg
+            )
             if disabled:
                 continue
             is_primary = bool(_field(desc, "primary", False))
@@ -393,9 +389,9 @@ def apply_voice_alias_fixes(
 
     reg = er.async_get(hass)
     if items is None:
-        raw_items: Iterable[Mapping[str, Any]] = audit_voice_readiness(rt, include_entities=True).get(
-            "alias_fixes", ()
-        )
+        raw_items: Iterable[Mapping[str, Any]] = audit_voice_readiness(
+            rt, include_entities=True
+        ).get("alias_fixes", ())
     else:
         raw_items = items
 
@@ -415,10 +411,8 @@ def apply_voice_alias_fixes(
         if getattr(entry, "platform", "") != DOMAIN:
             skipped.append({"entity_id": eid, "reason": "not_unihome"})
             continue
-        existing = list(getattr(entry, "aliases", None) or ())
-        seen_str = {a for a in existing if isinstance(a, str)}
-        merged = list(existing)
-        if alias not in seen_str:
+        merged = list(getattr(entry, "aliases", None) or ())
+        if not any(a == alias for a in merged if isinstance(a, str)):
             merged.append(alias)
         reg.async_update_entity(eid, aliases=merged)
         updated.append({
@@ -493,7 +487,10 @@ def build_shortcut_recipes(
             "pipeline": pipeline_name,
             "steps": [
                 "Open Apple Shortcuts on iPhone and create a new Shortcut.",
-                f"Add the Home Assistant 'Assist' action and choose the '{pipeline_name}' pipeline.",
+                (
+                    "Add the Home Assistant 'Assist' action and choose the "
+                    f"'{pipeline_name}' pipeline."
+                ),
                 "Bind the Shortcut to Siri, Back Tap, or Action Button for one-tap voice control.",
             ],
         },
@@ -502,9 +499,18 @@ def build_shortcut_recipes(
             "payload": payload,
             "json": json.dumps(payload, ensure_ascii=False, indent=2),
             "steps": [
-                "Create an Apple Shortcut with 'Dictate Text' followed by Home Assistant 'Call Service'.",
-                "Select service unihome.ai_command and pass the JSON payload {text, area, speaker}.",
-                "Enable Personal Requests on HomePod in the Apple Home app so Siri runs it by voice.",
+                (
+                    "Create an Apple Shortcut with 'Dictate Text' followed by "
+                    "Home Assistant 'Call Service'."
+                ),
+                (
+                    "Select service unihome.ai_command and pass the JSON payload "
+                    "{text, area, speaker}."
+                ),
+                (
+                    "Enable Personal Requests on HomePod in the Apple Home app "
+                    "so Siri runs it by voice."
+                ),
             ],
         },
         "homekit_local_yaml": homekit_yaml,
