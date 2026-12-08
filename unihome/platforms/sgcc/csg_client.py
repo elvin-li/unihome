@@ -10,6 +10,7 @@ from base64 import b64decode, b64encode
 from collections.abc import Callable
 import datetime as dt
 import functools
+import http.client
 import json
 from pathlib import Path
 import time
@@ -196,11 +197,19 @@ class CSGApi:
                 raw_headers = {str(k).lower(): str(v) for k, v in dict(resp.headers).items()}
                 raw_bytes = resp.read()
         except urllib.error.HTTPError as err:
-            raise ApiError(f"CSG HTTP {err.code} on {path}", str(err.code)) from err
+            try:
+                raise ApiError(f"CSG HTTP {err.code} on {path}", str(err.code)) from err
+            finally:
+                err.close()
         except urllib.error.URLError as err:
             raise ApiError(f"CSG network error on {path}: {err.reason}") from err
+        except (OSError, http.client.HTTPException) as err:
+            raise ApiError(f"CSG network error on {path}: {err}") from err
 
-        data = _extract_json_object(raw_bytes)
+        try:
+            data = _extract_json_object(raw_bytes)
+        except json.JSONDecodeError as err:
+            raise ApiError(f"CSG invalid JSON response on {path}") from err
         if not data:
             raise ApiError(f"CSG invalid JSON response on {path}")
         return raw_headers, data

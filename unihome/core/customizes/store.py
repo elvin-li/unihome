@@ -304,20 +304,29 @@ def shipped_summary() -> dict[str, Any]:
 
 @lru_cache(maxsize=1)
 def _shipped_cached() -> Customizes:
-    if DATA_FILE.is_file():
-        doc = json.loads(DATA_FILE.read_text(encoding="utf-8"))
-    else:
-        gz_file = DATA_FILE.with_suffix(".json.gz")
-        if gz_file.is_file():
-            with gzip.open(gz_file, "rt", encoding="utf-8") as fh:
-                doc = json.load(fh)
+    try:
+        if DATA_FILE.is_file():
+            doc = json.loads(DATA_FILE.read_text(encoding="utf-8"))
         else:
-            doc = {}
+            gz_file = DATA_FILE.with_suffix(".json.gz")
+            if gz_file.is_file():
+                with gzip.open(gz_file, "rt", encoding="utf-8") as fh:
+                    doc = json.load(fh)
+            else:
+                doc = {}
+    except (OSError, ValueError, RecursionError):
+        return Customizes()
+    if not isinstance(doc, dict):
+        return Customizes()
+    models = doc.get("models")
+    entities = doc.get("entities")
+    global_converters = doc.get("global_converters")
+    meta = doc.get("meta")
     return Customizes(
-        models=doc.get("models") or {},
-        entities=doc.get("entities") or {},
-        global_converters=doc.get("global_converters") or [],
-        meta=doc.get("meta") or {},
+        models=models if isinstance(models, dict) else {},
+        entities=entities if isinstance(entities, dict) else {},
+        global_converters=global_converters if isinstance(global_converters, list) else [],
+        meta=meta if isinstance(meta, dict) else {},
     )
 
 

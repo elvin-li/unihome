@@ -169,13 +169,13 @@ const ENG_CSS = `
 .eng-fold>summary:hover{color:var(--uh-pri)}
 .eng-fold>summary::before{content:"▾";display:inline-block;font-size:11px;line-height:1;transform:rotate(-90deg)}
 .eng-fold[open]>summary::before{transform:rotate(0deg)}
-.eng-fold-body{padding-top:6px;display:grid;gap:6px;min-inline-size:0}
+.eng-fold-body{padding:6px 2px 3px;display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-inline-size:0}
 .eng-fold-body .kv-rows,.eng-fold-body .meta-line{margin:0}
 .eng-page .stat-foot{margin-top:2px;padding-top:6px;border-top:1px solid var(--uh-div);font-size:11px;color:var(--uh-sec);overflow-wrap:anywhere;word-break:break-all;line-height:1.45}
 .ha-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;padding-top:8px;border-top:1px solid var(--uh-div)}
-.ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
+.ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;min-height:0;max-inline-size:100%;min-inline-size:0;border-radius:999px;border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
 .ha-chip:hover{border-color:color-mix(in oklab,var(--uh-pri) 42%,var(--uh-div));color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,var(--uh-s1))}
-@media (prefers-reduced-motion:no-preference){.eng-fold>summary::before{transition:transform .18s ease}.eng-fold::details-content{interpolate-size:allow-keywords;overflow:clip;transition:block-size .22s ease,content-visibility .22s ease allow-discrete}.eng-fold:not([open])::details-content{block-size:0}}
+@media (prefers-reduced-motion:no-preference){.eng-fold>summary::before{transition:transform .18s ease}.eng-fold::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout;transition:block-size .22s ease,content-visibility .22s ease allow-discrete}.eng-fold:not([open])::details-content{block-size:0}}
 @media (max-width:640px){.eng-page .gd,.eng-page .form-grid{grid-template-columns:minmax(0,1fr)}.eng-page .card>h2{flex-wrap:wrap;row-gap:6px}.eng-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eng-page .btn,.eng-page .pill{white-space:nowrap}.eng-page .card-foot{flex-wrap:wrap;gap:8px}}
 `;
 
@@ -314,8 +314,9 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
     })
     : [];
   const accts = acctsList.length
-    ? `<div class="grid gd">${acctsList.map((a) => {
+    ? `<div class="grid gd">${acctsList.map((a, idx) => {
       const m = a.month || {};
+      const acctFoldKey = `acct_open_${String(a.tag || a.cons_no || a.id || idx).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
       const balNum = a.balance != null ? Number(a.balance) : NaN;
       const balPill = Number.isFinite(balNum)
         ? `<span class="pill num ${balNum >= 0 ? "ok" : "err"}"><span class="dot" aria-hidden="true"></span>¥${balNum.toFixed(2)}</span>`
@@ -349,8 +350,8 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
           <div class="kv"><span>${esc(s.projected)}</span><span class="num">${esc(m.projected_usage ?? "–")} kWh · ¥${esc(m.projected_cost ?? "–")}</span></div>
           ${m.year_usage != null ? `<div class="kv"><span>${esc(s.year_kwh)}</span><span class="num">${esc(m.year_usage)} kWh</span></div>` : ""}
         </div>
-        <details class="eng-fold">
-          <summary><span>${esc(s.acct_more)}</span><span class="sp"></span><span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(tierTxt)}</span></summary>
+        <details class="eng-fold"${d[acctFoldKey] ? " open" : ""}>
+          <summary data-bind="lazy.energy.${acctFoldKey}"><span>${esc(s.acct_more)}</span><span class="sp"></span><span class="pill pri" style="font-size:11px;padding:1px 7px">${esc(tierTxt)}</span></summary>
           <div class="eng-fold-body">
             ${meta ? `<div class="meta-line">${meta}</div>` : ""}
             ${priceHtml}
@@ -366,7 +367,8 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   const freshFld = `<label class="field"><span>${esc(s.fresh)}</span><input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}"></label>`;
   const rem = Number(b.remaining ?? 0);
   const bud = Number(b.budget ?? 2);
-  const cfgOpen = !acctsList.length || !!data.last_error || !!(csgQr && csgQr.qr_url) || Object.keys(d).length > 0;
+  const hasFormDraft = Object.keys(d).some((k) => k !== "cfg_open" && !k.startsWith("acct_open_"));
+  const cfgOpen = d.cfg_open !== undefined ? !!d.cfg_open : (!acctsList.length || !!data.last_error || !!(csgQr && csgQr.qr_url) || hasFormDraft);
   return `<style>${ENG_CSS}</style><div class="eng-page">
 <article class="card" style="margin-bottom:16px">
   <h2>${icon("flash", 20)}<span>${esc(s.title)}</span><span class="sp"></span>
@@ -380,8 +382,8 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   </h2>
   <div class="muted num" style="font-size:12px;margin-top:2px">${esc(s.last_sync)}: ${esc(fmtTs(data.last_sync_at, s.never_sync))}</div>
   ${data.last_error ? `<div class="banner err" style="margin-top:10px">${icon("alert-circle-outline", 16)}<div>${esc(data.last_error)}</div></div>` : ""}
-  <details class="eng-fold" ${cfgOpen ? "open" : ""}>
-    <summary><span>${esc(s.cfg_more)}</span><span class="sp"></span><span class="muted num" style="font-size:11.5px">${esc(isCsg ? s.prov_csg : s.prov_sgcc)}${acctMasked && !isCsg ? ` · ${esc(acctMasked)}` : ""}</span></summary>
+  <details class="eng-fold"${cfgOpen ? " open" : ""}>
+    <summary data-bind="lazy.energy.cfg_open"><span>${esc(s.cfg_more)}</span><span class="sp"></span><span class="muted num" style="font-size:11.5px">${esc(isCsg ? s.prov_csg : s.prov_sgcc)}${acctMasked && !isCsg ? ` · ${esc(acctMasked)}` : ""}</span></summary>
     <div class="eng-fold-body">
   <div class="seg" role="tablist" style="margin-bottom:8px">
     <button type="button" class="${!isCsg ? "on" : ""}" data-a="lazy" data-mod="energy" data-fn="prov" data-prov="sgcc">${esc(s.prov_sgcc)}</button>
@@ -460,7 +462,12 @@ export async function handleAction({ fn, ds, panel, WS }) {
         fresh_hours: parseInt(d.fresh_hours !== undefined ? d.fresh_hours : cur.fresh_hours, 10) || 8,
       });
       if (r && r.sgcc) s.energy = r.sgcc;
-      if (s.lazyDraft) delete s.lazyDraft.energy;
+      if (s.lazyDraft) {
+        const keep = {};
+        if (d.cfg_open !== undefined) keep.cfg_open = d.cfg_open;
+        for (const k of Object.keys(d)) if (k.startsWith("acct_open_")) keep[k] = d[k];
+        s.lazyDraft.energy = keep;
+      }
       panel._toast(panel.t.saved);
     });
   }

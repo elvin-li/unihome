@@ -42,9 +42,16 @@ _DEFAULT_PROGRAMS: list[dict[str, Any]] = [
     {"value": "Dishcare.Dishwasher.Program.Intensiv70", "description": "Intensive 70"},
     {"value": "Dishcare.Dishwasher.Program.Kurz60", "description": "Express 60"},
     {"value": "Dishcare.Dishwasher.Program.Quick45", "description": "Quick 45"},
+    {"value": "Dishcare.Dishwasher.Program.Quick65", "description": "Quick 65"},
     {"value": "Dishcare.Dishwasher.Program.Glas40", "description": "Glass 40"},
+    {"value": "Dishcare.Dishwasher.Program.NightWash", "description": "Night Wash"},
+    {"value": "Dishcare.Dishwasher.Program.MagicDaily", "description": "Magic Daily"},
+    {"value": "Dishcare.Dishwasher.Program.SteamFresh", "description": "Steam Fresh"},
+    {"value": "Dishcare.Dishwasher.Program.MaximumCleaning", "description": "Maximum Cleaning"},
+    {"value": "Dishcare.Dishwasher.Program.QuickD", "description": "Quick D"},
     {"value": "Dishcare.Dishwasher.Program.MachineCare", "description": "Machine Care"},
     {"value": "Dishcare.Dishwasher.Program.PreRinse", "description": "PreRinse"},
+    {"value": "BSH.Common.Program.Favorite.001", "description": "Favorite 001"},
 ]
 
 _OP_STATES: list[dict[str, Any]] = [
@@ -276,6 +283,14 @@ def _resolve_enum(meta: Mapping[str, Any], raw_val: Any) -> Any:
     return raw_val
 
 
+def _parse_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip().lower() in ("true", "1", "on", "yes", "present", "confirmed")
+    return bool(val)
+
+
 class HomeConnectConverter:
     """Converter mapping BSH UID updates <-> UniHome PropValue / ActionCall."""
 
@@ -310,7 +325,15 @@ class HomeConnectConverter:
 
             if fname == "BSH.Common.Setting.PowerState" or low.endswith(".powerstate"):
                 resolved = _resolve_enum(meta, val)
-                on_b = str(resolved).lower() in ("on", "true", "2") if isinstance(resolved, str) else int(resolved or 0) == 2
+                if isinstance(resolved, bool):
+                    on_b = resolved
+                elif isinstance(resolved, str):
+                    on_b = resolved.strip().lower() in ("on", "true", "2")
+                else:
+                    try:
+                        on_b = int(resolved or 0) == 2
+                    except (TypeError, ValueError):
+                        on_b = False
                 props.append(PropValue(PropKey(device.did, *POWER), on_b, source=TransportKind.MIIO_LAN))
             elif fname == "BSH.Common.Status.OperationState" or low.endswith(".operationstate"):
                 resolved = str(_resolve_enum(meta, val)).lower()
@@ -319,15 +342,22 @@ class HomeConnectConverter:
                 resolved = str(_resolve_enum(meta, val)).lower()
                 props.append(PropValue(PropKey(device.did, *DOOR_OPEN), resolved != "closed", source=TransportKind.MIIO_LAN))
             elif fname == "BSH.Common.Option.ProgramProgress" or low.endswith(".programprogress"):
-                with_int = max(0, min(100, int(val))) if val is not None else 0
-                props.append(PropValue(PropKey(device.did, *PROGRESS), with_int, source=TransportKind.MIIO_LAN))
+                try:
+                    pct = max(0, min(100, round(float(val)))) if val not in (None, "") else 0
+                except (TypeError, ValueError):
+                    pct = 0
+                props.append(PropValue(PropKey(device.did, *PROGRESS), pct, source=TransportKind.MIIO_LAN))
             elif fname == "BSH.Common.Option.RemainingProgramTime" or low.endswith(".remainingprogramtime"):
-                mins = max(0, round(int(val or 0) / 60))
+                try:
+                    secs = float(val) if val not in (None, "") else 0.0
+                    mins = max(0, round(secs / 60))
+                except (TypeError, ValueError):
+                    mins = 0
                 props.append(PropValue(PropKey(device.did, *REMAINING_TIME), mins, source=TransportKind.MIIO_LAN))
             elif fname == "BSH.Common.Setting.ChildLock" or low.endswith(".childlock"):
-                props.append(PropValue(PropKey(device.did, *CHILD_LOCK), bool(val), source=TransportKind.MIIO_LAN))
+                props.append(PropValue(PropKey(device.did, *CHILD_LOCK), _parse_bool(val), source=TransportKind.MIIO_LAN))
             elif low.endswith(".silenceondemand"):
-                props.append(PropValue(PropKey(device.did, *SILENCE_ON_DEMAND), bool(val), source=TransportKind.MIIO_LAN))
+                props.append(PropValue(PropKey(device.did, *SILENCE_ON_DEMAND), _parse_bool(val), source=TransportKind.MIIO_LAN))
             elif fname == "BSH.Common.Root.ActiveProgram" or low.endswith(".activeprogram"):
                 if isinstance(val, int) and val in progs_by_uid:
                     active_prog_val = progs_by_uid[val]
@@ -368,13 +398,13 @@ class HomeConnectConverter:
         for pv in values:
             prop = (pv.key.siid, pv.key.piid)
             if prop == POWER:
-                uid = by_name.get("BSH.Common.Setting.PowerState", 512)
+                uid = by_name.get("BSH.Common.Setting.PowerState", 539)
                 out.append(("value", uid, _enum_rev(uid, "On" if bool(pv.value) else "Off")))
             elif prop == CHILD_LOCK:
-                uid = by_name.get("BSH.Common.Setting.ChildLock", 522)
+                uid = by_name.get("BSH.Common.Setting.ChildLock", 524)
                 out.append(("value", uid, bool(pv.value)))
             elif prop == SILENCE_ON_DEMAND:
-                uid = by_name.get("Dishcare.Dishwasher.Option.SilenceOnDemand", 8204)
+                uid = by_name.get("Dishcare.Dishwasher.Option.SilenceOnDemand", 5136)
                 out.append(("value", uid, bool(pv.value)))
             elif prop == PROGRAM:
                 sval = str(pv.value or "").strip()
@@ -396,7 +426,13 @@ class HomeConnectConverter:
                 puid = progs_by_name.get("Dishcare.Dishwasher.Program.Eco50") or next(iter(progs_by_name.values()))
             return ("start_program", int(puid or 8196), [])
         if act == ACT_STOP_PROGRAM:
-            return ("command", by_name.get("BSH.Common.Command.StopProgram", 523), True)
+            return (
+                "command",
+                by_name.get("BSH.Common.Command.AbortProgram")
+                or by_name.get("BSH.Common.Command.StopProgram")
+                or 512,
+                True,
+            )
         if act == ACT_PAUSE_PROGRAM:
             return ("command", by_name.get("BSH.Common.Command.PauseProgram", 524), True)
         if act == ACT_RESUME_PROGRAM:

@@ -32,6 +32,10 @@ def _looks_aqara(name: str, props: Mapping[str, str]) -> bool:
     return any(h in blob for h in _HINTS)
 
 
+def _hub_sort_key(hub: DiscoveredHub) -> tuple[str, int, str, str]:
+    return (hub.host, hub.port or 0, hub.did or "", hub.source)
+
+
 class ZeroconfDiscovery:
     name = "zeroconf"
     active = False
@@ -64,7 +68,7 @@ class ZeroconfDiscovery:
                     source=f"{self.name}:{st}",
                     properties={"service": st},
                 ))
-        return out
+        return sorted(out, key=_hub_sort_key)
 
 
 class ConfiguredDiscovery:
@@ -91,7 +95,7 @@ class ConfiguredDiscovery:
                                      model=entry.model if entry else model,
                                      did=h.get("did"), name=str(h.get("name") or ""),
                                      transports=transports, source=self.name))
-        return out
+        return sorted(out, key=_hub_sort_key)
 
 
 SocketFactory = Callable[[], LanSocket]
@@ -143,4 +147,4 @@ class LanWhoisDiscovery:
             await asyncio.sleep(ctx.timeout)
         finally:
             await sock.close()
-        return list(found.values())
+        return sorted(found.values(), key=_hub_sort_key)

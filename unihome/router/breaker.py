@@ -135,7 +135,7 @@ class CircuitBreaker:
 
     def force_open(self) -> None:
         """Push signal says the path is down (e.g. availability=False); preserves escalated cooldown."""
-        if self._state is not BreakerState.OPEN:
+        if self.state is not BreakerState.OPEN:
             self._probe_in_flight = False
             self._trip()
 

@@ -34,6 +34,7 @@ from unihome.core.types import (
 from unihome.net.backoff import Backoff, after_session, extended_delay, stable_after
 from unihome.net.engine import cancel_tasks, record_connected, record_error
 from unihome.net.jsonwire import dumps_bytes, loads_object
+from unihome.net.mqtt import MqttError
 from unihome.transports._common import normalize_excluded
 from unihome.transports.base import (
     AmbiguousTransportError,
@@ -503,9 +504,16 @@ class MqttBridge:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 return
+            def _on_pair_done(task: asyncio.Task[Any]) -> None:
+                self._bg_tasks.discard(task)
+                if not task.cancelled():
+                    exc = task.exception()
+                    if exc is not None:
+                        _LOG.debug("gateway_root force-pair publish failed: %s", exc)
+
             t = loop.create_task(self.publish(self.config.zigbee_send_topic, dumps_bytes(reply)))
             self._bg_tasks.add(t)
-            t.add_done_callback(self._bg_tasks.discard)
+            t.add_done_callback(_on_pair_done)
 
     def _handle_zigbee(self, payload: bytes) -> None:
         self._maybe_force_pair(payload)
@@ -906,7 +914,8 @@ class MqttBridge:
 
     def _touch(self, did: str) -> None:
         """Register an unknown did and mark it online."""
-        self.heard.add(did)
+        if did in self.devices or len(self.devices) < 4096:
+            self.heard.add(did)
         if did not in self.devices:
             if len(self.devices) >= 4096:
                 return
@@ -970,7 +979,10 @@ class GatewayRootTransport(Transport):
         self._require_connected()
         fn = getattr(getattr(self.bridge, "client", None), "ping", None)
         if callable(fn):
-            rtt = float(await fn(timeout=timeout))
+            try:
+                rtt = float(await fn(timeout=timeout))
+            except (MqttError, OSError, TimeoutError) as exc:
+                raise TransportError(f"gateway_root ping failed: {exc}") from exc
             if self.health.rtt_ms_ewma is None:
                 self._on_ping_rtt(rtt)
             return rtt
@@ -1226,7 +1238,7 @@ class GatewayRootTransport(Transport):
             raise AmbiguousTransportError(f"gateway_root action timed out: {exc}") from exc
         except (NotSupported, AmbiguousTransportError, TransportError):
             raise
-        except OSError as exc:
+        except (MqttError, OSError) as exc:
             if "not connected" in str(exc).lower():
                 raise TransportError(str(exc)) from exc
             if "timeout" in str(exc).lower() or isinstance(exc.__cause__, TimeoutError):
@@ -1419,6 +1431,8 @@ class GatewayRootTransport(Transport):
                 if pace_every > 0 and sent_n % pace_every == 0 and sent_n < len(by_did):
                     await asyncio.sleep(pace_delay)
             return await collector
+        except MqttError as exc:
+            raise TransportError(f"gateway_root publish failed: {exc}") from exc
         finally:
             for rid in sent_ids:
                 self.bridge.pending_miio_ids.discard(rid)

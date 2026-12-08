@@ -366,6 +366,7 @@ class CentralMipsTransport(Transport):
             finally:
                 for w in waiters:
                     w.cancel()
+                await asyncio.gather(*waiters, return_exceptions=True)
             self._cert_poke.clear()
             self._cert_gen = getattr(self.cert_provider, "generation", None)
             if self._lost.is_set() or self._stopping:
@@ -625,6 +626,7 @@ class CentralMipsTransport(Transport):
                 self._note_error(str(exc))
             raise TransportError(str(exc)) from exc
         self._last_failed_endpoint = None
+        resolved_ep = (host, port)
         if bridge is None and self._host is not None and not self._hubs_seeded:
             self._port = connected_port
         port = connected_port
@@ -637,6 +639,8 @@ class CentralMipsTransport(Transport):
             )
             if want_uid and peer_uid and peer_uid != want_uid:
                 self._last_good_endpoint = None
+                if bridge is None:
+                    self._rotate_hub_pool(resolved_ep if resolved_ep in self._hub_pool else (host, port))
                 await client.disconnect()
                 if bridge is not None:
                     await bridge.stop()
@@ -709,7 +713,7 @@ class CentralMipsTransport(Transport):
             await self._drop("cancelled", publish=False)
             self.state = "idle"
             raise
-        except (MqttError, TransportError) as exc:
+        except (MqttError, TransportError, TimeoutError, OSError) as exc:
             self._deferred_devices = None
             await self._drop(str(exc), publish=False)
             self.state = "idle"

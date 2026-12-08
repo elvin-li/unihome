@@ -767,7 +767,8 @@ class HaierCloudWsSession:
         except asyncio.CancelledError:
             raise
         except Exception:
-            pass
+            with contextlib.suppress(Exception):
+                await ws.close()
 
     async def _connect_once(self) -> bool:
         ctx = await self._get_creds()

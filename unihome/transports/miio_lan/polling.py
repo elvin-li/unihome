@@ -89,7 +89,8 @@ class AdaptivePoller:
         self._keys[did] = list(dict.fromkeys(keys))
         self._interval[did] = self.min_interval
         self._wake.setdefault(did, asyncio.Event())
-        if did not in self._tasks:
+        task = self._tasks.get(did)
+        if task is None or task.done():
             self._tasks[did] = asyncio.get_running_loop().create_task(self._run(did))
 
     def unwatch(self, did: str) -> None:
@@ -137,41 +138,46 @@ class AdaptivePoller:
         return changed
 
     async def _run(self, did: str) -> None:
-        wake = self._wake.get(did)
-        if wake is None:
-            return
-        if self.min_interval >= 0.5:
-            stagger = random.uniform(0.0, min(self.min_interval, 5.0))
-            if stagger > 0:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(wake.wait(), stagger)
-                wake.clear()
-                if did not in self._keys:
-                    return
-        while did in self._keys:
-            try:
-                if did in self._forced or not self.pushed(did):
-                    self._forced.discard(did)
-                    await self.poll_once(did)
-                else:
-                    self.skipped += 1
-                    self._interval[did] = self.max_interval
-            except TransportError as exc:
-                _LOG.debug("poll %s failed: %s", did, exc)
-                if did not in self._forced:
-                    self._interval[did] = min(self._interval.get(did, self.min_interval)
-                                              * self.factor, self.max_interval)
-                else:
-                    self._interval[did] = self.min_interval
+        me = asyncio.current_task()
+        try:
             wake = self._wake.get(did)
             if wake is None:
                 return
-            delay = self._interval.get(did, self.min_interval)
             if self.min_interval >= 0.5:
-                delay = delay * (0.9 + 0.2 * random.random())
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(wake.wait(), delay)
-            wake.clear()
+                stagger = random.uniform(0.0, min(self.min_interval, 5.0))
+                if stagger > 0:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(wake.wait(), stagger)
+                    wake.clear()
+                    if did not in self._keys:
+                        return
+            while did in self._keys:
+                try:
+                    if did in self._forced or not self.pushed(did):
+                        self._forced.discard(did)
+                        await self.poll_once(did)
+                    else:
+                        self.skipped += 1
+                        self._interval[did] = self.max_interval
+                except TransportError as exc:
+                    _LOG.debug("poll %s failed: %s", did, exc)
+                    if did not in self._forced:
+                        self._interval[did] = min(self._interval.get(did, self.min_interval)
+                                                  * self.factor, self.max_interval)
+                    else:
+                        self._interval[did] = self.min_interval
+                wake = self._wake.get(did)
+                if wake is None:
+                    return
+                delay = self._interval.get(did, self.min_interval)
+                if self.min_interval >= 0.5:
+                    delay = delay * (0.9 + 0.2 * random.random())
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(wake.wait(), delay)
+                wake.clear()
+        finally:
+            if me is not None and self._tasks.get(did) is me:
+                self._tasks.pop(did, None)
 
     async def stop(self) -> None:
         tasks = list(self._tasks.values())

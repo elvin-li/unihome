@@ -31,33 +31,39 @@ MAX_PROFILE_UPLOAD_BYTES = 4 * 1024 * 1024
 ENCRYPT_DIRECTION = b"E"
 DECRYPT_DIRECTION = b"C"
 
-# Standard BSH Home Connect feature map fallback when no FeatureMapping XML is imported.
+# Standard BSH Home Connect feature map fallback (PDC 6.0 / Dishcare UIDs).
 DEFAULT_BSH_FEATURES: dict[int, dict[str, Any]] = {
-    512: {"name": "BSH.Common.Setting.PowerState", "kind": "setting", "access": "readwrite", "values": {"1": "Off", "2": "On", "3": "Standby"}},
-    513: {"name": "BSH.Common.Status.DoorState", "kind": "status", "access": "read", "values": {"0": "Open", "1": "Closed", "2": "Locked"}},
-    514: {"name": "BSH.Common.Status.OperationState", "kind": "status", "access": "read", "values": {"0": "Inactive", "1": "Ready", "2": "DelayedStart", "3": "Run", "4": "Pause", "5": "ActionRequired", "6": "Finished", "7": "Error", "8": "Aborting"}},
-    515: {"name": "BSH.Common.Option.RemainingProgramTime", "kind": "option", "access": "read"},
-    516: {"name": "BSH.Common.Option.ProgramProgress", "kind": "option", "access": "read"},
-    517: {"name": "BSH.Common.Root.ActiveProgram", "kind": "activeProgram", "access": "readwrite"},
-    518: {"name": "BSH.Common.Root.SelectedProgram", "kind": "selectedProgram", "access": "readwrite"},
-    520: {"name": "BSH.Common.Status.RemoteControlActive", "kind": "status", "access": "read"},
-    521: {"name": "BSH.Common.Status.RemoteControlStartAllowed", "kind": "status", "access": "read"},
-    522: {"name": "BSH.Common.Setting.ChildLock", "kind": "setting", "access": "readwrite"},
-    523: {"name": "BSH.Common.Command.StopProgram", "kind": "command", "access": "writeonly"},
-    524: {"name": "BSH.Common.Command.PauseProgram", "kind": "command", "access": "writeonly"},
+    256: {"name": "BSH.Common.Root.ActiveProgram", "kind": "activeProgram", "access": "readwrite"},
+    257: {"name": "BSH.Common.Root.SelectedProgram", "kind": "selectedProgram", "access": "readwrite"},
+    512: {"name": "BSH.Common.Command.AbortProgram", "kind": "command", "access": "writeonly"},
+    517: {"name": "BSH.Common.Status.RemoteControlStartAllowed", "kind": "status", "access": "read"},
+    523: {"name": "BSH.Common.Status.RemoteControlActive", "kind": "status", "access": "read"},
+    524: {"name": "BSH.Common.Setting.ChildLock", "kind": "setting", "access": "readwrite"},
     525: {"name": "BSH.Common.Command.ResumeProgram", "kind": "command", "access": "writeonly"},
+    527: {"name": "BSH.Common.Status.DoorState", "kind": "status", "access": "read", "values": {"0": "Open", "1": "Closed", "2": "Locked"}},
+    539: {"name": "BSH.Common.Setting.PowerState", "kind": "setting", "access": "readwrite", "values": {"1": "Off", "2": "On", "3": "Standby"}},
+    542: {"name": "BSH.Common.Option.ProgramProgress", "kind": "option", "access": "read"},
+    544: {"name": "BSH.Common.Option.RemainingProgramTime", "kind": "option", "access": "read"},
+    552: {"name": "BSH.Common.Status.OperationState", "kind": "status", "access": "read", "values": {"0": "Inactive", "1": "Ready", "2": "DelayedStart", "3": "Run", "4": "Pause", "5": "ActionRequired", "6": "Finished", "7": "Error", "8": "Aborting"}},
+    4096: {"name": "Dishcare.Dishwasher.Status.ProgramPhase", "kind": "status", "access": "read", "values": {"0": "None", "1": "PreRinse", "2": "MainWash", "3": "FinalRinse", "4": "Drying"}},
+    5136: {"name": "Dishcare.Dishwasher.Option.SilenceOnDemand", "kind": "option", "access": "readwrite"},
     8193: {"name": "Dishcare.Dishwasher.Program.Auto1", "kind": "program"},
-    8194: {"name": "Dishcare.Dishwasher.Program.Auto2", "kind": "program"},
-    8195: {"name": "Dishcare.Dishwasher.Program.Auto3", "kind": "program"},
+    8194: {"name": "Dishcare.Dishwasher.Program.Intensiv70", "kind": "program"},
+    8195: {"name": "Dishcare.Dishwasher.Program.Auto2", "kind": "program"},
     8196: {"name": "Dishcare.Dishwasher.Program.Eco50", "kind": "program"},
-    8197: {"name": "Dishcare.Dishwasher.Program.Quick45", "kind": "program"},
-    8198: {"name": "Dishcare.Dishwasher.Program.Intensiv70", "kind": "program"},
-    8199: {"name": "Dishcare.Dishwasher.Program.Kurz60", "kind": "program"},
-    8200: {"name": "Dishcare.Dishwasher.Program.Glas40", "kind": "program"},
-    8201: {"name": "Dishcare.Dishwasher.Program.MachineCare", "kind": "program"},
-    8202: {"name": "Dishcare.Dishwasher.Program.PreRinse", "kind": "program"},
-    8203: {"name": "Dishcare.Dishwasher.Program.NightWash", "kind": "program"},
-    8204: {"name": "Dishcare.Dishwasher.Option.SilenceOnDemand", "kind": "option", "access": "readwrite"},
+    8197: {"name": "Dishcare.Dishwasher.Program.Glas40", "kind": "program"},
+    8198: {"name": "Dishcare.Dishwasher.Program.Auto3", "kind": "program"},
+    8199: {"name": "Dishcare.Dishwasher.Program.Quick45", "kind": "program"},
+    8200: {"name": "Dishcare.Dishwasher.Program.PreRinse", "kind": "program"},
+    8201: {"name": "Dishcare.Dishwasher.Program.Kurz60", "kind": "program"},
+    8202: {"name": "Dishcare.Dishwasher.Program.NightWash", "kind": "program"},
+    8203: {"name": "Dishcare.Dishwasher.Program.Quick65", "kind": "program"},
+    8211: {"name": "Dishcare.Dishwasher.Program.MagicDaily", "kind": "program"},
+    8215: {"name": "Dishcare.Dishwasher.Program.MachineCare", "kind": "program"},
+    8216: {"name": "Dishcare.Dishwasher.Program.SteamFresh", "kind": "program"},
+    8217: {"name": "Dishcare.Dishwasher.Program.MaximumCleaning", "kind": "program"},
+    8222: {"name": "Dishcare.Dishwasher.Program.QuickD", "kind": "program"},
+    32828: {"name": "BSH.Common.Program.Favorite.001", "kind": "program"},
 }
 
 
@@ -233,9 +239,13 @@ def _safe_xml_root(xml_text: str) -> ET.Element:
     if "<!doctype" in low or "<!entity" in low:
         raise HomeConnectProtocolError("unsafe XML DOCTYPE/ENTITY declaration rejected")
     try:
-        return ET.fromstring(xml_text)
+        root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
         raise HomeConnectProtocolError(f"invalid profile XML: {exc}") from exc
+    for el in root.iter():
+        if "}" in el.tag:
+            el.tag = el.tag.rsplit("}", 1)[-1]
+    return root
 
 
 def parse_feature_and_description_xml(
@@ -333,9 +343,8 @@ def parse_feature_and_description_xml(
 
 def normalize_features_map(raw: Any) -> dict[int, dict[str, Any]]:
     """Merge default BSH UID metadata with user/profile UID mappings."""
-    merged: dict[int, dict[str, Any]] = {
-        uid: dict(meta) for uid, meta in DEFAULT_BSH_FEATURES.items()
-    }
+    merged: dict[int, dict[str, Any]] = {}
+    raw_names: set[str] = set()
     if isinstance(raw, Mapping):
         for k, v in raw.items():
             if not isinstance(v, Mapping):
@@ -344,9 +353,22 @@ def normalize_features_map(raw: Any) -> dict[int, dict[str, Any]]:
                 uid = int(str(k), 0)
             except ValueError:
                 continue
-            cur = dict(merged.get(uid, {}))
-            cur.update(dict(v))
+            cur = dict(v)
             merged[uid] = cur
+            nm = str(cur.get("name") or "").strip().lower()
+            if nm:
+                raw_names.add(nm)
+    for uid, meta in DEFAULT_BSH_FEATURES.items():
+        if uid in merged:
+            # Fill missing metadata attributes (e.g. values map) if imported XML omitted them.
+            for mk, mv in meta.items():
+                merged[uid].setdefault(mk, mv)
+            continue
+        nm = str(meta.get("name") or "").strip().lower()
+        # Treat imported full XML profiles (>= 10 UIDs) as authoritative without conflicting defaults.
+        if len(merged) >= 10 and nm in raw_names:
+            continue
+        merged[uid] = dict(meta)
     return merged
 
 

@@ -341,11 +341,13 @@ class BleAdapter:
             dev.reboot_hits = 0
             return True
         bwd = (dev.max_cnt - cnt) & 0xFFFFFFFF
-        if fwd != 0 and bwd < 64 and cnt != 0 and dev.reboot_cnt is None:
-            bit = 1 << bwd
-            if dev.cnt_mask & bit:
-                return False
-            dev.cnt_mask |= bit
+        in_window = bwd < 64 and cnt != 0
+        next_after_reboot = dev.reboot_cnt is not None and cnt == dev.reboot_cnt + 1
+        seen_in_window = in_window and bool(dev.cnt_mask & (1 << bwd))
+        if (fwd == 0 or seen_in_window) and not next_after_reboot:
+            return False
+        if in_window and dev.reboot_cnt is None:
+            dev.cnt_mask |= 1 << bwd
             dev.last_seen = now
             return True
         reset_ok = False
@@ -353,12 +355,12 @@ class BleAdapter:
             cnt < dev.max_cnt or cnt in (0, 1)
         ):
             reset_ok = True
-        elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt:
+        elif dev.reboot_cnt is not None and cnt > dev.reboot_cnt and (not in_window or next_after_reboot):
             dev.reboot_hits += 1
             dev.reboot_cnt = cnt
             if dev.reboot_hits >= 2:
                 reset_ok = True
-        elif fwd != 0 and cnt < dev.max_cnt:
+        elif not in_window and cnt < dev.max_cnt:
             dev.reboot_cnt = cnt
             dev.reboot_hits = 1
         if not reset_ok:
@@ -509,9 +511,15 @@ class BleAdapter:
         if not self.settings.enabled:
             return 0
         self.stats["frames"] += 1
-        norm_mac = normalize_mac(mac) if mac else ""
-        if not norm_mac and uuid16 == BTHOME_V2_UUID16 and len(raw) >= 7 and (raw[0] & 0x02):
+        if uuid16 == BTHOME_V2_UUID16 and len(raw) >= 7 and (raw[0] & 0x02):
             norm_mac = raw[1:7][::-1].hex(":").upper()
+        elif mac:
+            try:
+                norm_mac = normalize_mac(mac)
+            except ValueError:
+                norm_mac = ""
+        else:
+            norm_mac = ""
         info = self.keys.lookup(norm_mac) if norm_mac else None
         try:
             frame = parse_bthome(uuid16, raw, mac=norm_mac, bindkey=info.bindkey if info else None)

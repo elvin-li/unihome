@@ -179,4 +179,7 @@ async def async_discover_wiz(
         final_key = info.mac or key
         by_key[final_key] = info
         host_to_key[host] = final_key
-    return list(by_key.values())
+    return sorted(
+        by_key.values(),
+        key=lambda info: (info.host, info.port, info.mac),
+    )

@@ -114,12 +114,12 @@ class _FakeWebSocket:
         elif m.resource == "/ro/allMandatoryValues":
             self.push_server_msg(
                 m.respond([
-                    {"uid": 512, "value": 2},     # Power: On
-                    {"uid": 514, "value": 3},     # OperationState: Run
-                    {"uid": 517, "value": 8196},  # ActiveProgram: Eco50
-                    {"uid": 516, "value": 89},    # Progress: 89%
-                    {"uid": 515, "value": 720},   # Remaining: 720s
-                    {"uid": 513, "value": 1},     # Door: Closed
+                    {"uid": 539, "value": 2},     # Power: On
+                    {"uid": 552, "value": 3},     # OperationState: Run
+                    {"uid": 256, "value": 8196},  # ActiveProgram: Eco50
+                    {"uid": 542, "value": 89},    # Progress: 89%
+                    {"uid": 544, "value": 720},   # Remaining: 720s
+                    {"uid": 527, "value": 1},     # Door: Closed
                 ])
             )
         elif m.action in ("POST", "GET"):
@@ -159,7 +159,7 @@ def test_bsh_aes_cipher_and_profile_zip_parser():
     with pytest.raises(HomeConnectAuthError):
         cli_cipher.decrypt(wire_rx[:-1] + bytes([wire_rx[-1] ^ 0xFF]))
 
-    # Parse ZIP profile containing FeatureMapping, DeviceDescription, and JSON credentials
+    # Parse namespaced ZIP profile containing FeatureMapping, DeviceDescription, and JSON credentials
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr(
@@ -176,11 +176,11 @@ def test_bsh_aes_cipher_and_profile_zip_parser():
         )
         zf.writestr(
             "294050535841001629_FeatureMapping.xml",
-            '<featureMappingFile><featureDescription><feature refUID="0202">BSH.Common.Status.OperationState</feature></featureDescription></featureMappingFile>',
+            '<featureMappingFile xmlns="http://www.home-connect.com/schemas/FeatureMapping/20140417"><featureDescription><feature refUID="0228">BSH.Common.Status.OperationState</feature><feature refUID="2018">Dishcare.Dishwasher.Program.SteamFresh</feature></featureDescription></featureMappingFile>',
         )
         zf.writestr(
             "294050535841001629_DeviceDescription.xml",
-            '<device><description><brand>Bosch</brand><vib>SJS4HMB99C</vib></description><status uid="0202" access="read"/></device>',
+            '<device xmlns="http://www.home-connect.com/schemas/DeviceDescription/20140417"><description><brand>Bosch</brand><vib>SJS4HMB99C</vib></description><status uid="0228" access="read"/><programList><program uid="2018"/></programList></device>',
         )
     parsed = parse_profile_upload(buf.getvalue())
     assert len(parsed) == 1
@@ -189,7 +189,8 @@ def test_bsh_aes_cipher_and_profile_zip_parser():
     assert rec["mac"].upper() == "C8:D7:78:EC:81:EF"
     assert rec["tls"] is True
     assert rec["port"] == 443
-    assert rec["features"]["514"]["name"] == "BSH.Common.Status.OperationState"
+    assert rec["features"]["552"]["name"] == "BSH.Common.Status.OperationState"
+    assert rec["features"]["8216"]["name"] == "Dishcare.Dishwasher.Program.SteamFresh"
 
 
 def test_psk_ssl_context_capability():
@@ -257,6 +258,10 @@ async def test_homeconnect_client_and_transport_tls_and_aes():
         assert got[hc_conv.REMAINING_TIME] == 12
         assert got[hc_conv.DOOR_OPEN] is False
 
+        # First request msgID must equal edMsgID (100) per BSH EI v2 header rules
+        svc_req = next(m for m in ws_tls.sent_msgs if m.resource == "/ci/services")
+        assert svc_req.msg_id == 100
+
         # Control write & action call
         res_set = await tr.set_props([PropValue(PropKey(did, 2, 1), False)])
         assert res_set[0].code == 0
@@ -273,7 +278,7 @@ async def test_homeconnect_client_and_transport_tls_and_aes():
                 msg_id=99,
                 resource="/ro/values",
                 action="NOTIFY",
-                data=[{"uid": 516, "value": 100}, {"uid": 514, "value": 6}],
+                data=[{"uid": 542, "value": 100}, {"uid": 552, "value": 6}],
             )
         )
         await asyncio.sleep(0.05)
@@ -293,5 +298,5 @@ async def test_homeconnect_client_and_transport_tls_and_aes():
         ws_connect=lambda _u, **_kw: asyncio.sleep(0, result=ws_aes),
     )
     vals = await cli_aes.connect()
-    assert any(r["uid"] == 516 and r["value"] == 89 for r in vals)
+    assert any(r["uid"] == 542 and r["value"] == 89 for r in vals)
     await cli_aes.close()

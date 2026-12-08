@@ -527,7 +527,7 @@ def build_access_pdus(
         aid = _aid if _aid is not None else k4(app_key)  # type: ignore[arg-type]
         akf_aid = 0x40 | (aid & 0x3F)
 
-    if len(enc) <= 15:
+    if not aszmic and len(enc) <= 15:
         pdu = encrypt_network_pdu(
             net_key=net_key,
             iv_index=iv_index,

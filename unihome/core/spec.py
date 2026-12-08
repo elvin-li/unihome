@@ -696,6 +696,7 @@ class SpecLoader:
         self.patches = patches
         self._generation += 1
         self._specs.clear()
+        self._inflight.clear()
 
     def cached(self, urn: str) -> DeviceSpec | None:
         return self._specs.get(urn)
@@ -907,8 +908,10 @@ class SpecLoader:
         ``get`` / ``translations`` fetches them again."""
         self._generation += 1
         self._specs.pop(urn, None)
+        self._inflight.pop(urn, None)
         self._trans.pop(urn, None)
         self._trans_failed.pop(urn, None)
+        self._trans_inflight.pop(urn, None)
         for path in (self._instance_path(urn), self._lang_path(urn)):
             if path is not None:
                 await asyncio.to_thread(_unlink, path)

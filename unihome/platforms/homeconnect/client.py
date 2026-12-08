@@ -161,7 +161,9 @@ class HomeConnectLanClient:
         if self._ws_connect is not None:
             self._ws = await self._ws_connect(url, ssl=ssl_ctx, heartbeat=20)
         else:
-            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self.config.timeout))
+            self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=self.config.timeout, sock_read=None),
+            )
             try:
                 self._ws = await self._session.ws_connect(url, ssl=ssl_ctx, heartbeat=20)
             except aiohttp.ClientConnectorSSLError as exc:
@@ -171,67 +173,71 @@ class HomeConnectLanClient:
                 await self.close()
                 raise ConnectionError(f"connect failed to {url}: {exc}") from exc
 
-        init_msg = await self._recv_raw_msg(timeout=self.config.timeout)
-        if init_msg.resource != "/ei/initialValues" or not isinstance(init_msg.data, list) or not init_msg.data:
-            await self.close()
-            raise HomeConnectProtocolError(f"unexpected init frame: {init_msg.resource!r}")
-        self._sid = init_msg.sid
-        self._last_msg_id = int(init_msg.data[0].get("edMsgID") or 0)
+        try:
+            init_msg = await self._recv_raw_msg(timeout=self.config.timeout)
+            if init_msg.resource != "/ei/initialValues" or not isinstance(init_msg.data, list) or not init_msg.data:
+                raise HomeConnectProtocolError(f"unexpected init frame: {init_msg.resource!r}")
+            self._sid = init_msg.sid
+            ed_msg_id = int(init_msg.data[0].get("edMsgID") or 1)
+            self._last_msg_id = ed_msg_id - 1
 
-        self._recv_task = asyncio.get_running_loop().create_task(self._recv_loop())
+            self._recv_task = asyncio.get_running_loop().create_task(self._recv_loop())
 
-        # Reply to /ei/initialValues
-        rsp_init = init_msg.respond({
-            "deviceType": 2 if init_msg.version == 1 else "Application",
-            "deviceName": self.config.app_name,
-            "deviceID": self.config.app_id,
-        })
-        async with self._send_lock:
-            await self._send_raw_msg(rsp_init)
-
-        # Query service versions
-        svc_rsp = await self._send_sync(HCMessage(resource="/ci/services", version=1, action="GET"))
-        self.service_versions = {
-            str(s["service"]): int(s["version"])
-            for s in (svc_rsp.data or ())
-            if isinstance(s, Mapping) and "service" in s and "version" in s
-        }
-
-        if self.service_versions.get("ci", 1) < 3:
-            nonce = os.urandom(32).hex()[:32]
-            await self._send_sync(HCMessage(resource="/ci/authentication", action="GET", data={"nonce": nonce}))
-            with contextlib.suppress(HomeConnectProtocolError):
-                ci_info = await self._send_sync(HCMessage(resource="/ci/info", action="GET"))
-                if isinstance(ci_info.data, list) and ci_info.data:
-                    self.device_info.update(ci_info.data[0])
-
-        if "iz" in self.service_versions:
-            with contextlib.suppress(HomeConnectProtocolError):
-                iz_info = await self._send_sync(HCMessage(resource="/iz/info", action="GET"))
-                if isinstance(iz_info.data, list) and iz_info.data:
-                    self.device_info.update(iz_info.data[0])
-
-        if self.service_versions.get("ei", 1) == 2:
+            # Reply to /ei/initialValues
+            rsp_init = init_msg.respond({
+                "deviceType": 2 if init_msg.version == 1 else "Application",
+                "deviceName": self.config.app_name,
+                "deviceID": self.config.app_id,
+            })
             async with self._send_lock:
-                await self._send_raw_msg(HCMessage(resource="/ei/deviceReady", action="NOTIFY"))
+                await self._send_raw_msg(rsp_init)
 
-        if "ni" in self.service_versions:
+            # Query service versions
+            svc_rsp = await self._send_sync(HCMessage(resource="/ci/services", version=1, action="GET"))
+            self.service_versions = {
+                str(s["service"]): int(s["version"])
+                for s in (svc_rsp.data or ())
+                if isinstance(s, Mapping) and "service" in s and "version" in s
+            }
+
+            if self.service_versions.get("ci", 1) < 3:
+                nonce = os.urandom(32).hex()[:32]
+                await self._send_sync(HCMessage(resource="/ci/authentication", action="GET", data={"nonce": nonce}))
+                with contextlib.suppress(HomeConnectProtocolError):
+                    ci_info = await self._send_sync(HCMessage(resource="/ci/info", action="GET"))
+                    if isinstance(ci_info.data, list) and ci_info.data:
+                        self.device_info.update(ci_info.data[0])
+
+            if "iz" in self.service_versions:
+                with contextlib.suppress(HomeConnectProtocolError):
+                    iz_info = await self._send_sync(HCMessage(resource="/iz/info", action="GET"))
+                    if isinstance(iz_info.data, list) and iz_info.data:
+                        self.device_info.update(iz_info.data[0])
+
+            if self.service_versions.get("ei", 1) == 2:
+                async with self._send_lock:
+                    await self._send_raw_msg(HCMessage(resource="/ei/deviceReady", action="NOTIFY"))
+
+            if "ni" in self.service_versions:
+                with contextlib.suppress(HomeConnectProtocolError):
+                    await self._send_sync(HCMessage(resource="/ni/info", action="GET"))
+
+            all_vals: list[dict[str, Any]] = []
             with contextlib.suppress(HomeConnectProtocolError):
-                await self._send_sync(HCMessage(resource="/ni/info", action="GET"))
-
-        all_vals: list[dict[str, Any]] = []
-        with contextlib.suppress(HomeConnectProtocolError):
-            desc_rsp = await self._send_sync(HCMessage(resource="/ro/allDescriptionChanges", action="GET"))
-            if isinstance(desc_rsp.data, list):
-                all_vals.extend(dict(x) for x in desc_rsp.data if isinstance(x, Mapping))
-        mand_rsp = await self._send_sync(HCMessage(resource="/ro/allMandatoryValues", action="GET"))
-        if isinstance(mand_rsp.data, list):
-            all_vals.extend(dict(x) for x in mand_rsp.data if isinstance(x, Mapping))
-        if all_vals and self._on_values is not None:
-            res = self._on_values(all_vals)
-            if asyncio.iscoroutine(res):
-                await res
-        return all_vals
+                desc_rsp = await self._send_sync(HCMessage(resource="/ro/allDescriptionChanges", action="GET"))
+                if isinstance(desc_rsp.data, list):
+                    all_vals.extend(dict(x) for x in desc_rsp.data if isinstance(x, Mapping))
+            mand_rsp = await self._send_sync(HCMessage(resource="/ro/allMandatoryValues", action="GET"))
+            if isinstance(mand_rsp.data, list):
+                all_vals.extend(dict(x) for x in mand_rsp.data if isinstance(x, Mapping))
+            if all_vals and self._on_values is not None:
+                res = self._on_values(all_vals)
+                if asyncio.iscoroutine(res):
+                    await res
+            return all_vals
+        except BaseException:
+            await self.close()
+            raise
 
     async def _recv_loop(self) -> None:
         try:
@@ -241,6 +247,18 @@ class HomeConnectLanClient:
                     fut = self._pending.get(msg.msg_id)
                     if fut is not None and not fut.done():
                         fut.set_result(msg)
+                    continue
+                if msg.action in ("GET", "POST") and msg.resource.startswith("/ei/") and msg.msg_id is not None:
+                    rsp = HCMessage(
+                        sid=msg.sid,
+                        msg_id=msg.msg_id,
+                        resource=msg.resource,
+                        version=msg.version,
+                        action="RESPONSE",
+                        code=200,
+                    )
+                    async with self._send_lock:
+                        await self._send_raw_msg(rsp)
                     continue
                 if (
                     msg.action == "NOTIFY"

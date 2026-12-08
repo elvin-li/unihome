@@ -112,7 +112,9 @@ const CUS_CSS = `
 .cus-page .seg{background:var(--uh-s2);border:1px solid var(--uh-div)}
 .cus-page .seg button.on{background:var(--uh-s1);border-color:var(--uh-div)}
 .cus-page .search input{background:var(--uh-s0);border:1px solid var(--uh-div)}
-.cus-page .row.sel{background:color-mix(in oklab,var(--uh-pri) 11%,var(--uh-s1));border-inline-start:3px solid var(--uh-pri);padding-inline-start:10px}
+.cus-page .row{border-inline-start:3px solid transparent;padding-inline-start:10px}
+.cus-page .row.sel{background:color-mix(in oklab,var(--uh-pri) 11%,var(--uh-s1));border-inline-start-color:var(--uh-pri)}
+.cus-list{min-height:220px;overflow-anchor:none}
 .cus-page .name small{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px}
 @media (max-width:640px){.cus-page .card>h2{flex-wrap:wrap;row-gap:6px}.cus-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.cus-page .row{flex-wrap:wrap;gap:8px}.cus-page .row .acts{width:100%}.cus-page .btn,.cus-page .pill{white-space:nowrap}.cus-page .form-grid{grid-template-columns:minmax(0,1fr)}}
 `;
@@ -157,7 +159,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
   const searchRes = d.searchRes || null;
   const marketItems = searchRes && Array.isArray(searchRes.items) ? searchRes.items : [];
   const user = data.user || {};
-  const selModel = d.model ?? loaded[0]?.model ?? marketItems[0]?.model ?? "";
+  const selModel = d.model ?? (scope === "market" ? (marketItems[0]?.model ?? "") : (loaded[0]?.model ?? ""));
   const curRule = user[selModel] || {};
   const excludeVal = d.exclude !== undefined ? d.exclude : asCsv(curRule.exclude_properties);
   const sensorVal = d.sensors !== undefined ? d.sensors : asCsv(curRule.sensor_properties);
@@ -213,7 +215,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
     <div class="search" style="flex:1;min-width:200px">${icon("magnify")}<input type="search" data-bind="lazy.customizes.q"${scope === "market" ? ' data-enter="lazy" data-mod="customizes" data-fn="search" enterkeyhint="search"' : ""} value="${esc(d.q || "")}" placeholder="${esc(scope === "market" ? s.search_market : s.search)}"></div>
     ${scope === "market" ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="customizes" data-fn="search" ${isSearching ? "disabled" : ""}>${isSearching ? icon("refresh", 14, "spin") : icon("magnify", 15)}${esc(s.search_btn)}</button>` : ""}
   </div>
-  ${listHtml}
+  <div class="cus-list">${listHtml}</div>
 </article></div>`;
 }
 
@@ -241,9 +243,11 @@ export async function handleAction({ fn, ds, panel, WS }) {
     delete d.exclude; delete d.sensors; delete d.switches; delete d.extra;
     return panel._render();
   }
-  const loaded = data.loaded_models || [];
+  const scope = d.scope === "market" ? "market" : "home";
+  const q = (d.q || "").trim().toLowerCase();
+  const loaded = (data.loaded_models || []).filter((m) => !q || m.model.toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q));
   const marketItems = d.searchRes?.items || [];
-  const model = (d.model ?? loaded[0]?.model ?? marketItems[0]?.model ?? "").trim();
+  const model = (d.model ?? (scope === "market" ? (marketItems[0]?.model ?? "") : (loaded[0]?.model ?? ""))).trim();
   if (!model) return;
   const next = { ...(data.user || {}) };
   if (fn === "remove") {
@@ -264,7 +268,7 @@ export async function handleAction({ fn, ds, panel, WS }) {
   return busyCall(panel, "customizes", async () => {
     await panel._ws(WS.CUSTOMIZES_SET, { customizes: next });
     s.customizes = await panel._ws(WS.CUSTOMIZES_GET);
-    delete s.lazyDraft.customizes;
+    delete d.model; delete d.exclude; delete d.sensors; delete d.switches; delete d.extra;
     panel._toast(panel.t.saved);
   });
 }

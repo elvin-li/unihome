@@ -116,7 +116,7 @@ def sync_esphome_specs(
                     official_active=official_active,
                 )
 
-    specs = sorted(by_id.values(), key=lambda s: s.friendly_name or s.node_id)
+    specs = sorted(by_id.values(), key=lambda s: ((s.friendly_name or s.node_id).lower(), s.node_id))
     manager.set_specs(specs)
     return specs
 
@@ -236,11 +236,14 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
             except Exception:
                 pass
         raw_proxies = getattr(pool, "proxies", None)
-        proxies_list = (
-            list(raw_proxies.keys())
-            if isinstance(raw_proxies, Mapping)
-            else (list(raw_proxies) if isinstance(raw_proxies, (list, tuple, set)) else [])
-        )
+        if isinstance(raw_proxies, Mapping):
+            proxies_list = list(raw_proxies.keys())
+        elif isinstance(raw_proxies, (set, frozenset)):
+            proxies_list = sorted(raw_proxies, key=lambda p: str(getattr(p, "node_id", p)))
+        elif isinstance(raw_proxies, (list, tuple)):
+            proxies_list = list(raw_proxies)
+        else:
+            proxies_list = []
         return {
             "available": True,
             "connected": bool(getattr(pool, "connected", bool(proxies_list))),

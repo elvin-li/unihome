@@ -80,7 +80,17 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 on_disconnect=_on_disc,
                 ws_connect=ws_connect,
             )
-            self._register_spec(C.URN, C.SPEC_DOC, info.model)
+            dev_progs = [
+                {"value": str(meta["name"]), "description": str(meta["name"]).rsplit(".", 1)[-1]}
+                for meta in cfg.features.values()
+                if isinstance(meta, dict) and meta.get("kind") == "program" and meta.get("name")
+            ] if isinstance(cfg.features, dict) and cfg.features else []
+            spec_doc = (
+                C.build_spec_doc(model=info.model, urn=C.URN, programs=dev_progs)
+                if dev_progs
+                else C.SPEC_DOC
+            )
+            self._register_spec(C.URN, spec_doc, info.model)
             mdev = self._register_device(
                 info,
                 meta={"client": client, "config": cfg, "converter": conv},

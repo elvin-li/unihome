@@ -94,6 +94,7 @@ class LinkClient:
         self._ping_t0: dict[int, float] = {}
         self._tasks: list[asyncio.Task] = []
         self._last_rx = 0.0
+        self._closing = False
         self.closed = asyncio.Event()
         self.close_reason: BaseException | None = None
         self.server_name = ""
@@ -101,20 +102,20 @@ class LinkClient:
 
     @property
     def is_open(self) -> bool:
-        return self._writer is not None and not self.closed.is_set()
+        return self._writer is not None and not self._closing and not self.closed.is_set()
 
     # ---- connect + handshake -------------------------------------------
     async def connect(self) -> None:
         try:
             await asyncio.wait_for(self._open_and_handshake(), self._connect_timeout)
         except TimeoutError as exc:
-            await self._abort(LinkError("connect timeout"))
+            await finish_cleanup(self._abort(LinkError("connect timeout")))
             raise LinkError("connect timeout") from exc
         except LinkError as exc:
-            await self._abort(exc)
+            await finish_cleanup(self._abort(exc))
             raise
         except (OSError, C.CodecError, asyncio.IncompleteReadError) as exc:
-            await self._abort(exc)
+            await finish_cleanup(self._abort(exc))
             raise LinkError(f"connect failed: {type(exc).__name__}") from exc
         except BaseException as exc:
             await finish_cleanup(self._abort(exc))
@@ -172,7 +173,7 @@ class LinkClient:
         timed_out = False
         async with self._write_lock:
             w = self._writer
-            if w is None or self.closed.is_set():
+            if w is None or self._closing or self.closed.is_set():
                 raise LinkError("link not open")
             w.write(frame)
             try:
@@ -210,29 +211,32 @@ class LinkClient:
         return (time.perf_counter() - t0) * 1000
 
     async def close(self) -> None:
-        if self._writer is not None and not self.closed.is_set() and not self._write_lock.locked():
+        if self._writer is not None and not self._closing and not self.closed.is_set() and not self._write_lock.locked():
             with contextlib.suppress(OSError, RuntimeError):
                 self._writer.write(C.encode_frame(C.BYE, 0))
         await finish_cleanup(self._abort(None))
 
     async def _abort(self, reason: BaseException | None) -> None:
-        if self.closed.is_set():
+        if self._closing or self.closed.is_set():
             return
-        self.close_reason = reason
-        self.closed.set()
-        me = asyncio.current_task()
-        tasks, self._tasks = self._tasks, []
-        others = [t for t in tasks if t is not me]
-        for t in others:
-            t.cancel()
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.set_exception(LinkError("link closed"))
-        self._pending.clear()
-        self._ping_t0.clear()
-        w, self._writer = self._writer, None
-        await safe_close_writer(w, timeout=0.5)
-        await cancel_tasks(others, exclude_current=True)
+        self._closing = True
+        try:
+            self.close_reason = reason
+            me = asyncio.current_task()
+            tasks, self._tasks = self._tasks, []
+            others = [t for t in tasks if t is not me]
+            for t in others:
+                t.cancel()
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_exception(LinkError("link closed"))
+            self._pending.clear()
+            self._ping_t0.clear()
+            w, self._writer = self._writer, None
+            await safe_close_writer(w, timeout=0.5)
+            await cancel_tasks(others, exclude_current=True)
+        finally:
+            self.closed.set()
 
     # ---- loops ----------------------------------------------------------
     async def _read_loop(self) -> None:
@@ -286,13 +290,13 @@ class LinkClient:
         except C.CodecError as exc:
             reason = exc
         finally:
-            if not self.closed.is_set():
+            if not self._closing and not self.closed.is_set():
                 abort_reason = (
                     None
                     if graceful_bye
                     else (reason if reason is not None else LinkError("closed by peer"))
                 )
-                await self._abort(abort_reason)
+                await finish_cleanup(self._abort(abort_reason))
 
     async def _ping_loop(self) -> None:
         half = self._keepalive / 2

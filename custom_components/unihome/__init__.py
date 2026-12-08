@@ -143,6 +143,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     account = (data.get(INJECT_ACCOUNT) or _account)(hass, entry)
     rt: UniHomeRuntime | None = None
+    platforms_forwarded = False
     try:
         if not getattr(account, "client_id", True):
             account.client_id = str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or "")
@@ -241,6 +242,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             account.start_cert_renewal()
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        platforms_forwarded = True
         await rt.async_add_all(background_threshold=64)
         rt.apply_pins()
         rt.start_polling()
@@ -266,6 +268,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await xiaoai_bridge.async_detach(hass, rt)
             except Exception:
                 _LOG.debug("xiaoai cleanup after setup failure failed", exc_info=True)
+            ai = getattr(rt, "ai", None)
+            if ai is not None:
+                with contextlib.suppress(Exception):
+                    await ai.async_stop()
+            if platforms_forwarded:
+                from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
+
+                extra_ai = [
+                    plat
+                    for flag, plat in (
+                        ("agent_loaded", AI_PLATFORM),
+                        ("stt_loaded", AI_STT_PLATFORM),
+                        ("tts_loaded", AI_TTS_PLATFORM),
+                        ("task_loaded", AI_TASK_PLATFORM),
+                    )
+                    if ai is not None and getattr(ai, flag, False)
+                ]
+                platforms = (*PLATFORMS, *extra_ai) if extra_ai else PLATFORMS
+                with contextlib.suppress(Exception):
+                    await hass.config_entries.async_unload_platforms(entry, platforms)
             try:
                 await rt.async_stop()
             except Exception:
@@ -300,11 +322,8 @@ async def _ensure_ai_agent(hass: HomeAssistant, entry: ConfigEntry, rt: Any) -> 
         ai.tts_loaded = True
         todo.append(AI_TTS_PLATFORM)
     if ai.task_cfg.enabled and not ai.task_loaded:
-        import importlib.util
-
-        if importlib.util.find_spec("homeassistant.components.ai_task") is not None:
-            ai.task_loaded = True
-            todo.append(AI_TASK_PLATFORM)
+        ai.task_loaded = True
+        todo.append(AI_TASK_PLATFORM)
     if todo:
         await hass.config_entries.async_forward_entry_setups(entry, todo)
 

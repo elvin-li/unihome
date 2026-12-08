@@ -258,30 +258,30 @@ class GreeLanClient:
             waiter = loop.create_future()
             proto.waiter = waiter
             transport.sendto(packet)
-            while True:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    if proto.waiter is waiter:
-                        proto.waiter = None
-                    raise TimeoutError("Gree UDP reply timed out")
-                raw = await asyncio.wait_for(waiter, timeout=rem)
-                try:
-                    outer, inner, detected_ver = unpack_packet(raw, cipher=cipher)
-                except ValueError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    waiter = loop.create_future()
-                    proto.waiter = waiter
-                    continue
-                if expect_types is not None and inner.get("t") not in expect_types:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"Gree reply {expect_types} timed out")
-                    waiter = loop.create_future()
-                    proto.waiter = waiter
-                    continue
+            try:
+                while True:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise TimeoutError("Gree UDP reply timed out")
+                    raw = await asyncio.wait_for(waiter, timeout=rem)
+                    try:
+                        outer, inner, detected_ver = unpack_packet(raw, cipher=cipher)
+                    except ValueError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        waiter = loop.create_future()
+                        proto.waiter = waiter
+                        continue
+                    if expect_types is not None and inner.get("t") not in expect_types:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(f"Gree reply {expect_types} timed out")
+                        waiter = loop.create_future()
+                        proto.waiter = waiter
+                        continue
+                    return outer, inner, detected_ver
+            finally:
                 if proto.waiter is waiter:
                     proto.waiter = None
-                return outer, inner, detected_ver
 
     async def scan(self) -> GreeDeviceDiscovery:
         """Send unicast ``scan`` to ``cfg.host`` and update device identity & cipher version."""

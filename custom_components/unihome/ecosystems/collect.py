@@ -101,13 +101,19 @@ def _is_z2m_device(dev: Any, mqtt_topic: str) -> bool:
 
 
 def _dev_mac(dev: Any) -> str:
-    for ns, ident in _iter_pairs(getattr(dev, "identifiers", ())):
-        if ns == "unihome" and str(ident).startswith("esphome:"):
-            return str(ident).split(":", 1)[1].strip().upper()
-    for c_kind, c_val in _iter_pairs(getattr(dev, "connections", ())):
-        if c_kind == "mac" and c_val:
-            return str(c_val).strip().upper()
-    return ""
+    esphome_macs = sorted(
+        str(ident).split(":", 1)[1].strip().upper()
+        for ns, ident in _iter_pairs(getattr(dev, "identifiers", ()))
+        if ns == "unihome" and str(ident).startswith("esphome:")
+    )
+    if esphome_macs:
+        return esphome_macs[0]
+    conn_macs = sorted(
+        str(c_val).strip().upper()
+        for c_kind, c_val in _iter_pairs(getattr(dev, "connections", ()))
+        if c_kind == "mac" and c_val
+    )
+    return conn_macs[0] if conn_macs else ""
 
 
 def _dev_record(
@@ -254,6 +260,8 @@ def _collect_ha_ecosystem_data(
                 deviceless_cams.append(ent)
     except Exception:
         pass
+    for cam_list in er_cams_by_dev.values():
+        cam_list.sort(key=lambda e: str(getattr(e, "entity_id", "") or ""))
 
     dev_reg = None
     try:
@@ -282,7 +290,7 @@ def _collect_ha_ecosystem_data(
                     ).append(dev)
 
             domains: list[str] = []
-            for eid in device_config_entry_ids(dev):
+            for eid in sorted(device_config_entry_ids(dev)):
                 d_dom = entry_domain.get(eid)
                 if d_dom:
                     domains.append(d_dom)
@@ -377,8 +385,19 @@ def _collect_ha_ecosystem_data(
                 or (dev.manufacturer or cam_dom.replace("_", " ").title())
             )
             subdevices: list[dict[str, Any]] = []
-            for child in children_by_parent.get(dev.id, []):
-                c_ents = _get_dev_ents(child.id)
+            for child in sorted(
+                children_by_parent.get(dev.id, ()),
+                key=lambda c: (
+                    str(
+                        getattr(c, "name_by_user", None)
+                        or getattr(c, "name", None)
+                        or getattr(c, "model", None)
+                        or c.id
+                    ).lower(),
+                    str(c.id),
+                ),
+            ):
+                c_ents = sort_ecosystem_entities(_get_dev_ents(child.id))
                 subdevices.append({
                     "id": child.id,
                     "name": getattr(child, "name_by_user", None) or getattr(child, "name", None) or getattr(child, "model", None) or child.id,
@@ -452,5 +471,18 @@ def _collect_ha_ecosystem_data(
                 "supported_features": sf,
             }
             groups["cameras"].append(_deviceless_cam_record(eid, row, "camera", "Camera"))
+
+    for rows in groups.values():
+        rows.sort(key=lambda r: (str(r.get("name") or "").lower(), str(r.get("id") or "")))
+    for rows in proto_devices.values():
+        rows.sort(key=lambda r: (str(r.get("name") or "").lower(), str(r.get("id") or "")))
+    for rows in ha_entries.values():
+        rows.sort(
+            key=lambda r: (
+                str(r.get("title") or "").lower(),
+                str(r.get("domain") or ""),
+                str(r.get("entry_id") or ""),
+            )
+        )
 
     return {"groups": groups, "ha_entries": ha_entries, "proto_devices": proto_devices, "hints": hints}

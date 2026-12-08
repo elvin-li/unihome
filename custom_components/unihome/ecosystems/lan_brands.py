@@ -170,7 +170,10 @@ async def async_discover_aqara_whois(
     finally:
         if transport is not None:
             transport.close()
-    return list(found.values())
+    return sorted(
+        found.values(),
+        key=lambda d: (str(d.get("host") or ""), str(d.get("device_id") or "")),
+    )
 
 
 def _extract_ha_brand_raw(hass: Any) -> list[dict[str, Any]]:
@@ -401,6 +404,61 @@ def _transport_brand_stats(runtime: Any) -> dict[str, dict[str, int]]:
     return stats
 
 
+def _configured_brand_index(
+    options: Mapping[str, Any] | None,
+) -> tuple[set[tuple[str, str, str]], set[tuple[str, str]]]:
+    opts = options if isinstance(options, Mapping) else {}
+    configured_keys: set[tuple[str, str, str]] = set()
+    configured_hosts: set[tuple[str, str]] = set()
+    for b in LAN_BRANDS:
+        bcfg = opts.get(b)
+        if isinstance(bcfg, Mapping):
+            for dev in bcfg.get("devices") or ():
+                if isinstance(dev, Mapping) and dev.get("host"):
+                    configured_keys.add(_device_match_key(b, dev))
+                    configured_hosts.add((b, _opt_str(dev.get("host")).lower()))
+    for aq_hub in opts.get("aqara_hubs") or ():
+        if isinstance(aq_hub, Mapping) and aq_hub.get("host"):
+            configured_hosts.add(("aqara", _opt_str(aq_hub.get("host")).lower()))
+    return configured_keys, configured_hosts
+
+
+def _hint_by_host_map(ha_hints: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], Mapping[str, Any]]:
+    return {
+        (str(h.get("brand") or ""), _opt_str(h.get("host")).lower()): h
+        for h in ha_hints
+        if h.get("host")
+    }
+
+
+def _annotate_discovered_rows(
+    rows: Sequence[Mapping[str, Any]],
+    options: Mapping[str, Any] | None,
+    ha_hints: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    configured_keys, configured_hosts = _configured_brand_index(options)
+    hint_by_host = _hint_by_host_map(ha_hints)
+    out: list[dict[str, Any]] = []
+    for item in rows:
+        row = dict(item)
+        brand = str(row.get("brand") or "")
+        mkey = _device_match_key(brand, row)
+        hk = (brand, _opt_str(row.get("host")).lower())
+        row["configured"] = mkey in configured_keys or hk in configured_hosts
+        hint = hint_by_host.get(hk)
+        if hint:
+            row["ha_importable"] = True
+            if hint.get("has_credentials"):
+                row["ha_has_credentials"] = True
+            else:
+                row.pop("ha_has_credentials", None)
+        else:
+            row.pop("ha_importable", None)
+            row.pop("ha_has_credentials", None)
+        out.append(row)
+    return out
+
+
 def build_lan_brands_summary(
     hass: Any,
     options: Mapping[str, Any] | None,
@@ -423,10 +481,15 @@ def build_lan_brands_summary(
 
     cached_scan = getattr(runtime, "_lan_scan_cache", None) if runtime is not None else None
     ha_hints = extract_ha_brand_hints(hass)
+    discovered = (
+        _annotate_discovered_rows(cached_scan, opts, ha_hints)
+        if isinstance(cached_scan, list)
+        else []
+    )
     return {
         "brands": brands_out,
         "ha_hints": ha_hints,
-        "discovered": list(cached_scan) if isinstance(cached_scan, list) else [],
+        "discovered": discovered,
         "total_configured": total_configured,
         "total_online": total_online,
     }
@@ -739,25 +802,9 @@ async def async_scan_lan_brands(
     }
 
     opts = options if isinstance(options, Mapping) else {}
-    configured_keys: set[tuple[str, str, str]] = set()
-    configured_hosts: set[tuple[str, str]] = set()
-    for b in LAN_BRANDS:
-        bcfg = opts.get(b)
-        if isinstance(bcfg, Mapping):
-            for dev in bcfg.get("devices") or ():
-                if isinstance(dev, Mapping) and dev.get("host"):
-                    configured_keys.add(_device_match_key(b, dev))
-                    configured_hosts.add((b, _opt_str(dev.get("host")).lower()))
-    for aq_hub in opts.get("aqara_hubs") or ():
-        if isinstance(aq_hub, Mapping) and aq_hub.get("host"):
-            configured_hosts.add(("aqara", _opt_str(aq_hub.get("host")).lower()))
-
+    configured_keys, configured_hosts = _configured_brand_index(opts)
     ha_hints = extract_ha_brand_hints(hass)
-    hint_by_host: dict[tuple[str, str], dict[str, Any]] = {
-        (str(h.get("brand") or ""), _opt_str(h.get("host")).lower()): h
-        for h in ha_hints
-        if h.get("host")
-    }
+    hint_by_host = _hint_by_host_map(ha_hints)
 
     discovered: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
@@ -784,6 +831,14 @@ async def async_scan_lan_brands(
                 if hint.get("has_credentials"):
                     row["ha_has_credentials"] = True
             discovered.append(_strip_device_secrets(row))
+
+    discovered.sort(
+        key=lambda r: (
+            str(r.get("brand") or ""),
+            str(r.get("host") or ""),
+            str(r.get("device_id") or r.get("mac") or ""),
+        )
+    )
 
     return {
         "discovered": discovered,
@@ -1350,11 +1405,19 @@ async def async_handle_lan_brands_action(
             changed_brands.add(b)
         if entry is not None and changed_brands:
             update_entry_options(hass, entry, **{b: opts[b] for b in changed_brands})
+        summary = build_lan_brands_summary(hass, opts, runtime)
+        if runtime is not None:
+            runtime._lan_scan_cache = list(summary["discovered"])
+            scan["discovered"] = list(summary["discovered"])
+        else:
+            scan["discovered"] = _annotate_discovered_rows(
+                scan["discovered"], opts, scan.get("ha_hints") or ()
+            )
         return {
             "ok": True,
             "added": added,
             "scan": scan,
-            "lan_brands": build_lan_brands_summary(hass, opts, runtime),
+            "lan_brands": summary,
         }
 
     if action == "import_ha":

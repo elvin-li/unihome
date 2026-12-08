@@ -377,6 +377,8 @@ class MiioLanTransport(Transport):
             _LOG.warning("miio %s: invalid token (redacted)", info.did)
             return False
         addr = (ip, int(info.extra.get("miio_port", PORT)))
+        saved_children: dict[str, _ChildDev] = {}
+        saved_pending: list[DeviceInfo] = []
         existing = self._devs.get(info.did)
         if existing is not None:
             if info.did.isdigit():
@@ -408,6 +410,10 @@ class MiioLanTransport(Transport):
                     self._start_keepalive(existing)
                 self._attach_pending_children(info.did)
                 return True
+            saved_children = {
+                c_did: c for c_did, c in self._children.items() if c.parent_did == info.did
+            }
+            saved_pending = list(self._pending_children.get(info.did, ()))
             self.remove_device(info.did)
         elif info.did.isdigit():
             self._ip_missing.pop(int(info.did), None)
@@ -427,6 +433,11 @@ class MiioLanTransport(Transport):
             self._by_did_int[int(info.did)] = dev
         if self.subscribe and info.did not in self._excluded:
             self._start_keepalive(dev)
+        if saved_children and not (info.model or "").strip().lower().startswith(_CHILD_UNSUPPORTED_GW_PREFIXES):
+            for c_did, child in saved_children.items():
+                self._children.setdefault(c_did, child)
+        if saved_pending:
+            self._pending_children.setdefault(info.did, []).extend(saved_pending)
         self._attach_pending_children(info.did)
         return True
 

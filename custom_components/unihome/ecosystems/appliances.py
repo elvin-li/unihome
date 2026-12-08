@@ -368,7 +368,11 @@ def collect_bridged_ha_devices(
         dev_eids = device_config_entry_ids(dev) & active_entries.keys()
         if not dev_eids:
             continue
-        dom, _entry = active_entries[next(iter(dev_eids))]
+        first_eid = min(
+            dev_eids,
+            key=lambda eid: (BRIDGE_HA_DOMAINS.index(active_entries[eid][0]), eid),
+        )
+        dom, _entry = active_entries[first_eid]
 
         dev_mac = norm_mac_colon(
             next((str(v) for k, v in (getattr(dev, "connections", ()) or ()) if k == "mac" and v), "")
@@ -483,4 +487,5 @@ def collect_bridged_ha_devices(
             row["hero"] = hero
         bridged.append(row)
 
+    bridged.sort(key=lambda r: (str(r.get("name") or "").lower(), str(r.get("did") or "")))
     return bridged

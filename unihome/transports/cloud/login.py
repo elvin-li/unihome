@@ -150,6 +150,11 @@ class LoginManager:
             flow.error = str(e)[:200]
             await auth.close()
             return
+        except Exception as e:
+            flow.state = "error"
+            flow.error = str(e)[:200] or type(e).__name__
+            await auth.close()
+            return
         flow.api = LegacyApi(auth)
         flow.state = "done"
 

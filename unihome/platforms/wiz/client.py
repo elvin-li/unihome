@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -128,13 +129,23 @@ class WizLanClient:
                 if isinstance(item, Exception):
                     self._reset_endpoint()
                     raise item
+                try:
+                    raw_text = (
+                        item.decode("utf-8", errors="replace")
+                        if isinstance(item, (bytes, bytearray))
+                        else str(item)
+                    )
+                    parsed = json.loads(raw_text) if raw_text.strip() else None
+                except json.JSONDecodeError:
+                    parsed = None
+                if isinstance(parsed, Mapping):
+                    resp_method = parsed.get("method")
+                    if resp_method is not None and resp_method != method:
+                        continue
+                    resp_id = parsed.get("id")
+                    if resp_id is not None and resp_id != req_id:
+                        continue
                 msg = P.parse_response(item)
-                resp_method = msg.get("method")
-                if resp_method is not None and resp_method != method:
-                    continue
-                resp_id = msg.get("id")
-                if resp_id is not None and resp_id != req_id:
-                    continue
                 result = msg.get("result")
                 if not isinstance(result, Mapping):
                     raise P.WizProtocolError(f"WiZ {method} response missing 'result' object")

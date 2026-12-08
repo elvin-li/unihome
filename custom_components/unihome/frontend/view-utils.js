@@ -10,7 +10,7 @@ export function pickLocale(table, lang) {
   return (l && (table[l] || table[l.toLowerCase()] || table[l.toLowerCase().split(/[-_]/)[0]])) || table.en;
 }
 
-export const fmtMs = (v) => (v == null || isNaN(v) ? "–" : v < 10 ? Number(v).toFixed(1) : Math.round(v));
+export const fmtMs = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? "–" : Number(v) < 10 ? Number(v).toFixed(1) : Math.round(Number(v)));
 
 export const COMMON_STATE_ZH = {
   on: "开启",
@@ -92,6 +92,17 @@ export const APPLIANCE_PROG_ZH = {
   prerinse: "预冲洗",
   night_wash: "静音夜洗",
   nightwash: "静音夜洗",
+  quick65: "强快洗 65°",
+  magic_daily: "日常洗",
+  magicdaily: "日常洗",
+  steam_fresh: "蒸汽除菌洗",
+  steamfresh: "蒸汽除菌洗",
+  maximum_cleaning: "超净洗",
+  maximumcleaning: "超净洗",
+  quick_d: "智能快洗",
+  quickd: "智能快洗",
+  "001": "收藏程序",
+  favorite_001: "收藏程序",
   cotton: "棉麻洗",
   synthetics: "化纤洗",
   mix: "混合洗",
@@ -244,26 +255,53 @@ export function fmtIsoFinishTime(raw, isZh) {
 }
 
 export function fmtStep(val, step) {
+  if (val == null || val === "" || !Number.isFinite(Number(val))) return String(val ?? "");
   const n = Number(val);
-  if (isNaN(n)) return String(val ?? "");
   const m = String(step ?? "").match(/\.(\d+)/);
   const dec = m ? Math.min(4, m[1].length) : (step && !isNaN(Number(step)) ? 0 : -1);
   return dec >= 0 ? n.toFixed(dec) : String(n);
 }
 
-export const sliderPct = (v, mn, mx) => Math.max(0, Math.min(100, ((v - mn) / ((mx - mn) || 1)) * 100));
+export const sliderPct = (v, mn, mx) => {
+  const n = ((Number(v) - Number(mn)) / (Number(mx) - Number(mn) || 1)) * 100;
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+};
 
-export const sliderStyle = (pct) => `--p:${(pct / 100).toFixed(4)};--pct:${pct.toFixed(1)}%`;
+export const sliderStyle = (pct) => {
+  const p = Number.isFinite(Number(pct)) ? Math.max(0, Math.min(100, Number(pct))) : 0;
+  return `--p:${(p / 100).toFixed(4)};--pct:${p.toFixed(1)}%`;
+};
 
 export function rangeSlider({ min, max, step, value, pct, unit = "", mode, cls = "uh-slider", dis = "", attrs = "", escFn = esc }) {
-  return `<input class="${cls}" type="range" min="${min}" max="${max}"${step != null ? ` step="${step}"` : ""} value="${escFn(value)}" style="${sliderStyle(pct)}"${dis ? ` ${dis}` : ""} data-preview="1" data-unit="${unit}" data-ch="dev_ctl" data-mode="${escFn(mode)}"${attrs ? ` ${attrs}` : ""}>`;
+  return `<input class="${cls}" type="range" min="${min}" max="${max}"${step != null ? ` step="${step}"` : ""} value="${escFn(value)}" style="${sliderStyle(pct)}"${dis ? ` ${dis}` : ""} data-preview="1" data-unit="${escFn(unit)}" data-ch="dev_ctl" data-mode="${escFn(mode)}"${attrs ? ` ${attrs}` : ""}>`;
 }
 
 export async function copyText(text, panel, toastMsg) {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(String(text ?? ""));
-    panel?._toast?.(toastMsg ?? panel?.t?.copied ?? "");
+  const s = String(text ?? "");
+  let ok = false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(s);
+      ok = true;
+    }
+  } catch {
+    ok = false;
   }
+  if (!ok && typeof document !== "undefined" && document.body?.appendChild) {
+    const ta = document.createElement("textarea");
+    ta.value = s;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+    document.body.appendChild(ta);
+    ta.select?.();
+    try {
+      ok = !!document.execCommand?.("copy");
+    } catch {
+      ok = false;
+    }
+    ta.remove?.();
+  }
+  if (ok) panel?._toast?.(toastMsg ?? panel?.t?.copied ?? "");
 }
 
 export function openMoreInfo(panel, eid) {

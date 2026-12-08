@@ -55,16 +55,36 @@ _NO_SPACE_BEFORE = frozenset(".,;:)]}?&|+-*/%=<>!^~")
 _NO_SPACE_AFTER = frozenset(".,;:([{?&|+-*/%=<>!^~")
 
 
+def _fix_calc_spaces(css: str) -> str:
+    """Restore spacing around binary '+' inside calc(...) without corrupting '--*' tokens."""
+    out: list[str] = []
+    i, n = 0, len(css)
+    while i < n:
+        pos = css.find("calc(", i)
+        if pos < 0:
+            out.append(css[i:])
+            break
+        out.append(css[i:pos])
+        j, depth = pos + 5, 1
+        while j < n and depth > 0:
+            if css[j] == "(":
+                depth += 1
+            elif css[j] == ")":
+                depth -= 1
+            j += 1
+        expr = css[pos + 5 : j - 1] if depth == 0 else css[pos + 5 :]
+        fixed = re.sub(r"(?<=[\w%)])\+(?=[\w(])", " + ", expr)
+        out.append(f"calc({fixed}{')' if depth == 0 else ''}")
+        i = j
+    return "".join(out)
+
+
 def _minify_css(css: str) -> str:
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
     css = re.sub(r"\s+", " ", css)
     css = re.sub(r"\s*([{}:;,>~+])\s*", r"\1", css)
     css = css.replace(";}", "}")
-    return re.sub(
-        r"calc\(([^)]+)\)",
-        lambda m: "calc(" + re.sub(r"(?<=[\w%)])([+-])(?=[\w(])", r" \1 ", m.group(1)) + ")",
-        css,
-    ).strip()
+    return _fix_calc_spaces(css).strip()
 
 
 def _minify_html_static(chunk: str) -> str:
@@ -422,11 +442,13 @@ def strip_python(src: str) -> str:
         ):
             val = node.body[0].value
             if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                sc = _ast_col_char(lines, offs, node.body[0].lineno, node.body[0].col_offset) - offs[node.body[0].lineno - 1]
+                ec = _ast_col_char(lines, offs, node.body[0].end_lineno, node.body[0].end_col_offset) - offs[node.body[0].end_lineno - 1]
                 doc_nodes.add((
                     node.body[0].lineno,
-                    node.body[0].col_offset,
+                    sc,
                     node.body[0].end_lineno,
-                    node.body[0].end_col_offset,
+                    ec,
                 ))
         if (
             has_future_annotations
