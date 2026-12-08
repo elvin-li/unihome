@@ -60,19 +60,28 @@ def test_zip_layout_and_stamped_manifest(build, tmp_path):
     version = build.manifest_version()
     out = build.build(f"v{version}", tmp_path / "unihome.zip")
     with zipfile.ZipFile(out) as z:
-        names = z.namelist()
+        names = set(z.namelist())
         assert "manifest.json" in names and "__init__.py" in names
         assert "_lib/unihome/__init__.py" in names
         assert "_lib/unihome/transports/cloud/account.py" in names
+        assert "_lib/unihome/core/customizes/data/miot_customizes.json.gz" in names
+        assert "_lib/unihome/core/customizes/data/miio2miot.json.gz" in names
+        assert "_lib/unihome/core/customizes/data/spec_patches.json.gz" in names
+        assert "_lib/unihome/core/customizes/data/miot_customizes.json" not in names
+        assert not any(n.startswith("_lib/unihome/daemon/") for n in names)
+        assert "_lib/unihome/cli/main.py" not in names and "_lib/unihome/cli/__main__.py" not in names
+        assert "_lib/unihome/cli/migrate_cmd.py" in names
         assert not any(n.startswith(("custom_components", "/")) for n in names)
         assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
         stamped = json.loads(z.read("manifest.json"))
+    assert out.stat().st_size < 1_650_000, f"compressed zip unexpectedly large: {out.stat().st_size}"
     assert stamped["requirements"] == ["cryptography>=41", "aiohttp>=3.9"]
     # the repository manifest stays unchanged
     assert json.loads(MANIFEST.read_text(encoding="utf-8"))["requirements"] == []
 
 
 def test_unpacked_zip_resolves_vendored_unihome(build, tmp_path):
+    import shutil
     import subprocess
 
     version = build.manifest_version()
@@ -87,11 +96,38 @@ def test_unpacked_zip_resolves_vendored_unihome(build, tmp_path):
         "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
         "assert mod.ensure_core_importable(); "
         "import unihome; from unihome.transports.cloud.account import new_client_id; "
+        "from unihome.core.customizes import catalog, miio2miot, spec_patch, store; "
         f"assert unihome.__file__.startswith({str(integ / '_lib')!r}); "
-        "assert new_client_id()"
+        "assert new_client_id(); "
+        "assert 'yl_bath_heater' in (store.load_customizes().model_options('yeelink.bhf_light.v13').get('exclude_miot_services') or ()); "
+        "assert miio2miot.for_model('zhimi.fan.v3') is not None; "
+        "assert spec_patch.load_patches().patches; "
+        "assert len(catalog.load_market_index()[0]) > 10000"
     )
     proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+    if shutil.which("node") is not None:
+        fe = integ / "frontend"
+        for js in sorted(fe.glob("*.js")):
+            chk = subprocess.run(["node", "--check", str(js)], capture_output=True, text=True, timeout=30)
+            assert chk.returncode == 0, f"{js.name}: {chk.stderr}"
+        # panel_smoke.mjs validates demo.html wiring too; copy repo demo.html into tmp unpacked dir only
+        shutil.copy2(ROOT / "custom_components" / "unihome" / "frontend" / "demo.html", fe / "demo.html")
+        smoke = subprocess.run(
+            [
+                "node",
+                "--import",
+                str(ROOT / "tests" / "panel" / "dom_shim.mjs"),
+                str(ROOT / "tests" / "panel" / "panel_smoke.mjs"),
+                str(fe),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert smoke.returncode == 0, smoke.stderr + smoke.stdout
+        assert "panel smoke ok" in smoke.stdout
 
 
 def test_unpacked_zip_overrides_stale_site_packages_unihome(build, tmp_path):

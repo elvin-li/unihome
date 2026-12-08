@@ -5,6 +5,20 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.6] - 2026-12-08
+
+### Fixed
+- **Bath Heater Pro (`yeelink.bhf_light.v13`) Boot Race & Unmapped HVACMode ([#86](https://github.com/elvin-li/unihome/issues/86))**:
+  - Added bounded local-boot readiness coordination (`_await_local_boot_ready` + immediate wakeup from `_on_avail(..., True)`) so `_initial_refresh` waits briefly (up to `2.5s`) when local `miio_lan`/`central_mips`/`gateway_root` paths are still completing their initial handshake/connect instead of racing onto stale `datasource=1` cloud cache at `t=0s`, while cloud-only devices continue with `0ms` delay.
+  - Prevented `UniHomeClimate.hvac_mode` from falling back to an active `HVACMode` (such as `DRY`) when a bath-heater (`HVACMode.OFF` in `_mode_map`, no `on` property) reports `None` or an unmapped mode value (e.g. `5 = Other`).
+
+### Performance & Size
+- **Release Package Compression (`-18.9%` zip size: `1.91 MB -> 1.55 MB`; `-16.6%` / `-1.00 MB` unpacked footprint: `6.05 MB -> 5.04 MB`)**:
+  - Updated `scripts/build_release_zip.py` to exclude HA-unused standalone modules (`_lib/unihome/daemon/`, `_lib/unihome/cli/main.py`, `_lib/unihome/cli/__main__.py`), convert shipped customize tables (`miot_customizes.json`, `miio2miot.json`, `spec_patches.json`) to `.json.gz` inside `_lib/`, compact all remaining `.json` files, safely minify `frontend/*.js` and embedded CSS/HTML templates, strip standalone docstrings and comments in `.py` files, and build with deflate level 9 / `ZIP_STORED` for already-compressed files.
+  - Added transparent `.json.gz` loading in `unihome/core/customizes/{store,miio2miot,spec_patch}.py` and compacted `miot_models.json.gz` with a lossless grouped schema (`-47.5%`).
+  - Quantized `brand/*.png` with 256-color palette PNG optimization (`-70%`) and parallelized startup preload tasks (`_spec_loader`, `load_product_names`, `haier` profile preload) in `async_setup_entry`.
+  - Extended `_trim_all_caches` to clear `gateway_root.converters.catalog` and `store._LAYERED`.
+
 ## [0.2.5] - 2026-12-07
 
 ### Fixed

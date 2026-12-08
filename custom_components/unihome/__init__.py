@@ -1,6 +1,7 @@
 """UniHome: the whole local-first MIoT stack running inside Home Assistant."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
@@ -164,22 +165,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if acc_cid and acc_cid != str(entry.options.get(CONF_CENTRAL_CLIENT_ID) or ""):
             update_entry_options(hass, entry, **{CONF_CENTRAL_CLIENT_ID: acc_cid})
             options[CONF_CENTRAL_CLIENT_ID] = acc_cid
-        spec_loader = data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass, options)
         from . import _util, runtime as rt_mod
-
-        exec_job = getattr(hass, "async_add_executor_job", None)
-        if rt_mod._INTEGRATION_VERSION is None and callable(exec_job):
-            await exec_job(rt_mod.integration_version)
         from unihome.core.customizes.product_names import load_product_names
 
-        await _util.run_blocking(hass, load_product_names)
-        if isinstance(options.get("haier"), Mapping) and options["haier"].get("devices"):
-            import contextlib
+        exec_job = getattr(hass, "async_add_executor_job", None)
 
-            from .ecosystems.haier_cloud import haier_manager
+        async def _load_spec_loader() -> Any:
+            return data.get(INJECT_SPEC_LOADER) or await _spec_loader(hass, options)
 
-            with contextlib.suppress(Exception):
-                await haier_manager(hass, entry).async_preload_profiles()
+        async def _preload_version() -> None:
+            if rt_mod._INTEGRATION_VERSION is None and callable(exec_job):
+                await exec_job(rt_mod.integration_version)
+
+        async def _preload_haier() -> None:
+            if isinstance(options.get("haier"), Mapping) and options["haier"].get("devices"):
+                import contextlib
+
+                from .ecosystems.haier_cloud import haier_manager
+
+                with contextlib.suppress(Exception):
+                    await haier_manager(hass, entry).async_preload_profiles()
+
+        spec_loader, _, _, _ = await asyncio.gather(
+            _load_spec_loader(),
+            _preload_version(),
+            _util.run_blocking(hass, load_product_names),
+            _preload_haier(),
+        )
         try:
             config_dir = getattr(getattr(hass, "config", None), "config_dir", None)
             providers = sa.make_providers(account=account, options=options, spec_loader=spec_loader,

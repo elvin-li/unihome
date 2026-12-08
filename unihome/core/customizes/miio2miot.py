@@ -15,6 +15,7 @@ Models that need custom read commands (``without_props``) are skipped.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import re
@@ -245,7 +246,14 @@ class MiioModelMap:
 @lru_cache(maxsize=1)
 def _data_cached() -> dict[str, Any]:
     try:
-        raw = json.loads(DATA.read_text(encoding="utf-8"))
+        if DATA.is_file():
+            raw = json.loads(DATA.read_text(encoding="utf-8"))
+        else:
+            gz_path = DATA.with_suffix(".json.gz")
+            if not gz_path.is_file():
+                return {}
+            with gzip.open(gz_path, "rt", encoding="utf-8") as fh:
+                raw = json.load(fh)
         models_obj = raw.get("models") if isinstance(raw, dict) else None
         return dict(models_obj) if isinstance(models_obj, dict) else {}
     except (OSError, ValueError, RecursionError):
