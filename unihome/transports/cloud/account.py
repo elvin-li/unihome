@@ -9,9 +9,23 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from unihome.ble.mibeacon import is_placeholder_bindkey
 from unihome.core.types import DeviceInfo
 from unihome.transports.base import TransportError
 from unihome.transports.cloud.api import AuthError, CloudApi, _SPLIT_DID_RE, _rows, _str_list, fold_split_devices
+
+
+def _extract_device_pdid(dev: DeviceInfo) -> int:
+    extra = dev.extra if isinstance(dev.extra, dict) else {}
+    inner = extra.get("extra") if isinstance(extra.get("extra"), dict) else {}
+    for cand in (extra.get("pdid"), inner.get("pdid")):
+        if isinstance(cand, int) and not isinstance(cand, bool) and cand > 0:
+            return cand
+        if isinstance(cand, str) and cand.strip().isdigit():
+            val = int(cand.strip())
+            if val > 0:
+                return val
+    return 0
 
 
 @dataclass(slots=True)
@@ -214,10 +228,23 @@ class CloudAccount:
         self._central_cn = central_cn
         self._sem = asyncio.Semaphore(max(1, bindkey_concurrency))
 
-    async def _bindkey(self, did: str, warnings: list[str]) -> tuple[str, str | None]:
+    async def _call_ble_bindkey(self, did: str, pdid: int = 0) -> str | None:
+        key = await self.api.ble_bindkey(did)
+        if key and not is_placeholder_bindkey(key):
+            return key
+        if pdid > 1:
+            try:
+                retry_key = await self.api.ble_bindkey(did, pdid=pdid)
+            except TypeError:
+                return None
+            if retry_key and not is_placeholder_bindkey(retry_key):
+                return retry_key
+        return None
+
+    async def _bindkey(self, did: str, warnings: list[str], pdid: int = 0) -> tuple[str, str | None]:
         async with self._sem:
             try:
-                return did, await self.api.ble_bindkey(did)
+                return did, await self._call_ble_bindkey(did, pdid=pdid)
             except TransportError as e:
                 warnings.append(f"bindkey {did}: {e}")
                 return did, None
@@ -291,28 +318,37 @@ class CloudAccount:
                     seen_scenes.setdefault(sc.id, sc)
             snap.scenes = list(seen_scenes.values())
 
-        ble = [d.did for d in snap.devices if _is_ble(d)]
-        if ble:
+        ble_devs = [d for d in snap.devices if _is_ble(d)]
+        if ble_devs:
             # Probe the first BLE device alone so an HTTP 403/404 (or non-auth OAuth CloudError)
             # stops immediately instead of firing N parallel requests.
             stop_ble = False
+            first_dev = ble_devs[0]
             try:
-                first_key = await self.api.ble_bindkey(ble[0])
+                first_key = await self._call_ble_bindkey(
+                    first_dev.did,
+                    pdid=_extract_device_pdid(first_dev),
+                )
                 if first_key:
-                    snap.ble_bindkeys[ble[0]] = first_key
+                    snap.ble_bindkeys[first_dev.did] = first_key
             except TransportError as e:
                 status = getattr(e, "status", None)
                 if status in (403, 404):
                     stop_ble = True
                 elif isinstance(e, AuthError) or status == 401:
-                    snap.warnings.append(f"bindkey {ble[0]}: {e}")
+                    snap.warnings.append(f"bindkey {first_dev.did}: {e}")
                     stop_ble = True
                 else:
-                    snap.warnings.append(f"bindkey {ble[0]}: {e}")
+                    snap.warnings.append(f"bindkey {first_dev.did}: {e}")
                     if self.api.style == "oauth":
                         stop_ble = True
-            if not stop_ble and len(ble) > 1:
-                for did, key in await asyncio.gather(*(self._bindkey(d, snap.warnings) for d in ble[1:])):
+            if not stop_ble and len(ble_devs) > 1:
+                for did, key in await asyncio.gather(
+                    *(
+                        self._bindkey(d.did, snap.warnings, pdid=_extract_device_pdid(d))
+                        for d in ble_devs[1:]
+                    )
+                ):
                     if key:
                         snap.ble_bindkeys[did] = key
 

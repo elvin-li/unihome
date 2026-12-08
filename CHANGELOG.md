@@ -5,6 +5,19 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.10] - 2026-12-08
+
+### Added
+- **One-Click HA Default Home Page Toggle (`UniHome → Advanced → Settings`)**: Added current-user (`frontend/set_user_data`) and admin system-wide (`frontend/set_system_data`) `default_panel: "unihome"` toggle switches in Panel Settings so HA `2025.12+` / `2026.9+` users can set or revert UniHome as their default startup page across web and Companion Apps with one click without opening browser DevTools.
+- **Native Lovelace Custom Card (`custom:unihome-panel`)**: Registered `unihome-panel.js` globally via `frontend.add_extra_js_url` (with hot-upgrade & unload cleanup), added `window.customCards` Card Picker metadata, and implemented `setConfig`, `getCardSize`, `getGridOptions`, `getStubConfig`, and embedded `:host([card])` layout styling so `UniHome` can be selected directly in Home Assistant's visual Card Picker for Panel or Sections dashboards.
+- **Native Bosch / Siemens Home Connect LAN Direct (`unihome/platforms/homeconnect/`)**: Added pure-Python `_homeconnect._tcp.local.` mDNS discovery, TLS-PSK (`:443`) + AES-256-CBC/HMAC-SHA256 (`:80`) `/homeconnect` WebSocket client (`HomeConnectLanClient`), SingleKey ID OAuth PKCE (`CN` `api.home-connect.cn` / `EU` / `NA`) & `.zip`/`.json` Profile key importer, `HomeConnectTransport` LAN platform, and multi-brand pairing UI.
+- **Unified Smart Appliance Bridging & Ecosystem Optimization (`custom_components/unihome/ecosystems/appliances.py`)**:
+  - Smart priority entity sorting (`operation_state`, `active_program`/`selected_program`, `program_progress`, `finish_time` ahead of diagnostic flags; `button` controls never demoted for `"unknown"` state), localized BSH/SmartThings/ThinQ/Miele/Midea/Gree/Haier state & program labels, UTC-to-local finish countdown formatting (`fmtIsoFinishTime`), hero summary cards with `.eco-meter` progress bars, inline `button.press` & `select.select_option` controls, and expanded `ECOSYSTEM_DOMAINS` (`smartthinq_sensors`, `lg_thinq`, `miele`, `roborock`, `dreame_vacuum`, `ecovacs`, `webostv`, `samsungtv`, `braviatv`, etc.).
+  - Bridged external HA appliances/media/vacuums directly into the main `设备` tab (`collect_bridged_ha_devices`) with O(1) config-entry fast path (zero registry scans when unused) and automatic native LAN deduplication.
+- **All-Platform LAN Readback & `esphome-xiaomi-mesh v0.9.6`–`v0.10.2` Parity**:
+  - Added coalesced `0.8s` post-write readback timers and adaptive offline poll backoff (`fail_streak`, `next_poll_at`) to `BaseLanPlatformTransport`.
+  - Integrated `is_placeholder_bindkey` guard (`00..00`/`ff..ff`) across MiBeacon decryption, `CloudApi.ble_bindkey`, `AccountSync` `pdid > 1` retry, and HA cloud key cache; added MiBeacon v5 HT/door/motion/button EIDs (`0x4801`, `0x4802`, `0x4808`, `0x4C08`, `0x4805`, `0x5003`, `0x4806`, `0x487B`, `0x4804`, `0x480C`, `0x4A0F`, `0x4A1A`, `0x483C`, `0x5412`, `0x560C..0x560E`); added `OP_ONOFF_STATUS` fade transition target state (`target_on`), `mesh_values_match`, and `EspHomeMeshTransport` post-command ACK verification, auto-retry & fallback GET state reconciliation.
+
 ## [0.2.9] - 2026-12-08
 
 ### Fixed

@@ -11,7 +11,7 @@ from typing import Any
 from unihome.ble import mesh as meshmod
 from unihome.ble.adapter import BleAdapter, MeshNode
 from unihome.ble.mibeacon import normalize_mac
-from unihome.core.bus import AVAILABILITY, DEVICES, AvailEvent, DevicesEvent, EventBus
+from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import (
     ActionCall,
     DeviceInfo,
@@ -147,6 +147,41 @@ def _infer_mesh_category(model: str, current: str = "") -> str:
     return current or "switch"
 
 
+class _PendingMeshVerify:
+    __slots__ = (
+        "did",
+        "siid",
+        "piid",
+        "target",
+        "category",
+        "event",
+        "matched",
+        "received_any",
+        "last_reported",
+        "task",
+    )
+
+    def __init__(
+        self,
+        *,
+        did: str,
+        siid: int,
+        piid: int,
+        target: Any,
+        category: str,
+    ) -> None:
+        self.did = did
+        self.siid = siid
+        self.piid = piid
+        self.target = target
+        self.category = category
+        self.event = asyncio.Event()
+        self.matched = False
+        self.received_any = False
+        self.last_reported: Any = None
+        self.task: asyncio.Task[None] | None = None
+
+
 class EspHomeMeshTransport(Transport):
     """BLE Mesh 2.0 / 1.0 transport backed by ESPHome Bluetooth proxies."""
 
@@ -164,12 +199,31 @@ class EspHomeMeshTransport(Transport):
         ack_timeout_s: float = DEFAULT_ACK_TIMEOUT_S,
         client_factory: Callable[[ProxyConfig], Any] | None = None,
         key_provider: Any | None = None,
+        command_verify: bool = True,
+        command_retries: int = 2,
+        verify_wait_s: float = 1.2,
+        verify_get_wait_s: float = 1.2,
     ) -> None:
         super().__init__(bus)
         self.state = state
         self.adapter = adapter or BleAdapter(bus)
         self.ack_timeout_s = max(0.05, float(ack_timeout_s))
         self._key_provider = key_provider
+        self.command_verify = bool(command_verify)
+        self.command_retries = max(0, min(3, int(command_retries)))
+        self._verify_wait_s = max(0.05, float(verify_wait_s))
+        self._verify_get_wait_s = max(0.05, float(verify_get_wait_s))
+        self._pending_cmd_verify: dict[tuple[str, int, int], _PendingMeshVerify] = {}
+        self._cmd_verify_tasks: set[asyncio.Task[None]] = set()
+        self._cmd_verify_stats: dict[str, int] = {
+            "confirmed": 0,
+            "retries": 0,
+            "recovered": 0,
+            "queries": 0,
+            "mismatches": 0,
+        }
+        self._write_locks: dict[str, asyncio.Lock] = {}
+        self._stopped = False
         self.decoder: meshmod.MeshDecoder | None = None
         self.correlator = meshmod.TxCorrelator()
         self.pool = EspHomeProxyPool(
@@ -257,7 +311,153 @@ class EspHomeMeshTransport(Transport):
                 MeshRule(siid=2 + elem_idx, piid=1, fmt="bool", index=elem_idx, notify="8204"),
                 learned_proto="sig",
             )
+        self._record_verify_message(dev, elem_idx, msg)
         self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
+
+    def _record_verify_message(self, dev: MeshDeviceSpec, elem_idx: int, msg: meshmod.MeshMessage) -> None:
+        if not self._pending_cmd_verify:
+            return
+        updates: list[tuple[int, int, Any]] = []
+        d = msg.data
+        if msg.kind == "onoff":
+            updates.append((2 + elem_idx, 1, bool(d.get("on"))))
+        elif msg.kind == "miot_status":
+            siid = int(d["siid"])
+            piid = int(d["piid"])
+            fmt = dev.formats.get((siid, piid), "")
+            val = meshmod.decode_miot_value(fmt, bytes(d.get("raw") or b""))
+            if val is not None:
+                updates.append((siid, piid, val))
+        elif msg.kind == "lightness":
+            updates.append((2, 2, round(d["lightness"] * 100 / 65535)))
+        elif msg.kind == "ctl":
+            updates.append((2, 2, round(d["lightness"] * 100 / 65535)))
+            updates.append((2, 3, d["temperature"]))
+        elif msg.kind == "ctl_temp":
+            updates.append((2, 3, d["temperature"]))
+        for p_siid, p_piid, p_val in updates:
+            pending = self._pending_cmd_verify.get((dev.did, p_siid, p_piid))
+            if pending is None:
+                continue
+            pending.received_any = True
+            pending.last_reported = p_val
+            if meshmod.mesh_values_match(
+                p_val,
+                pending.target,
+                category=pending.category,
+                piid=pending.piid,
+            ):
+                pending.matched = True
+                pending.event.set()
+
+    def _cancel_pending_verify(self, key: tuple[str, int, int]) -> None:
+        prev = self._pending_cmd_verify.pop(key, None)
+        if prev is not None and prev.task is not None and not prev.task.done():
+            prev.task.cancel()
+
+    async def _async_verify_command(self, pending: _PendingMeshVerify) -> None:
+        key = (pending.did, pending.siid, pending.piid)
+
+        def _still_active() -> bool:
+            return not self._stopped and self._pending_cmd_verify.get(key) is pending
+
+        try:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(pending.event.wait(), timeout=self._verify_wait_s)
+            if pending.matched:
+                self._cmd_verify_stats["confirmed"] += 1
+                return
+
+            retried_any = False
+            for _attempt in range(1, self.command_retries + 1):
+                if not _still_active() or pending.matched:
+                    return
+                lock = self._write_locks.setdefault(pending.did, asyncio.Lock())
+                async with lock:
+                    if not _still_active() or pending.matched:
+                        return
+                    dev = self.state.devices.get(pending.did)
+                    if dev is None or dev.pri_address <= 0 or meshmod.is_group_address(dev.pri_address):
+                        return
+                    dst, access, _notify = _encode_set_access(
+                        dev, pending.siid, pending.piid, pending.target, self.state.next_tid()
+                    )
+                    pdus = self._build_pdus(dst, access)
+                    if not pdus:
+                        break
+                    pending.received_any = False
+                    ok, _bearer, _detail = await self.pool.send_mesh_pdus_detailed(pdus)
+                    if ok:
+                        retried_any = True
+                        self._cmd_verify_stats["retries"] += 1
+                if pending.matched:
+                    self._cmd_verify_stats["confirmed"] += 1
+                    self._cmd_verify_stats["recovered"] += 1
+                    return
+                if not _still_active():
+                    return
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(pending.event.wait(), timeout=self._verify_wait_s)
+                if pending.matched:
+                    self._cmd_verify_stats["confirmed"] += 1
+                    self._cmd_verify_stats["recovered"] += 1
+                    return
+
+            if not _still_active() or pending.matched:
+                return
+
+            lock = self._write_locks.setdefault(pending.did, asyncio.Lock())
+            async with lock:
+                if not _still_active() or pending.matched:
+                    return
+                dev = self.state.devices.get(pending.did)
+                if dev is None or dev.pri_address <= 0 or meshmod.is_group_address(dev.pri_address):
+                    return
+                dst, access = _encode_get_access(dev, pending.siid, pending.piid)
+                get_pdus = self._build_pdus(dst, access)
+                if get_pdus:
+                    pending.received_any = False
+                    q_ok, _q_bearer, _q_detail = await self.pool.send_mesh_pdus_detailed(get_pdus)
+                    if q_ok:
+                        self._cmd_verify_stats["queries"] += 1
+
+            if pending.matched:
+                self._cmd_verify_stats["confirmed"] += 1
+                if retried_any:
+                    self._cmd_verify_stats["recovered"] += 1
+                return
+            if not _still_active():
+                return
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(pending.event.wait(), timeout=self._verify_get_wait_s)
+            if pending.matched:
+                self._cmd_verify_stats["confirmed"] += 1
+                if retried_any:
+                    self._cmd_verify_stats["recovered"] += 1
+            elif pending.received_any and _still_active():
+                self._cmd_verify_stats["mismatches"] += 1
+                self.bus.publish(
+                    PROP,
+                    PropValue(
+                        key=PropKey(pending.did, pending.siid, pending.piid),
+                        value=pending.last_reported,
+                        code=0,
+                        source=self.kind,
+                    ),
+                )
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._pending_cmd_verify.get(key) is pending:
+                self._pending_cmd_verify.pop(key, None)
+
+    def verify_stats(self) -> dict[str, Any]:
+        """Return command ACK verification counters and configuration."""
+        return {
+            "command_verify": self.command_verify,
+            "command_retries": self.command_retries,
+            "command_verify_stats": dict(self._cmd_verify_stats),
+        }
 
     def _on_gatt_connected(self, _sess: ActiveGattSession) -> None:
         mark_connected(self)
@@ -284,6 +484,7 @@ class EspHomeMeshTransport(Transport):
         return "passive"
 
     async def start(self) -> None:
+        self._stopped = False
         if self.state.proxy_health_seeds:
             self.pool.import_health_seeds(self.state.proxy_health_seeds)
         if self._key_provider is not None:
@@ -305,6 +506,14 @@ class EspHomeMeshTransport(Transport):
             self.bus.publish(AVAILABILITY, AvailEvent(info.did, True, self.kind, origin=self))
 
     async def stop(self) -> None:
+        self._stopped = True
+        for pending in list(self._pending_cmd_verify.values()):
+            if pending.task is not None and not pending.task.done():
+                pending.task.cancel()
+        self._pending_cmd_verify.clear()
+        if self._cmd_verify_tasks:
+            await asyncio.gather(*list(self._cmd_verify_tasks), return_exceptions=True)
+            self._cmd_verify_tasks.clear()
         if self._mgr_detach is not None:
             with contextlib.suppress(Exception):
                 self._mgr_detach()
@@ -489,17 +698,52 @@ class EspHomeMeshTransport(Transport):
                 out.append(PropValue(key=pv.key, value=pv.value, code=0, source=self.kind))
                 continue
             fut = self.correlator.register(dst, pv.key.siid, pv.key.piid)
+            vkey = (dev.did, pv.key.siid, pv.key.piid)
+            self._cancel_pending_verify(vkey)
+            pending: _PendingMeshVerify | None = None
+            if self.command_verify:
+                pending = _PendingMeshVerify(
+                    did=dev.did,
+                    siid=pv.key.siid,
+                    piid=pv.key.piid,
+                    target=pv.value,
+                    category=dev.category,
+                )
+                self._pending_cmd_verify[vkey] = pending
             ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
             if not ok:
                 fut.cancel()
+                if pending is not None and self._pending_cmd_verify.get(vkey) is pending:
+                    self._pending_cmd_verify.pop(vkey, None)
                 mark_error(self, detail)
                 raise TransportError(detail)
             code = 1
             try:
-                await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
+                reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
                 code = 0
+                if pending is not None and not pending.matched:
+                    rep_val = self._extract_reply_value(dev, pv.key.siid, pv.key.piid, reply)
+                    pending.received_any = True
+                    pending.last_reported = rep_val
+                    if meshmod.mesh_values_match(
+                        rep_val, pv.value, category=dev.category, piid=pv.key.piid
+                    ):
+                        pending.matched = True
             except TimeoutError:
                 code = 1  # Accepted asynchronously over Mesh bearer
+            if pending is not None:
+                if pending.matched:
+                    if self._pending_cmd_verify.get(vkey) is pending:
+                        self._pending_cmd_verify.pop(vkey, None)
+                    self._cmd_verify_stats["confirmed"] += 1
+                else:
+                    vtask = asyncio.get_running_loop().create_task(
+                        self._async_verify_command(pending),
+                        name=f"unihome_mesh_verify_{dev.did}_{pv.key.siid}_{pv.key.piid}",
+                    )
+                    pending.task = vtask
+                    self._cmd_verify_tasks.add(vtask)
+                    vtask.add_done_callback(self._cmd_verify_tasks.discard)
             rtt_ms = (time.monotonic() - t0) * 1000.0
             self._record_rtt(rtt_ms, update_state=True)
             out.append(PropValue(key=pv.key, value=pv.value, code=code, source=self.kind))

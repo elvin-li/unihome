@@ -1096,4 +1096,79 @@ try {
   el._s.langPref = "en";
 }
 
+// v0.2.10: Lovelace custom:unihome-panel card registration + one-click default home toggles
+{
+  const cards = globalThis.window?.customCards || [];
+  const cardMeta = cards.find((c) => c.type === "unihome-panel");
+  assert.ok(cardMeta && cardMeta.name === "UniHome" && cardMeta.preview === false);
+  assert.ok(!cards.some((c) => c.type === "custom:unihome-panel"));
+
+  const cardEl = new P.UniHomePanel();
+  cardEl.setConfig({ view: "ecosystems" });
+  assert.equal(cardEl._asCard, true);
+  assert.equal(cardEl._view, "ecosystems");
+  assert.equal(cardEl.getCardSize(), 12);
+  assert.deepEqual(cardEl.getGridOptions(), { columns: "full", rows: 8, min_columns: 6 });
+  assert.deepEqual(P.UniHomePanel.getStubConfig(), {});
+
+  const userCore = { showAdvanced: true };
+  const sysCore = { theme: "auto" };
+  const calls = [];
+  const origHass = el._hass;
+  const origLs = el._s.settings;
+  const origSchema = el._s.schema;
+  el._hass = {
+    ...origHass,
+    user: { is_admin: true },
+    userData: userCore,
+    systemData: sysCore,
+    connection: {
+      sendMessagePromise: async (m) => {
+        calls.push(m);
+        if (m.type === "frontend/get_user_data") return { value: { ...userCore } };
+        if (m.type === "frontend/get_system_data") return { value: { ...sysCore } };
+        if (m.type === "frontend/set_user_data") {
+          Object.assign(userCore, m.value);
+          if (!("default_panel" in m.value)) delete userCore.default_panel;
+          return {};
+        }
+        if (m.type === "frontend/set_system_data") {
+          Object.assign(sysCore, m.value);
+          if (!("default_panel" in m.value)) delete sysCore.default_panel;
+          return {};
+        }
+        return {};
+      },
+      subscribeMessage: async () => () => {},
+    },
+  };
+  el._s.settings = { a: true };
+  el._s.schema = [];
+  await Root.loadSettings(el);
+  for (const lang of ["zh", "zh-Hant", "en"]) {
+    el._s.langPref = lang;
+    const setHtml = el._p_settings();
+    assert.match(setHtml, /data-ch="set_home" data-scope="user"/);
+    assert.match(setHtml, /data-ch="set_home" data-scope="system"/);
+    assert.match(setHtml, /data-a="set_card_copy"/);
+    assert.doesNotMatch(setHtml, /undefined|NaN|\[object /);
+  }
+  await el._act("set_home", { checked: true, dataset: { scope: "user" } });
+  assert.equal(userCore.default_panel, "unihome");
+  assert.equal(userCore.showAdvanced, true);
+  assert.match(el._p_settings(), /data-ch="set_home" data-scope="user" checked/);
+  await el._act("set_home", { checked: false, dataset: { scope: "user" } });
+  assert.equal("default_panel" in userCore, false);
+  assert.equal(userCore.showAdvanced, true);
+  await el._act("set_home", { checked: true, dataset: { scope: "system" } });
+  assert.equal(sysCore.default_panel, "unihome");
+  assert.equal(sysCore.theme, "auto");
+  assert.ok(calls.some((m) => m.type === "frontend/set_user_data" && m.key === "core"));
+  assert.ok(calls.some((m) => m.type === "frontend/set_system_data" && m.key === "core"));
+  el._hass = origHass;
+  el._s.settings = origLs;
+  el._s.schema = origSchema;
+  el._s.langPref = "en";
+}
+
 console.log("panel smoke ok");

@@ -12,6 +12,7 @@ from .config import (
     _CAMERA_BRANDS, _DOMAIN_LABELS, ECOSYSTEM_DOMAINS, homekit_direction, is_protocol_enabled,
     PROTOCOL_ENTRY_DOMAINS, PROTOCOL_IDS,
 )
+from .appliances import build_appliance_hero, sort_ecosystem_entities
 
 
 _EMPTY_DICT: dict[str, Any] = {}
@@ -34,24 +35,37 @@ def _entity_entry_to_summary(hass: Any, ent: Any) -> dict[str, Any]:
         state_val = state_obj.state
         unit = attrs.get("unit_of_measurement") or ""
         fname = attrs.get("friendly_name")
+        dc = attrs.get("device_class") or ""
+        opts = attrs.get("options") if isinstance(attrs.get("options"), list) else None
     else:
         sf = None
         state_val = "unavailable"
         unit = ""
         fname = None
+        dc = ""
+        opts = None
     if sf is None:
         sf = getattr(ent, "supported_features", 0)
+    if not dc:
+        dc = getattr(ent, "device_class", None) or getattr(ent, "original_device_class", None) or ""
     dom = getattr(ent, "domain", None)
     if not dom:
         dom = eid.partition(".")[0] if isinstance(eid, str) else str(eid).partition(".")[0]
-    return {
+    ec = getattr(ent, "entity_category", None)
+    row: dict[str, Any] = {
         "entity_id": eid,
         "name": getattr(ent, "name", None) or getattr(ent, "original_name", None) or fname or eid,
         "domain": dom,
         "state": state_val,
         "unit": unit,
+        "device_class": str(dc or ""),
+        "entity_category": str(ec or "") or None,
+        "translation_key": str(getattr(ent, "translation_key", None) or ""),
         "supported_features": int(sf or 0),
     }
+    if opts:
+        row["options"] = list(opts)
+    return row
 
 
 def _entity_summary(hass: Any, dev_id: str) -> list[dict[str, Any]]:
@@ -104,7 +118,8 @@ def _dev_record(
     dev_mac: str,
     ents: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    return {
+    sorted_ents = sort_ecosystem_entities(ents)
+    rec: dict[str, Any] = {
         "id": dev.id,
         "name": dev.name_by_user or dev.name or dev.model or dev.id,
         "mac": dev_mac,
@@ -113,9 +128,13 @@ def _dev_record(
         "manufacturer": dev.manufacturer or "",
         "model": dev.model or "",
         "sw_version": dev.sw_version or "",
-        "entities": ents[:16],
-        "entity_count": len(ents),
+        "entities": sorted_ents[:24],
+        "entity_count": len(sorted_ents),
     }
+    hero = build_appliance_hero(sorted_ents)
+    if hero is not None:
+        rec["hero"] = hero
+    return rec
 
 
 def _deviceless_cam_record(eid: str, row: dict[str, Any], dom: str, brand: str) -> dict[str, Any]:

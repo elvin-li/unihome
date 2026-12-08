@@ -151,7 +151,7 @@ def platform_options(options: Mapping[str, Any]) -> dict[str, Any]:
         if zh:
             out["zhonghong"] = zh
 
-    for brand in ("gree", "midea", "daikin", "broadlink", "tuya"):
+    for brand in ("gree", "midea", "daikin", "broadlink", "tuya", "homeconnect"):
         if brand in out or not isinstance(options.get(brand), Mapping):
             continue
         if brand == "gree":
@@ -162,8 +162,10 @@ def platform_options(options: Mapping[str, Any]) -> dict[str, Any]:
             from unihome.platforms.daikin import entry_platform_options as _entry_opts
         elif brand == "broadlink":
             from unihome.platforms.broadlink import entry_platform_options as _entry_opts
-        else:
+        elif brand == "tuya":
             from unihome.platforms.tuya import entry_platform_options as _entry_opts
+        else:
+            from unihome.platforms.homeconnect import entry_platform_options as _entry_opts
         res = _entry_opts(options)
         if res:
             out[brand] = res

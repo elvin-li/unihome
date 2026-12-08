@@ -197,13 +197,19 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
                 "home_id": str(getattr(s, "home_id", "") or "").strip(),
                 "icon": str(getattr(s, "icon", "") or "").strip(),
             })
+    from unihome.ble.mibeacon import is_placeholder_bindkey
+
     return {
         "region": getattr(snap, "region", "cn"),
         "auth_style": getattr(snap, "auth_style", ""),
         "user_id": str(getattr(snap, "user_id", "") or ""),
         "devices": devices,
         "scenes": scenes,
-        "bindkeys": dict(getattr(snap, "ble_bindkeys", None) or {}),
+        "bindkeys": {
+            str(k): str(v)
+            for k, v in (getattr(snap, "ble_bindkeys", None) or {}).items()
+            if v and not is_placeholder_bindkey(str(v))
+        },
         "central": central,
         "warnings": [str(w)[:200] for w in getattr(snap, "warnings", None) or ()][:50],
         "fetched_at": float(getattr(snap, "fetched_at", 0) or time.time()),
@@ -744,6 +750,7 @@ class CloudAccountManager:
 
     def key_entries(self) -> list[Any]:
         from unihome.ble.adapter import BleKeyInfo
+        from unihome.ble.mibeacon import is_placeholder_bindkey
         from unihome.transports.cloud.api import is_ghost_cloud_did
 
         entries: dict[str, Any] = {}
@@ -755,6 +762,8 @@ class CloudAccountManager:
             mac, key = row.get("mac"), keys.get(did)
             if not mac:
                 continue
+            if key and is_placeholder_bindkey(str(key)):
+                key = ""
             try:
                 entries[mac.upper()] = BleKeyInfo.from_hex(mac, key or "", did=did,
                                                            model=row.get("model") or "",
@@ -762,6 +771,8 @@ class CloudAccountManager:
             except ValueError:
                 _LOG.debug("skipping malformed bindkey for one device")
         for mac, key in (self._manual_bindkeys() or {}).items():
+            if is_placeholder_bindkey(key):
+                continue
             try:
                 prev = entries.get(mac.upper())
                 kw = {"did": prev.did, "model": prev.model, "name": prev.name} if prev else {}
@@ -818,7 +829,13 @@ class CloudAccountManager:
 
     def bindkeys(self) -> dict[str, str]:
         """did -> BLE bindkey from the account sync (for the masked get_bindkey service)."""
-        return {str(k): v for k, v in (self.data.get("bindkeys") or {}).items() if v}
+        from unihome.ble.mibeacon import is_placeholder_bindkey
+
+        return {
+            str(k): str(v)
+            for k, v in (self.data.get("bindkeys") or {}).items()
+            if v and not is_placeholder_bindkey(str(v))
+        }
 
     def ble_mesh_keys(self) -> dict[str, dict[str, Any]]:
         """Return stored cloud BLE Mesh key material (``did -> {net_key, app_key, dev_key, ...}``)."""
@@ -895,11 +912,13 @@ class CloudAccountManager:
             return {"ok": False, "reason": type(exc).__name__, "count": 0, "dids": []}
 
         if parsed:
+            from unihome.ble.mibeacon import is_placeholder_bindkey
+
             bindkeys = self.data.setdefault("bindkeys", {})
             if isinstance(bindkeys, dict):
                 for did, rec in parsed.items():
                     bk = rec.get("beaconkey")
-                    if isinstance(bk, str) and bk:
+                    if isinstance(bk, str) and bk and not is_placeholder_bindkey(bk):
                         bindkeys[did] = bk
             existing = self.ble_mesh_keys()
             existing.update(parsed)
@@ -1061,8 +1080,10 @@ class CloudAccountManager:
                 dev_key = _first_non_empty(row, "dev_key", "device_key")
                 if dev_key:
                     rec["dev_key"] = dev_key
+                from unihome.ble.mibeacon import is_placeholder_bindkey as _is_ph_bk
+
                 bk = _first_non_empty(row, "beaconkey")
-                if bk:
+                if bk and not _is_ph_bk(bk):
                     rec["beaconkey"] = bk
                 raw_addr = _first_non_empty(
                     row,
@@ -1709,7 +1730,10 @@ def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
             rec["dev_key"] = dev_key
         beaconkey = row.get("beaconkey")
         if beaconkey not in (None, ""):
-            rec["beaconkey"] = beaconkey
+            from unihome.ble.mibeacon import is_placeholder_bindkey as _is_ph_bk
+
+            if not _is_ph_bk(str(beaconkey)):
+                rec["beaconkey"] = beaconkey
         iv_index = row.get("iv_index")
         if iv_index in (None, ""):
             iv_index = top_iv_index

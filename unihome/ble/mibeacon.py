@@ -255,6 +255,25 @@ def _ccm_keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
     return enc.update(data) + enc.finalize()
 
 
+def is_placeholder_bindkey(raw: str | bytes | bytearray | memoryview | None) -> bool:
+    """Return True if ``raw`` is an all-zero or all-F placeholder Xiaomi BeaconKey."""
+    if raw is None:
+        return False
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        b = bytes(raw)
+        if len(b) not in (12, 16):
+            return False
+        first = b[0]
+        return first in (0x00, 0xFF) and all(x == first for x in b)
+    if isinstance(raw, str):
+        s = raw.strip().lower()
+        if len(s) not in (24, 32):
+            return False
+        first_c = s[0]
+        return first_c in ("0", "f") and all(ch == first_c for ch in s)
+    return False
+
+
 def decrypt_payload(frame: MiBeaconFrame, bindkey: bytes) -> tuple[bytes, int]:
     """Return ``(plaintext_objects, full_counter)``.
 
@@ -265,6 +284,8 @@ def decrypt_payload(frame: MiBeaconFrame, bindkey: bytes) -> tuple[bytes, int]:
         return b"", frame.frame_cnt
     if not frame.encrypted:
         return frame.payload, frame.frame_cnt
+    if is_placeholder_bindkey(bindkey):
+        raise MiBeaconError("placeholder bindkey")
     p = frame.payload
     if frame.version >= 4:
         if len(bindkey) != 16:

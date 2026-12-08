@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import time
@@ -13,7 +14,7 @@ from unihome.platforms._lan_common import ipv4_broadcast_addrs, norm_mac_colon
 from .._util import update_entry_options
 from ..core.redact import MASK
 
-LAN_BRANDS: tuple[str, ...] = ("gree", "midea", "daikin", "broadlink", "tuya")
+LAN_BRANDS: tuple[str, ...] = ("gree", "midea", "daikin", "broadlink", "tuya", "homeconnect")
 ALL_ECOSYSTEM_BRANDS: tuple[str, ...] = (*LAN_BRANDS, "aqara", "haier")
 
 DEFAULT_PORTS: dict[str, int] = {
@@ -22,11 +23,12 @@ DEFAULT_PORTS: dict[str, int] = {
     "daikin": 80,
     "broadlink": 80,
     "tuya": 6668,
+    "homeconnect": 443,
     "aqara": 9898,
     "haier": 56800,
 }
 
-SECRET_DEVICE_FIELDS: frozenset[str] = frozenset({"key", "token", "local_key", "password"})
+SECRET_DEVICE_FIELDS: frozenset[str] = frozenset({"key", "token", "local_key", "password", "psk", "iv", "code_verifier"})
 
 _HA_DOMAIN_MAP: dict[str, str] = {
     "gree": "gree",
@@ -36,6 +38,8 @@ _HA_DOMAIN_MAP: dict[str, str] = {
     "broadlink": "broadlink",
     "tuya_local": "tuya",
     "localtuya": "tuya",
+    "homeconnect_ws": "homeconnect",
+    "homeconnect_local": "homeconnect",
     "aqara_gateway": "aqara",
     "xiaomi_aqara": "aqara",
     "haier": "haier",
@@ -56,7 +60,7 @@ def _valid_port(val: Any, default: int) -> int:
 
 def _device_match_key(brand: str, item: Mapping[str, Any]) -> tuple[str, str, str]:
     host = _opt_str(item.get("host") or item.get("ip")).lower()
-    uid = _opt_str(item.get("device_id") or item.get("did") or item.get("sid")).lower()
+    uid = _opt_str(item.get("ha_id") or item.get("device_id") or item.get("did") or item.get("sid")).lower()
     mac = norm_mac_colon(_opt_str(item.get("mac"))).lower()
     return (brand, host, uid or mac)
 
@@ -65,6 +69,8 @@ def _needs_key_for(brand: str, item: Mapping[str, Any]) -> str:
     """Return missing credential kind (``""`` if zero-key or key is already stored)."""
     if brand == "tuya":
         return "" if (item.get("has_local_key") or item.get("local_key")) else "local_key"
+    if brand == "homeconnect":
+        return "" if (item.get("has_key") or item.get("key") or item.get("psk")) else "psk"
     if brand == "midea":
         ver = str(item.get("version") or "").strip()
         is_v3 = ver in ("3", "v3", "0x8370") or bool(item.get("is_v3"))
@@ -231,16 +237,42 @@ def _extract_ha_brand_raw(hass: Any) -> list[dict[str, Any]]:
                     rec["key"] = key
                 if uuid:
                     rec["uuid"] = uuid
+            elif brand == "homeconnect":
+                psk = _opt_str(merged.get("psk") or merged.get("psk64") or merged.get("key"))
+                iv = _opt_str(merged.get("aes_iv") or merged.get("iv") or merged.get("iv64"))
+                info = merged.get("info") if isinstance(merged.get("info"), Mapping) else {}
+                ha_id = _opt_str(merged.get("ha_id") or info.get("haId") or rec.get("device_id"))
+                if psk:
+                    rec["key"] = psk
+                    rec["psk"] = psk
+                if iv:
+                    rec["iv"] = iv
+                    rec["tls"] = False
+                else:
+                    rec["tls"] = bool(merged.get("tls", True))
+                if ha_id:
+                    rec["ha_id"] = ha_id
+                    rec["device_id"] = ha_id
+                if info.get("brand"):
+                    rec["brand_name"] = _opt_str(info.get("brand"))
+                if info.get("type"):
+                    rec["appliance_type"] = _opt_str(info.get("type"))
+                if info.get("vib"):
+                    rec["vib"] = _opt_str(info.get("vib"))
             raw_records.append(rec)
     return raw_records
 
 
 def _strip_device_secrets(item: Mapping[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in item.items() if k not in SECRET_DEVICE_FIELDS}
-    if item.get("key"):
+    out = {k: v for k, v in item.items() if k not in SECRET_DEVICE_FIELDS and k != "features"}
+    if isinstance(item.get("features"), Mapping) and item.get("features"):
+        out["features_count"] = len(item["features"])
+    if item.get("key") or item.get("psk"):
         out["has_key"] = True
     elif "has_key" not in out:
         out["has_key"] = False
+    if item.get("iv"):
+        out["has_iv"] = True
     if item.get("token"):
         out["has_token"] = True
     elif "has_token" not in out:
@@ -306,6 +338,8 @@ def _transport_brand_stats(runtime: Any) -> dict[str, dict[str, int]]:
             brand = "broadlink"
         elif tname == "TuyaTransport":
             brand = "tuya"
+        elif tname == "HomeConnectTransport":
+            brand = "homeconnect"
         elif tname == "HaierLanTransport":
             brand = "haier"
         elif tname == "AqaraLanTransport":
@@ -450,6 +484,34 @@ def _normalize_tuya_discovery(item: Any) -> dict[str, Any]:
     }
 
 
+def _normalize_homeconnect_discovery(item: Any) -> dict[str, Any]:
+    host = _opt_str(getattr(item, "host", ""))
+    ha_id = _opt_str(getattr(item, "ha_id", ""))
+    mac = norm_mac_colon(_opt_str(getattr(item, "mac", "")))
+    vib = _opt_str(getattr(item, "vib", ""))
+    brand_nm = _opt_str(getattr(item, "brand", "")) or "Bosch"
+    app_type = _opt_str(getattr(item, "appliance_type", "")) or "Appliance"
+    tls = bool(getattr(item, "tls", True))
+    return {
+        "brand": "homeconnect",
+        "host": host,
+        "port": _valid_port(getattr(item, "port", 443 if tls else 80), 443 if tls else 80),
+        "mac": mac,
+        "device_id": ha_id or mac,
+        "ha_id": ha_id,
+        "brand_name": brand_nm,
+        "appliance_type": app_type,
+        "vib": vib,
+        "tls": tls,
+        "name": _opt_str(getattr(item, "name", "")) or f"{brand_nm} {vib or app_type} ({host})",
+        "model": vib or app_type,
+        "version": "TLS-PSK" if tls else "AES",
+        "ready_zero_key": False,
+        "needs_key": "psk",
+        "source": "mdns",
+    }
+
+
 async def async_scan_lan_brands(
     hass: Any,
     options: Mapping[str, Any] | None = None,
@@ -460,11 +522,14 @@ async def async_scan_lan_brands(
 ) -> dict[str, Any]:
     """Concurrently discover LAN devices across supported ecosystems without raising."""
     t0 = time.monotonic()
-    target_brands = tuple(b for b in (brands or ("gree", "midea", "daikin", "broadlink", "tuya", "aqara")))
+    target_brands = tuple(
+        b for b in (brands or ("gree", "midea", "daikin", "broadlink", "tuya", "homeconnect", "aqara"))
+    )
 
     from unihome.platforms.broadlink import async_discover_broadlink
     from unihome.platforms.daikin import async_discover_daikin
     from unihome.platforms.gree import async_discover_gree
+    from unihome.platforms.homeconnect import async_discover_homeconnect
     from unihome.platforms.midea import async_discover_midea
     from unihome.platforms.tuya import async_discover_tuya
 
@@ -474,6 +539,7 @@ async def async_scan_lan_brands(
         "daikin": lambda: async_discover_daikin(timeout=min(timeout, 1.5)),
         "broadlink": lambda: async_discover_broadlink(timeout=timeout),
         "tuya": lambda: async_discover_tuya(timeout=timeout),
+        "homeconnect": lambda: async_discover_homeconnect(timeout=min(timeout, 1.5)),
         "aqara": lambda: async_discover_aqara_whois(timeout=min(timeout, 1.4)),
     }
     if discoverers:
@@ -488,6 +554,7 @@ async def async_scan_lan_brands(
         "daikin": _normalize_daikin_discovery,
         "broadlink": _normalize_broadlink_discovery,
         "tuya": _normalize_tuya_discovery,
+        "homeconnect": _normalize_homeconnect_discovery,
         "aqara": lambda d: dict(d) if isinstance(d, Mapping) else {},
     }
 
@@ -632,6 +699,27 @@ def _build_stored_device(
         rec["local_key"] = local_key
         rec["version"] = _opt_str(cfg.get("version") or prev.get("version")) or "3.3"
         rec["model"] = _opt_str(cfg.get("model") or prev.get("model")) or "tuya.switch.lan"
+    elif brand == "homeconnect":
+        psk = _resolve_secret(cfg.get("psk") or cfg.get("key"), prev.get("psk") or prev.get("key"))
+        if not psk:
+            raise ValueError("Home Connect PSK/key is required")
+        iv = _resolve_secret(cfg.get("iv"), prev.get("iv"))
+        tls = bool(cfg.get("tls", prev.get("tls", not bool(iv))))
+        rec["key"] = psk
+        rec["psk"] = psk
+        rec["tls"] = tls
+        if iv:
+            rec["iv"] = iv
+        rec["port"] = _valid_port(cfg.get("port") or prev.get("port"), 443 if tls and not iv else 80)
+        for hk in ("ha_id", "brand_name", "appliance_type", "vib"):
+            hv = _opt_str(cfg.get(hk) or prev.get(hk))
+            if hv:
+                rec[hk] = hv
+        if rec.get("ha_id") and not rec.get("device_id"):
+            rec["device_id"] = rec["ha_id"]
+        feats = cfg.get("features") if isinstance(cfg.get("features"), Mapping) else prev.get("features")
+        if isinstance(feats, Mapping) and feats:
+            rec["features"] = dict(feats)
     return rec
 
 
@@ -708,6 +796,20 @@ async def _probe_single_brand_device(
             port=port,
             timeout=2.5,
         )
+    elif brand == "homeconnect":
+        from unihome.platforms.homeconnect import probe_homeconnect_lan
+
+        psk = _resolve_secret(cfg.get("psk") or cfg.get("key"), prev.get("psk") or prev.get("key"))
+        iv = _resolve_secret(cfg.get("iv"), prev.get("iv"))
+        tls = bool(cfg.get("tls", prev.get("tls", not bool(iv))))
+        res = await probe_homeconnect_lan(
+            host=host,
+            port=port,
+            psk=psk,
+            iv=iv,
+            tls=tls,
+            timeout=2.5,
+        )
     elif brand == "haier":
         from unihome.platforms.haier import probe_haier_lan
 
@@ -747,6 +849,49 @@ def _upsert_brand_device(
     return added, rec
 
 
+async def _attach_hc_lan_hosts(
+    records: list[dict[str, Any]],
+    *,
+    fallback_host: str = "",
+    discover_fn: Callable[[], Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Enrich Home Connect profile records with live LAN IP/port from ``_homeconnect._tcp`` mDNS."""
+    from unihome.platforms.homeconnect import async_discover_homeconnect
+
+    discovered = await (discover_fn() if discover_fn is not None else async_discover_homeconnect(timeout=1.5))
+    by_id = {_opt_str(d.ha_id): d for d in discovered or () if getattr(d, "ha_id", "")}
+    by_mac = {norm_mac_colon(_opt_str(d.mac)): d for d in discovered or () if getattr(d, "mac", "")}
+    for rec in records:
+        hid = _opt_str(rec.get("ha_id"))
+        mac = norm_mac_colon(_opt_str(rec.get("mac")))
+        match = (hid and by_id.get(hid)) or (mac and by_mac.get(mac))
+        if match is not None:
+            rec["host"] = match.host
+            rec["port"] = int(match.port or (443 if rec.get("tls", True) else 80))
+            if match.mac and not rec.get("mac"):
+                rec["mac"] = match.mac
+        elif fallback_host and len(records) == 1:
+            rec["host"] = fallback_host
+    return records
+
+
+def _default_hc_region(hass: Any) -> str:
+    entries_fn = getattr(getattr(hass, "config_entries", None), "async_entries", None)
+    if callable(entries_fn):
+        for ent in entries_fn("home_connect") or ():
+            tok = ((getattr(ent, "data", None) or {}).get("token") or {}).get("access_token") or ""
+            parts = str(tok).split(".")
+            if len(parts) >= 2:
+                with contextlib.suppress(Exception):
+                    seg = parts[1] + ("=" * (-len(parts[1]) % 4))
+                    claims = json.loads(base64.urlsafe_b64decode(seg.encode("ascii")).decode("utf-8"))
+                    reg = str(claims.get("region") or "").upper()
+                    if reg in ("CN", "EU", "NA"):
+                        return reg
+    lang = str(getattr(getattr(hass, "config", None), "language", "") or "").lower()
+    return "CN" if lang.startswith("zh") else "EU"
+
+
 async def async_handle_lan_brands_action(
     hass: Any,
     entry: Any,
@@ -760,6 +905,76 @@ async def async_handle_lan_brands_action(
     if not opts and runtime is not None and isinstance(getattr(runtime, "options", None), Mapping):
         opts = dict(runtime.options)
     brand = _opt_str(msg.get("brand") or raw_cfg.get("brand")).lower()
+
+    if action == "hc_oauth_start":
+        from unihome.platforms.homeconnect import start_oauth_pkce
+
+        region = _opt_str(raw_cfg.get("region")) or _default_hc_region(hass)
+        flow = start_oauth_pkce(region)
+        if runtime is not None:
+            runtime._hc_oauth_flow = {
+                "code_verifier": flow["code_verifier"],
+                "region": flow["region"],
+                "ts": time.monotonic(),
+            }
+        return {
+            "ok": True,
+            "region": flow["region"],
+            "authorize_url": flow["authorize_url"],
+            "state": flow["state"],
+        }
+
+    if action == "hc_oauth_submit":
+        from unihome.platforms.homeconnect import async_fetch_cloud_profiles
+
+        flow = getattr(runtime, "_hc_oauth_flow", None) if runtime is not None else None
+        verifier = _opt_str(raw_cfg.get("code_verifier") or (flow or {}).get("code_verifier"))
+        region = _opt_str(raw_cfg.get("region") or (flow or {}).get("region") or _default_hc_region(hass))
+        code_or_url = _opt_str(raw_cfg.get("code_or_url") or raw_cfg.get("code") or raw_cfg.get("url"))
+        if not verifier or not code_or_url:
+            raise ValueError("Please start OAuth login first and paste the redirected code/URL")
+        profiles = await async_fetch_cloud_profiles(code_or_url, verifier, region=region)
+        await _attach_hc_lan_hosts(profiles, fallback_host=_opt_str(raw_cfg.get("host")))
+        saved_items: list[dict[str, Any]] = []
+        for prof in profiles:
+            _, rec = _upsert_brand_device(opts, "homeconnect", prof)
+            saved_items.append(_strip_device_secrets(rec))
+        if runtime is not None:
+            runtime._hc_oauth_flow = None
+        if entry is not None:
+            update_entry_options(hass, entry, homeconnect=opts["homeconnect"])
+        return {
+            "ok": True,
+            "imported": len(saved_items),
+            "devices": saved_items,
+            "lan_brands": build_lan_brands_summary(hass, opts, runtime),
+        }
+
+    if action == "hc_import_profile":
+        from unihome.platforms.homeconnect import parse_profile_upload
+
+        b64_data = _opt_str(raw_cfg.get("content_b64"))
+        filename = _opt_str(raw_cfg.get("filename"))
+        if not b64_data:
+            raise ValueError("Profile file content is required")
+        try:
+            raw_bytes = base64.b64decode(b64_data.encode("ascii"), validate=True)
+        except Exception as exc:
+            raise ValueError(f"Invalid base64 profile payload: {exc}") from exc
+        profiles = parse_profile_upload(raw_bytes, filename=filename)
+        await _attach_hc_lan_hosts(profiles, fallback_host=_opt_str(raw_cfg.get("host")))
+        saved_items = []
+        for prof in profiles:
+            _, rec = _upsert_brand_device(opts, "homeconnect", prof)
+            saved_items.append(_strip_device_secrets(rec))
+        if entry is not None:
+            update_entry_options(hass, entry, homeconnect=opts["homeconnect"])
+        return {
+            "ok": True,
+            "imported": len(saved_items),
+            "devices": saved_items,
+            "lan_brands": build_lan_brands_summary(hass, opts, runtime),
+        }
 
     if action == "status":
         return {"ok": True, "lan_brands": build_lan_brands_summary(hass, opts, runtime)}

@@ -3,6 +3,8 @@ import {
   busyCall,
   COMMON_STATE_ZH,
   esc as _esc,
+  fmtApplianceState,
+  fmtIsoFinishTime,
   fmtUnit,
   hasValState,
   isZhLang,
@@ -256,6 +258,19 @@ const L = {
     mp_voice_pe: "assist_satellite",
     mp_none: "暂无已知 ESPHome BLE Mesh 代理节点，点击「扫描代理节点」或在下方手动添加。",
     mp_action_ok: "操作已执行",
+    mp_verify_stats: "指令回执校验",
+    press_btn: "执行",
+    more_entities: "展开其余实体",
+    hc_lan_title: "博西家电 (Home Connect) 局域网直连配对",
+    hc_region: "账号区域",
+    hc_oauth_start: "获取 SingleKey 登录链接",
+    hc_oauth_open: "打开 SingleKey 登录页",
+    hc_oauth_code: "回调 URL 或授权码 (code)",
+    hc_oauth_submit: "完成授权并同步直连密钥",
+    hc_oauth_ok: "Home Connect 授权同步成功",
+    hc_import_lbl: "或导入 Home Connect Profile (.zip / .json)",
+    hc_import_btn: "导入 Profile",
+    hc_import_ok: "已导入 Profile 设备：",
     protos: {
       thread: { name: "Thread / OTBR", desc: "OpenThread 边界路由器与 Mesh 凭证协同（复用 HA Thread/OTBR 集成）。" },
       zigbee: { name: "Zigbee (ZHA / Z2M / deCONZ)", desc: "统一纳管 ZHA 协调器、Zigbee2MQTT 与 deCONZ 子设备。" },
@@ -526,6 +541,19 @@ const L = {
     mp_voice_pe: "assist_satellite",
     mp_none: "No BLE Mesh proxies found yet. Click Scan Proxies or add one below.",
     mp_action_ok: "Action completed",
+    mp_verify_stats: "Command ACK Verify",
+    press_btn: "Press",
+    more_entities: "More entities",
+    hc_lan_title: "Bosch / Siemens Home Connect LAN Pairing",
+    hc_region: "Region",
+    hc_oauth_start: "Get SingleKey Login URL",
+    hc_oauth_open: "Open SingleKey Login",
+    hc_oauth_code: "Callback URL or Code",
+    hc_oauth_submit: "Complete OAuth & Sync LAN Keys",
+    hc_oauth_ok: "Home Connect OAuth synced",
+    hc_import_lbl: "Or import Home Connect Profile (.zip / .json)",
+    hc_import_btn: "Import Profile",
+    hc_import_ok: "Imported Profile devices:",
     protos: {
       thread: { name: "Thread / OTBR", desc: "OpenThread Border Router state and Mesh integration via HA Thread/OTBR." },
       zigbee: { name: "Zigbee (ZHA / Z2M / deCONZ)", desc: "Unified view & on-demand check for ZHA, Zigbee2MQTT, and deCONZ." },
@@ -660,10 +688,14 @@ function loc(lang) {
 export function fmtEcoState(val, isZh) {
   if (val == null) return "–";
   const s = String(val);
+  const iso = fmtIsoFinishTime(s, isZh);
+  if (iso) return iso;
   if (/^-?\d+\.\d{5,}$/.test(s.trim())) {
     const n = Number(s);
     if (Number.isFinite(n)) return String(Number(n.toFixed(3)));
   }
+  const app = fmtApplianceState(s, isZh);
+  if (app && app !== s.trim()) return app;
   if (!isZh || !s) return s;
   const low = s.trim().toLowerCase();
   return ECO_STATE_ZH[low] || s;
@@ -686,11 +718,17 @@ function fmtUptime(sec, isZh = false) {
   return isZh ? `${Math.round(s)}秒` : `${Math.round(s)}s`;
 }
 
-function renderEntityControl(e, s, esc, icon) {
+function renderEntityControl(e, s, esc, icon, isZh) {
   if (!e || !e.entity_id) return "";
   if (e.domain === "light" || e.domain === "switch") {
     const isOn = e.state === "on";
     return `<button type="button" class="btn sm ${isOn ? "pri" : ""}" data-a="lazy" data-mod="ecosystems" data-fn="ent_toggle" data-domain="${esc(e.domain)}" data-eid="${esc(e.entity_id)}" data-on="${isOn ? "1" : "0"}">${icon(isOn ? "toggle-switch" : "toggle-switch-off-outline", 14)}${esc(isOn ? s.turn_off : s.turn_on)}</button>`;
+  }
+  if (e.domain === "button") {
+    return `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="ent_press" data-eid="${esc(e.entity_id)}">${icon("gesture-tap-button", 14)}${esc(s.press_btn)}</button>`;
+  }
+  if (e.domain === "select" && Array.isArray(e.options) && e.options.length) {
+    return `<select data-ch="eco_ctl" data-mode="sel_opt" data-eid="${esc(e.entity_id)}" style="max-width:min(175px,42vw)">${e.options.map((v) => opt(v, fmtEcoState(v, isZh), String(v) === String(e.state), false, esc)).join("")}</select>`;
   }
   if (e.domain === "media_player") {
     const isPlaying = e.state === "playing";
@@ -706,15 +744,31 @@ function renderMetaLine(parts) {
 }
 
 function renderEntityRow(e, s, esc, icon, isZh) {
-  const ctl = renderEntityControl(e, s, esc, icon);
+  const ctl = renderEntityControl(e, s, esc, icon, isZh);
   const unit = hasValState(e.state) ? fmtUnit(e.unit, isZh) : "";
-  return `<div class="kv"><span>${esc(e.name || "–")}</span><span class="acts" style="justify-content:flex-end;gap:6px"><span class="num">${esc(fmtEcoState(e.state, isZh))}${unit ? ` ${esc(unit)}` : ""}</span>${ctl}</span></div>`;
+  const hideState = e.domain === "button" || (e.domain === "select" && Array.isArray(e.options) && e.options.length);
+  const valSpan = hideState ? "" : `<span class="num">${esc(fmtEcoState(e.state, isZh))}${unit ? ` ${esc(unit)}` : ""}</span>`;
+  return `<div class="kv"><span>${esc(e.name || "–")}</span><span class="acts" style="justify-content:flex-end;gap:6px">${valSpan}${ctl}</span></div>`;
 }
 
 function renderHaCards(items, emptyMsg, iconName, s, { esc, icon, isZh }) {
   if (!items.length) return `<p class="muted" style="margin:6px 0">${esc(emptyMsg)}</p>`;
   return `<div class="grid gd">${items.map((d) => {
-    const ents = (d.entities || []).slice(0, 6).map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("");
+    const allEnts = Array.isArray(d.entities) ? d.entities : [];
+    const headEnts = allEnts.slice(0, 8).map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("");
+    const tailEnts = allEnts.slice(8);
+    const tailHtml = tailEnts.length
+      ? `<details class="sub-card" style="margin:6px 0 0"><summary><span>${esc(s.more_entities)} (${tailEnts.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body"><div class="kv-rows">${tailEnts.map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("")}</div></div></details>`
+      : "";
+    const hero = d.hero || null;
+    const heroPills = hero ? [
+      hero.state ? `<span class="pill ${["运行中", "running", "run"].includes(String(hero.state_raw || hero.state).toLowerCase()) ? "ok" : "pri"}">${esc(hero.state)}</span>` : "",
+      hero.program ? `<span class="pill">${esc(hero.program)}</span>` : "",
+      hero.progress != null ? `<span class="pill num">${esc(hero.progress)}%</span>` : "",
+      hero.finish_time ? `<span class="pill num">${esc(fmtIsoFinishTime(hero.finish_time, isZh) || hero.finish_time)}</span>` : "",
+      hero.door ? `<span class="pill">${esc(hero.door)}</span>` : "",
+    ].filter(Boolean).join("") : "";
+    const heroBlock = heroPills ? `<div class="meta-line" style="margin:6px 0 4px">${heroPills}</div>${hero.progress != null ? `<div class="eco-meter"><i style="width:${Math.min(100, Math.max(0, Number(hero.progress) || 0))}%"></i></div>` : ""}` : "";
     const meta = renderMetaLine([
       d.manufacturer ? esc(d.manufacturer) : "",
       d.model ? `<code>${esc(d.model)}</code>` : "",
@@ -723,7 +777,9 @@ function renderHaCards(items, emptyMsg, iconName, s, { esc, icon, isZh }) {
     return `<article class="card">
       <h2>${icon(iconName, 20)}<span>${esc(d.name || "–")}</span><span class="sp"></span><span class="pill pri">${esc(d.brand || d.domain || "–")}</span></h2>
       ${meta}
-      ${ents ? `<div class="kv-rows">${ents}</div>` : ""}
+      ${heroBlock}
+      ${headEnts ? `<div class="kv-rows">${headEnts}</div>` : ""}
+      ${tailHtml}
     </article>`;
   }).join("")}</div>`;
 }
@@ -889,8 +945,9 @@ const LAN_BRAND_META = {
   daikin: { zh: "大金 (HTTP)", en: "Daikin (HTTP)", port: 80 },
   broadlink: { zh: "奥克斯 / 博联 (UDP 80)", en: "AUX / Broadlink (UDP 80)", port: 80 },
   tuya: { zh: "涂鸦本地 (TCP 6668)", en: "Tuya Local (TCP 6668)", port: 6668 },
+  homeconnect: { zh: "博西家电 (Home Connect LAN)", en: "Home Connect LAN (Bosch/Siemens)", port: 443 },
 };
-const LAN_BRAND_ORDER = ["gree", "midea", "daikin", "broadlink", "tuya"];
+const LAN_BRAND_ORDER = ["gree", "midea", "daikin", "broadlink", "tuya", "homeconnect"];
 
 function renderLanBrandsCard(data, hd, busy, s, esc, icon, isZh) {
   const lb = data.lan_brands || {};
@@ -1177,11 +1234,14 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
     </div>`;
   }).join("") : `<p class="muted" style="margin:6px 0">${esc(s.mp_none)}</p>`;
 
+  const vst = pool.command_verify_stats || null;
+  const vstLine = vst ? `<div class="meta-line" style="margin:0 0 8px"><span>${esc(s.mp_verify_stats)}:</span><span class="pill num">✓ ${esc(vst.confirmed ?? 0)}</span><span class="pill num">↻ ${esc(vst.retries ?? 0)}</span><span class="pill num">+${esc(vst.recovered ?? 0)}</span><span class="pill num">GET ${esc(vst.queries ?? 0)}</span>${vst.mismatches ? `<span class="pill warn num">! ${esc(vst.mismatches)}</span>` : ""}</div>` : "";
   return `<article class="card mt">
     <h2>${icon("bluetooth", 20)}<span>${esc(s.mp_card_title)}</span><span class="sp"></span>
       <span class="pill ${pool.connected ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(pool.connected ? s.connected : s.idle)} (${esc(proxies.length || pool.proxy_count || 0)})</span>
     </h2>
     <p class="muted" style="margin:0 0 8px;font-size:13px">${esc(s.mp_card_hint)}</p>
+    ${vstLine}
     <div class="acts" style="margin-bottom:10px">
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mp_scan" ${mpBusy ? "disabled" : ""}>${mpBusy ? icon("refresh", 14, "spin") : icon("magnify", 14)}${esc(s.mp_scan)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_sync_keys" ${mpBusy ? "disabled" : ""}>${icon("shield-key-outline", 14)}${esc(s.mp_sync_keys)}</button>
@@ -1550,11 +1610,37 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
     </div>
   </div>`;
 
+  const hcBusy = busy && busy.has("hc_lan");
+  const hcOauthUrl = hd.hc_oauth_url || "";
+  const hcRes = hd.hc_res || null;
+  const hcLanSec = `<details class="eco-details" style="margin-top:12px" data-bind="lazy.ecosystems.hc_open" ${hd.hc_open ? "open" : ""}>
+    <summary>${icon("lan-connect", 15)}<span>${esc(s.hc_lan_title)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
+    <div class="eco-details-body">
+      <div class="form-grid" style="margin:10px 0">
+        <label class="field"><span>${esc(s.hc_region)}</span><select data-bind="lazy.ecosystems.hc_region">${[["cn", "中国大陆 (api.home-connect.cn)"], ["eu", "Europe (EU)"], ["na", "North America (NA)"]].map(([v, l]) => opt(v, l, (hd.hc_region || "cn") === v, false, esc)).join("")}</select></label>
+        <label class="field span2"><span>${esc(s.hc_oauth_code)}</span><input data-bind="lazy.ecosystems.hc_oauth_code" value="${esc(hd.hc_oauth_code || "")}" placeholder="homeconnect://?code=..." autocomplete="off"></label>
+      </div>
+      <div class="acts" style="margin-bottom:8px">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hc_oauth_start" ${hcBusy ? "disabled" : ""}>${icon("lan-connect", 14)}${esc(s.hc_oauth_start)}</button>
+        ${hcOauthUrl ? `<a class="btn sm pri" href="${esc(hcOauthUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.hc_oauth_open)} ↗</a>` : ""}
+        <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="hc_oauth_submit" ${hcBusy || !hd.hc_oauth_code ? "disabled" : ""}>${icon("check", 14)}${esc(s.hc_oauth_submit)}</button>
+      </div>
+      <div class="form-grid" style="margin:8px 0 0">
+        <label class="field span2"><span>${esc(s.hc_import_lbl)}</span><textarea rows="2" data-bind="lazy.ecosystems.hc_profile_raw" placeholder="{ ... } 或 Base64 .zip" spellcheck="false"></textarea></label>
+      </div>
+      <div class="acts" style="margin-top:8px">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hc_import_profile" ${hcBusy ? "disabled" : ""}>${icon("home-import-outline", 14)}${esc(s.hc_import_btn)}</button>
+      </div>
+      ${hcRes ? `<div class="banner ${hcRes.ok ? "ok" : "err"}" style="margin-top:8px">${icon(hcRes.ok ? "check" : "alert-circle-outline", 16)}<div>${esc(hcRes.msg || (hcRes.ok ? s.hc_oauth_ok : s.probe_fail))}</div></div>` : ""}
+    </div>
+  </details>`;
+
   const appCard = show("appliances") ? `
 <article class="card mt">
   <h2>${icon("home-automation", 20)}<span>${esc(s.appliances_title)}</span><span class="sp"></span><span class="pill pri num">${(data.appliances || []).length}</span></h2>
   ${appSourcesRow}
   ${renderHaCards(data.appliances || [], s.no_appliances, "home-automation", s, { esc, icon, isZh })}
+  ${hcLanSec}
   ${renderHaierSection(data, hd, haierProbe, busy, s, esc, icon)}
 </article>` : "";
 
@@ -1654,7 +1740,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   if (fn === "open_entity") {
     return openMoreInfo(panel, (ds && ds.eid) || (el && el.dataset && el.dataset.eid) || "");
   }
-  if (fn === "ent_toggle" || fn === "ent_media") {
+  if (fn === "ent_toggle" || fn === "ent_media" || fn === "ent_press") {
     const eid = (ds && ds.eid) || (el && el.dataset && el.dataset.eid) || "";
     if (!eid || !panel._hass || typeof panel._hass.callService !== "function") return;
     return busyCall(panel, `ent:${eid}`, async () => {
@@ -1664,11 +1750,63 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         const isOn = ((ds && ds.on) || (el && el.dataset && el.dataset.on)) === "1";
         await panel._hass.callService(dom, isOn ? "turn_off" : "turn_on", { entity_id: eid });
         _updateEntityState(s, eid, isOn ? "off" : "on");
+      } else if (fn === "ent_press") {
+        await panel._hass.callService("button", "press", { entity_id: eid });
+        panel._toast(panel.t.sent || locStr.press_btn);
       } else {
         const svc = (ds && ds.svc) || (el && el.dataset && el.dataset.svc) || "media_play_pause";
         await panel._hass.callService("media_player", svc, { entity_id: eid });
         _updateEntityState(s, eid, svc === "media_pause" ? "paused" : "playing");
       }
+    });
+  }
+  if (fn === "hc_oauth_start") {
+    return busyCall(panel, "hc_lan", async () => {
+      const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
+        protocol: "lan_brands",
+        action: "hc_oauth_start",
+        config: { region: d.hc_region || "cn" },
+      });
+      if (r && r.url) {
+        d.hc_oauth_url = r.url;
+        d.hc_state = r.state || "";
+        d.hc_open = true;
+      }
+      d.hc_res = r ? { ok: true, msg: r.url || locStr.hc_oauth_start } : { ok: false, msg: locStr.probe_fail };
+    });
+  }
+  if (fn === "hc_oauth_submit") {
+    return busyCall(panel, "hc_lan", async () => {
+      const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
+        protocol: "lan_brands",
+        action: "hc_oauth_submit",
+        config: {
+          region: d.hc_region || "cn",
+          state: d.hc_state || "",
+          code_or_url: String(d.hc_oauth_code || "").trim(),
+        },
+      });
+      if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
+      const cnt = (r && Array.isArray(r.devices) ? r.devices.length : 0);
+      d.hc_res = r && r.ok !== false
+        ? { ok: true, msg: `${locStr.hc_oauth_ok} (${cnt})` }
+        : { ok: false, msg: (r && r.error) || locStr.probe_fail };
+      if (r && r.ok !== false) { delete d.hc_oauth_code; panel._toast(panel.t.saved); }
+    });
+  }
+  if (fn === "hc_import_profile") {
+    return busyCall(panel, "hc_lan", async () => {
+      const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
+        protocol: "lan_brands",
+        action: "hc_import_profile",
+        config: { content: String(d.hc_profile_raw || "").trim() },
+      });
+      if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
+      const cnt = r && Array.isArray(r.devices) ? r.devices.length : 0;
+      d.hc_res = r && r.ok !== false
+        ? { ok: true, msg: `${locStr.hc_import_ok} ${cnt}` }
+        : { ok: false, msg: (r && r.error) || locStr.probe_fail };
+      if (r && r.ok !== false) { delete d.hc_profile_raw; panel._toast(panel.t.saved); }
     });
   }
   if (fn === "esp_refresh") {
@@ -2153,4 +2291,11 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       panel._toast(panel.t.saved);
     }
   });
+}
+
+export async function handleChange({ el, ds, panel }) {
+  if (!ds || ds.mode !== "sel_opt" || !ds.eid || !panel._hass || typeof panel._hass.callService !== "function") return;
+  await panel._hass.callService("select", "select_option", { entity_id: ds.eid, option: el.value });
+  _updateEntityState(panel._s || {}, ds.eid, el.value);
+  return panel._render();
 }

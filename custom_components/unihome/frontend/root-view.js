@@ -3,7 +3,7 @@ import { esc as _esc } from "./view-utils.js";
 
 const ROOT_CSS = `.steps{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px}.steps span{font-size:13px;color:var(--uh-sec);border-radius:999px;padding:6px 12px;background:var(--um)}.steps span.on{background:var(--uh-pri);color:#fff}.steps span.done{background:var(--us);color:var(--uh-pri)}ol.plan{display:grid;margin:0;padding-left:22px;gap:10px}ol.plan li{padding-left:4px}`;
 const LOGS_CSS = `.logs{font-family:var(--code-font-family,monospace);font-size:12.5px;scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--uh-sec) 40%,transparent) transparent;line-height:1.55;max-height:calc(100dvh - 260px);min-height:300px;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;padding:8px 0}.logs div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px;white-space:pre-wrap;word-break:break-word}.logs div:hover{background:var(--um)}.logs .lv{font-weight:600;width:58px}.lv.INFO{color:var(--uh-pri)}.lv.DEBUG{color:var(--uh-sec)}.lv.WARNING{color:var(--uh-warn)}.lv.ERROR{color:var(--uh-err)}`;
-const SUB_CSS = `.qr{display:flex;align-items:center;flex-wrap:wrap;gap:20px}.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div);display:inline-flex;align-items:center;justify-content:center;color:var(--uh-sec)}.sticky-foot{position:sticky;bottom:12px;z-index:2;padding:12px 18px;border-radius:14px;background:color-mix(in oklab,var(--uh-s1) 94%,transparent);border:1px solid var(--upb);backdrop-filter:blur(12px)}.dirty{color:var(--uh-warn);font-size:13px}.kin{width:250px;font-family:var(--code-font-family,monospace);font-size:12.5px}.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,230px) 36px;gap:8px 12px;align-items:center;padding:11px 0;border-top:1px solid var(--uh-div)}.set:first-of-type{border-top:0}.set input[type=checkbox]{justify-self:end;appearance:none;position:relative;width:40px;height:22px;min-height:0;padding:0;border-radius:999px;border:1.5px solid var(--uh-bdr);background:var(--um);cursor:pointer;transition:background .15s,border-color .15s}.set input[type=checkbox]::before{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;border:1px solid var(--uh-div);transition:transform .15s}.set input[type=checkbox]:checked{background:var(--uh-pri);border-color:var(--uh-pri)}.set input[type=checkbox]:checked::before{transform:translateX(18px);border-color:transparent}.set b{font-weight:500;font-size:14px}.set small{display:block;font-size:12px;margin-top:2px;color:var(--uh-sec)}.set input:not([type=checkbox]),.set select{width:100%}.flt-sec{padding:14px 0;border-top:1px solid var(--uh-div)}.flt-sec:first-of-type{border-top:0;padding-top:4px}.flt-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.flt-hd select{width:auto;min-height:32px;padding:4px 12px;font-size:12.5px;border-radius:999px;background:var(--uh-s2);border-color:var(--uh-div);font-weight:500}.chips label{position:relative;display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:500;padding:6px 13px;min-height:34px;border-radius:999px;background:var(--uh-s2);border:1.5px solid var(--uh-div);color:var(--uh-pt);max-width:100%;overflow-wrap:anywhere;cursor:pointer;transition:background .15s,border-color .15s}.chips label:hover{border-color:var(--upb)}.chips label:is(.on,:has(:checked)){background:var(--us);border-color:var(--uh-pri);color:var(--uh-pri);font-weight:600}.chips label:is(.on,:has(:checked))::before{content:"✓";font-size:11.5px;font-weight:700}.chips label:has(:focus-visible){outline:2px solid var(--uh-pri);outline-offset:2px}.chips input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}@container(max-width:640px){.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}}@media(max-width:640px){.kform{flex-wrap:nowrap}.kin{flex:1;min-width:0;width:auto}}`;
+const SUB_CSS = `.qr{display:flex;align-items:center;flex-wrap:wrap;gap:20px}.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div);display:inline-flex;align-items:center;justify-content:center;color:var(--uh-sec)}.sticky-foot{position:sticky;bottom:12px;z-index:2;padding:12px 18px;border-radius:14px;background:color-mix(in oklab,var(--uh-s1) 94%,transparent);border:1px solid var(--upb);backdrop-filter:blur(12px)}.dirty{color:var(--uh-warn);font-size:13px}.kin{width:250px;font-family:var(--code-font-family,monospace);font-size:12.5px}.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,230px) 36px;gap:8px 12px;align-items:center;padding:11px 0;border-top:1px solid var(--uh-div)}.set:first-of-type{border-top:0}.set input[type=checkbox]{justify-self:end;appearance:none;position:relative;width:40px;height:22px;min-height:0;padding:0;border-radius:999px;border:1.5px solid var(--uh-bdr);background:var(--um);cursor:pointer;transition:background .15s,border-color .15s}.set input[type=checkbox]::before{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;border:1px solid var(--uh-div);transition:transform .15s}.set input[type=checkbox]:checked{background:var(--uh-pri);border-color:var(--uh-pri)}.set input[type=checkbox]:checked::before{transform:translateX(18px);border-color:transparent}.set input[type=checkbox]:focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}.set b{font-weight:500;font-size:14px}.set small{display:block;font-size:12px;margin-top:2px;color:var(--uh-sec)}.set input:not([type=checkbox]),.set select{width:100%}.flt-sec{padding:14px 0;border-top:1px solid var(--uh-div)}.flt-sec:first-of-type{border-top:0;padding-top:4px}.flt-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.flt-hd select{width:auto;min-height:32px;padding:4px 12px;font-size:12.5px;border-radius:999px;background:var(--uh-s2);border-color:var(--uh-div);font-weight:500}.chips label{position:relative;display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:500;padding:6px 13px;min-height:34px;border-radius:999px;background:var(--uh-s2);border:1.5px solid var(--uh-div);color:var(--uh-pt);max-width:100%;overflow-wrap:anywhere;cursor:pointer;transition:background .15s,border-color .15s}.chips label:hover{border-color:var(--upb)}.chips label:is(.on,:has(:checked)){background:var(--us);border-color:var(--uh-pri);color:var(--uh-pri);font-weight:600}.chips label:is(.on,:has(:checked))::before{content:"✓";font-size:11.5px;font-weight:700}.chips label:has(:focus-visible){outline:2px solid var(--uh-pri);outline-offset:2px}.chips input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}@container(max-width:640px){.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}}@media(max-width:640px){.kform{flex-wrap:nowrap}.kin{flex:1;min-width:0;width:auto}}`;
 
 export function render({ data: w, busy, esc = _esc, icon, t }) {
 const stepCls = (n) => (w.step === n ? "on" : w.step > n ? "done" : "");
@@ -124,7 +124,29 @@ export function renderKeys({ t, s, devs, deviceIcon, icon, esc = _esc, bn, zh })
   );
 }
 
-export function renderSettings({ t, s, lang, LANGS, eq, opt, icon, esc = _esc, bn }) {
+export async function loadSettings(panel) {
+  const h = panel?._hass;
+  if (!h?.connection?.sendMessagePromise) return;
+  const isAdmin = h.user ? !!h.user.is_admin : true;
+  const get = async (tp) => {
+    try {
+      const r = await h.connection.sendMessagePromise({ type: tp, key: "core" });
+      return r && typeof r.value === "object" && r.value ? r.value : null;
+    } catch {
+      return null;
+    }
+  };
+  const [uVal, sVal] = await Promise.all([
+    get("frontend/get_user_data"),
+    isAdmin ? get("frontend/get_system_data") : Promise.resolve(null),
+  ]);
+  panel._s.homeDef = {
+    user: uVal ?? h.userData ?? null,
+    sys: sVal ?? h.systemData ?? null,
+  };
+}
+
+export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = _esc, bn }) {
   const so = s.settings;
   if (!so) return "";
   const tr = (o, d = "") => o?.[lang] || o?.en || o?.zh || d;
@@ -152,12 +174,38 @@ export function renderSettings({ t, s, lang, LANGS, eq, opt, icon, esc = _esc, b
     return `<div class="set"><div><b>${esc(label)}${f.key in s.draft ? ' <span class="dirty">●</span>' : ""}</b>${help ? `<small>${esc(help)}</small>` : ""}</div><div>${input}</div><button class="ib" data-a="set_default" data-key="${f.key}" title="${t.reset_default}: ${esc(JSON.stringify(f.default))}" ${eq(v, f.default) ? 'style="visibility:hidden"' : ""}>${icon("refresh", 18)}</button></div>`;
   };
   const secTitle = (k) => tr(s.schema.find((x) => (x.section || "general") === k && x.section_label)?.section_label, k);
+  const isZh = String(lang || "").startsWith("zh");
+  const isHant = lang === "zh-Hant";
+  const uCore = s.homeDef?.user ?? panel?._hass?.userData ?? null;
+  const sCore = s.homeDef?.sys ?? panel?._hass?.systemData ?? null;
+  const userOn = uCore?.default_panel === "unihome";
+  const sysOn = sCore?.default_panel === "unihome";
+  const isAdmin = panel?._hass?.user ? !!panel._hass.user.is_admin : true;
+  const busyHome = !!panel?._busy?.has?.("set_home");
+  const lblUser = isHant ? "一鍵設為 HA 預設首頁（目前帳號）" : isZh ? "一键设为 HA 默认首页（当前账号）" : "Set as HA Default Home Page (Current User)";
+  const hlpUser = isHant
+    ? "開啟後，目前帳號在電腦網頁與手機 HA App 打開時將直接進入 UniHome（寫入 HA 伺服器 frontend.user_data）。"
+    : isZh
+      ? "开启后，当前账号在电脑网页与手机 HA App 打开时将直接进入 UniHome（写入 HA 服务端 frontend.user_data，免开 F12）。"
+      : "Opens UniHome directly on web and HA Companion App for this user (persisted in HA frontend.user_data).";
+  const lblSys = isHant ? "設為全域系統預設首頁（所有帳號）" : isZh ? "设为全局系统默认首页（所有账号）" : "Set as System Default Home Page (All Users)";
+  const hlpSys = isHant
+    ? "為所有未單獨指定預設儀表板的家庭成員將 UniHome 設為系統預設首頁（寫入 frontend.system_data）。"
+    : isZh
+      ? "为所有未单独指定默认仪表盘的家庭成员将 UniHome 设为系统默认首页（写入 frontend.system_data）。"
+      : "Sets UniHome as the system-wide default home page for users without a personal override.";
+  const lblCard = isHant ? "Lovelace 自訂卡片（custom:unihome-panel）" : isZh ? "Lovelace 自定义卡片（custom:unihome-panel）" : "Lovelace Custom Card (custom:unihome-panel)";
+  const hlpCard = isHant
+    ? "已自動註冊到 HA 卡片選擇器，新建「面板（單張卡片）」或「分區」儀表板時可直接搜尋 UniHome 選用，或複製右側配置。"
+    : isZh
+      ? "已自动注册到 HA 卡片选择器，新建「面板（单张卡片）」或「分区」视图仪表盘时可直接搜索 UniHome 选用，或复制右侧配置。"
+      : "Registered in the HA Card Picker — search 'UniHome' in a Panel or Sections dashboard view, or copy the YAML snippet.";
   return (
     `<style>${SUB_CSS}</style>` +
     bn(t.settings_hint) +
     `<div class="grid g1">${Object.entries(sections)
       .map(([k, fs]) => `<div class="card"><h2>${esc(secTitle(k))}</h2>${fs.map(field).join("")}</div>`)
-      .join("")}<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang">${opt("auto", t.lang_auto, s.langPref === "auto")}${LANGS.map(([code, name]) => opt(code, name, s.langPref === code)).join("")}</select></div><span></span></div></div></div>${
+      .join("")}<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang">${opt("auto", t.lang_auto, s.langPref === "auto")}${LANGS.map(([code, name]) => opt(code, name, s.langPref === code)).join("")}</select></div><span></span></div><div class="set"><div><b>${esc(lblUser)}</b><small>${esc(hlpUser)}</small></div><div><input type="checkbox" role="switch" aria-label="${esc(lblUser)}" data-ch="set_home" data-scope="user" ${userOn ? "checked" : ""} ${busyHome ? "disabled" : ""}></div><span></span></div>${isAdmin ? `<div class="set"><div><b>${esc(lblSys)}</b><small>${esc(hlpSys)}</small></div><div><input type="checkbox" role="switch" aria-label="${esc(lblSys)}" data-ch="set_home" data-scope="system" ${sysOn ? "checked" : ""} ${busyHome ? "disabled" : ""}></div><span></span></div>` : ""}<div class="set"><div><b>${esc(lblCard)}</b><small>${esc(hlpCard)}</small></div><div class="acts" style="justify-content:flex-end"><code style="font-size:12px">custom:unihome-panel</code><button type="button" class="btn sm" data-a="set_card_copy">${t.logs_copy}</button></div><span></span></div></div></div>${
       dirty
         ? `<div class="card mt acts sticky-foot"><span class="dirty">● ${t.changed} (${dirty})</span><span class="sp"></span><button class="btn" data-a="set_discard">${t.cancel}</button><button class="btn pri" data-a="set_save">${t.save}</button></div>`
         : ""
@@ -212,7 +260,7 @@ export function renderCloud({ t, s, busy, opt, icon, esc = _esc, bn, zh }) {
   return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button type="button" class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button><button type="button" class="btn sm" data-a="cloud_logout" ${busy ? "disabled" : ""}>${zh ? "退出当前账号" : "Sign out"}</button></div>` : ""}${xhBlock}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button type="button" class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button type="button" class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div><p class="muted" style="margin-top:10px;font-size:12px">${zh ? "提示：若同时保留官方/原版 xiaomi_home 在线，建议用「扫码登录」创建独立会话，避免共享 refresh_token 刷新互踢。" : "Tip: Scanning QR here creates an independent session so OAuth refresh_token rotation will not conflict with an active xiaomi_home integration."}</p></div>`}</div></div>`;
 }
 
-export async function handleRootAction({ a, ds, panel, WS, eq, clone }) {
+export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
   const s = panel._s;
   const w = (tp, ex) => panel._ws(tp, ex);
   const so = (o) => w(WS.SETTINGS_SET, { options: o });
@@ -347,6 +395,51 @@ export async function handleRootAction({ a, ds, panel, WS, eq, clone }) {
     case "set_discard":
       s.draft = {};
       return true;
+    case "set_home": {
+      const isSys = ds.scope === "system";
+      const on = !!el?.checked;
+      const getTp = isSys ? "frontend/get_system_data" : "frontend/get_user_data";
+      const setTp = isSys ? "frontend/set_system_data" : "frontend/set_user_data";
+      await panel._withBusy("set_home", async () => {
+        let cur = null;
+        try {
+          const r = await panel._hass.connection.sendMessagePromise({ type: getTp, key: "core" });
+          if (r && typeof r.value === "object" && r.value) cur = r.value;
+        } catch {}
+        if (!cur) {
+          const fb = isSys ? (s.homeDef?.sys ?? panel._hass?.systemData) : (s.homeDef?.user ?? panel._hass?.userData);
+          cur = fb && typeof fb === "object" ? fb : {};
+        }
+        const next = { ...cur };
+        if (on) next.default_panel = "unihome";
+        else delete next.default_panel;
+        await panel._hass.connection.sendMessagePromise({ type: setTp, key: "core", value: next });
+        const hd = (s.homeDef ||= { user: null, sys: null });
+        if (isSys) {
+          hd.sys = next;
+          if (panel._hass) panel._hass.systemData = next;
+        } else {
+          hd.user = next;
+          if (panel._hass) panel._hass.userData = next;
+        }
+      });
+      const isZh = panel._zh;
+      panel._toast(
+        isZh
+          ? on
+            ? "已将 UniHome 设为默认首页"
+            : "已恢复原默认首页设置"
+          : on
+            ? "UniHome set as default home page"
+            : "Default home page restored"
+      );
+      panel._render();
+      return false;
+    }
+    case "set_card_copy":
+      await navigator.clipboard.writeText("type: custom:unihome-panel\n");
+      panel._toast(panel.t.copied);
+      return false;
     case "flt_save": {
       const r = await w(WS.FILTERS_SET, { filters: s.flt.draft });
       s.flt.saved = r.filters;

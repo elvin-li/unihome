@@ -1,0 +1,297 @@
+"""Tests for native Bosch / Siemens Home Connect LAN protocol, OAuth PKCE, converter & transport."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import ssl
+import zipfile
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import aiohttp
+import pytest
+
+from unihome.core.bus import EventBus, PROP
+from unihome.core.types import ActionCall, PropKey, PropValue
+from unihome.platforms.homeconnect import converter as hc_conv
+from unihome.platforms.homeconnect.client import HomeConnectConfig, HomeConnectLanClient
+from unihome.platforms.homeconnect.cloud import decode_jwt_sub, extract_oauth_code, start_oauth_pkce
+from unihome.platforms.homeconnect.protocol import (
+    DECRYPT_DIRECTION,
+    ENCRYPT_DIRECTION,
+    HCAesCipher,
+    HCMessage,
+    HomeConnectAuthError,
+    build_psk_ssl_context,
+    decode_b64_key,
+    parse_hc_message,
+    parse_profile_upload,
+)
+from unihome.platforms.homeconnect.transport import HomeConnectTransport
+
+
+class _PairCipher:
+    """Test double that swaps E/C directions so client encrypts match server decrypts."""
+
+    def __init__(self, psk64: str, iv64: str) -> None:
+        self.tx_to_client = HCAesCipher(psk64, iv64)
+        self.rx_from_client = HCAesCipher(psk64, iv64)
+        # Swap cipher direction constants manually? HCAesCipher uses ENCRYPT_DIRECTION on encrypt().
+        # Use direct HMAC matching ENCRYPT_DIRECTION on rx verification and DECRYPT_DIRECTION on tx.
+        import hmac as _hmac
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+        psk = decode_b64_key(psk64)
+        iv = decode_b64_key(iv64)
+        enckey = _hmac.digest(psk, b"ENC", "sha256")
+        self._iv = iv
+        self._mackey = _hmac.digest(psk, b"MAC", "sha256")
+        self._enc = Cipher(algorithms.AES(enckey), modes.CBC(iv)).encryptor()
+        self._dec = Cipher(algorithms.AES(enckey), modes.CBC(iv)).decryptor()
+        self._last_tx = bytes(16)
+        self._last_rx = bytes(16)
+
+    def server_decrypt(self, buf: bytes) -> str:
+        import hmac as _hmac
+
+        enc_msg, mac = buf[:-16], buf[-16:]
+        expected = _hmac.digest(self._mackey, self._iv + ENCRYPT_DIRECTION + self._last_rx + enc_msg, "sha256")[:16]
+        assert _hmac.compare_digest(mac, expected)
+        self._last_rx = mac
+        plain = self._dec.update(enc_msg)
+        pad_len = plain[-1]
+        return plain[:-pad_len].decode("utf-8")
+
+    def server_encrypt(self, msg: str) -> bytes:
+        import hmac as _hmac
+
+        raw = msg.encode("utf-8")
+        pad_len = 16 - (len(raw) % 16)
+        if pad_len == 1:
+            pad_len += 16
+        padded = raw + b"\x00" + (b"\x42" * (pad_len - 2)) + bytes([pad_len])
+        enc_msg = self._enc.update(padded)
+        mac = _hmac.digest(self._mackey, self._iv + DECRYPT_DIRECTION + self._last_tx + enc_msg, "sha256")[:16]
+        self._last_tx = mac
+        return enc_msg + mac
+
+
+class _FakeWebSocket:
+    def __init__(self, *, aes_pair: _PairCipher | None = None) -> None:
+        self.closed = False
+        self.sent_msgs: list[HCMessage] = []
+        self._rx_queue: asyncio.Queue[Any] = asyncio.Queue()
+        self._aes = aes_pair
+
+    def push_server_msg(self, msg: HCMessage) -> None:
+        text = msg.dump()
+        if self._aes is not None:
+            data = self._aes.server_encrypt(text)
+            self._rx_queue.put_nowait(SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=data))
+        else:
+            self._rx_queue.put_nowait(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=text))
+
+    async def send_str(self, data: str) -> None:
+        self._handle_client_out(parse_hc_message(data))
+
+    async def send_bytes(self, data: bytes) -> None:
+        assert self._aes is not None
+        self._handle_client_out(parse_hc_message(self._aes.server_decrypt(data)))
+
+    def _handle_client_out(self, m: HCMessage) -> None:
+        self.sent_msgs.append(m)
+        if m.resource == "/ci/services":
+            self.push_server_msg(
+                m.respond([{"service": "ei", "version": 2}, {"service": "ro", "version": 1}, {"service": "iz", "version": 1}])
+            )
+        elif m.resource == "/iz/info":
+            self.push_server_msg(m.respond({"brand": "Bosch", "vib": "SJS4HMB99C", "haId": "294050535841001629"}))
+        elif m.resource == "/ci/pairableDevices":
+            self.push_server_msg(m.respond([]))
+        elif m.resource == "/ro/allMandatoryValues":
+            self.push_server_msg(
+                m.respond([
+                    {"uid": 512, "value": 2},     # Power: On
+                    {"uid": 514, "value": 3},     # OperationState: Run
+                    {"uid": 517, "value": 8196},  # ActiveProgram: Eco50
+                    {"uid": 516, "value": 89},    # Progress: 89%
+                    {"uid": 515, "value": 720},   # Remaining: 720s
+                    {"uid": 513, "value": 1},     # Door: Closed
+                ])
+            )
+        elif m.action in ("POST", "GET"):
+            self.push_server_msg(m.respond([]))
+
+    def __aiter__(self):
+        return self
+
+    async def receive(self, timeout: float | None = None):
+        if timeout is not None:
+            return await asyncio.wait_for(self._rx_queue.get(), timeout=timeout)
+        return await self._rx_queue.get()
+
+    async def __anext__(self):
+        item = await self._rx_queue.get()
+        if item is None:
+            raise StopAsyncIteration
+        return item
+
+    async def close(self) -> None:
+        self.closed = True
+        self._rx_queue.put_nowait(None)
+
+
+def test_bsh_aes_cipher_and_profile_zip_parser():
+    psk64 = base64.urlsafe_b64encode(b"A" * 32).decode("ascii").rstrip("=")
+    iv64 = base64.urlsafe_b64encode(b"B" * 16).decode("ascii").rstrip("=")
+    pair = _PairCipher(psk64, iv64)
+    cli_cipher = HCAesCipher(psk64, iv64)
+
+    wire_tx = cli_cipher.encrypt('{"resource":"/ei/initialValues"}', rng=lambda n: b"\x11" * n)
+    assert pair.server_decrypt(wire_tx) == '{"resource":"/ei/initialValues"}'
+
+    wire_rx = pair.server_encrypt('{"resource":"/ro/values","action":"NOTIFY"}')
+    assert cli_cipher.decrypt(wire_rx) == '{"resource":"/ro/values","action":"NOTIFY"}'
+
+    with pytest.raises(HomeConnectAuthError):
+        cli_cipher.decrypt(wire_rx[:-1] + bytes([wire_rx[-1] ^ 0xFF]))
+
+    # Parse ZIP profile containing FeatureMapping, DeviceDescription, and JSON credentials
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "294050535841001629.json",
+            json.dumps({
+                "haId": "294050535841001629",
+                "brand": "BOSCH",
+                "type": "Dishwasher",
+                "vib": "SJS4HMB99C",
+                "mac": "C8-D7-78-EC-81-EF",
+                "connectionType": "TLS",
+                "key": psk64,
+            }),
+        )
+        zf.writestr(
+            "294050535841001629_FeatureMapping.xml",
+            '<featureMappingFile><featureDescription><feature refUID="0202">BSH.Common.Status.OperationState</feature></featureDescription></featureMappingFile>',
+        )
+        zf.writestr(
+            "294050535841001629_DeviceDescription.xml",
+            '<device><description><brand>Bosch</brand><vib>SJS4HMB99C</vib></description><status uid="0202" access="read"/></device>',
+        )
+    parsed = parse_profile_upload(buf.getvalue())
+    assert len(parsed) == 1
+    rec = parsed[0]
+    assert rec["ha_id"] == "294050535841001629"
+    assert rec["mac"].upper() == "C8:D7:78:EC:81:EF"
+    assert rec["tls"] is True
+    assert rec["port"] == 443
+    assert rec["features"]["514"]["name"] == "BSH.Common.Status.OperationState"
+
+
+def test_psk_ssl_context_capability():
+    psk = b"S" * 32
+    if hasattr(ssl.SSLContext, "set_psk_client_callback"):
+        ctx = build_psk_ssl_context(psk)
+        assert ctx.maximum_version == ssl.TLSVersion.TLSv1_2
+    else:
+        with pytest.raises(HomeConnectAuthError, match="3.13"):
+            build_psk_ssl_context(psk)
+
+
+def test_singlekey_oauth_pkce_regions_and_jwt():
+    cn = start_oauth_pkce("CN")
+    assert cn["region"] == "CN"
+    assert cn["authorize_url"].startswith("https://api.home-connect.cn/security/oauth/authorize?")
+    eu = start_oauth_pkce("EU")
+    assert eu["authorize_url"].startswith("https://api.home-connect.com/security/oauth/authorize?")
+    assert extract_oauth_code("hcauth://auth/prod?code=abc123&state=xyz") == "abc123"
+    assert extract_oauth_code("raw_code") == "raw_code"
+
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": "hc-user-42"}).encode()).decode().rstrip("=")
+    assert decode_jwt_sub(f"hdr.{payload}.sig") == "hc-user-42"
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_client_and_transport_tls_and_aes():
+    psk64 = base64.urlsafe_b64encode(b"K" * 32).decode("ascii").rstrip("=")
+    iv64 = base64.urlsafe_b64encode(b"I" * 16).decode("ascii").rstrip("=")
+
+    # 1. TLS-PSK (:443) Transport lifecycle + push + set_props + call_action
+    ws_tls = _FakeWebSocket()
+    ws_tls.push_server_msg(HCMessage(sid=77, msg_id=1, resource="/ei/initialValues", version=2, action="POST", data=[{"edMsgID": 100}]))
+
+    async def fake_connect_tls(_url, **_kw):
+        return ws_tls
+
+    bus = EventBus()
+    props_seen: list[PropValue] = []
+    bus.subscribe(PROP, props_seen.append)
+
+    loader = MagicMock()
+    loader.prime_doc = MagicMock()
+    cfg = HomeConnectConfig(
+        host="10.0.0.244",
+        port=443,
+        psk=psk64,
+        tls=True,
+        ha_id="294050535841001629",
+        mac="C8:D7:78:EC:81:EF",
+        name="BOSCH SJS4HMB99C",
+        vib="SJS4HMB99C",
+    )
+    tr = HomeConnectTransport(bus, cfg, spec_loader=loader, ws_connect=fake_connect_tls)
+    await tr.start()
+    try:
+        # Initial poll fetches mandatory values via HomeConnectLanClient.connect()
+        await asyncio.sleep(0.05)
+        did = "homeconnect:294050535841001629"
+        got = { (pv.key.siid, pv.key.piid): pv.value for pv in props_seen if pv.key.did == did }
+        assert got[hc_conv.POWER] is True
+        assert got[hc_conv.OPERATION_STATE] == "run"
+        assert got[hc_conv.PROGRAM] == "Dishcare.Dishwasher.Program.Eco50"
+        assert got[hc_conv.PROGRESS] == 89
+        assert got[hc_conv.REMAINING_TIME] == 12
+        assert got[hc_conv.DOOR_OPEN] is False
+
+        # Control write & action call
+        res_set = await tr.set_props([PropValue(PropKey(did, 2, 1), False)])
+        assert res_set[0].code == 0
+        assert any(m.resource == "/ro/values" and m.action == "POST" for m in ws_tls.sent_msgs)
+
+        act_res = await tr.call_action(ActionCall(did, 2, 1, params=["Dishcare.Dishwasher.Program.Kurz60"]))
+        assert act_res["ok"] is True
+        assert any(m.resource == "/ro/activeProgram" and m.action == "POST" for m in ws_tls.sent_msgs)
+
+        # Unsolicited NOTIFY push updates Progress to 100 & OperationState to Finished
+        ws_tls.push_server_msg(
+            HCMessage(
+                sid=77,
+                msg_id=99,
+                resource="/ro/values",
+                action="NOTIFY",
+                data=[{"uid": 516, "value": 100}, {"uid": 514, "value": 6}],
+            )
+        )
+        await asyncio.sleep(0.05)
+        latest = { (pv.key.siid, pv.key.piid): pv.value for pv in props_seen if pv.key.did == did }
+        assert latest[hc_conv.PROGRESS] == 100
+        assert latest[hc_conv.OPERATION_STATE] == "finished"
+    finally:
+        await tr.stop()
+
+    # 2. Port-80 AES-CBC WebSocket handshake & encrypted frame flow
+    pair = _PairCipher(psk64, iv64)
+    ws_aes = _FakeWebSocket(aes_pair=pair)
+    ws_aes.push_server_msg(HCMessage(sid=88, msg_id=1, resource="/ei/initialValues", version=1, action="POST", data=[{"edMsgID": 55}]))
+
+    cli_aes = HomeConnectLanClient(
+        HomeConnectConfig(host="10.0.0.245", port=80, psk=psk64, iv=iv64, tls=False),
+        ws_connect=lambda _u, **_kw: asyncio.sleep(0, result=ws_aes),
+    )
+    vals = await cli_aes.connect()
+    assert any(r["uid"] == 516 and r["value"] == 89 for r in vals)
+    await cli_aes.close()

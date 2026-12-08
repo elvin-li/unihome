@@ -156,16 +156,22 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         t, h = _TH_LE.unpack_from(d, 0)
         out.append(_prop("temperature", round(t / 10.0, 1)))
         out.append(_prop("humidity", round(h / 10.0, 1)))
-    elif eid == 0x4C01 and n == 4:
+    elif eid in (0x4801, 0x4C01) and n >= 4:
         v = _f32(d)
         if math.isfinite(v):
             v = round(v, 1)
             if -60.0 <= v <= 125.0:
                 out.append(_prop("temperature", v))
-    elif eid == 0x4C02 and n in (1, 4):
+    elif eid in (0x4802, 0x4C02) and n in (1, 4):
         v = float(d[0]) if n == 1 else _f32(d)
         if math.isfinite(v):
             v = round(v, 1) if n == 4 else v
+            if 0.0 <= v <= 100.0:
+                out.append(_prop("humidity", v))
+    elif eid in (0x4808, 0x4C08) and n >= 4:
+        v = _f32(d)
+        if math.isfinite(v):
+            v = round(v, 1)
             if 0.0 <= v <= 100.0:
                 out.append(_prop("humidity", v))
     elif eid == 0x1005 and n >= 2:  # power on/off + temperature
@@ -173,7 +179,7 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         out.append(_prop("temperature", float(d[1])))
     elif eid == 0x1007 and n == 3:
         out.append(_prop("illuminance", int.from_bytes(d, "little")))
-    elif eid == 0x4807 and n == 4:
+    elif eid in (0x4805, 0x4807) and n >= 4:
         v = _f32(d)
         if math.isfinite(v):
             v = round(v, 1)
@@ -183,7 +189,7 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         out.append(_prop("soil_moisture", d[0]))
     elif eid == 0x1009 and n == 2:
         out.append(_prop("conductivity", _U16_LE.unpack_from(d, 0)[0]))
-    elif eid in (0x100A, 0x4803, 0x4C03) and n >= 1:
+    elif eid in (0x100A, 0x4803, 0x4C03, 0x5003) and n >= 1:
         out.append(_prop("battery", min(100, d[0])))
     elif eid == 0x000A and n == 2:
         out.append(_prop("body_temperature", round(_I16_LE.unpack_from(d, 0)[0] / 100.0, 2)))
@@ -193,7 +199,7 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         out.append(_prop("switch", bool(d[0])))
     elif eid == 0x1013 and n >= 1:
         out.append(_prop("consumable", min(100, d[0])))
-    elif eid in (0x1014, 0x4A12) and n >= 1:
+    elif eid in (0x1014, 0x4A12, 0x4806, 0x487B) and n >= 1:
         out.append(_prop("moisture_leak", d[0] != 0))
     elif eid == 0x1015 and n >= 1:
         out.append(_prop("smoke", d[0] != 0))
@@ -216,6 +222,24 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
         elif d[0] == 2:
             out.append(_prop("door_open", True))
             out.append(_prop("door_left_open", True))
+    elif eid == 0x4804 and n >= 1:
+        if d[0] == 1:
+            out.append(_prop("door_open", True))
+        elif d[0] == 2:
+            out.append(_prop("door_open", False))
+            out.append(_prop("door_left_open", False))
+            out.append(_prop("tamper", False))
+    elif eid == 0x480C and n >= 1:
+        if d[0] == 0:
+            out.append(_prop("door_open", True))
+        elif d[0] == 1:
+            out.append(_prop("door_open", False))
+    elif eid == 0x4A0F and n >= 1 and d[0] == 1:
+        out.append(_prop("door_open", True))
+        out.append(_prop("tamper", True))
+    elif eid == 0x4A1A and n >= 1 and d[0] == 1:
+        out.append(_prop("door_open", True))
+        out.append(_prop("door_left_open", True))
     elif eid == 0x484E and n >= 1:
         mask = d[0]
         out.append(_prop("motion", mask > 0))
@@ -225,7 +249,9 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
             dist_m = round((low_bit + 1) * 0.75, 2)
             if math.isfinite(dist_m) and 0.0 < dist_m <= 10.0:
                 out.append(_prop("occupancy_distance_m", dist_m))
-    elif eid == 0x5413 and n >= 1:
+    elif eid == 0x483C and n >= 1:
+        out.append(_prop("motion", d[0] > 0))
+    elif eid in (0x5412, 0x5413) and n >= 1:
         out.append(_prop("occupancy_close_range", d[0] > 0))
     elif eid == 0x4C1D and n >= 2:
         co2 = _U16_LE.unpack_from(d, 0)[0]
@@ -313,7 +339,7 @@ def decode_object(eid: int, d: bytes) -> list[Reading]:
                           press="single" if eid == 0x4E01 else "double"))
     elif eid in (0x0010, 0x3003) and n >= 2:
         out.append(_event("action", action="start" if d[0] == 0 else "finish"))
-    elif eid in (0x4E0C, 0x4E0D, 0x4E0E, 0x4A0C, 0x4A0D, 0x4A0E):
+    elif eid in (0x4E0C, 0x4E0D, 0x4E0E, 0x4A0C, 0x4A0D, 0x4A0E, 0x560C, 0x560D, 0x560E):
         press = {0xC: "single", 0xD: "double", 0xE: "long"}[eid & 0xF]
         out.append(_event("button", button=d[0] if n else 0, value=0, press=press))
     return out

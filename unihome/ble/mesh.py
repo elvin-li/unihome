@@ -791,7 +791,17 @@ def decode_access(src: int, dst: int, access: bytes) -> MeshMessage | None:
     if b0 & 0xC0 == 0x80 and len(access) >= 2:
         op, p = bytes(access[:2]), access[2:]
         if op == OP_ONOFF_STATUS and len(p) >= 1:
-            return MeshMessage(src, dst, "onoff", {"on": bool(p[0])})
+            present_on = bool(p[0])
+            data_on: dict[str, Any] = {"on": present_on}
+            if len(p) >= 3:
+                target_on = bool(p[1])
+                rem = int(p[2])
+                data_on["present_on"] = present_on
+                data_on["target_on"] = target_on
+                data_on["remaining_time"] = rem
+                if (rem & 0x3F) > 0:
+                    data_on["on"] = target_on
+            return MeshMessage(src, dst, "onoff", data_on)
         if op == OP_LEVEL_STATUS and len(p) >= 2:
             return MeshMessage(src, dst, "level", {"level": _I16_LE.unpack_from(p, 0)[0]})
         if op == OP_LIGHTNESS_STATUS and len(p) >= 2:
@@ -803,6 +813,42 @@ def decode_access(src: int, dst: int, access: bytes) -> MeshMessage | None:
             return MeshMessage(src, dst, "ctl_temp", {"temperature": _U16_LE.unpack_from(p, 0)[0]})
         return MeshMessage(src, dst, "sig", {"opcode": op.hex(), "params": p.hex()})
     return MeshMessage(src, dst, "sig", {"opcode": f"{b0:02x}", "params": access[1:].hex()})
+
+
+def mesh_values_match(
+    reported: object,
+    target: object,
+    *,
+    category: str = "",
+    piid: int = 0,
+) -> bool:
+    """Return True when a reported Mesh property state satisfies a target write."""
+    if reported is None:
+        return False
+    if isinstance(target, bool):
+        if isinstance(reported, bool):
+            return reported is target
+        if isinstance(reported, (int, float)) and not isinstance(reported, bool) and reported in (0, 1):
+            return bool(reported) is target
+        return False
+    if isinstance(target, (int, float)) and not isinstance(target, bool):
+        if isinstance(reported, bool) or not isinstance(reported, (int, float)):
+            return False
+        tf = float(target)
+        rf = float(reported)
+        if not (math.isfinite(tf) and math.isfinite(rf)):
+            return False
+        if rf == tf:
+            return True
+        if category in ("light", "dimmer", "cct_light"):
+            if piid == 2:
+                return abs(rf - tf) <= 2.0
+            if piid == 3:
+                return abs(rf - tf) <= 50.0
+        if isinstance(target, float) or isinstance(reported, float):
+            return abs(rf - tf) <= 0.1
+        return False
+    return reported == target
 
 
 # ---- MIoT wire values -------------------------------------------------------

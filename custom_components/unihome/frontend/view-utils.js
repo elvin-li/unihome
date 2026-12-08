@@ -54,7 +54,74 @@ export const COMMON_STATE_ZH = {
   arming: "布防倒计时",
   pending: "触发缓冲",
   triggered: "告警触发中",
+  inactive: "关机/待命",
+  delayed_start: "预约延时中",
+  delayedstart: "预约延时中",
+  run: "运行中",
+  running: "运行中",
+  pause: "已暂停",
+  action_required: "需人工干预",
+  actionrequired: "需人工干预",
+  finished: "已完成",
+  aborting: "正在终止",
+  washing: "洗涤中",
+  rinsing: "漂洗中",
+  drying: "烘干中",
+  spinning: "脱水中",
+  cooling: "制冷中",
+  heating: "加热中",
+  preheating: "预热中",
 };
+
+export const APPLIANCE_PROG_ZH = {
+  eco50: "节能洗 50°",
+  auto1: "智能洗 35-45°",
+  auto2: "智能洗 45-65°",
+  auto3: "智能洗 65-75°",
+  intensiv70: "超净强洗 70°",
+  intensive70: "超净强洗 70°",
+  kurz60: "超快洗 60°",
+  quick65: "快洗 65°",
+  quick45: "快洗 45°",
+  expresssparkle65: "晶亮快洗 65°",
+  glas40: "晶柔洗 40°",
+  glass40: "晶柔洗 40°",
+  machine_care: "自清洁 70°",
+  machinecare: "自清洁",
+  pre_rinse: "预冲洗",
+  prerinse: "预冲洗",
+  night_wash: "静音夜洗",
+  nightwash: "静音夜洗",
+  cotton: "棉麻洗",
+  synthetics: "化纤洗",
+  mix: "混合洗",
+  delicates_silk: "轻柔洗",
+  wool: "羊毛洗",
+  super15: "超快 15 分钟",
+  super30: "超快 30 分钟",
+  rinse: "单漂洗",
+  spin: "单脱水",
+  drain: "排水",
+  hot_air: "热风烘干",
+  dry: "烘干",
+};
+
+export function fmtApplianceState(raw, isZh) {
+  if (raw == null) return "";
+  const text = String(raw).trim();
+  if (!text) return "";
+  const leaf = text.includes(".") && /^[a-z_][a-z0-9_.]*$/i.test(text) ? text.slice(text.lastIndexOf(".") + 1) : text;
+  if (!isZh) return leaf;
+  const norm = leaf.toLowerCase().replace(/[-\s]+/g, "_");
+  const compact = norm.replace(/_/g, "");
+  return (
+    COMMON_STATE_ZH[norm]
+    || COMMON_STATE_ZH[compact]
+    || APPLIANCE_PROG_ZH[norm]
+    || APPLIANCE_PROG_ZH[compact]
+    || leaf
+  );
+}
 
 export async function busyCall(panel, key, fn) {
   if (panel._busy?.has(key)) return undefined;
@@ -156,6 +223,25 @@ export function fmtLocalFullTime(raw) {
   const d = parseIsoDate(raw);
   if (!d) return "";
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+export function fmtIsoFinishTime(raw, isZh) {
+  const d = parseIsoDate(raw);
+  if (!d) return "";
+  const diffMin = Math.round((d.getTime() - Date.now()) / 60000);
+  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  const datePart = sameDay ? hhmm : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hhmm}`;
+  if (diffMin > 0 && diffMin < 24 * 60) {
+    const h = Math.floor(diffMin / 60);
+    const m = diffMin % 60;
+    const rem = isZh
+      ? (h > 0 ? `剩余 ${h}小时${m}分` : `剩余 ${m} 分钟`)
+      : (h > 0 ? `${h}h ${m}m left` : `${m}m left`);
+    return `${datePart} (${rem})`;
+  }
+  return datePart;
 }
 
 export function openMoreInfo(panel, eid) {

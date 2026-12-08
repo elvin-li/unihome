@@ -617,10 +617,17 @@ class CloudApi(abc.ABC):
         res = _result(await self._call(self.path_scene_run, payload), "run_scene")
         return res if isinstance(res, dict) else {"result": res}
 
-    async def ble_bindkey(self, did: str) -> str | None:
-        res = _result(await self._call(self.path_beaconkey, {"did": did, "pdid": 1}), "beaconkey")
+    async def ble_bindkey(self, did: str, *, pdid: int = 1) -> str | None:
+        from unihome.ble.mibeacon import is_placeholder_bindkey
+
+        res = _result(
+            await self._call(self.path_beaconkey, {"did": did, "pdid": int(pdid)}),
+            "beaconkey",
+        )
         key = res.get("beaconkey") if isinstance(res, dict) else None
-        return str(key) if key else None
+        if not key or is_placeholder_bindkey(str(key)):
+            return None
+        return str(key)
 
     async def blemesh_ctl_info(
         self,
