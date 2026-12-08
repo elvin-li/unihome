@@ -5,6 +5,12 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.10] - 2026-12-08
+
+### Added
+- **One-Click HA Default Home Page Toggle (`UniHome → Advanced → Settings`)**: Added current-user (`frontend/set_user_data`) and admin system-wide (`frontend/set_system_data`) `default_panel: "unihome"` toggle switches in Panel Settings so HA `2025.12+` / `2026.9+` users can set or revert UniHome as their default startup page across web and Companion Apps with one click without opening browser DevTools.
+- **Native Lovelace Custom Card (`custom:unihome-panel`)**: Registered `unihome-panel.js` globally via `frontend.add_extra_js_url` (with hot-upgrade & unload cleanup), added `window.customCards` Card Picker metadata, and implemented `setConfig`, `getCardSize`, `getGridOptions`, `getStubConfig`, and embedded `:host([card])` layout styling so `UniHome` can be selected directly in Home Assistant's visual Card Picker for Panel or Sections dashboards.
+
 ## [0.2.9] - 2026-12-08
 
 ### Fixed

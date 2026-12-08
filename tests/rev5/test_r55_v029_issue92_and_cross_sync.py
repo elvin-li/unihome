@@ -554,16 +554,19 @@ async def test_panel_hot_upgrade_registers_new_version_static_path(hass: Any, mo
 
     assert [cfg.url_path for cfg in hass.http.static] == [f"/unihome_static/{ver1}"]
     assert hass.data["_panels"]["unihome"]["module_url"] == f"/unihome_static/{ver1}/unihome-panel.js"
+    assert hass.data["_extra_js"] == {f"/unihome_static/{ver1}/unihome-panel.js"}
 
     panel_mod.async_unregister_panel(hass)
     assert panel_mod._VERSION is None
     assert "unihome" not in hass.data.get("_panels", {})
+    assert hass.data["_extra_js"] == set()
 
-    monkeypatch.setattr(panel_mod, "_version", lambda: "0.2.9-deadbeef")
+    monkeypatch.setattr(panel_mod, "_version", lambda: "0.2.10-deadbeef")
     await panel_mod.async_register_panel(hass)
 
     assert [cfg.url_path for cfg in hass.http.static] == [
         f"/unihome_static/{ver1}",
-        "/unihome_static/0.2.9-deadbeef",
+        "/unihome_static/0.2.10-deadbeef",
     ]
-    assert hass.data["_panels"]["unihome"]["module_url"] == "/unihome_static/0.2.9-deadbeef/unihome-panel.js"
+    assert hass.data["_panels"]["unihome"]["module_url"] == "/unihome_static/0.2.10-deadbeef/unihome-panel.js"
+    assert hass.data["_extra_js"] == {"/unihome_static/0.2.10-deadbeef/unihome-panel.js"}
