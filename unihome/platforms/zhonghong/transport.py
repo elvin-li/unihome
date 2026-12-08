@@ -56,6 +56,7 @@ class ZhongHongTransport(Transport):
                  spec_loader: Any = None,
                  confirm_window: float = 8.0,
                  offline_grace: float = 30.0,
+                 readback_delays: tuple[float, ...] = (0.7, 2.2),
                  clock: Callable[[], float] = time.monotonic,
                  open_connection: Callable[..., Any] | None = None) -> None:
         super().__init__(bus)
@@ -65,13 +66,20 @@ class ZhongHongTransport(Transport):
         self._spec_loader = spec_loader
         self._confirm_window = confirm_window
         self._offline_grace = offline_grace
+        self._readback_delays = readback_delays
         self._units: dict[tuple[int, int], _Unit] = {}
         self._by_did: dict[str, tuple[int, int]] = {}
         self._started = False
         self._offline_timer: asyncio.TimerHandle | None = None
         self._last_all_payload: bytes | None = None
         self._pending_addrs: set[tuple[int, int]] = set()
+        self._bus_known = False
+        self._bus_addrs: set[tuple[int, int]] = set()
+        self._bus_query_cooldown: float = 0.0
+        self._pending_discovery: dict[tuple[int, int], bytes] = {}
+        self._rejected_bus_addrs: set[tuple[int, int]] = set()
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._readback_tasks: dict[tuple[int, int], asyncio.Task[None]] = {}
         self._fault_query_cooldown: float = 0.0
         if cfg.transport == "udp":
             self.client: ZhongHongClient | ZhongHongUdpClient = ZhongHongUdpClient(
@@ -114,13 +122,19 @@ class ZhongHongTransport(Transport):
         self._started = False
         tasks = list(self._bg_tasks)
         self._bg_tasks.clear()
-        for task in tasks:
+        rb_tasks = list(self._readback_tasks.values())
+        self._readback_tasks.clear()
+        for task in (*tasks, *rb_tasks):
             task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        if tasks or rb_tasks:
+            await asyncio.gather(*tasks, *rb_tasks, return_exceptions=True)
         await self.client.stop()
         self._cancel_offline()
         self._pending_addrs.clear()
+        self._pending_discovery.clear()
+        self._rejected_bus_addrs.clear()
+        self._bus_addrs.clear()
+        self._bus_known = False
         self._last_all_payload = None
         for u in self._units.values():
             if u.timer is not None:
@@ -203,6 +217,7 @@ class ZhongHongTransport(Transport):
                 continue
             self._record_rtt(rtt, alpha=0.3, clock=self._clock)
             self._arm(unit)
+            self._schedule_readback((out, ind))
             results.append(PropValue(pv.key, shown, source=self.kind))
         return results
 
@@ -220,6 +235,75 @@ class ZhongHongTransport(Transport):
         return float(rtt or 0.0)
 
     # -------------------------------------------------------------- frames
+
+    def _cancel_readback(self, addr: tuple[int, int]) -> None:
+        task = self._readback_tasks.pop(addr, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _schedule_readback(self, addr: tuple[int, int]) -> None:
+        if not self._started or not self._readback_delays:
+            return
+        self._cancel_readback(addr)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._readback_tasks[addr] = loop.create_task(self._run_readback(addr))
+
+    async def _run_readback(self, addr: tuple[int, int]) -> None:
+        current = asyncio.current_task()
+        try:
+            elapsed = 0.0
+            for delay in self._readback_delays:
+                wait = max(0.0, delay - elapsed)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                    elapsed = delay
+                unit = self._units.get(addr)
+                if (
+                    not self._started
+                    or not self.client.connected
+                    or unit is None
+                    or not unit.pending
+                ):
+                    return
+                with contextlib.suppress(TimeoutError, ConnectionError, OSError):
+                    await self.client.query_unit(*addr)
+                gap = min(0.18, max(0.02, delay * 0.25))
+                await asyncio.sleep(gap)
+                unit = self._units.get(addr)
+                if (
+                    not self._started
+                    or not self.client.connected
+                    or unit is None
+                    or not unit.pending
+                ):
+                    return
+                with contextlib.suppress(TimeoutError, ConnectionError, OSError):
+                    await self.client.query_all()
+        finally:
+            if self._readback_tasks.get(addr) is current:
+                self._readback_tasks.pop(addr, None)
+
+    def _schedule_bus_query(self) -> None:
+        if not self._started or not self.client.connected:
+            return
+        now = self._clock()
+        if now < self._bus_query_cooldown:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._bus_query_cooldown = now + 2.0
+        task = loop.create_task(self._async_query_bus())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _async_query_bus(self) -> None:
+        with contextlib.suppress(TimeoutError, ConnectionError, OSError):
+            await self.client.query_bus()
 
     def _schedule_fault_query(self) -> None:
         if not self._started or not self.client.connected:
@@ -256,14 +340,38 @@ class ZhongHongTransport(Transport):
         p = frame.payload
 
         if frame.control == P.ST_BUS:
+            if len(p) % 3 != 0:
+                return
+            for i in range(0, len(p), 3):
+                if p[i + 2] not in (0x00, P.ONLINE_OK, P.ONLINE_OFF):
+                    return
             self._last_all_payload = None
-            for i in range(0, len(p) - 2, 3):
+            seen_addrs: set[tuple[int, int]] = set()
+            online_addrs: set[tuple[int, int]] = set()
+            for i in range(0, len(p), 3):
                 addr = (p[i], p[i + 1])
                 online_byte = p[i + 2]
+                seen_addrs.add(addr)
+                if online_byte == P.ONLINE_OK:
+                    online_addrs.add(addr)
                 unit = self._units.get(addr)
-                if unit is None and online_byte:
-                    unit = self._unit(*addr, announce=False)
-                    new.append(unit.info)
+                if unit is None:
+                    cached_rec = self._pending_discovery.pop(addr, None)
+                    if online_byte:
+                        unit = self._unit(*addr, announce=False)
+                        new.append(unit.info)
+                        if cached_rec is not None:
+                            cr_on = False if cached_rec[2] == P.ONLINE_OFF or cached_rec[2] > 0x03 else (cached_rec[2] != 0)
+                            self._apply_status(
+                                unit,
+                                P.UnitStatus(
+                                    cached_rec[0], cached_rec[1], cr_on,
+                                    cached_rec[3], cached_rec[4], cached_rec[5],
+                                    cached_rec[6], cached_rec[7], cached_rec[8],
+                                ),
+                            )
+                            if not unit.pending and unit.online is True:
+                                unit.raw_status = cached_rec
                 if unit is not None and online_byte == P.ONLINE_OFF and unit.online is not False:
                     unit.online = False
                     unit.raw_status = None
@@ -276,6 +384,23 @@ class ZhongHongTransport(Transport):
                     self.bus.publish(
                         AVAILABILITY, AvailEvent(unit.info.did, True, self.kind, origin=self)
                     )
+            if seen_addrs:
+                self._bus_known = True
+                if online_addrs != self._bus_addrs:
+                    self._rejected_bus_addrs.clear()
+                self._bus_addrs = set(online_addrs)
+                for pend_addr in list(self._pending_discovery):
+                    if pend_addr not in online_addrs:
+                        self._pending_discovery.pop(pend_addr, None)
+                        if len(self._rejected_bus_addrs) < 256:
+                            self._rejected_bus_addrs.add(pend_addr)
+                for addr, unit in self._units.items():
+                    if addr not in seen_addrs and unit.online is not False:
+                        unit.online = False
+                        unit.raw_status = None
+                        self.bus.publish(
+                            AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
+                        )
             if new:
                 self._announce(new)
             return
@@ -299,9 +424,11 @@ class ZhongHongTransport(Transport):
             return
 
         need_fault_query = False
+        need_bus_query = False
         for i in range(0, len(p) - 9, 10):
             addr = (p[i], p[i + 1])
             rec = p[i : i + 9]
+            raw_on = p[i + 2]
             unit = self._units.get(addr)
             if (
                 unit is not None
@@ -310,10 +437,29 @@ class ZhongHongTransport(Transport):
                 and unit.raw_status == rec
             ):
                 continue
+            if unit is None:
+                room_raw = p[i + 6]
+                room_s = room_raw - 256 if room_raw >= 0x80 else room_raw
+                valid_fields = (
+                    raw_on in (0x00, 0x01, 0x03)
+                    and P.TEMP_MIN <= p[i + 3] <= P.TEMP_MAX
+                    and p[i + 4] in P.MODES
+                    and p[i + 5] in P.FANS
+                    and -40 <= room_s <= 100
+                )
+                if not valid_fields:
+                    continue
+                if self._bus_known and addr not in self._bus_addrs:
+                    if addr not in self._rejected_bus_addrs:
+                        if len(self._pending_discovery) < 16:
+                            self._pending_discovery[addr] = rec
+                        need_bus_query = True
+                    continue
+            online = False if raw_on == P.ONLINE_OFF or raw_on > 0x03 else (raw_on != 0)
             st = P.UnitStatus(
                 p[i],
                 p[i + 1],
-                bool(p[i + 2] & 1),
+                online,
                 p[i + 3],
                 p[i + 4],
                 p[i + 5],
@@ -337,6 +483,8 @@ class ZhongHongTransport(Transport):
             elif prev_err != st.error and unit.fault_text is None:
                 need_fault_query = True
 
+        if need_bus_query:
+            self._schedule_bus_query()
         if need_fault_query:
             self._schedule_fault_query()
         self._last_all_payload = (
@@ -359,9 +507,13 @@ class ZhongHongTransport(Transport):
                     continue              # the unit has not caught up with a fresh write
             if v != old_shown or old_shown is None:
                 self._publish(unit, prop, v)
-        if not unit.pending and unit.timer is not None:
-            unit.timer.cancel()
-            unit.timer = None
+        if not unit.pending:
+            addr = self._by_did.get(unit.info.did)
+            if addr is not None:
+                self._cancel_readback(addr)
+            if unit.timer is not None:
+                unit.timer.cancel()
+                unit.timer = None
 
     def _arm(self, unit: _Unit) -> None:
         if unit.timer is not None or not unit.pending:

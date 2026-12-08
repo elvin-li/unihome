@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import math
 import struct
 import time
 from collections import OrderedDict, deque
@@ -39,6 +40,13 @@ OP_MIOT_ACTION_ACK = b"\xc6" + XIAOMI_COMPANY_LE
 OP_MIOT_EVENT = b"\xc8" + XIAOMI_COMPANY_LE
 OP_MIOT_ACTION = b"\xca" + XIAOMI_COMPANY_LE
 OP_MIOT_EVENT_IND = b"\xcb" + XIAOMI_COMPANY_LE
+OP_MIOT_INDICATION = b"\xce" + XIAOMI_COMPANY_LE
+OP_MIOT_INDICATION_ACK = b"\xcf" + XIAOMI_COMPANY_LE
+
+MIOT_TYPE_NUMBER = 0
+MIOT_TYPE_BOOL = 1
+MIOT_TYPE_FLOAT = 2
+MIOT_TYPE_STRING = 3
 
 OP_ONOFF_GET = b"\x82\x01"
 OP_ONOFF_SET = b"\x82\x02"
@@ -700,9 +708,14 @@ def encode_miot_set(
     *,
     ack: bool = True,
     tid: int | None = None,
+    miot_type: int | None = None,
 ) -> bytes:
     """Encode a Xiaomi vendor model ``0xC3038F``/``0xC4038F`` MIoT Set Property payload."""
     op = OP_MIOT_SET if ack else OP_MIOT_SET_UNACK
+    if miot_type is not None:
+        val4 = value.ljust(4, b"\x00") if len(value) < 4 else value
+        t = 0 if tid is None else (tid & 0xFF)
+        return op + bytes([siid & 0xFF, piid & 0xFF]) + val4 + bytes([t, miot_type & 0x03])
     tail = bytes([tid & 0xFF]) if tid is not None else b""
     return op + bytes([siid & 0xFF, piid & 0xFF]) + value + tail
 
@@ -731,11 +744,22 @@ def decode_access(src: int, dst: int, access: bytes) -> MeshMessage | None:
         op, params = bytes(access[:3]), access[3:]
         if op[1:] != XIAOMI_COMPANY_LE:
             return MeshMessage(src, dst, "vendor", {"opcode": op.hex(), "params": params.hex()})
-        if op == OP_MIOT_STATUS and len(params) >= 2:
-            return MeshMessage(
-                src, dst, "miot_status",
-                {"siid": params[0], "piid": params[1], "raw": bytes(params[2:])},
-            )
+        if op in (OP_MIOT_STATUS, OP_MIOT_INDICATION) and len(params) >= 2:
+            if len(params) == 8 and params[7] in (MIOT_TYPE_NUMBER, MIOT_TYPE_BOOL, MIOT_TYPE_FLOAT):
+                raw_val = bytes(params[2:6])
+                data: dict[str, Any] = {
+                    "siid": params[0],
+                    "piid": params[1],
+                    "raw": raw_val,
+                    "tid": params[6],
+                    "miot_type": params[7],
+                }
+            else:
+                data = {"siid": params[0], "piid": params[1], "raw": bytes(params[2:])}
+            if op == OP_MIOT_INDICATION:
+                data["indication"] = True
+                data["_raw_params"] = bytes(params[:8])
+            return MeshMessage(src, dst, "miot_status", data)
         if op in (OP_MIOT_EVENT, OP_MIOT_EVENT_IND) and len(params) >= 2:
             return MeshMessage(
                 src, dst, "miot_event",
@@ -800,6 +824,45 @@ def encode_miot_value(fmt: str, value: Any) -> bytes:
     if f == "string":
         return str(value).encode()[:64]
     return _FMT_STRUCTS[f].pack(value)
+
+
+def encode_miot_typed_value(fmt: str, value: Any) -> tuple[bytes, int]:
+    """Encode a MIoT value into ``(4B+ LE bytes, miot_type)`` for ``miot_payload_t``."""
+    f = (fmt or "").strip().lower()
+    if not f:
+        if isinstance(value, bool):
+            f = "bool"
+        elif isinstance(value, int):
+            f = "int32" if value < 0 else "uint32"
+        elif isinstance(value, float):
+            f = "float"
+        else:
+            f = "string"
+    if f == "bool":
+        if isinstance(value, str):
+            bval = value.strip().lower() in ("1", "true", "on", "yes")
+        else:
+            bval = bool(value)
+        return (b"\x01\x00\x00\x00" if bval else b"\x00\x00\x00\x00"), MIOT_TYPE_BOOL
+    if f == "uint8":
+        return _U32_LE.pack(max(0, min(255, int(value)))), MIOT_TYPE_NUMBER
+    if f == "int8":
+        return _FMT_STRUCTS["int32"].pack(max(-128, min(127, int(value)))), MIOT_TYPE_NUMBER
+    if f == "uint16":
+        return _U32_LE.pack(max(0, min(65535, int(value)))), MIOT_TYPE_NUMBER
+    if f == "int16":
+        return _FMT_STRUCTS["int32"].pack(max(-32768, min(32767, int(value)))), MIOT_TYPE_NUMBER
+    if f == "uint32":
+        return _U32_LE.pack(max(0, min(0xFFFFFFFF, int(value)))), MIOT_TYPE_NUMBER
+    if f == "int32":
+        return _FMT_STRUCTS["int32"].pack(max(-0x80000000, min(0x7FFFFFFF, int(value)))), MIOT_TYPE_NUMBER
+    if f == "float":
+        fv = float(value)
+        if not math.isfinite(fv):
+            raise ValueError(f"non-finite float value: {value!r}")
+        return _FMT_STRUCTS["float"].pack(fv), MIOT_TYPE_FLOAT
+    raw = str(value).encode("utf-8")[:64]
+    return (raw.ljust(4, b"\x00") if len(raw) < 4 else raw), MIOT_TYPE_STRING
 
 
 # ---- in-flight TX correlator ------------------------------------------------
@@ -940,6 +1003,7 @@ class MeshDecoder:
         self._dev_ccm: dict[tuple[bytes, int], AESCCM] = {}
         self._replay: OrderedDict[int, tuple[int, int, int]] = OrderedDict()
         self._net_dedup: OrderedDict[tuple[int, int, int, bytes], None] = OrderedDict()
+        self._raw_pdu_dedup: OrderedDict[bytes, None] = OrderedDict()
         self._segs: dict[tuple[int, int], _Seg] = {}
         self._tx_segs: OrderedDict[tuple[int, int], _TxSegSession] = OrderedDict()
         self._pending_seg_acks: deque[bytes] = deque(maxlen=64)
@@ -970,6 +1034,8 @@ class MeshDecoder:
             beacon, self.network_id, self._beacon_key, _aes_alg=self._beacon_aes
         )
         if info is not None and info["iv_index"] >= self.iv_index:
+            if info["iv_index"] > self.iv_index:
+                self._raw_pdu_dedup.clear()
             self.iv_index = info["iv_index"]
         return info
 
@@ -1136,8 +1202,19 @@ class MeshDecoder:
 
     def ingest_network_pdu(self, pdu: bytes) -> list[MeshMessage]:
         self.stats["pdus"] += 1
+        if len(pdu) < 14 or (pdu[0] & 0x7F) != (self._net_k2[0] & 0x7F):
+            self.stats["undecryptable"] += 1
+            return []
+        raw_key = bytes(pdu)
+        if raw_key in self._raw_pdu_dedup:
+            self._raw_pdu_dedup.move_to_end(raw_key)
+            self.stats["replayed"] += 1
+            return []
+        self._raw_pdu_dedup[raw_key] = None
+        if len(self._raw_pdu_dedup) > 512:
+            self._raw_pdu_dedup.popitem(last=False)
         n = decrypt_network_pdu(
-            pdu,
+            raw_key,
             self.net_key,
             self.iv_index,
             _k2=self._net_k2,
@@ -1275,6 +1352,21 @@ class MeshDecoder:
         if m is None:
             return []
         m.ttl = ttl
+        if (
+            m.kind == "miot_status"
+            and m.data.get("indication")
+            and self.controller_addr
+            and dst in (self.own_address, self.controller_addr)
+            and not is_group_address(dst)
+            and 1 <= src <= 0x7FFF
+            and self._next_seq_cb is not None
+            and isinstance(m.data.get("_raw_params"), bytes)
+        ):
+            ack_access = OP_MIOT_INDICATION_ACK + m.data["_raw_params"]
+            ack_pdus, _ = self.build_access_pdus(
+                src, ack_access, seq=self._next_seq_cb(), iv_index=iv
+            )
+            self._pending_seg_acks.extend(ack_pdus)
         return [m]
 
 

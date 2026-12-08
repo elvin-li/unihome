@@ -9,6 +9,7 @@ import contextlib
 from dataclasses import dataclass
 import functools
 import hashlib
+import hmac
 import json
 import logging
 import random
@@ -429,15 +430,19 @@ def biz_decrypt(ciphertext: bytes, local_key: str) -> tuple[int, bytes]:
     if n < 48:
         raise HaierProtocolError("uSS biz ciphertext too short")
     pt = _aes_cbc(uss_aes_key(local_key), ciphertext[:n], decrypt=True)
-    rawlen, sn = _BIZ_HDR_STRUCT.unpack_from(pt, 0)
-    datalen = rawlen - 0x28
-    if not 0x28 < rawlen <= min(len(ciphertext) - 2, 0xE028) or 0x2A + datalen > len(pt):
-        raise HaierProtocolError(
-            f"uSS biz decrypt bad rawlen={rawlen} (payload={len(ciphertext)}B); check localKey"
-        )
-    if hashlib.md5(pt[0x26 : 0x26 + datalen + 4]).digest() != pt[6:22]:
-        raise HaierProtocolError("uSS biz MD5 integrity check failed; wrong or stale localKey")
-    return sn, destuff_epp(pt[0x2A : 0x2A + datalen])
+    mv = memoryview(pt)
+    try:
+        rawlen, sn = _BIZ_HDR_STRUCT.unpack_from(mv, 0)
+        datalen = rawlen - 0x28
+        if not 0x28 < rawlen <= min(len(ciphertext) - 2, 0xE028) or 0x2A + datalen > len(mv):
+            raise HaierProtocolError(
+                f"uSS biz decrypt bad rawlen={rawlen} (payload={len(ciphertext)}B); check localKey"
+            )
+        if not hmac.compare_digest(hashlib.md5(mv[0x26 : 0x26 + datalen + 4]).digest(), mv[6:22]):
+            raise HaierProtocolError("uSS biz MD5 integrity check failed; wrong or stale localKey")
+        return sn, destuff_epp(bytes(mv[0x2A : 0x2A + datalen]))
+    finally:
+        mv.release()
 
 
 def biz_encrypt(sn: int, data: bytes, local_key: str, *, pre4: bytes | None = None) -> bytes:
@@ -1370,6 +1375,7 @@ class HaierUssSession:
     async def _supervisor(self) -> None:
         backoff = 1.0
         transient_drops = 0
+        had_silent_retry = False
         connected_at = 0.0
         try:
             while not self._stopped:
@@ -1418,6 +1424,7 @@ class HaierUssSession:
                     backoff = 1.0
                     connected_at = self._clock()
                     self._connected = True
+                    had_silent_retry = False
                     self._emit_state(True, None)
 
                     initial_ev = asyncio.Event()
@@ -1453,11 +1460,13 @@ class HaierUssSession:
                         transient_drops += 1
                         if transient_drops <= 2:
                             silent_retry = True
+                            had_silent_retry = True
                             _LOG.debug(
                                 "haier uSS: transient peer disconnect (%s); reconnecting immediately",
                                 _redact_host_in_error(err_out, self.host),
                             )
-                    if not silent_retry and (was_up or err_out is not None):
+                    if not silent_retry and (was_up or had_silent_retry or err_out is not None):
+                        had_silent_retry = False
                         self._emit_state(False, err_out)
 
                 if self._stopped:
@@ -1488,7 +1497,12 @@ def _mqtt_field(text: str) -> bytes:
     return _U16_BE.pack(len(raw)) + raw
 
 
+_MQTT_LEN_FAST = tuple(bytes((i,)) for i in range(128))
+
+
 def _mqtt_encode_len(n: int) -> bytes:
+    if 0 <= n < 128:
+        return _MQTT_LEN_FAST[n]
     out = bytearray()
     while True:
         digit = n % 128
@@ -1567,7 +1581,7 @@ def _verify_gateway_peer_hostname(writer: asyncio.StreamWriter, expected_host: s
     sans = cert.get("subjectAltName") or ()
     if sans:
         for kind, val in sans:
-            if kind == "DNS" and str(val).strip().lower() == want:
+            if kind in ("DNS", "IP Address") and str(val).strip().lower() == want:
                 return
         raise HaierProtocolError("gateway certificate hostname mismatch")
     for rdn in cert.get("subject") or ():

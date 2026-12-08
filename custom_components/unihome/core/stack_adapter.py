@@ -507,13 +507,23 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
                     if callable(upd):
                         upd(entry, options={**existing_opts, "haier": new_haier})
         elif key == "haier_digital_model" and isinstance(value, Mapping):
-            from ..ecosystems.haier_cloud import haier_manager
+            from ..ecosystems.haier_cloud import async_apply_live_haier_profile, haier_manager
 
             model = str(value.get("model") or "").strip()
             title = str(value.get("title") or model).strip()
             attrs = value.get("attrs") or ()
             if model and attrs and hasattr(hass, "async_create_task"):
                 hass.async_create_task(haier_manager(hass, entry).async_save_digital_model(model, title, attrs))
+            if value.get("schema_changed") and rt is not None and hasattr(hass, "async_create_task"):
+                did = str(value.get("did") or "").strip()
+                hass.async_create_task(
+                    async_apply_live_haier_profile(
+                        rt,
+                        model,
+                        did=did,
+                        fallback_loader=spec_loader,
+                    )
+                )
 
     haier_getter = None
     haier_cloud_ctx = None

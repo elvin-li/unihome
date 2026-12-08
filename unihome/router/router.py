@@ -204,7 +204,7 @@ class TransportRouter:
         self._nop_stats: dict[tuple[str, str], PathStats] = {}        # (name, op)
         self._all_stats_c: dict[tuple[int, str, str, str], tuple[PathStats, PathStats, PathStats, PathStats]] = {}
         self._reads: dict[tuple[str, tuple[PropKey, ...]], asyncio.Task] = {}
-        self._read_waiters: dict[tuple[str, tuple[PropKey, ...]], int] = {}
+        self._read_waiters: dict[asyncio.Task, int] = {}
         self._bg_tasks: set[asyncio.Task] = set()
         self._open_batch: dict[str, _WriteBatch] = {}   # accepting writes
         self._last_batch: dict[str, _WriteBatch] = {}   # tail of the per-did chain
@@ -407,8 +407,8 @@ class TransportRouter:
         for k in [k for k in self._confirmed if k.did == did]:
             del self._confirmed[k]
         for rk in [rk for rk in self._reads if rk[0] == did]:
-            self._read_waiters.pop(rk, None)
             task = self._reads.pop(rk)
+            self._read_waiters.pop(task, None)
             if not task.done():
                 task.cancel()
         gs = self._guards.pop(did, None)
@@ -2119,30 +2119,33 @@ class TransportRouter:
             return [_clone_pv(res[0])] if len(res) == 1 else [_clone_pv(pv) for pv in res]
         rk = (did, tuple(keys))
         task = self._reads.get(rk)
-        if task is None:
+        if task is None or task.done():
             task = asyncio.get_running_loop().create_task(self._read(did, keys))
             self._reads[rk] = task
+            self._read_waiters[task] = 0
 
-            def _done(t: asyncio.Task, rk=rk) -> None:
-                if self._reads.get(rk) is t:
-                    del self._reads[rk]
-                self._read_waiters.pop(rk, None)
+            def _done(t: asyncio.Task, _rk: tuple[str, tuple[PropKey, ...]] = rk) -> None:
+                if self._reads.get(_rk) is t:
+                    del self._reads[_rk]
+                self._read_waiters.pop(t, None)
                 if not t.cancelled():
                     t.exception()  # mark retrieved
             task.add_done_callback(_done)
-        self._read_waiters[rk] = self._read_waiters.get(rk, 0) + 1
+        self._read_waiters[task] = self._read_waiters.get(task, 0) + 1
         try:
             res = await asyncio.shield(task)
         finally:
-            left = self._read_waiters.get(rk, 0) - 1
-            if left > 0:
-                self._read_waiters[rk] = left
-            else:
-                self._read_waiters.pop(rk, None)
-                if self._reads.get(rk) is task:
-                    del self._reads[rk]
-                if not task.done():
-                    task.cancel()
+            cur = self._read_waiters.get(task)
+            if cur is not None:
+                left = cur - 1
+                if left > 0:
+                    self._read_waiters[task] = left
+                else:
+                    self._read_waiters.pop(task, None)
+                    if self._reads.get(rk) is task:
+                        del self._reads[rk]
+                    if not task.done():
+                        task.cancel()
         return [_clone_pv(res[0])] if len(res) == 1 else [_clone_pv(pv) for pv in res]
 
     async def _read(self, did: str, keys: list[PropKey]) -> list[PropValue]:

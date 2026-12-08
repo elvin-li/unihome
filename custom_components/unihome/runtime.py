@@ -174,6 +174,7 @@ class UniHomeRuntime:
         self._unsubs: list[Callable[[], None]] = []
         self._panel_subs: list[Callable[[dict[str, Any]], None]] = []
         self._dirty: set[str] = set()
+        self._dirty_state_only: set[str] = set()
         self._flush_handle: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task] = set()
         self._init_sem = asyncio.Semaphore(4)
@@ -257,6 +258,7 @@ class UniHomeRuntime:
     _opt_raw: dict[str, Any] | None = None
     _opt_merged: dict[str, Any] | None = None
     _stopped: bool = False
+    _dirty_state_only: set[str] | None = None
     _started_at: float = 0.0
     _local_ready_ev: asyncio.Event | None = None
     _initial_sync_done: bool = True
@@ -892,6 +894,9 @@ class UniHomeRuntime:
         if meter_at is not None:
             meter_at.clear()
         self._dirty.clear()
+        state_only = getattr(self, "_dirty_state_only", None)
+        if state_only is not None:
+            state_only.clear()
         self._panel_subs.clear()
         self._listeners.clear()
         ent_listeners = getattr(self, "_ent_listeners", None)
@@ -1526,6 +1531,9 @@ class UniHomeRuntime:
         dirty = getattr(self, "_dirty", None)
         if dirty is not None:
             dirty.discard(did)
+        state_only = getattr(self, "_dirty_state_only", None)
+        if state_only is not None:
+            state_only.discard(did)
         last_seen = getattr(self, "last_seen", None)
         if last_seen is not None:
             last_seen.pop(did, None)
@@ -1944,6 +1952,12 @@ class UniHomeRuntime:
                 except Exception:
                     _LOG.exception("entity update failed for %s", did)
         if self._panel_subs:
+            state_only = getattr(self, "_dirty_state_only", None)
+            if kind in ("prop", "avail", "route"):
+                if did not in self._dirty and state_only is not None:
+                    state_only.add(did)
+            elif state_only is not None:
+                state_only.discard(did)
             self._dirty.add(did)
             if self._flush_handle is None:
                 self._flush_handle = self.hass.loop.call_later(PUSH_COALESCE_S, self._flush_panel)
@@ -2000,6 +2014,9 @@ class UniHomeRuntime:
                     self._health_handle.cancel()
                     self._health_handle = None
                 self._dirty.clear()
+                state_only = getattr(self, "_dirty_state_only", None)
+                if state_only is not None:
+                    state_only.clear()
 
         return _unsub
 
@@ -2014,22 +2031,41 @@ class UniHomeRuntime:
     @callback
     def _flush_panel(self) -> None:
         self._flush_handle = None
+        state_only_cur = getattr(self, "_dirty_state_only", None)
         if getattr(self, "_stopped", False):
             self._dirty.clear()
+            if state_only_cur is not None:
+                state_only_cur.clear()
             return
         dids, self._dirty = self._dirty, set()
+        if state_only_cur is not None:
+            state_only = state_only_cur
+            self._dirty_state_only = set()
+        else:
+            state_only = set()
         if not dids or not self._panel_subs:
             return
         ordered = sorted(dids)
         live = [d for d in ordered if self.hub.device(d) is not None]
         routes = self._routes_batch(live) if live else {}
         transports = self._router_transports() if live else []
-        manual_keys = {k.upper() for k in (self.option("ble_bindkeys") or {})} if live else set()
-        dev_reg, area_reg = self._reg_lookups() if live else (None, None)
+        need_full = [d for d in live if d not in state_only]
+        manual_keys = {k.upper() for k in (self.option("ble_bindkeys") or {})} if need_full else set()
+        dev_reg, area_reg = self._reg_lookups() if need_full else (None, None)
         ent_reg = self._ent_reg_lookup() if live else None
         for did in ordered:
             if self.hub.device(did) is None:
                 self.panel_push("device", {"did": did, "removed": True})
+            elif did in state_only:
+                self.panel_push(
+                    "device",
+                    self.device_state_payload(
+                        did,
+                        _route=routes.get(did),
+                        _transports=transports,
+                        _ent_reg=ent_reg,
+                    ),
+                )
             else:
                 self.panel_push(
                     "device",
@@ -2461,6 +2497,9 @@ class UniHomeRuntime:
             return
         loop = getattr(getattr(self, "hass", None), "loop", None)
         if getattr(self, "_panel_subs", None) and loop is not None:
+            state_only = getattr(self, "_dirty_state_only", None)
+            if state_only is not None:
+                state_only.discard(did)
             self._dirty.add(did)
             if self._flush_handle is None:
                 self._flush_handle = loop.call_later(PUSH_COALESCE_S, self._flush_panel)
@@ -2674,21 +2713,15 @@ class UniHomeRuntime:
                 return {"order": order, "reason": route.get("reason")}
         return self.explain(did)
 
-    def device_payload(
+    def _device_route_state(
         self,
         did: str,
+        info: Any,
         *,
         _route: Mapping[str, Any] | None = None,
         _transports: list[tuple[str, Any]] | None = None,
-        _manual_keys: set[str] | None = None,
-        _dev_reg: Any = None,
-        _area_reg: Any = None,
-        _ent_reg: Any = None,
-    ) -> dict[str, Any]:
-        """One ``unihome/devices`` row (docs/ui.md). Never carries tokens or keys."""
-        info = self.hub.device(did)
-        if info is None:
-            return {"did": did, "removed": True}
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Compute live route telemetry, path list, and route badge for *did*."""
         route = dict(_route) if _route is not None else self.route(did)
         router = getattr(self.stack, "router", None)
         tr_cls, _ = _transport_router_explain()
@@ -2717,28 +2750,13 @@ class UniHomeRuntime:
                 is_open = m.get("circuit") == "open"
             if p50 is None:
                 p50 = getattr(h, "rtt_ms_ewma", None)
-            paths.append({"name": name, "kind": sa.kind_str(t.kind), "p50_ms": p50,
-                          "available": bool(getattr(h, "connected", False)) and not is_open})
+            paths.append({
+                "name": name,
+                "kind": sa.kind_str(t.kind),
+                "p50_ms": p50,
+                "available": bool(getattr(h, "connected", False)) and not is_open,
+            })
         pinned = route.get("pinned", self.pins.get(did))
-        ent_rows = self.manager.entity_rows(did, _ent_reg=_ent_reg)
-        grp_counts = {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0}
-        for er in ent_rows:
-            ec = er.get("entity_category")
-            if ec in ("config", "diagnostic"):
-                grp_counts[ec] += 1
-            elif er.get("platform") in ("sensor", "binary_sensor"):
-                grp_counts["sensor"] += 1
-            else:
-                grp_counts["control"] += 1
-        primary = next((er for er in ent_rows if er.get("primary")), ent_rows[0] if ent_rows else None)
-        m_low = (info.model or "").lower()
-        if ".router." in m_low or "minet" in m_low or "gateway" in m_low or ".hub." in m_low:
-            dev_cat = "gateway"
-        else:
-            dev_cat = (primary.get("platform") if primary else None) or "other"
-        dev_name, dev_room = self._reg_name_and_room(did, info, _dev_reg=_dev_reg, _area_reg=_area_reg)
-        extra = getattr(info, "extra", None) or {}
-        dev_home = str(extra.get("home") or extra.get("home_name") or "").strip() if isinstance(extra, Mapping) else ""
         sources = sorted(sa.kind_str(s) for s in self.hub.sources(did))
         chosen_path = route.get("path") or (paths[0]["name"] if paths else None)
         chosen_kind = route.get("kind") or (paths[0]["kind"] if paths else None)
@@ -2767,19 +2785,9 @@ class UniHomeRuntime:
                 chosen_kind = "ble"
                 chosen_p50 = 0.0
                 promoted_ble = True
-        pname = self.product_name(info.model)
-        row: dict[str, Any] = {
+        state_row: dict[str, Any] = {
             "did": did,
-            "name": dev_name,
-            "model": info.model,
-            **({"model_name": pname} if pname else {}),
-            "room": dev_room,
-            **({"home": dev_home} if dev_home else {}),
-            "protocol": info.protocol,
             "online": self.available(did),
-            "parent_did": info.parent_did,
-            "category": dev_cat,
-            "entity_groups": grp_counts,
             "path": chosen_path,
             "kind": chosen_kind,
             "p50_ms": chosen_p50,
@@ -2789,6 +2797,81 @@ class UniHomeRuntime:
             "pinned": pinned or None,
             "paths": paths,
             "sources": sources,
+        }
+        explain = (
+            {"order": [chosen_path, *fallbacks], "reason": "ble_push"}
+            if promoted_ble
+            else self._badge_explain(did, route)
+        )
+        state_row["badge"] = bdg.route_badge({**state_row, "model": info.model}, explain, lang=self.language)
+        return state_row, route
+
+    def device_state_payload(
+        self,
+        did: str,
+        *,
+        _route: Mapping[str, Any] | None = None,
+        _transports: list[tuple[str, Any]] | None = None,
+        _ent_reg: Any = None,
+    ) -> dict[str, Any]:
+        """Lightweight incremental push payload for prop/availability/route updates."""
+        info = self.hub.device(did)
+        if info is None:
+            return {"did": did, "removed": True}
+        row, _ = self._device_route_state(did, info, _route=_route, _transports=_transports)
+        cur_vals_fn = getattr(self.manager, "entity_cur_vals", None)
+        if callable(cur_vals_fn):
+            evals = cur_vals_fn(did, _ent_reg=_ent_reg)
+            if evals:
+                row["entity_vals"] = evals
+        return row
+
+    def device_payload(
+        self,
+        did: str,
+        *,
+        _route: Mapping[str, Any] | None = None,
+        _transports: list[tuple[str, Any]] | None = None,
+        _manual_keys: set[str] | None = None,
+        _dev_reg: Any = None,
+        _area_reg: Any = None,
+        _ent_reg: Any = None,
+    ) -> dict[str, Any]:
+        """One ``unihome/devices`` row (docs/ui.md). Never carries tokens or keys."""
+        info = self.hub.device(did)
+        if info is None:
+            return {"did": did, "removed": True}
+        state_row, _route_dict = self._device_route_state(did, info, _route=_route, _transports=_transports)
+        ent_rows = self.manager.entity_rows(did, _ent_reg=_ent_reg)
+        grp_counts = {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0}
+        for er in ent_rows:
+            ec = er.get("entity_category")
+            if ec in ("config", "diagnostic"):
+                grp_counts[ec] += 1
+            elif er.get("platform") in ("sensor", "binary_sensor"):
+                grp_counts["sensor"] += 1
+            else:
+                grp_counts["control"] += 1
+        primary = next((er for er in ent_rows if er.get("primary")), ent_rows[0] if ent_rows else None)
+        m_low = (info.model or "").lower()
+        if ".router." in m_low or "minet" in m_low or "gateway" in m_low or ".hub." in m_low:
+            dev_cat = "gateway"
+        else:
+            dev_cat = (primary.get("platform") if primary else None) or "other"
+        dev_name, dev_room = self._reg_name_and_room(did, info, _dev_reg=_dev_reg, _area_reg=_area_reg)
+        extra = getattr(info, "extra", None) or {}
+        dev_home = str(extra.get("home") or extra.get("home_name") or "").strip() if isinstance(extra, Mapping) else ""
+        row: dict[str, Any] = {
+            **state_row,
+            "name": dev_name,
+            "model": info.model,
+            **({"model_name": pname} if (pname := self.product_name(info.model)) else {}),
+            "room": dev_room,
+            **({"home": dev_home} if dev_home else {}),
+            "protocol": info.protocol,
+            "parent_did": info.parent_did,
+            "category": dev_cat,
+            "entity_groups": grp_counts,
             "entities": ent_rows,
             "excluded": did in self.excluded,
         }
@@ -2804,12 +2887,6 @@ class UniHomeRuntime:
         surl = _spec_page_url(info.model, info.urn)
         if surl:
             row["spec_url"] = surl
-        explain = (
-            {"order": [chosen_path, *fallbacks], "reason": "ble_push"}
-            if promoted_ble
-            else self._badge_explain(did, route)
-        )
-        row["badge"] = bdg.route_badge(row, explain, lang=self.language)
         bk = self._bindkey(info, _manual_keys=_manual_keys)
         if bk is not None:
             row["bindkey"] = bk[0]

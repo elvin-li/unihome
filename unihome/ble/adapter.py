@@ -168,6 +168,7 @@ class BleAdapter:
         self._mesh: meshmod.MeshDecoder | None = None
         self._mesh_nodes: dict[int, MeshNode] = {}
         self._mesh_listeners: list[Callable[[meshmod.MeshMessage, str], None]] = []
+        self._adv_listeners: list[Callable[[Advertisement], None]] = []
         self.stats: dict[str, int] = {
             "frames": 0, "published": 0, "duplicate": 0, "unknown_device": 0,
             "no_key": 0, "decrypt_failed": 0, "bad_frame": 0, "mesh_messages": 0,
@@ -229,6 +230,11 @@ class BleAdapter:
         """Register callback invoked for each decoded :class:`MeshMessage` with ``source_node``."""
         self._mesh_listeners.append(cb)
         return lambda: self._mesh_listeners.remove(cb) if cb in self._mesh_listeners else None
+
+    def add_adv_listener(self, cb: Callable[[Advertisement], None]) -> Callable[[], None]:
+        """Register callback invoked for each ingested :class:`Advertisement`."""
+        self._adv_listeners.append(cb)
+        return lambda: self._adv_listeners.remove(cb) if cb in self._adv_listeners else None
 
     def _record_proxy_obs(
         self,
@@ -558,6 +564,12 @@ class BleAdapter:
                 n += self.ingest_mesh_pdu(
                     p, source=source, source_node=snode, rssi=adv.rssi, adv_mac=adv.mac
                 )
+        if self._adv_listeners:
+            for cb in list(self._adv_listeners):
+                try:
+                    cb(adv)
+                except Exception:
+                    pass
         return n
 
     def ingest_raw_adv(

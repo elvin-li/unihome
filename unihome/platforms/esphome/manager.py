@@ -194,6 +194,7 @@ class EspHomeNodeSpec:
     yaml_path: str = ""
     ha_entry_id: str = ""
     mac: str = ""
+    official_active: bool = False
 
 
 @dataclass(slots=True)
@@ -615,6 +616,8 @@ class EspHomeManager:
             _LOG.debug("subscribe_bluetooth_connections_free failed for %s: %s", node_id, err)
 
     def _subscribe_ble_proxy(self, node_id: str, rt: _NodeRuntime, client: Any) -> None:
+        if rt.spec.official_active:
+            return
         if (self._ble_adv_callback is None and not self._ble_adv_listeners) or rt.ble_unsub is not None:
             return
         proxy_flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
@@ -726,6 +729,8 @@ class EspHomeManager:
             ReconnectLogic = None
 
         for node_id, rt in list(self._nodes.items()):
+            if rt.spec.official_active:
+                continue
             if rt.reconnect_logic is not None:
                 continue
             if is_fake_ip(rt.spec.host):

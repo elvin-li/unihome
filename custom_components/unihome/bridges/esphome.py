@@ -1814,6 +1814,8 @@ class EspHomeHaBridge:
                     spec.ha_entry_id = eid
                 self._cleaned_dup_nodes.discard(node_id)
                 if not self._owned_by_active_official_esphome(spec):
+                    if hasattr(spec, "official_active"):
+                        spec.official_active = False
                     if _entry_state_str(entry) in _UNLOADING_ENTRY_STATES and self._schedule_disable_handover(
                         entry, node_id
                     ):
@@ -1830,8 +1832,17 @@ class EspHomeHaBridge:
                     ):
                         create_task(start_p())
                 else:
+                    if hasattr(spec, "official_active"):
+                        spec.official_active = True
                     self._cancel_disable_handover(node_id)
                     self._cleanup_stale_duplicate_entities(node_id, spec)
+                    if self._manager is not None and hasattr(self._manager, "disconnect"):
+                        snap = self._manager.snapshot_node(node_id)
+                        if snap.get("connected") or snap.get("persistent"):
+                            _schedule_hass_task(
+                                getattr(self._rt, "hass", None),
+                                lambda nid=node_id: self._manager.disconnect(nid),
+                            )
         if is_disabled_or_removed and not any_matched:
             self.reclaim_suffixed_entities()
             if _entry_state_str(entry) in _UNLOADING_ENTRY_STATES:

@@ -537,6 +537,7 @@ class EspHomeProxyPool:
         self._running = False
         self._mgr_unsubs: list[Callable[[], None]] = []
         self._mesh_unsub: Callable[[], None] | None = None
+        self._adv_unsub: Callable[[], None] | None = None
 
         self.adv_total = 0
         self.mesh_gatt_rx_total = 0
@@ -545,6 +546,14 @@ class EspHomeProxyPool:
 
         if self._mesh_unsub is None:
             self._mesh_unsub = self.adapter.add_mesh_listener(self._on_decoded_mesh_message)
+
+    def _on_adapter_adv(self, adv: Advertisement) -> None:
+        if adv.mesh_proxy:
+            self.ingest_advertisement(
+                adv,
+                proxy_key=adv.source_node,
+                forward_to_adapter=False,
+            )
 
     def _on_decoded_mesh_message(self, msg: meshmod.MeshMessage, _source_node: str) -> None:
         self.correlator.resolve(msg)
@@ -837,6 +846,8 @@ class EspHomeProxyPool:
         if self._running:
             return
         self._running = True
+        if self._adv_unsub is None:
+            self._adv_unsub = self.adapter.add_adv_listener(self._on_adapter_adv)
         for key, cfg in list(self._configs.items()):
             if key not in self._shared_nodes and (key not in self._tasks or self._tasks[key].done()):
                 self._tasks[key] = asyncio.create_task(self._proxy_runner(cfg), name=f"mesh-proxy-{key}")
@@ -850,6 +861,10 @@ class EspHomeProxyPool:
             with contextlib.suppress(Exception):
                 unsub()
         self._mgr_unsubs.clear()
+        if self._adv_unsub is not None:
+            with contextlib.suppress(Exception):
+                self._adv_unsub()
+            self._adv_unsub = None
         tasks: list[asyncio.Task[Any]] = []
         if self._manager_task is not None:
             self._manager_task.cancel()
@@ -945,7 +960,13 @@ class EspHomeProxyPool:
             self._session = None
             self._notify_gatt_disconnected()
 
-    def ingest_advertisement(self, adv: Advertisement, *, proxy_key: str = "") -> int:
+    def ingest_advertisement(
+        self,
+        adv: Advertisement,
+        *,
+        proxy_key: str = "",
+        forward_to_adapter: bool = True,
+    ) -> int:
         """Process raw BLE adv from a proxy: track 0x1828 candidates & fan out to BleAdapter."""
         now = adv.rx_mono or time.monotonic()
         snode = proxy_key or adv.source_node
@@ -984,7 +1005,11 @@ class EspHomeProxyPool:
                     cutoff = now - self._candidate_ttl_s
                     for k in [ck for ck, cv in self._candidates.items() if cv.last_seen < cutoff]:
                         self._candidates.pop(k, None)
-        count = self.adapter.ingest_advertisement(adv, source=self._source, source_node=snode)
+        count = (
+            self.adapter.ingest_advertisement(adv, source=self._source, source_node=snode)
+            if forward_to_adapter
+            else 0
+        )
         if count and self.has_active_gatt:
             self._schedule_pending_segment_acks()
         return count

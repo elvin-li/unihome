@@ -88,6 +88,7 @@ class SgccHub:
         self.last_sync_at = 0.0
         self._meta_loaded = False
         self.cooldown_until = 0.0
+        self._published_stat_points: dict[str, dict[str, tuple[float, float]]] = {}
 
     @property
     def _store(self) -> Any:
@@ -336,23 +337,49 @@ class SgccHub:
         if not series_list:
             return 0
 
+        published = self._published_stat_points
+        deltas: list[tuple[dict[str, Any], list[dict[str, Any]], dict[str, tuple[float, float]]]] = []
+        for item in series_list:
+            stat_id = str(item["statistic_id"])
+            seen = published.get(stat_id)
+            if seen is None:
+                seen = {}
+            delta_items = []
+            for st in item["stats"]:
+                start_key = str(st["start"])
+                pair = (float(st["state"]), float(st["sum"]))
+                if seen.get(start_key) != pair:
+                    delta_items.append(st)
+            if delta_items:
+                deltas.append((item, delta_items, seen))
+        if not deltas:
+            return 0
+
         if self._stats_importer is not None:
-            for item in series_list:
+            for item, delta_items, seen in deltas:
+                stat_id = str(item["statistic_id"])
                 meta = {
                     "has_sum": True,
                     "mean_type": item["mean_type"],
                     "name": item["name"],
                     "source": item["source"],
-                    "statistic_id": item["statistic_id"],
+                    "statistic_id": stat_id,
                     "unit_class": item["unit_class"],
                     "unit_of_measurement": item["unit_of_measurement"],
                 }
                 rows = [
                     {"start": dt.datetime.fromisoformat(st["start"]), "state": st["state"], "sum": st["sum"]}
-                    for st in item["stats"]
+                    for st in delta_items
                 ]
                 self._stats_importer(self.hass, meta, rows)
-            return len(series_list)
+                if stat_id not in published:
+                    published[stat_id] = seen
+                for st in delta_items:
+                    seen[str(st["start"])] = (float(st["state"]), float(st["sum"]))
+                if len(seen) > 450:
+                    for old_k in list(seen)[: len(seen) - 450]:
+                        del seen[old_k]
+            return len(deltas)
 
         try:
             from homeassistant.components.recorder import statistics as ha_stats
@@ -361,7 +388,8 @@ class SgccHub:
             _LOG.debug("HA recorder statistics unavailable: %s", err)
             return 0
 
-        for item in series_list:
+        for item, delta_items, seen in deltas:
+            stat_id = str(item["statistic_id"])
             meta: Any = ha_stat_models.StatisticMetaData(**_stat_meta_kwargs(ha_stats, ha_stat_models, item))
             rows = [
                 ha_stat_models.StatisticData(
@@ -369,10 +397,17 @@ class SgccHub:
                     state=float(st["state"]),
                     sum=float(st["sum"]),
                 )
-                for st in item["stats"]
+                for st in delta_items
             ]
             ha_stats.async_add_external_statistics(self.hass, meta, rows)
-        return len(series_list)
+            if stat_id not in published:
+                published[stat_id] = seen
+            for st in delta_items:
+                seen[str(st["start"])] = (float(st["state"]), float(st["sum"]))
+            if len(seen) > 450:
+                for old_k in list(seen)[: len(seen) - 450]:
+                    del seen[old_k]
+        return len(deltas)
 
     def _post_sync_sync(
         self,

@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import logging
 import struct
+import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -86,6 +87,13 @@ _SINGLE_BYTE_VARINTS = tuple(bytes([i]) for i in range(128))
 _U32_LE = struct.Struct("<I")
 _NOISE_NONCE = struct.Struct("<IQ")
 _NOISE_DATA_HDR = struct.Struct(">HH")
+_LARGE_BYTEARRAY_BYTES = 65536
+
+
+def _shrink_drained_bytearray(buf: object) -> None:
+    """Release excess backing storage on drained >64 KiB ``bytearray`` buffers."""
+    if isinstance(buf, bytearray) and not buf and sys.getsizeof(buf) > _LARGE_BYTEARRAY_BYTES:
+        buf.clear()
 
 
 # ---- minimal protobuf codec -------------------------------------------------
@@ -781,17 +789,18 @@ class EspHomeProxyClient:
             shift += 7
         raise EspHomeApiError("plaintext varint overflow")
 
-    async def _read_packet(self) -> tuple[int, bytes]:
+    async def _read_packet(self) -> tuple[int, bytes | memoryview]:
         assert self._reader is not None
         if self._dec_cs is not None:
             ct = await self._read_noise_raw_frame()
             plain = self._dec_cs.decrypt_with_ad(b"", ct)
+            _shrink_drained_bytearray(getattr(self._reader, "_buffer", None))
             if len(plain) < 4:
                 raise EspHomeApiError("decrypted Noise frame too short")
             msg_type, msg_len = _NOISE_DATA_HDR.unpack_from(plain, 0)
             if 4 + msg_len > len(plain):
                 raise EspHomeApiError(f"truncated Noise payload ({len(plain) - 4} < {msg_len})")
-            return msg_type, plain[4:4 + msg_len]
+            return msg_type, memoryview(plain)[4:4 + msg_len]
 
         try:
             hdr = await self._reader.readexactly(3)
@@ -816,6 +825,7 @@ class EspHomeProxyClient:
         if msg_len > 65535:
             raise EspHomeApiError(f"frame too large: {msg_len}")
         payload = await self._reader.readexactly(msg_len) if msg_len else b""
+        _shrink_drained_bytearray(getattr(self._reader, "_buffer", None))
         return msg_type, payload
 
     def _send_packet(self, msg_type: int, payload: bytes, *, allow_closing: bool = False) -> None:
@@ -823,13 +833,22 @@ class EspHomeProxyClient:
             raise EspHomeApiError("not connected")
         if len(payload) > 65500:
             raise EspHomeApiError(f"payload too large: {len(payload)}")
+        writelines = getattr(self._writer, "writelines", None)
         if self._enc_cs is not None:
             data_hdr = _NOISE_DATA_HDR.pack(msg_type & 0xFFFF, len(payload) & 0xFFFF)
             ct = self._enc_cs.encrypt_with_ad(b"", data_hdr + payload)
-            self._writer.write(bytes((0x01, (len(ct) >> 8) & 0xFF, len(ct) & 0xFF)) + ct)
+            hdr = bytes((0x01, (len(ct) >> 8) & 0xFF, len(ct) & 0xFF))
+            if callable(writelines):
+                writelines((hdr, ct))
+            else:
+                self._writer.write(hdr + ct)
         else:
-            frame = b"\x00" + pb_encode_varint(len(payload)) + pb_encode_varint(msg_type) + payload
-            self._writer.write(frame)
+            l_b = pb_encode_varint(len(payload))
+            t_b = pb_encode_varint(msg_type)
+            if callable(writelines):
+                writelines((b"\x00", l_b, t_b, payload))
+            else:
+                self._writer.write(b"\x00" + l_b + t_b + payload)
 
     async def _write_and_drain(
         self,
@@ -1158,37 +1177,94 @@ class EspHomeProxyClient:
             with contextlib.suppress(Exception):
                 cb([adv])
 
-    def _dispatch_raw_adv_resp(self, payload: bytes) -> None:
+    def _dispatch_raw_adv_resp(self, payload: bytes | memoryview) -> None:
         now = time.monotonic()
-        for fnum, wtype, val in pb_iter_views(payload):
-            if fnum != 1 or wtype != 2:
-                continue
-            addr = atype = 0
-            rssi = -75
-            data_mv: memoryview | None = None
-            for sf, sw, sv in pb_iter_views(val):  # type: ignore[arg-type]
-                if sf == 1 and sw == 0:
-                    addr = int(sv)  # type: ignore[arg-type]
-                elif sf == 2 and sw == 0:
-                    rssi = pb_zigzag_decode(int(sv))  # type: ignore[arg-type]
-                elif sf == 3 and sw == 0:
-                    atype = int(sv)  # type: ignore[arg-type]
-                elif sf == 4 and sw == 2:
-                    data_mv = sv  # type: ignore[assignment]
-            if not addr or addr >> 48:
-                continue
-            raw_bytes = bytes(data_mv) if data_mv is not None else b""
-            adv = parse_ad_structures(
-                mac_from_int(addr),
-                rssi,
-                raw_bytes,
-                address_type=atype,
-                source_node=self.name,
-                rx_mono=now,
-            )
-            self._emit_adv(adv)
+        mv = payload if isinstance(payload, memoryview) else memoryview(payload)
+        pos, n = 0, len(mv)
+        while pos < n:
+            b0 = mv[pos]
+            if b0 < 0x80:
+                tag = b0
+                pos += 1
+            else:
+                tag, pos = pb_decode_varint(mv, pos)
+            fnum, wtype = tag >> 3, tag & 0x07
+            if wtype == 2:
+                if pos < n and mv[pos] < 0x80:
+                    length = mv[pos]
+                    pos += 1
+                else:
+                    length, pos = pb_decode_varint(mv, pos)
+                if pos + length > n:
+                    break
+                if fnum == 1:
+                    smv = mv[pos : pos + length]
+                    spos, sn = 0, len(smv)
+                    addr = atype = 0
+                    rssi = -75
+                    data_mv: memoryview | None = None
+                    while spos < sn:
+                        sb = smv[spos]
+                        if sb < 0x80:
+                            stag = sb
+                            spos += 1
+                        else:
+                            stag, spos = pb_decode_varint(smv, spos)
+                        sf, sw = stag >> 3, stag & 0x07
+                        if sw == 0:
+                            if spos < sn and smv[spos] < 0x80:
+                                sval = smv[spos]
+                                spos += 1
+                            else:
+                                sval, spos = pb_decode_varint(smv, spos)
+                            if sf == 1:
+                                addr = sval
+                            elif sf == 2:
+                                rssi = (sval >> 1) ^ -(sval & 1)
+                            elif sf == 3:
+                                atype = sval
+                        elif sw == 2:
+                            if spos < sn and smv[spos] < 0x80:
+                                slen = smv[spos]
+                                spos += 1
+                            else:
+                                slen, spos = pb_decode_varint(smv, spos)
+                            if spos + slen > sn:
+                                break
+                            if sf == 4:
+                                data_mv = smv[spos : spos + slen]
+                            spos += slen
+                        elif sw == 1:
+                            spos += 8
+                        elif sw == 5:
+                            spos += 4
+                        else:
+                            break
+                    if addr and not (addr >> 48):
+                        raw_bytes = bytes(data_mv) if data_mv is not None else b""
+                        adv = parse_ad_structures(
+                            mac_from_int(addr),
+                            rssi,
+                            raw_bytes,
+                            address_type=atype,
+                            source_node=self.name,
+                            rx_mono=now,
+                        )
+                        self._emit_adv(adv)
+                pos += length
+            elif wtype == 0:
+                while pos < n and (mv[pos] & 0x80):
+                    pos += 1
+                if pos < n:
+                    pos += 1
+            elif wtype == 1:
+                pos += 8
+            elif wtype == 5:
+                pos += 4
+            else:
+                break
 
-    def _dispatch_packet(self, msg_type: int, payload: bytes) -> None:
+    def _dispatch_packet(self, msg_type: int, payload: bytes | memoryview) -> None:
         if msg_type == MSG_PING_REQ:
             self._spawn_bg(self._send_control_reply(MSG_PING_RESP, b""), name=f"esphome-pong-{self.name}")
             return
@@ -1202,7 +1278,7 @@ class EspHomeProxyClient:
         if msg_type in self._pending_one:
             fut = self._pending_one.pop(msg_type)
             if not fut.done():
-                fut.set_result(payload)
+                fut.set_result(payload if isinstance(payload, bytes) else bytes(payload))
             return
         if msg_type == MSG_LIST_ENTITIES_SERVICE_RESP:
             sname, skey = "", 0
@@ -1224,8 +1300,9 @@ class EspHomeProxyClient:
         if msg_type == MSG_BLE_LE_ADV_RESP:
             from unihome.ble.ad import parse_esphome_message
 
+            raw_le = payload if isinstance(payload, bytes) else bytes(payload)
             for adv in parse_esphome_message(
-                MSG_BLE_LE_ADV_RESP, payload, source_node=self.name, rx_mono=time.monotonic()
+                MSG_BLE_LE_ADV_RESP, raw_le, source_node=self.name, rx_mono=time.monotonic()
             ):
                 self._emit_adv(adv)
             return

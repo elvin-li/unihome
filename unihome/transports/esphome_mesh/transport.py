@@ -103,8 +103,8 @@ def _encode_set_access(
             fmt = "uint8" if 0 <= value <= 255 else ("uint16" if 0 <= value <= 65535 else "uint32")
         else:
             fmt = "string"
-    encoded = meshmod.encode_miot_value(fmt, value)
-    return dst, meshmod.encode_miot_set(siid, piid, encoded, ack=not is_grp, tid=t), "C5"
+    val_bytes, miot_type = meshmod.encode_miot_typed_value(fmt, value)
+    return dst, meshmod.encode_miot_set(siid, piid, val_bytes, ack=not is_grp, tid=t, miot_type=miot_type), "C5"
 
 
 def _encode_get_access(dev: MeshDeviceSpec, siid: int, piid: int) -> tuple[int, bytes]:
@@ -204,7 +204,14 @@ class EspHomeMeshTransport(Transport):
             raw = bytes(msg.data.get("raw") or b"")
             fmt = dev.formats.get((siid, piid), "")
             if not fmt:
-                if dev.category in ("curtain", "cover"):
+                m_type = msg.data.get("miot_type")
+                if m_type == meshmod.MIOT_TYPE_BOOL:
+                    fmt = "bool"
+                elif m_type == meshmod.MIOT_TYPE_FLOAT:
+                    fmt = "float"
+                elif m_type == meshmod.MIOT_TYPE_NUMBER and len(raw) == 4:
+                    fmt = "int32" if (raw[3] & 0x80) and raw != b"\xff\xff\xff\xff" else "uint32"
+                elif dev.category in ("curtain", "cover"):
                     fmt = "uint8" if len(raw) == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
                 else:
                     fmt = "bool" if len(raw) == 1 and piid == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
@@ -409,9 +416,9 @@ class EspHomeMeshTransport(Transport):
                 rgb_val = -1
             if 0 <= rgb_val <= 0xFFFFFF:
                 c_piid = int(color_piid or 4)
-                encoded = meshmod.encode_miot_value("uint32", rgb_val)
+                val_bytes, miot_type = meshmod.encode_miot_typed_value("uint32", rgb_val)
                 access = meshmod.encode_miot_set(
-                    int(siid), c_piid, encoded, ack=False, tid=self.state.next_tid()
+                    int(siid), c_piid, val_bytes, ack=False, tid=self.state.next_tid(), miot_type=miot_type
                 )
                 pdus.extend(self._build_pdus(group_addr, access))
         miot_items: list[tuple[int, int, Any]] = []
@@ -422,8 +429,10 @@ class EspHomeMeshTransport(Transport):
             miot_items.append((siid, piid, value))
         for p_siid, p_piid, p_val in miot_items:
             fmt = "bool" if isinstance(p_val, bool) else ("uint8" if isinstance(p_val, int) else "string")
-            encoded = meshmod.encode_miot_value(fmt, p_val)
-            access = meshmod.encode_miot_set(int(p_siid), int(p_piid), encoded, ack=False, tid=self.state.next_tid())
+            val_bytes, miot_type = meshmod.encode_miot_typed_value(fmt, p_val)
+            access = meshmod.encode_miot_set(
+                int(p_siid), int(p_piid), val_bytes, ack=False, tid=self.state.next_tid(), miot_type=miot_type
+            )
             pdus.extend(self._build_pdus(group_addr, access))
         return pdus
 

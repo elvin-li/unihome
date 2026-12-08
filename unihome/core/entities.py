@@ -934,6 +934,26 @@ class _Builder:
                 prec = None if raw_step else step_precision(step)
                 if prec is not None:
                     ent.options["precision"] = prec
+                if (
+                    p.name == "electric-power"
+                    and p.format != "float"
+                    and p.transform is None
+                    and "value_ratio" not in ent.options
+                    and (
+                        (
+                            p.value_range is not None
+                            and p.value_range.min >= 0
+                            and p.value_range.max >= 100000
+                            and (p.value_range.step is None or p.value_range.step >= 1)
+                        )
+                        or any(
+                            tok in (p.description or "").lower()
+                            for tok in ("0.01w", "0.01 w", "100倍", "0.01倍")
+                        )
+                    )
+                ):
+                    ent.options["value_ratio"] = 0.01
+                    ent.options["precision"] = 2
         elif platform is Platform.BINARY_SENSOR:
             ent.device_class = _BINARY_CLASS.get(p.name)
         elif platform is Platform.TEXT:

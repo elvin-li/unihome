@@ -18,7 +18,6 @@ from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .cloud import HaierCloudWsSession
 from .profiles import (
-    HAIER_PROFILES,
     HaierAttrSpec,
     HaierProfile,
     decode_cloud_value,
@@ -161,21 +160,26 @@ def _should_use_persistent_uss(cfg: HaierLanConfig, *, has_refresher: bool = Fal
     return not (cfg.host.strip().lower() in _LOOPBACK_HOSTS and int(cfg.port) != UHOME_PORT)
 
 
-def _prime_spec(loader: Any, prof: HaierProfile) -> None:
+def _prime_spec(loader: Any, prof: HaierProfile, *, overwrite: bool = False) -> Any:
     """Prime *loader* with the synthesized MIoT spec document for *prof* (no I/O)."""
     if loader is None:
-        return
+        return None
+    cached = getattr(loader, "cached", None)
+    if not overwrite and callable(cached):
+        existing = cached(prof.urn)
+        if existing is not None:
+            return existing
     doc = profile_spec_doc(prof)
+    add = getattr(loader, "add", None)
+    if overwrite and callable(add):
+        return add(doc, model=prof.model)
     prime = getattr(loader, "prime", None)
     if callable(prime):
         prime(prof.urn, doc, model=prof.model)
-        return
-    cached = getattr(loader, "cached", None)
-    if callable(cached) and cached(prof.urn) is not None:
-        return
-    add = getattr(loader, "add", None)
+        return cached(prof.urn) if callable(cached) else None
     if callable(add):
-        add(doc, model=prof.model)
+        return add(doc, model=prof.model)
+    return None
 
 
 class HaierLanClient:
@@ -747,17 +751,35 @@ class HaierLanTransport(Transport):
             return
         if not any("valueRange" in a or "desc" in a for a in raw_attrs if isinstance(a, Mapping)):
             return
+        prev_prof = self._profile_for_dev(dev)
         healed_model = False
-        if dev.cfg.model in HAIER_PROFILES:
-            if dev.cfg.model == "LHPA200-1.0HU1" and not is_lhpa200_digital_model(
-                raw_attrs, dev.info.name or ""
-            ):
-                clean_id = _clean_haier_id(cloud_did)
-                dev.cfg.model = f"haier-{clean_id[-6:].lower()}" if clean_id else "haier-appliance"
-                healed_model = True
-            else:
-                return
+        if dev.cfg.model == "LHPA200-1.0HU1" and not is_lhpa200_digital_model(
+            raw_attrs, dev.info.name or ""
+        ):
+            clean_id = _clean_haier_id(cloud_did)
+            dev.cfg.model = f"haier-{clean_id[-6:].lower()}" if clean_id else "haier-appliance"
+            healed_model = True
+        elif dev.cfg.model == "LHPA200-1.0HU1":
+            return
         prof = profile_from_digital_model(dev.cfg.model, dev.info.name or dev.cfg.model, raw_attrs)
+        cached_fn = getattr(self._spec_loader, "cached", None)
+        cached_spec = cached_fn(prof.urn) if callable(cached_fn) else None
+        cached_prop_cnt = (
+            len(cached_spec.services[2].properties)
+            if (cached_spec is not None and 2 in getattr(cached_spec, "services", ()))
+            else -1
+        )
+        schema_changed = (
+            prev_prof.attrs != prof.attrs
+            or prev_prof.actions != prof.actions
+            or cached_prop_cnt != len(prof.attrs)
+        )
+        if (
+            not healed_model
+            and dev.info.did in self._profiles
+            and not schema_changed
+        ):
+            return
         register_profile(prof)
         self._profiles[dev.info.did] = prof
         if dev.session is not None:
@@ -767,9 +789,9 @@ class HaierLanTransport(Transport):
             for stale_k in ("tank_temp", "coil_temp", "dual_heater", "defrost", "heating", "odd_hot_water"):
                 dev.attrs.pop(stale_k, None)
                 dev.pending.pop(stale_k, None)
-        changed = dev.info.urn != prof.urn or dev.info.model != dev.cfg.model
+        changed = schema_changed or dev.info.urn != prof.urn or dev.info.model != dev.cfg.model
         dev.info = replace(dev.info, model=dev.cfg.model, urn=prof.urn)
-        _prime_spec(self._spec_loader, prof)
+        _prime_spec(self._spec_loader, prof, overwrite=True)
         if callable(self._persist):
             if healed_model:
                 res = self._persist("haier_models", {dev.info.did: dev.cfg.model})
@@ -779,7 +801,13 @@ class HaierLanTransport(Transport):
                     task.add_done_callback(self._on_bg_task_done)
             dm_res = self._persist(
                 "haier_digital_model",
-                {"model": dev.cfg.model, "title": dev.info.name or dev.cfg.model, "attrs": raw_attrs},
+                {
+                    "did": dev.info.did,
+                    "model": dev.cfg.model,
+                    "title": dev.info.name or dev.cfg.model,
+                    "attrs": raw_attrs,
+                    "schema_changed": schema_changed,
+                },
             )
             if inspect.isawaitable(dm_res):
                 dm_task = asyncio.create_task(dm_res)
