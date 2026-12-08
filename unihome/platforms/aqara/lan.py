@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, DevicesEvent, EventBus
+from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.net.jsonwire import dumps_bytes, dumps_compact, loads_object
 from unihome.transports.base import NotSupported, Transport, TransportError
@@ -413,7 +413,7 @@ class AqaraLanTransport(Transport):
         props, events = self.converter.decode(msg, device=dev, attrs=attrs)
         if dev.online is not True:
             dev.online = True
-            self.bus.publish(AVAILABILITY, (dev.did, True, self.kind))
+            self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
         for pv in props:
             self.cache[(pv.key.did, pv.key.siid, pv.key.piid)] = pv
             self.bus.publish(PROP, pv)

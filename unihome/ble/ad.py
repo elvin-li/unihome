@@ -13,12 +13,18 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 AD_SERVICE_DATA_16 = 0x16
+AD_UUID16_INCOMPLETE = 0x02
+AD_UUID16_COMPLETE = 0x03
 AD_COMPLETE_NAME = 0x09
 AD_SHORT_NAME = 0x08
 AD_MESH_MESSAGE = 0x2A
 AD_MESH_BEACON = 0x2B
+
+_RELEVANT_SVC_UUID16 = frozenset({0xFE95, 0x1828, 0x1827, 0xFCD2, 0x181C, 0x181E})
+_RELEVANT_LIST_UUID16 = frozenset({0x1828, 0x1827, 0xFE95})
 
 ESPHOME_MSG_LE_ADV = 67
 ESPHOME_MSG_LE_RAW_ADVS = 93
@@ -61,8 +67,33 @@ class Advertisement:
         return self.service_data.get(0x181E)
 
 
+@lru_cache(maxsize=512)
 def mac_from_int(address: int) -> str:
     return int(address).to_bytes(6, "big").hex(":").upper()
+
+
+def has_relevant_ble_ad(raw: bytes | bytearray | memoryview) -> bool:
+    """Zero-copy LTV scan returning True if *raw* carries MiBeacon, BTHome, or SIG Mesh AD data."""
+    pos, n = 0, len(raw)
+    while pos < n:
+        ln = raw[pos]
+        pos += 1
+        if ln == 0 or pos + ln > n:
+            break
+        ad_type = raw[pos]
+        if ad_type == AD_MESH_MESSAGE or ad_type == AD_MESH_BEACON:
+            if ln >= 2:
+                return True
+        elif ad_type == AD_SERVICE_DATA_16:
+            if ln >= 3 and (raw[pos + 1] | (raw[pos + 2] << 8)) in _RELEVANT_SVC_UUID16:
+                return True
+        elif ad_type == AD_UUID16_INCOMPLETE or ad_type == AD_UUID16_COMPLETE:
+            end = pos + ln
+            for idx in range(pos + 1, end - 1, 2):
+                if (raw[idx] | (raw[idx + 1] << 8)) in _RELEVANT_LIST_UUID16:
+                    return True
+        pos += ln
+    return False
 
 
 def parse_ad_structures(

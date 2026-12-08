@@ -7,10 +7,11 @@ import ipaddress
 import itertools
 import logging
 import random
+import re
 import socket
 import struct
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -79,6 +80,10 @@ class _MiioNotSupported(NotSupported, MiioError):
         self.code = code
 
 
+class _InvalidJsonReplyError(TransportError):
+    """Device decrypted cleanly, but its JSON payload was malformed or truncated."""
+
+
 @dataclass(eq=False, slots=True)
 class _Dev:
     info: DeviceInfo
@@ -142,8 +147,10 @@ class _ChildDev:
     rpc_unsupported_until: float = 0.0
     batch_size: int = BATCH
     uplink_seen: bool = False
+    hints_applied: bool = False
 
 
+_CORRUPT_ID_RE = re.compile(rb'"id"\s*:\s*(\d+)')
 _U64_AT_4 = struct.Struct(">Q")
 _CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.gateway.", "xiaomi.router.", "aqara.gateway.")
 _CHILD_UNSUPPORTED_CODES = frozenset((*METHOD_NOT_FOUND, -4001, -4004))
@@ -390,8 +397,10 @@ class MiioLanTransport(Transport):
                 explicit_map = _legacy_map(info)
                 if explicit_map:
                     existing.legacy_map = explicit_map
-                if (not existing.legacy_map or not existing.action_rules) and info.model:
+                if info.model:
                     self._populate_legacy_map(existing)
+                else:
+                    self._apply_read_hints(existing, None)
                 if self.subscribe and info.did not in self._excluded and (
                     existing.ka_task is None or existing.ka_task.done()
                 ):
@@ -407,8 +416,10 @@ class MiioLanTransport(Transport):
                    legacy=True if info.extra.get("miio_legacy") else None,
                    legacy_map=_legacy_map(info),
                    is_roborock=is_roborock_miio(info.model))
-        if (not dev.legacy_map or not dev.action_rules) and info.model:
+        if info.model:
             self._populate_legacy_map(dev)
+        else:
+            self._apply_read_hints(dev, None)
         self._devs[info.did] = dev
         self._by_addr.setdefault(addr, []).append(dev)
         if info.did.isdigit():
@@ -445,8 +456,12 @@ class MiioLanTransport(Transport):
         existing_child = self._children.get(info.did)
         if existing_child is not None and existing_child.parent_did == info.parent_did:
             existing_child.info = info
+            existing_child.hints_applied = False
+            self._populate_child_hints(existing_child)
             return True
-        self._children[info.did] = _ChildDev(info=info, parent_did=info.parent_did)
+        child = _ChildDev(info=info, parent_did=info.parent_did)
+        self._populate_child_hints(child)
+        self._children[info.did] = child
         if self.subscribe and parent.info.did not in self._excluded and (
             parent.ka_task is None or parent.ka_task.done()
         ):
@@ -463,28 +478,107 @@ class MiioLanTransport(Transport):
         if not dev.action_rules and mm.actions:
             dev.action_rules = dict(mm.actions)
 
-    def _populate_legacy_map(self, dev: _Dev) -> None:
-        """Resolve shipped miio2miot mapping; offloads JSON load off-loop if uncached."""
-        from unihome.core.customizes import miio2miot
+    @staticmethod
+    def _apply_read_hints(target: _Dev | _ChildDev, opts: Mapping[str, Any] | None) -> None:
+        extra = getattr(target.info, "extra", None)
+        raw_cp = extra.get("chunk_properties") if isinstance(extra, Mapping) else None
+        if raw_cp is None and isinstance(opts, Mapping):
+            raw_cp = opts.get("chunk_properties")
+        prev_batch = target.batch_size
+        if raw_cp is not None and not isinstance(raw_cp, bool):
+            with contextlib.suppress(TypeError, ValueError):
+                cp_val = int(raw_cp)
+                if cp_val >= 1:
+                    target.batch_size = min(BATCH, cp_val)
+        if target.batch_size < prev_batch:
+            target.rpc_fails = 0
+            target.rpc_backoff_until = 0.0
+        if hasattr(target, "parallel_ok"):
+            if target.batch_size <= 1:
+                target.parallel_ok = False
+            elif isinstance(opts, Mapping):
+                pu = opts.get("parallel_updates")
+                if isinstance(pu, int) and not isinstance(pu, bool) and pu == 1:
+                    target.parallel_ok = False
 
-        if miio2miot._data.cache_info().currsize > 0:
-            self._apply_mm_rules(dev, miio2miot.for_model(dev.info.model))
+    @staticmethod
+    def _resolve_model_bundle(model: str) -> tuple[Any, dict[str, Any]]:
+        from unihome.core.customizes import miio2miot
+        from unihome.core.customizes.store import load_customizes
+
+        return miio2miot.for_model(model), load_customizes().model_options(model)
+
+    def _populate_child_hints(self, child: _ChildDev) -> None:
+        from unihome.core.customizes import store as customizes_store
+
+        self._apply_read_hints(child, None)
+        if not child.info.model:
+            child.hints_applied = True
+            return
+        if customizes_store._shipped.cache_info().currsize > 0:
+            self._apply_read_hints(child, customizes_store.load_customizes().model_options(child.info.model))
+            child.hints_applied = True
+
+    def _populate_legacy_map(self, dev: _Dev) -> None:
+        """Resolve shipped miio2miot mapping & customizes hints; offloads cold JSON load off-loop."""
+        from unihome.core.customizes import miio2miot
+        from unihome.core.customizes import store as customizes_store
+
+        self._apply_read_hints(dev, None)
+        if (
+            miio2miot._data.cache_info().currsize > 0
+            and customizes_store._shipped.cache_info().currsize > 0
+        ):
+            mm, opts = self._resolve_model_bundle(dev.info.model)
+            self._apply_mm_rules(dev, mm)
+            self._apply_read_hints(dev, opts)
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            self._apply_mm_rules(dev, miio2miot.for_model(dev.info.model))
+            mm, opts = self._resolve_model_bundle(dev.info.model)
+            self._apply_mm_rules(dev, mm)
+            self._apply_read_hints(dev, opts)
             return
         if dev.map_task is None or dev.map_task.done():
             dev.map_task = loop.create_task(self._apply_miio2miot(dev))
 
     async def _apply_miio2miot(self, dev: _Dev) -> None:
-        from unihome.core.customizes import miio2miot
-
         try:
-            self._apply_mm_rules(dev, await asyncio.to_thread(miio2miot.for_model, dev.info.model))
+            mm, opts = await asyncio.to_thread(self._resolve_model_bundle, dev.info.model)
+            self._apply_mm_rules(dev, mm)
+            self._apply_read_hints(dev, opts)
         finally:
             dev.map_task = None
+
+    async def async_refresh_model_hints(self) -> None:
+        """Re-apply per-model read hints and miio2miot maps across active devices."""
+        from unihome.core.customizes import miio2miot
+        from unihome.core.customizes import store as customizes_store
+
+        for dev in list(self._devs.values()):
+            if dev.info.model:
+                if (
+                    miio2miot._data.cache_info().currsize > 0
+                    and customizes_store._shipped.cache_info().currsize > 0
+                ):
+                    mm, opts = self._resolve_model_bundle(dev.info.model)
+                else:
+                    mm, opts = await asyncio.to_thread(self._resolve_model_bundle, dev.info.model)
+                self._apply_mm_rules(dev, mm)
+                self._apply_read_hints(dev, opts)
+            else:
+                self._apply_read_hints(dev, None)
+        for child in list(self._children.values()):
+            if child.info.model:
+                if customizes_store._shipped.cache_info().currsize > 0:
+                    opts = customizes_store.load_customizes().model_options(child.info.model)
+                else:
+                    _, opts = await asyncio.to_thread(self._resolve_model_bundle, child.info.model)
+                self._apply_read_hints(child, opts)
+            else:
+                self._apply_read_hints(child, None)
+            child.hints_applied = True
 
     async def _ensure_legacy_map(self, dev: _Dev) -> None:
         task = dev.map_task
@@ -763,12 +857,39 @@ class MiioLanTransport(Transport):
                 return
         try:
             hdr_did, dev_stamp, plain = dev.codec.unpack(data)
-            msg = decode_json(plain)
         except FrameError as exc:
             dev.rpc_misses += 1
             if dev.rpc_misses >= 2:
                 dev.last_hello = None
             _LOG.debug("miio %s: dropped frame (%s)", dev.info.did, exc)
+            return
+        try:
+            msg = decode_json(plain)
+        except FrameError as exc:
+            now = time.monotonic()
+            if hdr_did:
+                dev.hdr_did = hdr_did
+            if dev_stamp > 0:
+                dev.dev_stamp = dev_stamp
+                dev.stamp_base = now
+                if dev.hdr_did:
+                    dev.last_hello = now
+            dev.last_seen = now
+            dev.seen_ev.set()
+            fut: asyncio.Future[Any] | None = None
+            m = _CORRUPT_ID_RE.search(plain)
+            if m:
+                fut = self._pending.get((addr, int(m.group(1))))
+            if fut is None:
+                active = list(dict.fromkeys(
+                    f for (p_addr, _), f in self._pending.items()
+                    if p_addr == addr and not f.done()
+                ))
+                if len(active) == 1:
+                    fut = active[0]
+            if fut is not None and not fut.done():
+                fut.set_exception(_InvalidJsonReplyError(f"miio {dev.info.did}: invalid JSON reply ({exc})"))
+            _LOG.debug("miio %s: invalid JSON reply (%s)", dev.info.did, exc)
             return
         mid = msg.get("id")
         if type(mid) is not int:
@@ -1156,6 +1277,10 @@ class MiioLanTransport(Transport):
         quiet_probe = False
         ambiguous = False
         any_sent = False
+        is_multi_get = method == "get_properties" and (
+            (get_keys is not None and len(get_keys) > 1)
+            or (isinstance(params, list) and len(params) > 1)
+        )
         shared_fut = loop.create_future() if retry else None
         pending_keys: list[tuple[tuple[str, int], int]] = []
         sent_at: dict[int, float] = {}
@@ -1228,6 +1353,23 @@ class MiioLanTransport(Transport):
                                 if dev.rtt_ms_ewma is not None
                                 else rpc_elapsed * 1000.0
                             )
+                    except _InvalidJsonReplyError as exc:
+                        if is_multi_get:
+                            raise
+                        dev.rpc_misses += 1
+                        last = f"{method}: {type(exc).__name__}"
+                        if count_error and not self.subscribe:
+                            self._record_error(last, err_type=type(exc).__name__)
+                        if sent and not retry:
+                            ambiguous = True
+                            break
+                        if shared_fut is not None:
+                            for pk in pending_keys:
+                                if self._pending.get(pk) is shared_fut:
+                                    del self._pending[pk]
+                            pending_keys.clear()
+                            shared_fut = loop.create_future()
+                        continue
                     except (TimeoutError, OSError) as exc:
                         dev.rpc_misses += 1
                         if sent:
@@ -1366,6 +1508,18 @@ class MiioLanTransport(Transport):
         uniq = list(dict.fromkeys(keys))
         if parent.legacy:
             raise self._park_child_unsupported(child, parent, "parent is legacy")
+        if not child.hints_applied:
+            from unihome.core.customizes import store as customizes_store
+
+            if child.info.model:
+                if customizes_store._shipped.cache_info().currsize > 0:
+                    opts = customizes_store.load_customizes().model_options(child.info.model)
+                else:
+                    _, opts = await asyncio.to_thread(self._resolve_model_bundle, child.info.model)
+                self._apply_read_hints(child, opts)
+            else:
+                self._apply_read_hints(child, None)
+            child.hints_applied = True
         step = max(1, child.batch_size)
         chunks = [uniq[i:i + step] for i in range(0, len(uniq), step)]
         out: dict[PropKey, PropValue] = {}
@@ -1380,6 +1534,22 @@ class MiioLanTransport(Transport):
             except MiioError as exc:
                 if exc.code in _CHILD_UNSUPPORTED_CODES:
                     raise self._park_child_unsupported(child, parent, str(exc)) from exc
+                raise
+            except _InvalidJsonReplyError:
+                if not downsize_retried and len(chunk) > 1:
+                    _LOG.info(
+                        "miio %s (via %s): corrupt JSON on %d-prop get; stepping down to chunk=1",
+                        target_did, parent.info.did, len(chunk),
+                    )
+                    downsize_retried = True
+                    tried_step_1 = True
+                    child.batch_size = 1
+                    pending = [k for c in (chunk, *chunks) for k in c]
+                    chunks = [[k] for k in pending]
+                    continue
+                child.rpc_fails += 1
+                if child.rpc_fails >= 3:
+                    child.rpc_backoff_until = time.monotonic() + capped_doubling(120.0, 1800.0, child.rpc_fails - 3)
                 raise
             except TransportError:
                 if not downsize_retried and len(chunk) > 1 and parent.last_hello is not None:
@@ -1458,6 +1628,22 @@ class MiioLanTransport(Transport):
                     parts = await asyncio.gather(*(self._get_chunk_list(dev, c) for c in chunks[ci:]))
                 except (MiioError, NotSupported):
                     raise
+                except _InvalidJsonReplyError:
+                    if any(len(c) > 1 for c in chunks[ci:]):
+                        _LOG.info(
+                            "miio %s (%s): corrupt JSON on multi-prop get; stepping down to chunk=1",
+                            dev.info.did, dev.info.model,
+                        )
+                        downsize_retried = True
+                        dev.parallel_ok = False
+                        parallel = False
+                        dev.batch_size = 1
+                        tried_step_1 = True
+                        pending_keys = [k for c in chunks[ci:] for k in c]
+                        chunks = [[k] for k in pending_keys]
+                        ci = 0
+                        continue
+                    raise
                 except TransportError:
                     _LOG.info("miio %s: parallel get failed, using one packet at a time", dev.info.did)
                     dev.parallel_ok = False
@@ -1472,6 +1658,22 @@ class MiioLanTransport(Transport):
             try:
                 part = await self._get_chunk_list(dev, chunk)
             except (MiioError, NotSupported):
+                raise
+            except _InvalidJsonReplyError:
+                if not downsize_retried and len(chunk) > 1:
+                    _LOG.info(
+                        "miio %s (%s): corrupt JSON on %d-prop get; stepping down to chunk=1",
+                        dev.info.did, dev.info.model, len(chunk),
+                    )
+                    downsize_retried = True
+                    parallel = False
+                    dev.parallel_ok = False
+                    dev.batch_size = 1
+                    tried_step_1 = True
+                    pending_keys = [k for c in chunks[ci:] for k in c]
+                    chunks = [[k] for k in pending_keys]
+                    ci = 0
+                    continue
                 raise
             except TransportError:
                 if not downsize_retried and len(chunk) > 1 and dev.last_hello is not None:
@@ -1522,6 +1724,8 @@ class MiioLanTransport(Transport):
                     return None
                 if not dev.legacy_map and not dev.is_roborock:
                     raise _MiioNotSupported(exc.code, str(exc)) from exc
+            raise
+        except _InvalidJsonReplyError:
             raise
         except TransportError:
             if legacy_probe and dev.last_hello is not None:

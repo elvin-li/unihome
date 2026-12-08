@@ -4,7 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import tempfile
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,8 @@ def atomic_write_json(
 ) -> Path:
     """Atomically serialize *data* as UTF-8 JSON and replace *path*, cleaning temp files on error."""
     target = Path(path)
+    if target.is_symlink():
+        raise OSError(f"refusing to overwrite symlink: {target}")
     text = json.dumps(
         data,
         indent=indent,
@@ -34,10 +36,24 @@ def atomic_write_json(
         text += "\n"
     raw = text.encode("utf-8")
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}-", suffix=".tmp", dir=target.parent)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+    fd: int | None = None
+    tmp = ""
+    for _ in range(16):
+        cand = str(target.parent / f".{target.name}-{secrets.token_hex(6)}.tmp")
+        try:
+            fd = os.open(cand, flags, mode)
+            tmp = cand
+            break
+        except FileExistsError:
+            continue
+    if fd is None:
+        raise FileExistsError(f"could not allocate unique temp file for {target}")
+    fd_owned = True
     try:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, AttributeError):
             os.fchmod(fd, mode)
+        fd_owned = False
         with os.fdopen(fd, "wb") as fh:
             fh.write(raw)
             fh.flush()
@@ -45,6 +61,9 @@ def atomic_write_json(
                 os.fsync(fh.fileno())
         os.replace(tmp, target)
     except BaseException:
+        if fd_owned:
+            with contextlib.suppress(OSError):
+                os.close(fd)
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise

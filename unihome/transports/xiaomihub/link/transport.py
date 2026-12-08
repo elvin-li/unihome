@@ -392,7 +392,7 @@ class LinkedXiaomiHubTransport(Transport):
 
     def _fb_devices(self, payload: Any) -> None:
         if self._active == "mqtt" and payload and payload[0] == self.kind:
-            self.bus.publish(busmod.DEVICES, (self.kind, payload[1]))
+            self.bus.publish(busmod.DEVICES, busmod.DevicesEvent(self.kind, payload[1], origin=self))
 
     def _on_outer_devices(self, payload: Any) -> None:
         parsed = parse_devices_bus_payload(payload)
@@ -532,7 +532,7 @@ class LinkedXiaomiHubTransport(Transport):
         return None
 
     def _emit_devices(self) -> None:
-        self.bus.publish(busmod.DEVICES, (self.kind, list(self._devs.values())))
+        self.bus.publish(busmod.DEVICES, busmod.DevicesEvent(self.kind, list(self._devs.values()), origin=self))
 
     # ---- Transport API ------------------------------------------------
     def _link(self) -> LinkClient | None:
@@ -637,15 +637,21 @@ class LinkedXiaomiHubTransport(Transport):
         if reals and all(r is not None and self._devs[r].extra.get("writable") is False for r in reals):
             raise NotSupported("xiaomihub: read-only device")
         out: list[PropValue | None] = [None] * len(vals)
-        req, idx = [], []
+        grouped: dict[Any, list[tuple[int, list[Any]]]] = {}
         for i, (v, r) in enumerate(zip(vals, reals)):
             try:
                 C.encode_value(v.value)
             except C.CodecError:
                 out[i] = PropValue(v.key, v.value, P.ERR_INVALID, source=self.kind)
                 continue
-            req.append([self._wire_did(r), v.key.siid, v.key.piid, v.value])
-            idx.append(i)
+            target = self._wire_did(r)
+            grouped.setdefault(target, []).append((i, [target, v.key.siid, v.key.piid, v.value]))
+        req: list[list[Any]] = []
+        idx: list[int] = []
+        for items in grouped.values():
+            for orig_i, rec in items:
+                idx.append(orig_i)
+                req.append(rec)
         if req:
             t0 = time.perf_counter()
             try:
@@ -656,8 +662,14 @@ class LinkedXiaomiHubTransport(Transport):
                 return await self._fallback_or_raise(exc).set_props(vals)
             self._note_rtt(t0)
             for j, i in enumerate(idx):
-                code = codes[j] if isinstance(codes, list) and j < len(codes) and isinstance(codes[j], int) \
+                code = (
+                    codes[j]
+                    if isinstance(codes, list)
+                    and j < len(codes)
+                    and isinstance(codes[j], int)
+                    and not isinstance(codes[j], bool)
                     else P.ERR_TIMEOUT
+                )
                 out[i] = PropValue(vals[i].key, vals[i].value, code, source=self.kind)
             sent_codes = [out[i].code for i in idx if out[i] is not None]
             if sent_codes and all(c in (-4003, -4004) for c in sent_codes):

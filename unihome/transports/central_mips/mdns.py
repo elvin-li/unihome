@@ -251,14 +251,18 @@ def merge_packets(packets: list[bytes], service: str = SERVICE) -> list[CentralS
     return services_from_records(recs, service)
 
 
-def pick_hub(services: list[CentralService], *, uid_mid: bytes | None = None,
-             group_id: str | None = None) -> CentralService | None:
-    """Usable primary hubs with an IPv4/IPv6 address; filtered by home when asked.
-
-    A service whose profile says it is not a primary MQTT hub is never picked.
-    """
-    usable = [s for s in services if s.address and s.port
-              and (s.profile is None or s.profile.usable)]
+def rank_hubs(
+    services: list[CentralService],
+    *,
+    uid_mid: bytes | None = None,
+    group_id: str | None = None,
+    prefer_did: str | None = None,
+) -> list[CentralService]:
+    """Return usable primary MQTT hubs sorted descending by preference/priority."""
+    usable = [
+        s for s in services
+        if s.address and s.port and (s.profile is None or s.profile.usable)
+    ]
     live = [s for s in usable if s.ttl > 0]
     if live:
         usable = live
@@ -268,13 +272,32 @@ def pick_hub(services: list[CentralService], *, uid_mid: bytes | None = None,
         gid = group_id.lower()
         usable = [s for s in usable if s.profile is None or s.profile.group_id == gid]
     if not usable:
-        return None
+        return []
 
-    def rank(s: CentralService) -> tuple[int, int]:
+    def _rank(s: CentralService) -> tuple[int, int, int]:
         p = s.profile
-        return (1 if p and p.is_primary else 0, p.priority if p else -1)
+        return (
+            1 if (prefer_did and p is not None and p.did == prefer_did) else 0,
+            1 if p and p.is_primary else 0,
+            p.priority if p else -1,
+        )
 
-    return max(usable, key=rank)
+    return sorted(usable, key=_rank, reverse=True)
+
+
+def pick_hub(
+    services: list[CentralService],
+    *,
+    uid_mid: bytes | None = None,
+    group_id: str | None = None,
+    prefer_did: str | None = None,
+) -> CentralService | None:
+    """Usable primary hubs with an IPv4/IPv6 address; filtered by home when asked.
+
+    A service whose profile says it is not a primary MQTT hub is never picked.
+    """
+    ranked = rank_hubs(services, uid_mid=uid_mid, group_id=group_id, prefer_did=prefer_did)
+    return ranked[0] if ranked else None
 
 
 async def discover(browser: Browser, timeout: float = 2.0) -> list[CentralService]:

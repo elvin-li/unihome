@@ -144,6 +144,8 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 class UniHomeGatewayConnectivity(UniHomeEntity, BinarySensorEntity):
     """Diagnostic binary sensor exposing the live ``gateway_root`` local MQTT connection state."""
 
+    _unrecorded_attributes = frozenset({"host", "port", "model"})
+
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)
         from homeassistant.const import EntityCategory

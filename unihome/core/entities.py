@@ -17,7 +17,15 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from unihome.core.spec import INT_FORMATS, DeviceSpec, SpecAction, SpecEvent, SpecProperty, SpecService
+from unihome.core.spec import (
+    INT_FORMATS,
+    DeviceSpec,
+    SpecAction,
+    SpecEvent,
+    SpecProperty,
+    SpecService,
+    is_centiwatt_comment_prop,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -935,7 +943,8 @@ class _Builder:
                 if prec is not None:
                     ent.options["precision"] = prec
                 if (
-                    p.name == "electric-power"
+                    (p.name == "electric-power" or ent.device_class == "power")
+                    and (p.unit or "").lower() in ("w", "watt", "")
                     and p.format != "float"
                     and p.transform is None
                     and "value_ratio" not in ent.options
@@ -948,8 +957,9 @@ class _Builder:
                         )
                         or any(
                             tok in (p.description or "").lower()
-                            for tok in ("0.01w", "0.01 w", "100倍", "0.01倍")
+                            for tok in ("0.01w", "0.01 w", "100倍", "0.01倍", "centiwatt")
                         )
+                        or is_centiwatt_comment_prop(self.spec.urn.raw, p.siid, p.piid)
                     )
                 ):
                     ent.options["value_ratio"] = 0.01

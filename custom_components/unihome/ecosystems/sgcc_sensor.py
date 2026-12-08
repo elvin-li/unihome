@@ -31,6 +31,15 @@ class UniHomeSgccSensor(SensorEntity):
 
     _attr_has_entity_name = True
     _attr_should_poll = False
+    _unrecorded_attributes = frozenset({
+        "monthly_history",
+        "monthly_usage",
+        "monthly_cost",
+        "prices",
+        "statistic_usage_id",
+        "statistic_cost_id",
+        "synced_at",
+    })
 
     def __init__(
         self,

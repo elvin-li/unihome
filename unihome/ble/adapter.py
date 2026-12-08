@@ -45,7 +45,13 @@ from .bthome import (
 )
 from .catalog import decode_for_model
 from .mibeacon import (
-    MiBeaconError, MiBeaconObject, decrypt_payload, normalize_mac, parse_frame, parse_objects,
+    MiBeaconError,
+    MiBeaconObject,
+    decrypt_payload,
+    frame_counter,
+    normalize_mac,
+    parse_frame,
+    parse_objects,
 )
 from .objects import PROPS, decode_object, event_args
 from .sources import hub_node_id, parse_xiaomihub_datagram, parse_xiaomihub_state
@@ -145,6 +151,7 @@ class _Dev:
     key: bytes | None = field(repr=False)
     hub_did: str
     recent: deque[int]
+    auth_payloads: deque[bytes] = field(default_factory=lambda: deque(maxlen=16))
     max_cnt: int | None = None
     cnt_mask: int = 0
     last_seen: float = 0.0
@@ -209,10 +216,12 @@ class BleAdapter:
             old_hub = hub_node_id(old_dev.hub_did or old_dev.did)
             if self._by_hub_node.get(old_hub) == old_mac:
                 self._by_hub_node.pop(old_hub, None)
+        win = max(2, self.settings.dedup_window)
         dev = _Dev(
             mac=mac, did=info.did or f"ble_{mac.replace(':', '').lower()}", model=info.model,
             name=info.name, key=info.bindkey, hub_did=info.hub_did,
-            recent=deque(maxlen=max(2, self.settings.dedup_window)),
+            recent=deque(maxlen=win),
+            auth_payloads=deque(maxlen=win),
         )
         self._devs[mac] = dev
         self._by_did.add(dev.did)
@@ -352,6 +361,7 @@ class BleAdapter:
         if not reset_ok:
             return False
         dev.recent.clear()
+        dev.auth_payloads.clear()
         dev.reboot_cnt = None
         dev.reboot_hits = 0
         dev.max_cnt = cnt
@@ -387,6 +397,19 @@ class BleAdapter:
         if frame.encrypted and not dev.key:
             self.stats["no_key"] += 1
             return 0
+        now = time.monotonic()
+        pre_cnt = frame_counter(frame)
+        if frame.encrypted:
+            # Skip AES-CCM decrypt when an identical already-authenticated payload arrives from another proxy
+            # (unless the device is currently inside a battery-swap reboot recovery window).
+            if pre_cnt is not None and dev.reboot_cnt is None and frame.payload in dev.auth_payloads:
+                self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
+                self.stats["duplicate"] += 1
+                return 0
+        elif pre_cnt is not None and pre_cnt in dev.recent:
+            self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
+            self.stats["duplicate"] += 1
+            return 0
         try:
             plain, cnt = decrypt_payload(frame, dev.key or b"")
         except MiBeaconError:
@@ -400,6 +423,7 @@ class BleAdapter:
                 return 0
             self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
             dev.recent.append(cnt)
+            dev.auth_payloads.append(frame.payload)
             return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if cnt in dev.recent:
             self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=False, table=dev.proxy_obs)
@@ -409,6 +433,8 @@ class BleAdapter:
         n = self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if n > 0:
             dev.recent.append(cnt)
+            if frame.encrypted:
+                dev.auth_payloads.append(frame.payload)
         return n
 
     def _decode(self, dev: _Dev, eid: int, data: bytes, pdid: int | None) -> list[Any]:
@@ -435,6 +461,20 @@ class BleAdapter:
                     siid, eiid = r.spec_id
                     self.bus.publish(busmod.EVENT, Event(dev.did, siid, eiid,
                                                          event_args(r.value, r.key), source=source))
+                    if r.key == "lock" and isinstance(r.value, dict):
+                        for pkey, vkey in (
+                            ("lock_action", "action"),
+                            ("lock_method", "method"),
+                            ("lock_key_id", "key_id"),
+                        ):
+                            val = r.value.get(vkey)
+                            if val is not None:
+                                ps, pp = PROPS[pkey]
+                                self.bus.publish(
+                                    busmod.PROP,
+                                    PropValue(PropKey(dev.did, ps, pp), val, source=source),
+                                )
+                                n += 1
                 n += 1
         if n and self.settings.publish_rssi and rssi is not None:
             siid, piid = PROPS["rssi"]

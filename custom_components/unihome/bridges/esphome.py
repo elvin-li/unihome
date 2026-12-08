@@ -398,6 +398,8 @@ class _UniHomeEspEntity(Entity):
 class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
     """Bridged ESPHome numeric or text sensor."""
 
+    _unrecorded_attributes = frozenset({"full_value"})
+
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
         is_text = esp_kind == "text_sensor"

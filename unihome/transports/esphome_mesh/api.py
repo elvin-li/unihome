@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from unihome.ble.ad import Advertisement, mac_from_int, parse_ad_structures
+from unihome.ble.ad import Advertisement, has_relevant_ble_ad, mac_from_int, parse_ad_structures
 from unihome.net.engine import configure_tcp_socket, finish_cleanup
 
 _LOG = logging.getLogger(__name__)
@@ -531,6 +531,7 @@ class EspHomeProxyClient:
         on_gatt_notify: Callable[[str, int, int, bytes], None] | None = None,
         on_disconnect: Callable[[str, str], None] | None = None,
         on_scanner_state: Callable[[str, int, int, int], None] | None = None,
+        tracked_addrs: set[int] | frozenset[int] | Callable[[], set[int] | frozenset[int]] | None = None,
     ) -> None:
         self.host = host.strip()
         self.port = int(port)
@@ -541,6 +542,7 @@ class EspHomeProxyClient:
         self._on_gatt_notify = on_gatt_notify
         self._on_disconnect = on_disconnect
         self._on_scanner_state = on_scanner_state
+        self._tracked_addrs = tracked_addrs
 
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -1177,8 +1179,19 @@ class EspHomeProxyClient:
             with contextlib.suppress(Exception):
                 cb([adv])
 
+    def set_tracked_addrs(
+        self,
+        tracked_addrs: set[int] | frozenset[int] | Callable[[], set[int] | frozenset[int]] | None,
+    ) -> None:
+        self._tracked_addrs = tracked_addrs
+
+    def _current_tracked_addrs(self) -> set[int] | frozenset[int] | None:
+        t = self._tracked_addrs
+        return t() if callable(t) else t
+
     def _dispatch_raw_adv_resp(self, payload: bytes | memoryview) -> None:
         now = time.monotonic()
+        tracked = self._current_tracked_addrs()
         mv = payload if isinstance(payload, memoryview) else memoryview(payload)
         pos, n = 0, len(mv)
         while pos < n:
@@ -1241,6 +1254,10 @@ class EspHomeProxyClient:
                         else:
                             break
                     if addr and not (addr >> 48):
+                        is_tracked = tracked is not None and addr in tracked
+                        if not is_tracked and (data_mv is None or not has_relevant_ble_ad(data_mv)):
+                            pos += length
+                            continue
                         raw_bytes = bytes(data_mv) if data_mv is not None else b""
                         adv = parse_ad_structures(
                             mac_from_int(addr),
@@ -1285,9 +1302,12 @@ class EspHomeProxyClient:
             for fnum, wtype, val in pb_iter_views(payload):
                 if fnum == 1 and wtype == 2:
                     sname = bytes(val).decode("utf-8", "replace")  # type: ignore[arg-type]
-                elif fnum == 2 and wtype == 5:
-                    skey = _U32_LE.unpack_from(val, 0)[0]  # type: ignore[arg-type]
-            if sname:
+                elif fnum == 2:
+                    if wtype == 5:
+                        skey = _U32_LE.unpack_from(val, 0)[0]  # type: ignore[arg-type]
+                    elif wtype == 0:
+                        skey = int(val)  # type: ignore[arg-type]
+            if sname and (sname == "send_mesh_pdu" or sname in self.services or len(self.services) < 32):
                 self.services[sname] = EspHomeServiceDef(name=sname, key=skey)
             return
         if msg_type == MSG_LIST_ENTITIES_DONE:

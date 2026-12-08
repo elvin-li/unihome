@@ -111,32 +111,40 @@ def pack_frame(mid: int, payload: str, *, sender: str | None = SENDER,
     return bytes(out)
 
 
-def unpack_frame(raw: bytes) -> Frame | None:
+_MAX_FRAME_BYTES = 2 * 1024 * 1024
+_MAX_RET_TOPIC_LEN = 512
+
+
+def unpack_frame(raw: bytes | bytearray | memoryview) -> Frame | None:
     """Decode a MIPS frame; None when the bytes are malformed or non-UTF-8."""
+    if not raw or len(raw) > _MAX_FRAME_BYTES:
+        return None
     fr = Frame()
     off, seen = 0, False
     rlen = len(raw)
-    mv = memoryview(raw)
+    mv = raw if isinstance(raw, memoryview) else memoryview(raw)
     try:
         while off < rlen:
             if off + 5 > rlen:
                 return None
-            ln, rtype = _HDR_STR.unpack_from(raw, off)
+            ln, rtype = _HDR_STR.unpack_from(mv, off)
             off += 5
             if off + ln > rlen:
                 return None
             if rtype == F_ID:
                 fr.mid = (
-                    _U32_LE.unpack_from(raw, off)[0]
+                    _U32_LE.unpack_from(mv, off)[0]
                     if ln == 4
                     else int.from_bytes(mv[off:off + ln], "little")
                 )
             elif rtype in (F_RET_TOPIC, F_PAYLOAD, F_FROM):
                 end = off + ln
-                if end > off and raw[end - 1] == 0:
+                if end > off and mv[end - 1] == 0:
                     end -= 1
-                    while end > off and raw[end - 1] == 0:
+                    while end > off and mv[end - 1] == 0:
                         end -= 1
+                if rtype == F_RET_TOPIC and end - off > _MAX_RET_TOPIC_LEN:
+                    return None
                 try:
                     text = _utf8_decode(mv[off:end], "strict", True)[0]
                 except UnicodeDecodeError:
@@ -144,6 +152,8 @@ def unpack_frame(raw: bytes) -> Frame | None:
                 if rtype == F_PAYLOAD:
                     fr.payload = text
                 elif rtype == F_RET_TOPIC:
+                    if len(text) > _MAX_RET_TOPIC_LEN:
+                        return None
                     fr.ret_topic = text
                 else:
                     fr.sender = text

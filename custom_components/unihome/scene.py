@@ -15,6 +15,7 @@ class UniHomeScene(Scene):
     """One manual Mi Home cloud scene synced from the user's Xiaomi account."""
 
     _attr_should_poll = False
+    _unrecorded_attributes = frozenset({"scene_id", "home_id"})
 
     def __init__(self, rt: Any, scene: Mapping[str, Any]) -> None:
         self.rt = rt

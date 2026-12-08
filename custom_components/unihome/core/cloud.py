@@ -627,18 +627,16 @@ class CloudAccountManager:
             urn_s = str(row.get("urn") or "")
             model_s = str(row.get("model") or "")
             ip_val = row.get("ip") or None
-            protocol = str(row.get("protocol") or "")
-            if not protocol:
-                raw_extra = row.get("extra")
-                pid = raw_extra.get("pid") if isinstance(raw_extra, Mapping) else None
-                protocol = infer_device_protocol(
-                    did=did_s,
-                    urn=urn_s,
-                    model=model_s,
-                    explicit=protocol,
-                    ip=ip_val,
-                    pid=pid,
-                )
+            raw_extra = row.get("extra")
+            pid = raw_extra.get("pid") if isinstance(raw_extra, Mapping) else row.get("pid")
+            protocol = infer_device_protocol(
+                did=did_s,
+                urn=urn_s,
+                model=model_s,
+                explicit=str(row.get("protocol") or ""),
+                ip=ip_val,
+                pid=pid,
+            )
             out.append(DeviceInfo(
                 did=did_s, model=model_s, name=str(row.get("name") or ""),
                 urn=urn_s, token=row.get("token") or None, ip=ip_val,
@@ -833,41 +831,271 @@ class CloudAccountManager:
         """Sync BLE Mesh control keys from Xiaomi Cloud ``/v2/blemesh/*`` when available."""
         if self.api is None:
             return {"ok": False, "reason": "not_logged_in", "count": 0, "dids": []}
-        if dids is not None:
-            target_dids = [str(d).strip() for d in dids if str(d).strip()]
-        else:
-            target_dids = [
-                str(r["did"])
-                for r in (self.data.get("devices") or ())
-                if isinstance(r, Mapping)
-                and r.get("did")
-                and str(r.get("protocol") or "").lower() in ("mesh", "ble_mesh")
-            ]
+        from unihome.transports.cloud.api import infer_device_protocol
 
-        raw_body: Any = None
+        dev_by_did: dict[str, Mapping[str, Any]] = {
+            str(r["did"]): r
+            for r in (self.data.get("devices") or ())
+            if isinstance(r, Mapping) and r.get("did")
+        }
+
+        def _row_is_mesh(r: Mapping[str, Any]) -> bool:
+            raw_extra = r.get("extra")
+            pid = raw_extra.get("pid") if isinstance(raw_extra, Mapping) else r.get("pid")
+            proto = infer_device_protocol(
+                did=str(r["did"]),
+                urn=str(r.get("urn") or ""),
+                model=str(r.get("model") or ""),
+                explicit=str(r.get("protocol") or ""),
+                ip=r.get("ip") or None,
+                pid=pid,
+            )
+            return proto in ("mesh", "ble_mesh")
+
+        if dids is not None:
+            target_dids = [
+                d
+                for d in (str(x).strip() for x in dids)
+                if d and (d not in dev_by_did or _row_is_mesh(dev_by_did[d]))
+            ]
+        else:
+            target_dids = [did for did, r in dev_by_did.items() if _row_is_mesh(r)]
+
+        if not target_dids and (dids is not None or dev_by_did):
+            return {"ok": True, "count": 0, "dids": []}
+
+        parsed: dict[str, dict[str, Any]] = {}
         try:
-            custom_fn = getattr(self.api, "ble_mesh_keys", None)
-            if callable(custom_fn):
-                raw_body = await custom_fn(target_dids)
-            elif callable(getattr(self.api, "_call", None)):
-                payload: dict[str, Any] = {"dids": target_dids} if target_dids else {}
-                raw_body = await self.api._call("/v2/blemesh/get_dev_mesh_ctl_info", payload)
-            else:
-                return {"ok": False, "reason": "unsupported_api", "count": 0, "dids": []}
+            ctl_info_fn = getattr(self.api, "blemesh_ctl_info", None)
+            query_dev_fn = getattr(self.api, "blemesh_query_dev", None)
+            if callable(ctl_info_fn) and callable(query_dev_fn):
+                parsed = await self._sync_ble_mesh_keys_v2(
+                    target_dids,
+                    dev_by_did,
+                    ctl_info_fn=ctl_info_fn,
+                    query_dev_fn=query_dev_fn,
+                )
+
+            if not parsed:
+                raw_body: Any = None
+                custom_fn = getattr(self.api, "ble_mesh_keys", None)
+                if callable(custom_fn):
+                    raw_body = await custom_fn(target_dids)
+                elif callable(getattr(self.api, "_call", None)):
+                    payload: dict[str, Any] = {"dids": target_dids} if target_dids else {}
+                    raw_body = await self.api._call("/v2/blemesh/get_dev_mesh_ctl_info", payload)
+                elif not (callable(ctl_info_fn) and callable(query_dev_fn)):
+                    return {"ok": False, "reason": "unsupported_api", "count": 0, "dids": []}
+                if raw_body is not None:
+                    parsed = _parse_ble_mesh_keys(raw_body)
         except Exception as exc:
             if is_auth_error(exc):
                 self.report_auth_error(exc)
             _LOG.debug("cloud blemesh key sync skipped: %s", type(exc).__name__)
             return {"ok": False, "reason": type(exc).__name__, "count": 0, "dids": []}
 
-        parsed = _parse_ble_mesh_keys(raw_body)
         if parsed:
+            bindkeys = self.data.setdefault("bindkeys", {})
+            if isinstance(bindkeys, dict):
+                for did, rec in parsed.items():
+                    bk = rec.get("beaconkey")
+                    if isinstance(bk, str) and bk:
+                        bindkeys[did] = bk
             existing = self.ble_mesh_keys()
             existing.update(parsed)
             self.data["ble_mesh_keys"] = existing
             await self._snap_store.async_save(self.data)
             self._refresh_keys()
         return {"ok": True, "count": len(parsed), "dids": sorted(parsed)}
+
+    async def _sync_ble_mesh_keys_v2(
+        self,
+        target_dids: list[str],
+        dev_by_did: Mapping[str, Mapping[str, Any]],
+        *,
+        ctl_info_fn: Callable[..., Awaitable[Any]],
+        query_dev_fn: Callable[..., Awaitable[Any]],
+    ) -> dict[str, dict[str, Any]]:
+        """Resolve family keys, per-device mesh keys, and model element counts via ``/v2/blemesh/*``."""
+        from collections import Counter
+
+        ctl_raw: Any = None
+        try:
+            ctl_raw = await ctl_info_fn()
+        except Exception as exc:
+            if is_auth_error(exc):
+                raise
+            _LOG.debug("blemesh_ctl_info failed: %s", type(exc).__name__)
+
+        ctl_map = _unwrap_mesh_mapping(ctl_raw)
+        family_net_key = _first_non_empty(ctl_map, "primary_netkey", "net_key", "netkey")
+        family_app_key = _first_non_empty(ctl_map, "ctl_appkey", "app_key", "appkey")
+        family_iv_index = _mesh_int(ctl_map.get("iv_index"))
+        ctl_net_id = _mesh_int(_first_non_empty(ctl_map, "netkey_id", "net_id", "net_index"))
+        if ctl_net_id is None and family_net_key:
+            ctl_net_id = 0
+        ctl_app_id = _mesh_int(_first_non_empty(ctl_map, "appkey_id", "app_id", "app_index"))
+        if ctl_app_id is None and family_app_key:
+            ctl_app_id = 0
+
+        sem = asyncio.Semaphore(4)
+
+        async def _fetch_dev(did: str) -> tuple[str, Mapping[str, Any] | None]:
+            async with sem:
+                try:
+                    res = await query_dev_fn(did)
+                except Exception as exc:
+                    if is_auth_error(exc):
+                        raise
+                    _LOG.debug("blemesh_query_dev failed for %s: %s", did, type(exc).__name__)
+                    return did, None
+                return did, _extract_dev_row(res, did)
+
+        dev_results = await asyncio.gather(*(_fetch_dev(d) for d in target_dids))
+        dev_rows: dict[str, Mapping[str, Any]] = {
+            did: row for did, row in dev_results if isinstance(row, Mapping)
+        }
+
+        if not dev_rows and not family_net_key and not family_app_key:
+            return {}
+
+        # Vote (net_id, app_id) across owned devices (falling back to all devices if none distinguished).
+        owned_rows = [
+            (did, row)
+            for did, row in dev_rows.items()
+            if not (dev_by_did.get(did) or {}).get("owner") and not (dev_by_did.get(did) or {}).get("is_share")
+        ] or list(dev_rows.items())
+        votes: Counter[tuple[int | None, int | None]] = Counter()
+        for _did, row in owned_rows:
+            for pair in _extract_net_app_ids(row):
+                votes[pair] += 1
+        voted_net_id: int | None = None
+        voted_app_id: int | None = None
+        if votes:
+            voted_net_id, voted_app_id = votes.most_common(1)[0][0]
+
+        netkey_get_fn = getattr(self.api, "blemesh_ctl_netkey_get", None)
+        if callable(netkey_get_fn) and (
+            not family_net_key or (voted_net_id is not None and voted_net_id != ctl_net_id)
+        ):
+            try:
+                nk_res = await netkey_get_fn()
+            except Exception as exc:
+                if is_auth_error(exc):
+                    raise
+                _LOG.debug("blemesh_ctl_netkey_get failed: %s", type(exc).__name__)
+            else:
+                entries = _extract_key_entries(nk_res, "netkey_list", "list", "keys", "ctl_netkey")
+                chosen = _pick_key_entry(entries, voted_net_id, ("netkey_id", "net_id", "id", "index"))
+                if chosen is not None:
+                    nk = _first_non_empty(chosen, "net_key", "primary_netkey", "netkey", "key")
+                    if nk:
+                        family_net_key = nk
+                    if family_iv_index is None:
+                        family_iv_index = _mesh_int(chosen.get("iv_index"))
+
+        appkey_get_fn = getattr(self.api, "blemesh_ctl_appkey_get", None)
+        if callable(appkey_get_fn) and (
+            not family_app_key or (voted_app_id is not None and voted_app_id != ctl_app_id)
+        ):
+            try:
+                ak_res = await appkey_get_fn()
+            except Exception as exc:
+                if is_auth_error(exc):
+                    raise
+                _LOG.debug("blemesh_ctl_appkey_get failed: %s", type(exc).__name__)
+            else:
+                entries = _extract_key_entries(ak_res, "appkey_list", "list", "keys", "ctl_appkey")
+                chosen = _pick_key_entry(entries, voted_app_id, ("appkey_id", "app_id", "id", "index"))
+                if chosen is not None:
+                    ak = _first_non_empty(chosen, "app_key", "ctl_appkey", "appkey", "key")
+                    if ak:
+                        family_app_key = ak
+
+        ele_by_pdid: dict[int, int] = {}
+        query_model_fn = getattr(self.api, "blemesh_query_model", None)
+        pdids = sorted({
+            p
+            for row in dev_rows.values()
+            if (p := _mesh_int(row.get("pdid"))) is not None and p > 0
+        })
+        if callable(query_model_fn) and pdids:
+            async def _fetch_model(pdid: int) -> tuple[int, int | None]:
+                async with sem:
+                    try:
+                        m_res = await query_model_fn(pdid)
+                    except Exception as exc:
+                        if is_auth_error(exc):
+                            raise
+                        _LOG.debug("blemesh_query_model(%s) failed: %s", pdid, type(exc).__name__)
+                        return pdid, None
+                    return pdid, _extract_ele_num(m_res)
+
+            for pdid, ele_num in await asyncio.gather(*(_fetch_model(p) for p in pdids)):
+                if ele_num is not None:
+                    ele_by_pdid[pdid] = ele_num
+
+        parsed: dict[str, dict[str, Any]] = {}
+        for did in target_dids:
+            row = dev_rows.get(did)
+            if row is None and not (family_net_key or family_app_key):
+                continue
+            rec: dict[str, Any] = {}
+            net_key = _first_non_empty(row, "net_key", "primary_netkey", "netkey") if row else None
+            net_key = net_key or family_net_key
+            app_key = _first_non_empty(row, "app_key", "ctl_appkey", "appkey") if row else None
+            app_key = app_key or family_app_key
+            iv_index = _mesh_int(row.get("iv_index")) if row else None
+            if iv_index is None:
+                iv_index = family_iv_index
+            if net_key:
+                rec["net_key"] = net_key
+                nid = _mesh_network_id(net_key)
+                if nid:
+                    rec["network_id"] = nid
+            if app_key:
+                rec["app_key"] = app_key
+            if iv_index is not None:
+                rec["iv_index"] = iv_index
+            if row is not None:
+                dev_key = _first_non_empty(row, "dev_key", "device_key")
+                if dev_key:
+                    rec["dev_key"] = dev_key
+                bk = _first_non_empty(row, "beaconkey")
+                if bk:
+                    rec["beaconkey"] = bk
+                raw_addr = _first_non_empty(
+                    row,
+                    "pri_address",
+                    "unicast_address",
+                    "uni_address",
+                    "unicast_addr",
+                    "mesh_addr",
+                    "address",
+                    "addr",
+                )
+                addr_val = _mesh_unicast_addr(raw_addr)
+                if addr_val is not None:
+                    rec["unicast_addr"] = addr_val
+                    rec["pri_address"] = addr_val
+                if row.get("mesh_addr") not in (None, ""):
+                    rec["mesh_addr"] = row["mesh_addr"]
+                pdid = _mesh_int(row.get("pdid"))
+                if pdid is not None and pdid > 0:
+                    rec["pdid"] = pdid
+                    ele_num = _mesh_int(_first_non_empty(row, "ele_num", "element_num")) or ele_by_pdid.get(pdid)
+                    if ele_num is not None and ele_num > 0:
+                        rec["ele_num"] = ele_num
+                else:
+                    ele_num = _mesh_int(_first_non_empty(row, "ele_num", "element_num"))
+                    if ele_num is not None and ele_num > 0:
+                        rec["ele_num"] = ele_num
+                mac = _first_non_empty(row, "mac")
+                if mac:
+                    rec["mac"] = str(mac)
+            if rec:
+                parsed[did] = rec
+        return parsed
 
     def scenes(self) -> list[dict[str, str]]:
         """Manual Mi Home scenes stored from the last account sync."""
@@ -975,6 +1203,11 @@ class CloudAccountManager:
         old_bindkeys = old_data.get("bindkeys")
         if isinstance(old_bindkeys, Mapping) and old_bindkeys:
             merged["bindkeys"] = {**dict(old_bindkeys), **dict(merged.get("bindkeys") or {})}
+        old_mesh_keys = old_data.get("ble_mesh_keys")
+        if not merged.get("ble_mesh_keys") and isinstance(old_mesh_keys, Mapping) and old_mesh_keys:
+            merged["ble_mesh_keys"] = {
+                str(k): dict(v) for k, v in old_mesh_keys.items() if isinstance(v, Mapping)
+            }
         if not merged.get("scenes") and isinstance(old_data.get("scenes"), list) and old_data["scenes"]:
             merged["scenes"] = list(old_data["scenes"])
         old_devs = {
@@ -1278,13 +1511,176 @@ class CloudAccountManager:
         await _close_obj(self.api)
 
 
+def _first_non_empty(row: Mapping[str, Any], *keys: str) -> Any:
+    for k in keys:
+        v = row.get(k)
+        if v not in (None, ""):
+            return v
+    return None
+
+
+def _mesh_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            return int(s, 16) if s.lower().startswith("0x") else int(s)
+        except ValueError:
+            return None
+    return None
+
+
+def _mesh_unicast_addr(raw: Any) -> Any:
+    if raw in (None, "") or isinstance(raw, bool):
+        return None
+    from unihome.ble.mesh import parse_mesh_address
+
+    parsed = parse_mesh_address(raw)
+    return parsed if parsed > 0 else raw
+
+
+def _mesh_network_id(net_key: Any) -> str | None:
+    if not isinstance(net_key, str):
+        return None
+    s = net_key.strip()
+    if not s:
+        return None
+    try:
+        raw = bytes.fromhex(s)
+    except ValueError:
+        return None
+    if len(raw) != 16:
+        return None
+    from unihome.ble.mesh import k3
+
+    return k3(raw).hex()
+
+
+def _unwrap_mesh_mapping(res: Any) -> Mapping[str, Any]:
+    if isinstance(res, Mapping):
+        inner = res.get("ctl_info")
+        if isinstance(inner, Mapping):
+            return inner
+        if isinstance(inner, list) and inner and isinstance(inner[0], Mapping):
+            return inner[0]
+        return res
+    if isinstance(res, list) and res and isinstance(res[0], Mapping):
+        return res[0]
+    return {}
+
+
+def _extract_dev_row(res: Any, did: str) -> Mapping[str, Any] | None:
+    if isinstance(res, Mapping):
+        for list_key in ("list", "devs", "devices"):
+            cand = res.get(list_key)
+            if isinstance(cand, list):
+                return _extract_dev_row(cand, did)
+        dev_info = res.get("dev_info")
+        if isinstance(dev_info, Mapping):
+            return dev_info
+        return res
+    if isinstance(res, list):
+        rows = [r for r in res if isinstance(r, Mapping)]
+        for r in rows:
+            if str(r.get("did") or r.get("dev_id") or "") == did:
+                return r
+        return rows[0] if rows else None
+    return None
+
+
+def _extract_net_app_ids(row: Mapping[str, Any]) -> list[tuple[int | None, int | None]]:
+    net_id = _mesh_int(_first_non_empty(row, "netkey_id", "net_id", "net_index"))
+    app_id = _mesh_int(_first_non_empty(row, "appkey_id", "app_id", "app_index"))
+    pairs: list[tuple[int | None, int | None]] = []
+    app_list = row.get("appkey_id_list")
+    if isinstance(app_list, list):
+        for item in app_list:
+            if isinstance(item, Mapping):
+                a = _mesh_int(_first_non_empty(item, "appkey_id", "app_id", "id", "index"))
+                n = _mesh_int(_first_non_empty(item, "netkey_id", "net_id", "net_index"))
+                pairs.append((n if n is not None else net_id, a if a is not None else app_id))
+            else:
+                a = _mesh_int(item)
+                if a is not None:
+                    pairs.append((net_id, a))
+    if not pairs and (net_id is not None or app_id is not None):
+        pairs.append((net_id, app_id))
+    return pairs
+
+
+def _extract_key_entries(res: Any, *list_keys: str) -> list[Mapping[str, Any]]:
+    if isinstance(res, list):
+        return [r for r in res if isinstance(r, Mapping)]
+    if isinstance(res, Mapping):
+        for lk in list_keys:
+            cand = res.get(lk)
+            if isinstance(cand, list):
+                return [r for r in cand if isinstance(r, Mapping)]
+        return [res]
+    return []
+
+
+def _pick_key_entry(
+    entries: list[Mapping[str, Any]],
+    wanted_id: int | None,
+    id_fields: tuple[str, ...],
+) -> Mapping[str, Any] | None:
+    if not entries:
+        return None
+    if wanted_id is not None:
+        for entry in entries:
+            for fld in id_fields:
+                if _mesh_int(entry.get(fld)) == wanted_id:
+                    return entry
+    return entries[0]
+
+
+def _extract_ele_num(res: Any) -> int | None:
+    row: Mapping[str, Any] | None = None
+    if isinstance(res, Mapping):
+        for list_key in ("list", "models", "info"):
+            cand = res.get(list_key)
+            if isinstance(cand, list) and cand and isinstance(cand[0], Mapping):
+                row = cand[0]
+                break
+            if isinstance(cand, Mapping):
+                row = cand
+                break
+        if row is None:
+            row = res
+    elif isinstance(res, list) and res and isinstance(res[0], Mapping):
+        row = res[0]
+    if row is None:
+        return None
+    n = _mesh_int(_first_non_empty(row, "ele_num", "element_num"))
+    if n is not None and n > 0:
+        return n
+    elems = row.get("elements")
+    if isinstance(elems, int) and not isinstance(elems, bool) and elems > 0:
+        return elems
+    if isinstance(elems, list) and len(elems) > 0:
+        return len(elems)
+    return None
+
+
 def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
     """Extract secret-free-indexed BLE Mesh key records from a ``/v2/blemesh/*`` payload."""
     res = body.get("result") if isinstance(body, Mapping) and "result" in body else body
     rows: list[Mapping[str, Any]] = []
+    top_net_key: Any = None
+    top_app_key: Any = None
+    top_iv_index: Any = None
     if isinstance(res, list):
         rows = [r for r in res if isinstance(r, Mapping)]
     elif isinstance(res, Mapping):
+        top_net_key = _first_non_empty(res, "net_key", "primary_netkey", "netkey")
+        top_app_key = _first_non_empty(res, "app_key", "ctl_appkey", "appkey")
+        top_iv_index = res.get("iv_index")
         for list_key in ("ctl_info", "list", "devices", "mesh_keys", "keys"):
             cand = res.get(list_key)
             if isinstance(cand, list):
@@ -1299,10 +1695,44 @@ def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
         if not did:
             continue
         rec: dict[str, Any] = {}
-        for fld in ("net_key", "app_key", "dev_key", "beaconkey", "iv_index", "unicast_addr", "mesh_addr"):
-            val = row.get(fld)
-            if val not in (None, ""):
-                rec[fld] = val
+        net_key = _first_non_empty(row, "net_key", "primary_netkey", "netkey") or top_net_key
+        if net_key not in (None, ""):
+            rec["net_key"] = net_key
+            nid = _mesh_network_id(net_key)
+            if nid:
+                rec["network_id"] = nid
+        app_key = _first_non_empty(row, "app_key", "ctl_appkey", "appkey") or top_app_key
+        if app_key not in (None, ""):
+            rec["app_key"] = app_key
+        dev_key = _first_non_empty(row, "dev_key", "device_key")
+        if dev_key not in (None, ""):
+            rec["dev_key"] = dev_key
+        beaconkey = row.get("beaconkey")
+        if beaconkey not in (None, ""):
+            rec["beaconkey"] = beaconkey
+        iv_index = row.get("iv_index")
+        if iv_index in (None, ""):
+            iv_index = top_iv_index
+        if iv_index not in (None, ""):
+            rec["iv_index"] = iv_index
+        raw_addr = _first_non_empty(
+            row,
+            "unicast_addr",
+            "pri_address",
+            "unicast_address",
+            "uni_address",
+            "address",
+            "addr",
+        )
+        if raw_addr not in (None, ""):
+            addr_val = _mesh_unicast_addr(raw_addr)
+            rec["unicast_addr"] = addr_val
+            rec["pri_address"] = addr_val
+        if row.get("mesh_addr") not in (None, ""):
+            rec["mesh_addr"] = row["mesh_addr"]
+        for fld in ("pdid", "mac", "ele_num"):
+            if row.get(fld) not in (None, ""):
+                rec[fld] = row[fld]
         if rec:
             parsed[did] = rec
     return parsed

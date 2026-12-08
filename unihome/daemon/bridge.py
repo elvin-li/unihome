@@ -667,7 +667,7 @@ class MqttBridge:
         "_did_state_keys", "_did_cmd_topics", "_synced_sig",
         "_prop_cache", "_avail_src", "_last", "_disc", "_unsubs", "_sync_task",
         "_sync_lock", "_bg", "_cmd_queues", "_cmd_workers", "_sem", "_started",
-        "_pending", "_flusher", "_state_lock",
+        "_pending", "_flusher", "_state_lock", "_drop_warn_at",
     )
 
     def __init__(self, cfg: Config, bus: EventBus, hub: HubLike, mqtt: MqttClient | None = None,
@@ -705,6 +705,7 @@ class MqttBridge:
         self._pending: dict[str, str] = {}
         self._flusher: asyncio.Task | None = None
         self._state_lock = asyncio.Lock()   # state publishes reach the broker in record order
+        self._drop_warn_at: dict[str, float] = {}
 
     # ---- lifecycle --------------------------------------------------------
     def bind(self, mqtt: MqttClient) -> None:
@@ -750,6 +751,7 @@ class MqttBridge:
         self._bg.clear()
         self._cmd_workers.clear()
         self._cmd_queues.clear()
+        self._drop_warn_at.clear()
         self._pending.clear()
         # a clean DISCONNECT suppresses the will, so say goodbye ourselves
         if self.mqtt is not None:
@@ -1568,6 +1570,16 @@ class MqttBridge:
             with contextlib.suppress(asyncio.QueueEmpty):
                 q.get_nowait()
             self.metrics.inc("unihome_commands_total", {"result": "dropped"})
+            now = time.monotonic()
+            if now - self._drop_warn_at.get(route.did, -1e9) >= 30.0:
+                if len(self._drop_warn_at) >= 1024:
+                    self._drop_warn_at.clear()
+                self._drop_warn_at[route.did] = now
+                _LOG.warning(
+                    "device %s command queue full (%d); dropped oldest command",
+                    route.did,
+                    self._MAX_QUEUED,
+                )
         q.put_nowait((msg.topic, route, msg.text))
         w = self._cmd_workers.get(route.did)
         if w is None or w.done():

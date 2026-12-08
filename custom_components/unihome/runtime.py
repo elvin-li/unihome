@@ -1393,6 +1393,11 @@ class UniHomeRuntime:
         old_rules = get_user_customizes() or {}
         affected_models = {str(k).partition(":")[0] for k in old_rules} | {str(k).partition(":")[0] for k in rules}
         set_user_customizes(rules)
+        for tr in getattr(getattr(self, "stack", None), "transports", None) or ():
+            refresh_hints = getattr(tr, "async_refresh_model_hints", None)
+            if callable(refresh_hints):
+                with contextlib.suppress(Exception):
+                    await refresh_hints()
         mgr = getattr(self, "manager", None)
         trim_mgr = getattr(mgr, "trim_caches", None)
         if callable(trim_mgr):

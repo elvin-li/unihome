@@ -241,8 +241,28 @@ _MODEL_CLASSES: dict[str, str] = {
     "gateway.mgl001": "multimode_gw2",    # Multimode Gateway 2 EU
     "gateway.aqcn02": "aqara_hub",        # Aqara Hub E1 etc.
     "gateway.aqcn03": "aqara_hub",
+    "gateway.sacn01": "aqara_hub",
+    "gateway.acn004": "aqara_hub",
+    "gateway.agl002": "aqara_hub",
+    "gateway.acn011": "aqara_hub",
+    "gateway.agl010": "aqara_hub",
+    "gateway.acn008": "aqara_hub",
+    "gateway.agl011": "aqara_hub",
+    "sacn01": "aqara_hub",
+    "acn004": "aqara_hub",
+    "agl002": "aqara_hub",
+    "acn011": "aqara_hub",
+    "agl010": "aqara_hub",
+    "acn008": "aqara_hub",
+    "agl011": "aqara_hub",
     "aqara.hub": "aqara_hub",
     "lumi.gateway": "aqara_hub",          # generic lumi gateway fallback
+    "lumi.camera.gwag03": "aqara_hub",
+    "lumi.camera.agl001": "aqara_hub",
+    "lumi.camera.gwagl02": "aqara_hub",
+    "lumi.camera.gwpagl01": "aqara_hub",
+    "lumi.camera.": "aqara_hub",
+    "lumi.aircondition.acn05": "aqara_hub",
     "rd08": "router_rd08",                # Xiaomi router (central hub role)
     "xiaomi.router": "router_rd08",
 }

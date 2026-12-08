@@ -5,11 +5,12 @@ import asyncio
 import contextlib
 import struct
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from unihome.ble import mesh as meshmod
 from unihome.ble.adapter import BleAdapter, MeshNode
+from unihome.ble.mibeacon import normalize_mac
 from unihome.core.bus import AVAILABILITY, DEVICES, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import (
     ActionCall,
@@ -120,6 +121,32 @@ def _encode_get_access(dev: MeshDeviceSpec, siid: int, piid: int) -> tuple[int, 
     return dst, meshmod.encode_miot_get(siid, piid)
 
 
+def _parse_key16(val: Any) -> bytes | None:
+    if isinstance(val, (bytes, bytearray)):
+        b = bytes(val)
+        return b if len(b) == 16 else None
+    if isinstance(val, str):
+        s = val.strip()
+        if len(s) == 32:
+            with contextlib.suppress(ValueError):
+                b = bytes.fromhex(s)
+                return b if len(b) == 16 else None
+    return None
+
+
+def _infer_mesh_category(model: str, current: str = "") -> str:
+    m = model.lower()
+    if any(tok in m for tok in ("light", "bulb", "lamp", "ceiling")):
+        return "light"
+    if any(tok in m for tok in ("curtain", "cover", "blind")):
+        return "curtain"
+    if any(tok in m for tok in ("aircondition", "thermostat", "heater", "climate")):
+        return "climate"
+    if "plug" in m or "outlet" in m:
+        return "plug"
+    return current or "switch"
+
+
 class EspHomeMeshTransport(Transport):
     """BLE Mesh 2.0 / 1.0 transport backed by ESPHome Bluetooth proxies."""
 
@@ -136,15 +163,14 @@ class EspHomeMeshTransport(Transport):
         external_gatt_active: Callable[[], bool] | None = None,
         ack_timeout_s: float = DEFAULT_ACK_TIMEOUT_S,
         client_factory: Callable[[ProxyConfig], Any] | None = None,
+        key_provider: Any | None = None,
     ) -> None:
         super().__init__(bus)
         self.state = state
         self.adapter = adapter or BleAdapter(bus)
         self.ack_timeout_s = max(0.05, float(ack_timeout_s))
+        self._key_provider = key_provider
         self.decoder: meshmod.MeshDecoder | None = None
-        if self.state.keys_ready:
-            self.state.ensure_rpl_isolation()
-            self.decoder = self._build_decoder()
         self.correlator = meshmod.TxCorrelator()
         self.pool = EspHomeProxyPool(
             self.adapter,
@@ -158,6 +184,10 @@ class EspHomeMeshTransport(Transport):
             on_gatt_disconnected=self._on_gatt_disconnected,
         )
         self.mesh_pool = self.pool
+        if self.state.keys_ready:
+            self.state.ensure_rpl_isolation()
+            self.decoder = self._build_decoder()
+            self.pool.decoder = self.decoder
         if self.state.proxy_health_seeds:
             self.pool.import_health_seeds(self.state.proxy_health_seeds)
         if proxies:
@@ -181,6 +211,7 @@ class EspHomeMeshTransport(Transport):
             own_address=self.state.unicast_address,
             controller_addr=self.state.unicast_address,
             next_seq=self.state.next_seq,
+            ack_indications=lambda: not self.pool.external_gatt_active(),
         )
 
     def _sync_mesh_to_adapter(self) -> None:
@@ -255,6 +286,8 @@ class EspHomeMeshTransport(Transport):
     async def start(self) -> None:
         if self.state.proxy_health_seeds:
             self.pool.import_health_seeds(self.state.proxy_health_seeds)
+        if self._key_provider is not None:
+            self.sync_keys()
         if self.state.keys_ready:
             self.state.ensure_rpl_isolation()
             self.state.apply_startup_stride()
@@ -280,8 +313,8 @@ class EspHomeMeshTransport(Transport):
         seeds = self.pool.export_health_seeds()
         if seeds:
             self.state.proxy_health_seeds = seeds
-            if self.state.path is not None:
-                self.state.save()
+            self.state._dirty = True
+        await self.state.flush(fsync=True)
         self.health.connected = False
         self.health.state = "idle"
         for d in self.state.devices.values():
@@ -534,28 +567,140 @@ class EspHomeMeshTransport(Transport):
             self._refresh_decoder()
         return {"unicast_address": f"0x{new_addr:04X}", "seq": self.state.seq}
 
+    def _ingest_key_provider(self) -> bool:
+        prov = self._key_provider
+        if prov is None:
+            return False
+        raw_fn = getattr(prov, "ble_mesh_keys", None)
+        if callable(raw_fn):
+            raw_keys = raw_fn()
+        elif callable(prov):
+            raw_keys = prov()
+        elif isinstance(prov, Mapping):
+            raw_keys = prov
+        else:
+            return False
+        if not isinstance(raw_keys, Mapping) or not raw_keys:
+            return False
+
+        devs_by_did: dict[str, DeviceInfo] = {}
+        dev_fn = getattr(prov, "devices", None)
+        if callable(dev_fn):
+            with contextlib.suppress(Exception):
+                for d in dev_fn() or ():
+                    if isinstance(d, DeviceInfo) and d.did:
+                        devs_by_did[d.did] = d
+
+        changed = False
+        for did_raw, rec in raw_keys.items():
+            if not isinstance(rec, Mapping):
+                continue
+            did = str(did_raw or "").strip()
+            nk = _parse_key16(rec.get("net_key"))
+            if nk is not None and nk != self.state.net_key:
+                self.state.net_key = nk
+                changed = True
+            ak = _parse_key16(rec.get("app_key"))
+            if ak is not None and ak != self.state.app_key:
+                self.state.app_key = ak
+                changed = True
+            raw_iv = rec.get("iv_index")
+            if isinstance(raw_iv, int) and not isinstance(raw_iv, bool) and raw_iv > self.state.iv_index:
+                self.state.update_iv_index(raw_iv)
+                changed = True
+
+            if not did or did.startswith("__"):
+                continue
+            dinfo = devs_by_did.get(did)
+            addr_raw = rec.get("unicast_addr") or rec.get("mesh_addr") or rec.get("pri_address")
+            pri_addr = meshmod.parse_mesh_address(addr_raw, allow_group=True)
+            dkey = _parse_key16(rec.get("dev_key"))
+            raw_mac = str(rec.get("mac") or (dinfo.mac if dinfo else "") or "").strip()
+            norm_mac = ""
+            if raw_mac:
+                with contextlib.suppress(ValueError):
+                    norm_mac = normalize_mac(raw_mac)
+            model = str(rec.get("model") or (dinfo.model if dinfo else "") or "").strip()
+            raw_pdid = rec.get("pdid") or (dinfo.extra.get("pdid") if dinfo and isinstance(dinfo.extra, Mapping) else 0)
+            try:
+                pdid = int(raw_pdid or 0)
+            except (TypeError, ValueError):
+                pdid = 0
+            try:
+                ele_num = max(1, min(16, int(rec.get("ele_num") or 1)))
+            except (TypeError, ValueError):
+                ele_num = 1
+            raw_cat = str(rec.get("category") or "").strip()
+
+            existing = self.state.devices.get(did)
+            if existing is not None:
+                if pri_addr > 0 and existing.pri_address != pri_addr:
+                    existing.pri_address = pri_addr
+                    changed = True
+                if dkey is not None and existing.dev_key != dkey:
+                    existing.dev_key = dkey
+                    changed = True
+                if rec.get("ele_num") is not None and existing.ele_num != ele_num:
+                    existing.ele_num = ele_num
+                    changed = True
+                if pdid and existing.pdid != pdid:
+                    existing.pdid = pdid
+                    changed = True
+                if norm_mac and existing.mac != norm_mac:
+                    existing.mac = norm_mac
+                    changed = True
+                if model and existing.model != model:
+                    existing.model = model
+                    changed = True
+                cat = raw_cat or _infer_mesh_category(existing.model, existing.category)
+                if cat and existing.category != cat:
+                    existing.category = cat
+                    changed = True
+            elif pri_addr > 0 or dkey is not None or norm_mac:
+                cat = raw_cat or _infer_mesh_category(model)
+                self.state.register_device(
+                    MeshDeviceSpec(
+                        did=did,
+                        mac=norm_mac,
+                        pri_address=pri_addr,
+                        ele_num=ele_num,
+                        pdid=pdid,
+                        model=model,
+                        category=cat,
+                        dev_key=dkey,
+                    )
+                )
+                changed = True
+        return changed
+
     def sync_keys(
         self,
         *,
         net_key: bytes | None = None,
         app_key: bytes | None = None,
         iv_index: int | None = None,
-    ) -> None:
-        """Update Mesh network/app keys and refresh the decoder and adapter nodes."""
+    ) -> bool:
+        """Update Mesh network/app keys from explicit args or key_provider and refresh decoder."""
         changed = False
-        if net_key is not None:
+        if self._ingest_key_provider():
+            changed = True
+        if net_key is not None and bytes(net_key) != self.state.net_key:
             self.state.net_key = bytes(net_key)
             changed = True
-        if app_key is not None:
+        if app_key is not None and bytes(app_key) != self.state.app_key:
             self.state.app_key = bytes(app_key)
             changed = True
         if iv_index is not None:
             self.state.update_iv_index(iv_index)
+            changed = True
         if changed:
             self.state.save()
         if self.state.keys_ready:
             self.state.ensure_rpl_isolation()
             self._refresh_decoder()
+            self.pool.recheck_nearby_network_matches()
+            return True
+        return False
 
 
 def create_transport(
@@ -565,6 +710,7 @@ def create_transport(
     providers: Any | None = None,
 ) -> EspHomeMeshTransport:
     """Factory entry point used by ``unihome.stack.default_factory``."""
+    del kind
     opts = dict(options or {})
     state_path = opts.get("state_path")
     state = opts.get("state")
@@ -586,7 +732,8 @@ def create_transport(
         for p in (opts.get("proxies") or ())
         if isinstance(p, dict) and p.get("host")
     ]
-    return EspHomeMeshTransport(
+    key_provider = opts.get("key_provider") or (getattr(providers, "tokens", None) if providers is not None else None)
+    tr = EspHomeMeshTransport(
         bus,
         state,
         adapter=opts.get("adapter"),
@@ -594,4 +741,8 @@ def create_transport(
         esphome_manager=opts.get("esphome_manager"),
         external_gatt_active=opts.get("external_gatt_active"),
         ack_timeout_s=float(opts.get("ack_timeout_s") or DEFAULT_ACK_TIMEOUT_S),
+        key_provider=key_provider,
     )
+    if key_provider is not None:
+        tr.sync_keys()
+    return tr

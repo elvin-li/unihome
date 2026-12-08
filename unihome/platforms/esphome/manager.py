@@ -294,6 +294,7 @@ class EspHomeManager:
         client_factory: Callable[[EspHomeNodeSpec], Any] | None = None,
         reconnect_retry_s: float = 5.0,
         ble_adv_callback: Callable[[Any], Any] | None = None,
+        tracked_addrs: set[int] | frozenset[int] | Callable[[], set[int] | frozenset[int]] | None = None,
     ) -> None:
         self._idle_ttl_s = max(10.0, float(idle_ttl_s))
         self._persistent = bool(persistent)
@@ -301,6 +302,7 @@ class EspHomeManager:
         self._client_factory = client_factory
         self._reconnect_retry_s = max(0.05, float(reconnect_retry_s))
         self._ble_adv_callback = ble_adv_callback
+        self._tracked_addrs = tracked_addrs
         self._nodes: dict[str, _NodeRuntime] = {}
         self._reaper_task: asyncio.Task[None] | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
@@ -330,6 +332,13 @@ class EspHomeManager:
             for node_id, rt in list(self._nodes.items()):
                 if rt.connected and rt.client is not None and rt.ble_unsub is None:
                     self._subscribe_ble_proxy(node_id, rt, rt.client)
+
+    def set_tracked_addrs(
+        self,
+        tracked_addrs: set[int] | frozenset[int] | Callable[[], set[int] | frozenset[int]] | None,
+    ) -> None:
+        """Set optional tracked BLE address integer set for zero-copy advertisement pre-filtering."""
+        self._tracked_addrs = tracked_addrs
 
     def add_ble_adv_listener(self, cb: Callable[[Any], Any]) -> Callable[[], None]:
         """Register an additional listener receiving parsed BLE ``Advertisement`` frames."""
@@ -623,7 +632,13 @@ class EspHomeManager:
         proxy_flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
         if proxy_flags <= 0:
             return
-        from unihome.ble.ad import Advertisement, _uuid_to_u16, mac_from_int, parse_ad_structures
+        from unihome.ble.ad import (
+            Advertisement,
+            _uuid_to_u16,
+            has_relevant_ble_ad,
+            mac_from_int,
+            parse_ad_structures,
+        )
 
         def _safe_int(val: Any, default: int) -> int:
             if val is None or isinstance(val, bool):
@@ -647,6 +662,8 @@ class EspHomeManager:
             if self._ble_adv_callback is None and not self._ble_adv_listeners:
                 return
             now = time.monotonic()
+            t_raw = self._tracked_addrs
+            tracked = t_raw() if callable(t_raw) else t_raw
             raw_advs = getattr(resp, "advertisements", None)
             advs = raw_advs if raw_advs is not None else (resp if isinstance(resp, (list, tuple)) else [resp])
             for item in advs:
@@ -655,6 +672,11 @@ class EspHomeManager:
                     continue
                 raw_data = getattr(item, "data", None)
                 try:
+                    addr_int = addr if (isinstance(addr, int) and not isinstance(addr, bool)) else None
+                    if tracked is not None and raw_data is not None:
+                        is_tracked = addr_int is not None and addr_int in tracked
+                        if not is_tracked and not has_relevant_ble_ad(raw_data):
+                            continue
                     mac = addr if isinstance(addr, str) else mac_from_int(int(addr))
                     rssi = _safe_int(getattr(item, "rssi", -75), -75)
                     atype = _safe_int(getattr(item, "address_type", 0), 0)
@@ -662,7 +684,7 @@ class EspHomeManager:
                         adv = parse_ad_structures(
                             mac,
                             rssi,
-                            bytes(raw_data),
+                            raw_data if isinstance(raw_data, bytes) else bytes(raw_data),
                             address_type=atype,
                             source_node=node_id,
                             rx_mono=now,

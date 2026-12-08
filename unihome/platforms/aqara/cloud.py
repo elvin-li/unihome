@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
-from unihome.core.bus import DEVICES, EventBus
+from unihome.core.bus import DEVICES, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.transports.base import NotSupported, Transport, TransportError
 
@@ -91,7 +91,7 @@ class AqaraCloudTransport(Transport):
                                            name=str(r.get("name") or ""),
                                            parent_did=r.get("parent_did"),
                                            online=r.get("online"), extra={"aqara_cloud": True})
-        self.bus.publish(DEVICES, (self.kind, list(self.devices.values())))
+        self.bus.publish(DEVICES, DevicesEvent(self.kind, list(self.devices.values()), origin=self))
         return list(self.devices.values())
 
     async def list_devices(self) -> list[DeviceInfo]:
