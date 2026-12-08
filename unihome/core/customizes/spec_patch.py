@@ -487,6 +487,14 @@ def normalize_document(
 
 
 def _read(path: Path) -> Any:
+    if path.suffix == ".gz":
+        import gzip
+
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            text = fh.read(MAX_PATCH_BYTES + 1)
+        if len(text.encode("utf-8")) > MAX_PATCH_BYTES:
+            raise ValueError("patch file too large")
+        return json.loads(text)
     if path.stat().st_size > MAX_PATCH_BYTES:
         raise ValueError("patch file too large")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -497,7 +505,11 @@ def load_patches(*paths: str | Path | None, shipped: bool = True) -> SpecPatches
     whole (its errors are kept on the result and logged); missing files are ignored."""
     merged: dict[str, Any] = {}
     errors: list[str] = []
-    files: list[Path] = ([SHIPPED] if shipped else []) + [Path(p) for p in paths if p]
+    shipped_files: list[Path] = []
+    if shipped:
+        shipped_gz = SHIPPED.with_suffix(".json.gz")
+        shipped_files.append(SHIPPED if SHIPPED.is_file() else shipped_gz)
+    files: list[Path] = shipped_files + [Path(p) for p in paths if p]
     for path in files:
         if not path.is_file():
             continue

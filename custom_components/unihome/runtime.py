@@ -126,6 +126,12 @@ def _trim_all_caches(loader: Any) -> None:
         miio2miot.clear_cache()
     except Exception:
         pass
+    try:
+        from unihome.transports.gateway_root.converters import catalog as xg3_catalog
+
+        xg3_catalog.clear_cache()
+    except Exception:
+        pass
 
 
 class UniHomeRuntime:
@@ -186,6 +192,8 @@ class UniHomeRuntime:
         self._product_names_warming: bool = False
         self._product_names_preload_task: asyncio.Task[Any] | None = None
         self._stopped = False
+        self._started_at: float = time.monotonic()
+        self._local_ready_ev: asyncio.Event | None = None
         self._initial_sync_done = False
         self.last_seen: dict[str, float] = {}     # did -> wall time of its last push (link stats)
         self.supervisor = Supervisor(self, DOMAIN)
@@ -249,6 +257,8 @@ class UniHomeRuntime:
     _opt_raw: dict[str, Any] | None = None
     _opt_merged: dict[str, Any] | None = None
     _stopped: bool = False
+    _started_at: float = 0.0
+    _local_ready_ev: asyncio.Event | None = None
     _initial_sync_done: bool = True
     _poll_backoff: dict[str, tuple[int, float]] | None = None
     _pending_props: dict[str, Any] | None = None
@@ -299,6 +309,7 @@ class UniHomeRuntime:
     # -------------------------------------------------------------- wiring
 
     def start(self) -> None:
+        self._started_at = time.monotonic()
         prop, event, avail, devices = sa.bus_topics()
         self._unsubs += [
             self.bus.subscribe(devices, self.notices.on_devices),
@@ -836,6 +847,9 @@ class UniHomeRuntime:
 
     async def async_stop(self) -> None:
         self._stopped = True
+        local_ev = getattr(self, "_local_ready_ev", None)
+        if local_ev is not None:
+            local_ev.set()
         self.supervisor.stop()
         self.supervisor.issues.clear_all()
         if self.account is not None:
@@ -1631,10 +1645,71 @@ class UniHomeRuntime:
             out.append(k)
         return out
 
+    _LOCAL_BOOT_WAIT_WINDOW_S = 10.0
+    _NON_XIAOMI_LOCAL_PREFIXES = (
+        "haier:", "gree:", "midea:", "daikin:", "broadlink:", "tuya:", "sgcc:", "csg:", "esphome:",
+    )
+
+    def _has_pending_local_boot(self, did: str) -> bool:
+        started_at = getattr(self, "_started_at", 0.0)
+        if started_at <= 0.0 or (time.monotonic() - started_at) >= self._LOCAL_BOOT_WAIT_WINDOW_S:
+            return False
+        router = getattr(getattr(self, "stack", None), "router", None)
+        transports = getattr(router, "transports", None)
+        if not transports:
+            return False
+        local_kinds = ("miio_lan", "central_mips", "gateway_root", "xiaomihub")
+        for t in transports:
+            if sa.kind_str(getattr(t, "kind", "")) not in local_kinds:
+                continue
+            can_reach = getattr(t, "can_reach", None)
+            if callable(can_reach):
+                with contextlib.suppress(Exception):
+                    if can_reach(did):
+                        return False
+        is_non_xiaomi = did.startswith(self._NON_XIAOMI_LOCAL_PREFIXES)
+        for t in transports:
+            kind = sa.kind_str(getattr(t, "kind", ""))
+            if getattr(t, "_stopping", False) or getattr(t, "_stopped", False):
+                continue
+            if kind == "miio_lan":
+                devs = getattr(t, "_devs", None)
+                dev = devs.get(did) if isinstance(devs, Mapping) else None
+                if dev is None:
+                    children = getattr(t, "_children", None)
+                    child = children.get(did) if isinstance(children, Mapping) else None
+                    parent_did = getattr(child, "parent_did", None) if child is not None else None
+                    if parent_did and isinstance(devs, Mapping):
+                        dev = devs.get(parent_did)
+                if dev is not None and getattr(dev, "online", None) is None and getattr(dev, "last_seen", 0.0) == 0.0:
+                    return True
+            elif kind in ("central_mips", "gateway_root", "xiaomihub") and not is_non_xiaomi:
+                if getattr(t, "connected", True) is False:
+                    return True
+        return False
+
+    async def _await_local_boot_ready(self, did: str, timeout: float = 2.5) -> None:
+        if timeout <= 0.0 or not self._has_pending_local_boot(did):
+            return
+        deadline = time.monotonic() + timeout
+        while not getattr(self, "_stopped", False):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            ev = getattr(self, "_local_ready_ev", None)
+            if ev is None or ev.is_set():
+                ev = asyncio.Event()
+                self._local_ready_ev = ev
+            if not self._has_pending_local_boot(did) or getattr(self, "_stopped", False):
+                break
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(ev.wait()), timeout=min(0.25, remaining))
+
     async def _initial_refresh(self, did: str) -> None:
         ok = False
         try:
             await self._async_ensure_seeds()
+            await self._await_local_boot_ready(did)
             async with self._init_sem:
                 res = await self.hub.refresh(did)
             if any(getattr(pv, "code", -1) == 0 for pv in res or ()):
@@ -1731,6 +1806,9 @@ class UniHomeRuntime:
             return
         online = len(payload) > 1 and payload[1] is True
         if online:
+            local_ev = getattr(self, "_local_ready_ev", None)
+            if local_ev is not None:
+                local_ev.set()
             poll_backoff = getattr(self, "_poll_backoff", None)
             if poll_backoff is not None:
                 poll_backoff.pop(did, None)

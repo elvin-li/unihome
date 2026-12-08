@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import gzip
 import json
 import threading
 from collections.abc import Mapping
@@ -300,7 +301,15 @@ def shipped_summary() -> dict[str, Any]:
 
 @lru_cache(maxsize=1)
 def _shipped_cached() -> Customizes:
-    doc = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    if DATA_FILE.is_file():
+        doc = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    else:
+        gz_file = DATA_FILE.with_suffix(".json.gz")
+        if gz_file.is_file():
+            with gzip.open(gz_file, "rt", encoding="utf-8") as fh:
+                doc = json.load(fh)
+        else:
+            doc = {}
     return Customizes(
         models=doc.get("models") or {},
         entities=doc.get("entities") or {},
@@ -338,7 +347,9 @@ def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Cust
 
 def clear_shipped_cache() -> None:
     """Release the cached shipped customization table to reclaim RAM when idle."""
+    global _LAYERED
     with _SHIPPED_LOCK:
+        _LAYERED = None
         _shipped_cached.cache_clear()
     from unihome.core.customizes.catalog import clear_market_index_cache
     from unihome.core.customizes.names import clear_caches as clear_name_caches

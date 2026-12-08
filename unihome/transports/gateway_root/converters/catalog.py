@@ -460,6 +460,11 @@ def load() -> Catalog:
         return Catalog(json.load(fh))
 
 
+def clear_cache() -> None:
+    """Release the cached XG3 catalog instance to reclaim memory when idle."""
+    load.cache_clear()
+
+
 def profile(model: str | int | None) -> Profile | None:
     return load().profile(model)
 
