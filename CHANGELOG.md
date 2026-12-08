@@ -5,6 +5,19 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.7] - 2026-12-08
+
+### Performance & Size
+- **Runtime Memory Sharing & Idle Cache Trimming**:
+  - Added copy-on-write skipping in `unihome/core/spec_i18n.py::localize` so unchanged `EntityDesc` instances avoid cloning objects and `options` dicts unnecessarily.
+  - Shared frozen `EntityDesc` templates (with `MappingProxyType`, a shared `_EMPTY_MAP`, and in-flight task coalescing via `_model_desc_inflight`) across sibling devices of the same `(spec, overrides, model)` in `EntityManager._descriptions`, while keeping `split_names` and `display` overrides copy-on-write per device.
+  - Shared immutable panel row templates (`_shared_row_tpls`) across sibling devices in `EntityManager.entity_rows()`, and added `EntityManager.trim_caches(panel_active=...)` wired into `_trim_memory`, `async_refresh_spec`, `async_apply_customizes`, and `async_stop` to release transient model templates and idle row template caches when no panel is open.
+- **Lossless v2 Catalogs & Pooled Converters**:
+  - Updated `third_party/xg3/catalog.py` and `unihome/transports/gateway_root/converters/catalog.py` to pool deduplicated `Conv` definitions across all 437 profiles (`xg3_devices.json.gz` reduced from `43.3 KB` to `39.2 KB`) with repeated category string interning and `MappingProxyType` / `_EMPTY_MAP` fields.
+  - Packed `product_names.json.gz` (`20.8 KB`) with prefix-grouped v2 schema.
+- **Frontend & Release Bundle Footprint (`unihome.zip`: `1.52 MB`, `4.99 MB` unpacked)**:
+  - Updated `scripts/build_release_zip.py` with positional-array locale packing (`pack_locale_module`) decoded lazily by `i18n.js` / `ai-i18n.js`, broader CSS/HTML template literal minification (`_minify_html_tpl`, `*CSS`/`*STYLES`), ASI-safe newline compaction, and SVG minification.
+
 ## [0.2.6] - 2026-12-08
 
 ### Fixed

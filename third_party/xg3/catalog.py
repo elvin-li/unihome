@@ -198,8 +198,42 @@ def extract(devices_py: Path = DEVICES_PY, const_py: Path = CONST_PY) -> dict[st
     }
 
 
+def _trim_tail(arr: list[Any], empties: tuple[Any, ...] = (None, [], {})) -> list[Any]:
+    out = list(arr)
+    while out and out[-1] in empties:
+        out.pop()
+    return out
+
+
 def render(doc: dict[str, Any]) -> str:
-    return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+    convs: list[list[Any]] = []
+    conv_idx: dict[str, int] = {}
+    devices: list[list[Any]] = []
+    for entry in doc.get("devices") or []:
+        ms = [
+            _trim_tail([
+                m["model"], m.get("kind") or "", m.get("brand"),
+                m.get("name"), m.get("market"), m.get("alias") or [],
+            ])
+            for m in entry.get("models") or []
+        ]
+        cids: list[int] = []
+        for c in entry.get("spec") or []:
+            row = _trim_tail([
+                c["conv"], c.get("attr") or "", c.get("domain"),
+                c.get("mi"), c.get("params") or {}, c.get("entity") or {},
+            ])
+            key = json.dumps(row, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+            idx = conv_idx.get(key)
+            if idx is None:
+                idx = len(convs)
+                conv_idx[key] = idx
+                convs.append(row)
+            cids.append(idx)
+        ext = {k: entry[k] for k in ("ttl", "support", "default") if k in entry}
+        devices.append(_trim_tail([entry.get("section") or "", ms, cids, ext]))
+    compact = {"meta": doc.get("meta") or {}, "v": 2, "convs": convs, "devices": devices}
+    return json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -221,8 +255,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         args.out.write_text(text, encoding="utf-8")
     doc = json.loads(text)
-    n = sum(len(d["models"]) for d in doc["devices"])
-    print(f"{len(doc['devices'])} entries, {n} models -> {args.out}")
+    devs = doc["devices"]
+    n = sum(len(d[1] if isinstance(d, list) else d["models"]) for d in devs)
+    print(f"{len(devs)} entries, {n} models -> {args.out}")
     return 0
 
 

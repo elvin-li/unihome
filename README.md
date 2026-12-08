@@ -151,9 +151,9 @@
 
 基于仓库内基准门禁 `python -m bench.gate`（`44` 项全过）及发布包实测数据：
 
-* **冷启动导入与内存占用**：核心模块冷导入 `~34.3 ms`；`500` 台设备 / `2,500` 实体静默常驻内存（RSS）约 **`55.5 MB`**。
-* **端到端扇出与页面渲染**：500 实体事件端到端 `p99` 延迟 **`~1.5 ms`**；前端首次渲染 `~11.7 ms`，HA 状态变更局部刷新 **`~0.4 ms`**。
-* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~52.6 KB`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`43.3 KB`，压缩率 `-90.3%`）；完整发布包 `unihome.zip` 约 **`1.55 MB`**（`354` 个文件）。
+* **冷启动导入与内存占用**：核心模块冷导入 `~31.4 ms`；`500` 台设备 / `2,500` 实体静默常驻内存（RSS）约 **`49.0 MB`**。
+* **端到端扇出与页面渲染**：500 实体事件端到端 `p99` 延迟 **`~1.5 ms`**；前端首次渲染 `~12.6 ms`，HA 状态变更局部刷新 **`~0.6 ms`**。
+* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~52.7 KB`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`39.2 KB`）；完整发布包 `unihome.zip` 约 **`1.52 MB`**（`354` 个文件）。
 * **全量测试覆盖**：**`4,240+`** 项自动化单元与集成测试、`ruff` 静态检查与实时 HA 零阻塞告警校验。
 
 ### 安全、文档与许可
@@ -318,9 +318,9 @@ The panel follows Home Assistant CSS theme variables and container queries out o
 
 Measured via `python -m bench.gate` (`44/44` gates passing) and verified against the release package:
 
-* **Startup & Memory**: `startup.imports_ms ~34.3 ms`; `500` devices / `2,500` entities idle RSS **`~55.5 MB`**.
-* **Latency & Rendering**: `500`-entity fanout `p99 ~1.5 ms`; panel first render `~11.7 ms`; incremental HA state update **`~0.4 ms`**.
-* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~52.6 KB`**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `43.3 KB`, `-90.3%`); full `unihome.zip` release package **`~1.55 MB`** (`354` files).
+* **Startup & Memory**: `startup.imports_ms ~31.4 ms`; `500` devices / `2,500` entities idle RSS **`~49.0 MB`**.
+* **Latency & Rendering**: `500`-entity fanout `p99 ~1.5 ms`; panel first render `~12.6 ms`; incremental HA state update **`~0.6 ms`**.
+* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~52.7 KB`**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `39.2 KB`); full `unihome.zip` release package **`~1.52 MB`** (`354` files).
 * **Comprehensive Test Coverage**: **`4,240+`** automated unit and integration tests, `ruff` static analysis, and zero-blocking-call HA runtime verification.
 
 ### Safety, Documentation, and License

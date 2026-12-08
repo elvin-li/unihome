@@ -66,6 +66,197 @@ def _minify_css(css: str) -> str:
     ).strip()
 
 
+def _minify_html_static(chunk: str) -> str:
+    chunk = re.sub(r">\s+<", "><", chunk)
+    return re.sub(r"\s*\n[ \t]*", " ", chunk)
+
+
+def _minify_html_tpl(tok: str) -> str:
+    inner = tok[1:-1]
+    out: list[str] = ["`"]
+    i, n = 0, len(inner)
+    seg_start = 0
+    while i < n:
+        if inner[i] == "\\":
+            i += 2
+            continue
+        if inner[i] == "$" and i + 1 < n and inner[i + 1] == "{":
+            if i > seg_start:
+                out.append(_minify_html_static(inner[seg_start:i]))
+            expr_start = i
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                c = inner[i]
+                if c == "\\":
+                    i += 2
+                    continue
+                if c in ("'", '"', "`"):
+                    q = c
+                    i += 1
+                    while i < n:
+                        if inner[i] == "\\":
+                            i += 2
+                            continue
+                        if inner[i] == q:
+                            i += 1
+                            break
+                        i += 1
+                    continue
+                if c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                i += 1
+            out.append(inner[expr_start:i])
+            seg_start = i
+            continue
+        i += 1
+    if n > seg_start:
+        out.append(_minify_html_static(inner[seg_start:n]))
+    out.append("`")
+    return "".join(out)
+
+
+def _parse_js_str_dict(src: str) -> dict[str, str] | None:
+    """Parse a flat JS object literal mapping string keys to string values."""
+    s = src.strip()
+    if not s.startswith("{") or not s.endswith("}"):
+        return None
+    out: dict[str, str] = {}
+    i, n = 1, len(s) - 1
+
+    def _skip_ws_comm(pos: int) -> int:
+        while pos < n:
+            if s[pos] in " \t\r\n":
+                pos += 1
+            elif s.startswith("//", pos):
+                nl = s.find("\n", pos + 2)
+                pos = n if nl == -1 else nl + 1
+            elif s.startswith("/*", pos):
+                end = s.find("*/", pos + 2)
+                pos = n if end == -1 else end + 2
+            else:
+                break
+        return pos
+
+    def _read_str(pos: int) -> tuple[str, int] | None:
+        q = s[pos]
+        pos += 1
+        buf: list[str] = []
+        while pos < n:
+            c = s[pos]
+            if c == "\\":
+                if pos + 1 >= n:
+                    return None
+                esc = s[pos + 1]
+                if esc == "n":
+                    buf.append("\n")
+                elif esc == "r":
+                    buf.append("\r")
+                elif esc == "t":
+                    buf.append("\t")
+                elif esc == "u" and pos + 5 < n:
+                    try:
+                        buf.append(chr(int(s[pos + 2 : pos + 6], 16)))
+                    except ValueError:
+                        return None
+                    pos += 6
+                    continue
+                else:
+                    buf.append(esc)
+                pos += 2
+                continue
+            if c == q:
+                return "".join(buf), pos + 1
+            buf.append(c)
+            pos += 1
+        return None
+
+    while True:
+        i = _skip_ws_comm(i)
+        if i >= n:
+            return out
+        if s[i] in ('"', "'"):
+            rk = _read_str(i)
+            if rk is None:
+                return None
+            key, i = rk
+        elif s[i].isalpha() or s[i] in "_$":
+            j = i + 1
+            while j < n and (s[j].isalnum() or s[j] in "_$"):
+                j += 1
+            key, i = s[i:j], j
+        else:
+            return None
+        i = _skip_ws_comm(i)
+        if i >= n or s[i] != ":":
+            return None
+        i = _skip_ws_comm(i + 1)
+        if i >= n or s[i] not in ('"', "'"):
+            return None
+        rv = _read_str(i)
+        if rv is None:
+            return None
+        val, i = rv
+        out[key] = val
+        i = _skip_ws_comm(i)
+        if i < n and s[i] == ",":
+            i += 1
+
+
+def _extract_en_keys(src: str) -> tuple[str, ...]:
+    m = re.search(r"\ben\s*:\s*\{", src)
+    if m is None:
+        return ()
+    start = m.end() - 1
+    i, n, depth = start, len(src), 0
+    while i < n:
+        c = src[i]
+        if c in ('"', "'"):
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2
+                    continue
+                if src[i] == c:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                parsed = _parse_js_str_dict(src[start : i + 1])
+                return tuple(parsed) if parsed else ()
+        i += 1
+    return ()
+
+
+def pack_locale_module(src: str, en_keys: tuple[str, ...]) -> str | None:
+    """Repack ``export default { ... }`` locale dicts into positional value arrays."""
+    if not en_keys:
+        return None
+    body = re.sub(r"^\s*(?://[^\n]*\n\s*)*export\s+default\s+", "", src.strip())
+    body = body.rstrip("; \t\r\n")
+    parsed = _parse_js_str_dict(body)
+    if parsed is None or not (set(parsed) <= set(en_keys)):
+        return None
+    arr = [parsed.get(k) for k in en_keys]
+    while arr and arr[-1] is None:
+        arr.pop()
+    return f"export default{json.dumps(arr, ensure_ascii=False, separators=(',', ':'))}\n"
+
+
+def _locale_key_tables() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    fe = INTEGRATION / "frontend"
+    ui_keys = _extract_en_keys((fe / "i18n.js").read_text(encoding="utf-8"))
+    ai_keys = _extract_en_keys((fe / "ai-i18n.js").read_text(encoding="utf-8"))
+    return ui_keys, ai_keys
+
+
 def minify_js(src: str) -> str:
     """Losslessly minify vanilla JS and embedded CSS while preserving ASI, regexes, and templates."""
     out: list[str] = []
@@ -90,7 +281,7 @@ def minify_js(src: str) -> str:
             continue
         if ch == "`":
             tail = "".join(out[-6:])
-            is_css = bool(re.search(r"\bCSS\s*=\s*$", tail))
+            is_css = bool(re.search(r"\b(?:[A-Z0-9_]*CSS|[A-Z0-9_]*STYLES?)\s*=\s*$", tail))
             j = i + 1
             depth = 0
             while j < n:
@@ -113,12 +304,10 @@ def minify_js(src: str) -> str:
             tok = src[i:j]
             if is_css and "${" not in tok:
                 tok = "`" + _minify_css(tok[1:-1]) + "`"
-            elif "${" not in tok and "\n" in tok and "<" in tok and not any(
+            elif "\n" in tok and "<" in tok and not any(
                 tag in tok.lower() for tag in ("<pre", "<code", "<textarea")
             ):
-                inner = re.sub(r">\s+<", "><", tok[1:-1])
-                inner = re.sub(r"\n[ \t]+", "\n", inner)
-                tok = "`" + inner + "`"
+                tok = _minify_html_tpl(tok)
             out.append(tok)
             last_sig, last_word = "`", ""
             i = j
@@ -163,7 +352,7 @@ def minify_js(src: str) -> str:
             j = i + 1
             while j < n and src[j] in " \t\r\n":
                 j += 1
-            if out and out[-1] != "\n":
+            if out and out[-1] != "\n" and not (last_sig in ("{", ";", ",") and out[-1] in ("{", ";", ",")):
                 out.append("\n")
             i = j
             continue
@@ -321,7 +510,18 @@ def files() -> list[Path]:
     return [p for p, _ in _entries()]
 
 
-def _transform_entry(p: Path, name: str, manifest_text: str) -> tuple[str, bytes, int]:
+def _minify_svg(src: str) -> str:
+    src = re.sub(r"<!--.*?-->", "", src, flags=re.S)
+    src = re.sub(r">\s+<", "><", src)
+    return re.sub(r"\s+", " ", src).strip() + "\n"
+
+
+def _transform_entry(
+    p: Path,
+    name: str,
+    manifest_text: str,
+    locale_keys: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
+) -> tuple[str, bytes, int]:
     if name == "manifest.json":
         return name, manifest_text.encode("utf-8"), zipfile.ZIP_DEFLATED
     data = p.read_bytes()
@@ -330,11 +530,23 @@ def _transform_entry(p: Path, name: str, manifest_text: str) -> tuple[str, bytes
         return f"{name}.gz", gzip.compress(compact, compresslevel=9, mtime=0), zipfile.ZIP_STORED
     if name.endswith((".gz", ".png")):
         return name, data, zipfile.ZIP_STORED
+    if name.endswith(".svg"):
+        return name, _minify_svg(data.decode("utf-8")).encode("utf-8"), zipfile.ZIP_DEFLATED
     if name.endswith(".json"):
         compact = json.dumps(json.loads(data), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return name, compact, zipfile.ZIP_DEFLATED
     if name.endswith(".js") and name.startswith("frontend/"):
-        return name, minify_js(data.decode("utf-8")).encode("utf-8"), zipfile.ZIP_DEFLATED
+        text = data.decode("utf-8")
+        fname = name.rsplit("/", 1)[-1]
+        if fname.startswith("i18n-") and locale_keys[0]:
+            packed = pack_locale_module(text, locale_keys[0])
+            if packed is not None:
+                return name, packed.encode("utf-8"), zipfile.ZIP_DEFLATED
+        elif fname.startswith("ai-i18n-") and locale_keys[1]:
+            packed = pack_locale_module(text, locale_keys[1])
+            if packed is not None:
+                return name, packed.encode("utf-8"), zipfile.ZIP_DEFLATED
+        return name, minify_js(text).encode("utf-8"), zipfile.ZIP_DEFLATED
     if name.endswith(".py") and name not in _KEEP_DOC_PY:
         return name, strip_python(data.decode("utf-8")).encode("utf-8"), zipfile.ZIP_DEFLATED
     return name, data, zipfile.ZIP_DEFLATED
@@ -343,10 +555,11 @@ def _transform_entry(p: Path, name: str, manifest_text: str) -> tuple[str, bytes
 def build(tag: str, out: Path) -> Path:
     manifest = stamped_manifest(tag)
     entries = _entries()
+    locale_keys = _locale_key_tables()
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for p, name in entries:
-            arcname, data, ctype = _transform_entry(p, name, manifest)
+            arcname, data, ctype = _transform_entry(p, name, manifest, locale_keys)
             info = zipfile.ZipInfo(arcname, _FIXED_TIME)
             info.compress_type = ctype
             info.external_attr = 0o644 << 16

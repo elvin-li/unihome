@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import lru_cache
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from homeassistant.core import callback
@@ -45,6 +46,19 @@ _SNAP_BOOL: dict[tuple[bool, bool], tuple[bool, type, bool]] = {
 }
 _ENTITY_CATS: dict[str, Any] | None = None
 _RAW_HELPERS: tuple[Any, ...] | None = None
+_EMPTY_MAP: Mapping[Any, Any] = MappingProxyType({})
+
+
+def _freeze_desc(d: Any) -> Any:
+    """Return a shallow copy of ``d`` whose mapping fields are shared read-only proxies."""
+    nd = copy.copy(d)
+    for attr in ("props", "actions", "events", "options"):
+        val = getattr(nd, attr, None)
+        if not val:
+            setattr(nd, attr, _EMPTY_MAP)
+        elif not isinstance(val, MappingProxyType):
+            setattr(nd, attr, MappingProxyType(dict(val)))
+    return nd
 
 
 def _entity_category(cat: str) -> Any:
@@ -762,8 +776,18 @@ class EntityManager:
         self.objects: dict[str, Entity] = {}         # unique id -> entity object
         # did -> the inputs of the last complete build; a repeat call with the same inputs adds nothing
         self._built: dict[str, tuple[Any, ...]] = {}
-        self._row_tpl_cache: dict[str, tuple[tuple[Any, ...], Any, bool, list[Any]]] = {}
+        self._row_tpl_cache: dict[str, tuple[tuple[Any, ...], Any, bool, tuple[Any, ...]]] = {}
+        self._shared_row_tpls: dict[tuple[tuple[int, ...], int], tuple[tuple[Any, ...], Any, tuple[Any, ...]]] = {}
+        self._model_desc_cache: dict[tuple[Any, ...], tuple[Any, Any, tuple[Any, ...]]] = {}
+        self._model_desc_inflight: dict[tuple[Any, ...], asyncio.Future[tuple[Any, ...] | None]] = {}
         self._dinfo: dict[str, Any] | None = None    # device info shared while one device's entities are made
+
+    def trim_caches(self, *, panel_active: bool = False) -> None:
+        """Release transient model templates and idle panel row caches."""
+        self._model_desc_cache.clear()
+        if not panel_active:
+            self._row_tpl_cache.clear()
+            self._shared_row_tpls.clear()
 
     @contextmanager
     def _one_device(self) -> Iterator[None]:
@@ -864,85 +888,97 @@ class EntityManager:
         ):
             entries = cached[3]
         else:
-            entries = []
-            for d in descs:
-                uid = f"{did}_{d.key}"
-                opts = getattr(d, "options", None) or {}
-                platform = "sensor" if opts.get("binary_text") else kind_str(d.platform)
-                is_disabled_default = bool(getattr(d, "disabled", False))
-                static_tpl: dict[str, Any] = {
-                    "key": d.key,
-                    "platform": platform,
-                    "name": d.name,
-                    "primary": bool(getattr(d, "primary", False)),
-                    "device_class": d.device_class,
-                    "unit": d.unit,
-                }
-                cat = opts.get("entity_category")
-                if cat:
-                    static_tpl["entity_category"] = cat
-
-                props = getattr(d, "props", None) or {}
-                ref = props.get("value") or props.get("on") or next(iter(props.values()), None)
-                has_value_ref = ref is not None
-                siid = 0
-                piid = 0
-                if has_value_ref:
-                    siid, piid = int(ref.siid), int(ref.piid)
-                    static_tpl["siid"] = siid
-                    static_tpl["piid"] = piid
-                    lst: list[tuple[Any, str]] = []
-                    prop = None
-                    if spec is not None and not has_custom_vl:
-                        try:
-                            prop = spec.prop(siid, piid)
-                            if prop is not None and getattr(prop, "value_list", None):
-                                lst = [(i.value, i.description) for i in prop.value_list]
-                        except Exception:
-                            lst = []
-                    else:
-                        try:
-                            lst = list(self.rt.value_list(did, siid, piid) or ())
-                        except Exception:
-                            lst = []
-                    if not lst and isinstance(opts.get("values"), Mapping):
-                        lst = [(k, str(v)) for k, v in opts["values"].items()]
-                    if lst:
-                        vlabels = opts.get("value_labels")
-                        pairs = [
-                            (
-                                v,
-                                str(_map_get(vlabels, v, lbl)) if isinstance(vlabels, Mapping) else str(lbl),
-                            )
-                            for v, lbl in lst[:50]
-                            if isinstance(v, (str, int, float, bool))
-                        ]
-                        choices = [{"v": v, "l": text} for v, text in _disambiguate_labels(pairs)]
-                        if choices:
-                            static_tpl["choices"] = choices
-                    if platform == "number" and spec is not None:
-                        try:
-                            if prop is None:
-                                prop = spec.prop(siid, piid)
-                            vr = getattr(prop, "value_range", None) if prop is not None else None
-                            if vr is not None:
-                                static_tpl["vrange"] = [
-                                    float(vr.min),
-                                    float(vr.max),
-                                    float(vr.step) if getattr(vr, "step", None) else 1.0,
-                                ]
-                        except Exception:
-                            pass
-
-                actions = getattr(d, "actions", None) or {}
-                aref = actions.get("press") or next(iter(actions.values()), None)
-                if aref is not None and ("siid" not in static_tpl or platform == "button"):
-                    static_tpl["siid"] = int(aref.siid)
-                    static_tpl["aiid"] = int(aref.aiid)
-
-                entries.append((d, uid, platform, is_disabled_default, has_value_ref, siid, piid, static_tpl))
+            shared_hit = None
+            skey: tuple[tuple[int, ...], int] | None = None
             if not has_custom_vl:
+                skey = (tuple(id(d) for d in descs), id(spec))
+                got_shared = self._shared_row_tpls.get(skey)
+                if got_shared is not None and got_shared[0] == descs and got_shared[1] is spec:
+                    shared_hit = got_shared[2]
+            if shared_hit is not None:
+                entries = shared_hit
                 self._row_tpl_cache[did] = (descs, spec, False, entries)
+            else:
+                built_entries: list[Any] = []
+                for d in descs:
+                    opts = getattr(d, "options", None) or {}
+                    platform = "sensor" if opts.get("binary_text") else kind_str(d.platform)
+                    is_disabled_default = bool(getattr(d, "disabled", False))
+                    static_tpl: dict[str, Any] = {
+                        "key": d.key,
+                        "platform": platform,
+                        "name": d.name,
+                        "primary": bool(getattr(d, "primary", False)),
+                        "device_class": d.device_class,
+                        "unit": d.unit,
+                    }
+                    cat = opts.get("entity_category")
+                    if cat:
+                        static_tpl["entity_category"] = cat
+
+                    props = getattr(d, "props", None) or {}
+                    ref = props.get("value") or props.get("on") or next(iter(props.values()), None)
+                    has_value_ref = ref is not None
+                    siid = 0
+                    piid = 0
+                    if has_value_ref:
+                        siid, piid = int(ref.siid), int(ref.piid)
+                        static_tpl["siid"] = siid
+                        static_tpl["piid"] = piid
+                        lst: list[tuple[Any, str]] = []
+                        prop = None
+                        if spec is not None and not has_custom_vl:
+                            try:
+                                prop = spec.prop(siid, piid)
+                                if prop is not None and getattr(prop, "value_list", None):
+                                    lst = [(i.value, i.description) for i in prop.value_list]
+                            except Exception:
+                                lst = []
+                        else:
+                            try:
+                                lst = list(self.rt.value_list(did, siid, piid) or ())
+                            except Exception:
+                                lst = []
+                        if not lst and isinstance(opts.get("values"), Mapping):
+                            lst = [(k, str(v)) for k, v in opts["values"].items()]
+                        if lst:
+                            vlabels = opts.get("value_labels")
+                            pairs = [
+                                (
+                                    v,
+                                    str(_map_get(vlabels, v, lbl)) if isinstance(vlabels, Mapping) else str(lbl),
+                                )
+                                for v, lbl in lst[:50]
+                                if isinstance(v, (str, int, float, bool))
+                            ]
+                            choices = [{"v": v, "l": text} for v, text in _disambiguate_labels(pairs)]
+                            if choices:
+                                static_tpl["choices"] = choices
+                        if platform == "number" and spec is not None:
+                            try:
+                                if prop is None:
+                                    prop = spec.prop(siid, piid)
+                                vr = getattr(prop, "value_range", None) if prop is not None else None
+                                if vr is not None:
+                                    static_tpl["vrange"] = [
+                                        float(vr.min),
+                                        float(vr.max),
+                                        float(vr.step) if getattr(vr, "step", None) else 1.0,
+                                    ]
+                            except Exception:
+                                pass
+
+                    actions = getattr(d, "actions", None) or {}
+                    aref = actions.get("press") or next(iter(actions.values()), None)
+                    if aref is not None and ("siid" not in static_tpl or platform == "button"):
+                        static_tpl["siid"] = int(aref.siid)
+                        static_tpl["aiid"] = int(aref.aiid)
+
+                    built_entries.append((d, d.key, platform, is_disabled_default, has_value_ref, siid, piid, static_tpl))
+                entries = tuple(built_entries)
+                if not has_custom_vl and skey is not None:
+                    self._shared_row_tpls[skey] = (descs, spec, entries)
+                    self._row_tpl_cache[did] = (descs, spec, False, entries)
 
         out = []
         display_row_fn = self.rt.display_row
@@ -971,8 +1007,65 @@ class EntityManager:
         return out
 
     async def _descriptions(self, did: str) -> list[Any]:
-        descs = _sanitize_desc_names(await self.rt.localize(did, await self._raw_descriptions(did)))
-        descs = _apply_split_names(self.rt.hub.device(did), descs)
+        info = self.rt.hub.device(did)
+        spec = self.rt.hub.spec_for(did)
+        if spec is None and info is not None:
+            spec = await self.rt.hub.ensure_spec(did)
+        model = str(getattr(info, "model", "") or "") if info is not None else ""
+        is_ir = False
+        if model:
+            is_ir = bool(_raw_desc_helpers()[4](model))
+        rt_dict = getattr(self.rt, "__dict__", {})
+        cacheable = (
+            info is not None
+            and spec is not None
+            and bool(model)
+            and not is_ir
+            and "localize" not in rt_dict
+        )
+        if cacheable:
+            overrides = getattr(self.rt.hub, "overrides", None)
+            gw_check = getattr(self.rt, "has_gateway_root", None)
+            has_gw = bool(callable(gw_check) and gw_check(did))
+            key = (
+                id(spec),
+                id(overrides),
+                model,
+                str(getattr(info, "protocol", "") or ""),
+                bool(self.rt.option("hide_non_standard", True)),
+                str(self.rt.language or ""),
+                has_gw,
+                did.startswith("lumi."),
+            )
+            hit = self._model_desc_cache.get(key)
+            if hit is not None and hit[0] is spec and hit[1] is overrides:
+                descs = list(hit[2])
+            else:
+                inflight = self._model_desc_inflight.get(key)
+                if inflight is not None:
+                    res = await asyncio.shield(inflight)
+                    descs = list(res) if res is not None else _sanitize_desc_names(
+                        await self.rt.localize(did, await self._raw_descriptions(did))
+                    )
+                else:
+                    fut: asyncio.Future[tuple[Any, ...] | None] = asyncio.get_running_loop().create_future()
+                    self._model_desc_inflight[key] = fut
+                    try:
+                        raw_descs = await self._raw_descriptions(did)
+                        localized = _sanitize_desc_names(await self.rt.localize(did, raw_descs))
+                        frozen = tuple(_freeze_desc(d) for d in localized)
+                        self._model_desc_cache[key] = (spec, overrides, frozen)
+                        fut.set_result(frozen)
+                        descs = list(frozen)
+                    except BaseException:
+                        if not fut.done():
+                            fut.set_result(None)
+                        raise
+                    finally:
+                        self._model_desc_inflight.pop(key, None)
+        else:
+            descs = _sanitize_desc_names(await self.rt.localize(did, await self._raw_descriptions(did)))
+        descs = _apply_split_names(info, descs)
         return self.rt.apply_display(did, descs)
 
     async def _raw_descriptions(self, did: str) -> list[Any]:
