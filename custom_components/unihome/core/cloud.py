@@ -111,7 +111,7 @@ class LiveCloudApi:
             try:
                 return await attr(*args, **kwargs)
             except Exception as exc:
-                if is_auth_error(exc):
+                if is_auth_error(exc) and account.api is api:
                     account.report_auth_error(exc)
                 raise
 

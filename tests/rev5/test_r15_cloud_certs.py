@@ -721,3 +721,86 @@ async def test_oauth_webhook_ignores_missing_params_and_gc_logins(hass, monkeypa
     await acc._gc_logins()
     assert "f-exp" not in acc._logins and mgr2.closed is True
     await acc.async_close()
+
+
+async def test_live_api_and_cloud_mqtt_reauth_hot_swap():
+    from custom_components.unihome.core.cloud import LiveCloudApi
+    from unihome.core.bus import EventBus
+    from unihome.transports.cloud.api import AuthError
+    from unihome.transports.cloud.mqtt_transport import CloudMqttTransport
+    from unihome.transports.cloud.regions import CloudEndpoints
+
+    auth_reports: list[BaseException] = []
+    acc = SimpleNamespace(api=None, report_auth_error=auth_reports.append)
+
+    class _OldApi:
+        async def ping(self):
+            acc.api = _NewApi()
+            raise AuthError("stale session")
+
+    class _NewApi:
+        async def ping(self):
+            raise AuthError("current session expired")
+
+    acc.api = _OldApi()
+    live = LiveCloudApi(acc)
+    with pytest.raises(AuthError):
+        await live.ping()
+    assert auth_reports == []
+
+    with pytest.raises(AuthError):
+        await live.ping()
+    assert len(auth_reports) == 1
+
+    stopped: list[str] = []
+    started: list[str] = []
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            self.connected = False
+
+        async def start(self):
+            started.append("start")
+
+        async def stop(self):
+            stopped.append("stop")
+
+    ep = CloudEndpoints.for_region("cn")
+    old_oauth = SimpleNamespace(endpoints=ep, device_id="ha.dev1", client_id="c1", access_token=None)
+    new_oauth = SimpleNamespace(endpoints=ep, device_id="ha.dev1", client_id="c2")
+
+    async def _old_tok(**_kw):
+        raise AuthError("retired")
+
+    async def _new_tok(**_kw):
+        return "tok-2"
+
+    old_oauth.access_token = _old_tok
+    new_oauth.access_token = _new_tok
+    mqtt_errors: list[BaseException] = []
+    tr = CloudMqttTransport(
+        EventBus(), old_oauth, client_uuid="u1", on_auth_error=mqtt_errors.append, client_factory=_FakeClient
+    )
+    tr._stopped = False
+    await tr.update_oauth(new_oauth)
+    assert started == ["start"] and stopped == ["stop"]
+    assert await tr._credentials() == ("c2", "tok-2")
+
+    # In-flight AuthError on retired oauth handle after swap must not fire on_auth_error
+    async def _retire_then_fail(**_kw):
+        tr.oauth = new_oauth
+        raise AuthError("retired")
+
+    old_oauth.access_token = _retire_then_fail
+    tr.oauth = old_oauth
+    with pytest.raises(ConnectionError):
+        await tr._credentials()
+    assert tr.oauth is new_oauth and mqtt_errors == []
+
+    # Clearing oauth stops transport without firing on_auth_error
+    await tr.update_oauth(None)
+    assert tr._stopped is True
+    with pytest.raises(ConnectionError):
+        await tr._credentials()
+    assert mqtt_errors == []
+

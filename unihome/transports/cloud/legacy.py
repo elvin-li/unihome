@@ -109,6 +109,11 @@ class LegacyAuth(_SessionOwner):
             await self._login()
 
     async def _login(self) -> None:
+        tok = self._token if isinstance(self._token, dict) else {}
+        uid = str(tok.get("user_id") or self.username or "")
+        pt = str(tok.get("pass_token") or "")
+        if uid and pt and await self._login_with_pass_token(uid, pt):
+            return
         if not self.username or not self._password:
             raise AuthError("legacy cloud session expired and no credentials were supplied")
         import aiohttp
@@ -145,18 +150,57 @@ class LegacyAuth(_SessionOwner):
         except (TimeoutError, aiohttp.ClientError) as e:
             raise CloudError(f"account login unreachable: {type(e).__name__}") from e
 
-    async def _finish(self, step2: dict[str, Any], hdr: dict[str, str]) -> None:
+    async def _login_with_pass_token(self, user_id: str, pass_token: str) -> bool:
+        """Refresh ``ssecurity`` and ``serviceToken`` using a saved ``passToken``."""
+        import aiohttp
+
+        base = self.endpoints.account_base
+        s = self.session()
+        hdr = {"User-Agent": self.user_agent}
+        try:
+            async with s.get(
+                f"{base}/pass/serviceLogin",
+                params={"sid": SID, "_json": "true"},
+                headers=hdr,
+                cookies={"userId": user_id, "passToken": pass_token},
+            ) as r:
+                if r.status != 200:
+                    return False
+                step1 = _strip(await r.text())
+            if not step1.get("location") or not step1.get("ssecurity"):
+                return False
+            if not step1.get("userId"):
+                step1["userId"] = user_id
+            await self._finish(step1, hdr, fallback_pass_token=pass_token)
+            return True
+        except (AuthError, TimeoutError, aiohttp.ClientError):
+            return False
+
+    async def _finish(
+        self,
+        step2: dict[str, Any],
+        hdr: dict[str, str],
+        *,
+        fallback_pass_token: str = "",
+    ) -> None:
         """Follow the STS ``location`` redirect chain for a serviceToken and persist the session."""
+        from urllib.parse import parse_qs
+
         if step2.get("code", 0) != 0 or not step2.get("ssecurity") or not step2.get("location"):
             raise AuthError("account login rejected", code=step2.get("code"))
         url = str(step2["location"])
         service_token = ""
+        pass_token = str(step2.get("passToken") or fallback_pass_token or "")
         sess = self.session()
-        for _ in range(6):
+        followed_skip = False
+        for _ in range(8):
             parsed = urlparse(url)
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
                 raise AuthError("STS redirect returned invalid location")
             async with sess.get(url, headers=hdr, allow_redirects=False) as r:
+                pt_ck = r.cookies.get("passToken")
+                if pt_ck is not None and pt_ck.value:
+                    pass_token = pt_ck.value
                 st = r.cookies.get("serviceToken")
                 if st is not None and st.value:
                     service_token = st.value
@@ -165,16 +209,24 @@ class LegacyAuth(_SessionOwner):
                 if 300 <= r.status < 400 and loc:
                     url = urljoin(url, loc)
                     continue
+                if not followed_skip:
+                    skip_vals = parse_qs(parsed.query).get("skipUrl")
+                    if skip_vals and skip_vals[0]:
+                        followed_skip = True
+                        url = urljoin(url, skip_vals[0])
+                        continue
                 break
         if not service_token:
             raise AuthError("STS step returned no serviceToken")
-        tok = {
+        tok: dict[str, Any] = {
             "kind": "legacy",
             "user_id": str(step2.get("userId", "")),
             "c_user_id": str(step2.get("cUserId", "")),
             "ssecurity": step2["ssecurity"],
             "service_token": service_token,
         }
+        if pass_token:
+            tok["pass_token"] = pass_token
         self._token = tok
         self._loaded = True
         await self.store.save(tok)
@@ -255,7 +307,9 @@ class LegacyApi(CloudApi):
         self._clock = clock
         self._headers_cache: dict[str, str] | None = None
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, *, plain: bool = False) -> dict[str, str]:
+        if plain:
+            return {"Content-Type": "application/x-www-form-urlencoded"}
         if self._headers_cache is None:
             self._headers_cache = {
                 "User-Agent": getattr(self.auth, "user_agent", "Dalvik/2.1.0 (Linux; U; Android 13)"),
@@ -274,6 +328,17 @@ class LegacyApi(CloudApi):
         return str(tok.get("user_id") or "")
 
     async def _post(self, path: str, payload: dict[str, Any], tok: dict[str, Any]):
+        return await self._post_to(path, payload, tok)
+
+    async def _post_to(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        tok: dict[str, Any],
+        *,
+        base_url: str | None = None,
+        plain_headers: bool = False,
+    ):
         now = self._clock() if self._clock else None
         nonce = rc4.make_nonce(now, self.auth._rand)
         params, sn = rc4.encrypt_params(
@@ -285,9 +350,14 @@ class LegacyApi(CloudApi):
             "yetAnotherServiceToken": tok["service_token"],
             "serviceToken": tok["service_token"],
         }
-        url = self.auth.endpoints.legacy_api_base + path
-        async with self.auth.session().post(url, data=params, headers=self._headers(), cookies=cookies) as r:
-            if r.status in (401, 403):
+        url = (base_url.rstrip("/") if base_url else self.auth.endpoints.legacy_api_base) + path
+        async with self.auth.session().post(
+            url,
+            data=params,
+            headers=self._headers(plain=plain_headers),
+            cookies=cookies,
+        ) as r:
+            if r.status in (401, 403, 426):
                 return r.status, None
             if r.status != 200:
                 raise CloudError(f"{path}: HTTP {r.status}", status=r.status)
@@ -306,6 +376,28 @@ class LegacyApi(CloudApi):
         return await self._call_with_refresh(
             path,
             lambda tok: self._post(path, payload, tok),
+            self.auth.session_token,
+            _refresh,
+            rejected_msg="session rejected after re-login",
+        )
+
+    async def request_base(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        base_url: str | None = None,
+        plain_headers: bool = False,
+    ) -> Any:
+        """Invoke an RC4-signed Xiaomi API endpoint with optional custom base URL and plain headers."""
+        def _refresh(tok: dict[str, Any]) -> Any:
+            if isinstance(self.auth, LegacyAuth):
+                return self.auth.session_token(relogin=True, failed_token=tok.get("service_token"))
+            return self.auth.session_token(relogin=True)
+
+        return await self._call_with_refresh(
+            path,
+            lambda tok: self._post_to(path, payload, tok, base_url=base_url, plain_headers=plain_headers),
             self.auth.session_token,
             _refresh,
             rejected_msg="session rejected after re-login",

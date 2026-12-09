@@ -1258,6 +1258,7 @@ async def async_handle_lan_brands_action(
             "ok": True,
             "region": flow["region"],
             "authorize_url": flow["authorize_url"],
+            "url": flow["authorize_url"],
             "state": flow["state"],
         }
 
@@ -1278,14 +1279,20 @@ async def async_handle_lan_brands_action(
     if action == "hc_import_profile":
         from unihome.platforms.homeconnect import parse_profile_upload
 
-        b64_data = _opt_str(raw_cfg.get("content_b64"))
+        raw_payload = _opt_str(raw_cfg.get("content_b64") or raw_cfg.get("content"))
         filename = _opt_str(raw_cfg.get("filename"))
-        if not b64_data:
+        if not raw_payload:
             raise ValueError("Profile file content is required")
-        try:
-            raw_bytes = base64.b64decode(b64_data.encode("ascii"), validate=True)
-        except Exception as exc:
-            raise ValueError(f"Invalid base64 profile payload: {exc}") from exc
+        if raw_payload.startswith(("{", "[")):
+            raw_bytes = raw_payload.encode("utf-8")
+            if not filename:
+                filename = "profile.json"
+        else:
+            b64_clean = raw_payload.split(",", 1)[1] if raw_payload.startswith("data:") and "," in raw_payload else raw_payload
+            try:
+                raw_bytes = base64.b64decode("".join(b64_clean.split()).encode("ascii"), validate=True)
+            except Exception as exc:
+                raise ValueError(f"Invalid base64 profile payload: {exc}") from exc
         profiles = parse_profile_upload(raw_bytes, filename=filename)
         return await _finish_hc_import(hass, entry, runtime, opts, raw_cfg, profiles)
 

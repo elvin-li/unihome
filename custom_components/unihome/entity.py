@@ -258,6 +258,7 @@ def _normalize_split_names(info: Any) -> dict[int, str]:
 _ORPHAN_SUFFIX_RE = re.compile(
     r"(?:switch|select|number|sensor|binary_sensor|text|time)_(\d+)_(\d+)"
 )
+_ORPHAN_BUTTON_RE = re.compile(r"button_(\d+)_(\d+)")
 
 
 _PROMOTABLE_PLATFORMS = frozenset({
@@ -1412,11 +1413,22 @@ class EntityManager:
             is_gw_prefix = model_low.startswith(
                 ("lumi.gateway.", "aqara.gateway.", "xiaomi.gateway.", "aqara.hub.")
             )
-            if (
+            is_zg = bool(
                 model
                 and not is_gw_prefix
                 and (proto == "zigbee" or model.startswith(("lumi.", "aqara.")) or did.startswith("lumi."))
-            ):
+            )
+            is_ble = bool(not is_gw_prefix and (proto == "ble" or did.startswith("blt.")))
+            if is_zg or is_ble:
+                from unihome.transports.gateway_root.converters import catalog as xg3_catalog
+
+                if not xg3_catalog.is_loaded():
+                    exec_job = getattr(self.rt.hass, "async_add_executor_job", None)
+                    if callable(exec_job):
+                        await exec_job(xg3_catalog.load)
+                    else:
+                        await asyncio.to_thread(xg3_catalog.load)
+            if is_zg:
                 from unihome.transports.gateway_root.converters.zigbee import entities_for as zigbee_entities_for
 
                 zg_descs = zigbee_entities_for(model)
@@ -1433,7 +1445,7 @@ class EntityManager:
                     if bat is not None:
                         descs.append(copy.copy(bat))
 
-            if not is_gw_prefix and (proto == "ble" or did.startswith("blt.")):
+            if is_ble:
                 from unihome.ble import catalog as ble_catalog
 
                 ble_descs = ble_catalog.ble_entities(model) if model else []
@@ -1741,6 +1753,7 @@ class EntityManager:
                             if (plat := _effective_platform(d)) is not None
                         }
                         claimed_props: set[tuple[int, int]] | None = None
+                        claimed_actions: set[tuple[int, int]] | None = None
                         force_prune = urn_shifted or did.startswith("haier:")
                         for reg_e in did_entries:
                             ruid = str(getattr(reg_e, "unique_id", "") or "")
@@ -1763,6 +1776,17 @@ class EntityManager:
                                         for r in (getattr(d, "props", None) or {}).values()
                                     }
                                 if (int(m.group(1)), int(m.group(2))) in claimed_props:
+                                    self._remove_reg_entry(ent_reg, did, reg_e)
+                                    continue
+                            mb = _ORPHAN_BUTTON_RE.fullmatch(suffix)
+                            if mb:
+                                if claimed_actions is None:
+                                    claimed_actions = {
+                                        (a.siid, a.aiid)
+                                        for d in descs
+                                        for a in (getattr(d, "actions", None) or {}).values()
+                                    }
+                                if (int(mb.group(1)), int(mb.group(2))) in claimed_actions:
                                     self._remove_reg_entry(ent_reg, did, reg_e)
                 except Exception:
                     _LOG.debug("superseded entity cleanup skipped for %s", did, exc_info=True)

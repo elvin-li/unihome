@@ -580,3 +580,307 @@ export function ensureStyle(root, attr, css) {
   st.textContent = css;
   root.appendChild(st);
 }
+
+const _ACTIVE_RTC = new Map();
+const _RTC_CFG_CACHE = new Map();
+
+function _stopStreamTracks(stream) {
+  if (!stream || typeof stream.getTracks !== "function") return;
+  try {
+    for (const tr of stream.getTracks()) tr.stop();
+  } catch { /* ignore stream track cleanup */ }
+}
+
+function _attachRtcVideo(rec) {
+  if (!rec || rec.closed) return null;
+  const vid = typeof rec.getVideoEl === "function" ? rec.getVideoEl() : rec.videoEl;
+  if (!vid) return null;
+  rec.videoEl = vid;
+  vid._uhRtc = rec;
+  vid.autoplay = true;
+  vid.playsInline = true;
+  vid.disableRemotePlayback = true;
+  vid.muted = rec.muted !== false;
+  vid.onloadeddata = () => rec.markLive?.();
+  vid.onplaying = () => rec.markLive?.();
+  if (rec.stream && typeof rec.stream.getTracks === "function" && rec.stream.getTracks().length > 0) {
+    if (vid.srcObject !== rec.stream) {
+      vid.srcObject = rec.stream;
+      if (vid._uhPrevStream && vid._uhPrevStream !== rec.stream) {
+        _stopStreamTracks(vid._uhPrevStream);
+        vid._uhPrevStream = null;
+      }
+    }
+    const p = vid.play?.();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => {
+        if (!rec.muted) {
+          rec.muted = true;
+          vid.muted = true;
+          vid.play?.()?.catch?.(() => {});
+        }
+      });
+    }
+  }
+  return vid;
+}
+
+export function syncHaWebRtcVideo(key, muted) {
+  const rec = _ACTIVE_RTC.get(key);
+  if (!rec || rec.closed) return;
+  if (typeof muted === "boolean") rec.muted = muted;
+  if (rec.syncQueued) return;
+  rec.syncQueued = true;
+  const schedule = typeof queueMicrotask === "function" ? queueMicrotask : (fn) => Promise.resolve().then(fn);
+  schedule(() => {
+    rec.syncQueued = false;
+    if (!_attachRtcVideo(rec) && !rec.closed && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => _attachRtcVideo(rec));
+    }
+  });
+}
+
+export function setHaWebRtcMuted(key, muted) {
+  const rec = _ACTIVE_RTC.get(key);
+  if (!rec || rec.closed) return;
+  const nextMuted = !!muted;
+  if (!nextMuted && !rec.hasAudio && rec.panel && rec.entityId) {
+    const { panel, entityId, getVideoEl, onState } = rec;
+    stopHaWebRtc(key, { keepVideoSrc: true });
+    startHaWebRtc(panel, entityId, getVideoEl, onState, key, { muted: false, audio: true });
+    return;
+  }
+  if (nextMuted && rec.hasAudio && rec.panel && rec.entityId) {
+    const { panel, entityId, getVideoEl, onState } = rec;
+    const cur = (typeof getVideoEl === "function" ? getVideoEl() : null) || rec.videoEl;
+    if (cur) cur.muted = true;
+    stopHaWebRtc(key, { keepVideoSrc: true });
+    startHaWebRtc(panel, entityId, getVideoEl, onState, key, { muted: true, audio: false });
+    return;
+  }
+  rec.muted = nextMuted;
+  const vid = _attachRtcVideo(rec) || (typeof rec.getVideoEl === "function" ? rec.getVideoEl() : rec.videoEl);
+  if (vid) {
+    vid.muted = rec.muted;
+    if (!rec.muted) vid.play?.()?.catch?.(() => {});
+  }
+}
+
+export function stopHaWebRtc(keyOrEl, opts = {}) {
+  if (!keyOrEl) return;
+  const rec = typeof keyOrEl === "string" ? _ACTIVE_RTC.get(keyOrEl) : keyOrEl._uhRtc;
+  if (!rec) return;
+  const keepVideoSrc = !!(opts && opts.keepVideoSrc);
+  _ACTIVE_RTC.delete(rec.key);
+  rec.closed = true;
+  if (rec.connectTimer) {
+    clearTimeout(rec.connectTimer);
+    rec.connectTimer = 0;
+  }
+  if (typeof rec.unsub === "function") {
+    try { rec.unsub(); } catch { /* ignore teardown error */ }
+  }
+  if (rec.pc) {
+    try { rec.pc.close(); } catch { /* ignore close error */ }
+  }
+  const curEl = typeof rec.getVideoEl === "function" ? rec.getVideoEl() : null;
+  if (keepVideoSrc) {
+    const vid = curEl || rec.videoEl;
+    if (vid) vid._uhPrevStream = vid._uhPrevStream || rec.stream;
+    return;
+  }
+  _stopStreamTracks(rec.stream);
+  for (const el of new Set([rec.videoEl, curEl])) {
+    if (!el) continue;
+    try {
+      if (el._uhPrevStream) {
+        _stopStreamTracks(el._uhPrevStream);
+        el._uhPrevStream = null;
+      }
+      const stream = el.srcObject;
+      if (stream && stream !== rec.stream) _stopStreamTracks(stream);
+      el.srcObject = null;
+      el.onloadeddata = null;
+      el.onplaying = null;
+    } catch { /* ignore element cleanup */ }
+    el._uhRtc = null;
+  }
+}
+
+export function stopAllHaWebRtc(prefix = "") {
+  for (const key of [..._ACTIVE_RTC.keys()]) {
+    if (!prefix || key.startsWith(prefix)) stopHaWebRtc(key);
+  }
+}
+
+export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, key = entityId, opts = {}) {
+  stopHaWebRtc(key);
+  if (!videoElOrGetter || !entityId || !panel || !panel._hass?.connection?.subscribeMessage) {
+    onState?.("error", "WebRTC unsupported");
+    return;
+  }
+  if (typeof RTCPeerConnection === "undefined") {
+    onState?.("error", "RTCPeerConnection unavailable");
+    return;
+  }
+  const getVideoEl = typeof videoElOrGetter === "function" ? videoElOrGetter : () => videoElOrGetter;
+  const stream = typeof MediaStream !== "undefined"
+    ? new MediaStream()
+    : { _tracks: [], getTracks() { return this._tracks; }, addTrack(t) { this._tracks.push(t); } };
+  const haSt = panel._hass?.states?.[entityId];
+  const isLocalDirect = haSt?.attributes?.video_mode === "webrtc_passthrough";
+  let rtcCfg = isLocalDirect ? { iceServers: [] } : _RTC_CFG_CACHE.get(entityId);
+  if (!rtcCfg) {
+    rtcCfg = {};
+    try {
+      const res = await panel._ws("camera/webrtc/get_client_config", { entity_id: entityId });
+      if (res && res.configuration) rtcCfg = res.configuration;
+      _RTC_CFG_CACHE.set(entityId, rtcCfg);
+    } catch { /* proceed with default ICE configuration */ }
+  }
+
+  const muted = opts.muted !== false;
+  const wantAudio = opts.audio === true || muted === false;
+  const pc = new RTCPeerConnection(rtcCfg);
+  const rec = {
+    key,
+    panel,
+    entityId,
+    onState,
+    hasAudio: wantAudio,
+    pc,
+    videoEl: null,
+    getVideoEl,
+    stream,
+    muted,
+    unsub: null,
+    closed: false,
+    isLive: false,
+    syncQueued: false,
+    connectTimer: 0,
+    sessionId: "",
+    pendingCand: [],
+    remoteReady: false,
+    pendingRemoteCand: [],
+    sigChain: Promise.resolve(),
+    markLive: null,
+  };
+  _ACTIVE_RTC.set(key, rec);
+  const emit = (state, msg = "") => { if (!rec.closed) onState?.(state, msg); };
+  const markLive = () => {
+    if (rec.closed) return;
+    if (rec.connectTimer) {
+      clearTimeout(rec.connectTimer);
+      rec.connectTimer = 0;
+    }
+    if (!rec.isLive) rec.isLive = true;
+    emit("live");
+  };
+  rec.markLive = markLive;
+  rec.connectTimer = setTimeout(() => {
+    if (!rec.closed && !rec.isLive) {
+      emit("error", "WebRTC 连接超时");
+      stopHaWebRtc(key);
+    }
+  }, 15000);
+  _attachRtcVideo(rec);
+  syncHaWebRtcVideo(key, rec.muted);
+
+  const sendCand = (cand) => {
+    if (!rec.sessionId || rec.closed || !cand) return;
+    panel._ws("camera/webrtc/candidate", {
+      entity_id: entityId,
+      session_id: rec.sessionId,
+      candidate: typeof cand.toJSON === "function" ? cand.toJSON() : cand,
+    }).catch(() => {});
+  };
+
+  const lowLatency = (receiver) => {
+    try {
+      if (receiver && "playoutDelayHint" in receiver) receiver.playoutDelayHint = 0;
+    } catch { /* optional browser hint */ }
+  };
+  const vTrans = pc.addTransceiver("video", { direction: "recvonly" });
+  lowLatency(vTrans && vTrans.receiver);
+  if (wantAudio) {
+    const aTrans = pc.addTransceiver("audio", { direction: "recvonly" });
+    lowLatency(aTrans && aTrans.receiver);
+  }
+  pc.ontrack = (ev) => {
+    if (rec.closed) return;
+    lowLatency(ev.receiver);
+    const incoming = (ev.streams && ev.streams[0] && typeof ev.streams[0].getTracks === "function")
+      ? ev.streams[0].getTracks()
+      : (ev.track ? [ev.track] : []);
+    for (const tr of incoming) {
+      if (tr && !rec.stream.getTracks().includes(tr)) rec.stream.addTrack(tr);
+    }
+    if (!_attachRtcVideo(rec)) syncHaWebRtcVideo(key, rec.muted);
+  };
+  pc.onicecandidate = (ev) => {
+    if (!ev.candidate) return;
+    if (rec.sessionId) sendCand(ev.candidate);
+    else rec.pendingCand.push(ev.candidate);
+  };
+  pc.oniceconnectionstatechange = () => {
+    const st = pc.iceConnectionState;
+    if (st === "connected" || st === "completed") markLive();
+    else if (st === "failed") {
+      emit("error", "ICE 连接失败");
+      stopHaWebRtc(key);
+    }
+  };
+  pc.onconnectionstatechange = () => {
+    const st = pc.connectionState;
+    if (st === "connected") markLive();
+    else if (st === "failed" || st === "closed") {
+      emit("error", st);
+      stopHaWebRtc(key);
+    }
+  };
+
+  try {
+    emit("connecting");
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const unsub = await panel._hass.connection.subscribeMessage(
+      (msg) => {
+        if (rec.closed || !msg) return;
+        rec.sigChain = rec.sigChain.then(async () => {
+          if (rec.closed) return;
+          if (msg.type === "session" && msg.session_id) {
+            rec.sessionId = msg.session_id;
+            while (rec.pendingCand.length) sendCand(rec.pendingCand.shift());
+          } else if (msg.type === "answer" && msg.answer) {
+            await pc.setRemoteDescription({ type: "answer", sdp: msg.answer });
+            rec.remoteReady = true;
+            while (rec.pendingRemoteCand.length) {
+              const c = rec.pendingRemoteCand.shift();
+              if (c && c.candidate) {
+                try { await pc.addIceCandidate(c); } catch { /* ignore invalid candidate */ }
+              }
+            }
+            _attachRtcVideo(rec);
+          } else if (msg.type === "candidate" && msg.candidate) {
+            if (!rec.remoteReady) rec.pendingRemoteCand.push(msg.candidate);
+            else if (msg.candidate.candidate) {
+              try { await pc.addIceCandidate(msg.candidate); } catch { /* ignore invalid candidate */ }
+            }
+          } else if (msg.type === "error") {
+            emit("error", msg.message || msg.code || "WebRTC failed");
+            stopHaWebRtc(key);
+          }
+        }).catch((err) => {
+          emit("error", (err && err.message) || "WebRTC signaling failed");
+          stopHaWebRtc(key);
+        });
+      },
+      { type: "camera/webrtc/offer", entity_id: entityId, offer: offer.sdp },
+    );
+    if (rec.closed) { unsub?.(); return; }
+    rec.unsub = unsub;
+  } catch (err) {
+    emit("error", (err && err.message) || "WebRTC offer failed");
+    stopHaWebRtc(key);
+  }
+}

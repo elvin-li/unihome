@@ -587,6 +587,10 @@ async def async_build_ecosystems_payload(
             matter_bridge=matter_bridge,
             runtime=runtime,
         )
+        video = getattr(runtime, "video", None)
+        if video is not None:
+            with contextlib.suppress(Exception):
+                payload["video"] = await video.async_build_panel_summary()
         await _async_enrich_ha_translations(hass, payload)
         return payload
     yaml_dir = str(((options or {}).get("esphome") or {}).get("yaml_dir") or "")
@@ -605,5 +609,9 @@ async def async_build_ecosystems_payload(
         matter_bridge=matter_bridge,
         runtime=runtime,
     )
+    video = getattr(runtime, "video", None)
+    if video is not None:
+        with contextlib.suppress(Exception):
+            payload["video"] = await video.async_build_panel_summary()
     await _async_enrich_ha_translations(hass, payload)
     return payload

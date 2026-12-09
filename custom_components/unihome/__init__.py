@@ -5,7 +5,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -35,6 +35,8 @@ from .core import stack_adapter as sa
 
 if TYPE_CHECKING:
     from .runtime import UniHomeRuntime
+
+UniHomeConfigEntry: TypeAlias = ConfigEntry["UniHomeRuntime"]
 
 ensure_core_importable()
 
@@ -128,7 +130,7 @@ async def _spec_loader(hass: HomeAssistant, options: Mapping[str, Any] | None = 
     )
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> bool:
     data = hass.data.setdefault(DOMAIN, {})
     try:
         factory = data.get(INJECT_STACK_FACTORY) or sa.default_stack_factory()
@@ -169,6 +171,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             options[CONF_CENTRAL_CLIENT_ID] = acc_cid
         from . import _util, runtime as rt_mod
         from unihome.core.customizes.product_names import load_product_names
+        from unihome.transports.gateway_root.converters import catalog as xg3_catalog
 
         exec_job = getattr(hass, "async_add_executor_job", None)
 
@@ -186,10 +189,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 with contextlib.suppress(Exception):
                     await haier_manager(hass, entry).async_preload_profiles()
 
-        spec_loader, _, _, _ = await asyncio.gather(
+        async def _preload_xg3_catalog() -> None:
+            if not xg3_catalog.is_loaded():
+                await _util.run_blocking(hass, xg3_catalog.load)
+
+        spec_loader, _, _, _, _ = await asyncio.gather(
             _load_spec_loader(),
             _preload_version(),
             _util.run_blocking(hass, load_product_names),
+            _preload_xg3_catalog(),
             _preload_haier(),
         )
         try:
@@ -304,7 +312,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise
 
 
-async def _ensure_ai_agent(hass: HomeAssistant, entry: ConfigEntry, rt: Any) -> None:
+async def _ensure_ai_agent(hass: HomeAssistant, entry: UniHomeConfigEntry, rt: Any) -> None:
     """Forward active AI platforms on demand without adding entities while AI is off."""
     ai = getattr(rt, "ai", None)
     if ai is None or not ai.enabled:
@@ -328,7 +336,7 @@ async def _ensure_ai_agent(hass: HomeAssistant, entry: ConfigEntry, rt: Any) -> 
         await hass.config_entries.async_forward_entry_setups(entry, todo)
 
 
-async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def _async_options_updated(hass: HomeAssistant, entry: UniHomeConfigEntry) -> None:
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
     if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
         prev_opts, rt.applied_options = rt.applied_options, dict(entry.options)
@@ -341,6 +349,9 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
         await rt.async_apply_display(prev_opts)
         if entry.options.get("auto_enable_switch_flex_mode") and not prev_opts.get("auto_enable_switch_flex_mode"):
             rt.schedule_switch_flex_mode(force=True)
+        video = getattr(rt, "video", None)
+        if video is not None:
+            video.apply_options()
         ai = getattr(rt, "ai", None)
         if ai is not None:
             ai.apply_options()
@@ -349,7 +360,7 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> bool:
     from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
 
     rt0 = getattr(entry, "runtime_data", None)
@@ -392,7 +403,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_config_entry_device(
-    hass: HomeAssistant, entry: ConfigEntry, device_entry: Any
+    hass: HomeAssistant, entry: UniHomeConfigEntry, device_entry: Any
 ) -> bool:
     """Allow removing stale UniHome devices that are no longer active."""
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
@@ -420,6 +431,11 @@ async def async_remove_config_entry_device(
         s = str(ident)
         if s.startswith("esphome:"):
             if s.split(":", 1)[1].strip().upper() in active_esphome:
+                return False
+        elif s.startswith("video_"):
+            sid = s.removeprefix("video_")
+            video = getattr(rt, "video", None)
+            if video is not None and sid in video.enabled_direct_sources():
                 return False
         elif s.startswith("cloud_scenes_") or s in active_dids:
             return False

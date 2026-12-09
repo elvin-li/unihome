@@ -42,6 +42,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "lan_iot",
         "matter_bridge",
         "lan_brands",
+        "video",
     )),
     vol.Required("action"): vol.In((
         "toggle",
@@ -64,6 +65,17 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "hc_oauth_submit",
         "hc_import_profile",
         "hue_pair",
+        "g2h_enable",
+        "g2h_restore",
+        "g2h_ir_led",
+        "save_source",
+        "delete_source",
+        "probe_source",
+        "xm_qr_start",
+        "xm_qr_poll",
+        "xm_logout",
+        "pair_lock",
+        "hibernate",
     )),
     vol.Optional("brand", default=""): str,
     vol.Optional("enabled"): vol.Any(bool, str, None),
@@ -90,6 +102,19 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
     built = list(getattr(getattr(rt, "stack", None), "platforms", None) or [])
     cur_opts = getattr(rt, "options", None)
     rt_opts = cur_opts if isinstance(cur_opts, dict) else {}
+
+    if protocol == "video":
+        video = getattr(rt, "video", None)
+        if video is None:
+            connection.send_error(msg["id"], "not_supported", "video subsystem is not initialized")
+            return
+        try:
+            connection.send_result(msg["id"], await video.async_handle_ws_action(action, msg))
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_args", str(err))
+        except Exception as err:
+            _fail(connection, msg, err)
+        return
 
     if protocol == "lan_brands":
         from ..ecosystems.lan_brands import async_handle_lan_brands_action

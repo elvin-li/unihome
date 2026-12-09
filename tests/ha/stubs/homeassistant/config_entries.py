@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import enum
 import itertools
+import types
 from typing import Any
 
 from homeassistant.data_entry_flow import AbortFlow
@@ -18,6 +19,8 @@ class ConfigEntryDisabler(enum.StrEnum):
 
 
 class ConfigEntry:
+    __class_getitem__ = classmethod(types.GenericAlias)
+
     def __init__(self, domain: str, data: dict | None = None, options: dict | None = None,
                  title: str = "", unique_id: str | None = None) -> None:
         self.entry_id = f"e{next(_ids)}"

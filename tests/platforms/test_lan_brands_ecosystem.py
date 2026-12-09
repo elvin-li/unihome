@@ -261,3 +261,47 @@ def test_redaction_manufacturer_and_device_notices():
         assert _is_ecosystem_transport(obj) is True
 
     _ = MagicMock()
+
+
+@pytest.mark.asyncio
+async def test_hc_oauth_start_and_import_profile_formats():
+    import base64
+    from types import SimpleNamespace
+
+    hass = SimpleNamespace(
+        config=SimpleNamespace(language="zh-Hans"),
+        config_entries=SimpleNamespace(
+            async_entries=lambda _dom=None: [],
+            async_update_entry=lambda e, options=None: e.options.update(options or {}),
+        ),
+    )
+    entry = SimpleNamespace(options={})
+    rt = SimpleNamespace(options=entry.options)
+
+    res_oauth = await async_handle_lan_brands_action(
+        hass, entry, rt, "hc_oauth_start", {"config": {"region": "cn"}}
+    )
+    assert res_oauth["ok"] is True
+    assert res_oauth["authorize_url"] == res_oauth["url"]
+    assert res_oauth["url"].startswith("https://api.home-connect.cn/security/oauth/authorize?")
+
+    raw_profile = json.dumps({
+        "haId": "BOSCH-SJS4HMB99C-112233",
+        "key": "00112233445566778899aabbccddeeff",
+        "brand": "Bosch",
+        "type": "Dishwasher",
+        "vib": "SJS4HMB99C",
+    })
+    with patch("custom_components.unihome.ecosystems.lan_brands._attach_hc_lan_hosts", AsyncMock(return_value=[])):
+        res_json = await async_handle_lan_brands_action(
+            hass, entry, rt, "hc_import_profile", {"config": {"content": raw_profile}}
+        )
+        res_b64 = await async_handle_lan_brands_action(
+            hass,
+            entry,
+            rt,
+            "hc_import_profile",
+            {"config": {"content_b64": base64.b64encode(raw_profile.encode("utf-8")).decode("ascii"), "filename": "p.json"}},
+        )
+    assert res_json["ok"] is True and res_json["imported"] == 1
+    assert res_b64["ok"] is True and res_b64["imported"] == 1
