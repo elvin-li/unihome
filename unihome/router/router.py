@@ -1716,6 +1716,18 @@ class TransportRouter:
             wire_ms = pop_rtt(did)
             if wire_ms is not None:
                 ms = wire_ms
+        is_ram_cache_read = (
+            op in ("read", "get_props")
+            and self._is_push_for(t, did)
+            and pop_rtt is not None
+            and wire_ms is None
+        )
+        is_cache_hit = is_ram_cache_read or (
+            op in ("read", "get_props")
+            and self._is_push_for(t, did)
+            and pop_rtt is None
+            and t.kind in (TransportKind.XIAOMIHUB, TransportKind.GATEWAY_ROOT, TransportKind.BLE)
+        )
         recovered = br.state is not BreakerState.CLOSED
         br.record_success()
         if tbr is not None:
@@ -1737,15 +1749,6 @@ class TransportRouter:
         if self._guards:
             g = self._guards.get(did, {}).get(name)
             if g is not None:
-                is_cache_hit = (
-                    op in ("read", "get_props")
-                    and self._is_push_for(t, did)
-                    and (
-                        wire_ms is None
-                        if pop_rtt is not None
-                        else t.kind in (TransportKind.XIAOMIHUB, TransportKind.GATEWAY_ROOT, TransportKind.BLE)
-                    )
-                )
                 if not is_cache_hit:
                     if op in ("read", "get_props") and isinstance(res, Iterable):
                         for pv in res:
@@ -1759,14 +1762,15 @@ class TransportRouter:
         else:
             s_path, s_name, s_op, s_nop = self._all_stats(t, did, op, sname)
         s_path.ok += 1
-        s_path.add_latency(ms, now)
         s_name.ok += 1
-        s_name.add_latency(ms, now)
         s_op.ok += 1
-        s_op.add_latency(ms, now)
         s_op.add_outcome(True, now)
         s_nop.ok += 1
-        s_nop.add_latency(ms, now)
+        if not is_ram_cache_read:
+            s_path.add_latency(ms, now)
+            s_name.add_latency(ms, now)
+            s_op.add_latency(ms, now)
+            s_nop.add_latency(ms, now)
         return res
 
     def _clear_demotion(self, t: Transport, did: str) -> None:
@@ -2910,11 +2914,14 @@ class TransportRouter:
             sname_b = self.stats_name(best) if best else None
             ps = self._path_stats.get((sname_b, did)) if sname_b else None
             br = self._breakers.get((sname_b, did)) if sname_b else None
+            p50_val = ps.p50() if ps is not None else None
+            if p50_val is None and best is not None:
+                p50_val = self._transport_rtt(best)
             row = {
                 "path": self.name_of(best) if best else None,
                 "kind": best.kind.value if best else None,
                 "channel": self.channel_of(best) if best else None,
-                "p50_ms": ps.p50() if ps else (self._transport_rtt(best) if best else None),
+                "p50_ms": p50_val,
                 "p95_ms": ps.p95() if ps else None,
                 "circuit": (br.state.value if br else BreakerState.CLOSED.value) if best else None,
                 "fallbacks": [self.name_of(t) for t in cands[1:]],
@@ -2932,11 +2939,14 @@ class TransportRouter:
         best_sname = self.stats_name(best) if best is not None else None
         ps = self._path_stats.get((best_sname, did)) if best_sname is not None else None
         br = self._breakers.get((best_sname, did)) if best_sname is not None else None
+        p50_val = ps.p50() if ps is not None else None
+        if p50_val is None and best is not None:
+            p50_val = self._transport_rtt(best)
         row = {
             "path": best_name,
             "kind": best.kind.value if best is not None else None,
             "channel": self.channel_of(best) if best is not None else None,
-            "p50_ms": ps.p50() if ps is not None else (self._transport_rtt(best) if best is not None else None),
+            "p50_ms": p50_val,
             "p95_ms": ps.p95() if ps is not None else None,
             "circuit": (br.state.value if br is not None else BreakerState.CLOSED.value) if best is not None else None,
             "fallbacks": [self._names[id(t)] for t, _ in read_order[1:]],

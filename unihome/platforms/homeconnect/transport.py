@@ -49,6 +49,16 @@ class HomeConnectTransport(BaseLanPlatformTransport):
         self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
         for cfg in cfg_list:
             did = C.make_did(cfg.ha_id or cfg.mac or cfg.host)
+            dev_progs = [
+                {"value": str(meta["name"]), "description": str(meta["name"]).rsplit(".", 1)[-1]}
+                for meta in cfg.features.values()
+                if isinstance(meta, dict) and meta.get("kind") == "program" and meta.get("name")
+            ] if isinstance(cfg.features, dict) and cfg.features else []
+            if dev_progs:
+                slug = "".join(ch for ch in (cfg.vib or did.split(":", 1)[-1]).lower() if ch.isalnum() or ch == "-") or "hc"
+                dev_urn = f"urn:miot-spec-v2:device:dishwasher:0000A034:bsh-hc-{slug}:1"
+            else:
+                dev_urn = C.URN
             info = C.device_info(
                 did,
                 host=cfg.host,
@@ -58,6 +68,7 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 brand=cfg.brand,
                 appliance_type=cfg.appliance_type,
                 vib=cfg.vib,
+                urn=dev_urn,
             )
             conv = C.HomeConnectConverter(cfg.features)
             dev_ref: dict[str, ManagedLanDevice] = {}
@@ -81,17 +92,14 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 on_disconnect=_on_disc,
                 ws_connect=ws_connect,
             )
-            dev_progs = [
-                {"value": str(meta["name"]), "description": str(meta["name"]).rsplit(".", 1)[-1]}
-                for meta in cfg.features.values()
-                if isinstance(meta, dict) and meta.get("kind") == "program" and meta.get("name")
-            ] if isinstance(cfg.features, dict) and cfg.features else []
-            spec_doc = (
-                C.build_spec_doc(model=info.model, urn=C.URN, programs=dev_progs)
-                if dev_progs
-                else C.SPEC_DOC
-            )
-            self._register_spec(C.URN, spec_doc, info.model)
+            if dev_progs:
+                spec_doc = C.build_spec_doc(model=info.model, urn=dev_urn, programs=dev_progs)
+                self._register_spec(dev_urn, spec_doc, info.model)
+            else:
+                self._register_spec(C.URN, C.SPEC_DOC, info.model)
+                prime = getattr(self._spec_loader, "prime", None)
+                if callable(prime):
+                    prime(C.URN, C.SPEC_DOC, model=info.model)
             mdev = self._register_device(
                 info,
                 meta={"client": client, "config": cfg, "converter": conv},
@@ -109,9 +117,27 @@ class HomeConnectTransport(BaseLanPlatformTransport):
             with contextlib.suppress(Exception):
                 await client.close()
 
-    async def _poll_device(self, dev: ManagedLanDevice) -> None:
+    async def _ensure_connected(self, dev: ManagedLanDevice) -> list[dict[str, Any]]:
         client: HomeConnectLanClient = dev.meta["client"]
         conv: C.HomeConnectConverter = dev.meta["converter"]
+        vals = await client.connect()
+        if isinstance(dev.info.extra, dict) and isinstance(client.device_info, dict):
+            iz_ha = str(client.device_info.get("haId") or "").strip()
+            iz_vib = str(client.device_info.get("vib") or "").strip()
+            if iz_ha and not dev.info.extra.get("ha_id"):
+                dev.info.extra["ha_id"] = iz_ha
+            if iz_vib and not dev.info.extra.get("vib"):
+                dev.info.extra["vib"] = iz_vib
+        if vals:
+            pvs, _ = conv.decode(vals, device=dev.info)
+            reported = {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
+            self._apply_reported(dev, reported)
+        self._set_online(dev, True)
+        record_connected(self.health, clock=self._clock)
+        return vals
+
+    async def _poll_device(self, dev: ManagedLanDevice) -> None:
+        client: HomeConnectLanClient = dev.meta["client"]
         ping_tmo = min(3.0, max(1.0, dev.meta["config"].timeout))
         if client.connected:
             rtt_ms = await client.ping(timeout=ping_tmo)
@@ -119,10 +145,7 @@ class HomeConnectTransport(BaseLanPlatformTransport):
             self._set_online(dev, True)
             record_connected(self.health, clock=self._clock)
             return
-        vals = await client.connect()
-        pvs, _ = conv.decode(vals, device=dev.info)
-        reported = {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
-        self._apply_reported(dev, reported)
+        await self._ensure_connected(dev)
         with contextlib.suppress(Exception):
             rtt_ms = await client.ping(timeout=ping_tmo)
             self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
@@ -151,13 +174,18 @@ class HomeConnectTransport(BaseLanPlatformTransport):
         client: HomeConnectLanClient = dev.meta["client"]
         conv: C.HomeConnectConverter = dev.meta["converter"]
         if not client.connected:
-            await client.connect()
+            await self._ensure_connected(dev)
         steps = conv.encode_set(dev.info.did, items, device=dev.info)
+        t0 = self._clock()
         for kind, uid, wire_val in steps:
             if kind == "select_program":
                 await client.select_program(uid, wire_val)
             else:
                 await client.set_value(uid, wire_val)
+        if steps:
+            wire_ms = max(0.0, (self._clock() - t0) * 1000.0)
+            self._record_rtt(wire_ms, alpha=0.3, clock=self._clock)
+            self._last_op_rtt_ms[dev.info.did] = wire_ms
         return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 
     async def call_action(self, call: ActionCall) -> dict[str, Any]:
@@ -170,12 +198,16 @@ class HomeConnectTransport(BaseLanPlatformTransport):
         if step is None:
             raise NotSupported(f"{self.platform_name}: unknown action {call.siid}.{call.aiid}")
         if not client.connected:
-            await client.connect()
+            await self._ensure_connected(dev)
         kind, uid, arg = step
+        t0 = self._clock()
         if kind == "start_program":
             await client.start_program(uid, arg)
         else:
             await client.run_command(uid, arg)
+        wire_ms = max(0.0, (self._clock() - t0) * 1000.0)
+        self._record_rtt(wire_ms, alpha=0.3, clock=self._clock)
+        self._last_op_rtt_ms[dev.info.did] = wire_ms
         return {"ok": True}
 
     def snapshot(self) -> dict[str, Any]:

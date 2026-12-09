@@ -29,8 +29,14 @@ _STALE_80_PREFIXES = ("gateway_root", "xiaomihub", "miio_lan", "central_mips")
 
 
 def _reject_stale_path_seed(sname: str, did: str, ms: float) -> bool:
-    return (ms >= 80.0 and sname.startswith(_STALE_80_PREFIXES)) or (
+    if (ms >= 80.0 and sname.startswith(_STALE_80_PREFIXES)) or (
         ms >= 500.0 and did.startswith("haier:")
+    ):
+        return True
+    return (
+        ms < 0.35
+        and sname != "xiaomihub@link-unix"
+        and (sname.startswith("miio_lan") or ":" in did)
     )
 
 

@@ -58,6 +58,16 @@ _ZH_CN_SERVICES: dict[str, str] = {
     "curtain": "窗帘",
     "vacuum": "扫地机器人",
     "water-heater": "热水器",
+    "dishwasher": "洗碗机",
+    "washer": "洗衣机",
+    "dryer": "烘干机",
+    "oven": "烤箱",
+    "refrigerator": "冰箱",
+    "coffee-maker": "咖啡机",
+    "cooker": "电饭煲",
+    "water-purifier": "净水器",
+    "fishbowl": "鱼缸",
+    "air-fryer": "空气炸锅",
     "physical-controls-locked": "童锁",
     "alarm": "提示音",
     "speaker": "音箱",
@@ -103,6 +113,13 @@ _ZH_CN_ELEMENTS: dict[str, str] = {
     "fault": "故障",
     "status": "状态",
     "physical-controls-locked": "童锁",
+    "child-lock": "童锁",
+    "left-time": "剩余时间",
+    "progress": "进度",
+    "door-state": "门状态",
+    "silence": "静音",
+    "target-temperature": "目标温度",
+    "target-humidity": "目标湿度",
 }
 
 _ZH_HANT_SERVICES: dict[str, str] = {
@@ -131,6 +148,16 @@ _ZH_HANT_SERVICES: dict[str, str] = {
     "curtain": "窗簾",
     "vacuum": "掃地機器人",
     "water-heater": "熱水器",
+    "dishwasher": "洗碗機",
+    "washer": "洗衣機",
+    "dryer": "烘乾機",
+    "oven": "烤箱",
+    "refrigerator": "冰箱",
+    "coffee-maker": "咖啡機",
+    "cooker": "電鍋",
+    "water-purifier": "淨水器",
+    "fishbowl": "魚缸",
+    "air-fryer": "氣炸鍋",
     "physical-controls-locked": "童鎖",
 }
 
@@ -169,6 +196,13 @@ _ZH_HANT_ELEMENTS: dict[str, str] = {
     "electric-power": "電功率",
     "power-consumption": "耗電量",
     "physical-controls-locked": "童鎖",
+    "child-lock": "童鎖",
+    "left-time": "剩餘時間",
+    "progress": "進度",
+    "door-state": "門狀態",
+    "silence": "靜音",
+    "target-temperature": "目標溫度",
+    "target-humidity": "目標濕度",
 }
 
 _ZH_TRAILING_NOTE_RE = re.compile(r"[，,]\s*(?:单位|單位|即|上报|上報|格式|范围|範圍|注[:：]|例如).*$")

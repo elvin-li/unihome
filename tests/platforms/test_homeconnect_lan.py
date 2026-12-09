@@ -308,3 +308,123 @@ async def test_homeconnect_client_and_transport_tls_and_aes():
     vals = await cli_aes.connect()
     assert any(r["uid"] == 542 and r["value"] == 89 for r in vals)
     await cli_aes.close()
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_entry_options_spec_and_probe_ping() -> None:
+    from unihome.core.spec import SpecLoader
+    from unihome.platforms.homeconnect import entry_platform_options, probe_homeconnect_lan
+
+    opts = {
+        "homeconnect": {
+            "enabled": True,
+            "devices": [
+                {
+                    "device_id": "294050535841001629",
+                    "host": "192.0.2.244",
+                    "psk": base64.b64encode(b"k" * 32).decode("ascii"),
+                    "mac": "c8:d7:78:ec:81:ef",
+                    "model": "SJS4HMB99C",
+                    "brand": "Bosch",
+                    "type": "Dishwasher",
+                    "name": "Bosch SJS4HMB99C",
+                    "features": {"8196": {"name": "Dishcare.Dishwasher.Program.Eco50", "kind": "program"}},
+                }
+            ],
+        }
+    }
+    norm = entry_platform_options(opts)
+    assert norm is not None
+    d = norm["transports"]["lan"][0]
+    assert d["ha_id"] == "294050535841001629"
+    assert d["vib"] == "SJS4HMB99C"
+    assert d["brand_name"] == "Bosch"
+    assert d["appliance_type"] == "Dishwasher"
+
+    loader = SpecLoader(fetcher=None)
+    cfg = HomeConnectConfig(
+        host="192.0.2.244",
+        psk=d["psk"],
+        ha_id=d["ha_id"],
+        mac=d["mac"],
+        vib=d["vib"],
+        brand=d["brand_name"],
+        appliance_type=d["appliance_type"],
+        features=d["features"],
+    )
+    tr = HomeConnectTransport(EventBus(), cfg, spec_loader=loader)
+    dev_info = (await tr.list_devices())[0]
+    assert dev_info.did == "homeconnect:294050535841001629"
+    assert dev_info.model == "bosch.dishwasher.sjs4hmb99c"
+    resolved = await loader.resolve(dev_info.urn, dev_info.model)
+    assert resolved.service(2) is not None
+
+    # probe_homeconnect_lan measures client.ping() RTT rather than slow cold handshake
+    class _SlowHandshakeWs(_FakeWebSocket):
+        async def send_str(self, payload: str) -> None:
+            raw = json.loads(payload)
+            if raw.get("resource") == "/ci/services":
+                await asyncio.sleep(0.08)
+            await super().send_str(payload)
+
+    ws_probe = _SlowHandshakeWs()
+    ws_probe.push_server_msg(
+        HCMessage(sid=77, msg_id=1, resource="/ei/initialValues", version=2, action="POST", data=[{"edMsgID": 100}])
+    )
+    res = await probe_homeconnect_lan(
+        host="192.0.2.244",
+        psk=d["psk"],
+        timeout=2.0,
+        ws_connect=lambda _u, **_kw: asyncio.sleep(0, result=ws_probe),
+    )
+    assert res["reachable"] is True and res["authenticated"] is True
+    assert res["handshake_ms"] >= 60.0
+    assert res["rtt_ms"] < 40.0
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_concurrent_poll_and_write_single_connection() -> None:
+    psk64 = base64.urlsafe_b64encode(b"K" * 32).decode("ascii").rstrip("=")
+    connect_calls = 0
+    sockets: list[_FakeWebSocket] = []
+
+    async def slow_ws_connect(_url: str, **_kw: Any) -> _FakeWebSocket:
+        nonlocal connect_calls
+        connect_calls += 1
+        await asyncio.sleep(0.04)
+        ws = _FakeWebSocket()
+        ws.push_server_msg(
+            HCMessage(sid=77, msg_id=1, resource="/ei/initialValues", version=2, action="POST", data=[{"edMsgID": 100}])
+        )
+        sockets.append(ws)
+        return ws
+
+    cfg = HomeConnectConfig(
+        host="192.0.2.244",
+        port=443,
+        psk=psk64,
+        tls=True,
+        ha_id="294050535841001629",
+        mac="C8:D7:78:EC:81:EF",
+        name="BOSCH SJS4HMB99C",
+        vib="SJS4HMB99C",
+    )
+    tr = HomeConnectTransport(EventBus(), cfg, ws_connect=slow_ws_connect)
+    did = "homeconnect:294050535841001629"
+    dev = tr._devices[did]
+    tr._started = True
+
+    try:
+        _, res_set, act_res = await asyncio.gather(
+            tr._poll_device(dev),
+            tr.set_props([PropValue(PropKey(did, 2, 1), False)]),
+            tr.call_action(ActionCall(did, 2, 1, params=["Dishcare.Dishwasher.Program.Kurz60"])),
+        )
+        assert connect_calls == 1
+        assert len(sockets) == 1
+        assert res_set[0].code == 0
+        assert act_res["ok"] is True
+        assert any(m.resource == "/ro/values" and m.action == "POST" for m in sockets[0].sent_msgs)
+        assert any(m.resource == "/ro/activeProgram" and m.action == "POST" for m in sockets[0].sent_msgs)
+    finally:
+        await tr.stop()

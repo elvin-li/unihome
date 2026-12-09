@@ -356,6 +356,87 @@ async def async_sync_esphome_specs(
     return sync_esphome_specs(hass, manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
 
 
+async def _async_enrich_ha_translations(hass: Any, payload: dict[str, Any]) -> None:
+    """Attach HA integration option_labels / state_label to ecosystem entities when available."""
+    if hass is None or not isinstance(payload, Mapping):
+        return
+    devs: list[dict[str, Any]] = []
+    for key in ("appliances", "ble", "cameras"):
+        devs.extend(d for d in (payload.get(key) or ()) if isinstance(d, dict))
+    for pdata in (payload.get("protocols") or {}).values():
+        if isinstance(pdata, Mapping):
+            devs.extend(d for d in (pdata.get("devices") or ()) if isinstance(d, dict))
+
+    targets: list[tuple[dict[str, Any], dict[str, Any], str, str, str]] = []
+    integs: set[str] = set()
+    for dev in devs:
+        dev_dom = str(dev.get("domain") or "").strip()
+        for e in dev.get("entities") or ():
+            if not isinstance(e, dict):
+                continue
+            tk = str(e.get("translation_key") or "").strip()
+            if not tk:
+                continue
+            has_opts = isinstance(e.get("options"), list) and bool(e["options"])
+            st_s = str(e.get("state") or "").strip()
+            has_ascii_st = bool(st_s and st_s.lower() not in ("unknown", "unavailable") and any("a" <= c.lower() <= "z" for c in st_s))
+            if not has_opts and not has_ascii_st:
+                continue
+            integ = str(e.get("platform") or dev_dom).strip()
+            ed = str(e.get("domain") or "").strip()
+            if integ and ed:
+                integs.add(integ)
+                targets.append((dev, e, integ, ed, tk))
+
+    if not integs:
+        return
+
+    try:
+        from homeassistant.helpers.translation import async_get_translations
+
+        lang = str(getattr(getattr(hass, "config", None), "language", None) or "zh-Hans")
+        tr = await async_get_translations(hass, lang, "entity", integrations=integs)
+    except Exception:
+        return
+    if not isinstance(tr, Mapping) or not tr:
+        return
+
+    hero_updates: dict[int, dict[str, str]] = {}
+    for dev, e, integ, ed, tk in targets:
+        prefix = f"component.{integ}.entity.{ed}.{tk}.state."
+        opts = e.get("options")
+        if isinstance(opts, list) and opts:
+            lbls: dict[str, str] = {}
+            for opt in opts:
+                raw_opt = str(opt)
+                lbl = tr.get(f"{prefix}{raw_opt}")
+                if isinstance(lbl, str) and lbl and lbl != raw_opt:
+                    lbls[raw_opt] = lbl
+                    hero_updates.setdefault(id(dev), {})[raw_opt] = lbl
+            if lbls:
+                e["option_labels"] = lbls
+        st_raw = e.get("state")
+        if st_raw is not None:
+            st_key = str(st_raw)
+            st_lbl = tr.get(f"{prefix}{st_key}")
+            if isinstance(st_lbl, str) and st_lbl and st_lbl != st_key:
+                e["state_label"] = st_lbl
+                hero_updates.setdefault(id(dev), {})[st_key] = st_lbl
+
+    for dev in devs:
+        hero = dev.get("hero")
+        if not isinstance(hero, dict):
+            continue
+        umap = hero_updates.get(id(dev))
+        if not umap:
+            continue
+        for k_raw, k_val in (("state_raw", "state"), ("program_raw", "program"), ("door_raw", "door")):
+            raw_v = str(hero.get(k_raw) or "")
+            cur_v = str(hero.get(k_val) or "")
+            if raw_v and raw_v in umap and (not cur_v or cur_v == raw_v or "_" in cur_v):
+                hero[k_val] = umap[raw_v]
+
+
 async def async_build_ecosystems_payload(
     hass: Any,
     esphome_manager: EspHomeManager,
@@ -391,7 +472,7 @@ async def async_build_ecosystems_payload(
             pass
 
     if not is_esphome_enabled(options):
-        return build_ecosystems_payload(
+        payload = build_ecosystems_payload(
             hass,
             esphome_manager,
             options,
@@ -402,12 +483,14 @@ async def async_build_ecosystems_payload(
             matter_bridge=matter_bridge,
             runtime=runtime,
         )
+        await _async_enrich_ha_translations(hass, payload)
+        return payload
     yaml_dir = str(((options or {}).get("esphome") or {}).get("yaml_dir") or "")
     yaml_specs, versions = await asyncio.gather(
         _scan_yaml_offload(hass, yaml_dir),
         get_esphome_versions(),
     )
-    return build_ecosystems_payload(
+    payload = build_ecosystems_payload(
         hass,
         esphome_manager,
         options,
@@ -418,3 +501,5 @@ async def async_build_ecosystems_payload(
         matter_bridge=matter_bridge,
         runtime=runtime,
     )
+    await _async_enrich_ha_translations(hass, payload)
+    return payload

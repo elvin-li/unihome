@@ -65,6 +65,13 @@ _PASSTHROUGH_KEYS = (
     "confirm_window",
 )
 
+_ALIAS_KEYS = (
+    ("ha_id", ("ha_id", "device_id")),
+    ("vib", ("vib", "model")),
+    ("brand_name", ("brand_name", "brand")),
+    ("appliance_type", ("appliance_type", "type")),
+)
+
 
 class HomeConnectMdnsDiscovery:
     """Browse-only mDNS ``_homeconnect._tcp.local.`` discovery."""
@@ -202,6 +209,16 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
             continue
         if k in raw and raw[k] not in (None, ""):
             entry[k] = raw[k]
+    for dst_key, src_keys in _ALIAS_KEYS:
+        for src_key in src_keys:
+            val = raw.get(src_key)
+            if val not in (None, ""):
+                sval = str(val).strip()
+                if sval:
+                    entry.setdefault(dst_key, sval)
+                    if not entry[dst_key]:
+                        entry[dst_key] = sval
+                    break
     return entry
 
 

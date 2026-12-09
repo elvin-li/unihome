@@ -468,7 +468,7 @@ class CentralSshBridge:
             and plaintext
             and cfg.lan_port > 0
             and self._direct_probe_fn is not None
-            and await self._direct_probe_fn(cfg.host, cfg.lan_port, min(0.4, cfg.connect_timeout))
+            and await self._direct_probe_fn(cfg.host, cfg.lan_port, min(1.5, cfg.connect_timeout))
         ):
             # Router-side iptables/listener direct bridge is already open: zero SSH process needed.
             self.remote_port = remote_port or 8884
@@ -481,6 +481,13 @@ class CentralSshBridge:
             probe = await self._probe_fn(cfg)
             if not probe.reachable:
                 raise CentralSshError(probe.error or "router SSH unreachable")
+            if mode == "lan_direct" and plaintext and probe.lan_direct_open and cfg.lan_port > 0:
+                self.remote_port = 8884
+                self.use_tls = False
+                self.active_mode = "lan_direct"
+                self.endpoint = (cfg.host, cfg.lan_port)
+                _LOG.info("central_ssh fast-link ready (lan_direct -> %s:%d, tls=False, direct)", cfg.host, cfg.lan_port)
+                return self.endpoint
             remote_port = probe.local_mips_port or 18883
             self._legacy_rsa = self._legacy_rsa or bool(getattr(probe, "legacy_rsa", False))
             plaintext = probe.plaintext_available if cfg.plaintext else False

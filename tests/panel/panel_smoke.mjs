@@ -153,8 +153,12 @@ assert.equal(P.viewFromPath("/hubs"), "hubs");
 assert.equal(P.viewFromPath("/overview"), "paths");
 assert.equal(P.viewFromPath("/nope"), "");
 assert.equal(P.localityOf({ path: "cloud_http", kind: "cloud_http" }), "cloud");
+assert.equal(P.localityOf({ path: "home_connect", local: false }), "cloud");
 assert.equal(P.localityOf({ path: "miio_lan", kind: "miio_lan" }), "local");
 assert.equal(P.localityOf({}), "none");
+const VuSmoke = await import(pathToFileURL(`${dir}/view-utils.js`));
+assert.equal(VuSmoke.fmtMs(0.04), "<0.1");
+assert.equal(VuSmoke.fmtMs(null), "–");
 // wizard: execute stays disabled until the exact confirm word
 el._s.wiz = { step: 3, host: "h", model: "", det: null, plan: { confirm_token: "I-UNDERSTAND", steps: [] }, confirm: "i-understand", result: null };
 assert.match(el._p_root(), /data-a="wiz_exec" disabled/);

@@ -86,6 +86,16 @@ class LinkedXiaomiHubTransport(Transport):
         self._state = "stopped"
         self._last_error = ""
         self._switches = 0
+        self._last_op_rtt_ms: dict[str, float] = {}
+
+    def pop_op_rtt_ms(self, did: str) -> float | None:
+        """Return and clear the latest wire RTT (ms) measured for *did*."""
+        rtt = self._last_op_rtt_ms.pop(did, None)
+        if rtt is not None:
+            return rtt
+        if self._fallback is not None:
+            return self._fallback.pop_op_rtt_ms(did)
+        return None
 
     # ---- lifecycle ----------------------------------------------------
     @property
@@ -142,6 +152,7 @@ class LinkedXiaomiHubTransport(Transport):
         self._known_dids.clear()
         self._did_by_nid.clear()
         self._active = None
+        self._last_op_rtt_ms.clear()
         self.health.connected = False
         self.health.state = "idle"
         self._state = "stopped"
@@ -612,6 +623,9 @@ class LinkedXiaomiHubTransport(Transport):
         except LinkError as exc:
             return await self._fallback_or_raise(exc).get_props(keys)
         self._note_rtt(t0)
+        elapsed_ms = max(0.0, (time.perf_counter() - t0) * 1000.0)
+        for k in keys:
+            self._last_op_rtt_ms[k.did] = elapsed_ms
         out = []
         now = time.monotonic()
         for i, k in enumerate(keys):
@@ -657,6 +671,9 @@ class LinkedXiaomiHubTransport(Transport):
             except LinkError as exc:
                 return await self._fallback_or_raise(exc).set_props(vals)
             self._note_rtt(t0)
+            elapsed_ms = max(0.0, (time.perf_counter() - t0) * 1000.0)
+            for i in idx:
+                self._last_op_rtt_ms[vals[i].key.did] = elapsed_ms
             for j, i in enumerate(idx):
                 code = (
                     codes[j]
@@ -699,6 +716,7 @@ class LinkedXiaomiHubTransport(Transport):
                 raise AmbiguousTransportError(f"xiaomihub link: {exc}") from exc
             return await self._fallback_or_raise(exc).call_action(call)
         self._note_rtt(t0)
+        self._last_op_rtt_ms[call.did] = max(0.0, (time.perf_counter() - t0) * 1000.0)
         if not isinstance(res, dict):
             raise TransportError("bad action result")
         code = res.get("code")

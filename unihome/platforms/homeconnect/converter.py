@@ -226,6 +226,7 @@ def device_info(
     brand: str = "Bosch",
     appliance_type: str = "Dishwasher",
     vib: str = "",
+    urn: str = URN,
 ) -> DeviceInfo:
     model = make_model(brand, appliance_type, vib)
     clean_mac = norm_mac_colon(mac)
@@ -235,6 +236,7 @@ def device_info(
         did=did,
         model=model,
         name=display_name,
+        urn=urn,
         mac=clean_mac or None,
         ip=host or None,
         protocol="homeconnect",

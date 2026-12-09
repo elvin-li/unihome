@@ -461,3 +461,71 @@ async def test_tcp_strict_single_frame_delayed_rs485_gateway() -> None:
         await t.stop()
         server.close()
         await server.wait_closed()
+
+
+async def test_dropped_bus_reply_recovers_newly_added_unit_on_status_queries() -> None:
+    """Dropping one ST_BUS reply must still discover a newly added unit on subsequent status queries."""
+    fake = await FakeGateway(
+        [
+            FakeUnit(1, 1, on=1, target=22, mode=0x08, fan=0x02, room=19),
+            FakeUnit(1, 2, on=0, target=26, mode=0x01, fan=0x04, room=28),
+        ]
+    ).start()
+    bus = EventBus()
+    rec = Rec(bus)
+    t = ZhongHongTransport(bus, cfg(fake.port, probe_interval=0.05, probe_timeout=0.5))
+    await t.start()
+    try:
+        await until(lambda: len(t._units) == 2 and all(u.values for u in t._units.values()))
+        # Add unit (1, 3) and drop the next ST_BUS reply so the gateway misses one bus list answer.
+        fake.units[(1, 3)] = FakeUnit(1, 3, on=1, target=24, mode=0x02, fan=0x04, room=25)
+        drop_next_bus = True
+        orig_handle = fake._handle
+
+        async def handle_drop_once(req: bytes, writer: asyncio.StreamWriter) -> None:
+            nonlocal drop_next_bus
+            if drop_next_bus and req[1] == P.FN_STATUS and req[2] == P.ST_BUS:
+                drop_next_bus = False
+                return
+            await orig_handle(req, writer)
+
+        fake._handle = handle_drop_once  # type: ignore[method-assign]
+        did13 = C.make_did("127.0.0.1_1", 1, 3)
+        await until(lambda: t.can_reach(did13) and rec.last(did13, C.ROOM) == 25.0, timeout=2.0)
+        assert any(d.did == did13 for d in rec.devices)
+        assert len(fake.requests(P.FN_STATUS, P.ST_ALL)) <= 12
+    finally:
+        await t.stop()
+        await fake.stop()
+
+    # Same recovery over UDP when a newly added unit appears after a dropped ST_BUS answer
+    fake_udp = await FakeUdpGateway(
+        [FakeUnit(1, 1, on=1, target=24, mode=0x01, fan=0x04, room=24)],
+        gw=0,
+    ).start()
+    bus_u = EventBus()
+    rec_u = Rec(bus_u)
+    tu = ZhongHongTransport(bus_u, udp_cfg(fake_udp.port, poll_interval=0.05, probe_timeout=0.5))
+    await tu.start()
+    try:
+        did_u11 = C.make_did("127.0.0.1_0", 1, 1)
+        await until(lambda: tu.can_reach(did_u11) and rec_u.last(did_u11, C.ROOM) == 24.0)
+        fake_udp.units[(1, 4)] = FakeUnit(1, 4, on=1, target=23, mode=0x08, fan=0x02, room=22)
+        drop_next_udp_bus = True
+        orig_udp = fake_udp._on_datagram
+
+        def udp_drop_once(req: bytes, addr: tuple[str, int]) -> None:
+            nonlocal drop_next_udp_bus
+            if drop_next_udp_bus and len(req) == 7 and req[1] == P.FN_STATUS and req[2] == P.ST_BUS:
+                drop_next_udp_bus = False
+                fake_udp.received.append(req)
+                return
+            orig_udp(req, addr)
+
+        fake_udp._on_datagram = udp_drop_once  # type: ignore[method-assign]
+        did_u14 = C.make_did("127.0.0.1_0", 1, 4)
+        await until(lambda: tu.can_reach(did_u14) and rec_u.last(did_u14, C.ROOM) == 22.0, timeout=2.0)
+        assert any(d.did == did_u14 for d in rec_u.devices)
+    finally:
+        await tu.stop()
+        await fake_udp.stop()

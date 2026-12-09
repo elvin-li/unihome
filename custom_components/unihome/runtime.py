@@ -2324,7 +2324,7 @@ class UniHomeRuntime:
                     rows.append({
                         "name": "ble", "label": "ble", "kind": "ble",
                         "state": "connected", "connected": True,
-                        "rtt_ms": 0.0, "errors": 0, "last_error": "", "last_error_type": "",
+                        "rtt_ms": None, "errors": 0, "last_error": "", "last_error_type": "",
                         "devices": ble_devs, "push": True, "host": "", "channel": "passive",
                         "enabled": True, "source": "auto", "reason": "passive BLE / ESPHome proxy", "built": True,
                     })
@@ -2848,6 +2848,11 @@ class UniHomeRuntime:
         chosen_path = route.get("path") or (paths[0]["name"] if paths else None)
         chosen_kind = route.get("kind") or (paths[0]["kind"] if paths else None)
         chosen_p50 = route.get("p50_ms")
+        if chosen_p50 is None and chosen_path:
+            for p_row in paths:
+                if p_row.get("name") == chosen_path and p_row.get("p50_ms") is not None:
+                    chosen_p50 = p_row["p50_ms"]
+                    break
         fallbacks = list(route.get("fallbacks") or [p["name"] for p in paths[1:]])
         ble = getattr(getattr(self, "stack", None), "ble", None)
         can_reach_ble = getattr(ble, "can_reach", None) if ble is not None else None
@@ -2860,7 +2865,7 @@ class UniHomeRuntime:
         promoted_ble = False
         if ble_seen:
             if not any(p.get("kind") == "ble" for p in paths):
-                ble_entry = {"name": "ble", "kind": "ble", "p50_ms": 0.0, "available": True}
+                ble_entry = {"name": "ble", "kind": "ble", "p50_ms": None, "available": True}
                 if not chosen_kind or chosen_kind in bdg.CLOUD_KINDS:
                     paths.insert(0, ble_entry)
                 else:
@@ -2870,7 +2875,7 @@ class UniHomeRuntime:
                     fallbacks.insert(0, chosen_path)
                 chosen_path = "ble"
                 chosen_kind = "ble"
-                chosen_p50 = 0.0
+                chosen_p50 = None
                 promoted_ble = True
         state_row: dict[str, Any] = {
             "did": did,
@@ -2986,6 +2991,13 @@ class UniHomeRuntime:
             row["ip"] = info.ip
         if info.mac:
             row["mac"] = info.mac.upper()
+        if isinstance(extra, Mapping):
+            ha_id_val = str(extra.get("ha_id") or "").strip()
+            vib_val = str(extra.get("vib") or "").strip()
+            if ha_id_val:
+                row["ha_id"] = ha_id_val
+            if vib_val:
+                row["vib"] = vib_val
         if info.urn:
             row["urn"] = info.urn
         sw = sw_version(info)
@@ -3218,6 +3230,155 @@ class UniHomeRuntime:
                     fallback = aid
         return fallback
 
+    def _migrate_legacy_homeconnect_device(self, dev_reg: Any, info: Any) -> Any:
+        """Migrate a MAC/IP-keyed ``homeconnect:`` HA device and its entities in place to ``info.did``."""
+        cands: list[str] = []
+        mac_col = _util.norm_mac_colon(getattr(info, "mac", "") or "")
+        if mac_col:
+            cands.append(f"homeconnect:{mac_col}")
+        ip_s = str(getattr(info, "ip", "") or "").strip()
+        if ip_s:
+            cands.append(f"homeconnect:{ip_s}")
+        for legacy_did in cands:
+            if not legacy_did or legacy_did == info.did or legacy_did in self.hub.devices:
+                continue
+            legacy_dev = self._lookup_ha_device(dev_reg, legacy_did)
+            if legacy_dev is None:
+                continue
+            upd_dev = getattr(dev_reg, "async_update_device", None)
+            if not callable(upd_dev):
+                continue
+            ent_reg = self._ent_reg_lookup()
+            if ent_reg is not None and callable(getattr(ent_reg, "async_update_entity", None)):
+                try:
+                    from homeassistant.helpers import entity_registry as er
+
+                    entries = er.async_entries_for_device(ent_reg, legacy_dev.id, include_disabled_entities=True)
+                except Exception:
+                    entries = ()
+                old_pfx = f"{legacy_did}_"
+                new_pfx = f"{info.did}_"
+                for ent in entries or ():
+                    if getattr(ent, "platform", None) != DOMAIN:
+                        continue
+                    uid = str(getattr(ent, "unique_id", "") or "")
+                    if not uid.startswith(old_pfx):
+                        continue
+                    new_uid = new_pfx + uid[len(old_pfx):]
+                    if hasattr(ent_reg, "async_get_entity_id") and ent_reg.async_get_entity_id(
+                        getattr(ent, "domain", ""), DOMAIN, new_uid
+                    ):
+                        continue
+                    with contextlib.suppress(Exception):
+                        ent_reg.async_update_entity(ent.entity_id, new_unique_id=new_uid)
+            idents = set(getattr(legacy_dev, "identifiers", ()) or ())
+            new_idents = {
+                (info.did if (isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == DOMAIN and item[1] == legacy_did) else item)
+                if not (isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == DOMAIN and item[1] == legacy_did)
+                else (DOMAIN, info.did, *item[2:])
+                for item in idents
+            }
+            new_idents.add((DOMAIN, info.did))
+            with contextlib.suppress(Exception):
+                migrated = upd_dev(legacy_dev.id, new_identifiers=new_idents)
+                self._invalidate_reg_cache()
+                return migrated or legacy_dev
+        return None
+
+    def _find_matching_external_ha_device(self, dev_reg: Any, info: Any) -> Any:
+        """Find an external non-UniHome HA device matching *info* by identifier, MAC, or 1:1 VIB."""
+        extra = getattr(info, "extra", None) or {}
+        want_ids: set[str] = set()
+        want_ha_id = ""
+        if isinstance(extra, Mapping) and extra.get("ha_id"):
+            raw_ha = str(extra["ha_id"]).strip().lower()
+            if raw_ha:
+                want_ha_id = raw_ha
+                want_ids.add(raw_ha)
+                want_ids.add(re.sub(r"[:\-]", "", raw_ha))
+        if ":" in info.did:
+            suf = info.did.split(":", 1)[1].strip()
+            suf_low = suf.lower()
+            if suf_low:
+                want_ids.add(suf_low)
+                want_ids.add(re.sub(r"[:\-]", "", suf_low))
+                if not want_ha_id and not _util.norm_mac_colon(suf) and "." not in suf and ":" not in suf:
+                    want_ha_id = suf_low
+        want_mac = _util.norm_mac_colon(getattr(info, "mac", "") or "")
+        if not want_mac and ":" in info.did:
+            want_mac = _util.norm_mac_colon(info.did.split(":", 1)[1].strip())
+        want_vib = str(extra.get("vib") or "").strip().lower() if isinstance(extra, Mapping) else ""
+        if want_vib in ("hc", "lan", ""):
+            want_vib = ""
+        want_mfg = str(extra.get("manufacturer") or "").strip().lower() if isinstance(extra, Mapping) else ""
+
+        vib_matches: list[Any] = []
+        for d in _util.iter_device_entries(dev_reg):
+            if getattr(d, "disabled_by", None) is not None:
+                continue
+            pairs = [
+                (item[0], item[1])
+                for item in (getattr(d, "identifiers", ()) or ())
+                if isinstance(item, (tuple, list)) and len(item) >= 2
+            ]
+            if any(ns == DOMAIN for ns, _ in pairs):
+                continue
+            for _ns, ident in pairs:
+                ident_low = str(ident or "").strip().lower()
+                if not ident_low:
+                    continue
+                if ident_low in want_ids or re.sub(r"[:\-]", "", ident_low) in want_ids:
+                    return d
+            if want_mac:
+                for conn in getattr(d, "connections", ()) or ():
+                    if isinstance(conn, (tuple, list)) and len(conn) >= 2 and conn[0] == "mac":
+                        if _util.norm_mac_colon(str(conn[1] or "")) == want_mac:
+                            return d
+            if want_vib and len(want_vib) >= 4:
+                d_mod = str(getattr(d, "model", None) or "").strip().lower()
+                d_mfg = str(getattr(d, "manufacturer", None) or "").strip().lower()
+                if d_mod == want_vib and (not want_mfg or not d_mfg or d_mfg == want_mfg):
+                    vib_matches.append(d)
+
+        if len(vib_matches) != 1:
+            return None
+        cand = vib_matches[0]
+        if want_vib:
+            native_vib_count = 0
+            for hub_dev in (getattr(self.hub, "devices", None) or {}).values():
+                h_extra = getattr(hub_dev, "extra", None)
+                h_vib = str(h_extra.get("vib") or "").strip().lower() if isinstance(h_extra, Mapping) else ""
+                if not h_vib:
+                    h_mod = str(getattr(hub_dev, "model", None) or "").strip().lower()
+                    if "." in h_mod:
+                        h_vib = h_mod.rsplit(".", 1)[-1].strip()
+                if h_vib == want_vib:
+                    native_vib_count += 1
+                    if native_vib_count > 1:
+                        return None
+        if want_mac:
+            for conn in getattr(cand, "connections", ()) or ():
+                if isinstance(conn, (tuple, list)) and len(conn) >= 2 and conn[0] == "mac":
+                    cand_mac = _util.norm_mac_colon(str(conn[1] or ""))
+                    if cand_mac and cand_mac != want_mac:
+                        return None
+        if want_ha_id:
+            for item in getattr(cand, "identifiers", ()) or ():
+                if not isinstance(item, (tuple, list)) or len(item) < 2:
+                    continue
+                ident_s = str(item[1] or "").strip()
+                ident_low = ident_s.lower()
+                if (
+                    ident_low
+                    and not _util.norm_mac_colon(ident_s)
+                    and "." not in ident_s
+                    and ":" not in ident_s
+                    and ident_low not in want_ids
+                    and re.sub(r"[:\-]", "", ident_low) not in want_ids
+                ):
+                    return None
+        return cand
+
     @callback
     def async_register_device(self, info: Any, _seen: set[str] | None = None) -> Any:
         """Create / update the HA device; the cloud room becomes its area if it has none."""
@@ -3232,6 +3393,8 @@ class UniHomeRuntime:
             if parent is not None and info.parent_did not in seen and self._lookup_ha_device(dev_reg, parent.did) is None:
                 self.async_register_device(parent, _seen=seen)
         existing = self._lookup_ha_device(dev_reg, info.did)
+        if existing is None and getattr(info, "protocol", None) == "homeconnect":
+            existing = self._migrate_legacy_homeconnect_device(dev_reg, info)
         if existing is not None:
             # Never let a fast-connecting local transport's placeholder ("BLE 2038", "miot.ble.2038")
             # clobber an existing real name/model in HA's persistent device registry;
@@ -3267,6 +3430,16 @@ class UniHomeRuntime:
                 self._did_to_dev_id[info.did] = dev.id
                 self._reg_idx_fp = (len(devices_map), next(reversed(devices_map), None) if devices_map else None)
         room = room_of(info)
+        if dev is not None and (not dev.area_id or not getattr(dev, "name_by_user", None)):
+            ext_dev = self._find_matching_external_ha_device(dev_reg, info)
+            if ext_dev is not None:
+                upd: dict[str, Any] = {}
+                if not dev.area_id and getattr(ext_dev, "area_id", None):
+                    upd["area_id"] = ext_dev.area_id
+                if not getattr(dev, "name_by_user", None) and getattr(ext_dev, "name_by_user", None):
+                    upd["name_by_user"] = ext_dev.name_by_user
+                if upd and callable(getattr(dev_reg, "async_update_device", None)):
+                    dev = dev_reg.async_update_device(dev.id, **upd) or dev
         if dev is not None and not dev.area_id:
             if room:
                 area = ar.async_get(self.hass).async_get_or_create(room)

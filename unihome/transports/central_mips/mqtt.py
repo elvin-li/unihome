@@ -120,7 +120,7 @@ class MqttClient:
             raise MqttError(f"CONNACK refused rc={exc.rc}", auth=exc.auth, code=exc.rc) from None
         except MqttError:
             raise
-        except LINK_ERRORS as exc:
+        except (*LINK_ERRORS, RuntimeError) as exc:
             # TLS 1.3 servers check the client cert after the handshake: a refused cert then
             # shows up as an alert on the first read or as the link closing before CONNACK.
             tls_up = ssl_ctx is not None and (self._s.peer_cert is not None or self._s.peer_cert_der is not None)

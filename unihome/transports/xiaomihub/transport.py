@@ -134,7 +134,12 @@ class XiaomiHubTransport(Transport):
         self._first_sweep = asyncio.Event()
         self._devices_handle: asyncio.TimerHandle | None = None
         self._inflight: dict[tuple[str, int, int], list[_PendingWrite]] = {}
+        self._last_op_rtt_ms: dict[str, float] = {}
         self._unsub: Any = None
+
+    def pop_op_rtt_ms(self, did: str) -> float | None:
+        """Return and clear the latest wire RTT (ms) measured for *did*."""
+        return self._last_op_rtt_ms.pop(did, None)
 
     # ---- lifecycle ----------------------------------------------------
     @property
@@ -426,6 +431,7 @@ class XiaomiHubTransport(Transport):
                 if not w.fut.done():
                     w.fut.cancel()
         self._inflight.clear()
+        self._last_op_rtt_ms.clear()
         if self._state == "connected":
             self._state = "searching"
         self.health.state = self._state
@@ -797,6 +803,11 @@ class XiaomiHubTransport(Transport):
                 if w.fut in done and not w.fut.cancelled():
                     out[i].code = 0
                     out[i].value = w.fut.result()
+                    wire_ms = max(0.0, (time.monotonic() - w.sent_at) * 1000.0)
+                    link_ms = getattr(self.health, "rtt_ms_ewma", None)
+                    self._last_op_rtt_ms[vals[i].key.did] = (
+                        min(wire_ms, float(link_ms)) if link_ms is not None else wire_ms
+                    )
                 else:
                     out[i].code = P.ERR_TIMEOUT
                     self._remove_inflight(ikey, w)
@@ -807,6 +818,7 @@ class XiaomiHubTransport(Transport):
     async def call_action(self, call: ActionCall) -> dict:
         client = self._require_connected()
         node = self._node_for(call.did, need_mesh=True)
+        t0 = time.monotonic()
         try:
             payload = P.build_action_command(nid=node.nid, did=self._real_did(node),
                                              siid=call.siid, aiid=call.aiid, params=call.params)
@@ -815,4 +827,7 @@ class XiaomiHubTransport(Transport):
             raise TransportError(f"invalid action: {exc}") from exc
         except MqttError as exc:
             raise TransportError(str(exc)) from exc
+        wire_ms = max(0.0, (time.monotonic() - t0) * 1000.0)
+        link_ms = getattr(self.health, "rtt_ms_ewma", None)
+        self._last_op_rtt_ms[call.did] = float(link_ms) if link_ms is not None else wire_ms
         return {"code": 0, "queued": True, "out": []}

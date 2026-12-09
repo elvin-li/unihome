@@ -78,11 +78,17 @@ class HomeConnectLanClient:
         self._pending: dict[int, asyncio.Future[HCMessage]] = {}
         self._send_lock = asyncio.Lock()
         self._ping_lock = asyncio.Lock()
+        self._connect_lock = asyncio.Lock()
+        self._ready = False
         self._pong_waiter: asyncio.Future[float] | None = None
 
     @property
-    def connected(self) -> bool:
+    def _socket_open(self) -> bool:
         return self._ws is not None and not getattr(self._ws, "closed", False)
+
+    @property
+    def connected(self) -> bool:
+        return bool(self._ready and self._socket_open)
 
     def _ws_url(self) -> str:
         use_tls = bool(self.config.tls and not self.config.iv)
@@ -132,7 +138,7 @@ class HomeConnectLanClient:
             return parse_hc_message(text)
 
     async def _send_sync(self, msg: HCMessage, timeout: float | None = None) -> HCMessage:
-        if not self.connected:
+        if not self._socket_open:
             raise ConnectionError("Home Connect socket not connected")
         fut: asyncio.Future[HCMessage] = asyncio.get_running_loop().create_future()
         async with self._send_lock:
@@ -154,101 +160,106 @@ class HomeConnectLanClient:
             raise HomeConnectProtocolError(f"{msg.resource} returned code {rsp.code}")
         return rsp
 
-    async def connect(self) -> list[dict[str, Any]]:
+    async def connect(self, *, force: bool = False) -> list[dict[str, Any]]:
         """Open WebSocket, perform BSH handshake, and return initial values."""
-        await self.close()
-        if not self.config.psk:
-            raise HomeConnectAuthError("Home Connect PSK/key is required for LAN connection")
-
-        psk_bytes = decode_b64_key(self.config.psk)
-        ssl_ctx = None
-        if self.config.iv:
-            self._aes = HCAesCipher(self.config.psk, self.config.iv)
-        elif self.config.tls:
-            self._aes = None
-            if self._ws_connect is None:
-                ssl_ctx = build_psk_ssl_context(psk_bytes)
-        else:
-            self._aes = None
-
-        url = self._ws_url()
-        if self._ws_connect is not None:
-            self._ws = await self._ws_connect(url, ssl=ssl_ctx, autoping=False)
-        else:
-            self._session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=None, sock_connect=self.config.timeout, sock_read=None),
-            )
-            try:
-                self._ws = await self._session.ws_connect(url, ssl=ssl_ctx, autoping=False)
-            except aiohttp.ClientConnectorSSLError as exc:
-                await self.close()
-                raise HomeConnectAuthError(f"TLS-PSK auth failed on {self.config.host}: {exc}") from exc
-            except Exception as exc:
-                await self.close()
-                raise ConnectionError(f"connect failed to {url}: {exc}") from exc
-
-        try:
-            init_msg = await self._recv_raw_msg(timeout=self.config.timeout)
-            if init_msg.resource != "/ei/initialValues" or not isinstance(init_msg.data, list) or not init_msg.data:
-                raise HomeConnectProtocolError(f"unexpected init frame: {init_msg.resource!r}")
-            self._sid = init_msg.sid
-            ed_msg_id = int(init_msg.data[0].get("edMsgID") or 1)
-            self._last_msg_id = ed_msg_id - 1
-
-            self._recv_task = asyncio.get_running_loop().create_task(self._recv_loop())
-
-            # Reply to /ei/initialValues
-            rsp_init = init_msg.respond({
-                "deviceType": 2 if init_msg.version == 1 else "Application",
-                "deviceName": self.config.app_name,
-                "deviceID": self.config.app_id,
-            })
-            async with self._send_lock:
-                await self._send_raw_msg(rsp_init)
-
-            # Query service versions
-            svc_rsp = await self._send_sync(HCMessage(resource="/ci/services", version=1, action="GET"))
-            self.service_versions = {
-                str(s["service"]): int(s["version"])
-                for s in (svc_rsp.data or ())
-                if isinstance(s, Mapping) and "service" in s and "version" in s
-            }
-
-            if self.service_versions.get("ci", 1) < 3:
-                nonce = os.urandom(32).hex()[:32]
-                await self._send_sync(HCMessage(resource="/ci/authentication", action="GET", data={"nonce": nonce}))
-                if "iz" not in self.service_versions:
-                    with contextlib.suppress(HomeConnectProtocolError):
-                        ci_info = await self._send_sync(HCMessage(resource="/ci/info", action="GET"))
-                        if isinstance(ci_info.data, list) and ci_info.data:
-                            self.device_info.update(ci_info.data[0])
-
-            if "iz" in self.service_versions:
-                with contextlib.suppress(HomeConnectProtocolError):
-                    iz_info = await self._send_sync(HCMessage(resource="/iz/info", action="GET"))
-                    if isinstance(iz_info.data, list) and iz_info.data:
-                        self.device_info.update(iz_info.data[0])
-
-            if self.service_versions.get("ei", 1) == 2:
-                async with self._send_lock:
-                    await self._send_raw_msg(HCMessage(resource="/ei/deviceReady", action="NOTIFY"))
-
-            all_vals: list[dict[str, Any]] = []
-            mand_rsp = await self._send_sync(HCMessage(resource="/ro/allMandatoryValues", action="GET"))
-            if isinstance(mand_rsp.data, list):
-                all_vals.extend(dict(x) for x in mand_rsp.data if isinstance(x, Mapping))
-            if all_vals and self._on_values is not None:
-                res = self._on_values(all_vals)
-                if asyncio.iscoroutine(res):
-                    await res
-            return all_vals
-        except BaseException:
+        async with self._connect_lock:
+            if not force and self.connected:
+                return []
             await self.close()
-            raise
+            if not self.config.psk:
+                raise HomeConnectAuthError("Home Connect PSK/key is required for LAN connection")
+
+            psk_bytes = decode_b64_key(self.config.psk)
+            ssl_ctx = None
+            if self.config.iv:
+                self._aes = HCAesCipher(self.config.psk, self.config.iv)
+            elif self.config.tls:
+                self._aes = None
+                if self._ws_connect is None:
+                    ssl_ctx = build_psk_ssl_context(psk_bytes)
+            else:
+                self._aes = None
+
+            url = self._ws_url()
+            if self._ws_connect is not None:
+                self._ws = await self._ws_connect(url, ssl=ssl_ctx, autoping=False)
+            else:
+                self._session = aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=None, sock_connect=self.config.timeout, sock_read=None),
+                )
+                try:
+                    self._ws = await self._session.ws_connect(url, ssl=ssl_ctx, autoping=False)
+                except aiohttp.ClientConnectorSSLError as exc:
+                    await self.close()
+                    raise HomeConnectAuthError(f"TLS-PSK auth failed on {self.config.host}: {exc}") from exc
+                except Exception as exc:
+                    await self.close()
+                    raise ConnectionError(f"connect failed to {url}: {exc}") from exc
+
+            try:
+                init_msg = await self._recv_raw_msg(timeout=self.config.timeout)
+                if init_msg.resource != "/ei/initialValues" or not isinstance(init_msg.data, list) or not init_msg.data:
+                    raise HomeConnectProtocolError(f"unexpected init frame: {init_msg.resource!r}")
+                self._sid = init_msg.sid
+                ed_msg_id = int(init_msg.data[0].get("edMsgID") or 1)
+                self._last_msg_id = ed_msg_id - 1
+
+                self._recv_task = asyncio.get_running_loop().create_task(self._recv_loop())
+
+                # Reply to /ei/initialValues
+                rsp_init = init_msg.respond({
+                    "deviceType": 2 if init_msg.version == 1 else "Application",
+                    "deviceName": self.config.app_name,
+                    "deviceID": self.config.app_id,
+                })
+                async with self._send_lock:
+                    await self._send_raw_msg(rsp_init)
+
+                # Query service versions
+                svc_rsp = await self._send_sync(HCMessage(resource="/ci/services", version=1, action="GET"))
+                self.service_versions = {
+                    str(s["service"]): int(s["version"])
+                    for s in (svc_rsp.data or ())
+                    if isinstance(s, Mapping) and "service" in s and "version" in s
+                }
+
+                if self.service_versions.get("ci", 1) < 3:
+                    nonce = os.urandom(32).hex()[:32]
+                    await self._send_sync(HCMessage(resource="/ci/authentication", action="GET", data={"nonce": nonce}))
+                    if "iz" not in self.service_versions:
+                        with contextlib.suppress(HomeConnectProtocolError):
+                            ci_info = await self._send_sync(HCMessage(resource="/ci/info", action="GET"))
+                            if isinstance(ci_info.data, list) and ci_info.data:
+                                self.device_info.update(ci_info.data[0])
+
+                if "iz" in self.service_versions:
+                    with contextlib.suppress(HomeConnectProtocolError):
+                        iz_info = await self._send_sync(HCMessage(resource="/iz/info", action="GET"))
+                        if isinstance(iz_info.data, list) and iz_info.data:
+                            self.device_info.update(iz_info.data[0])
+
+                if self.service_versions.get("ei", 1) == 2:
+                    async with self._send_lock:
+                        await self._send_raw_msg(HCMessage(resource="/ei/deviceReady", action="NOTIFY"))
+
+                all_vals: list[dict[str, Any]] = []
+                mand_rsp = await self._send_sync(HCMessage(resource="/ro/allMandatoryValues", action="GET"))
+                if isinstance(mand_rsp.data, list):
+                    all_vals.extend(dict(x) for x in mand_rsp.data if isinstance(x, Mapping))
+                if all_vals and self._on_values is not None:
+                    res = self._on_values(all_vals)
+                    if asyncio.iscoroutine(res):
+                        await res
+                self._ready = True
+                return all_vals
+            except BaseException:
+                await self.close()
+                raise
 
     async def _recv_loop(self) -> None:
+        ws = self._ws
         try:
-            while self.connected:
+            while self._ws is ws and self._socket_open:
                 msg = await self._recv_raw_msg(timeout=None)
                 if msg.action == "RESPONSE" and msg.msg_id is not None:
                     fut = self._pending.get(msg.msg_id)
@@ -290,11 +301,13 @@ class HomeConnectLanClient:
             for fut in self._pending.values():
                 if not fut.done():
                     fut.set_exception(ConnectionError("Home Connect WebSocket disconnected"))
-            if self._on_disconnect is not None:
-                res = self._on_disconnect()
-                if asyncio.iscoroutine(res):
-                    with contextlib.suppress(Exception):
-                        await res
+            if self._ws is ws or self._ws is None:
+                self._ready = False
+                if self._on_disconnect is not None:
+                    res = self._on_disconnect()
+                    if asyncio.iscoroutine(res):
+                        with contextlib.suppress(Exception):
+                            await res
 
     async def ping(self, timeout: float = 3.0) -> float:
         """Measure WebSocket link RTT in milliseconds via RFC 6455 PING/PONG."""
@@ -348,6 +361,7 @@ class HomeConnectLanClient:
         await self.set_value(uid, value)
 
     async def close(self) -> None:
+        self._ready = False
         pw = self._pong_waiter
         self._pong_waiter = None
         if pw is not None and not pw.done():
@@ -409,11 +423,17 @@ async def probe_homeconnect_lan(
     client = HomeConnectLanClient(cfg, ws_connect=ws_connect)
     try:
         vals = await client.connect()
-        rtt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        handshake_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        try:
+            ping_ms = await client.ping(timeout=min(2.0, max(0.8, timeout)))
+            rtt_ms = round(float(ping_ms), 1)
+        except Exception:
+            rtt_ms = handshake_ms
         return {
             "reachable": True,
             "authenticated": True,
             "rtt_ms": rtt_ms,
+            "handshake_ms": handshake_ms,
             "host": clean_host,
             "port": cfg.port,
             "tls": cfg.tls,
