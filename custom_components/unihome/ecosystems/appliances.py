@@ -75,25 +75,62 @@ APPLIANCE_PROGRAM_ZH: dict[str, str] = {
     "auto1": "智能洗 35-45°",
     "auto2": "智能洗 45-65°",
     "auto3": "智能洗 65-75°",
+    "auto_half_load": "智能半载",
     "intensiv70": "超净强洗 70°",
     "intensive70": "超净强洗 70°",
+    "intensiv45": "强洗 45°",
+    "intensive45": "强洗 45°",
+    "intensiv_power": "强力洗",
     "kurz60": "超快洗 60°",
+    "express60": "超快洗 60°",
     "quick65": "快洗 65°",
     "quick45": "快洗 45°",
     "expresssparkle65": "晶亮快洗 65°",
     "glas40": "晶柔洗 40°",
     "glass40": "晶柔洗 40°",
+    "glass_care": "玻璃护理",
     "machine_care": "自清洁 70°",
     "machinecare": "自清洁",
     "pre_rinse": "预冲洗",
     "prerinse": "预冲洗",
     "night_wash": "静音夜洗",
     "nightwash": "静音夜洗",
+    "magic_daily": "日常洗",
+    "magicdaily": "日常洗",
+    "steam_fresh": "蒸汽除菌洗",
+    "steamfresh": "蒸汽除菌洗",
+    "maximum_cleaning": "超净洗",
+    "maximumcleaning": "超净洗",
+    "quick_d": "智能快洗",
+    "quickd": "智能快洗",
+    "favorite_001": "收藏程序",
+    "favorite001": "收藏程序",
+    "001": "收藏程序",
+    "mixed_load": "混合洗",
+    "normal45": "常规洗 45°",
+    "normal65": "常规洗 65°",
+    "super60": "超级洗 60°",
+    "learning_dishwasher": "智能学习洗",
     "cotton": "棉麻洗",
     "synthetics": "化纤洗",
     "mix": "混合洗",
     "delicates_silk": "轻柔洗",
+    "delicate": "轻柔洗",
     "wool": "羊毛洗",
+    "quick_wash": "快速洗",
+    "bedding": "大件/床品",
+    "hygiene": "除菌洗",
+    "baby_care": "婴童洗",
+    "sportswear": "运动服",
+    "shirts": "衬衫",
+    "towels": "毛巾",
+    "duvet": "羽绒/被褥",
+    "allergie_plus": "除敏洗",
+    "eco_40_60": "节能 40-60°",
+    "cupboard_dry": "即穿烘干",
+    "cupboard_dry_plus": "超干即穿",
+    "extra_dry": "超干",
+    "iron_dry": "微潮熨烫",
     "super15": "超快 15 分钟",
     "super30": "超快 30 分钟",
     "rinse": "单漂洗",
@@ -101,6 +138,15 @@ APPLIANCE_PROGRAM_ZH: dict[str, str] = {
     "drain": "排水",
     "hot_air": "热风烘干",
     "dry": "烘干",
+    "espresso": "浓缩咖啡",
+    "cappuccino": "卡布奇诺",
+    "caffe_latte": "拿铁",
+    "latte_macchiato": "拿铁玛奇朵",
+    "americano": "美式咖啡",
+    "ristretto": "精萃浓缩",
+    "hot_water": "热水",
+    "warm_milk": "温牛奶",
+    "milk_froth": "奶泡",
 }
 
 _BRAND_LABELS: dict[str, str] = {
@@ -140,12 +186,41 @@ _TELEM_RE = re.compile(r"(temperature|humidity|watt|power|energy|battery|water|�
 _DIAG_RE = re.compile(r"(remote_control|remote_start|local_control|connectivity|\brssi\b|\bip\b|遥控|远程启动|连通性)", re.I)
 
 
+_UNDERSCORE_PROG_RE = re.compile(
+    r"^(?:dishcare_dishwasher|laundry_?care_washer|laundry_?care_dryer|cooking_oven|"
+    r"cooking_common|consumer_?products_coffee_?maker|consumer_?products_cleaning_?robot|"
+    r"b_?s_?h_common)_program_(?:(?:beverage|cleaning|basic)_)?",
+    re.I,
+)
+_UNDERSCORE_ENUM_RE = re.compile(
+    r"^(?:b_?s_?h_common|dishcare_dishwasher|laundry_?care_washer|laundry_?care_dryer|"
+    r"consumer_?products_coffee_?maker|consumer_?products_cleaning_?robot)_enum_?type_"
+    r"(?:operation_state|door_state|program_phase|drying_target|spin_speed|temperature|"
+    r"ambient_light_color|bean_amount|cleaning_mode|fan_level|water_hardness|[a-z]+)_",
+    re.I,
+)
+
+
+def _strip_enum_prefix(text: str) -> tuple[str, bool, bool]:
+    """Return ``(leaf, had_dot, had_underscore_prefix)`` for dot or HA translation-key enums."""
+    if "." in text and re.match(r"^[a-zA-Z_][a-zA-Z0-9_.]*$", text):
+        parts = text.split(".")
+        if len(parts) >= 2 and parts[-2].lower() == "favorite":
+            return f"favorite_{parts[-1]}", True, False
+        return parts[-1], True, False
+    for rx in (_UNDERSCORE_PROG_RE, _UNDERSCORE_ENUM_RE):
+        stripped = rx.sub("", text, count=1)
+        if stripped != text and stripped:
+            return stripped, False, True
+    return text, False, False
+
+
 def localize_appliance_value(raw: Any, *, is_zh: bool = True) -> str:
     """Return a friendly localized state/program label when known."""
     text = str(raw or "").strip()
     if not text:
         return ""
-    leaf = text.rsplit(".", 1)[-1] if ("." in text and re.match(r"^[a-zA-Z_][a-zA-Z0-9_.]*$", text)) else text
+    leaf, had_dot, had_us = _strip_enum_prefix(text)
     norm = leaf.lower().replace("-", "_").replace(" ", "_")
     compact = norm.replace("_", "")
     if is_zh:
@@ -154,7 +229,9 @@ def localize_appliance_value(raw: Any, *, is_zh: bool = True) -> str:
                 return APPLIANCE_STATE_ZH[cand]
             if cand in APPLIANCE_PROGRAM_ZH:
                 return APPLIANCE_PROGRAM_ZH[cand]
-    return leaf if "." in text else text
+    if had_us:
+        return " ".join(w.capitalize() for w in leaf.replace("_", " ").split())
+    return text.rsplit(".", 1)[-1] if had_dot else text
 
 
 def entity_priority_key(ent: Mapping[str, Any]) -> tuple[int, int, str]:
@@ -278,6 +355,68 @@ def _infer_bridged_category(name: str, model: str, ents: list[Mapping[str, Any]]
     return "appliance"
 
 
+def _is_mac_or_ip(val: str) -> bool:
+    s = val.strip()
+    return bool(s) and (bool(norm_mac_colon(s)) or "." in s or ":" in s)
+
+
+def _native_strong_ha_id(row: Mapping[str, Any]) -> str:
+    ha_id = str(row.get("ha_id") or "").strip().lower()
+    if ha_id:
+        return ha_id
+    did_s = str(row.get("did") or "").strip()
+    if did_s.lower().startswith("homeconnect:") and ":" in did_s:
+        suf = did_s.split(":", 1)[1].strip()
+        if suf and not _is_mac_or_ip(suf):
+            return suf.lower()
+    return ""
+
+
+def _native_mac(row: Mapping[str, Any]) -> str:
+    mac_s = norm_mac_colon(str(row.get("mac") or ""))
+    if mac_s:
+        return mac_s
+    did_s = str(row.get("did") or "").strip()
+    if ":" in did_s:
+        return norm_mac_colon(did_s.split(":", 1)[1].strip())
+    return ""
+
+
+def _ext_strong_ids(dev: Any) -> set[str]:
+    out: set[str] = set()
+    for item in getattr(dev, "identifiers", ()) or ():
+        if not isinstance(item, (tuple, list)) or len(item) < 2:
+            continue
+        ns = item[0]
+        if not isinstance(ns, str) or not ns or ns == "unihome":
+            continue
+        ident = str(item[1] or "").strip().lower()
+        if ident and not _is_mac_or_ip(ident):
+            out.add(ident)
+    return out
+
+
+def _strong_ids_conflict(
+    native_row: Mapping[str, Any],
+    dev_mac: str,
+    dev_strong_ids: set[str],
+) -> bool:
+    if dev_mac:
+        nat_mac = _native_mac(native_row)
+        if nat_mac and dev_mac != nat_mac:
+            return True
+    if dev_strong_ids:
+        nat_ha = _native_strong_ha_id(native_row)
+        if nat_ha:
+            nat_comp = re.sub(r"[:\-]", "", nat_ha)
+            if not any(
+                ext_id == nat_ha or re.sub(r"[:\-]", "", ext_id) == nat_comp
+                for ext_id in dev_strong_ids
+            ):
+                return True
+    return False
+
+
 def collect_bridged_ha_devices(
     hass: Any,
     existing_rows: Iterable[Mapping[str, Any]],
@@ -324,27 +463,77 @@ def collect_bridged_ha_devices(
 
     # Build deduplication index from native UniHome rows
     existing_macs: set[str] = set()
-    existing_ips: set[str] = set()
     existing_dids: set[str] = set()
-    existing_models: set[tuple[str, str]] = set()
+    native_by_mac: dict[str, dict[str, Any]] = {}
+    native_by_did: dict[str, dict[str, Any]] = {}
+    native_by_vib: dict[str, list[dict[str, Any]]] = {}
+    native_by_model: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    native_vib_counts: dict[str, int] = {}
+    native_model_counts: dict[tuple[str, str], int] = {}
+    _generic_tokens = frozenset({"hc", "lan", "v1", "v2", "ac", "indoor", "plug", "light", "switch", "device"})
     for r in existing_rows:
         if r.get("removed"):
             continue
+        r_dict = r if isinstance(r, dict) else None
+        row_vibs: set[str] = set()
         did_s = str(r.get("did") or "").strip().lower()
         if did_s:
             existing_dids.add(did_s)
+            if r_dict is not None:
+                native_by_did.setdefault(did_s, r_dict)
             if ":" in did_s:
-                existing_dids.add(did_s.split(":", 1)[1])
+                suf = did_s.split(":", 1)[1].strip()
+                if suf:
+                    existing_dids.add(suf)
+                    if r_dict is not None:
+                        native_by_did.setdefault(suf, r_dict)
+                    comp = re.sub(r"[:\-]", "", suf)
+                    if comp:
+                        existing_dids.add(comp)
+                        if r_dict is not None:
+                            native_by_did.setdefault(comp, r_dict)
+                    mac_from_did = norm_mac_colon(suf)
+                    if mac_from_did:
+                        existing_macs.add(mac_from_did)
+                        if r_dict is not None:
+                            native_by_mac.setdefault(mac_from_did, r_dict)
+        ha_id_s = str(r.get("ha_id") or "").strip().lower()
+        if ha_id_s:
+            existing_dids.add(ha_id_s)
+            if r_dict is not None:
+                native_by_did.setdefault(ha_id_s, r_dict)
+            parts = ha_id_s.split("-")
+            if len(parts) >= 3 and len(parts[1]) >= 4 and parts[1] not in _generic_tokens:
+                row_vibs.add(parts[1])
         mac_s = norm_mac_colon(str(r.get("mac") or ""))
         if mac_s:
             existing_macs.add(mac_s)
-        ip_s = str(r.get("ip") or "").strip()
-        if ip_s:
-            existing_ips.add(ip_s)
+            if r_dict is not None:
+                native_by_mac.setdefault(mac_s, r_dict)
         m_s = str(r.get("model") or "").strip().lower()
         n_s = str(r.get("name") or "").strip().lower()
+        vib_s = str(r.get("vib") or "").strip().lower()
+        if vib_s and vib_s not in _generic_tokens:
+            row_vibs.add(vib_s)
+        if m_s:
+            parts = m_s.split(".")
+            if len(parts) >= 3 and len(parts[-1]) >= 4 and parts[-1] not in _generic_tokens:
+                row_vibs.add(parts[-1])
+        if n_s:
+            m_vib = re.search(r"([a-z0-9]{5,})$", n_s)
+            if m_vib and any(c.isdigit() for c in m_vib.group(1)):
+                tok = m_vib.group(1)
+                if tok not in _generic_tokens:
+                    row_vibs.add(tok)
+        for vtok in row_vibs:
+            native_vib_counts[vtok] = native_vib_counts.get(vtok, 0) + 1
+            if r_dict is not None:
+                native_by_vib.setdefault(vtok, []).append(r_dict)
         if m_s and n_s:
-            existing_models.add((m_s, n_s))
+            mkey = (m_s, n_s)
+            native_model_counts[mkey] = native_model_counts.get(mkey, 0) + 1
+            if r_dict is not None:
+                native_by_model.setdefault(mkey, []).append(r_dict)
 
     # Index enabled entity registry entries by device_id in a single O(E) pass
     ents_by_dev: dict[str, list[Any]] = {}
@@ -362,6 +551,20 @@ def collect_bridged_ha_devices(
     excluded_set = set(excluded)
     bridged: list[dict[str, Any]] = []
 
+    def _dev_room(dev_obj: Any) -> str:
+        aid = getattr(dev_obj, "area_id", None)
+        if not aid:
+            return ""
+        area_obj = areas.get(aid) if isinstance(areas, Mapping) else None
+        if area_obj is None:
+            get_area = getattr(area_reg, "async_get_area", None)
+            if callable(get_area):
+                area_obj = get_area(aid)
+        return str(getattr(area_obj, "name", "") or "") if area_obj is not None else ""
+
+    cand_devs: list[tuple[Any, str, str, str, str, list[str]]] = []
+    ext_vib_counts: dict[str, int] = {}
+    ext_model_counts: dict[tuple[str, str], int] = {}
     for dev in iter_device_entries(dev_reg):
         if getattr(dev, "disabled_by", None) is not None:
             continue
@@ -373,25 +576,93 @@ def collect_bridged_ha_devices(
             key=lambda eid: (BRIDGE_HA_DOMAINS.index(active_entries[eid][0]), eid),
         )
         dom, _entry = active_entries[first_eid]
-
-        dev_mac = norm_mac_colon(
-            next((str(v) for k, v in (getattr(dev, "connections", ()) or ()) if k == "mac" and v), "")
-        )
-        if dev_mac and dev_mac in existing_macs:
-            continue
-
-        ident_hit = False
-        for _ns, ident in getattr(dev, "identifiers", ()) or ():
-            id_low = str(ident or "").strip().lower()
-            if id_low and (id_low in existing_dids or f"{dom}:{id_low}" in existing_dids):
-                ident_hit = True
-                break
-        if ident_hit:
-            continue
-
         dev_name = str(getattr(dev, "name_by_user", None) or getattr(dev, "name", None) or getattr(dev, "model", None) or dev.id)
         dev_model = str(getattr(dev, "model", None) or "").strip()
-        if dev_model and (dev_model.lower(), dev_name.lower()) in existing_models:
+        dev_model_low = dev_model.lower()
+        id_vibs: list[str] = []
+        dev_vibs: set[str] = set()
+        if dev_model_low and dev_model_low not in _generic_tokens:
+            dev_vibs.add(dev_model_low)
+        for item in getattr(dev, "identifiers", ()) or ():
+            if not isinstance(item, (tuple, list)) or len(item) < 2:
+                continue
+            id_low = str(item[1] or "").strip().lower()
+            if "-" in id_low:
+                parts = id_low.split("-")
+                if len(parts) >= 3 and len(parts[1]) >= 4 and parts[1] not in _generic_tokens:
+                    if parts[1] not in id_vibs:
+                        id_vibs.append(parts[1])
+                    dev_vibs.add(parts[1])
+        for vtok in dev_vibs:
+            ext_vib_counts[vtok] = ext_vib_counts.get(vtok, 0) + 1
+        if dev_model_low:
+            mkey = (dev_model_low, dev_name.lower())
+            ext_model_counts[mkey] = ext_model_counts.get(mkey, 0) + 1
+        cand_devs.append((dev, dom, dev_name, dev_model, dev_model_low, id_vibs))
+
+    for dev, dom, dev_name, dev_model, dev_model_low, id_vibs in cand_devs:
+        dev_mac = norm_mac_colon(
+            next(
+                (
+                    str(c[1])
+                    for c in (getattr(dev, "connections", ()) or ())
+                    if isinstance(c, (tuple, list)) and len(c) >= 2 and c[0] == "mac" and c[1]
+                ),
+                "",
+            )
+        )
+        matched_strong = False
+        matched_native: dict[str, Any] | None = None
+        if dev_mac and dev_mac in existing_macs:
+            matched_strong = True
+            matched_native = native_by_mac.get(dev_mac)
+        else:
+            for item in getattr(dev, "identifiers", ()) or ():
+                if not isinstance(item, (tuple, list)) or len(item) < 2:
+                    continue
+                id_low = str(item[1] or "").strip().lower()
+                if not id_low:
+                    continue
+                id_comp = re.sub(r"[:\-]", "", id_low)
+                cand_mac = norm_mac_colon(id_low)
+                if id_low in existing_dids:
+                    matched_strong = True
+                    matched_native = native_by_did.get(id_low)
+                    break
+                if f"{dom}:{id_low}" in existing_dids:
+                    matched_strong = True
+                    matched_native = native_by_did.get(f"{dom}:{id_low}")
+                    break
+                if id_comp in existing_dids:
+                    matched_strong = True
+                    matched_native = native_by_did.get(id_comp)
+                    break
+                if cand_mac and cand_mac in existing_macs:
+                    matched_strong = True
+                    matched_native = native_by_mac.get(cand_mac)
+                    break
+
+        if not matched_strong:
+            dev_strong_ids = _ext_strong_ids(dev)
+            mkey = (dev_model_low, dev_name.lower())
+            if dev_model_low and native_model_counts.get(mkey, 0) == 1 and ext_model_counts.get(mkey, 0) == 1:
+                cands = native_by_model.get(mkey) or ()
+                if len(cands) == 1 and not _strong_ids_conflict(cands[0], dev_mac, dev_strong_ids):
+                    matched_native = cands[0]
+            if matched_native is None:
+                vib_cands = [v for v in ([dev_model_low] + id_vibs) if v and v not in _generic_tokens]
+                for vtok in dict.fromkeys(vib_cands):
+                    if native_vib_counts.get(vtok, 0) == 1 and ext_vib_counts.get(vtok, 0) == 1:
+                        cands = native_by_vib.get(vtok) or ()
+                        if len(cands) == 1 and not _strong_ids_conflict(cands[0], dev_mac, dev_strong_ids):
+                            matched_native = cands[0]
+                            break
+
+        if matched_strong or matched_native is not None:
+            if matched_native is not None and not matched_native.get("room"):
+                ha_room = _dev_room(dev)
+                if ha_room:
+                    matched_native["room"] = ha_room
             continue
 
         raw_dev_ents = ents_by_dev.get(str(dev.id), [])
@@ -447,12 +718,11 @@ def collect_bridged_ha_devices(
             else:
                 grp_counts["control"] += 1
 
-        area_id = getattr(dev, "area_id", None)
-        area_obj = areas.get(area_id) if (area_id and isinstance(areas, Mapping)) else None
-        room = str(getattr(area_obj, "name", "") or "") if area_obj is not None else ""
+        room = _dev_room(dev)
         did = f"ha_{dom}:{dev.id}"
         brand_lbl = _BRAND_LABELS.get(dom) or str(getattr(dev, "manufacturer", None) or dom.replace("_", " ").title())
         hero = build_appliance_hero(sorted_ents)
+        is_local = dom in ("homeconnect_ws", "homeconnect_local", "haier", "midea_ac_lan", "gree", "daikin", "roborock", "webostv", "apple_tv", "sonos")
 
         row: dict[str, Any] = {
             "did": did,
@@ -464,11 +734,18 @@ def collect_bridged_ha_devices(
             "parent_did": "",
             "category": _infer_bridged_category(dev_name, dev_model, sorted_ents),
             "online": any_avail or bool(sorted_ents),
-            "local": dom in ("homeconnect_ws", "homeconnect_local", "haier", "midea_ac_lan", "gree", "daikin", "roborock", "webostv", "apple_tv", "sonos"),
+            "local": is_local,
             "path": dom,
-            "paths": [{"name": dom, "kind": dom, "available": True, "p50_ms": 0.0, "history": []}],
-            "p50_ms": 0.0,
-            "p95_ms": 0.0,
+            "paths": [{"name": dom, "kind": dom, "available": True, "p50_ms": None, "history": []}],
+            "p50_ms": None,
+            "p95_ms": None,
+            "badge": {
+                "locality": "local" if is_local else "cloud",
+                "code": "only_path",
+                "why": None,
+                "order": [dom],
+                "p50_ms": None,
+            },
             "fallbacks": [],
             "entity_groups": grp_counts,
             "entities": sorted_ents[:32],

@@ -487,6 +487,11 @@ class BaseLanPlatformTransport(Transport):
         self._poll_task: asyncio.Task[Any] | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._registered_specs: set[str] = set()
+        self._last_op_rtt_ms: dict[str, float] = {}
+
+    def pop_op_rtt_ms(self, did: str) -> float | None:
+        """Return and clear the latest wire RTT (ms) measured for *did*."""
+        return self._last_op_rtt_ms.pop(did, None)
 
     @property
     def supports_push(self) -> bool:
@@ -683,6 +688,7 @@ class BaseLanPlatformTransport(Transport):
             dev.fail_streak = 0
             dev.next_poll_at = 0.0
             dev.online = None
+        self._last_op_rtt_ms.clear()
         self.health.state = "disabled"
         self.health.connected = False
 
@@ -700,6 +706,8 @@ class BaseLanPlatformTransport(Transport):
                 polled.add(k.did)
                 with contextlib.suppress(Exception):
                     await self._poll_device(dev)
+                    if self.health.rtt_ms_ewma is not None:
+                        self._last_op_rtt_ms[k.did] = float(self.health.rtt_ms_ewma)
             val = dev.shown(prop)
             if val is None and prop not in dev.values:
                 out.append(PropValue(k, None, code=CODE_NO_DATA, source=self.kind))
@@ -725,6 +733,7 @@ class BaseLanPlatformTransport(Transport):
                 dev.pending[p] = (pv.value, now + self._confirm_window)
                 if before[p] != pv.value:
                     self._publish_prop(did, p, pv.value)
+            t_wire = self._clock()
             try:
                 per_prop = await self._write_props(dev, group)
             except Exception as exc:
@@ -736,6 +745,8 @@ class BaseLanPlatformTransport(Transport):
                         self._publish_prop(did, p, dev.shown(p))
                     codes[(did, p[0], p[1])] = CODE_TIMEOUT
                 continue
+            if did not in self._last_op_rtt_ms:
+                self._last_op_rtt_ms[did] = max(0.0, (self._clock() - t_wire) * 1000.0)
             accepted = False
             for pv in group:
                 p = (pv.key.siid, pv.key.piid)

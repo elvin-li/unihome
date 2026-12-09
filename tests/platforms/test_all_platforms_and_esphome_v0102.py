@@ -269,8 +269,18 @@ def test_appliances_priority_hero_bridging_and_zero_scan_fastpath():
     from custom_components.unihome.ecosystems.appliances import (
         build_appliance_hero,
         collect_bridged_ha_devices,
+        localize_appliance_value,
         sort_ecosystem_entities,
     )
+
+    assert localize_appliance_value("dishcare_dishwasher_program_auto_2", is_zh=True) == "智能洗 45-65°"
+    assert localize_appliance_value("dishcare_dishwasher_program_eco_50", is_zh=True) == "节能洗 50°"
+    assert localize_appliance_value("dishcare_dishwasher_program_machine_care", is_zh=True) == "自清洁 70°"
+    assert localize_appliance_value("dishcare_dishwasher_program_steam_fresh", is_zh=True) == "蒸汽除菌洗"
+    assert localize_appliance_value("BSH.Common.Program.Favorite.001", is_zh=True) == "收藏程序"
+    assert localize_appliance_value("Express 60", is_zh=True) == "超快洗 60°"
+    assert localize_appliance_value("dishcare_dishwasher_program_auto_2", is_zh=False) == "Auto 2"
+    assert localize_appliance_value("BSH.Common.EnumType.OperationState.Run", is_zh=False) == "Run"
 
     # Exact Bosch SJS4HMB99C 13-entity chaos order -> priority puts op_state, program, progress, finish first
     raw_ents = [
@@ -411,6 +421,103 @@ assert.ok(html.includes('data-ch="eco_ctl"'));
 assert.ok(html.includes("博西家电 (Home Connect LAN)"));
 assert.ok(html.includes("指令回执校验"));
 assert.ok(html.includes("展开其余实体 (1)"));
+
+// Verify HA underscored dishcare keys, toggle switch rendering, CSS overflow safety & device-view option localization
+assert.equal(Vu.fmtApplianceState("dishcare_dishwasher_program_auto_2", true), "智能洗 45-65°");
+assert.equal(Vu.fmtApplianceState("dishcare_dishwasher_program_auto_2", false), "Auto 2");
+assert.equal(Vu.fmtOptionLabel("WY", true), "白光");
+assert.equal(Vu.fmtOptionLabel("Warmth", true), "温馨");
+assert.equal(Vu.fmtOptionLabel("Hospitality", true), "会客");
+assert.equal(Vu.fmtOptionLabel("Water Grass", true), "水草");
+assert.equal(Vu.fmtOptionLabel("Close", true), "关闭");
+assert.equal(Vu.fmtOptionLabel("Half", true), "半亮");
+assert.equal(Vu.fmtOptionLabel("fast", true), "快闪");
+assert.equal(Vu.fmtOptionLabel("slow", true), "慢闪");
+assert.equal(Vu.fmtOptionLabel("Smart", true), "智能");
+assert.equal(Vu.fmtOptionLabel("Clothes Drying", true), "干衣");
+assert.equal(Vu.fmtOptionLabel("Basic", true), "标准");
+assert.equal(Vu.fmtOptionLabel("Full Speed", true), "强力");
+assert.equal(Vu.fmtOptionLabel("Abnormal", true), "异常");
+assert.equal(Vu.fmtOptionLabel("Plug-in Pending Reset", true), "插件待重置");
+
+const hcHtml = Eco.renderEcosystems({{
+  data: {{
+    protocols: {{}},
+    esphome: {{ enabled: false, nodes: [] }},
+    ble: [],
+    cameras: [],
+    appliances: [
+      {{
+        id: "hc_bosch",
+        name: "洗碗机",
+        brand: "Bosch / Home Connect",
+        model: "SJS4HMB99C",
+        entity_count: 5,
+        hero: {{ state: "待机就绪", state_raw: "ready", program: "dishcare_dishwasher_program_auto_2", program_raw: "dishcare_dishwasher_program_auto_2" }},
+        entities: [
+          {{
+            entity_id: "select.chu_fang_xi_wan_ji_selected_program",
+            domain: "select",
+            state: "dishcare_dishwasher_program_auto_2",
+            options: ["dishcare_dishwasher_program_auto_2", "dishcare_dishwasher_program_eco_50", "dishcare_dishwasher_program_custom_extra"],
+            option_labels: {{ "dishcare_dishwasher_program_custom_extra": "定制强洗" }},
+            name: "选定程序",
+          }},
+          {{ entity_id: "switch.chu_fang_xi_wan_ji_child_lock", domain: "switch", state: "off", name: "童锁" }},
+          {{ entity_id: "switch.chu_fang_xi_wan_ji_extra_dry", domain: "switch", state: "on", name: "超干" }},
+          {{ entity_id: "switch.chu_fang_xi_wan_ji_hygiene", domain: "switch", state: "off", name: "卫生 +" }},
+        ],
+      }},
+    ],
+  }},
+  busy: new Set(),
+  icon: (n) => `<i data-i="${{n}}"></i>`,
+  lang: "zh",
+  draft: null,
+}});
+assert.ok(hcHtml.includes(">智能洗 45-65°<"));
+assert.ok(hcHtml.includes('value="dishcare_dishwasher_program_auto_2" selected>智能洗 45-65°</option>'));
+assert.ok(hcHtml.includes('value="dishcare_dishwasher_program_custom_extra">定制强洗</option>'));
+assert.ok(!hcHtml.includes(">dishcare_dishwasher_program_auto_2<"));
+assert.ok(!hcHtml.includes("打开电源"));
+assert.ok(!hcHtml.includes("关闭电源"));
+assert.ok(hcHtml.includes('class="tog "'));
+assert.ok(hcHtml.includes('class="tog on"'));
+assert.ok(hcHtml.includes('data-fn="ent_toggle"'));
+
+const Dev = await import("{FE.as_uri()}/device-view.js");
+const mockPanel = {{
+  _entState: (e) => ({{ state: e.cur_val ?? "Ready", attributes: {{ options: e.options || undefined }} }}),
+  _favs: new Set(),
+  _s: {{}},
+}};
+const dlgHtml = Dev.renderDeviceDialog({{
+  dev: {{
+    did: "homeconnect:294050535841001629",
+    name: "洗碗机",
+    model: "bosch.dishwasher.sjs4hmb99c",
+    online: true,
+    bridged_ha: true,
+    entities: [
+      {{ entity_id: "select.dw_mode", platform: "select", key: "selected_program", name: "Dishwasher 模式", cur_val: "Eco 50", options: ["Eco 50", "Express 60"], primary: true }},
+      {{ entity_id: "select.self_check", platform: "select", key: "self_check", name: "自检", cur_val: "Abnormal", choices: [{{ v: "Normal", l: "Normal" }}, {{ v: "Abnormal", l: "Abnormal" }}] }},
+      {{ entity_id: "sensor.dw_st", platform: "sensor", key: "status", name: "Dishwasher 状态", cur_val: "Ready" }},
+    ],
+  }},
+  panel: mockPanel,
+  icon: (n) => `<i data-i="${{n}}"></i>`,
+  lang: "zh",
+  tab: "control",
+}});
+assert.ok(dlgHtml.includes("洗碗机模式"));
+assert.ok(dlgHtml.includes(">异常<") || dlgHtml.includes(">异常</option>"));
+assert.ok(dlgHtml.includes(">超快洗 60°</option>"));
+
+// Verify Eco CSS rules avoid clipping .kv controls and constrain select width
+const fs = await import("node:fs");
+const ecoSrc = fs.readFileSync("{FE}/ecosystems-view.js", "utf8");
+assert.ok(ecoSrc.includes(".eco-page .kv-rows .kv select{{flex:0 1 auto;min-inline-size:0;width:auto;max-inline-size:min(100%,196px)"));
+assert.ok(!ecoSrc.includes(".eco-page .kv-rows .kv>span:last-child{{flex:0 1 auto;min-inline-size:0;max-inline-size:58%;overflow:hidden"));
 console.log("FRONTEND_APPLIANCES_OK");
 """
     proc = subprocess.run(
@@ -422,3 +529,361 @@ console.log("FRONTEND_APPLIANCES_OK");
     )
     assert proc.returncode == 0, f"{proc.stderr}\n{proc.stdout}"
     assert "FRONTEND_APPLIANCES_OK" in proc.stdout
+
+
+@pytest.mark.asyncio
+async def test_bridged_dedup_room_adoption_migration_and_cache_hit_latency_filter() -> None:
+    from typing import Any
+    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+    from custom_components.unihome.core import latency_store
+    from custom_components.unihome.ecosystems.appliances import collect_bridged_ha_devices
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.core.bus import EventBus
+    from unihome.core.types import DeviceInfo, PropKey
+    from unihome.platforms.zhonghong import ZhongHongConfig, ZhongHongTransport
+    from unihome.router import RouterConfig, TransportRouter
+
+    # 1. Bridged cloud home_connect emits None p50_ms + cloud badge when undeduplicated
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(
+            async_entries=lambda dom: [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")] if dom == "home_connect" else []
+        ),
+        states=SimpleNamespace(get=lambda _eid: SimpleNamespace(state="run", attributes={})),
+        data={},
+    )
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+    area_reg = ar.async_get(hass)
+    area_reg.areas["kitchen"] = SimpleNamespace(id="kitchen", name="厨房")
+    dev_reg.devices["tri_dev"] = SimpleNamespace(
+        id="tri_dev",
+        config_entries={"other"},
+        connections={("mac", "00:11:22:33:44:55", "extra")},
+        identifiers={("matter", "node_1", "sub_1")},
+        name_by_user=None,
+        name="3-tuple Device",
+        model="Matter",
+        manufacturer="Other",
+        area_id=None,
+        disabled_by=None,
+    )
+    dev_reg.devices["hc_dev_1"] = SimpleNamespace(
+        id="hc_dev_1",
+        config_entries={"hc_e1"},
+        connections=set(),
+        identifiers={("home_connect", "294050535841001629")},
+        name_by_user=None,
+        name="洗碗机",
+        model="SJS4HMB99C",
+        manufacturer="Bosch",
+        sw_version="",
+        area_id="kitchen",
+        disabled_by=None,
+    )
+    bridged = collect_bridged_ha_devices(hass, [])
+    assert len(bridged) == 1
+    assert bridged[0]["p50_ms"] is None and bridged[0]["p95_ms"] is None
+    assert bridged[0]["local"] is False and bridged[0]["badge"]["locality"] == "cloud"
+
+    # 2. Native MAC-keyed row with VIB/ha_id/name deduplicates HA home_connect and backfills room
+    native_row = {
+        "did": "homeconnect:c8:d7:78:ec:81:ef",
+        "name": "Bosch SJS4HMB99C",
+        "model": "bosch.dishwasher.hc",
+        "room": "",
+    }
+    assert collect_bridged_ha_devices(hass, [native_row]) == []
+    assert native_row["room"] == "厨房"
+
+    # 3. Runtime in-place migration moves legacy MAC-keyed device + entity UIDs and inherits area_id
+    rt = UniHomeRuntime.__new__(UniHomeRuntime)
+    rt.hass = hass
+    rt.entry = SimpleNamespace(entry_id="uh_e1")
+    rt.hub = SimpleNamespace(devices={"homeconnect:294050535841001629": object()}, device=lambda _d: None)
+    rt.excluded = set()
+    rt._did_to_dev_id = None
+    rt._reg_idx_src = None
+    rt._reg_idx_fp = None
+    rt.manager = None
+    rt.product_name = lambda _m: None
+
+    updated_devs: list[tuple[str, dict[str, Any]]] = []
+    updated_ents: list[tuple[str, dict[str, Any]]] = []
+    legacy_dev = SimpleNamespace(
+        id="uh_legacy_dev",
+        identifiers={("unihome", "homeconnect:c8:d7:78:ec:81:ef")},
+        config_entries={"uh_e1"},
+        name="Bosch SJS4HMB99C",
+        name_by_user=None,
+        model="bosch.dishwasher.hc",
+        area_id=None,
+        via_device_id=None,
+    )
+    dev_reg.devices["triple_dev"] = SimpleNamespace(
+        id="triple_dev",
+        config_entries=set(),
+        connections={("mac", "aa:bb:cc:dd:ee:ff", "extra")},
+        identifiers={("other_dom", "x", "3tuple")},
+        name_by_user=None,
+        name="Other",
+        model="Other",
+        manufacturer="Other",
+        sw_version="",
+        area_id=None,
+        disabled_by=None,
+    )
+    dev_reg.devices["uh_legacy_dev"] = legacy_dev
+    ent_reg.entities["switch.bosch_kai_guan"] = SimpleNamespace(
+        entity_id="switch.bosch_kai_guan",
+        device_id="uh_legacy_dev",
+        domain="switch",
+        platform="unihome",
+        unique_id="homeconnect:c8:d7:78:ec:81:ef_switch_2_1",
+        disabled_by=None,
+    )
+
+    def _upd_dev(dev_id: str, **kw: Any) -> Any:
+        d = dev_reg.devices[dev_id]
+        updated_devs.append((dev_id, kw))
+        if "new_identifiers" in kw:
+            d.identifiers = set(kw["new_identifiers"])
+        if "area_id" in kw:
+            d.area_id = kw["area_id"]
+        if "name_by_user" in kw:
+            d.name_by_user = kw["name_by_user"]
+        return d
+
+    def _get_or_create(**kw: Any) -> Any:
+        idents = kw.get("identifiers") or set()
+        for d in dev_reg.devices.values():
+            if set(getattr(d, "identifiers", ())) & set(idents):
+                return d
+        return legacy_dev
+
+    dev_reg.async_update_device = _upd_dev
+    dev_reg.async_get_or_create = _get_or_create
+    ent_reg.async_update_entity = lambda eid, **kw: updated_ents.append((eid, kw))
+    er.async_entries_for_device = lambda _reg, did, **_kw: [e for e in ent_reg.entities.values() if e.device_id == did]
+
+    info = DeviceInfo(
+        did="homeconnect:294050535841001629",
+        model="bosch.dishwasher.sjs4hmb99c",
+        name="Bosch SJS4HMB99C",
+        mac="c8:d7:78:ec:81:ef",
+        ip="192.0.2.244",
+        protocol="homeconnect",
+        extra={"manufacturer": "Bosch", "ha_id": "294050535841001629", "vib": "SJS4HMB99C"},
+    )
+    res_dev = rt.async_register_device(info)
+    assert res_dev.area_id == "kitchen"
+    assert ("switch.bosch_kai_guan", {"new_unique_id": "homeconnect:294050535841001629_switch_2_1"}) in updated_ents
+    assert any("new_identifiers" in kw for _, kw in updated_devs)
+
+    # 4. In-memory get_props cache hits never overwrite transport RTT with 0.01ms in TransportRouter
+    bus = EventBus()
+    zh = ZhongHongTransport(bus, ZhongHongConfig(host="192.0.2.251"), units=[(1, 1, "Dining AC")])
+    zh._started = True
+    zh.client.connected = True
+    zh.health.connected = True
+    zh.health.rtt_ms_ewma = 0.65
+    zh_did = next(iter(zh._by_did))
+    zh._units[(1, 1)].values[(2, 1)] = True
+    router = TransportRouter([zh], bus, config=RouterConfig(min_samples=1, hedge_reads=False, explore_every=0))
+    got = await router.get_props([PropKey(zh_did, 2, 1)])
+    assert got[0].value is True
+    snap = router.snapshot([zh_did])[zh_did]
+    assert snap["p50_ms"] == pytest.approx(0.65)
+    assert latency_store._reject_stale_path_seed("miio_lan#2", zh_did, 0.02) is True
+    assert latency_store._reject_stale_path_seed("xiaomihub@link-unix", "d1", 0.2) is False
+
+
+@pytest.mark.asyncio
+async def test_ecosystems_ha_translation_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import homeassistant.helpers as ha_helpers
+    from custom_components.unihome.ecosystems import _async_enrich_ha_translations
+
+    calls: list[tuple[str, str, set[str] | None]] = []
+
+    async def fake_get_tr(_hass, language, category, integrations=None, **_kw):
+        calls.append((language, category, set(integrations) if integrations else None))
+        return {
+            "component.home_connect.entity.select.selected_program.state.dishcare_dishwasher_program_custom": "定制洗",
+            "component.home_connect.entity.sensor.operation_state.state.ready": "就绪",
+        }
+
+    tr_mod = SimpleNamespace(async_get_translations=fake_get_tr)
+    monkeypatch.setitem(sys.modules, "homeassistant.helpers.translation", tr_mod)
+    monkeypatch.setattr(ha_helpers, "translation", tr_mod, raising=False)
+    payload = {
+        "appliances": [
+            {
+                "id": "d1",
+                "domain": "home_connect",
+                "hero": {"state": "ready", "state_raw": "ready", "program": "dishcare_dishwasher_program_custom", "program_raw": "dishcare_dishwasher_program_custom"},
+                "entities": [
+                    {
+                        "entity_id": "select.dw_prog",
+                        "domain": "select",
+                        "platform": "home_connect",
+                        "translation_key": "selected_program",
+                        "state": "dishcare_dishwasher_program_custom",
+                        "options": ["dishcare_dishwasher_program_custom", "dishcare_dishwasher_program_eco_50"],
+                    },
+                    {
+                        "entity_id": "sensor.dw_op",
+                        "domain": "sensor",
+                        "platform": "home_connect",
+                        "translation_key": "operation_state",
+                        "state": "ready",
+                    },
+                ],
+            }
+        ],
+        "ble": [],
+        "cameras": [],
+        "protocols": {},
+    }
+    hass_stub = SimpleNamespace(config=SimpleNamespace(language="zh-Hans"))
+    await _async_enrich_ha_translations(hass_stub, payload)
+
+    assert calls == [("zh-Hans", "entity", {"home_connect"})]
+    sel = payload["appliances"][0]["entities"][0]
+    assert sel["option_labels"] == {"dishcare_dishwasher_program_custom": "定制洗"}
+    assert payload["appliances"][0]["hero"]["program"] == "定制洗"
+    assert payload["appliances"][0]["hero"]["state"] == "就绪"
+
+    # When translation lookup fails on a minimal stub, it degrades safely
+    async def boom(*_a, **_kw):
+        raise RuntimeError("no translations")
+
+    boom_mod = SimpleNamespace(async_get_translations=boom)
+    monkeypatch.setitem(sys.modules, "homeassistant.helpers.translation", boom_mod)
+    monkeypatch.setattr(ha_helpers, "translation", boom_mod, raising=False)
+    await _async_enrich_ha_translations(SimpleNamespace(), payload)
+
+
+def test_same_model_bosch_appliances_do_not_merge_or_steal_room_and_name() -> None:
+    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+    from custom_components.unihome.ecosystems.appliances import collect_bridged_ha_devices
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.core.types import DeviceInfo
+
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(
+            async_entries=lambda dom: [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")] if dom == "home_connect" else []
+        ),
+        states=SimpleNamespace(get=lambda _eid: SimpleNamespace(state="ready", attributes={})),
+        data={},
+    )
+    dev_reg = dr.async_get(hass)
+    _ = er.async_get(hass)
+    area_reg = ar.async_get(hass)
+    area_reg.areas["kitchen"] = SimpleNamespace(id="kitchen", name="厨房")
+    area_reg.areas["balcony"] = SimpleNamespace(id="balcony", name="阳台")
+
+    # External appliance B is listed BEFORE A to verify exact ID match beats VIB order.
+    dev_b = SimpleNamespace(
+        id="hc_dev_b",
+        config_entries={"hc_e1"},
+        connections=set(),
+        identifiers={("home_connect", "294050535841002222")},
+        name="Dishwasher B",
+        name_by_user="阳台洗碗机",
+        model="SJS4HMB99C",
+        manufacturer="Bosch",
+        sw_version="",
+        area_id="balcony",
+        disabled_by=None,
+    )
+    dev_a = SimpleNamespace(
+        id="hc_dev_a",
+        config_entries={"hc_e1"},
+        connections=set(),
+        identifiers={("home_connect", "294050535841001111")},
+        name="Dishwasher A",
+        name_by_user="厨房洗碗机",
+        model="SJS4HMB99C",
+        manufacturer="Bosch",
+        sw_version="",
+        area_id="kitchen",
+        disabled_by=None,
+    )
+    dev_reg.devices["hc_dev_b"] = dev_b
+    dev_reg.devices["hc_dev_a"] = dev_a
+
+    # 1. Native A must NOT merge/hide external B or steal B's room when A isn't registered with A in HA yet.
+    native_a_only = {
+        "did": "homeconnect:294050535841001111",
+        "ha_id": "294050535841001111",
+        "mac": "c8:d7:78:ec:81:11",
+        "vib": "SJS4HMB99C",
+        "name": "Bosch SJS4HMB99C",
+        "model": "bosch.dishwasher.sjs4hmb99c",
+        "room": "",
+    }
+    bridged_1 = collect_bridged_ha_devices(hass, [native_a_only])
+    assert [r["ha_device_id"] for r in bridged_1] == ["hc_dev_b"]
+    assert native_a_only["room"] == "厨房"
+
+    # 2. Only external B exists while native A is present: conflicting ha_id refuses VIB fallback.
+    del dev_reg.devices["hc_dev_a"]
+    native_a_no_room = dict(native_a_only, room="")
+    bridged_2 = collect_bridged_ha_devices(hass, [native_a_no_room])
+    assert [r["ha_device_id"] for r in bridged_2] == ["hc_dev_b"]
+    assert native_a_no_room["room"] == ""
+
+    # 3. Hyphenated BSH identifiers sharing VIB in parts[1] never merge across different serials.
+    dev_reg.devices["hc_dev_b"].identifiers = {("home_connect", "BOSCH-SJS4HMB99C-222222")}
+    native_hyphen_a = {
+        "did": "homeconnect:BOSCH-SJS4HMB99C-111111",
+        "ha_id": "BOSCH-SJS4HMB99C-111111",
+        "vib": "SJS4HMB99C",
+        "name": "Bosch SJS4HMB99C",
+        "model": "bosch.dishwasher.sjs4hmb99c",
+        "room": "",
+    }
+    bridged_3 = collect_bridged_ha_devices(hass, [native_hyphen_a])
+    assert [r["ha_device_id"] for r in bridged_3] == ["hc_dev_b"]
+    assert native_hyphen_a["room"] == ""
+
+    # 4. Ambiguous 1:N legacy MAC-keyed native row (no ha_id) against two SJS4HMB99C HA devices refuses fallback.
+    dev_reg.devices["hc_dev_b"].identifiers = {("home_connect", "294050535841002222")}
+    dev_reg.devices["hc_dev_a"] = dev_a
+    legacy_mac_row = {
+        "did": "homeconnect:c8:d7:78:ec:81:ef",
+        "name": "Bosch SJS4HMB99C",
+        "model": "bosch.dishwasher.hc",
+        "room": "",
+    }
+    bridged_4 = collect_bridged_ha_devices(hass, [legacy_mac_row])
+    assert {r["ha_device_id"] for r in bridged_4} == {"hc_dev_a", "hc_dev_b"}
+    assert legacy_mac_row["room"] == ""
+
+    # 5. Runtime _find_matching_external_ha_device prefers exact ID even if another same-VIB device appears first,
+    #    and returns None when only a conflicting same-VIB device exists.
+    rt = UniHomeRuntime.__new__(UniHomeRuntime)
+    rt.hass = hass
+    rt.entry = SimpleNamespace(entry_id="uh_e1")
+    info_a = DeviceInfo(
+        did="homeconnect:294050535841001111",
+        model="bosch.dishwasher.sjs4hmb99c",
+        name="Bosch SJS4HMB99C",
+        mac="c8:d7:78:ec:81:11",
+        protocol="homeconnect",
+        extra={"manufacturer": "Bosch", "ha_id": "294050535841001111", "vib": "SJS4HMB99C"},
+    )
+    info_b = DeviceInfo(
+        did="homeconnect:294050535841002222",
+        model="bosch.dishwasher.sjs4hmb99c",
+        name="Bosch SJS4HMB99C",
+        mac="c8:d7:78:ec:81:22",
+        protocol="homeconnect",
+        extra={"manufacturer": "Bosch", "ha_id": "294050535841002222", "vib": "SJS4HMB99C"},
+    )
+    rt.hub = SimpleNamespace(devices={info_a.did: info_a, info_b.did: info_b})
+    assert rt._find_matching_external_ha_device(dev_reg, info_a) is dev_a
+    assert rt._find_matching_external_ha_device(dev_reg, info_b) is dev_b
+
+    del dev_reg.devices["hc_dev_a"]
+    assert rt._find_matching_external_ha_device(dev_reg, info_a) is None

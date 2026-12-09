@@ -5,6 +5,18 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.13] - 2026-12-09
+
+### Fixed
+- **Central Hub (`central_mips`) Fast-Link Resilience & Stuck-Connecting Guard**: Skip unnecessary TLS certificate fetches during plaintext `lan_direct` connects when `client_id` is configured, honor `probe.lan_direct_open` and extend the direct TCP probe timeout to `1.5 s` during startup load, catch transient `RuntimeError` socket/kqueue errors in `tcp_probe` and `MqttClient.connect`, always launch the reconnect supervisor in `start()`, keep `_supervise()` alive across unexpected errors, and reset `"connecting"` back to `"idle"` on failed attempts.
+- **Home Connect Concurrent Reconnect Lock, Multi-Unit Dedup Isolation & Room Inheritance**: Serialize `HomeConnectLanClient.connect()` with a per-client `asyncio.Lock` and handshake-readiness check (`_ready`) so concurrent polls and writes share one WebSocket instead of opening parallel sockets; guard VIB/model matching in `appliances.py` and `runtime.py` against conflicting appliance/MAC identities and non-unique 1:N VIB collisions so same-model Bosch appliances stay distinct with independent rooms and names; preserve alias keys (`device_id`/`ha_id`, `model`/`vib`, `brand`/`brand_name`, `type`/`appliance_type`), register per-device URNs & specs, backfill `/iz/info` `haId`/`vib`, migrate legacy MAC-keyed `homeconnect:` devices and entities in-place without `_2` duplicates, and handle 3-tuple HA device `identifiers`/`connections` safely (`unihome/platforms/homeconnect/`, `custom_components/unihome/runtime.py`, `custom_components/unihome/ecosystems/appliances.py`).
+- **ZhongHong Dropped Bus-List Recovery (`unihome/platforms/zhonghong/transport.py`)**: Track pending discovery addresses and missed `ST_BUS` cycles across `ST_ALL` status frames without short-circuiting cached payloads, resetting query cooldown automatically so newly added indoor units recover within two subsequent status polls after a dropped `ST_BUS` reply.
+- **Unified Wire Latency Across Transports, Router & Frontend**: Measure real wire RTT via `pop_op_rtt_ms` across Home Connect, ZhongHong, Haier, XiaomiHub Link, and LAN transports, skip in-memory push-cache read samples in `TransportRouter`, reject stale sub-0.35 ms network cache seeds in `latency_store`, honor `local: false` cloud locality badges, and hide unmeasured `0.0 ms` / `– ms` latency suffixes in panel cards and pills.
+- **Ecosystem Card Layout & Multi-Device Chinese Option Localization**: Fix `<select>` border/text clipping on appliance cards and device dialogs, replace power-button labels on non-power switches with `.tog` toggle switches, strip HA underscored and dot-separated enum prefixes (`dishcare_dishwasher_program_*`, `Dishcare.Dishwasher.Program.*`, `BSH.Common.Program.Favorite.*`), enrich external HA entity options with HA entity translations (`_async_enrich_ha_translations` / `hass.formatEntityState`), add comprehensive Chinese dictionaries for light scenes/effects, dehumidifier/humidifier modes, vacuum fan speeds, and MIoT selects, and add appliance service/element Chinese fallbacks in `spec_i18n.py`.
+
+### Performance
+- **Release Packaging Compaction (`scripts/build_release_zip.py`)**: Add AST-verified continuation-line leading-space compaction in `strip_python()`, keeping `unihome.zip` well under the 1.65 MB HACS release budget while keeping first-load core frontend gzip size at `52,848 B` (`< 52,850 B`).
+
 ## [0.2.12] - 2026-12-09
 
 ### Fixed

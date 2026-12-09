@@ -530,28 +530,41 @@ def strip_python(src: str) -> str:
     res_tree = ast.parse(res)
     res_dump = ast.dump(res_tree)
     res_str_lines: set[int] = set()
+    first_tok_depth: dict[int, int] = {}
+    depth = 0
     for tok in tokenize.generate_tokens(io.StringIO(res).readline):
         if tok.type in (tokenize.STRING, _FSTRING_MIDDLE) and tok.start[0] != tok.end[0]:
             res_str_lines.update(range(tok.start[0], tok.end[0] + 1))
-    res_lines = res.splitlines()
+        if tok.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.ENCODING, tokenize.ENDMARKER):
+            first_tok_depth.setdefault(tok.start[0], depth)
+            if tok.type == tokenize.OP:
+                if tok.string in "([{":
+                    depth += 1
+                elif tok.string in ")]}":
+                    depth = max(0, depth - 1)
+    res_lines = [
+        ln if idx in res_str_lines or first_tok_depth.get(idx, 0) == 0 else ln.lstrip(" ")
+        for idx, ln in enumerate(res.splitlines(), 1)
+    ]
     indents = [
         len(ln) - len(ln.lstrip(" "))
         for idx, ln in enumerate(res_lines, 1)
         if idx not in res_str_lines and ln and not ln.startswith("\t")
     ]
-    for div in (4, 2):
-        if indents and all(n % div == 0 for n in indents):
-            compact = "\n".join(
-                ln
-                if idx in res_str_lines
-                else (" " * ((len(ln) - len(ln.lstrip(" "))) // div) + ln.lstrip(" "))
-                for idx, ln in enumerate(res_lines, 1)
-            ) + "\n"
-            try:
-                if ast.dump(ast.parse(compact)) == res_dump:
-                    return compact
-            except SyntaxError:
-                pass
+    for div in (4, 2, 1):
+        if div > 1 and not (indents and all(n % div == 0 for n in indents)):
+            continue
+        compact = "\n".join(
+            ln
+            if idx in res_str_lines
+            else (" " * ((len(ln) - len(ln.lstrip(" "))) // div) + ln.lstrip(" "))
+            for idx, ln in enumerate(res_lines, 1)
+        ) + "\n"
+        try:
+            if ast.dump(ast.parse(compact)) == res_dump:
+                return compact
+        except SyntaxError:
+            pass
     return res
 
 

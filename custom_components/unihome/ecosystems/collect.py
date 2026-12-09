@@ -56,6 +56,7 @@ def _entity_entry_to_summary(hass: Any, ent: Any) -> dict[str, Any]:
         "entity_id": eid,
         "name": getattr(ent, "name", None) or getattr(ent, "original_name", None) or fname or eid,
         "domain": dom,
+        "platform": str(getattr(ent, "platform", None) or ""),
         "state": state_val,
         "unit": unit,
         "device_class": str(dc or ""),

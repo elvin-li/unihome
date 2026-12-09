@@ -502,6 +502,7 @@ class HaierLanTransport(Transport):
         self._profiles: dict[str, HaierProfile] = {}
         self._clock = clock
         self._devs: dict[str, _HaierDev] = {}
+        self._last_op_rtt_ms: dict[str, float] = {}
         first_cfg: HaierLanConfig | None = None
         for cfg in configs:
             if first_cfg is None:
@@ -532,6 +533,10 @@ class HaierLanTransport(Transport):
 
     def _is_lhpa200(self, dev: _HaierDev) -> bool:
         return self._profile_for_dev(dev).model == "LHPA200-1.0HU1"
+
+    def pop_op_rtt_ms(self, did: str) -> float | None:
+        """Return and clear the latest wire RTT (ms) measured for *did*."""
+        return self._last_op_rtt_ms.pop(did, None)
 
     @property
     def supports_push(self) -> bool:
@@ -990,6 +995,7 @@ class HaierLanTransport(Transport):
         if callable(stop_fn):
             await stop_fn()
         self._cloud_online.clear()
+        self._last_op_rtt_ms.clear()
         for dev in self._devs.values():
             if dev.timer is not None:
                 dev.timer.cancel()
@@ -1059,8 +1065,10 @@ class HaierLanTransport(Transport):
                         dev.resolved_proto = client._proto
                     if client._resolved_mac and not dev.cfg.mac:
                         dev.cfg.mac = client._resolved_mac
+                    wire_ms = max(0.0, (self._clock() - t0) * 1000.0)
+                    self._last_op_rtt_ms[did] = wire_ms
                     self._record_rtt(
-                        (self._clock() - t0) * 1000.0,
+                        wire_ms,
                         alpha=0.3,
                         preserve_existing=False,
                         clock=self._clock,
@@ -1261,9 +1269,11 @@ class HaierLanTransport(Transport):
                                 raise TransportError(str(err)) from err
                             continue
                         try:
+                            t_cmd = self._clock()
                             attrs = await dev.session.send_command(
                                 attr_name, value, timeout=dev.cfg.timeout
                             )
+                            self._last_op_rtt_ms[did] = max(0.0, (self._clock() - t_cmd) * 1000.0)
                             dev.attrs.update(attrs)
                             final_val = dev.attrs.get(attr_name, norm_val)
                             if final_val == norm_val:
@@ -1368,7 +1378,9 @@ class HaierLanTransport(Transport):
                     if client._resolved_mac and not dev.cfg.mac:
                         dev.cfg.mac = client._resolved_mac
                     for key, value, attr_name, norm_val in lan_items:
+                        t_cmd = self._clock()
                         rsp = await client.set_property(attr_name, value)
+                        self._last_op_rtt_ms[did] = max(0.0, (self._clock() - t_cmd) * 1000.0)
                         if isinstance(rsp, dict):
                             rc = rsp.get("code")
                             if (

@@ -3,8 +3,8 @@ import {
   busyCall,
   COMMON_STATE_ZH,
   esc as _esc,
-  fmtApplianceState,
   fmtIsoFinishTime,
+  fmtOptionLabel,
   fmtUnit,
   hasValState,
   isZhLang,
@@ -44,8 +44,10 @@ const L = {
     disconnect: "断开",
     connected: "已连接",
     idle: "未连接",
-    turn_on: "打开电源",
-    turn_off: "关闭电源",
+    turn_on: "开启",
+    turn_off: "关闭",
+    power_on: "打开电源",
+    power_off: "关闭电源",
     disabled_badge: "已关闭",
     entities: "项实体",
     devices: "台设备",
@@ -333,6 +335,8 @@ const L = {
     idle: "Idle",
     turn_on: "Turn on",
     turn_off: "Turn off",
+    power_on: "Turn on",
+    power_off: "Turn off",
     disabled_badge: "Disabled",
     entities: "entities",
     devices: "devices",
@@ -624,7 +628,7 @@ const ECO_CSS = `
 .eco-page .sub-card{background:var(--uh-s2);border:1px solid var(--uh-div)}
 .eco-page .card:hover,.eco-page .btn:hover:not([disabled]){box-shadow:none;transform:none}
 .eco-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
-.eco-page .pill{border:1px solid var(--uh-div)}
+.eco-page .pill{border:1px solid var(--uh-div);max-inline-size:100%;overflow:hidden;text-overflow:ellipsis}
 .eco-page .pill.ok .dot{box-shadow:none}
 .eco-page .chip{border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec)}
 .eco-page .chip.on{background:color-mix(in oklab,var(--uh-pri) 12%,var(--uh-s1));color:var(--uh-pri);border-color:color-mix(in oklab,var(--uh-pri) 42%,var(--uh-div))}
@@ -640,9 +644,11 @@ const ECO_CSS = `
 .eco-page .tog-row{display:flex;align-items:flex-start;width:100%;max-inline-size:100%}
 .eco-page .tog-row .sw{flex:0 0 40px;width:40px;margin-top:1px}
 .eco-page .tog-row>span{flex:1;min-inline-size:0;white-space:normal;word-break:break-word;line-height:1.4}
-.eco-page .kv-rows .kv{display:flex;align-items:baseline;justify-content:space-between;padding:7px 0;gap:8px;min-inline-size:0}
-.eco-page .kv-rows .kv>span:first-child{flex:1 1 auto;min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.eco-page .kv-rows .kv>span:last-child{flex:0 1 auto;min-inline-size:0;max-inline-size:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.eco-page .kv-rows .kv{display:flex;align-items:center;justify-content:space-between;padding:8px 0;gap:10px;min-inline-size:0}
+.eco-page .kv-rows .kv>span:first-child{flex:0 1 auto;min-inline-size:0;max-inline-size:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.eco-page .kv-rows .kv>span:last-child{flex:1 1 auto;min-inline-size:0;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:nowrap;text-align:right}
+.eco-page .kv-rows .kv>span:last-child>.num{min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.eco-page .kv-rows .kv select{flex:0 1 auto;min-inline-size:0;width:auto;max-inline-size:min(100%,196px);min-height:32px;padding:4px 10px;font-size:13px;overflow:hidden;text-overflow:ellipsis}
 .eco-page .meta-line{gap:4px 10px;font-variant-numeric:tabular-nums}
 .eco-page .gd{grid-template-columns:repeat(auto-fill,minmax(min(268px,100%),1fr))}
 .eco-page .proto-grid{grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))}
@@ -696,7 +702,7 @@ function loc(lang) {
   return pickLocale(L, lang);
 }
 
-export function fmtEcoState(val, isZh) {
+export function fmtEcoState(val, isZh, extraLabels = null, stateLabel = "") {
   if (val == null) return "–";
   const s = String(val);
   const iso = fmtIsoFinishTime(s, isZh);
@@ -705,11 +711,12 @@ export function fmtEcoState(val, isZh) {
     const n = Number(s);
     if (Number.isFinite(n)) return String(Number(n.toFixed(3)));
   }
-  const app = fmtApplianceState(s, isZh);
-  if (app && app !== s.trim()) return app;
+  const merged = stateLabel ? { ...(extraLabels || {}), [s.trim()]: stateLabel } : extraLabels;
+  const optLbl = fmtOptionLabel(s, isZh, merged);
+  if (optLbl && optLbl !== s.trim()) return optLbl;
   if (!isZh || !s) return s;
   const low = s.trim().toLowerCase();
-  return ECO_STATE_ZH[low] || s;
+  return ECO_STATE_ZH[low] || stateLabel || s;
 }
 
 function ecoPillCls(val) {
@@ -733,13 +740,14 @@ function renderEntityControl(e, s, esc, icon, isZh) {
   if (!e || !e.entity_id) return "";
   if (e.domain === "light" || e.domain === "switch") {
     const isOn = e.state === "on";
-    return `<button type="button" class="btn sm ${isOn ? "pri" : ""}" data-a="lazy" data-mod="ecosystems" data-fn="ent_toggle" data-domain="${esc(e.domain)}" data-eid="${esc(e.entity_id)}" data-on="${isOn ? "1" : "0"}">${icon(isOn ? "toggle-switch" : "toggle-switch-off-outline", 14)}${esc(isOn ? s.turn_off : s.turn_on)}</button>`;
+    const actLbl = isOn ? s.turn_off : s.turn_on;
+    return `<button type="button" class="tog ${isOn ? "on" : ""}" aria-pressed="${isOn}" title="${esc(actLbl)}" aria-label="${esc(`${e.name || ""} ${actLbl}`.trim())}" data-a="lazy" data-mod="ecosystems" data-fn="ent_toggle" data-domain="${esc(e.domain)}" data-eid="${esc(e.entity_id)}" data-on="${isOn ? "1" : "0"}"></button>`;
   }
   if (e.domain === "button") {
     return `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="ent_press" data-eid="${esc(e.entity_id)}">${icon("gesture-tap-button", 14)}${esc(s.press_btn)}</button>`;
   }
   if (e.domain === "select" && Array.isArray(e.options) && e.options.length) {
-    return `<select data-ch="eco_ctl" data-mode="sel_opt" data-eid="${esc(e.entity_id)}" style="max-width:min(175px,42vw)">${e.options.map((v) => opt(v, fmtEcoState(v, isZh), String(v) === String(e.state), false, esc)).join("")}</select>`;
+    return `<select aria-label="${esc(e.name || "")}" data-ch="eco_ctl" data-mode="sel_opt" data-eid="${esc(e.entity_id)}">${e.options.map((v) => opt(v, fmtEcoState(v, isZh, e.option_labels), String(v) === String(e.state), false, esc)).join("")}</select>`;
   }
   if (e.domain === "media_player") {
     const isPlaying = e.state === "playing";
@@ -757,9 +765,9 @@ function renderMetaLine(parts) {
 function renderEntityRow(e, s, esc, icon, isZh) {
   const ctl = renderEntityControl(e, s, esc, icon, isZh);
   const unit = hasValState(e.state) ? fmtUnit(e.unit, isZh) : "";
-  const hideState = e.domain === "button" || (e.domain === "select" && Array.isArray(e.options) && e.options.length);
-  const valSpan = hideState ? "" : `<span class="num">${esc(fmtEcoState(e.state, isZh))}${unit ? ` ${esc(unit)}` : ""}</span>`;
-  return `<div class="kv"><span>${esc(e.name || "–")}</span><span class="acts" style="justify-content:flex-end;gap:6px">${valSpan}${ctl}</span></div>`;
+  const hideState = e.domain === "button" || e.domain === "switch" || e.domain === "light" || (e.domain === "select" && Array.isArray(e.options) && e.options.length);
+  const valSpan = hideState ? "" : `<span class="num">${esc(fmtEcoState(e.state, isZh, e.option_labels, e.state_label))}${unit ? ` ${esc(unit)}` : ""}</span>`;
+  return `<div class="kv"><span title="${esc(e.name || "")}">${esc(e.name || "–")}</span><span class="acts">${valSpan}${ctl}</span></div>`;
 }
 
 function renderHaCards(items, emptyMsg, iconName, s, { esc, icon, isZh }) {
@@ -772,12 +780,16 @@ function renderHaCards(items, emptyMsg, iconName, s, { esc, icon, isZh }) {
       ? `<details class="sub-card" style="margin:6px 0 0"><summary><span>${esc(s.more_entities)} (${tailEnts.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body"><div class="kv-rows">${tailEnts.map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("")}</div></div></details>`
       : "";
     const hero = d.hero || null;
+    const heroLbl = (val, raw) => (val ? (isZh && /[\u4e00-\u9fff]/.test(String(val)) ? String(val) : fmtEcoState(raw || val, isZh)) : "");
+    const heroState = hero ? heroLbl(hero.state, hero.state_raw) : "";
+    const heroProg = hero ? heroLbl(hero.program, hero.program_raw) : "";
+    const heroDoor = hero ? heroLbl(hero.door, hero.door_raw) : "";
     const heroPills = hero ? [
-      hero.state ? `<span class="pill ${["运行中", "running", "run"].includes(String(hero.state_raw || hero.state).toLowerCase()) ? "ok" : "pri"}">${esc(hero.state)}</span>` : "",
-      hero.program ? `<span class="pill">${esc(hero.program)}</span>` : "",
+      heroState ? `<span class="pill ${["运行中", "running", "run"].includes(String(hero.state_raw || hero.state).toLowerCase()) ? "ok" : "pri"}">${esc(heroState)}</span>` : "",
+      heroProg ? `<span class="pill">${esc(heroProg)}</span>` : "",
       hero.progress != null ? `<span class="pill num">${esc(hero.progress)}%</span>` : "",
       hero.finish_time ? `<span class="pill num">${esc(fmtIsoFinishTime(hero.finish_time, isZh) || hero.finish_time)}</span>` : "",
-      hero.door ? `<span class="pill">${esc(hero.door)}</span>` : "",
+      heroDoor ? `<span class="pill">${esc(heroDoor)}</span>` : "",
     ].filter(Boolean).join("") : "";
     const heroBlock = heroPills ? `<div class="meta-line" style="margin:6px 0 4px">${heroPills}</div>${hero.progress != null ? `<div class="eco-meter"><i style="width:${Math.min(100, Math.max(0, Number(hero.progress) || 0))}%"></i></div>` : ""}` : "";
     const meta = renderMetaLine([
@@ -934,7 +946,7 @@ function renderProtocolCard(pid, proto, s, { busy, draft, protoProbe, esc, icon,
     </h2>
     <p class="muted" style="margin:0;font-size:12.5px">${esc(isOn ? tProto.desc : s.proto_disabled_msg)}</p>
     ${isOn ? `${entryPills}${hubPills}${headList ? `<div class="kv-rows">${headList}</div>` : ""}${tailList.length ? `<details class="sub-card" style="margin:0"><summary><span>${esc(s.more_devices)} (${tailList.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body"><div class="kv-rows">${tailList.map(devRow).join("")}</div></div></details>` : ""}` : ""}
-    ${pr ? `<div class="banner ${pr.reachable ? "ok" : "err"}" style="margin:2px 0 0">${icon(pr.reachable ? "check" : "alert-circle-outline", 16)}<div class="${pr.reachable ? "" : "eco-err-msg"}" title="${!pr.reachable && pr.error ? esc(pr.error) : ""}"><b>${esc(pr.reachable ? s.probe_ok : s.probe_fail)}</b>${pr.rtt_ms != null ? ` · <span class="num">${esc(pr.rtt_ms)} ${isZh ? "毫秒" : "ms"}</span>` : ""}${pr.detail ? ` · ${esc(pr.detail)}` : ""}${!pr.reachable && pr.error ? ` (${esc(pr.error)})` : ""}</div></div>` : ""}
+    ${pr ? `<div class="banner ${pr.reachable ? "ok" : "err"}" style="margin:2px 0 0">${icon(pr.reachable ? "check" : "alert-circle-outline", 16)}<div class="${pr.reachable ? "" : "eco-err-msg"}" title="${!pr.reachable && pr.error ? esc(pr.error) : ""}"><b>${esc(pr.reachable ? s.probe_ok : s.probe_fail)}</b>${pr.reachable && pr.rtt_ms != null ? ` · <span class="num">${esc(pr.rtt_ms)} ${isZh ? "毫秒" : "ms"}</span>` : ""}${pr.detail ? ` · ${esc(pr.detail)}` : ""}${!pr.reachable && pr.error ? ` (${esc(pr.error)})` : ""}</div></div>` : ""}
     <div style="margin-top:auto">
       <details class="sub-card" style="margin:0" data-bind="lazy.ecosystems.${openKey}" ${isOpen ? "open" : ""}>
         <summary>${icon("shield-key-outline", 15)}<span>${esc(s.config_btn)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
@@ -1273,7 +1285,7 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_reconnect_gatt" ${mpBusy ? "disabled" : ""}>${icon("lan-connect", 14)}${esc(s.mp_reconnect_gatt)}</button>
     </div>
     ${pool.last_gatt_error ? `<div class="banner warn" style="margin:0 0 8px">${icon("alert-outline", 16)}<div class="eco-err-msg">${esc(pool.last_gatt_error)}</div></div>` : ""}
-    ${testRes ? `<div class="banner ${testRes.reachable ? "ok" : "err"}" style="margin:0 0 8px">${icon(testRes.reachable ? "check" : "alert-circle-outline", 16)}<div><b>${esc(testRes.reachable ? s.probe_ok : s.probe_fail)}</b>${testRes.host ? ` <code>${esc(testRes.host)}:${esc(testRes.port ?? 6053)}</code>` : ""}${testRes.rtt_ms != null ? ` · <span class="num">${esc(testRes.rtt_ms)} ms</span>` : ""}</div></div>` : ""}
+    ${testRes ? `<div class="banner ${testRes.reachable ? "ok" : "err"}" style="margin:0 0 8px">${icon(testRes.reachable ? "check" : "alert-circle-outline", 16)}<div><b>${esc(testRes.reachable ? s.probe_ok : s.probe_fail)}</b>${testRes.host ? ` <code>${esc(testRes.host)}:${esc(testRes.port ?? 6053)}</code>` : ""}${testRes.reachable && testRes.rtt_ms != null ? ` · <span class="num">${esc(testRes.rtt_ms)} ms</span>` : ""}</div></div>` : ""}
     ${actionRes ? `<div class="banner ok" style="margin:0 0 8px">${icon("check", 16)}<div>${esc(s.mp_action_ok)}: <code>${esc(actionRes.label || "ok")}</code></div></div>` : ""}
     ${proxyRows}
     <div class="form-grid" style="margin-top:10px">
@@ -1549,7 +1561,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
       return `<div class="kv"><span title="${esc(label)}">${esc(label)}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`;
     }).join("");
     const sws = (n.switches || []).map((sw) =>
-      `<button type="button" class="btn sm ${sw.state ? "pri" : ""}" data-a="lazy" data-mod="ecosystems" data-fn="esp_switch" data-node="${esc(n.node_id)}" data-ent="${esc(sw.name)}" data-next="${sw.state ? "0" : "1"}" ${isBusy ? "disabled" : ""}>${icon("power-socket-eu", 15)}${esc(sw.state ? s.turn_off : s.turn_on)}</button>`
+      `<button type="button" class="btn sm ${sw.state ? "pri" : ""}" data-a="lazy" data-mod="ecosystems" data-fn="esp_switch" data-node="${esc(n.node_id)}" data-ent="${esc(sw.name)}" data-next="${sw.state ? "0" : "1"}" ${isBusy ? "disabled" : ""}>${icon("power-socket-eu", 15)}${esc(sw.state ? s.power_off : s.power_on)}</button>`
     ).join("");
     const haFallback = !ms && (n.ha_entities || []).length
       ? n.ha_entities.slice(0, 6).map((e) => {

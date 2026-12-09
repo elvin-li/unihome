@@ -333,3 +333,14 @@ def test_readonly_sensor_config_category_normalized_to_diagnostic():
     sw_ent = UniHomeEntity(rt, info, sw_desc)
     assert str(getattr(s_ent, "_attr_entity_category", "")) in ("diagnostic", "EntityCategory.DIAGNOSTIC")
     assert str(getattr(sw_ent, "_attr_entity_category", "")) in ("config", "EntityCategory.CONFIG")
+
+
+def test_dishwasher_fallback_service_and_element_i18n():
+    from unihome.platforms.homeconnect.converter import SPEC_DOC
+
+    spec = parse_spec(SPEC_DOC)
+    descs = build_entities(spec, "bosch.dishwasher.hc")
+    out = localize(spec, descs, {}, lang="zh-Hans")
+    by = {d.key: d for d in out}
+    assert by["select_2_3"].name == "洗碗机模式"
+    assert by["switch_2_7"].name == "洗碗机童锁"

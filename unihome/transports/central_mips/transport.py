@@ -257,9 +257,10 @@ class CentralMipsTransport(Transport):
             await self._connect_once()
             self._connected_at = time.monotonic()
             self._on_connect_success()
-        except (TransportError, MqttError, TimeoutError, OSError) as exc:
+        except Exception as exc:
             self._on_connect_failure("first connect failed", exc)
-        self._supervisor = asyncio.create_task(self._supervise(), name="central-mips-supervisor")
+        if not self._stopping and (self._supervisor is None or self._supervisor.done()):
+            self._supervisor = asyncio.create_task(self._supervise(), name="central-mips-supervisor")
 
     async def stop(self) -> None:
         await finish_cleanup(self._stop())
@@ -287,7 +288,7 @@ class CentralMipsTransport(Transport):
                         await self._connect_once()
                         self._connected_at = time.monotonic()
                         self._on_connect_success()
-                    except (TransportError, MqttError, TimeoutError, OSError) as exc:
+                    except Exception as exc:
                         self._on_connect_failure(f"reconnect ({label}) failed", exc)
                         backoff.failed()
                     continue
@@ -316,7 +317,7 @@ class CentralMipsTransport(Transport):
                 await self._connect_once()
                 self._connected_at = time.monotonic()
                 self._on_connect_success()
-            except (TransportError, MqttError, TimeoutError, OSError) as exc:
+            except Exception as exc:
                 self._on_connect_failure("reconnect failed", exc)
                 backoff.failed()
 
@@ -471,6 +472,8 @@ class CentralMipsTransport(Transport):
         try:
             await self._connect_attempt()
         except BaseException:
+            if self.state == "connecting":
+                self.state = "idle"
             bridge, self._starting_bridge = self._starting_bridge, None
             if bridge is not None and bridge is not self._ssh_bridge:
                 with contextlib.suppress(Exception):
@@ -501,7 +504,7 @@ class CentralMipsTransport(Transport):
                 host, port = await bridge.start()
                 use_tls = bridge.use_tls
                 channel = bridge.active_mode or "ssh_tunnel"
-            except (CentralSshError, TimeoutError, ValueError, OSError) as exc:
+            except (CentralSshError, TimeoutError, ValueError, OSError, RuntimeError) as exc:
                 ssh_err = str(exc) or type(exc).__name__
                 if not self._ssh_warned:
                     self._ssh_warned = True
@@ -533,10 +536,11 @@ class CentralMipsTransport(Transport):
                 self._note_error(f"certs: {type(exc).__name__}")
                 raise TransportError(f"cert provider failed: {type(exc).__name__}") from exc
         else:
-            try:
-                bundle = await self.cert_provider.get_certs()
-            except Exception:
-                bundle = None
+            if not (self.config.client_id or self.client_id):
+                try:
+                    bundle = await self.cert_provider.get_certs()
+                except Exception:
+                    bundle = None
 
         if host is None or port is None:
             try:

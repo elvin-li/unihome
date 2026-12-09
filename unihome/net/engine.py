@@ -144,7 +144,7 @@ async def tcp_probe(host: str, port: int, *, timeout: float = 0.5) -> float | No
     t0 = time.monotonic()
     try:
         _reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
-    except (OSError, TimeoutError):
+    except (OSError, TimeoutError, RuntimeError):
         return None
     rtt_ms = (time.monotonic() - t0) * 1000.0
     await safe_close_writer(writer)
