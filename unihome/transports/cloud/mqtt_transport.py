@@ -129,18 +129,40 @@ class CloudMqttTransport(Transport):
         return True
 
     # ---- auth ----
+    async def update_oauth(self, oauth: OAuthClient | None) -> None:
+        """Hot-swap or retire the OAuth session handle in place across reauth."""
+        if oauth is None:
+            self.oauth = None
+            self._last_token = None
+            self._force_refresh = False
+            if not self._stopped:
+                await self.stop()
+            return
+        if oauth is self.oauth:
+            return
+        was_running = not self._stopped
+        self.oauth = oauth
+        self._last_token = None
+        self._force_refresh = False
+        if was_running:
+            await self.client.stop()
+            await self.client.start()
+
     async def _credentials(self) -> tuple[str | None, str | None]:
         force, self._force_refresh = self._force_refresh, False
+        oauth = self.oauth
+        if oauth is None:
+            raise ConnectionError("cloud token unavailable")
         if not self._stopped and not self.health.connected:
             self.health.state = "connecting"      # a new connect attempt is starting
         try:
-            if force and isinstance(self.oauth, OAuthClient) and self._last_token is not None:
-                token = await self.oauth.access_token(force_refresh=True, failed_token=self._last_token)
+            if force and isinstance(oauth, OAuthClient) and self._last_token is not None:
+                token = await oauth.access_token(force_refresh=True, failed_token=self._last_token)
             else:
-                token = await self.oauth.access_token(force_refresh=force)
+                token = await oauth.access_token(force_refresh=force)
         except AuthError as e:
             self._record_error(e, count=False)
-            if callable(self._on_auth_error):
+            if self.oauth is oauth and callable(self._on_auth_error):
                 try:
                     self._on_auth_error(e)
                 except Exception:
@@ -151,7 +173,7 @@ class CloudMqttTransport(Transport):
             self._record_error(e, count=False)
             raise ConnectionError("cloud token unavailable") from e
         self._last_token = token
-        return self.oauth.client_id, token
+        return oauth.client_id, token
 
     def _on_auth_failed(self) -> None:
         self._record_error("broker rejected credentials")

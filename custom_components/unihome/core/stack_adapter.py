@@ -433,12 +433,11 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
         load_product_names()
     except Exception:
         pass
-    if gw_on:
-        try:
-            from unihome.transports.gateway_root.converters.catalog import load as load_xg3_catalog
-            load_xg3_catalog()
-        except Exception:
-            pass
+    try:
+        from unihome.transports.gateway_root.converters.catalog import load as load_xg3_catalog
+        load_xg3_catalog()
+    except Exception:
+        pass
     try:
         from ..runtime import integration_version
         integration_version()

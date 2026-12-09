@@ -1,5 +1,5 @@
 // Lazy-loaded device control and settings dialog view.
-import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fmtEventTime, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, sliderPct } from "./view-utils.js";
+import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fmtEventTime, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, setHaWebRtcMuted, sliderPct, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, syncHaWebRtcVideo } from "./view-utils.js";
 
 export { fmtUnit };
 
@@ -52,11 +52,22 @@ const L = {
     all_on: "全开",
     all_off: "全关",
     resn_slot: "预约",
-    cam_stream: "视频流",
-    cam_refresh: "刷新画面",
+    cam_stream: "原生详情",
+    cam_webrtc_play: "实况直通 (WebRTC)",
+    cam_webrtc_stop: "停止推流",
+    cam_webrtc_live: "WebRTC 原画直通 · 免转码",
+    cam_webrtc_connecting: "正在唤醒并建立 P2P/WebRTC 直通…",
+    cam_webrtc_idle: "待机零占用（点击播放才唤醒建连）",
+    cam_mute: "静音",
+    cam_unmute: "开启声音",
+    lock_cam_title: "门前关联猫眼/摄像头",
+    lock_cam_bind: "关联门口摄像头",
+    lock_cam_none: "不关联（或按同房间自动匹配）",
+    cam_refresh: "刷新抓拍",
     cam_snap: "抓拍",
     cam_sleep: "休眠",
     cam_motion: "移动侦测",
+    cam_ir: "红外夜视补光",
     cam_ptz: "云台控制",
     alarm_disarm: "撤防",
     alarm_home: "在家布防",
@@ -218,11 +229,22 @@ const L = {
     all_on: "All On",
     all_off: "All Off",
     resn_slot: "Schedule",
-    cam_stream: "Live Stream",
-    cam_refresh: "Refresh",
+    cam_stream: "Native Player",
+    cam_webrtc_play: "Live WebRTC",
+    cam_webrtc_stop: "Stop Stream",
+    cam_webrtc_live: "WebRTC Lossless Passthrough",
+    cam_webrtc_connecting: "Waking device & connecting WebRTC…",
+    cam_webrtc_idle: "Zero idle overhead (connects on play)",
+    cam_mute: "Mute",
+    cam_unmute: "Unmute",
+    lock_cam_title: "Paired Doorway Camera",
+    lock_cam_bind: "Paired Camera",
+    lock_cam_none: "None (auto-match room)",
+    cam_refresh: "Refresh Snapshot",
     cam_snap: "Snapshot",
     cam_sleep: "Sleep",
     cam_motion: "Motion",
+    cam_ir: "IR Night Light",
     cam_ptz: "PTZ",
     alarm_disarm: "Disarm",
     alarm_home: "Arm Home",
@@ -845,8 +867,10 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .ios-row select,.uh-ctl-block select{min-inline-size:0;max-inline-size:min(196px,48%);min-height:34px;padding:5px 10px;font-size:13px;overflow:hidden;text-overflow:ellipsis}
 .dev-srow select{flex:1 1 0%;min-inline-size:0;max-inline-size:100%}
 .swatch.on{outline:2px solid var(--dlg-acc);outline-offset:2px}
-.mi-cam-wrap{position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--uh-div);background:var(--uh-s2);aspect-ratio:16/9;display:flex;align-items:center;justify-content:center}
-.mi-cam-img{width:100%;height:100%;object-fit:cover;display:block;cursor:pointer}
+.mi-cam-wrap{position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--uh-div);background:#0b1220;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center}
+.mi-cam-img,.mi-cam-video{width:100%;height:100%;object-fit:cover;display:block;cursor:pointer;background:#0b1220}
+.mi-cam-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;text-align:center;color:#e2e8f0;background:linear-gradient(180deg,rgba(15,23,42,.35),rgba(15,23,42,.72))}
+.mi-cam-badge{position:absolute;top:10px;inset-inline-start:10px;z-index:2;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(15,23,42,.74);color:#f8fafc;backdrop-filter:blur(4px)}
 .mi-ptz{display:grid;grid-template-columns:repeat(3,36px);gap:4px;justify-content:center}
 .mi-resn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px}
 .mi-resn{border:1px solid var(--uh-div);border-radius:12px;padding:10px 12px;background:color-mix(in oklab,var(--uh-s0) 72%,var(--uh-s1));display:grid;gap:8px}
@@ -949,6 +973,7 @@ export function initDialog(dlg, panel) {
   if (!dlg || dlg._uhInit) return;
   dlg._uhInit = true;
   dlg.addEventListener("close", () => {
+    stopAllHaWebRtc("dlg:");
     if (panel._s.devDid) { panel._s.devDid = ""; panel._s.devTab = ""; }
     if (panel._scrim) panel._scrim.hidden = true;
     dlg.classList?.remove("ios-sheet");
@@ -1281,7 +1306,33 @@ function buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, hasHeroCtl, plat)
   return pills ? `<div class="mi-metric-strip">${pills}</div>` : "";
 }
 
-function renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh) {
+function renderRtcStageBox(camEid, name, draft, panel, s, esc, icon, { isZh }) {
+  if (!camEid) return "";
+  const isRtc = draft.rtc_eid === camEid;
+  const rtcSt = isRtc ? (draft.rtc_state || "connecting") : "idle";
+  const rtcErr = isRtc ? (draft.rtc_err || "") : "";
+  const badgeTxt = rtcSt === "live" ? s.cam_webrtc_live : (rtcSt === "error" ? (rtcErr || "Error") : (isRtc ? s.cam_webrtc_connecting : s.cam_webrtc_idle));
+  const camSrc = draft.cam_ts ? `/api/camera_proxy/${encodeURIComponent(camEid)}?t=${draft.cam_ts}` : "";
+  const muted = draft.rtc_muted !== false;
+  if (isRtc) syncHaWebRtcVideo(`dlg:${camEid}`, muted);
+  return `<div class="mi-cam-wrap">
+    <span class="mi-cam-badge">${esc(badgeTxt)}</span>
+    ${isRtc
+      ? `<video class="mi-cam-video" id="uh-dlg-rtc-video" data-rtc-eid="${esc(camEid)}" width="1280" height="720" ${camSrc ? `poster="${esc(camSrc)}" ` : ""}autoplay playsinline ${muted ? "muted" : ""} controls preload="none"></video>`
+      : `${camSrc ? `<img class="mi-cam-img" src="${esc(camSrc)}" alt="${esc(name || "")}" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">` : ""}<div class="mi-cam-overlay"${camSrc ? ' style="background:linear-gradient(180deg,rgba(15,23,42,.1),rgba(15,23,42,.62))"' : ""}><button type="button" class="btn pri" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">${icon("play", 16)}${esc(s.cam_webrtc_play)}</button>${isZh ? `<small style="opacity:.88">${esc(s.cam_webrtc_idle)}</small>` : ""}</div>`}
+  </div>
+  <div class="dev-presets">
+    ${isRtc
+      ? `<button type="button" class="btn sm err" data-a="lazy" data-mod="device" data-fn="rtc_stop" data-eid="${esc(camEid)}">${icon("stop", 15)}${esc(s.cam_webrtc_stop)}</button>
+         <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="rtc_mute" data-eid="${esc(camEid)}">${icon("speaker", 15)}${esc(muted ? s.cam_unmute : s.cam_mute)}</button>`
+      : `<button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">${icon("play", 15)}${esc(s.cam_webrtc_play)}</button>`}
+    <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="cam_refresh" data-eid="${esc(camEid)}">${icon("refresh", 15)}${esc(s.cam_refresh)}</button>
+    <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="more_info" data-eid="${esc(camEid)}">${icon("camera-outline", 15)}${esc(s.cam_stream)}</button>
+  </div>`;
+}
+
+function renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh, draft = {}) {
+  const camEnt = (dev.entities || []).find((e) => !e.disabled && e.platform === "camera" && e.entity_id) || null;
   const evEnt = sensEnts.find((se) => !se.disabled && (se.platform === "event" || isIsoTimestamp(entState(panel, se).state))) || null;
   const motionEnt = sensEnts.find((se) => !se.disabled && se.platform === "binary_sensor") || null;
   const batEnt = sensEnts.concat(diagEnts).find((se) => !se.disabled && se.device_class === "battery") || null;
@@ -1299,11 +1350,13 @@ function renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh) {
   if (batVal != null && hasValState(batVal) && !isNaN(Number(batVal))) subParts.push(`${s.battery || (isZh ? "电量" : "Battery")} ${batVal}%`);
   if (dev.protocol) subParts.push(connLabel(dev.protocol, isZh));
   const stripHtml = buildHeroStrip(dev, sensEnts.filter((se) => se !== evEnt), panel, esc, icon, isZh, true, "camera");
+  const rtcHtml = camEnt ? renderRtcStageBox(camEnt.entity_id, dev.name, draft, panel, s, esc, icon, { isZh }) : "";
   return `<section class="mi-stage ${dev.online ? "lit" : ""}">
     <div class="mi-stage-top">
       <div class="mi-lamp-orb ${dev.online ? "on" : ""}">${icon("camera-outline", 32)}</div>
       <div class="mi-stage-kpi"><div class="big">${esc(bigTxt)}</div><div class="sub">${esc(subParts.filter(Boolean).join(" · "))}</div></div>
     </div>
+    ${rtcHtml}
     ${stripHtml}
   </section>`;
 }
@@ -1315,7 +1368,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
   const a = st.attributes || {};
   const stripHtml = buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, Boolean(prim), prim?.platform);
 
-  if ((!prim || prim.platform !== "camera") && /cateye|doorbell/i.test(dev.model || "")) return renderCateyeHero(dev, sensEnts, [], panel, s, esc, icon, isZh);
+  if ((!prim || prim.platform !== "camera") && /cateye|doorbell/i.test(dev.model || "")) return renderCateyeHero(dev, sensEnts, [], panel, s, esc, icon, isZh, draft);
   if (!prim) return "";
 
   if (prim.platform === "light") {
@@ -1554,12 +1607,16 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
     const evSt = evEnt ? entState(panel, evEnt) : null;
     const evTxt = evSt && hasValState(evSt.state) ? `${s.recent_unlock}: ${[fmtEventType(evSt.attributes?.event_type || "", isZh), fmtEventTime(evSt.state, isZh)].filter(Boolean).join(" · ")}` : "";
     const lockSub = [cleanEntName(prim, isZh, dev && dev.name), doorTxt, evTxt].filter(Boolean).join(" · ");
+    const lockCamHtml = dev.lock_camera_eid
+      ? `<div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("camera-outline", 15)}<span>${esc(s.lock_cam_title)}</span><span class="sp"></span><code>${esc(dev.lock_camera_eid)}</code></div>${renderRtcStageBox(dev.lock_camera_eid, dev.name, draft, panel, s, esc, icon, { isZh })}</div>`
+      : "";
     return `<section class="mi-stage lit">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${locked ? "on" : ""}">${icon(locked ? "lock" : "lock-open-variant", 34)}</div>
         <div class="mi-stage-kpi"><div class="big">${esc(locked ? s.locked : s.unlocked)}</div><div class="sub">${esc(lockSub)}</div></div>
         ${readOnly ? `<span class="pill">${esc(s.read_only)}</span>` : `<button type="button" class="btn ${locked ? "" : "pri"} sm" ${disHa} data-a="svc" data-domain="lock" data-svc="${locked ? "unlock" : "lock"}" data-eid="${esc(eid)}" ${locked ? 'data-confirm="confirm_unlock"' : ""}>${esc(locked ? s.unlock : s.lock)}</button>`}
       </div>
+      ${lockCamHtml}
       ${stripHtml}
     </section>`;
   }
@@ -1595,6 +1652,7 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
     const isOn = hasValState(st.state) && st.state !== "off" && st.state !== "standby";
     const sleepEnt = ctlEnts.find((ce) => !ce.disabled && ce.platform === "switch" && /sleep|privacy|休眠|隐私/i.test(`${ce.key || ""} ${ce.name || ""}`));
     const motionEnt = ctlEnts.find((ce) => !ce.disabled && ce.platform === "switch" && /motion|detect|移动|侦测/i.test(`${ce.key || ""} ${ce.name || ""}`));
+    const irEnt = ctlEnts.find((ce) => !ce.disabled && ce.platform === "switch" && /ir_led|night_vision|红外|补光|夜视/i.test(`${ce.key || ""} ${ce.name || ""}`));
     const snapBtn = ctlEnts.find((ce) => !ce.disabled && ce.platform === "button" && /snap|photo|capture|抓拍/i.test(`${ce.key || ""} ${ce.name || ""}`));
     const ptzUp = ctlEnts.find((ce) => !ce.disabled && ce.platform === "button" && /up|tilt_up|上/i.test(`${ce.key || ""} ${ce.name || ""}`));
     const ptzDn = ctlEnts.find((ce) => !ce.disabled && ce.platform === "button" && /down|tilt_down|下/i.test(`${ce.key || ""} ${ce.name || ""}`));
@@ -1605,20 +1663,19 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
     const ptzBtn = (ent, ic, extraStyle = "") => ent?.entity_id
       ? `<button type="button" class="icb" data-a="svc" data-domain="button" data-svc="press" data-eid="${esc(ent.entity_id)}" title="${esc(cleanEntName(ent, isZh, dev.name))}" aria-label="${esc(cleanEntName(ent, isZh, dev.name))}"${extraStyle ? ` style="${extraStyle}"` : ""}>${icon(ic, 16)}</button>`
       : "<span></span>";
-    const camSrc = eid ? `/api/camera_proxy/${encodeURIComponent(eid)}?t=${draft.cam_ts || 0}` : "";
+    const rtcBox = eid ? renderRtcStageBox(eid, dev.name, draft, panel, s, esc, icon, { isZh }) : "";
     return `<section class="mi-stage ${isOn ? "lit" : ""}">
       <div class="mi-stage-top">
         <div class="mi-lamp-orb ${isOn ? "on" : ""}">${icon("camera-outline", 32)}</div>
         <div class="mi-stage-kpi"><div class="big">${esc(fmtState(st.state, isZh))}</div><div class="sub">${esc(cleanEntName(prim, isZh, dev && dev.name))}</div></div>
-        ${(sf & 2) ? `<button type="button" class="mi-pwr ${isOn ? "on" : ""}" ${disHa} aria-pressed="${isOn}" data-a="svc" data-domain="camera" data-svc="${isOn ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}">⏻</button>` : ""}
+        ${(sf & 1) ? `<button type="button" class="mi-pwr ${isOn ? "on" : ""}" ${disHa} aria-pressed="${isOn}" data-a="svc" data-domain="camera" data-svc="${isOn ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}">⏻</button>` : ""}
       </div>
-      ${camSrc ? `<div class="mi-cam-wrap"><img class="mi-cam-img" src="${esc(camSrc)}" alt="${esc(dev.name || "")}" data-a="lazy" data-mod="device" data-fn="more_info" data-eid="${esc(eid)}"></div>` : ""}
+      ${rtcBox}
       <div class="dev-presets">
-        <button type="button" class="btn pri sm" ${disHa} data-a="lazy" data-mod="device" data-fn="more_info" data-eid="${esc(eid)}">${icon("play", 15)}${esc(s.cam_stream)}</button>
-        <button type="button" class="btn sm" ${disHa} data-a="lazy" data-mod="device" data-fn="cam_refresh">${icon("refresh", 15)}${esc(s.cam_refresh)}</button>
         ${snapBtn?.entity_id ? `<button type="button" class="btn sm" data-a="svc" data-domain="button" data-svc="press" data-eid="${esc(snapBtn.entity_id)}">${icon("camera-outline", 15)}${esc(s.cam_snap)}</button>` : ""}
         ${sleepEnt?.entity_id ? (() => { const on2 = entState(panel, sleepEnt).state === "on"; return `<button type="button" class="btn sm ${on2 ? "pri on" : ""}" data-a="svc" data-domain="switch" data-svc="${on2 ? "turn_off" : "turn_on"}" data-eid="${esc(sleepEnt.entity_id)}">${esc(s.cam_sleep)}</button>`; })() : ""}
         ${motionEnt?.entity_id ? (() => { const on2 = entState(panel, motionEnt).state === "on"; return `<button type="button" class="btn sm ${on2 ? "pri on" : ""}" data-a="svc" data-domain="switch" data-svc="${on2 ? "turn_off" : "turn_on"}" data-eid="${esc(motionEnt.entity_id)}">${icon("motion-sensor", 14)}${esc(s.cam_motion)}</button>`; })() : ""}
+        ${irEnt?.entity_id ? (() => { const on2 = entState(panel, irEnt).state === "on"; return `<button type="button" class="btn sm ${on2 ? "pri on" : ""}" data-a="svc" data-domain="switch" data-svc="${on2 ? "turn_off" : "turn_on"}" data-eid="${esc(irEnt.entity_id)}">${icon("brightness-6", 14)}${esc(s.cam_ir)}</button>`; })() : ""}
       </div>
       ${hasPtz ? `<div class="uh-ctl-block"><div class="uh-ctl-hd"><span>${esc(s.cam_ptz)}</span></div><div class="mi-ptz"><span></span>${ptzBtn(ptzUp, "arrow-up")}<span></span>${ptzBtn(ptzL, "chevron-right", "transform:scaleX(-1)")}${ptzBtn(ptzHome, "radiobox-marked")}${ptzBtn(ptzR, "chevron-right")}<span></span>${ptzBtn(ptzDn, "arrow-down")}<span></span></div></div>` : ""}
       ${stripHtml}
@@ -1969,7 +2026,10 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       }
       return `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon(entIcon(e), 16)}</div><div class="ios-info"><b title="${esc(e.name)}">${esc(cleanEntName(e, isZh, dev.name))}</b></div>${rightVal}${e.disabled && e.entity_id ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="enable_ent" data-eid="${esc(e.entity_id)}">${esc(s.enable_ent)}</button>` : ""}${haInfoBtn(e, esc, icon, s)}</div></div>`;
     };
-    const cateyeHero = !hasControls && /cateye|doorbell/i.test(dev.model || "") ? renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh) : "";
+    const cateyeHero = !hasControls && /cateye|doorbell/i.test(dev.model || "") ? renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh, d) : "";
+    const lockDoorHero = !hasControls && dev.lock_camera_eid && (dev.category === "lock" || /\.lock\./i.test(dev.model || "") || /:lock:/i.test(dev.urn || ""))
+      ? `<section class="mi-stage lit"><div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("camera-outline", 15)}<span>${esc(s.lock_cam_title)}</span><span class="sp"></span><code>${esc(dev.lock_camera_eid)}</code></div>${renderRtcStageBox(dev.lock_camera_eid, dev.name, d, panel, s, esc, icon, { isZh })}</div></section>`
+      : "";
     const sensGrid = sensActive.length ? `<div class="bento-grid">${sensActive.map(tileHtml).join("")}</div>` : "";
     const diagGroup = diagActive.length ? `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.diag_title)}</div>${diagActive.map(diagRow).join("")}</div>` : "";
     const disSensList = [...sensDisabled, ...diagDisabled];
@@ -1977,7 +2037,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     const quickActs = !hasControls
       ? `<div class="acts" style="margin-top:12px">${featTabCount > 0 ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="settings">${icon("tune", 14)}${esc(s.tab_settings)} (${featTabCount})</button>` : ""}<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="link">${icon("cog-outline", 14)}${esc(s.tab_link)}</button></div>`
       : "";
-    activeBody = cateyeHero || sensGrid || diagGroup || sensFold ? `${cateyeHero}${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
+    activeBody = cateyeHero || lockDoorHero || sensGrid || diagGroup || sensFold ? `${cateyeHero}${lockDoorHero}${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
   } else {
     const specBusy = busy && busy.has("spec:" + dev.did);
     const { main: devSetMain, sched: devSetSched, dis: devSetDisabled } = splitEnts(devSetEnts);
@@ -2010,11 +2070,18 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         ${d.raw_out ? `<pre>${esc(d.raw_out)}</pre>` : ""}
       </div></details>` : "";
     const roomsList = (panel && panel._s && panel._s.rooms) || [];
+    const lockCamChoices = Array.isArray(dev.camera_choices) ? dev.camera_choices : [];
+    const isLockDev = dev.category === "lock" || /\.lock\./i.test(dev.model || "") || /:lock:/i.test(dev.urn || "");
+    const lockCamGroup = isLockDev ? `<div class="ios-group"><div class="ios-hd">${icon("camera-outline", 15)}${esc(s.lock_cam_title)}</div>
+      <div class="ios-row"><label class="field"><span>${esc(s.lock_cam_bind)}</span><select data-ch="dev_ctl" data-mode="lock_cam" data-did="${esc(dev.did)}">
+        <option value="">${esc(s.lock_cam_none)}</option>
+        ${lockCamChoices.map((c) => opt(c.entity_id, `${c.name || c.entity_id} (${c.entity_id})`, dev.lock_camera_eid === c.entity_id, false, esc)).join("")}
+      </select></label></div></div>` : "";
     const genGroup = `<div class="ios-group"><div class="ios-hd">${icon("home-import-outline", 15)}${esc(s.general_title)}</div>
       <div class="ios-row"><div class="raw-grid">
         <label class="field"><span>${esc(s.dev_name)}</span><input type="text" data-bind="lazy.device.edit_name" value="${esc(d.edit_name !== undefined ? d.edit_name : (dev.name || ""))}"></label>
         <label class="field"><span>${esc(s.dev_room)}</span><input type="text" list="uh-rooms-dl" data-bind="lazy.device.edit_room" value="${esc(d.edit_room !== undefined ? d.edit_room : (dev.room || ""))}" placeholder="${esc(s.room_none)}"><datalist id="uh-rooms-dl">${roomsList.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist></label>
-      </div><div><button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="save_general" data-did="${esc(dev.did)}">${esc(s.save_general)}</button></div></div></div>`;
+      </div><div><button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="save_general" data-did="${esc(dev.did)}">${esc(s.save_general)}</button></div></div></div>${lockCamGroup}`;
 
     const paths = dev.paths || [];
     const fbSuffix = isZh ? " · 云端备用" : " · fallback";
@@ -2092,6 +2159,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
 }
 
 function closeDlg(panel) {
+  stopAllHaWebRtc("dlg:");
   panel._s.devDid = "";
   panel._tsC = null;
   if (panel._closeDlg) panel._closeDlg();
@@ -2104,11 +2172,13 @@ function setMiotCurVal(panel, did, siid, piid, val) {
   if (ent) ent.cur_val = val;
 }
 
-export async function handleAction({ fn, ds, panel }) {
+export async function handleAction({ fn, el, ds, panel }) {
   const s = loc(panel._effLang && panel._effLang());
   const draft = lazyDraft(panel, "device");
   switch (fn) {
     case "tab": {
+      stopAllHaWebRtc("dlg:");
+      draft.rtc_eid = "";
       panel._s.devTab = ds.tab || "control";
       const b = panel._dlg?.querySelector?.(".dlg-body");
       if (b) b.scrollTop = 0;
@@ -2116,6 +2186,7 @@ export async function handleAction({ fn, ds, panel }) {
     }
     case "open_did":
       if (ds.did) {
+        stopAllHaWebRtc("dlg:");
         panel._s.lazyDraft.device = {};
         panel._s.devDid = ds.did;
         panel._s.devTab = "";
@@ -2126,7 +2197,59 @@ export async function handleAction({ fn, ds, panel }) {
         return panel._render(1);
       }
       return;
+    case "rtc_start": {
+      const camEid = ds.eid || "";
+      if (!camEid) return;
+      draft.rtc_eid = camEid;
+      draft.rtc_state = "connecting";
+      draft.rtc_err = "";
+      panel._render(1);
+      startHaWebRtc(
+        panel,
+        camEid,
+        () => panel._dlg?.querySelector?.("#uh-dlg-rtc-video"),
+        (stName, errMsg) => {
+          if (draft.rtc_eid !== camEid) return;
+          draft.rtc_state = stName;
+          draft.rtc_err = errMsg || "";
+          const curVid = panel._dlg?.querySelector?.("#uh-dlg-rtc-video");
+          const badge = (curVid?.closest?.(".mi-cam-wrap") || panel._dlg)?.querySelector?.(".mi-cam-badge");
+          if (badge) {
+            badge.textContent = stName === "live" ? s.cam_webrtc_live : (stName === "error" ? (errMsg || "Error") : s.cam_webrtc_connecting);
+          }
+        },
+        `dlg:${camEid}`,
+        { muted: draft.rtc_muted !== false },
+      );
+      return;
+    }
+    case "rtc_stop": {
+      const camEid = ds.eid || "";
+      stopHaWebRtc(`dlg:${camEid}`);
+      draft.rtc_eid = "";
+      draft.rtc_state = "";
+      draft.rtc_err = "";
+      return panel._render(1);
+    }
+    case "rtc_mute": {
+      const camEid = ds.eid || draft.rtc_eid || "";
+      draft.rtc_muted = !(draft.rtc_muted !== false);
+      setHaWebRtcMuted(`dlg:${camEid}`, draft.rtc_muted);
+      if (el && panel._dlg?.contains?.(el) && el.lastChild?.nodeType === 3) {
+        el.lastChild.nodeValue = draft.rtc_muted ? s.cam_unmute : s.cam_mute;
+        panel._dlg._lastHtml = panel._dlg.innerHTML;
+        return;
+      }
+      return panel._render(1);
+    }
     case "more_info":
+      if (draft.rtc_eid && String(ds.eid || "").startsWith("camera.")) {
+        stopAllHaWebRtc("dlg:");
+        draft.rtc_eid = "";
+        draft.rtc_state = "";
+        draft.rtc_err = "";
+        panel._render(1);
+      }
       return openMoreInfo(panel, ds.eid);
     case "go_customizes":
       closeDlg(panel);
@@ -2297,6 +2420,17 @@ export async function handleChange({ el, ds, panel }) {
     case "mp_vol": return panel._hass.callService("media_player", "volume_set", { entity_id: ds.eid, volume_level: Number(el.value) / 100 });
     case "sel_opt": return panel._hass.callService("select", "select_option", { entity_id: ds.eid, option: el.value });
     case "num_val": return panel._hass.callService("number", "set_value", { entity_id: ds.eid, value: Number(el.value) });
+    case "lock_cam": {
+      await panel._ws("unihome/ecosystem_action", {
+        protocol: "video",
+        action: "pair_lock",
+        config: { lock_did: ds.did, camera_entity_id: el.value || "" },
+      });
+      const dev = (panel._s.devices || []).find((x) => x.did === ds.did);
+      if (dev) dev.lock_camera_eid = el.value || "";
+      panel._toast(s.saved);
+      return panel._render();
+    }
     case "miot_prop": {
       const val = ds.vtype === "number" ? Number(el.value) : (ds.vtype === "boolean" ? el.value === "true" : el.value);
       await panel._hass.callService("unihome", "set_property", { did: ds.did, siid: Number(ds.siid), piid: Number(ds.piid), value: val });

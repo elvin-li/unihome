@@ -21,6 +21,7 @@ import gzip
 import json
 import re
 import sys
+import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -507,15 +508,41 @@ class Catalog:
                 yield mi
 
 
-@lru_cache(maxsize=1)
+_LOAD_LOCK = threading.RLock()
+_CATALOG: Catalog | None = None
+
+
+def is_loaded() -> bool:
+    """Return whether the XG3 device catalog is currently cached in memory."""
+    return _CATALOG is not None
+
+
 def load() -> Catalog:
-    with gzip.open(DATA, "rt", encoding="utf-8") as fh:
-        return Catalog(json.load(fh))
+    """Load and cache the XG3 device catalog safely across threads."""
+    global _CATALOG
+    if _CATALOG is not None:
+        return _CATALOG
+    with _LOAD_LOCK:
+        if _CATALOG is None:
+            with gzip.open(DATA, "rt", encoding="utf-8") as fh:
+                _CATALOG = Catalog(json.load(fh))
+        return _CATALOG
 
 
 def clear_cache() -> None:
     """Release the cached XG3 catalog instance to reclaim memory when idle."""
-    load.cache_clear()
+    global _CATALOG
+    with _LOAD_LOCK:
+        _CATALOG = None
+    model_kind.cache_clear()
+
+
+def _load_cache_info() -> Any:
+    return type("_CacheInfo", (), {"hits": 0, "misses": 0, "maxsize": 1, "currsize": 1 if _CATALOG is not None else 0})()
+
+
+load.cache_info = _load_cache_info  # type: ignore[attr-defined]
+load.cache_clear = clear_cache  # type: ignore[attr-defined]
 
 
 def profile(model: str | int | None) -> Profile | None:

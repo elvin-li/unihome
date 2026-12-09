@@ -177,6 +177,12 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "hue": {"enabled": False, "devices": []},
     "customizes": {},                           # per-model user customizes rules (device_customizes)
     "ecosystems": {},                           # zero-overhead protocol hub config (Thread/Zigbee/Matter/etc.)
+    "video": {                                  # on-demand lossless WebRTC camera & lock-video subsystem
+        "enabled": True,
+        "idle_ttl_s": 45,
+        "sources": {},
+        "lock_cameras": {},
+    },
     "platforms": {},                            # raw build_stack platform options (plugins)
     # AI control (unihome/ai): off by default; endpoint empty = browse loopback only for one;
     # "allowed" = device ids the user allowed for AI (default none); api_key is a secret.
@@ -203,7 +209,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id
 LIVE_KEYS = frozenset({
     "pins", "central_pins", "filters", "display", "esphome", "sgcc", "customizes", "ecosystems", CONF_CENTRAL_CLIENT_ID,
-    "ai", "ai_rules", "panel", "auto_enable_switch_flex_mode",
+    "ai", "ai_rules", "panel", "auto_enable_switch_flex_mode", "video",
 })
 SECRET_SETTING_KEYS = ("ble_bindkeys", "aqara_lan_password", "central_ssh_password", "sgcc_password", "haier_key",
                        "ai_api_key")

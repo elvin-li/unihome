@@ -724,3 +724,74 @@ async def test_dual_multimode_gateway_ble_mesh_standby_and_failover() -> None:
         assert router.candidates("1161972801", "write")[0] is gw1
     finally:
         await router.stop()
+
+
+def test_multimode_plan_checks_lan_wildcard_1883_and_dual_gw_standby_rows() -> None:
+    from types import SimpleNamespace
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.core.types import TransportKind
+
+    mgr = RootManager()
+    plan = mgr.plan(DeviceInfo(did="g1", model="lumi.gateway.mcn001", ip="10.0.0.43", token="0" * 32))
+    assert plan.steps[2].command == "netstat -ltn | grep ':1883'"
+
+    gw1_dev = DeviceInfo(did="gw1", model="lumi.gateway.mcn001", protocol="wifi", ip="10.0.0.63")
+    gw2_dev = DeviceInfo(did="gw2", model="lumi.gateway.mcn001", protocol="wifi", ip="10.0.0.43")
+    sub_shared = DeviceInfo(did="sub1", model="lumi.sensor_ht.v1", protocol="zigbee", parent_did="gw1")
+    sub_gw2_only = DeviceInfo(did="sub2", model="lumi.sensor_ht.v1", protocol="zigbee", parent_did="gw2")
+
+    def _make_tr(gw_did: str, devs: list[DeviceInfo], *, connected: bool, state: str, errors: int, err: str = ""):
+        return SimpleNamespace(
+            kind=TransportKind.GATEWAY_ROOT,
+            supports_push=True,
+            channel="mqtt",
+            health=SimpleNamespace(
+                instance_id=f"gw_{gw_did}",
+                connected=connected,
+                state=state,
+                rtt_ms_ewma=3.4 if connected else None,
+                errors=errors,
+                last_error=err,
+                last_error_type="ConnectionRefusedError" if err else "",
+            ),
+            can_reach=lambda did, c=connected, ds={d.did for d in devs}: (c and did in ds),
+            is_standby_for=lambda _did: False,
+            bridge=SimpleNamespace(_gateway_did=lambda gd=gw_did: gd, devices={d.did: d for d in devs}),
+        )
+
+    # 1. Dual multimode where gw1 is connected (covering gw1 + sub1) and backup gw2 failed with 0 stranded subdevices -> standby
+    tr_ok = _make_tr("gw1", [gw1_dev, sub_shared], connected=True, state="connected", errors=0)
+    tr_bk = _make_tr("gw2", [gw2_dev], connected=False, state="connecting", errors=4, err="refused")
+    rt = SimpleNamespace(
+        excluded=set(),
+        account=None,
+        hub=SimpleNamespace(devices={d.did: d for d in (gw1_dev, gw2_dev, sub_shared)}),
+        stack=SimpleNamespace(transports=[tr_ok, tr_bk]),
+        manager=SimpleNamespace(),
+        language="zh-Hans",
+        option=lambda _k, d=None: d,
+        _router_transports=lambda: [("gateway_root#1", tr_ok), ("gateway_root#2", tr_bk)],
+    )
+    rows = UniHomeRuntime.transport_rows(rt)  # type: ignore[arg-type]
+    by_name = {r["name"]: r for r in rows}
+    assert by_name["gateway_root#1"]["state"] == "connected"
+    assert by_name["gateway_root#2"]["state"] == "standby"
+    assert by_name["gateway_root#2"]["errors"] == 0
+    assert by_name["gateway_root#2"]["last_error"] == ""
+
+    # 2. If gw2 owns an exclusive child subdevice unreachable elsewhere, keep connecting + error visible
+    tr_stranded = _make_tr("gw2", [gw2_dev, sub_gw2_only], connected=False, state="connecting", errors=4, err="refused")
+    rt2 = SimpleNamespace(
+        excluded=set(),
+        account=None,
+        hub=SimpleNamespace(devices={d.did: d for d in (gw1_dev, gw2_dev, sub_shared, sub_gw2_only)}),
+        stack=SimpleNamespace(transports=[tr_ok, tr_stranded]),
+        manager=SimpleNamespace(),
+        language="zh-Hans",
+        option=lambda _k, d=None: d,
+        _router_transports=lambda: [("gateway_root#1", tr_ok), ("gateway_root#2", tr_stranded)],
+    )
+    rows2 = UniHomeRuntime.transport_rows(rt2)  # type: ignore[arg-type]
+    by_name2 = {r["name"]: r for r in rows2}
+    assert by_name2["gateway_root#2"]["state"] == "connecting"
+    assert by_name2["gateway_root#2"]["errors"] == 4

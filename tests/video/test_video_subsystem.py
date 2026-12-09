@@ -1,0 +1,1190 @@
+"""Unit tests for the zero-idle-overhead WebRTC video subsystem."""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import hashlib
+
+from custom_components.unihome.camera import UniHomeCamera
+from custom_components.unihome.const import DEFAULT_OPTIONS, LIVE_KEYS
+from custom_components.unihome.diagnostics import redact
+from custom_components.unihome.video import (
+    Go2RtcSupervisor,
+    UniHomeWebRTCProvider,
+    VideoManager,
+    async_probe_rtsp,
+    build_g2h_busybox_patch_cmd,
+    build_xiaomi_p2p_url,
+    discover_local_video_candidates,
+    generate_x25519_keypair_hex,
+    normalize_video_options,
+    patch_g2h_camera_binary,
+    redact_video_options,
+)
+from custom_components.unihome.video.g2h import async_fetch_aqara_pro_rtsp_urls, clean_camera_name
+from unihome.core.entities import Platform, build_entities
+from unihome.core.spec import parse_spec
+from unihome.core.types import DeviceInfo
+from unihome.transports.cloud import LegacyApi, LegacyAuth, MemoryTokenStore
+from unihome.transports.cloud.regions import CloudEndpoints
+
+
+def _make_synthetic_g2h_elf() -> bytes:
+    """Build a minimal 32-bit ARM ELF carrying the G2H task-table & irled_proc signatures."""
+    buf = bytearray(b"\x7fELF\x01\x01\x01" + b"\x00" * 8192)
+    task_blob = b"gpio_task\x00\x00\x00miio_task\x00\x00\x00aiot_task\x00"
+    buf[0x1200 : 0x1200 + len(task_blob)] = task_blob
+    # irled_proc prologue + +0x34 tail marker
+    ir_off = 0x1800
+    buf[ir_off : ir_off + 6] = b"\x13\x48\x38\xb5\x78\x44"
+    buf[ir_off + 0x34 : ir_off + 0x34 + 8] = b"\x20\x46\x01\x21\xbd\xe8\x38\x40"
+    return bytes(buf)
+
+
+def test_patch_g2h_camera_binary_idempotent_and_safe():
+    raw = _make_synthetic_g2h_elf()
+    patched, meta = patch_g2h_camera_binary(raw)
+    assert meta["task_offset"] == 0x1200 + len(b"gpio_task\x00\x00\x00")
+    assert meta["irled_offset"] == 0x1800
+    assert patched[meta["task_offset"] : meta["task_offset"] + 9] == b"rtsp_task"
+    assert patched[meta["irled_offset"] : meta["irled_offset"] + 4] == b"\x00\x20\x70\x47"
+    assert patched[:4] == b"\x7fELF"
+
+    # Re-patching an already patched RAM image remains valid & idempotent.
+    patched2, meta2 = patch_g2h_camera_binary(patched)
+    assert patched2 == patched
+    assert meta2["task_patched"] is True
+    assert meta2["irled_patched"] is True
+
+    # Invalid / non-G2H ELF binaries must be rejected cleanly.
+    with pytest.raises(ValueError):
+        patch_g2h_camera_binary(b"NOT_AN_ELF" * 600)
+
+
+def test_build_g2h_busybox_patch_cmd_dd_free():
+    cmd = build_g2h_busybox_patch_cmd(0x32B7B0, 0x1754E4, expected_md5="600d0725697d9f89e718e0f14b9405ce")
+    assert "dd " not in cmd
+    assert "truncate -s 1529060" in cmd
+    assert "truncate -s 3323824" in cmd
+    assert "600d0725697d9f89e718e0f14b9405ce" in cmd
+    with pytest.raises(ValueError):
+        build_g2h_busybox_patch_cmd(100, 98)
+
+
+def test_real_g2h_binary_if_present_matches_228_offsets():
+    env_path = os.environ.get("UNIHOME_G2H_TEST_ELF", "").strip()
+    scratch_bin = Path(env_path) if env_path else None
+    if scratch_bin is None or not scratch_bin.is_file():
+        pytest.skip("G2H scratch dump not present")
+    patched, meta = patch_g2h_camera_binary(scratch_bin.read_bytes())
+    assert meta["task_offset"] == 0x32B7B0
+    assert meta["irled_offset"] == 0x1754E4
+    assert len(patched) == scratch_bin.stat().st_size
+
+
+def test_video_options_normalization_and_redaction():
+    assert "video" in DEFAULT_OPTIONS
+    assert "video" in LIVE_KEYS
+    norm = normalize_video_options({
+        "enabled": True,
+        "idle_ttl_s": 9999,
+        "sources": {
+            "cam1": {
+                "kind": "rtsp",
+                "host": "10.0.0.10",
+                "port": 554,
+                "path": "stream1",
+                "username": "admin",
+                "password": "super-secret-password",
+            }
+        },
+        "lock_cameras": {"lock_1": "camera.doorbell"},
+    })
+    assert norm["idle_ttl_s"] == 3600
+    assert norm["sources"]["cam1"]["path"] == "/stream1"
+
+    safe = redact_video_options(norm)
+    assert "password" not in safe["sources"]["cam1"]
+    assert safe["sources"]["cam1"]["has_password"] is True
+
+    diag = redact({"video": norm})
+    assert diag["video"]["sources"]["cam1"]["password"] == "**REDACTED**"
+
+
+def test_cateye_miot_spec_builds_p2p_camera_and_zero_wake_stream():
+    spec = parse_spec({
+        "type": "urn:miot-spec-v2:device:video-doorbell:0000A03A:loock-v02:1",
+        "services": [
+            {
+                "iid": 2,
+                "type": "urn:miot-spec-v2:service:p2p-stream:00007881:loock-v02:1",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:video-attribute:00000001:loock-v02:1", "format": "string", "access": []},
+                    {"iid": 2, "type": "urn:miot-spec-v2:property:audio-attribute:00000002:loock-v02:1", "format": "string", "access": []},
+                ],
+                "actions": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:action:start-p2p-stream:00002839:loock-v02:1", "in": [1]},
+                    {"iid": 2, "type": "urn:miot-spec-v2:action:stop-stream:00002822:loock-v02:1", "in": [2]},
+                ],
+            },
+            {
+                "iid": 4,
+                "type": "urn:miot-spec-v2:service:video-doorbell:0000786B:loock-v02:1",
+                "properties": [
+                    {"iid": 4, "type": "urn:miot-spec-v2:property:cloud-video-id:00000004:loock-v02:1", "format": "string", "access": ["read", "notify"]},
+                ],
+            },
+        ],
+    })
+    descs = build_entities(spec)
+    cam_descs = [d for d in descs if d.platform == Platform.CAMERA]
+    assert len(cam_descs) == 1
+    cd = cam_descs[0]
+    assert "start_p2p_stream" in cd.actions
+    assert "stop_stream" in cd.actions
+
+    # Zero-wake check: stream_source() returns static unihome-xiaomi:// URI with zero RPCs.
+    called: list[str] = []
+    rt = SimpleNamespace(
+        hass=None,
+        hub=SimpleNamespace(spec_for=lambda _did: spec),
+        video=SimpleNamespace(xiaomi=SimpleNamespace(is_ready=lambda: False)),
+        device_info=lambda _info: {"identifiers": {("unihome", _info.did)}},
+        async_action=lambda *a, **kw: called.append("action"),
+    )
+    info = DeviceInfo(did="397000173", model="loock.cateye.v02", name="智能猫眼", urn=str(spec.urn))
+    cam = UniHomeCamera(rt, info, cd, False)
+    assert cam.use_stream_for_stills is False
+    assert cam.is_on is True
+    assert cam._supports_native_async_webrtc is True
+    uri = asyncio.run(cam.stream_source())
+    assert uri == "unihome-xiaomi://397000173"
+    assert called == []
+
+
+def test_x25519_keypair_and_p2p_url_builder():
+    pub, priv = generate_x25519_keypair_hex()
+    assert len(bytes.fromhex(pub)) == 32
+    assert len(bytes.fromhex(priv)) == 32
+    url = build_xiaomi_p2p_url(
+        host="10.0.0.87",
+        did="397000173",
+        model="loock.cateye.v02",
+        vendor_id=4,
+        client_public=pub,
+        client_private=priv,
+        device_public="abcd",
+        sign="ef01",
+    )
+    assert url.startswith("xiaomi://10.0.0.87?")
+    assert "vendor=cs2" in url
+    assert "did=397000173" in url
+
+
+def test_go2rtc_supervisor_zero_idle_and_webrtc_provider():
+    hass = SimpleNamespace(data={}, async_create_task=lambda c: asyncio.create_task(c), bus=None)
+    sup = Go2RtcSupervisor(hass, idle_ttl_s=60.0, binary_path="")
+    assert sup.running is False
+    assert sup.status_dict()["idle_hibernated"] is True
+
+    async def _noop(*_a):
+        return []
+
+    prov = UniHomeWebRTCProvider(hass, sup, resolve_stream=_noop, on_close=_noop)
+    assert prov.domain == "unihome"
+    assert prov.async_is_supported("unihome-xiaomi://397000173") is True
+    assert prov.async_is_supported("unihome-g2h://10.0.0.76:554/14") is True
+    assert prov.async_is_supported("ftp://example.com") is False
+
+
+def test_legacy_auth_pass_token_refresh():
+    async def _run():
+        store = MemoryTokenStore({
+            "kind": "legacy",
+            "user_id": "424242",
+            "pass_token": "valid-pass-token",
+            "ssecurity": "ZmFrZS1zc2VjdXJpdHktMTY=",
+            "service_token": "expired-token",
+        })
+        auth = LegacyAuth(CloudEndpoints.for_region("cn"), store)
+        called_pt: list[tuple[str, str]] = []
+
+        async def fake_pt(uid: str, pt: str) -> bool:
+            called_pt.append((uid, pt))
+            tok = {
+                "kind": "legacy",
+                "user_id": uid,
+                "c_user_id": "fake-c",
+                "ssecurity": "ZmFrZS1zc2VjdXJpdHktMTY=",
+                "service_token": "fresh-svc-token",
+                "pass_token": pt,
+            }
+            auth._token = tok
+            await store.save(tok)
+            return True
+
+        auth._login_with_pass_token = fake_pt  # type: ignore[method-assign]
+        api = LegacyApi(auth)
+
+        async def ok_post_to(path, payload, tok, **_kw):
+            if tok["service_token"] == "expired-token":
+                return 426, None
+            return 200, {"code": 0, "result": {"ok": True}}
+
+        api._post_to = ok_post_to  # type: ignore[method-assign]
+        res = await api.request_base("/v2/device/miss_get_vendor", {"did": "123"}, plain_headers=True)
+        assert res["result"]["ok"] is True
+        assert called_pt == [("424242", "valid-pass-token")]
+        await auth.close()
+
+    asyncio.run(_run())
+
+
+def test_discover_local_video_candidates_from_disabled_onvif_and_gateways():
+    entries = [
+        SimpleNamespace(
+            domain="onvif",
+            entry_id="onv_1",
+            source="user",
+            disabled_by="user",
+            title="厨房摄像头",
+            data={"host": "10.0.0.143"},
+        ),
+        SimpleNamespace(
+            domain="aqara_gateway",
+            entry_id="aq_1",
+            source="user",
+            disabled_by=None,
+            title="Camera-Hub-G2HPro-7045",
+            data={"host": "10.0.0.33", "model": "lumi.camera.agl001"},
+        ),
+    ]
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda: entries))
+    opts = {
+        "gateways": [{"host": "10.0.0.76", "model": "lumi.camera.gwagl02", "name": "主卧G2H", "mac": "54:ef:44:c8:f3:0a"}],
+    }
+    rows = discover_local_video_candidates(hass, opts, None)
+    kinds = {r["kind"]: r for r in rows}
+    assert "g2h_ram" in kinds and kinds["g2h_ram"]["host"] == "10.0.0.76"
+    assert "aqara_rtsp" in kinds and kinds["aqara_rtsp"]["port"] == 8554
+    assert "rtsp" in kinds and kinds["rtsp"]["ha_disabled"] is True
+
+
+def test_cateye_suppresses_p2p_buttons_and_deduplicates_entity_labels():
+    spec = parse_spec({
+        "type": "urn:miot-spec-v2:device:video-doorbell:0000A03A:loock-v02:1",
+        "services": [
+            {
+                "iid": 2,
+                "type": "urn:miot-spec-v2:service:p2p-stream:00007881:loock-v02:1",
+                "description": "P2P视频流",
+                "actions": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:action:start-p2p-stream:00002839:loock-v02:1", "description": "开始实时视频流", "in": []},
+                    {"iid": 2, "type": "urn:miot-spec-v2:action:stop-stream:00002822:loock-v02:1", "description": "停止流", "in": []},
+                ],
+            },
+            {
+                "iid": 4,
+                "type": "urn:miot-spec-v2:service:video-doorbell:0000786B:loock-v02:1",
+                "description": "可视门铃",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:night-shot:00000057:loock-v02:1", "description": "夜视功能", "format": "uint8", "access": ["read"]},
+                    {"iid": 4, "type": "urn:miot-spec-v2:property:cloud-video-id:00000004:loock-v02:1", "format": "string", "access": ["read", "notify"]},
+                ],
+                "events": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:event:doorbell-ring:00005013:loock-v02:1", "description": "门铃响了", "arguments": []},
+                ],
+            },
+            {
+                "iid": 5,
+                "type": "urn:miot-spec-v2:service:motion-detection:0000784F:loock-v02:1",
+                "description": "移动侦测",
+                "properties": [
+                    {"iid": 2, "type": "urn:miot-spec-v2:property:detection-sensitivity:00000090:loock-v02:1", "description": "侦测灵敏度", "format": "uint8", "access": ["read"]},
+                ],
+            },
+        ],
+    })
+    descs = build_entities(spec)
+    assert not any(d.platform == Platform.BUTTON and d.siid == 2 for d in descs)
+    names = {d.key: d.name for d in descs}
+    assert names["sensor_4_1"] == "夜视功能"
+    assert names["event_4_1"] == "门铃响了"
+    assert names["sensor_5_2"] == "移动侦测灵敏度"
+
+
+def test_rtsp_probe_handles_rfc2617_digest_auth(monkeypatch):
+    reqs: list[str] = []
+    realm = "LIVE555 Streaming Media"
+    nonce = "abcdef123456"
+
+    async def fake_send(host: str, port: int, raw_req: bytes, timeout: float) -> str:
+        txt = raw_req.decode()
+        reqs.append(txt)
+        if "Authorization:" not in txt:
+            return (
+                "RTSP/1.0 401 Unauthorized\r\n"
+                "CSeq: 1\r\n"
+                f'WWW-Authenticate: Digest realm="{realm}", nonce="{nonce}"\r\n\r\n'
+            )
+        ha1 = hashlib.md5(f"admin:{realm}:secret_pw".encode()).hexdigest()
+        ha2 = hashlib.md5(f"DESCRIBE:rtsp://{host}:{port}/1080p".encode()).hexdigest()
+        expected = hashlib.md5(f"{ha1}:{nonce}:{ha2}".encode()).hexdigest()
+        assert f'response="{expected}"' in txt
+        return (
+            "RTSP/1.0 200 OK\r\nCSeq: 2\r\n\r\n"
+            "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=rtpmap:97 PCMA/8000\r\n"
+        )
+
+    monkeypatch.setattr("custom_components.unihome.video.g2h._send_rtsp_once", fake_send)
+    res = asyncio.run(async_probe_rtsp("rtsp://admin:secret_pw@10.0.0.33:8554/1080p"))
+    assert res["ok"] is True
+    assert res["codecs"] == ["H264", "PCMA"]
+    assert len(reqs) == 2
+
+
+def test_clean_camera_name_and_mac_dedup():
+    assert clean_camera_name("厨房摄像头 - 68-77-24-83-2F-D9") == "厨房摄像头"
+    assert clean_camera_name("Camera-Hub-G2H-2", kind="g2h_ram", mac="54:ef:44:c8:f3:0a") == "Aqara G2H (F30A)"
+    assert clean_camera_name("Camera-Hub-G2HPro-7045", kind="aqara_rtsp", mac="54:ef:44:56:70:45") == "Aqara G2H Pro (7045)"
+
+    extra = [
+        {"id": "g2h_54_ef_44_c8_f3_0a", "kind": "g2h_ram", "name": "Aqara G2H (F30A)", "host": "10.0.0.76", "port": 554, "path": "/14", "mac": "54:EF:44:C8:F3:0A"},
+        {"id": "g2h_54_ef_44_c8_ef_c0", "kind": "g2h_ram", "name": "Aqara G2H (EFC0)", "host": "10.0.0.47", "port": 554, "path": "/14", "mac": "54:EF:44:C8:EF:C0"},
+        {"id": "g2h_54_ef_44_20_51_f7", "kind": "g2h_ram", "name": "Aqara G2H (51F7)", "host": "10.0.0.120", "port": 554, "path": "/14", "mac": "54:EF:44:20:51:F7"},
+    ]
+    rows = discover_local_video_candidates(
+        None,
+        {"gateways": [{"host": "10.0.0.76", "model": "lumi.camera.gwagl02", "name": "Camera-Hub-G2H-2"}]},
+        None,
+        extra_candidates=extra,
+    )
+    g2hs = [r for r in rows if r["kind"] == "g2h_ram"]
+    assert len(g2hs) == 3
+    assert {r["mac"] for r in g2hs} == {"54:EF:44:C8:F3:0A", "54:EF:44:C8:EF:C0", "54:EF:44:20:51:F7"}
+
+
+def test_video_manager_collect_panel_device_rows():
+    opts = {
+        "video": {
+            "enabled": True,
+            "sources": {
+                "g2h_54_ef_44_c8_f3_0a": {
+                    "kind": "g2h_ram",
+                    "name": "主卧G2H",
+                    "room": "主卧",
+                    "brand": "Aqara",
+                    "model": "lumi.camera.gwagl02",
+                    "host": "10.0.0.76",
+                    "port": 554,
+                    "path": "/14",
+                    "mac": "54:EF:44:C8:F3:0A",
+                    "enabled": True,
+                },
+            },
+        },
+    }
+    rt = SimpleNamespace(
+        options=opts,
+        option=lambda k, default=None: opts.get(k, default),
+        excluded=set(),
+        hub=SimpleNamespace(devices={}),
+    )
+    mgr = VideoManager(None, SimpleNamespace(options=opts, entry_id="e1"), rt)
+    mgr._direct_entities["g2h_54_ef_44_c8_f3_0a"] = SimpleNamespace(entity_id="camera.zhu_wo_g2h")
+    panel_rows = mgr.collect_panel_device_rows()
+    assert len(panel_rows) == 1
+    row = panel_rows[0]
+    assert row["did"] == "video_g2h_54_ef_44_c8_f3_0a"
+    assert row["name"] == "主卧G2H"
+    assert row["room"] == "主卧"
+    assert row["category"] == "camera"
+    assert row["entities"][0]["entity_id"] == "camera.zhu_wo_g2h"
+
+
+def test_aqara_pro_rtsp_url_reader_and_auto_onboard(monkeypatch):
+    class FakeTelnet:
+        def __init__(self, host, **_kw):
+            self.host = host
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return None
+
+        async def login(self, **_kw):
+            return None
+
+        async def run(self, cmd, **_kw):
+            assert "sys.camera_rtsp_url" in cmd
+            return (
+                '{"1080p":"rtsp://u1:p1@127.0.0.1:8554/1080p",'
+                '"720p":"rtsp://u1:p1@127.0.0.1:8554/720p"}'
+            )
+
+    monkeypatch.setattr("custom_components.unihome.video.g2h._G2HTelnetClient", FakeTelnet)
+    urls = asyncio.run(async_fetch_aqara_pro_rtsp_urls("10.0.0.33", channel="1080p"))
+    assert urls[0] == "rtsp://u1:p1@10.0.0.33:8554/1080p"
+    assert urls[1] == "rtsp://u1:p1@10.0.0.33:8554/720p"
+
+
+def test_webrtc_provider_adds_h264_fallback_only_without_h265_offer(monkeypatch):
+    import sys
+    import types
+
+    registered: list[tuple[str, list[str]]] = []
+
+    class FakeWsClient:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def subscribe(self, _cb):
+            pass
+
+        async def send(self, _msg):
+            pass
+
+    fake_ws_mod = types.ModuleType("go2rtc_client.ws")
+    fake_ws_mod.Go2RtcWsClient = FakeWsClient
+    fake_ws_mod.ReceiveMessages = object
+    fake_ws_mod.WebRTCAnswer = object
+    fake_ws_mod.WebRTCCandidate = object
+    fake_ws_mod.WebRTCOffer = lambda sdp, ice: (sdp, ice)
+    fake_ws_mod.WsError = object
+    monkeypatch.setitem(sys.modules, "go2rtc_client", types.ModuleType("go2rtc_client"))
+    monkeypatch.setitem(sys.modules, "go2rtc_client.ws", fake_ws_mod)
+
+    class FakeSup:
+        _ffmpeg = "/opt/homebrew/bin/ffmpeg"
+
+        def acquire_stream_ref(self):
+            pass
+
+        def release_stream_ref(self):
+            pass
+
+        async def ensure_started(self):
+            return object(), "http://localhost"
+
+        async def async_set_stream(self, stream_id: str, sources: list[str]):
+            registered.append((stream_id, sources))
+
+    async def _resolve(_cam):
+        return ["rtsp://10.0.0.143:554/stream1"]
+
+    async def _noop(*_a):
+        pass
+
+    cam = SimpleNamespace(
+        entity_id="camera.chu_fang_she_xiang_tou",
+        async_get_webrtc_client_configuration=lambda: SimpleNamespace(configuration=SimpleNamespace(ice_servers=[])),
+    )
+    prov = UniHomeWebRTCProvider(None, FakeSup(), resolve_stream=_resolve, on_close=_noop)  # type: ignore[arg-type]
+
+    async def _run():
+        # 1. Video-only H264 offer omits #audio=opus
+        await prov.async_handle_async_webrtc_offer(cam, "v=0\r\nm=video 9\r\na=rtpmap:96 H264/90000\r\n", "s1", lambda _m: None)
+        # 2. Video-only H265 offer registers 0 ffmpeg fallbacks (100% passthrough)
+        await prov.async_handle_async_webrtc_offer(cam, "v=0\r\nm=video 9\r\na=rtpmap:98 H265/90000\r\n", "s2", lambda _m: None)
+        # 3. Video + Audio H265 offer adds #audio=opus only
+        await prov.async_handle_async_webrtc_offer(cam, "v=0\r\nm=video 9\r\na=rtpmap:98 H265/90000\r\nm=audio 9\r\n", "s3", lambda _m: None)
+
+    asyncio.run(_run())
+    assert registered[0][1] == [
+        "rtsp://10.0.0.143:554/stream1",
+        "ffmpeg:camera.chu_fang_she_xiang_tou#video=h264#query=log_level=error",
+    ]
+    assert registered[1][1] == ["rtsp://10.0.0.143:554/stream1"]
+    assert registered[2][1] == [
+        "rtsp://10.0.0.143:554/stream1",
+        "ffmpeg:camera.chu_fang_she_xiang_tou#audio=opus#query=log_level=error",
+    ]
+
+
+def test_video_manager_caches_g2h_rtsp_readiness(monkeypatch):
+    probe_calls: list[tuple[str, tuple[int, ...]]] = []
+
+    async def fake_probe(host: str, ports: tuple[int, ...] = (23, 554, 8554), **_kw):
+        probe_calls.append((host, ports))
+        return {23, 554}
+
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_probe_host_ports", fake_probe)
+
+    opts = {
+        "video": {
+            "enabled": True,
+            "idle_ttl_s": 45,
+            "sources": {
+                "g2h_1": {
+                    "kind": "g2h_ram",
+                    "name": "主卧G2H",
+                    "host": "10.0.0.76",
+                    "port": 554,
+                    "path": "/14",
+                    "enabled": True,
+                }
+            },
+        }
+    }
+    rt = SimpleNamespace(options=opts, option=lambda k, d=None: opts.get(k, d), excluded=set())
+    mgr = VideoManager(None, SimpleNamespace(options=opts, entry_id="e1"), rt)
+    cam = SimpleNamespace(source_id="g2h_1", stream_source=lambda: asyncio.sleep(0, result="unihome-g2h://10.0.0.76:554/14"))
+
+    async def _run():
+        u1 = await mgr.async_resolve_live_stream(cam)
+        u2 = await mgr.async_resolve_live_stream(cam)
+        return u1, u2
+
+    u1, u2 = asyncio.run(_run())
+    assert u1 == ["rtsp://10.0.0.76:554/14"]
+    assert u2 == ["rtsp://10.0.0.76:554/14"]
+    assert len(probe_calls) == 1
+
+
+def test_webrtc_provider_paces_early_candidates_after_answer(monkeypatch):
+    import sys
+    import time
+    import types
+
+    class _FakeAns:
+        def __init__(self, sdp: str) -> None:
+            self.sdp = sdp
+
+    class _FakeCand:
+        def __init__(self, candidate: str) -> None:
+            self.candidate = candidate
+
+    class _FakeWsClient:
+        def __init__(self, *_a, **_kw) -> None:
+            self._cb = None
+            self.closed = False
+
+        def subscribe(self, cb) -> None:
+            self._cb = cb
+
+        async def send(self, _msg) -> None:
+            assert self._cb is not None
+            self._cb(_FakeAns("v=0\r\nm=video 9\r\n"))
+            self._cb(_FakeCand("candidate:1 1 udp 2130706431 10.0.0.10 50000 typ host"))
+            self._cb(_FakeCand("candidate:2 1 udp 2130706431 10.0.0.10 50001 typ host"))
+
+        async def close(self) -> None:
+            self.closed = True
+
+    fake_ws_mod = types.ModuleType("go2rtc_client.ws")
+    fake_ws_mod.Go2RtcWsClient = _FakeWsClient
+    fake_ws_mod.ReceiveMessages = object
+    fake_ws_mod.WebRTCAnswer = _FakeAns
+    fake_ws_mod.WebRTCCandidate = _FakeCand
+    fake_ws_mod.WebRTCOffer = lambda sdp, ice: (sdp, ice)
+    fake_ws_mod.WsError = object
+    monkeypatch.setitem(sys.modules, "go2rtc_client", types.ModuleType("go2rtc_client"))
+    monkeypatch.setitem(sys.modules, "go2rtc_client.ws", fake_ws_mod)
+
+    class _FakeSup:
+        _ffmpeg = None
+        _registered_streams: dict[str, tuple[str, ...]] = {}
+
+        def acquire_stream_ref(self):
+            pass
+
+        def release_stream_ref(self):
+            pass
+
+        async def ensure_started(self):
+            return object(), "http://localhost"
+
+        async def async_set_stream(self, stream_id: str, sources: list[str]):
+            self._registered_streams[stream_id] = tuple(sources)
+
+        async def async_delete_stream(self, stream_id: str):
+            self._registered_streams.pop(stream_id, None)
+
+    async def _resolve(_cam):
+        return ["rtsp://10.0.0.143:554/stream2"]
+
+    async def _noop(*_a):
+        pass
+
+    cam = SimpleNamespace(
+        entity_id="camera.chu_fang_she_xiang_tou",
+        async_get_webrtc_client_configuration=lambda: SimpleNamespace(configuration=SimpleNamespace(ice_servers=[])),
+    )
+    hass = SimpleNamespace(data={}, async_create_task=lambda c: asyncio.create_task(c), bus=None)
+    prov = UniHomeWebRTCProvider(hass, _FakeSup(), resolve_stream=_resolve, on_close=_noop)  # type: ignore[arg-type]
+
+    sent: list[tuple[float, Any]] = []
+
+    async def _run():
+        await prov.async_handle_async_webrtc_offer(cam, "v=0\r\nm=video 9\r\n", "sess_pace", lambda m: sent.append((time.monotonic(), m)))
+        assert len(sent) == 1
+        assert type(sent[0][1]).__name__ in ("WebRTCAnswer", "HAWebRTCAnswer")
+        await asyncio.sleep(0.08)
+        assert len(sent) == 3
+        assert (sent[1][0] - sent[0][0]) >= 0.04
+        assert sent[1][1].candidate.candidate.startswith("candidate:1 ")
+        assert sent[2][1].candidate.candidate.startswith("candidate:2 ")
+
+        # Session close before flush cancels pending candidate timer cleanly.
+        sent.clear()
+        await prov.async_handle_async_webrtc_offer(cam, "v=0\r\nm=video 9\r\n", "sess_cancel", lambda m: sent.append((time.monotonic(), m)))
+        assert len(sent) == 1
+        prov.async_close_session("sess_cancel")
+        await asyncio.sleep(0.08)
+        assert len(sent) == 1
+
+    asyncio.run(_run())
+
+
+def test_video_manager_selects_h264_pcma_substream_with_zero_ffmpeg(monkeypatch):
+    import sys
+    import types
+
+    registered: list[tuple[str, list[str]]] = []
+
+    class _FakeWsClient:
+        def __init__(self, *_a, **_kw) -> None:
+            pass
+
+        def subscribe(self, _cb) -> None:
+            pass
+
+        async def send(self, _msg) -> None:
+            pass
+
+    fake_ws_mod = types.ModuleType("go2rtc_client.ws")
+    fake_ws_mod.Go2RtcWsClient = _FakeWsClient
+    fake_ws_mod.ReceiveMessages = object
+    fake_ws_mod.WebRTCAnswer = object
+    fake_ws_mod.WebRTCCandidate = object
+    fake_ws_mod.WebRTCOffer = lambda sdp, ice: (sdp, ice)
+    fake_ws_mod.WsError = object
+    monkeypatch.setitem(sys.modules, "go2rtc_client", types.ModuleType("go2rtc_client"))
+    monkeypatch.setitem(sys.modules, "go2rtc_client.ws", fake_ws_mod)
+
+    async def fake_probe(url: str, **_kw):
+        if url.endswith("/stream1"):
+            return {"ok": True, "codecs": ["H265", "PCMA"]}
+        return {"ok": True, "codecs": ["H264", "PCMA"]}
+
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_probe_rtsp", fake_probe)
+
+    opts = {
+        "video": {
+            "enabled": True,
+            "idle_ttl_s": 45,
+            "sources": {
+                "rtsp_kitchen": {
+                    "kind": "rtsp",
+                    "name": "厨房摄像头",
+                    "host": "10.0.0.143",
+                    "port": 554,
+                    "path": "/stream1",
+                    "sub_path": "/stream2",
+                    "enabled": True,
+                }
+            },
+        }
+    }
+    rt = SimpleNamespace(options=opts, option=lambda k, d=None: opts.get(k, d), excluded=set())
+    hass = SimpleNamespace(data={}, async_create_task=lambda c: asyncio.create_task(c), bus=None)
+    mgr = VideoManager(hass, SimpleNamespace(options=opts, entry_id="e1"), rt)
+
+    async def _fake_start():
+        return object(), "http://localhost"
+
+    async def _fake_set(stream_id: str, sources: list[str]):
+        registered.append((stream_id, list(sources)))
+        mgr.supervisor._registered_streams[stream_id] = tuple(sources)
+
+    mgr.supervisor._ffmpeg = "/opt/homebrew/bin/ffmpeg"
+    mgr.supervisor.ensure_started = _fake_start  # type: ignore[method-assign]
+    mgr.supervisor.async_set_stream = _fake_set  # type: ignore[method-assign]
+
+    prov = mgr.ensure_provider()
+    cam = SimpleNamespace(
+        entity_id="camera.chu_fang_she_xiang_tou",
+        source_id="rtsp_kitchen",
+        stream_source=lambda: asyncio.sleep(0, result="rtsp://10.0.0.143:554/stream1"),
+        async_get_webrtc_client_configuration=lambda: SimpleNamespace(configuration=SimpleNamespace(ice_servers=[])),
+    )
+
+    chrome_offer = (
+        "v=0\r\nm=video 9\r\na=rtpmap:96 H264/90000\r\n"
+        "m=audio 9\r\na=rtpmap:111 opus/48000/2\r\na=rtpmap:8 PCMA/8000\r\n"
+    )
+    safari_offer = (
+        "v=0\r\nm=video 9\r\na=rtpmap:98 H265/90000\r\na=rtpmap:96 H264/90000\r\n"
+        "m=audio 9\r\na=rtpmap:8 PCMA/8000\r\n"
+    )
+
+    async def _run():
+        await prov.async_handle_async_webrtc_offer(cam, chrome_offer, "s_chrome", lambda _m: None)
+        await prov.async_handle_async_webrtc_offer(cam, safari_offer, "s_safari", lambda _m: None)
+
+    asyncio.run(_run())
+    assert registered[0][1] == ["rtsp://10.0.0.143:554/stream2"]
+    assert registered[1][1] == ["rtsp://10.0.0.143:554/stream1", "rtsp://10.0.0.143:554/stream2"]
+
+
+def test_scrub_media_url_redacts_query_secrets():
+    from custom_components.unihome.video.go2rtc import scrub_media_url
+
+    raw = "xiaomi://user1:pw123@10.0.0.5:8080/live?did=d1&private_key=SEC_PRIV&sign=SIG_ABC&token=TOK_1&sid=S99"
+    cleaned = scrub_media_url(raw)
+    assert "pw123" not in cleaned
+    assert "SEC_PRIV" not in cleaned
+    assert "SIG_ABC" not in cleaned
+    assert "TOK_1" not in cleaned
+    assert "S99" not in cleaned
+    assert "://***@" in cleaned
+    assert "private_key=***" in cleaned
+    assert "sign=***" in cleaned
+
+
+def test_webrtc_early_close_during_resolve_leaves_zero_refs():
+    sup = Go2RtcSupervisor(SimpleNamespace(async_create_task=asyncio.create_task))
+    closed_cams: list[Any] = []
+    started_evt = asyncio.Event()
+    allow_finish = asyncio.Event()
+
+    async def _slow_resolve(_cam: Any) -> list[str]:
+        started_evt.set()
+        await allow_finish.wait()
+        return ["rtsp://10.0.0.50:554/stream1"]
+
+    async def _on_close(cam: Any) -> None:
+        closed_cams.append(cam)
+
+    prov = UniHomeWebRTCProvider(
+        SimpleNamespace(async_create_task=asyncio.create_task, data={}),
+        sup,
+        resolve_stream=_slow_resolve,
+        on_close=_on_close,
+    )
+    cam = SimpleNamespace(
+        entity_id="camera.early_close",
+        async_get_webrtc_client_configuration=lambda: SimpleNamespace(configuration=SimpleNamespace(ice_servers=[])),
+    )
+
+    async def _run() -> None:
+        task = asyncio.create_task(prov.async_handle_async_webrtc_offer(cam, "v=0\r\nm=video 9\r\n", "sess_early", lambda _m: None))
+        await started_evt.wait()
+        assert sup.active_count == 1
+        prov.async_close_session("sess_early")
+        allow_finish.set()
+        await task
+
+    asyncio.run(_run())
+    assert len(prov._sessions) == 0
+    assert sup.active_count == 0
+    assert closed_cams == [cam]
+
+
+def test_go2rtc_client_missing_uses_builtin_ws_fallback(monkeypatch):
+    import aiohttp
+    from custom_components.unihome.video.go2rtc import _FallbackGo2RtcWsClient, _get_ws_primitives
+
+    monkeypatch.setitem(sys.modules, "go2rtc_client", None)
+    monkeypatch.setitem(sys.modules, "go2rtc_client.ws", None)
+    WsCls, AnsCls, CandCls, OfferCls, ErrCls = _get_ws_primitives()
+    assert WsCls is _FallbackGo2RtcWsClient
+
+    sent_payloads: list[dict[str, Any]] = []
+    received: list[Any] = []
+
+    class _FakeWs:
+        closed = False
+
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            sent_payloads.append(payload)
+
+        async def close(self) -> None:
+            self.closed = True
+
+        def __aiter__(self):
+            async def _gen():
+                yield SimpleNamespace(
+                    type=aiohttp.WSMsgType.TEXT,
+                    json=lambda: {"type": "webrtc", "value": {"type": "answer", "sdp": "v=0\r\nanswer"}},
+                )
+                yield SimpleNamespace(
+                    type=aiohttp.WSMsgType.TEXT,
+                    json=lambda: {"type": "webrtc/candidate", "value": "candidate:1 1 udp 1 10.0.0.1 9 typ host"},
+                )
+                yield SimpleNamespace(
+                    type=aiohttp.WSMsgType.TEXT,
+                    json=lambda: {"type": "error", "value": "boom"},
+                )
+            return _gen()
+
+    fake_ws = _FakeWs()
+
+    class _FakeSession:
+        async def ws_connect(self, _url: str, **_kw: Any) -> _FakeWs:
+            return fake_ws
+
+    async def _run() -> None:
+        client = WsCls(_FakeSession(), "http://localhost", source="cam1")
+        client.subscribe(received.append)
+        await client.send(OfferCls("v=0\r\noffer", []))
+        await client.send(CandCls("candidate:local"))
+        await asyncio.sleep(0.02)
+        await client.close()
+
+    asyncio.run(_run())
+    assert sent_payloads[0]["type"] == "webrtc"
+    assert sent_payloads[1] == {"type": "webrtc/candidate", "value": "candidate:local"}
+    assert any(isinstance(m, AnsCls) and "answer" in m.sdp for m in received)
+    assert any(isinstance(m, CandCls) and "candidate:1" in m.candidate for m in received)
+    assert any(isinstance(m, ErrCls) and m.error == "boom" for m in received)
+
+
+def test_scan_does_not_auto_enable_or_patch_g2h(monkeypatch):
+    norm = normalize_video_options({"sources": {"g2h_a": {"kind": "g2h_ram", "host": "10.0.0.76"}}})
+    assert norm["sources"]["g2h_a"]["auto_ram_rtsp"] is False
+
+    monkeypatch.setattr(
+        "custom_components.unihome.video.manager.async_scan_lan_video_candidates",
+        lambda _hass, timeout=1.6: asyncio.sleep(
+            0,
+            result=[{
+                "id": "g2h_aabbccddeeff",
+                "kind": "g2h_ram",
+                "name": "主卧G2H",
+                "host": "10.0.0.76",
+                "port": 554,
+                "path": "/14",
+                "mac": "AA:BB:CC:DD:EE:FF",
+                "telnet_open": True,
+                "rtsp_open": False,
+                "auto_ram_rtsp": False,
+            }],
+        ),
+    )
+    called_ram: list[str] = []
+
+    async def _fail_ram(host: str, **_kw: Any):
+        called_ram.append(host)
+        return {"ok": True}
+
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_enable_g2h_ram_rtsp", _fail_ram)
+    monkeypatch.setattr(
+        "custom_components.unihome.video.manager.async_probe_host_ports",
+        lambda _h, ports, timeout=0.35: asyncio.sleep(0, result={23}),
+    )
+
+    opts: dict[str, Any] = {"video": {"enabled": True, "sources": {}, "lock_cameras": {}}}
+    rt = SimpleNamespace(options=opts, option=lambda k, d=None: opts.get(k, d), excluded=set())
+    entry = SimpleNamespace(options=opts, entry_id="e1")
+    hass = SimpleNamespace(
+        data={},
+        async_create_task=lambda c: asyncio.create_task(c),
+        config_entries=SimpleNamespace(async_update_entry=lambda e, options=None, **_kw: e.options.update(options or {})),
+    )
+    mgr = VideoManager(hass, entry, rt, token_store=MemoryTokenStore())
+
+    async def _run() -> dict[str, Any]:
+        await mgr.async_scan(timeout=0.5)
+        await asyncio.sleep(0.02)
+        return await mgr.async_build_panel_summary()
+
+    summary = asyncio.run(_run())
+    assert called_ram == []
+    assert opts["video"]["sources"] == {}
+    g2h_row = next(r for r in summary["sources"] if r["id"] == "g2h_aabbccddeeff")
+    assert g2h_row["configured"] is False
+    assert g2h_row["enabled"] is False
+    assert g2h_row["auto_ram_rtsp"] is False
+
+
+def test_save_source_multiple_streams_same_host(monkeypatch):
+    opts: dict[str, Any] = {"video": {"enabled": True, "sources": {}, "lock_cameras": {}}}
+    rt = SimpleNamespace(options=opts, option=lambda k, d=None: opts.get(k, d), excluded=set())
+    entry = SimpleNamespace(options=opts, entry_id="e1")
+
+    def _upd(e, options=None, **_kw):
+        if options:
+            e.options.update(options)
+            opts.update(options)
+
+    hass = SimpleNamespace(
+        data={},
+        async_create_task=lambda c: asyncio.create_task(c),
+        config_entries=SimpleNamespace(async_update_entry=_upd),
+    )
+    monkeypatch.setattr(
+        "custom_components.unihome.video.manager.async_scan_lan_video_candidates",
+        lambda _h, timeout=1.6: asyncio.sleep(0, result=[]),
+    )
+    monkeypatch.setattr(
+        "custom_components.unihome.video.manager.async_probe_host_ports",
+        lambda _h, ports, timeout=0.35: asyncio.sleep(0, result=set()),
+    )
+    mgr = VideoManager(hass, entry, rt, token_store=MemoryTokenStore())
+    monkeypatch.setattr(mgr.xiaomi, "async_status", lambda: asyncio.sleep(0, result={"ready": False, "source": None}))
+    mgr._scan_done = True
+
+    async def _run():
+        r1 = await mgr.async_handle_ws_action(
+            "save_source",
+            {"config": {"kind": "rtsp", "host": "10.0.0.50", "port": 554, "path": "/ch1", "name": "NVR Ch1"}},
+        )
+        r2 = await mgr.async_handle_ws_action(
+            "save_source",
+            {"config": {"kind": "rtsp", "host": "10.0.0.50", "port": 8554, "path": "/ch2", "name": "NVR Ch2"}},
+        )
+        return r1, r2
+
+    r1, r2 = asyncio.run(_run())
+    assert r1["source_id"] != r2["source_id"]
+    assert len(opts["video"]["sources"]) == 2
+
+
+def test_disable_source_preserves_ha_registries(monkeypatch):
+    import homeassistant.helpers.area_registry as ha_ar
+    import homeassistant.helpers.device_registry as ha_dr
+    import homeassistant.helpers.entity_registry as ha_er
+
+    removed_entities: list[str] = []
+    removed_devices: list[str] = []
+    ent_entry = SimpleNamespace(
+        entity_id="camera.my_custom_name",
+        platform="unihome",
+        config_entry_id="e1",
+        unique_id="unihome_video_rtsp_cam1",
+        name="Custom Name",
+    )
+    dev_entry = SimpleNamespace(
+        id="dev_1",
+        identifiers={("unihome", "video_rtsp_cam1")},
+        name="Cam 1",
+        area_id="living",
+    )
+    fake_ereg = SimpleNamespace(
+        entities={"camera.my_custom_name": ent_entry},
+        async_remove=lambda eid: removed_entities.append(eid),
+        async_get_entity_id=lambda _d, _p, uid: "camera.my_custom_name" if uid == "unihome_video_rtsp_cam1" else None,
+        async_get=lambda eid: ent_entry if eid == "camera.my_custom_name" else None,
+        async_update_entity=lambda *_a, **_kw: None,
+    )
+    fake_dreg = SimpleNamespace(
+        devices={"dev_1": dev_entry},
+        async_remove_device=lambda did: removed_devices.append(did),
+        async_get_device=lambda identifiers=None: dev_entry if identifiers == {("unihome", "video_rtsp_cam1")} else None,
+        async_update_device=lambda *_a, **_kw: None,
+    )
+    fake_areg = SimpleNamespace(areas={})
+    monkeypatch.setattr(ha_er, "async_get", lambda _h: fake_ereg)
+    monkeypatch.setattr(ha_dr, "async_get", lambda _h: fake_dreg)
+    monkeypatch.setattr(ha_ar, "async_get", lambda _h: fake_areg)
+
+    opts: dict[str, Any] = {
+        "video": {
+            "enabled": True,
+            "sources": {
+                "rtsp_cam1": {"id": "rtsp_cam1", "kind": "rtsp", "host": "10.0.0.51", "port": 554, "path": "/s1", "enabled": True}
+            },
+            "lock_cameras": {},
+        }
+    }
+    rt = SimpleNamespace(options=opts, option=lambda k, d=None: opts.get(k, d), excluded=set())
+    entry = SimpleNamespace(options=opts, entry_id="e1")
+    hass = SimpleNamespace(
+        data={},
+        async_create_task=lambda c: asyncio.create_task(c),
+        config_entries=SimpleNamespace(async_update_entry=lambda e, options=None, **_kw: (opts.update(options or {}), e.options.update(options or {}))),
+    )
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_probe_host_ports", lambda _h, _p, timeout=0.35: asyncio.sleep(0, result=set()))
+    mgr = VideoManager(hass, entry, rt, token_store=MemoryTokenStore())
+    monkeypatch.setattr(mgr.xiaomi, "async_status", lambda: asyncio.sleep(0, result={"ready": False, "source": None}))
+    mgr._scan_done = True
+    mgr._camera_adder = lambda _ents: None
+
+    async def _run():
+        await mgr.async_handle_ws_action("save_source", {"config": {"id": "rtsp_cam1", "host": "10.0.0.51", "enabled": False}})
+        assert removed_entities == []
+        assert removed_devices == []
+        await mgr.async_handle_ws_action("delete_source", {"config": {"id": "rtsp_cam1"}})
+
+    asyncio.run(_run())
+    assert removed_entities == ["camera.my_custom_name"]
+    assert removed_devices == ["dev_1"]
+
+
+def test_xiaomi_qr_poll_preserves_240s_session():
+    from custom_components.unihome.video.xiaomi import XiaomiVideoAuth
+    from unihome.transports.cloud import AuthError
+
+    xv = XiaomiVideoAuth(SimpleNamespace(async_create_task=asyncio.create_task), MemoryTokenStore())
+
+    class _FakeAuth:
+        async def qr_wait(self, _lp: Any, *, deadline: float, poll_timeout: float = 1.5):
+            assert deadline - time.monotonic() > 100.0
+            await asyncio.sleep(3.0)
+            if time.monotonic() >= deadline:
+                raise AuthError("QR login expired")
+
+    xv._qr_sessions["lid_1"] = (_FakeAuth(), SimpleNamespace(qr_id="q1"), time.monotonic() + 240.0)
+    res = asyncio.run(xv.async_qr_poll("lid_1"))
+    assert res == {"ok": True, "status": "pending"}
+    assert "lid_1" in xv._qr_sessions
+
+
+def test_panel_summary_probes_custom_rtsp_port(monkeypatch):
+    probed_ports: list[tuple[int, ...]] = []
+
+    async def _fake_probe(_h: str, ports: tuple[int, ...], timeout: float = 0.35) -> set[int]:
+        probed_ports.append(tuple(ports))
+        return {9554} if 9554 in ports else set()
+
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_probe_host_ports", _fake_probe)
+    opts: dict[str, Any] = {
+        "video": {
+            "enabled": True,
+            "sources": {
+                "rtsp_custom": {"id": "rtsp_custom", "kind": "rtsp", "host": "10.0.0.88", "port": 9554, "path": "/s1", "enabled": True}
+            },
+            "lock_cameras": {},
+        }
+    }
+    rt = SimpleNamespace(options=opts, option=lambda k, d=None: opts.get(k, d), excluded=set())
+    mgr = VideoManager(None, SimpleNamespace(options=opts, entry_id="e1"), rt)
+    mgr._scan_done = True
+    summary = asyncio.run(mgr.async_build_panel_summary())
+    assert 9554 in probed_ports[0]
+    row = next(r for r in summary["sources"] if r["id"] == "rtsp_custom")
+    assert row["rtsp_open"] is True
+
+
+def test_xg3_catalog_is_loaded_lifecycle():
+    from unihome.transports.gateway_root.converters import catalog as xg3_catalog
+
+    xg3_catalog.clear_cache()
+    assert xg3_catalog.is_loaded() is False
+    cat = xg3_catalog.load()
+    assert xg3_catalog.is_loaded() is True
+    assert cat is xg3_catalog.load()
+    assert xg3_catalog.model_kind("lumi.sensor_ht.v1") != ""
+    xg3_catalog.clear_cache()
+    assert xg3_catalog.is_loaded() is False
+
+
+def test_g2h_stale_telnet_badge_refreshes_on_live_ports():
+    pushed: list[tuple[str, Any]] = []
+    opts: dict[str, Any] = {
+        "video": {
+            "enabled": True,
+            "sources": {
+                "g2h_47": {
+                    "id": "g2h_47",
+                    "kind": "g2h_ram",
+                    "name": "走廊摄像头",
+                    "host": "10.0.0.47",
+                    "port": 554,
+                    "path": "/14",
+                    "mac": "54:ef:44:c8:ef:c0",
+                    "enabled": True,
+                }
+            },
+            "lock_cameras": {},
+        }
+    }
+    rt = SimpleNamespace(
+        options=opts,
+        option=lambda k, d=None: opts.get(k, d),
+        excluded=set(),
+        _bridged_ha_cache={},
+        panel_push=lambda ev, data: pushed.append((ev, data)),
+    )
+    mgr = VideoManager(SimpleNamespace(data={}), SimpleNamespace(options=opts, entry_id="e1"), rt, token_store=MemoryTokenStore())
+    # Simulate an earlier boot-time mDNS scan when Telnet (:23) and RTSP (:554) were closed.
+    mgr._mdns_cache = [{"id": "g2h_47", "kind": "g2h_ram", "host": "10.0.0.47", "port": 554, "telnet_open": False, "rtsp_open": False}]
+    assert mgr.collect_panel_device_rows(allow_recheck=False)[0]["path"] == "G2H (待开启 Telnet)"
+
+    # Once Telnet/RTSP ports become open on a subsequent probe, the device card badge flips and pushes live.
+    mgr._record_host_ports("10.0.0.47", {23, 554}, replace_ports=(23, 554, 8554))
+    rows = mgr.collect_panel_device_rows(allow_recheck=False)
+    assert rows[0]["path"] == "G2H 内存直通"
+    assert rt._bridged_ha_cache["video_g2h_47"]["path"] == "G2H 内存直通"
+    assert pushed[-1][0] == "device"
+    assert pushed[-1][1]["path"] == "G2H 内存直通"
+
+
+def test_g2h_ir_led_switch_and_ws_action(monkeypatch):
+    from custom_components.unihome.switch import UniHomeG2hIrSwitch
+
+    opts: dict[str, Any] = {
+        "video": {
+            "enabled": True,
+            "sources": {
+                "g2h_120": {
+                    "id": "g2h_120",
+                    "kind": "g2h_ram",
+                    "name": "儿童房摄像头",
+                    "host": "10.0.0.120",
+                    "port": 554,
+                    "path": "/14",
+                    "mac": "54:ef:44:20:51:f7",
+                    "enabled": True,
+                }
+            },
+            "lock_cameras": {},
+        }
+    }
+    pushed: list[tuple[str, Any]] = []
+    rt = SimpleNamespace(
+        options=opts,
+        language="zh-Hans",
+        option=lambda k, d=None: opts.get(k, d),
+        excluded=set(),
+        _bridged_ha_cache={},
+        panel_push=lambda ev, data: pushed.append((ev, data)),
+    )
+    hass = SimpleNamespace(data={}, async_create_task=lambda c: asyncio.create_task(c))
+    mgr = VideoManager(hass, SimpleNamespace(options=opts, entry_id="e1"), rt, token_store=MemoryTokenStore())
+    rt.video = mgr
+
+    added_switches: list[Any] = []
+    mgr.attach_switch_platform(added_switches.extend)
+    assert len(added_switches) == 1
+    sw = added_switches[0]
+    assert isinstance(sw, UniHomeG2hIrSwitch)
+    assert sw.name == "红外夜视补光"
+    sw.entity_id = "switch.er_tong_fang_ir"
+
+    calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_probe_host_ports", lambda _h, _p, timeout=0.35: asyncio.sleep(0, result={23}))
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_get_g2h_ir_led", lambda h, **_kw: asyncio.sleep(0, result={"ok": True, "host": h, "ir_on": False, "night_mode": True}))
+
+    async def _fake_set(h: str, enabled: bool, **_kw: Any):
+        calls.append((h, enabled))
+        return {"ok": True, "host": h, "ir_on": enabled, "night_mode": True}
+
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_set_g2h_ir_led", _fake_set)
+    monkeypatch.setattr(mgr.xiaomi, "async_status", lambda: asyncio.sleep(0, result={"ready": False, "source": None}))
+    mgr._scan_done = True
+
+    async def _run() -> dict[str, Any]:
+        await sw.async_sync_state()
+        assert sw.is_on is False
+        await sw.async_turn_on()
+        assert sw.is_on is True
+        return await mgr.async_handle_ws_action("g2h_ir_led", {"config": {"id": "g2h_120", "enabled": True}})
+
+    res = asyncio.run(_run())
+    assert calls == [("10.0.0.120", True), ("10.0.0.120", True)]
+    assert res["ir_on"] is True
+    rows = mgr.collect_panel_device_rows(allow_recheck=False)
+    assert any(e["key"] == "ir_led" and e["entity_id"] == "switch.er_tong_fang_ir" for e in rows[0]["entities"])
+
+

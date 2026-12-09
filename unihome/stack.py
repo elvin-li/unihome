@@ -776,6 +776,21 @@ class Stack:
         upd = getattr(self.providers.tokens, "update", None)
         if callable(upd):
             upd(snapshot, session)
+        eff_session = (
+            session
+            if isinstance(session, Mapping)
+            else (
+                self.providers.tokens.cloud()
+                if self.providers.tokens is not None and callable(getattr(self.providers.tokens, "cloud", None))
+                else None
+            )
+        )
+        new_oauth = eff_session.get("oauth") if isinstance(eff_session, Mapping) else None
+        for t in self.transports:
+            if t.kind is TransportKind.CLOUD_MQTT and callable(getattr(t, "update_oauth", None)):
+                await t.update_oauth(new_oauth)
+                if new_oauth is not None and self.started and getattr(t, "_stopped", False):
+                    await t.start()
         if self.started:
             self._seed_devices()
         # running miio LAN transports learn new tokens / ips in place

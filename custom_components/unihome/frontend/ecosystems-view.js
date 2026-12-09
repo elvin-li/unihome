@@ -14,7 +14,11 @@ import {
   openMoreInfo,
   opt,
   pickLocale,
+  startHaWebRtc,
+  stopAllHaWebRtc,
+  stopHaWebRtc,
   swRow,
+  syncHaWebRtcVideo,
 } from "./view-utils.js";
 
 const MB_DOMAINS = [
@@ -146,17 +150,43 @@ const L = {
     lan_online: "在线",
     lan_probe_ok: "探测成功",
     no_appliances: "暂无已接入大家电（支持 Home Connect / SmartThings / Haier）。",
-    cameras_title: "安防摄像（绿米 G2H / HomeKit / ONVIF）",
-    no_cameras: "暂无已接入摄像头（支持 Aqara / HomeKit / ONVIF / Generic / Frigate / Reolink）。",
+    cameras_title: "安防摄像（WebRTC 无损直通 · G2H · G2H Pro · 猫眼 · ONVIF）",
+    no_cameras: "暂无已接入摄像头实体（可通过下方零轮询引擎接入 G2H / G2H Pro / ONVIF / RTSP / 小米猫眼）。",
     cam_open: "打开原生播放器",
+    cam_webrtc_play: "WebRTC 实况直通",
+    cam_webrtc_stop: "停止推流",
     cam_subdevices: "关联网关子设备",
+    vid_engine_idle: "按需引擎：空闲休眠中 (0 MB 内存 · 0 后台拉流)",
+    vid_engine_live: "按需引擎：Unix Socket 直通中 · 无端口暴露 · 零视频转码",
+    vid_hibernate: "立即休眠引擎",
+    vid_sources_title: "无损直通源管理（Aqara G2H 纯内存 · G2H Pro · TP-Link / ONVIF · RTSP）",
+    vid_g2h_badge: "Apple HomeKit 安全共存 · 纯内存 /tmp/out 免刷机",
+    vid_g2h_enable: "激活内存 RTSP (:554)",
+    vid_g2h_restore: "恢复原厂内存进程",
+    vid_probe: "测试连通",
+    vid_save_enable: "启用直通实体",
+    vid_add_title: "手动添加 RTSP / ONVIF / TP-Link 摄像头",
+    vid_xm_title: "米家摄像头 / 智能猫眼 / 视频门锁 P2P 授权",
+    vid_xm_hint: "采用独立视频会话密钥（与主账号 OAuth 及中枢证书完全隔离），点击播放才按需唤醒建连，待机零耗电。",
+    vid_xm_ready: "小米视频 P2P 密钥已就绪",
+    vid_xm_missing: "尚未绑定小米视频 P2P 授权（查看猫眼/米家摄像头实况需扫码一次）",
+    vid_xm_qr: "生成米家扫码二维码",
+    vid_xm_poll: "检查扫码状态",
+    vid_xm_logout: "清除视频 P2P 授权",
+    vid_scan: "扫描局域网摄像头",
+    vid_pro_guide: "G2H Pro / G3 机身 8554 端口使用系统动态密钥（Aqara App 不显示该密码）；开启机身 Telnet (:23) 后点击播放即可自动读取密钥无损直通（零闪存修改、不影响苹果 HomeKit）。若为 G5 Pro 等在 App 内提供 RTSP 账号密码的机型，可直接填入下方。",
+    vid_g2h_unrooted: "HomeKit 正常 · 未开启 Telnet Root（当前为原厂未解锁固件，无法写入内存 RTSP）",
+    vid_g2h_ready_root: "Telnet Root 已就绪 · 可一键激活内存 RTSP (:554)",
+    vid_pro_port_open: "8554 已就绪 · 开启 Telnet (:23) 可自动取密",
+    vid_cfg_drawer: "接入与码流设置",
+    vid_disable: "停用直通",
     media_play: "播放",
     media_pause: "暂停",
-    hk_guide_title: "HomeKit / Aqara G2H · G2H Pro + go2rtc 接入指南",
+    hk_guide_title: "无损低延迟架构说明（HomeKit 安全共存）",
     hk_guide_steps: [
-      "点击上方「打开原生播放器」直接唤起 HA 原生相机详情，页面空闲时零后台拉流。",
-      "Aqara G2H / G2H Pro 无原生 RTSP/ONVIF 入口：请在 HA「设置 → 设备与服务」使用 HomeKit Device 配对，再在 go2rtc (>= 1.9.15) 中使用 hass:<entry_title> 作为源并输出 RTSP 给 Generic Camera（需开启 HA stream）。",
-      "若仍需保留苹果家庭 HKSV 录像与通知，可先独立验证 go2rtc HomeKit 透明代理（transparent proxy），再将代理桥接回苹果家庭与现有网关子设备。",
+      "G2H（如 2.2.8）：仅在 tmpfs 内存中将闲置 miio_task 槽位切为 rtsp_task 并关闭红外闪烁检查，homekit_task、HKSV 与闪存固件完全保持原样。",
+      "G2H Pro / G3：开机 Telnet 后只读获取系统动态 8554 LIVE555 RTSP 密钥（/1080p、/720p），无需填密码即可与苹果家庭无损共存；G5 Pro 等可直接填入 App 显示的账号密码。",
+      "内建隔离 go2rtc (>= 1.9.15) 与原生 HA hass: WebRTC 通道按需休眠唤醒；智能猫眼 / 视频门锁空闲时 0 电池唤醒，仅点击「实况直通」时瞬间唤醒并直通，关闭即休眠。",
     ],
     mb_hint: "复用本地 HAMH / Matterbridge 或 HA 原生 Google Assistant，将 UniHome 及 HA 实体按 Matter 1.3 簇映射暴露给 Google Home / Apple Home / Alexa。",
     mb_enable: "启用 Matter / Google Home 桥接管理",
@@ -434,17 +464,43 @@ const L = {
     lan_online: "online",
     lan_probe_ok: "Reachable",
     no_appliances: "No appliances found yet (supports Home Connect / SmartThings / Haier).",
-    cameras_title: "Cameras (Aqara G2H / HomeKit / ONVIF)",
-    no_cameras: "No cameras found yet (supports Aqara / HomeKit / ONVIF / Generic / Frigate / Reolink).",
+    cameras_title: "Cameras (WebRTC Lossless · G2H · G2H Pro · Cateye · ONVIF)",
+    no_cameras: "No camera entities active yet. Enable G2H / G2H Pro / RTSP / Cateye below.",
     cam_open: "Open Native Player",
+    cam_webrtc_play: "Live WebRTC",
+    cam_webrtc_stop: "Stop Stream",
     cam_subdevices: "Gateway Sub-devices",
+    vid_engine_idle: "On-demand engine: Hibernated (0 MB RAM · zero background polling)",
+    vid_engine_live: "On-demand engine: Active over Unix socket · zero video transcode",
+    vid_hibernate: "Hibernate Engine",
+    vid_sources_title: "Lossless Direct Sources (G2H In-RAM · G2H Pro · TP-Link / ONVIF · RTSP)",
+    vid_g2h_badge: "Apple HomeKit Safe · In-RAM /tmp/out (zero flash writes)",
+    vid_g2h_enable: "Enable In-RAM RTSP (:554)",
+    vid_g2h_restore: "Restore Stock RAM Binary",
+    vid_probe: "Test Stream",
+    vid_save_enable: "Enable Camera Entity",
+    vid_add_title: "Add RTSP / ONVIF / TP-Link Camera",
+    vid_xm_title: "Xiaomi Cateye / Camera / Video Lock P2P Auth",
+    vid_xm_hint: "Uses an isolated P2P video token store (never alters OAuth/central-hub certs) and wakes battery cateyes only while playing.",
+    vid_xm_ready: "Xiaomi Video P2P Ready",
+    vid_xm_missing: "Xiaomi Video P2P QR auth needed for live cateye/camera WebRTC",
+    vid_xm_qr: "Start Mi Home QR Auth",
+    vid_xm_poll: "Check QR Status",
+    vid_xm_logout: "Clear Video P2P Auth",
+    vid_scan: "Scan LAN Cameras",
+    vid_pro_guide: "G2H Pro / G3 port 8554 uses a dynamic system key not shown in Aqara App; once Telnet (:23) is enabled, UniHome reads it read-only on play with zero HomeKit impact (or enter manual RTSP credentials for G5 Pro).",
+    vid_g2h_unrooted: "HomeKit active · Telnet root closed (unlock Telnet first to enable RAM RTSP)",
+    vid_g2h_ready_root: "Telnet Root ready · Click to activate RAM RTSP (:554)",
+    vid_pro_port_open: "Port 8554 open · Enable Telnet (:23) for auto key",
+    vid_cfg_drawer: "Connection & Stream Settings",
+    vid_disable: "Disable",
     media_play: "Play",
     media_pause: "Pause",
-    hk_guide_title: "HomeKit / Aqara G2H & G2H Pro + go2rtc Guide",
+    hk_guide_title: "Lossless Low-Latency Architecture (HomeKit Coexistence)",
     hk_guide_steps: [
-      "Click 'Open Native Player' on any camera or lens to open HA's native more-info player with zero background stream until clicked.",
-      "Aqara G2H / G2H Pro have no native RTSP/ONVIF endpoint: pair via HA HomeKit Device, import into go2rtc (>= 1.9.15) with hass:<entry_title>, and point HA Generic Camera at the go2rtc RTSP output (with HA stream enabled).",
-      "To keep Apple Home HKSV recording & notifications alongside HA, test a go2rtc HomeKit transparent proxy and bridge the proxy back to Apple Home.",
+      "G2H: patches only tmpfs RAM (/tmp/out/camera) to enable rtsp_task without IR-cut LED flicker, leaving SPI flash, HKSV, and homekit_task untouched.",
+      "G2H Pro / G3: connects directly to the built-in :8554 LIVE555 RTSP server (/1080p, /720p) alongside Apple HomeKit.",
+      "Isolated go2rtc (>= 1.9.15) + native HA hass: WebRTC pipeline hibernates at zero load; Xiaomi Cateye / Video Lock wakes on demand only while viewing live video.",
     ],
     mb_hint: "Connect HAMH / Matterbridge or native HA Google Assistant to expose UniHome & HA entities as Matter 1.3 endpoints.",
     mb_enable: "Enable Matter / Google Home Bridge",
@@ -816,43 +872,242 @@ function renderHaCards(items, emptyMsg, iconName, s, { esc, icon, isZh }) {
   }).join("")}</div>`;
 }
 
-function renderCameraCards(items, s, { esc, icon, isZh }) {
-  if (!items.length) return `<p class="muted" style="margin:6px 0">${esc(s.no_cameras)}</p>`;
-  return `<div class="grid eco-cam-grid">${items.map((d) => {
-    const streams = Array.isArray(d.streams) && d.streams.length
-      ? d.streams
-      : (d.entity_id ? [{ entity_id: d.entity_id, name: d.name || d.entity_id, state: d.state ?? "–", domain: "camera" }] : (d.entities || []).filter((e) => e && e.domain === "camera"));
-    const primaryEid = d.entity_id || (streams[0] && streams[0].entity_id) || "";
+function buildUnifiedCameras(data) {
+  const vid = data.video || {};
+  const sources = Array.isArray(vid.sources) ? vid.sources : [];
+  const cams = Array.isArray(data.cameras) ? data.cameras : [];
+  const matchedCamIds = new Set();
+
+  const unified = sources.map((src) => {
+    const srcMac = String(src.mac || "").trim().toUpperCase();
+    const cam = cams.find((c) => {
+      if (src.entity_id && c.entity_id === src.entity_id) return true;
+      if (srcMac && c.mac && String(c.mac).trim().toUpperCase() === srcMac) return true;
+      return false;
+    }) || null;
+    if (cam) matchedCamIds.add(cam.entity_id || cam.id);
+    return { kind: "source", src, cam };
+  });
+
+  for (const cam of cams) {
+    const cid = cam.entity_id || cam.id;
+    if (!matchedCamIds.has(cid)) unified.push({ kind: "ha", src: null, cam });
+  }
+
+  const rank = (item) => {
+    const eid = (item.src && item.src.entity_id) || (item.cam && item.cam.entity_id) || "";
+    if (eid) return 0;
+    if (item.src && (item.src.rtsp_open || item.src.telnet_open)) return 1;
+    return 2;
+  };
+  unified.sort((a, b) => rank(a) - rank(b));
+  return unified;
+}
+
+function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "", rtcSt = "", rtcErr = "" }) {
+  const vid = data.video || {};
+  const eng = vid.engine || {};
+  const xm = vid.xiaomi_auth || {};
+  const engRunning = !!eng.running;
+  const scanBusy = !!(busy && busy.has("vid:vid_scan"));
+  const xmOpen = !!hd.vid_xm_open || !!hd.xm_qr_img;
+  const addOpen = !!hd.vid_add_open;
+  const items = buildUnifiedCameras(data);
+
+  const toolbar = `<div class="kv" style="margin-bottom:12px;padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);gap:10px;flex-wrap:wrap">
+    <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      ${icon("lan-connect", 16)} <b>${esc(engRunning ? s.vid_engine_live : s.vid_engine_idle)}</b>
+      ${engRunning ? `<span class="pill ok num">${esc(eng.active_sessions || 0)}</span>` : ""}
+      <span class="pill ${xm.ready ? "ok" : "warn"}">${esc(xm.ready ? s.vid_xm_ready : (isZh ? "米家 P2P 待授权" : "Mi P2P Unpaired"))}</span>
+    </span>
+    <span class="acts">
+      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_scan" ${scanBusy ? "disabled" : ""}>${scanBusy ? icon("refresh", 14, "spin") : icon("magnify", 14)}${esc(s.vid_scan)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_toggle_xm">${icon("qrcode", 14)}${esc(xm.ready ? (isZh ? "米家 P2P 设置" : "Mi P2P") : (isZh ? "米家 P2P 扫码" : "Mi P2P QR"))}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_toggle_add">${icon("plus", 14)}${esc(isZh ? "添加 RTSP" : "Add RTSP")}</button>
+      ${engRunning ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_hibernate">${icon("stop", 14)}${esc(s.vid_hibernate)}</button>` : ""}
+    </span>
+  </div>`;
+
+  const xmQrImg = hd.xm_qr_img || "";
+  const xmDrawer = xmOpen ? `<div class="sub-card" style="padding:12px;margin-bottom:12px">
+    <div class="kv">
+      <span>${icon("qrcode", 15)} <b>${esc(s.vid_xm_title)}</b></span>
+      <span class="pill ${xm.ready ? "ok" : "warn"}">${esc(xm.ready ? s.vid_xm_ready : (isZh ? "未授权" : "Unpaired"))}</span>
+    </div>
+    <p class="muted" style="font-size:12px;margin:4px 0 8px">${esc(xm.ready ? `${s.vid_xm_ready} · ${s.vid_xm_hint}` : `${s.vid_xm_missing}。${s.vid_xm_hint}`)}</p>
+    <div class="acts">
+      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_qr">${icon("qrcode", 14)}${esc(s.vid_xm_qr)}</button>
+      ${hd.xm_login_id ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_poll">${icon("refresh", 14)}${esc(s.vid_xm_poll)}</button>` : ""}
+      ${xm.source === "video_qr" ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_logout">${icon("close", 14)}${esc(s.vid_xm_logout)}</button>` : ""}
+    </div>
+    ${xmQrImg ? `<div style="margin-top:10px"><img src="${esc(xmQrImg)}" width="180" height="180" alt="Xiaomi Video QR" style="border-radius:10px;border:1px solid var(--uh-div);background:#fff"></div>` : ""}
+  </div>` : "";
+
+  const addDrawer = addOpen ? `<div class="sub-card" style="padding:12px;margin-bottom:12px">
+    <div class="kv"><span>${icon("plus", 15)} <b>${esc(s.vid_add_title)}</b></span></div>
+    <div class="form-grid" style="margin-top:8px">
+      <label class="field"><span>${isZh ? "名称" : "Name"}</span><input data-bind="lazy.ecosystems.vid_new_name" value="${esc(hd.vid_new_name || "")}" placeholder="${isZh ? "阳台摄像头" : "Balcony Cam"}"></label>
+      <label class="field"><span>${isZh ? "房间（可选）" : "Room"}</span><input data-bind="lazy.ecosystems.vid_new_room" value="${esc(hd.vid_new_room || "")}" placeholder="${isZh ? "阳台" : "Balcony"}"></label>
+      <label class="field"><span>${isZh ? "IP 地址" : "Host IP"}</span><input data-bind="lazy.ecosystems.vid_new_host" value="${esc(hd.vid_new_host || "")}" placeholder="10.0.0.50" spellcheck="false" autocorrect="off" autocapitalize="none" inputmode="decimal"></label>
+      <label class="field"><span>${isZh ? "端口" : "Port"}</span><input type="number" data-bind="lazy.ecosystems.vid_new_port" value="${esc(hd.vid_new_port || 554)}" min="1" max="65535" inputmode="numeric"></label>
+      <label class="field"><span>${isZh ? "流路径" : "Stream Path"}</span><input data-bind="lazy.ecosystems.vid_new_path" value="${esc(hd.vid_new_path || "/stream1")}" spellcheck="false" autocorrect="off" autocapitalize="none"></label>
+      <label class="field"><span>${isZh ? "用户名" : "Username"}</span><input data-bind="lazy.ecosystems.vid_new_user" value="${esc(hd.vid_new_user || "")}" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="none"></label>
+      <label class="field"><span>${isZh ? "密码" : "Password"}</span><input type="password" data-bind="lazy.ecosystems.vid_new_pass" value="${esc(hd.vid_new_pass || "")}" autocomplete="new-password"></label>
+    </div>
+    <div class="acts" style="margin-top:8px">
+      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_add_custom">${icon("plus", 14)}${esc(s.vid_save_enable)}</button>
+    </div>
+  </div>` : "";
+
+  if (!items.length) {
+    return `${toolbar}${xmDrawer}${addDrawer}<p class="muted" style="margin:6px 0">${esc(s.no_cameras)}</p>`;
+  }
+
+  const cardsHtml = items.map(({ src, cam }) => {
+    const sid = src ? src.id : "";
+    const isG2h = !!(src && src.kind === "g2h_ram");
+    const isPro = !!(src && src.kind === "aqara_rtsp");
+    const primaryEid = (src && src.entity_id) || (cam && cam.entity_id) || "";
+    const streams = (cam && Array.isArray(cam.streams) && cam.streams.length)
+      ? cam.streams
+      : (cam && cam.entity_id ? [{ entity_id: cam.entity_id, name: cam.name || cam.entity_id, state: cam.state ?? "–", domain: "camera" }] : []);
+    const playingStream = streams.find((st) => st.entity_id && st.entity_id === rtcEid) || null;
+    const activeEid = playingStream ? playingStream.entity_id : ((primaryEid && rtcEid === primaryEid) ? primaryEid : "");
+    const isPlaying = !!activeEid;
     const multiStream = streams.length > 1;
-    const streamRows = streams.map((st) => {
+    const streamRows = multiStream ? streams.map((st) => {
       const sName = st.name || st.entity_id || "–";
+      const stPlaying = !!(st.entity_id && st.entity_id === activeEid);
       return `<div class="cam-stream">
         <div class="cam-stream-top">
           <span class="cam-stream-name" title="${esc(sName)}">${esc(sName)}</span>
           <span class="pill ${ecoPillCls(st.state)}"><span class="dot" aria-hidden="true"></span>${esc(fmtEcoState(st.state, isZh))}</span>
-          ${multiStream && st.entity_id ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="open_entity" data-eid="${esc(st.entity_id)}">${icon("play", 14)}${esc(s.media_play)}</button>` : ""}
+          ${st.entity_id ? (stPlaying
+            ? `<button type="button" class="btn sm err" data-a="lazy" data-mod="ecosystems" data-fn="vid_rtc_stop" data-eid="${esc(st.entity_id)}">${icon("stop", 14)}${esc(s.cam_webrtc_stop)}</button>`
+            : `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_rtc_start" data-eid="${esc(st.entity_id)}">${icon("play", 14)}${esc(s.cam_webrtc_play)}</button>`) : ""}
         </div>
         ${st.entity_id ? `<code class="cam-stream-id" title="${esc(st.entity_id)}">${esc(st.entity_id)}</code>` : ""}
       </div>`;
-    }).join("");
-    const otherEnts = (d.entities || []).filter((e) => e && e.domain !== "camera").slice(0, 4).map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("");
-    const subs = Array.isArray(d.subdevices) ? d.subdevices : [];
-    const subCard = subs.length ? `<details class="sub-card" style="margin:6px 0 0"><summary><span>${esc(s.cam_subdevices)} (${subs.length})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body"><div class="kv-rows">${subs.map((c) => `<div class="kv"><span>${esc(c.name || c.id || "–")}${c.model ? ` <code>${esc(c.model)}</code>` : ""}</span><span class="num muted">${esc(c.entity_count ?? 0)} ${esc(s.entities)}</span></div>`).join("")}</div></div></details>` : "";
+    }).join("") : "";
+    const camStatePill = (!multiStream && cam && cam.state && cam.state !== "–")
+      ? `<span class="pill ${ecoPillCls(cam.state)}"><span class="dot" aria-hidden="true"></span>${esc(fmtEcoState(cam.state, isZh))}</span>`
+      : "";
+    const cardName = (cam && cam.name) || (src && src.name) || sid || "–";
+    const roomName = (src && src.room) || "";
+    const modelStr = (src && src.model) || (cam && cam.model) || "";
+    const typeBadge = isG2h
+      ? (isZh ? "G2H 内存直通" : "G2H In-RAM")
+      : (isPro
+        ? (isZh ? "G2H Pro 8554" : "G2H Pro 8554")
+        : ((cam && cam.domain === "unihome")
+          ? (isZh ? "米家零唤醒 P2P" : "Xiaomi P2P")
+          : ((src && src.brand) || (cam && cam.brand) || "RTSP")));
+
+    let statusBadge = "";
+    if (isPro && primaryEid && !src.has_password && src.telnet_open === false) {
+      statusBadge = `<span class="pill warn"><span class="dot" aria-hidden="true"></span>${esc(s.vid_pro_port_open)}</span>`;
+    } else if (isG2h && primaryEid && src.telnet_open === false && src.rtsp_open === false) {
+      statusBadge = `<span class="pill"><span class="dot" aria-hidden="true"></span>${esc(isZh ? "未开启 Telnet Root · HomeKit 正常" : "Telnet Root Closed · HomeKit OK")}</span>`;
+    } else if (primaryEid) {
+      statusBadge = `<span class="pill ok"><span class="dot" aria-hidden="true"></span>${esc(isZh ? "WebRTC 无损就绪" : "WebRTC Ready")}</span>`;
+    } else if (isPro && src.rtsp_open) {
+      statusBadge = `<span class="pill warn"><span class="dot" aria-hidden="true"></span>${esc(s.vid_pro_port_open)}</span>`;
+    } else if (isG2h && (src.telnet_open || src.rtsp_open)) {
+      statusBadge = `<span class="pill pri"><span class="dot" aria-hidden="true"></span>${esc(s.vid_g2h_ready_root)}</span>`;
+    } else if (isG2h) {
+      statusBadge = `<span class="pill"><span class="dot" aria-hidden="true"></span>${esc(isZh ? "未开启 Telnet Root · HomeKit 正常" : "Telnet Root Closed · HomeKit OK")}</span>`;
+    } else if (src) {
+      statusBadge = `<span class="pill">${esc(isZh ? "待启用" : "Idle")}</span>`;
+    }
+
     const meta = renderMetaLine([
-      d.manufacturer ? esc(d.manufacturer) : "",
-      d.model ? `<code>${esc(d.model)}</code>` : "",
-      d.domain ? `<code>${esc(d.domain)}</code>` : "",
-      d.entity_count ? `<span class="num">${esc(d.entity_count)} ${esc(s.entities)}</span>` : "",
+      src && src.host ? `<code>${esc(src.host)}:${esc(src.port)}</code>` : "",
+      modelStr ? `<code>${esc(modelStr)}</code>` : "",
+      src && src.mac ? `<code>${esc(src.mac)}</code>` : "",
+      (isG2h || isPro) ? esc(isZh ? "Apple HomeKit 共存" : "HomeKit Safe") : "",
     ]);
+
+    if (isPlaying) syncHaWebRtcVideo(`eco:${activeEid}`, true);
+    const liveBox = isPlaying
+      ? `<div style="position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--uh-div);background:#0b1220;aspect-ratio:16/9;margin:8px 0">
+          <span class="pill" style="position:absolute;top:8px;inset-inline-start:8px;z-index:2;background:rgba(15,23,42,.76);color:#f8fafc">${esc(rtcSt === "live" ? "WebRTC 原画直通" : (rtcSt === "error" ? (rtcErr || "Error") : "WebRTC 连接中…"))}</span>
+          <video id="uh-eco-rtc-video" data-rtc-eid="${esc(activeEid)}" width="1280" height="720" autoplay playsinline muted controls preload="none" style="width:100%;height:100%;object-fit:cover;display:block"></video>
+        </div>`
+      : "";
+
+    const otherEnts = cam
+      ? (cam.entities || []).filter((e) => e && e.domain !== "camera").slice(0, 6).map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("")
+      : "";
+    const subdevs = (cam && Array.isArray(cam.subdevices)) ? cam.subdevices : [];
+    const subdevBlock = subdevs.length
+      ? `<div class="sub-card" style="padding:8px 10px;margin:6px 0 0"><div class="kv"><b>${esc(s.cam_subdevices)}</b><span class="pill num">${subdevs.length}</span></div>${subdevs.map((sd) => `<div class="kv" style="margin-top:4px"><span>${esc(sd.name || sd.id || "–")}${sd.model ? ` <code>${esc(sd.model)}</code>` : ""}</span><span class="pill num">${esc(sd.entity_count ?? (sd.entities ? sd.entities.length : 0))}</span></div>`).join("")}</div>`
+      : "";
+
+    let cfgDrawer = "";
+    if (src) {
+      const kName = hd[`vid_name_${sid}`] !== undefined ? hd[`vid_name_${sid}`] : (src.name || "");
+      const kRoom = hd[`vid_room_${sid}`] !== undefined ? hd[`vid_room_${sid}`] : (src.room || "");
+      const kUser = hd[`vid_u_${sid}`] !== undefined ? hd[`vid_u_${sid}`] : (src.username || "");
+      const kPass = hd[`vid_p_${sid}`] !== undefined ? hd[`vid_p_${sid}`] : "";
+      const kPath = hd[`vid_path_${sid}`] !== undefined ? hd[`vid_path_${sid}`] : (src.path || (isG2h ? "/14" : (isPro ? "/1080p" : "/stream1")));
+      const probeRes = hd[`vid_probe_${sid}`];
+      const drawerBusy = !!(busy && busy.has(`vid:${sid}`));
+      const autoOpen = (isPro && !src.enabled && !!src.rtsp_open) || !!hd[`vid_open_${sid}`] || !!probeRes;
+      const pathSelect = isG2h
+        ? `<label class="field"><span>${isZh ? "码流分辨率" : "Channel"}</span><select data-bind="lazy.ecosystems.vid_path_${esc(sid)}">${[["/14", "1080p/720p HD (/14)"], ["/15", "SD (/15)"]].map(([v, l]) => opt(v, l, kPath === v, false, esc)).join("")}</select></label>`
+        : (isPro
+          ? `<label class="field"><span>${isZh ? "码流分辨率" : "Stream"}</span><select data-bind="lazy.ecosystems.vid_path_${esc(sid)}">${[["/1080p", "1080p HD (/1080p)"], ["/720p", "720p (/720p)"], ["/360p", "360p (/360p)"]].map(([v, l]) => opt(v, l, kPath === v, false, esc)).join("")}</select></label>`
+          : `<label class="field"><span>${isZh ? "RTSP 路径" : "RTSP Path"}</span><input data-bind="lazy.ecosystems.vid_path_${esc(sid)}" value="${esc(kPath)}" placeholder="/stream1" spellcheck="false" autocorrect="off" autocapitalize="none"></label>`);
+      const guideNote = isPro
+        ? `<p class="muted" style="font-size:12px;margin:0 0 8px">${esc(s.vid_pro_guide)}</p>`
+        : (isG2h && !src.telnet_open && !src.rtsp_open
+          ? `<p class="muted" style="font-size:12px;margin:0 0 8px">${esc(s.vid_g2h_unrooted)}</p>`
+          : "");
+      const g2hDisabled = isG2h && src.telnet_open === false && src.rtsp_open === false;
+      cfgDrawer = `<details class="sub-card" style="margin:6px 0 0" data-bind="lazy.ecosystems.vid_open_${esc(sid)}" ${autoOpen ? "open" : ""}>
+        <summary>${icon("cog-outline", 15)}<span>${esc(s.vid_cfg_drawer)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
+        <div class="sub-card-body">
+          ${guideNote}
+          <div class="form-grid">
+            <label class="field"><span>${isZh ? "显示名称" : "Name"}</span><input data-bind="lazy.ecosystems.vid_name_${esc(sid)}" value="${esc(kName)}" autocomplete="off"></label>
+            <label class="field"><span>${isZh ? "所在房间" : "Room"}</span><input data-bind="lazy.ecosystems.vid_room_${esc(sid)}" value="${esc(kRoom)}" placeholder="${isZh ? "客厅 / 主卧 / 厨房" : "Living Room"}" autocomplete="off"></label>
+            ${pathSelect}
+            ${!isG2h ? `<label class="field"><span>${isZh ? "RTSP 用户名" : "RTSP User"}</span><input data-bind="lazy.ecosystems.vid_u_${esc(sid)}" value="${esc(kUser)}" placeholder="${isPro ? "Aqara App RTSP 账号" : "admin"}" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="none"></label>
+            <label class="field"><span>${isZh ? "RTSP 密码（留空保留）" : "RTSP Password"}</span><input type="password" data-bind="lazy.ecosystems.vid_p_${esc(sid)}" value="${esc(kPass)}" placeholder="${src.has_password ? "***" : ""}" autocomplete="new-password"></label>` : ""}
+          </div>
+          <div class="acts" style="margin-top:8px">
+            ${isG2h
+              ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_g2h_enable" data-sid="${esc(sid)}" ${drawerBusy || g2hDisabled ? "disabled" : ""}>${drawerBusy ? icon("refresh", 14, "spin") : icon("play", 14)}${esc(s.vid_g2h_enable)}</button>
+                 ${(src.enabled || src.rtsp_open) ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_g2h_restore" data-sid="${esc(sid)}" ${drawerBusy ? "disabled" : ""}>${icon("refresh", 14)}${esc(s.vid_g2h_restore)}</button>` : ""}
+                 ${src.enabled ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_save_src" data-sid="${esc(sid)}" ${drawerBusy ? "disabled" : ""}>${icon("check", 14)}${esc(s.save)}</button>` : ""}`
+              : `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_probe_src" data-sid="${esc(sid)}" ${drawerBusy ? "disabled" : ""}>${icon("lan-connect", 14)}${esc(s.vid_probe)}</button>
+                 <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_save_src" data-sid="${esc(sid)}" ${drawerBusy ? "disabled" : ""}>${icon("check", 14)}${esc(src.enabled ? s.save : s.vid_save_enable)}</button>
+                 ${src.configured && src.enabled ? `<button type="button" class="btn sm danger-ghost" data-a="lazy" data-mod="ecosystems" data-fn="vid_disable_src" data-sid="${esc(sid)}" ${drawerBusy ? "disabled" : ""}>${icon("stop", 14)}${esc(s.vid_disable)}</button>` : ""}`}
+          </div>
+          ${probeRes ? `<p class="muted" style="font-size:12px;margin:6px 0 0">${probeRes.ok ? `✓ ${esc((probeRes.codecs || []).join(" / ") || "RTSP 200 OK")}` : `✕ ${esc(probeRes.auth_required ? (isZh ? "端口连通，需核对 RTSP 账号与密码 (401)" : "Auth required (401)") : (probeRes.error || "Unreachable"))}`}</p>` : ""}
+        </div>
+      </details>`;
+    }
+
     return `<article class="card eco-cam-card">
-      <h2>${icon("camera-outline", 20)}<span>${esc(d.name || "–")}</span><span class="sp"></span><span class="pill pri">${esc(d.brand || d.domain || "–")}</span></h2>
+      <h2>${icon("camera-outline", 20)}<span>${esc(cardName)}</span><span class="sp"></span>${roomName ? `<span class="pill">${esc(roomName)}</span>` : ""}<span class="pill pri">${esc(typeBadge)}</span></h2>
+      ${(statusBadge || camStatePill) ? `<div class="meta-line" style="margin-bottom:4px">${statusBadge}${camStatePill}</div>` : ""}
       ${meta}
+      ${liveBox}
       ${streamRows ? `<div class="kv-rows">${streamRows}</div>` : ""}
       ${otherEnts ? `<div class="kv-rows">${otherEnts}</div>` : ""}
-      ${subCard}
-      ${!multiStream && primaryEid ? `<div class="card-foot"><button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="open_entity" data-eid="${esc(primaryEid)}">${icon("play", 14)}${esc(s.cam_open)}</button></div>` : ""}
+      ${subdevBlock}
+      ${cfgDrawer}
+      ${primaryEid ? `<div class="card-foot">
+        ${isPlaying
+          ? `<button type="button" class="btn sm err" data-a="lazy" data-mod="ecosystems" data-fn="vid_rtc_stop" data-eid="${esc(activeEid)}">${icon("stop", 14)}${esc(s.cam_webrtc_stop)}</button>`
+          : (!multiStream ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_rtc_start" data-eid="${esc(primaryEid)}">${icon("play", 14)}${esc(s.cam_webrtc_play)}</button>` : "")}
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="open_entity" data-eid="${esc(primaryEid)}">${icon("camera-outline", 14)}${esc(s.cam_open)}</button>
+      </div>` : ""}
     </article>`;
-  }).join("")}</div>`;
+  }).join("");
+
+  return `${toolbar}${xmDrawer}${addDrawer}<div class="grid eco-cam-grid">${cardsHtml}</div>`;
 }
 
 function protoFields(pid, cfg, hints, d, s, esc) {
@@ -1650,7 +1905,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
       <div class="eco-details-body">
         <div class="form-grid" style="margin:10px 0">
           <label class="field"><span>${esc(s.hc_region)}</span><select data-bind="lazy.ecosystems.hc_region">${[["cn", "中国大陆 (api.home-connect.cn)"], ["eu", "Europe (EU)"], ["na", "North America (NA)"]].map(([v, l]) => opt(v, l, (hd.hc_region || "cn") === v, false, esc)).join("")}</select></label>
-          <label class="field span2"><span>${esc(s.hc_oauth_code)}</span><input data-bind="lazy.ecosystems.hc_oauth_code" value="${esc(hd.hc_oauth_code || "")}" placeholder="homeconnect://?code=..." autocomplete="off"></label>
+          <label class="field span2"><span>${esc(s.hc_oauth_code)}</span><input data-bind="lazy.ecosystems.hc_oauth_code" value="${esc(hd.hc_oauth_code || "")}" placeholder="hcauth://auth/prod?code=..." autocomplete="off"></label>
         </div>
         <div class="acts" style="margin-bottom:8px">
           <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hc_oauth_start" ${hcBusy ? "disabled" : ""}>${icon("lan-connect", 14)}${esc(s.hc_oauth_start)}</button>
@@ -1664,7 +1919,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
           <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hc_import_profile" ${hcBusy ? "disabled" : ""}>${icon("home-import-outline", 14)}${esc(s.hc_import_btn)}</button>
           <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="eco_tab" data-tab="lan_brands">${icon("lan-connect", 14)}${esc(isZh ? "查看已配置的局域网直连设备" : "Manage Configured LAN Devices")}${hcLanCnt > 0 ? ` (${hcLanCnt})` : ""}</button>
         </div>
-        ${hcRes ? ecoBanner(icon, hcRes.ok ? "ok" : "err", esc(hcRes.msg || (hcRes.ok ? s.hc_oauth_ok : s.probe_fail)), { style: "margin-top:8px" }) : ""}
+        ${hcRes ? ecoBanner(icon, hcRes.ok ? "ok" : "err", `${esc(hcRes.msg || (hcRes.ok ? s.hc_oauth_ok : s.probe_fail))}${hcRes.ok && hcOauthUrl ? ` <a href="${esc(hcOauthUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;font-weight:600;margin-inline-start:6px">${esc(s.hc_oauth_open)} ↗</a>` : ""}`, { style: "margin-top:8px" }) : ""}
       </div>
     </details>`;
 
@@ -1683,10 +1938,12 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
       <summary>${icon("information-outline", 16)}<span>${esc(s.hk_guide_title)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
       <div class="sub-card-body"><ul style="margin:0;padding-inline-start:18px;font-size:12.5px;display:grid;gap:6px">${(s.hk_guide_steps || []).map((step) => `<li>${esc(step)}</li>`).join("")}</ul></div>
     </details>`;
+    const unified = buildUnifiedCameras(data);
+    const camGrid = renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid: hd.eco_rtc_eid || "", rtcSt: hd.eco_rtc_st || "", rtcErr: hd.eco_rtc_err || "" });
     return `
 <article class="card mt">
-  <h2>${icon("camera-outline", 20)}<span>${esc(s.cameras_title)}</span><span class="sp"></span><span class="pill pri num">${(data.cameras || []).length}</span></h2>
-  ${renderCameraCards(data.cameras || [], s, { esc, icon, isZh })}
+  <h2>${icon("camera-outline", 20)}<span>${esc(s.cameras_title)}</span><span class="sp"></span><span class="pill pri num">${unified.length}</span></h2>
+  ${camGrid}
   ${hkGuide}
 </article>${!hasProtos && (data.ble || []).length ? `
 <article class="card mt">
@@ -1698,7 +1955,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
   const bridgeCard = show("bridge") ? renderBridgeCard(data, hd, busy, s, esc, icon, tab) : "";
 
   return `<style>${ECO_CSS}</style><div class="eco-page">${ecoBanner(icon, "", esc(s.zero_banner), { size: undefined })}
-<div class="chips rooms">${tabBtn("", s.tab_all, null)}${tabBtn("lan_brands", s.tab_lan_brands, counts.lan_brands || 0)}${hasProtos ? tabBtn("protocols", s.tab_protocols, protoTotal) : ""}${tabBtn("esphome", s.tab_esphome, counts.esphome || 0)}${tabBtn("appliances", s.tab_appliances, counts.appliances || 0)}${tabBtn("cameras", s.tab_cameras, counts.cameras || 0)}${tabBtn("bridge", s.tab_bridge, null)}</div>
+<div class="chips rooms">${tabBtn("", s.tab_all, null)}${tabBtn("lan_brands", s.tab_lan_brands, counts.lan_brands || 0)}${hasProtos ? tabBtn("protocols", s.tab_protocols, protoTotal) : ""}${tabBtn("esphome", s.tab_esphome, counts.esphome || 0)}${tabBtn("appliances", s.tab_appliances, counts.appliances || 0)}${tabBtn("cameras", s.tab_cameras, Math.max(counts.cameras || 0, buildUnifiedCameras(data).length))}${tabBtn("bridge", s.tab_bridge, null)}</div>
 ${lanBrandsCard}
 ${protoCards}
 ${espCard}
@@ -1791,6 +2048,10 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         ]) delete d[k];
         s.haierProbe = null;
       }
+      if (!keep("cameras")) {
+        stopAllHaWebRtc("eco:");
+        delete d.eco_rtc_eid; delete d.eco_rtc_st; delete d.eco_rtc_err;
+      }
       if (!keep("protocols")) {
         delete d.aqara_password;
         s.protoProbe = {};
@@ -1800,7 +2061,128 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     return panel._render();
   }
   if (fn === "open_entity") {
-    return openMoreInfo(panel, (ds && ds.eid) || (el && el.dataset && el.dataset.eid) || "");
+    const eid = (ds && ds.eid) || (el && el.dataset && el.dataset.eid) || "";
+    if (d.eco_rtc_eid && eid.startsWith("camera.")) {
+      stopAllHaWebRtc("eco:");
+      d.eco_rtc_eid = "";
+      d.eco_rtc_st = "";
+      d.eco_rtc_err = "";
+      panel._render();
+    }
+    return openMoreInfo(panel, eid);
+  }
+  if (fn === "vid_rtc_start") {
+    const eid = (ds && ds.eid) || "";
+    if (!eid) return;
+    stopAllHaWebRtc("eco:");
+    d.eco_rtc_eid = eid;
+    d.eco_rtc_st = "connecting";
+    d.eco_rtc_err = "";
+    panel._render();
+    startHaWebRtc(
+      panel,
+      eid,
+      () => panel.shadowRoot?.querySelector?.("#uh-eco-rtc-video"),
+      (stName, errMsg) => {
+        if (d.eco_rtc_eid !== eid) return;
+        d.eco_rtc_st = stName;
+        d.eco_rtc_err = errMsg || "";
+        const curVid = panel.shadowRoot?.querySelector?.("#uh-eco-rtc-video");
+        const pill = curVid?.parentElement?.querySelector?.(".pill");
+        if (pill) pill.textContent = stName === "live" ? "WebRTC 原画直通" : (stName === "error" ? (errMsg || "Error") : "WebRTC 连接中…");
+      },
+      `eco:${eid}`,
+    );
+    return;
+  }
+  if (fn === "vid_rtc_stop") {
+    const eid = (ds && ds.eid) || d.eco_rtc_eid || "";
+    stopHaWebRtc(`eco:${eid}`);
+    d.eco_rtc_eid = ""; d.eco_rtc_st = ""; d.eco_rtc_err = "";
+    return panel._render();
+  }
+  if (fn === "vid_toggle_xm") {
+    d.vid_xm_open = !d.vid_xm_open;
+    return panel._render();
+  }
+  if (fn === "vid_toggle_add") {
+    d.vid_add_open = !d.vid_add_open;
+    return panel._render();
+  }
+  if (fn === "vid_scan" || fn === "vid_hibernate" || fn === "vid_xm_qr" || fn === "vid_xm_poll" || fn === "vid_xm_logout" || fn === "vid_g2h_enable" || fn === "vid_g2h_restore" || fn === "vid_probe_src" || fn === "vid_save_src" || fn === "vid_disable_src" || fn === "vid_add_custom") {
+    const sid = (ds && ds.sid) || "";
+    const srcList = (eco.video && Array.isArray(eco.video.sources)) ? eco.video.sources : [];
+    const curSrc = srcList.find((x) => x.id === sid) || {};
+    return busyCall(panel, `vid:${sid || fn}`, async () => {
+      let act = "hibernate";
+      let cfg = {};
+      if (fn === "vid_scan") {
+        act = "scan";
+      } else if (fn === "vid_xm_qr") {
+        act = "xm_qr_start";
+      } else if (fn === "vid_xm_poll") {
+        act = "xm_qr_poll";
+        cfg = { login_id: d.xm_login_id || "" };
+      } else if (fn === "vid_xm_logout") {
+        act = "xm_logout";
+      } else if (fn === "vid_g2h_enable" || fn === "vid_g2h_restore") {
+        act = fn === "vid_g2h_enable" ? "g2h_enable" : "g2h_restore";
+        cfg = {
+          id: sid,
+          host: curSrc.host,
+          path: d[`vid_path_${sid}`] || curSrc.path || "/14",
+          name: (d[`vid_name_${sid}`] !== undefined ? d[`vid_name_${sid}`] : (curSrc.name || "")).trim(),
+          room: (d[`vid_room_${sid}`] !== undefined ? d[`vid_room_${sid}`] : (curSrc.room || "")).trim(),
+        };
+      } else if (fn === "vid_disable_src") {
+        act = "save_source";
+        cfg = { ...curSrc, id: sid, keep_password: true, enabled: false };
+      } else if (fn === "vid_probe_src" || fn === "vid_save_src") {
+        act = fn === "vid_probe_src" ? "probe_source" : "save_source";
+        cfg = {
+          ...curSrc,
+          id: sid,
+          name: (d[`vid_name_${sid}`] !== undefined ? d[`vid_name_${sid}`] : (curSrc.name || "")).trim() || curSrc.name || sid,
+          room: (d[`vid_room_${sid}`] !== undefined ? d[`vid_room_${sid}`] : (curSrc.room || "")).trim(),
+          path: d[`vid_path_${sid}`] !== undefined ? d[`vid_path_${sid}`] : curSrc.path,
+          username: d[`vid_u_${sid}`] !== undefined ? d[`vid_u_${sid}`] : (curSrc.username || ""),
+          password: d[`vid_p_${sid}`] || "",
+          keep_password: !d[`vid_p_${sid}`],
+          enabled: true,
+        };
+      } else if (fn === "vid_add_custom") {
+        act = "save_source";
+        cfg = {
+          kind: "rtsp",
+          name: (d.vid_new_name || "").trim() || (d.vid_new_host || "").trim(),
+          room: (d.vid_new_room || "").trim(),
+          host: (d.vid_new_host || "").trim(),
+          port: parseInt(d.vid_new_port, 10) || 554,
+          path: (d.vid_new_path || "/stream1").trim(),
+          username: (d.vid_new_user || "").trim(),
+          password: d.vid_new_pass || "",
+          enabled: true,
+        };
+      }
+      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "video", action: act, config: cfg });
+      if (r && r.video) eco.video = r.video;
+      if (fn === "vid_xm_qr" && r) {
+        d.xm_qr_img = r.qr || "";
+        d.xm_login_id = r.login_id || "";
+      } else if (fn === "vid_xm_poll" && r && r.status === "confirmed") {
+        delete d.xm_qr_img; delete d.xm_login_id;
+        panel._toast(panel.t.saved);
+      } else if (fn === "vid_probe_src") {
+        d[`vid_probe_${sid}`] = r;
+      } else if (fn === "vid_save_src" || fn === "vid_disable_src" || fn === "vid_g2h_enable" || fn === "vid_add_custom") {
+        delete d[`vid_p_${sid}`]; delete d.vid_new_pass;
+        if (fn === "vid_add_custom") d.vid_add_open = false;
+        panel._toast(panel.t.saved);
+        panel._invalidateDevs?.();
+      } else if (r && r.ok) {
+        panel._toast(panel.t.saved);
+      }
+    });
   }
   if (fn === "ent_toggle" || fn === "ent_media" || fn === "ent_press") {
     const eid = (ds && ds.eid) || (el && el.dataset && el.dataset.eid) || "";
@@ -1823,18 +2205,39 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     });
   }
   if (fn === "hc_oauth_start") {
+    let popup = null;
+    try { if (typeof globalThis.open === "function") popup = globalThis.open("about:blank", "_blank"); } catch (_) {}
     return busyCall(panel, "hc_lan", async () => {
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
-        protocol: "lan_brands",
-        action: "hc_oauth_start",
-        config: { region: d.hc_region || "cn" },
-      });
-      if (r && r.url) {
-        d.hc_oauth_url = r.url;
-        d.hc_state = r.state || "";
-        d.hc_open = true;
+      try {
+        const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
+          protocol: "lan_brands",
+          action: "hc_oauth_start",
+          config: { region: d.hc_region || "cn" },
+        });
+        const authUrl = (r && (r.authorize_url || r.url)) || "";
+        if (authUrl) {
+          d.hc_oauth_url = authUrl;
+          d.hc_state = r.state || "";
+          d.hc_open = true;
+          if (popup && !popup.closed) {
+            try { popup.opener = null; } catch (_) {}
+            try { popup.location.replace(authUrl); } catch (_) {}
+          }
+          const isZh = isZhLang((typeof panel._effLang === "function" ? panel._effLang() : "") || "");
+          d.hc_res = {
+            ok: true,
+            msg: isZh
+              ? "已打开 SingleKey 登录页；登录后浏览器跳转至 hcauth://auth/prod?code=...（提示无法打开属正常），请复制该完整回调链接粘贴到上方"
+              : "SingleKey login opened; after login redirects to hcauth://auth/prod?code=..., paste that full callback URL above",
+          };
+        } else {
+          try { if (popup && !popup.closed) popup.close(); } catch (_) {}
+          d.hc_res = { ok: false, msg: (r && r.error) || locStr.probe_fail };
+        }
+      } catch (err) {
+        try { if (popup && !popup.closed) popup.close(); } catch (_) {}
+        throw err;
       }
-      d.hc_res = r ? { ok: true, msg: r.url || locStr.hc_oauth_start } : { ok: false, msg: locStr.probe_fail };
     });
   }
   if (fn === "hc_oauth_submit") {

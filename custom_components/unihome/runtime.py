@@ -265,6 +265,9 @@ class UniHomeRuntime:
         from .ecosystems.sgcc_hub import SgccHub
 
         self.sgcc = SgccHub(hass, self)
+        from .video import VideoManager
+
+        self.video = VideoManager(hass, entry, self)
         from unihome.core.customizes.store import set_user_customizes
 
         set_user_customizes(self.option("customizes") or {})
@@ -377,6 +380,8 @@ class UniHomeRuntime:
             self.account.on_auth_ok = self._on_auth_ok
         self.supervisor.start()
         self.sgcc.start()
+        if getattr(self, "video", None) is not None:
+            self.video.start()
         self._start_seed_load()
         self._spawn(self.notices.async_start())
         if self.account is not None:
@@ -954,6 +959,11 @@ class UniHomeRuntime:
         if hasattr(self, "_pending_props"):
             self._pending_props.clear()
         self._prop_notify_scheduled = False
+        try:
+            if getattr(self, "video", None) is not None:
+                await self.video.async_stop()
+        except Exception:
+            _LOG.debug("video manager did not stop cleanly")
         try:
             await self.notices.async_stop()
         except Exception:
@@ -2373,7 +2383,9 @@ class UniHomeRuntime:
             ):
                 prefix_counts[pfx] = prefix_counts.get(pfx, 0) + 1
         prefix_idx: dict[str, int] = {}
+        tr_by_row_name: dict[str, Any] = {}
         for name, t in router_trs:
+            tr_by_row_name[name] = t
             kind = sa.kind_str(t.kind)
             seen.add(kind)
             h = getattr(t, "health", None)
@@ -2471,12 +2483,67 @@ class UniHomeRuntime:
                     and r.get("built")
                     and not r.get("connected")
                     and not r.get("devices")
-                    and r.get("state") == "idle"
+                    and r.get("state") in ("idle", "connecting", "no_hub")
                 ):
                     r["state"] = "standby"
                     r["errors"] = 0
                     r["last_error"] = ""
                     r["last_error_type"] = ""
+        gw_root_connected = [r for r in rows if r.get("kind") == "gateway_root" and r.get("connected")]
+        if gw_root_connected:
+            connected_local_trs = [
+                tr
+                for _, tr in router_trs
+                if bool(getattr(getattr(tr, "health", None), "connected", False))
+                and sa.kind_str(tr.kind) not in ("cloud", "cloud_push", "ha_cloud")
+            ]
+            for r in rows:
+                if r.get("kind") != "gateway_root" or not r.get("built"):
+                    continue
+                t = tr_by_row_name.get(r["name"])
+                bridge = getattr(t, "bridge", None) if t is not None else None
+                gw_did_fn = getattr(bridge, "_gateway_did", None) if bridge is not None else None
+                gw_did = gw_did_fn() if callable(gw_did_fn) else ""
+                if r.get("connected"):
+                    if not any(o is not r for o in gw_root_connected):
+                        continue
+                    can_reach = getattr(t, "can_reach", None)
+                    standby_fn = getattr(t, "is_standby_for", None)
+                    if callable(can_reach):
+                        active_subs = sum(
+                            1
+                            for did in dids
+                            if did != gw_did and can_reach(did) and not (callable(standby_fn) and standby_fn(did))
+                        )
+                        standby_subs = sum(
+                            1
+                            for did in dids
+                            if did != gw_did and can_reach(did) and callable(standby_fn) and standby_fn(did)
+                        )
+                        if active_subs == 0 and (
+                            standby_subs > 0
+                            or any(o is not r and int(o.get("devices") or 0) > 1 for o in gw_root_connected)
+                        ):
+                            r["state"] = "standby"
+                            r["devices"] = 0
+                    continue
+                if not r.get("devices"):
+                    br_devs = (getattr(bridge, "devices", None) or {}).values() if bridge is not None else ()
+                    has_stranded = bool(
+                        gw_did
+                        and any(
+                            d_info.did != gw_did
+                            and d_info.did not in excluded
+                            and getattr(d_info, "parent_did", None) == gw_did
+                            and not any(tr.can_reach(d_info.did) for tr in connected_local_trs)
+                            for d_info in br_devs
+                        )
+                    )
+                    if not has_stranded:
+                        r["state"] = "standby"
+                        r["errors"] = 0
+                        r["last_error"] = ""
+                        r["last_error_type"] = ""
         entries_fn = getattr(getattr(getattr(self, "hass", None), "config_entries", None), "async_entries", None)
         if callable(entries_fn) and not any(r.get("name") == "home_connect" for r in rows):
             with contextlib.suppress(Exception):
@@ -2908,6 +2975,9 @@ class UniHomeRuntime:
         else:
             dev_rows = []
         bridged = collect_bridged_ha_devices(self.hass, dev_rows, excluded=self.excluded, lang=self.language)
+        video = getattr(self, "video", None)
+        if video is not None:
+            bridged.extend(video.collect_panel_device_rows())
         self._bridged_ha_cache = {str(r["did"]): r for r in bridged if r.get("did")}
         if bridged:
             dev_rows.extend(bridged)
@@ -3092,6 +3162,11 @@ class UniHomeRuntime:
                     self._bridged_ha_cache[str(row["did"])] = row
                 if did in self._bridged_ha_cache:
                     return dict(self._bridged_ha_cache[did])
+            if did.startswith("video_") and getattr(self, "video", None) is not None:
+                for row in self.video.collect_panel_device_rows():
+                    self._bridged_ha_cache[str(row["did"])] = row
+                if did in self._bridged_ha_cache:
+                    return dict(self._bridged_ha_cache[did])
             return {"did": did, "removed": True}
         row, _ = self._device_route_state(did, info, _route=_route, _transports=_transports)
         cur_vals_fn = getattr(self.manager, "entity_cur_vals", None)
@@ -3123,6 +3198,11 @@ class UniHomeRuntime:
                 from .ecosystems.appliances import collect_bridged_ha_devices
 
                 for row in collect_bridged_ha_devices(self.hass, (), excluded=self.excluded):
+                    self._bridged_ha_cache[str(row["did"])] = row
+                if did in self._bridged_ha_cache:
+                    return dict(self._bridged_ha_cache[did])
+            if did.startswith("video_") and getattr(self, "video", None) is not None:
+                for row in self.video.collect_panel_device_rows():
                     self._bridged_ha_cache[str(row["did"])] = row
                 if did in self._bridged_ha_cache:
                     return dict(self._bridged_ha_cache[did])
@@ -3174,6 +3254,14 @@ class UniHomeRuntime:
                 row["vib"] = vib_val
         if info.urn:
             row["urn"] = info.urn
+        if dev_cat == "lock" or ".lock." in m_low or ":lock:" in str(info.urn or "").lower():
+            video = getattr(self, "video", None)
+            if video is not None:
+                lc_eid = video.resolve_lock_camera_entity(did, dev_room)
+                if lc_eid:
+                    row["lock_camera_eid"] = lc_eid
+                if not _from_batch:
+                    row["camera_choices"] = video.list_camera_choices()
         sw = sw_version(info)
         if sw:
             row["fw_version"] = sw

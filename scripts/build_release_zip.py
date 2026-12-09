@@ -426,7 +426,31 @@ def _strip_fn_annotations(
     """Collect safe parameter/return annotation cuts for ``from __future__ import annotations`` modules."""
     cuts: list[tuple[int, int, str]] = []
     ret_starts: set[int] = set()
+    dc_classes: set[int] = set()
+    has_annotations_ref = False
     for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "__annotations__":
+            has_annotations_ref = True
+        if isinstance(node, ast.ClassDef):
+            is_dc = any(
+                (isinstance(d, ast.Name) and d.id == "dataclass")
+                or (isinstance(d, ast.Attribute) and d.attr == "dataclass")
+                or (
+                    isinstance(d, ast.Call)
+                    and (
+                        (isinstance(d.func, ast.Name) and d.func.id == "dataclass")
+                        or (isinstance(d.func, ast.Attribute) and d.func.attr == "dataclass")
+                    )
+                )
+                for d in node.decorator_list
+            )
+            is_typed = any(
+                (isinstance(b, ast.Name) and b.id in ("TypedDict", "NamedTuple", "Protocol"))
+                or (isinstance(b, ast.Attribute) and b.attr in ("TypedDict", "NamedTuple", "Protocol"))
+                for b in node.bases
+            )
+            if is_dc or is_typed:
+                dc_classes.add(id(node))
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for arg in (
@@ -465,6 +489,29 @@ def _strip_fn_annotations(
                         elif tk.string == ":" and depth == 0 and hit_ret:
                             cuts.append((offs[tok.start[0] - 1] + tok.start[1], k_off, ""))
                             break
+    if not has_annotations_ref:
+        def _walk_ann(stmts: list[ast.stmt], in_dc: bool = False) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, ast.ClassDef):
+                    _walk_ann(stmt.body, in_dc or id(stmt) in dc_classes)
+                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _walk_ann(stmt.body, False)
+                elif isinstance(stmt, ast.AnnAssign) and not in_dc and stmt.value is not None:
+                    if (
+                        stmt.target.end_lineno is not None
+                        and stmt.target.end_col_offset is not None
+                    ):
+                        s = _ast_col_char(lines, offs, stmt.target.end_lineno, stmt.target.end_col_offset)
+                        e = _ast_col_char(lines, offs, stmt.value.lineno, stmt.value.col_offset)
+                        if e > s:
+                            cuts.append((s, e, "="))
+                for child_list_name in ("body", "orelse", "finalbody"):
+                    child = getattr(stmt, child_list_name, None)
+                    if isinstance(child, list) and not isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                        _walk_ann(child, in_dc)
+
+        if isinstance(tree, ast.Module):
+            _walk_ann(tree.body)
     return cuts
 
 
@@ -610,6 +657,28 @@ def strip_python(src: str) -> str:
         ln if idx in res_str_lines or first_tok_depth.get(idx, 0) == 0 else ln.lstrip(" ")
         for idx, ln in enumerate(res.splitlines(), 1)
     ]
+    merged_lines: list[str] = []
+    for idx, ln in enumerate(res_lines, 1):
+        if (
+            merged_lines
+            and idx not in res_str_lines
+            and (idx - 1) not in res_str_lines
+            and first_tok_depth.get(idx, 0) > 0
+            and not merged_lines[-1].endswith("\\")
+        ):
+            prev = merged_lines[-1]
+            cur = ln.lstrip(" ")
+            sep = "" if (not prev or prev[-1] in "([{" or cur.startswith((")", "]", "}", ",", ":", "."))) else " "
+            merged_lines[-1] = prev + sep + cur
+        else:
+            merged_lines.append(ln)
+    if merged_lines != res_lines:
+        candidate_joined = "\n".join(merged_lines) + "\n"
+        try:
+            if ast.dump(ast.parse(candidate_joined)) == res_dump:
+                res_lines = merged_lines
+        except SyntaxError:
+            pass
     indents = [
         len(ln) - len(ln.lstrip(" "))
         for idx, ln in enumerate(res_lines, 1)

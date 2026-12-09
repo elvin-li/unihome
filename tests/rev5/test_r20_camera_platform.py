@@ -214,7 +214,7 @@ async def test_camera_setup_entry_registers_factory() -> None:
 async def test_camera_state_controls_and_safe_attributes() -> None:
     ent, rt = _full_camera_entity()
     assert ent.supported_features == (CameraEntityFeature.ON_OFF | CameraEntityFeature.STREAM)
-    assert ent.is_on is None
+    assert ent.is_on is True
     assert ent.motion_detection_enabled is None
     assert ent.is_recording is False
     assert ent.is_streaming is False
@@ -232,6 +232,11 @@ async def test_camera_state_controls_and_safe_attributes() -> None:
         }
     )
 
+    assert ent.is_on is True
+    rt.values[(2, 1)] = False
+    assert ent.is_on is False
+    assert ent.is_streaming is False
+    rt.values[(2, 1)] = True
     assert ent.is_on is True
     assert ent.motion_detection_enabled is True
     assert ent.is_recording is True
@@ -269,7 +274,7 @@ async def test_camera_state_controls_and_safe_attributes() -> None:
 async def test_camera_missing_roles_are_safe_noops() -> None:
     ent, rt = make(UniHomeCamera, {"battery_level": (3, 1)}, platform=Platform.CAMERA)
     assert ent.supported_features == CameraEntityFeature(0)
-    assert ent.is_on is None
+    assert ent.is_on is True
     assert ent.motion_detection_enabled is None
     assert ent.is_recording is False
     assert ent.is_streaming is False

@@ -154,6 +154,8 @@ _PRIMARY_SERVICES: dict[str, Platform] = {
 
 # services whose content is never exposed
 _SKIP_SERVICES = {"device-information", "virtual-service"}
+_INTERNAL_CAMERA_SERVICES = frozenset({"p2p-stream"})
+_CAMERA_COMPACT_SERVICES = frozenset({"video-doorbell", "camera-control"})
 
 _PET_FEED_ACTIONS = frozenset({"pet-food-out", "pet-food-out-left", "pet-food-out-right"})
 _RAW_STEP_SENSORS = frozenset({"co2-density", "co2"})
@@ -703,6 +705,26 @@ class _Builder:
             label = f"{label} {svc.siid}"
         return label
 
+    def _prefixed_item_label(self, svc: SpecService, raw_label: str) -> str:
+        """Build a clean display label without redundant camera service or CJK overlap prefixes."""
+        label = (raw_label or "").strip()
+        if svc.name in _SKIP_SERVICES or len(self.spec.services) <= 1:
+            return label
+        if (
+            svc.name in _CAMERA_COMPACT_SERVICES
+            and self._name_count.get(svc.name, 0) <= 1
+            and len(label) >= 2
+            and label.lower() not in ("on", "status", "mode", "开关", "状态", "模式")
+        ):
+            return label
+        slabel = self.svc_label(svc)
+        if not slabel or slabel.lower() in label.lower():
+            return label
+        for k in range(min(len(slabel), len(label)), 1, -1):
+            if slabel.endswith(label[:k]) and any("\u4e00" <= ch <= "\u9fff" for ch in label[:k]):
+                return f"{slabel}{label[k:]}".strip()
+        return f"{slabel} {label}".strip()
+
     def take(self, svc: SpecService, ent: EntityDesc, role: str, *names: str) -> SpecProperty | None:
         for n in names:
             p = svc.prop(n)
@@ -1068,11 +1090,7 @@ class _Builder:
         platform = forced or self._generic_platform(p)
         if platform is None:
             return
-        label = p.description or p.name
-        if svc.name not in _SKIP_SERVICES and len(self.spec.services) > 1:
-            slabel = self.svc_label(svc)
-            if slabel and slabel.lower() not in label.lower():
-                label = f"{slabel} {label}"
+        label = self._prefixed_item_label(svc, p.description or p.name)
         ent = EntityDesc(
             platform=platform,
             key=f"{platform.value}_{p.siid}_{p.piid}",
@@ -1269,7 +1287,7 @@ class _Builder:
         return None
 
     def camera(self, svc: SpecService) -> None:
-        """Build a non-exclusive camera entity for camera-control / video-doorbell services."""
+        """Build a non-exclusive camera entity for camera-control, video-doorbell, or p2p-stream services."""
         forced: Platform | None = None
         has_override = False
         for k in (str(svc.siid), svc.name):
@@ -1279,8 +1297,12 @@ class _Builder:
                 break
         if has_override and forced is not Platform.CAMERA:
             return
-        if not has_override and svc.name not in ("camera-control", "video-doorbell"):
-            return
+        if not has_override:
+            if svc.name == "p2p-stream":
+                if self.spec.services_named("camera-control") or self.spec.services_named("video-doorbell"):
+                    return
+            elif svc.name not in ("camera-control", "video-doorbell"):
+                return
 
         props: dict[str, PropRef] = {}
         role_map: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -1289,6 +1311,7 @@ class _Builder:
             ("night_shot", ("night-shot",)),
             ("recording_mode", ("recording-mode",)),
             ("battery_level", ("battery-level",)),
+            ("cloud_video_id", ("cloud-video-id", "video-id")),
             ("stream_url", ("stream-url", "rtsp-url", "live-stream-url", "hls-url", "stream-address")),
             ("image_url", ("image-url", "snapshot-url", "picture-url", "thumb-url")),
         )
@@ -1305,17 +1328,28 @@ class _Builder:
                         break
 
         actions: dict[str, ActionRef] = {}
-        for aname in ("snapshot", "start-p2p"):
+        for aname in ("snapshot", "start-p2p", "start-p2p-stream", "stop-stream"):
             act = svc.action(aname)
             if act is not None and self.ok_action(act):
                 actions[aname.replace("-", "_")] = ActionRef(act.siid, act.aiid)
+        if svc.name != "p2p-stream":
+            for p2p_svc in self.spec.services_named("p2p-stream"):
+                if self.excluded_service(p2p_svc):
+                    continue
+                for aname in ("start-p2p-stream", "stop-stream", "start-p2p"):
+                    akey = aname.replace("-", "_")
+                    if akey in actions:
+                        continue
+                    act = p2p_svc.action(aname)
+                    if act is not None and self.ok_action(act):
+                        actions[akey] = ActionRef(act.siid, act.aiid)
 
         has_camera_signal = (
             has_override
-            or (svc.name == "video-doorbell" and bool(props or actions))
+            or (svc.name in ("video-doorbell", "p2p-stream") and bool(props or actions))
             or any(
                 r in props
-                for r in ("motion_detection", "recording_mode", "battery_level", "stream_url", "image_url")
+                for r in ("motion_detection", "recording_mode", "battery_level", "cloud_video_id", "stream_url", "image_url")
             )
             or bool(actions)
         )
@@ -1355,6 +1389,8 @@ class _Builder:
         dev_name = (self.spec.urn.name or "").lower()
         dev_is_feeder = "feeder" in dev_name or "pet" in dev_name
         for svc in services:
+            if svc.name in _INTERNAL_CAMERA_SERVICES:
+                continue
             for p in svc.properties.values():
                 if not self.ok_prop(p):
                     continue
@@ -1368,7 +1404,7 @@ class _Builder:
             for a in svc.actions.values():
                 if not self.ok_action(a):
                     continue
-                name = f"{self.svc_label(svc)} {a.description or a.name}".strip()
+                name = self._prefixed_item_label(svc, a.description or a.name)
                 hidden = self.hide_non_standard and not is_standard(a.urn)
                 is_pet_feed = is_feeder and a.name in _PET_FEED_ACTIONS
                 if a.in_:
@@ -1428,7 +1464,7 @@ class _Builder:
                 self.add(EntityDesc(
                     platform=Platform.EVENT,
                     key=f"event_{e.siid}_{e.eiid}",
-                    name=f"{self.svc_label(svc)} {e.description or e.name}".strip(),
+                    name=self._prefixed_item_label(svc, e.description or e.name),
                     siid=e.siid,
                     events={"event": EventRef(e.siid, e.eiid)},
                     options=ev_opts,

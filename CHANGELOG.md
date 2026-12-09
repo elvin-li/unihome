@@ -5,6 +5,25 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.3.0] - 2026-12-10
+
+### Added
+- **Zero-Idle-Overhead Lossless WebRTC Video Subsystem (`custom_components/unihome/video/`, `camera.py`, `switch.py`, `ws/ecosystems.py`, `frontend/ecosystems-view.js`, `frontend/device-view.js`)**:
+  - Add an on-demand `go2rtc` supervisor that hibernates automatically after 60 s of inactivity (`0` background CPU, RAM, and file-descriptor overhead when unwatched) with a built-in `aiohttp` WebSocket signaling fallback when `go2rtc_client` is absent, plus non-blocking `async_has_ffmpeg()` detection.
+  - Add **Aqara Camera Hub G2H** (`lumi.camera.gwagl02`) non-persistent `/tmp/camera` bind-mount RAM RTSP (`:8554` main 1080p & sub 360p streams + AAC) preserving flash partitions, native HomeKit, and HKSV, together with a zero-polling 940 nm IR night-vision LED switch entity (`UniHomeG2hIrSwitch`, `gpio62`/`gpio78`) and camera-stage preset button.
+  - Add **Aqara G2H Pro / G3** Telnet `:8554` stream auto-discovery, sleep-friendly zero-wake **Xiaomi P2P** smart lock & cateye on-demand streaming with an isolated QR session store, and zero-`ffmpeg` H.265/H.264 + PCMA/AAC WebRTC passthrough for **ONVIF**, generic **RTSP**, and **TP-Link Tapo** cameras.
+  - Disambiguate multiple NVR streams on the same host by port and path, probe configured custom RTSP ports accurately, support multi-lens sub-stream `<video>` switching, automatically tear down idle WebRTC sessions on camera switches, and preserve entity/device registry entries and custom rooms when disabling video sources.
+
+### Fixed
+- **Dual Multimode Gateway (`gateway_root`) Standby Status Parity & Non-Disruptive Verification (`custom_components/unihome/runtime.py`, `unihome/transports/gateway_root/root.py`)**: Align standby status reporting on secondary `gateway_root` rows with `central_mips` so standby rows display `standby` with cleared spurious error badges when sibling gateways already cover all subdevices locally (while surfacing errors if exclusive child subdevices lose local reachability), and keep `:1883` attach verification read-only (`netstat -ltn | grep ':1883'`).
+- **Xiaomi Cloud Non-Reload Reauth Hot-Swap (`custom_components/unihome/core/cloud.py`, `unihome/transports/cloud/mqtt_transport.py`, `unihome/stack.py`)**: Hot-swap or retire running `CloudMqttTransport` OAuth handles during `Stack.apply_account()` and ignore stale `LiveCloudApi` `AuthError` callbacks from superseded in-flight requests so re-authentication never re-triggers repeat expiry alarms.
+- **Bosch / Siemens Home Connect SingleKey Authorization & Profile Import (`custom_components/unihome/ecosystems/lan_brands.py`, `ws/ecosystems.py`, `frontend/ecosystems-view.js`)**: Return both `authorize_url` and `url` fields from `hc_oauth_start`, pre-open the SingleKey authorization popup synchronously on click with a direct clickable link banner/button, and accept both raw JSON / Base64 `content` and `content_b64` in `hc_import_profile`.
+- **Media Secret Redaction & Video Session Cleanup (`custom_components/unihome/video/go2rtc.py`, `video/xiaomi.py`)**: Redact query-string credentials (`private_key`, `client_private`, `sign`, `token`, `password`, `sid`) in `scrub_media_url`, clean up in-flight `go2rtc` stream references when previews close mid-handshake, pace trickle ICE candidates cleanly after `HAWebRTCAnswer`, and honor full 240 s Xiaomi QR login deadlines across short polls.
+
+### Performance & Packaging
+- **Background Async XG3 Catalog Preload & HA `2026.9+` Typing (`unihome/transports/gateway_root/converters/catalog.py`, `custom_components/unihome/__init__.py`, `entity.py`, `core/stack_adapter.py`)**: Preload `devices.json.gz` off the event loop with thread-safe initialization during integration setup and entity lookup, and type integration entrypoints with `ConfigEntry[UniHomeRuntime]`.
+- **Release Packaging Compaction (`scripts/build_release_zip.py`)**: Add AST-verified `AnnAssign` type-annotation stripping (preserving dataclass/`TypedDict`/`NamedTuple`/`Protocol` schemas) and parenthesized continuation compaction so `unihome.zip` remains below the 1.65 MB HACS budget.
+
 ## [0.2.15] - 2026-12-09
 
 ### Added
