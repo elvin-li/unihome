@@ -63,7 +63,7 @@ def activity_word(description: str) -> str | None:
 
 
 class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
-    _status_writable: bool = False
+    __slots__ = ("_attr_supported_features", "_status_writable")
 
     fan_speed_list = role_vlist_prop("fan_level", empty_none=False)
     fan_speed = role_describe_prop("fan_level")

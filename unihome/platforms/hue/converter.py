@@ -130,6 +130,8 @@ def _decode_v1_props(state: Mapping[str, Any]) -> dict[tuple[int, int], Any]:
 class HueConverter:
     """Pure converter between Hue CLIP v2/v1 light payloads and MIoT ``siid=2`` props."""
 
+    __slots__ = ()
+
     name = "hue"
 
     def decode(

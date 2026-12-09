@@ -105,6 +105,8 @@ class KeyProvider(Protocol):
 class CachedKeyProvider:
     """In-memory provider. The cloud sync calls :meth:`replace` after each refresh."""
 
+    __slots__ = ("_by_mac",)
+
     def __init__(self, entries: Iterable[BleKeyInfo] = ()) -> None:
         self._by_mac: dict[str, BleKeyInfo] = {}
         self.replace(entries)
@@ -163,6 +165,21 @@ class _Dev:
 
 
 class BleAdapter:
+    __slots__ = (
+        "_adv_listeners",
+        "_by_did",
+        "_by_hub_node",
+        "_devs",
+        "_mesh",
+        "_mesh_listeners",
+        "_mesh_nodes",
+        "_proxy_obs",
+        "bus",
+        "keys",
+        "settings",
+        "stats",
+    )
+
     def __init__(
         self, bus: EventBus, key_provider: KeyProvider | None = None,
         settings: BleSettings | None = None,
@@ -740,8 +757,8 @@ class BleAdapter:
             return 0
         n = 0
         msgs = self._mesh.ingest_network_pdu(pdu)
-        if not msgs and adv_mac and source_node:
-            self._record_proxy_obs(adv_mac, source_node, rssi, won_dedup=False)
+        if not msgs:
+            return 0
         for m in msgs:
             self.stats["mesh_messages"] += 1
             for cb in tuple(self._mesh_listeners):

@@ -33,42 +33,62 @@ class _EntityIdPresence:
     def __contains__(self, entity_id: object) -> bool:
         return isinstance(entity_id, str) and get_entity_entry(self._ent_reg, entity_id) is not None
 
-ensure_core_importable()
+_MIGRATE_EXPORTS = frozenset({
+    "SUPPORTED_SOURCES",
+    "TARGET_DOMAIN",
+    "ConfigEntrySnapshot",
+    "DeviceSnapshot",
+    "EntitySnapshot",
+    "MigrationError",
+    "MigrationIntegrityError",
+    "MigrationStalePlanError",
+    "SnapshotBuckets",
+    "_collect_affected_snapshots",
+    "assemble_migration_plan",
+    "assert_plan_entries_current",
+    "build_apply_result",
+    "build_backup_payload",
+    "build_dry_run_result",
+    "build_restore_result",
+    "build_snapshot_identities",
+    "classify_match_action",
+    "classify_matches",
+    "delete_backup_file",
+    "export_backup_file",
+    "import_backup_file",
+    "is_parked_backup_entity_id",
+    "list_backup_files",
+    "load_backup_file",
+    "locate_match",
+    "next_parked_entity_id",
+    "occupied_conflict",
+    "restore_order",
+    "save_backup_file",
+    "validate_match_record",
+    "validate_plan_sources",
+})
 
-from unihome.cli.migrate_cmd import (  # noqa: E402
-    SUPPORTED_SOURCES,
-    TARGET_DOMAIN,
-    ConfigEntrySnapshot,
-    DeviceSnapshot,
-    EntitySnapshot,
-    MigrationError,
-    MigrationIntegrityError,
-    MigrationStalePlanError,
-    SnapshotBuckets,
-    _collect_affected_snapshots,
-    assemble_migration_plan,
-    assert_plan_entries_current,
-    build_apply_result,
-    build_backup_payload,
-    build_dry_run_result,
-    build_restore_result,
-    build_snapshot_identities,
-    classify_match_action,  # noqa: F401  (re-export)
-    classify_matches,
-    delete_backup_file,
-    export_backup_file,
-    import_backup_file,
-    is_parked_backup_entity_id,
-    list_backup_files,
-    load_backup_file,
-    locate_match,
-    next_parked_entity_id,
-    occupied_conflict,
-    restore_order,
-    save_backup_file,
-    validate_match_record,  # noqa: F401  (re-export)
-    validate_plan_sources,
-)
+
+def _mc() -> Any:
+    ensure_core_importable()
+    from unihome.cli import migrate_cmd
+
+    return migrate_cmd
+
+
+def _m(name: str) -> Any:
+    g = globals()
+    if name in g:
+        return g[name]
+    return __getattr__(name)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _MIGRATE_EXPORTS:
+        val = getattr(_mc(), name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _LOG = logging.getLogger(__name__)
 
@@ -107,7 +127,7 @@ def _config_dir_of(hass_or_dir: Any) -> Path:
             return Path(cfg.path())
         if hasattr(cfg, "config_dir"):
             return Path(cfg.config_dir)
-    raise MigrationError("Unable to determine Home Assistant config directory")
+    raise _m("MigrationError")("Unable to determine Home Assistant config directory")
 
 
 def _enum_str(val: Any) -> str | None:
@@ -208,8 +228,9 @@ def _runtime_hints(hass: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """Collect optional live UniHomeRuntime device & EntityDesc metadata."""
     dev_by_did: dict[str, Any] = {}
     ent_by_uid: dict[str, Any] = {}
+    target_domain = _m("TARGET_DOMAIN")
     cfg_entries = getattr(hass, "config_entries", None)
-    entries = cfg_entries.async_entries(TARGET_DOMAIN) if cfg_entries else []
+    entries = cfg_entries.async_entries(target_domain) if cfg_entries else []
     ents_map = getattr(cfg_entries, "entities", None)
     ents_is_mapping = isinstance(ents_map, Mapping)
     for entry in entries:
@@ -244,17 +265,18 @@ def _snapshot_hass_state(
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
 
-    active_sources = tuple(sources) if sources else SUPPORTED_SOURCES
+    active_sources = tuple(sources) if sources else _m("SUPPORTED_SOURCES")
     config_dir = _config_dir_of(hass)
 
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     area_reg = ar.async_get(hass)
 
-    buckets = SnapshotBuckets(frozenset(active_sources))
+    buckets = _m("SnapshotBuckets")(frozenset(active_sources))
     if getattr(hass, "config_entries", None) is not None:
+        cfg_snap_cls = _m("ConfigEntrySnapshot")
         for entry in hass.config_entries.async_entries():
-            snap = ConfigEntrySnapshot(
+            snap = cfg_snap_cls(
                 entry_id=str(entry.entry_id),
                 domain=str(entry.domain),
                 title=str(getattr(entry, "title", "") or ""),
@@ -263,6 +285,9 @@ def _snapshot_hass_state(
             buckets.add_entry(snap)
 
     rt_devs, rt_ents = _runtime_hints(hass)
+    target_domain = _m("TARGET_DOMAIN")
+    dev_snap_cls = _m("DeviceSnapshot")
+    ent_snap_cls = _m("EntitySnapshot")
 
     for dev in iter_device_entries(dev_reg):
         idents = [(str(p[0]), str(p[1])) for p in (getattr(dev, "identifiers", None) or ()) if len(p) >= 2]
@@ -272,14 +297,14 @@ def _snapshot_hass_state(
         extra_macs: list[str] = []
         if rt_devs:
             for dom, val in idents:
-                if dom == TARGET_DOMAIN and (info := rt_devs.get(val)) is not None:
+                if dom == target_domain and (info := rt_devs.get(val)) is not None:
                     extra_dids.append(str(info.did))
                     if getattr(info, "mac", None):
                         extra_macs.append(str(info.mac))
                     ble_mac = (getattr(info, "extra", None) or {}).get("ble_mac")
                     if ble_mac:
                         extra_macs.append(str(ble_mac))
-        snap = DeviceSnapshot(
+        snap = dev_snap_cls(
             id=str(dev.id),
             identifiers=idents,
             connections=conns,
@@ -303,7 +328,7 @@ def _snapshot_hass_state(
         siid: int | None = None
         orig_dc = getattr(ent, "original_device_class", None)
         dc = getattr(ent, "device_class", None)
-        if ent.platform == TARGET_DOMAIN and ent.unique_id in rt_ents:
+        if ent.platform == target_domain and ent.unique_id in rt_ents:
             live = rt_ents[ent.unique_id]
             desc = getattr(live, "desc", None)
             if desc is not None:
@@ -320,7 +345,7 @@ def _snapshot_hass_state(
                 )
 
         ent_reg_id = getattr(ent, "id", None)
-        snap = EntitySnapshot(
+        snap = ent_snap_cls(
             entity_id=str(ent.entity_id),
             unique_id=str(ent.unique_id),
             platform=str(ent.platform),
@@ -372,7 +397,7 @@ async def async_scan_migration(
     snap = _snapshot_hass_state(hass, sources)
     return await _run_blocking(
         hass,
-        assemble_migration_plan,
+        _m("assemble_migration_plan"),
         config_dir=snap["config_dir"],
         sources=snap["sources"],
         source_entries=snap["source_entries"],
@@ -393,15 +418,15 @@ async def async_create_backup(
     tag: str | None = None,
 ) -> dict[str, Any]:
     """Create and persist a SHA-256 verified snapshot of affected HA state."""
-    sources = tuple(plan.get("sources") or SUPPORTED_SOURCES)
+    sources = tuple(plan.get("sources") or _m("SUPPORTED_SOURCES"))
     snap = _snapshot_hass_state(hass, sources)
-    ents, devs, cfgs = _collect_affected_snapshots(
+    ents, devs, cfgs = _m("_collect_affected_snapshots")(
         plan,
         snap["all_entities_by_id"],
         snap["devices_by_id"],
         snap["entries_by_id"],
     )
-    payload = build_backup_payload(
+    payload = _m("build_backup_payload")(
         sources=sources,
         entity_snapshots=ents,
         device_snapshots=devs,
@@ -409,7 +434,7 @@ async def async_create_backup(
         plan=plan,
         tag=tag,
     )
-    await _run_blocking(hass, save_backup_file, snap["config_dir"], payload)
+    await _run_blocking(hass, _m("save_backup_file"), snap["config_dir"], payload)
     return payload
 
 
@@ -500,7 +525,7 @@ async def async_apply_migration(
     sources: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Execute migration handover on live HA registries (with backup-first safety)."""
-    validate_plan_sources(plan, sources)
+    _m("validate_plan_sources")(plan, sources)
 
     cfg_entries = getattr(hass, "config_entries", None)
     if cfg_entries is not None and hasattr(cfg_entries, "async_get_entry"):
@@ -509,7 +534,7 @@ async def async_apply_migration(
             live_ce = cfg_entries.async_get_entry(cid)
             return live_ce is not None, getattr(live_ce, "domain", None)
 
-        assert_plan_entries_current(plan, _entry)
+        _m("assert_plan_entries_current")(plan, _entry)
 
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
@@ -519,7 +544,7 @@ async def async_apply_migration(
     disabler_user = _registry_disabler_user()
 
     _locate = functools.partial(
-        locate_match,
+        _m("locate_match"),
         find=lambda eid, platform, uid, reg_id: _find_live_entity(
             ent_reg, eid, platform, uid, registry_id=reg_id
         ),
@@ -527,7 +552,7 @@ async def async_apply_migration(
         found=lambda e: (e.entity_id, _enum_str(getattr(e, "disabled_by", None))),
         occupant_ident=lambda e: (str(getattr(e, "platform", "")), str(getattr(e, "unique_id", ""))),
     )
-    classified, already_migrated, conflicts = classify_matches(
+    classified, already_migrated, conflicts = _m("classify_matches")(
         plan.get("matches") or [],
         sources,
         _locate,
@@ -536,7 +561,7 @@ async def async_apply_migration(
     )
 
     if dry_run:
-        return build_dry_run_result(
+        return _m("build_dry_run_result")(
             plan,
             backup=backup,
             disable_source_entries=disable_source_entries,
@@ -558,23 +583,25 @@ async def async_apply_migration(
                 entries_to_disable.append(str(cid))
 
     if not classified and not entries_to_disable:
-        return build_apply_result(plan, already_migrated=already_migrated, conflicts=conflicts)
+        return _m("build_apply_result")(plan, already_migrated=already_migrated, conflicts=conflicts)
 
     backup_id: str | None = None
     config_dir = _config_dir_of(hass)
     if backup:
         bkp = await async_create_backup(hass, plan, tag=tag)
         backup_id = bkp["backup_id"]
-        await _run_blocking(hass, load_backup_file, config_dir, backup_id, False)
+        await _run_blocking(hass, _m("load_backup_file"), config_dir, backup_id, False)
 
     handed_over: list[dict[str, str]] = []
     disabled_entities: list[str] = []
     metadata_copied: list[str] = []
+    is_parked = _m("is_parked_backup_entity_id")
+    next_parked = _m("next_parked_entity_id")
 
-    for _m, src_entry, tgt_entry in classified:
+    for _m_rec, src_entry, tgt_entry in classified:
         orig_src_eid = src_entry.entity_id
         orig_tgt_eid = tgt_entry.entity_id
-        if is_parked_backup_entity_id(orig_src_eid):
+        if is_parked(orig_src_eid):
             continue
 
         meta_kwargs: dict[str, Any] = {}
@@ -596,7 +623,7 @@ async def async_apply_migration(
             metadata_copied.append(orig_tgt_eid)
 
         if rename_entity_ids and orig_src_eid != orig_tgt_eid:
-            parked = next_parked_entity_id(orig_src_eid, _EntityIdPresence(ent_reg))
+            parked = next_parked(orig_src_eid, _EntityIdPresence(ent_reg))
             src_upd: dict[str, Any] = {"new_entity_id": parked}
             if disable_source_entities:
                 src_upd["disabled_by"] = disabler_user
@@ -641,7 +668,7 @@ async def async_apply_migration(
             await _set_config_entry_disabled_by(hass, cid, cfg_disabler)
             disabled_entries.append(cid)
 
-    return build_apply_result(
+    return _m("build_apply_result")(
         plan,
         already_migrated=already_migrated,
         conflicts=conflicts,
@@ -656,7 +683,7 @@ async def async_apply_migration(
 async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
     """Losslessly roll back HA registries and config entries from a verified backup."""
     config_dir = _config_dir_of(hass)
-    payload = await _run_blocking(hass, load_backup_file, config_dir, backup_id, False)
+    payload = await _run_blocking(hass, _m("load_backup_file"), config_dir, backup_id, False)
     snap_data = payload["snapshot"]
     ent_snaps = snap_data.get("entity_registry") or []
     dev_snaps = snap_data.get("device_registry") or []
@@ -668,13 +695,16 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     disabler_user = _registry_disabler_user()
-    snapshot_identities = build_snapshot_identities(ent_snaps)
+    snapshot_identities = _m("build_snapshot_identities")(ent_snaps)
+    target_domain = _m("TARGET_DOMAIN")
+    occ_conflict_fn = _m("occupied_conflict")
+    next_parked_fn = _m("next_parked_entity_id")
 
     restored_entities: list[str] = []
     conflicts: list[dict[str, Any]] = []
 
     # UniHome entities first, so their restore frees the source entity ids
-    for s in restore_order(ent_snaps):
+    for s in _m("restore_order")(ent_snaps):
         orig_eid = str(s["entity_id"])
         entry = _find_live_entity(
             ent_reg,
@@ -700,11 +730,11 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
             if occupant is not None and occupant is not entry:
                 occ_ident = (str(getattr(occupant, "platform", "")), str(getattr(occupant, "unique_id", "")))
                 if occ_ident not in snapshot_identities:
-                    conflicts.append(occupied_conflict(s, orig_eid, occ_ident))
+                    conflicts.append(occ_conflict_fn(s, orig_eid, occ_ident))
                     continue
-                parked = next_parked_entity_id(orig_eid, _EntityIdPresence(ent_reg))
+                parked = next_parked_fn(orig_eid, _EntityIdPresence(ent_reg))
                 occ_upd: dict[str, Any] = {"new_entity_id": parked}
-                if getattr(occupant, "platform", "") == TARGET_DOMAIN:
+                if getattr(occupant, "platform", "") == target_domain:
                     occ_upd["disabled_by"] = disabler_user
                 ent_reg.async_update_entity(orig_eid, **occ_upd)
             upd["new_entity_id"] = orig_eid
@@ -732,7 +762,7 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
             await _set_config_entry_disabled_by(hass, cid, _entry_disabler(cs.get("disabled_by")))
             restored_entries.append(cid)
 
-    return build_restore_result(
+    return _m("build_restore_result")(
         backup_id=payload["backup_id"],
         conflicts=conflicts,
         restored_entities=restored_entities,
@@ -743,17 +773,17 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
 
 def list_backups(hass_or_dir: Any) -> list[dict[str, Any]]:
     """List migration backups sorted newest-first with SHA-256 validity flags."""
-    return list_backup_files(_config_dir_of(hass_or_dir))
+    return _m("list_backup_files")(_config_dir_of(hass_or_dir))
 
 
 async def async_list_backups(hass: Any) -> list[dict[str, Any]]:
     """List migration backups off the HA event loop."""
-    return await _run_blocking(hass, list_backup_files, _config_dir_of(hass))
+    return await _run_blocking(hass, _m("list_backup_files"), _config_dir_of(hass))
 
 
 def delete_backup(hass_or_dir: Any, backup_id: str) -> bool:
     """Delete a migration backup by id."""
-    return delete_backup_file(_config_dir_of(hass_or_dir), backup_id)
+    return _m("delete_backup_file")(_config_dir_of(hass_or_dir), backup_id)
 
 
 def export_backup(
@@ -762,7 +792,7 @@ def export_backup(
     dest_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Verify and export a backup JSON payload (optionally writing to ``dest_path``)."""
-    return export_backup_file(_config_dir_of(hass_or_dir), backup_id, dest_path)
+    return _m("export_backup_file")(_config_dir_of(hass_or_dir), backup_id, dest_path)
 
 
 def import_backup(
@@ -770,4 +800,4 @@ def import_backup(
     data_or_path: dict[str, Any] | str | Path,
 ) -> dict[str, Any]:
     """Validate SHA-256 and store an imported backup JSON payload."""
-    return import_backup_file(_config_dir_of(hass_or_dir), data_or_path)
+    return _m("import_backup_file")(_config_dir_of(hass_or_dir), data_or_path)

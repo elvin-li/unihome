@@ -53,11 +53,15 @@ class Window(list):
         return self.pop(0)
 
 
+_EMPTY_WINDOW = Window(0)
+
+
 @dataclass(slots=True)
 class PathStats:
     window: int = 512
     fast_window: int = 16
     half_life_s: float = 30.0
+    track_ewma: bool = True
     ok: int = 0
     error: int = 0
     timeout: int = 0
@@ -68,9 +72,9 @@ class PathStats:
     cancelled: int = 0         # lost a hedge race
     explored: int = 0          # read sent here first to measure this path
     lat_ms: Window = field(init=False)
-    fast_ms: Window = field(init=False)
+    _fast_ms: Window | None = field(default=None, init=False, repr=False, compare=False)
     # (monotonic ts, ok) of recent attempts; feeds fail_rate() for path demotion
-    outcomes: Window = field(init=False)
+    _outcomes: Window | None = field(default=None, init=False, repr=False, compare=False)
     last_fail: float | None = None   # ts of the newest failed outcome (fast "no recent failure")
     last_ok: float | None = None     # ts of the newest successful outcome
     ewma_ms: float | None = None     # time-decayed EWMA latency (ms)
@@ -84,45 +88,57 @@ class PathStats:
         self.window = max(0, int(self.window))
         self.fast_window = max(0, int(self.fast_window))
         self.half_life_s = max(0.1, float(self.half_life_s))
-        self.outcomes_window = max(1, int(self.outcomes_window))
+        self.outcomes_window = max(0, int(self.outcomes_window))
         self.lat_ms = Window(self.window)
-        self.fast_ms = Window(self.fast_window)
-        self.outcomes = Window(self.outcomes_window)
+
+    @property
+    def fast_ms(self) -> Window:
+        return self._fast_ms if self._fast_ms is not None else _EMPTY_WINDOW
+
+    @property
+    def outcomes(self) -> Window:
+        return self._outcomes if self._outcomes is not None else _EMPTY_WINDOW
 
     def add_latency(self, ms: float, now: float | None = None) -> None:
         if not math.isfinite(ms):
             return
         v = 0.0 if ms < 0.0 else ms
-        lat = self.lat_ms
-        srt = self._sorted
-        if srt is not None:
-            # keep the sorted copy in step (one removal, one insertion) instead of sorting again
-            # on the next read; any mismatch falls back to the lazy rebuild
-            if len(lat) == lat.maxlen:
-                if lat:
-                    i = bisect_left(srt, lat[0])
-                    if i < len(srt) and srt[i] == lat[0]:
-                        del srt[i]
+        if self.window > 0:
+            lat = self.lat_ms
+            srt = self._sorted
+            if srt is not None:
+                # keep the sorted copy in step (one removal, one insertion) instead of sorting again
+                # on the next read; any mismatch falls back to the lazy rebuild
+                if len(lat) == lat.maxlen:
+                    if lat:
+                        i = bisect_left(srt, lat[0])
+                        if i < len(srt) and srt[i] == lat[0]:
+                            del srt[i]
+                        else:
+                            srt = None
                     else:
                         srt = None
-                else:
-                    srt = None
-            if srt is not None:
-                insort(srt, v)
-        lat.append(v)
-        self._sorted = srt
-        self.fast_ms.append(v)
-        ts = time.monotonic() if now is None else (now if type(now) is float else float(now))
-        if self.ewma_ms is None:
-            self.ewma_ms = v
-        else:
-            dt = ts - self._ewma_ts
-            if dt <= 0.0:
-                alpha = 0.30000000000000004
+                if srt is not None:
+                    insort(srt, v)
+            lat.append(v)
+            self._sorted = srt
+        if self.fast_window > 0:
+            fast = self._fast_ms
+            if fast is None:
+                fast = self._fast_ms = Window(self.fast_window)
+            fast.append(v)
+        if self.track_ewma:
+            ts = time.monotonic() if now is None else (now if type(now) is float else float(now))
+            if self.ewma_ms is None:
+                self.ewma_ms = v
             else:
-                alpha = 1.0 - 0.7 * math.exp(-dt / self.half_life_s)
-            self.ewma_ms = (1.0 - alpha) * self.ewma_ms + alpha * v
-        self._ewma_ts = ts
+                dt = ts - self._ewma_ts
+                if dt <= 0.0:
+                    alpha = 0.30000000000000004
+                else:
+                    alpha = 1.0 - 0.7 * math.exp(-dt / self.half_life_s)
+                self.ewma_ms = (1.0 - alpha) * self.ewma_ms + alpha * v
+            self._ewma_ts = ts
 
     def clear(self) -> None:
         """Reset all counters and bounded sample/outcome windows."""
@@ -136,8 +152,8 @@ class PathStats:
         self.cancelled = 0
         self.explored = 0
         self.lat_ms.clear()
-        self.fast_ms.clear()
-        self.outcomes.clear()
+        self._fast_ms = None
+        self._outcomes = None
         self.last_fail = None
         self.last_ok = None
         self.ewma_ms = None
@@ -196,10 +212,10 @@ class PathStats:
 
     def fast_p50(self) -> float | None:
         """Median of the short recent sliding window."""
-        fast = self.fast_ms
-        n = len(fast)
-        if n == 0:
+        fast = self._fast_ms
+        if not fast:
             return None
+        n = len(fast)
         if n == 1:
             return fast[0]
         if n == 2:
@@ -212,9 +228,15 @@ class PathStats:
         return self.ewma_ms
 
     def add_outcome(self, ok: bool, now: float) -> None:
-        evicting_fail = len(self.outcomes) == self.outcomes.maxlen and not self.outcomes[0][1]
         had_fail = self.last_fail is not None
-        self.outcomes.append((now, ok))
+        evicting_fail = False
+        if self.outcomes_window > 0:
+            outcomes = self._outcomes
+            if outcomes is None:
+                outcomes = self._outcomes = Window(self.outcomes_window)
+            elif len(outcomes) == outcomes.maxlen and not outcomes[0][1]:
+                evicting_fail = True
+            outcomes.append((now, ok))
         if ok:
             self.last_ok = now
         else:
@@ -224,9 +246,12 @@ class PathStats:
 
     def fail_rate(self, now: float, memory: float, min_n: int) -> float | None:
         """Share of failed attempts in the last ``memory`` seconds, or None below ``min_n``."""
+        outcomes = self._outcomes
+        if not outcomes:
+            return None
         n = bad = 0
         since = now - memory
-        for ts, ok in self.outcomes:
+        for ts, ok in outcomes:
             if ts >= since:
                 n += 1
                 bad += not ok

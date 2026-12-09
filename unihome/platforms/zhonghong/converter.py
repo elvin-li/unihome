@@ -230,6 +230,8 @@ def decoded_value(prop: tuple[int, int], raw: int) -> Any:
 class ZhongHongConverter:
     """:class:`unihome.platforms.base.Converter` for ZhongHong indoor units."""
 
+    __slots__ = ()
+
     name = "zhonghong_vrf"
 
     def decode(self, payload: Any, *, device: DeviceInfo | None = None

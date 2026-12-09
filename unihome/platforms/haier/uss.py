@@ -824,8 +824,6 @@ async def _read_uss_until(
                 mv.release()
                 if pos:
                     del buf[:pos]
-                    if not buf and buf.__sizeof__() > 16384:
-                        buf[:] = b""
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise TimeoutError(f"timed out waiting for uSS info_type={expect_type}")
@@ -936,8 +934,6 @@ async def _uss_session(
                         mv.release()
                         if pos:
                             del buf[:pos]
-                            if not buf and buf.__sizeof__() > 16384:
-                                buf = bytearray()
 
                 if live_attrs is not None or (not auto_queried and cached_attrs is not None):
                     break
@@ -1063,6 +1059,47 @@ def _is_transient_peer_drop(err: Exception | None) -> bool:
 
 class HaierUssSession:
     """Persistent Haier uSS v2 TCP 56800 session with passive push, 4D01 keepalive, and 0xEA64 RTT probe."""
+
+    __slots__ = (
+        "_attrs",
+        "_biz_sn",
+        "_biz_waiters",
+        "_capabilities",
+        "_clock",
+        "_cmd_fut",
+        "_cmd_lock",
+        "_connected",
+        "_hb_fut",
+        "_hb_sn",
+        "_ka_task",
+        "_last_error",
+        "_last_key_refresh_at",
+        "_last_rtt_ms",
+        "_last_rx_at",
+        "_localkey_version",
+        "_on_key_refresh",
+        "_on_rtt",
+        "_on_state",
+        "_on_status",
+        "_op_counter",
+        "_reader",
+        "_ready_ev",
+        "_resolved_did",
+        "_send_lock",
+        "_session_id",
+        "_speak",
+        "_stopped",
+        "_task",
+        "_writer",
+        "category",
+        "expected_version",
+        "host",
+        "keepalive_s",
+        "local_key",
+        "model",
+        "port",
+        "timeout",
+    )
 
     def __init__(
         self,
@@ -1395,8 +1432,6 @@ class HaierUssSession:
                     mv.release()
                     if pos:
                         del buf[:pos]
-                        if not buf and buf.__sizeof__() > 16384:
-                            buf = bytearray()
 
             chunk = await reader.read(4096)
             if not chunk:
@@ -1709,11 +1744,15 @@ async def fetch_china_local_key(
                         while idx < len(buf):
                             b = buf[idx]
                             rem_len += (b & 0x7F) * mult
-                            mult *= 128
                             idx += 1
+                            if rem_len > _MAX_USS_BUF:
+                                raise HaierProtocolError("gateway MQTT packet remaining length exceeded limit")
                             if not (b & 0x80):
                                 complete = True
                                 break
+                            mult *= 128
+                            if mult > 128**3:
+                                raise HaierProtocolError("malformed gateway MQTT remaining length")
                         if not complete or idx + rem_len > len(buf):
                             break
                         pkt = bytes(buf[idx : idx + rem_len])
@@ -1730,8 +1769,6 @@ async def fetch_china_local_key(
                 finally:
                     if pos:
                         del buf[:pos]
-                        if not buf and buf.__sizeof__() > 16384:
-                            buf = bytearray()
 
             rem = deadline - time.monotonic()
             if rem <= 0:
@@ -1740,6 +1777,8 @@ async def fetch_china_local_key(
             if not chunk:
                 raise HaierProtocolError("gateway closed connection before devLocalkey reply")
             buf.extend(chunk)
+            if len(buf) > _MAX_USS_BUF:
+                raise HaierProtocolError("gateway MQTT receive buffer exceeded limit")
     finally:
         writer.close()
         with contextlib.suppress(Exception):

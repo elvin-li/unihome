@@ -53,6 +53,7 @@ class PropValue:
     code: int = 0                  # MIoT result code, 0 = ok
     ts: float = field(default_factory=time.monotonic)
     source: TransportKind | None = None
+    origin: str | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +72,7 @@ class Event:
     args: list[dict[str, Any]] = field(default_factory=list)
     ts: float = field(default_factory=time.monotonic)
     source: TransportKind | None = None
+    origin: str | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)

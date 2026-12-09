@@ -31,6 +31,8 @@ class WizConfig:
 
 
 class _WizUdpProtocol(asyncio.DatagramProtocol):
+    __slots__ = ("inbox",)
+
     def __init__(self) -> None:
         self.inbox: asyncio.Queue[bytes | Exception] = asyncio.Queue()
 
@@ -47,6 +49,20 @@ class _WizUdpProtocol(asyncio.DatagramProtocol):
 
 class WizLanClient:
     """Async UDP 38899 JSON client for one WiZ smart bulb or fixture."""
+
+    __slots__ = (
+        "_create_endpoint",
+        "_lock",
+        "_proto",
+        "_req_id",
+        "_transport",
+        "cfg",
+        "fw_version",
+        "last_pilot",
+        "mac",
+        "model",
+        "system_config",
+    )
 
     def __init__(
         self,

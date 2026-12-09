@@ -183,6 +183,14 @@ class Customizes:
                 self._ents.clear()
             self._ents[key] = value
 
+    def clear_caches(self) -> None:
+        """Release cached glob indices, plan entries, and entity lists."""
+        with self._lock:
+            self._globs.clear()
+            self._hits.clear()
+            self._plans.clear()
+            self._ents.clear()
+
     def has_model(self, model: str) -> bool:
         return bool(self._ordered(model, self.models) or self._ordered(model, self.entities))
 
@@ -357,10 +365,23 @@ def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Cust
         return layered
 
 
+def clear_caches() -> None:
+    """Release pinned spec/entity/glob caches on cached Customizes without dropping shipped data."""
+    with _SHIPPED_LOCK:
+        if _shipped_cached.cache_info().currsize > 0:
+            _shipped_cached().clear_caches()
+        if _LAYERED is not None:
+            _LAYERED[2].clear_caches()
+
+
 def clear_shipped_cache() -> None:
     """Release the cached shipped customization table to reclaim RAM when idle."""
     global _LAYERED
     with _SHIPPED_LOCK:
+        if _shipped_cached.cache_info().currsize > 0:
+            _shipped_cached().clear_caches()
+        if _LAYERED is not None:
+            _LAYERED[2].clear_caches()
         _LAYERED = None
         _shipped_cached.cache_clear()
     from unihome.core.customizes.catalog import clear_market_index_cache

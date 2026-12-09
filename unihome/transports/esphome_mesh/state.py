@@ -103,6 +103,27 @@ def _atomic_write_0600(path: Path, payload: dict[str, Any], *, fsync: bool = Tru
 class MeshStateStore:
     """Thread-safe persistent Mesh state with ``0x7E88`` RPL isolation and ``+64`` startup stride."""
 
+    __slots__ = (
+        "_dirty",
+        "_io_lock",
+        "_lock",
+        "_persisted_iv",
+        "_persisted_seq",
+        "_save_debounce_s",
+        "_save_handle",
+        "_save_task",
+        "_tid",
+        "app_key",
+        "devices",
+        "iv_index",
+        "iv_update_in_progress",
+        "net_key",
+        "path",
+        "proxy_health_seeds",
+        "seq",
+        "unicast_address",
+    )
+
     def __init__(
         self,
         path: str | Path | None = None,

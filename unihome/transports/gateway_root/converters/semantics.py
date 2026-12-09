@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 import struct
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import Any
 
 from unihome.core.codes import LOCK_ACTIONS
@@ -658,10 +658,3 @@ def build_entities(profile: Profile) -> list[EntityDesc]:
 def is_lumi(conv: Conv) -> bool:
     ref = parse_mi(effective_mi(conv))
     return ref is not None and ref.kind == "lumi"
-
-
-def platforms(entities: Iterable[EntityDesc]) -> dict[str, int]:
-    out: dict[str, int] = {}
-    for e in entities:
-        out[e.platform.value] = out.get(e.platform.value, 0) + 1
-    return out

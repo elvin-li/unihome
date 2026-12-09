@@ -369,9 +369,14 @@ def test_appliances_priority_hero_bridging_and_zero_scan_fastpath():
     # Active home_connect entry bridges Bosch dishwasher + deduplicates when native homeconnect exists
     from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
+    uh_entries: list[object] = []
     hass = SimpleNamespace(
         config_entries=SimpleNamespace(
-            async_entries=lambda dom: [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")] if dom == "home_connect" else []
+            async_entries=lambda dom: (
+                [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")]
+                if dom == "home_connect"
+                else (uh_entries if dom == "unihome" else [])
+            )
         ),
         states=SimpleNamespace(
             get=lambda eid: SimpleNamespace(
@@ -593,9 +598,14 @@ async def test_bridged_dedup_room_adoption_migration_and_cache_hit_latency_filte
     from unihome.router import RouterConfig, TransportRouter
 
     # 1. Bridged cloud home_connect emits None p50_ms + cloud badge when undeduplicated
+    uh_entries: list[object] = []
     hass = SimpleNamespace(
         config_entries=SimpleNamespace(
-            async_entries=lambda dom: [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")] if dom == "home_connect" else []
+            async_entries=lambda dom: (
+                [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")]
+                if dom == "home_connect"
+                else (uh_entries if dom == "unihome" else [])
+            )
         ),
         states=SimpleNamespace(get=lambda _eid: SimpleNamespace(state="run", attributes={})),
         data={},
@@ -818,9 +828,14 @@ def test_same_model_bosch_appliances_do_not_merge_or_steal_room_and_name() -> No
     from custom_components.unihome.runtime import UniHomeRuntime
     from unihome.core.types import DeviceInfo
 
+    uh_entries: list[object] = []
     hass = SimpleNamespace(
         config_entries=SimpleNamespace(
-            async_entries=lambda dom: [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")] if dom == "home_connect" else []
+            async_entries=lambda dom: (
+                [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")]
+                if dom == "home_connect"
+                else (uh_entries if dom == "unihome" else [])
+            )
         ),
         states=SimpleNamespace(get=lambda _eid: SimpleNamespace(state="ready", attributes={})),
         data={},
@@ -1003,3 +1018,99 @@ def test_entity_settings_group_time_and_diagnostic_classification() -> None:
     ind = ents["light_3"]
     assert ind.options.get("entity_category") == "config"
     assert ind.options.get("settings_group") == "device"
+
+
+def test_bosch_homeconnect_cloud_fallback_and_extra_entity_merge():
+    from types import SimpleNamespace
+    from custom_components.unihome.ecosystems.appliances import collect_bridged_ha_devices
+    from custom_components.unihome.ws.panel import ws_path_set
+    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+
+    uh_entries: list[object] = []
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(
+            async_entries=lambda dom: (
+                [SimpleNamespace(entry_id="hc_e1", disabled_by=None, source="user")]
+                if dom == "home_connect"
+                else (uh_entries if dom == "unihome" else [])
+            )
+        ),
+        states=SimpleNamespace(
+            get=lambda eid: SimpleNamespace(
+                state={"switch.hc_power": "on", "switch.hc_extra_dry": "on", "number.hc_start_in": "30"}.get(eid, "off"),
+                attributes={"min": 0, "max": 1440, "step": 1} if eid == "number.hc_start_in" else {},
+            )
+        ),
+        data={},
+    )
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+    area_reg = ar.async_get(hass)
+    area_reg.areas["kitchen"] = SimpleNamespace(id="kitchen", name="厨房")
+    dev_reg.devices["hc_dev_1"] = SimpleNamespace(
+        id="hc_dev_1",
+        config_entries={"hc_e1"},
+        connections=set(),
+        identifiers={("home_connect", "294050535841001629")},
+        name_by_user=None,
+        name="洗碗机",
+        model="SJS4HMB99C",
+        manufacturer="Bosch",
+        sw_version="",
+        area_id="kitchen",
+        disabled_by=None,
+    )
+    for eid, dom, nm, tk in [
+        ("switch.hc_power", "switch", "电源", "power"),
+        ("switch.hc_extra_dry", "switch", "超干", "extra_dry"),
+        ("switch.hc_hygiene", "switch", "卫生 +", "hygiene_plus"),
+        ("switch.hc_zone", "switch", "强化区", "intensiv_zone"),
+        ("number.hc_start_in", "number", "相对开始", "start_in_relative"),
+        ("binary_sensor.hc_remote", "binary_sensor", "远程启动", "remote_start"),
+    ]:
+        ent_reg.entities[eid] = SimpleNamespace(
+            entity_id=eid, device_id="hc_dev_1", domain=dom, name=nm, original_name=nm,
+            translation_key=tk, device_class="", entity_category=None, disabled_by=None, supported_features=0,
+        )
+
+    native_row = {
+        "did": "homeconnect:294050535841001629",
+        "name": "Bosch SJS4HMB99C",
+        "model": "bosch.dishwasher.sjs4hmb99c",
+        "room": "",
+        "path": "homeconnect:192.0.2.244:443",
+        "kind": "miio_lan",
+        "fallbacks": [],
+        "paths": [{"name": "homeconnect:192.0.2.244:443", "kind": "miio_lan", "p50_ms": 8.0, "available": True}],
+        "entities": [
+            {"key": "switch_2_1", "platform": "switch", "name": "洗碗机开关", "entity_id": "switch.bosch_kai_guan"},
+        ],
+        "entity_groups": {"control": 1, "sensor": 0, "config": 0, "diagnostic": 0},
+    }
+    assert collect_bridged_ha_devices(hass, [native_row]) == []
+    assert native_row["room"] == "厨房"
+    assert "home_connect" in native_row["fallbacks"]
+    hc_path = next(p for p in native_row["paths"] if p["name"] == "home_connect")
+    assert hc_path["routable"] is False and hc_path["available"] is True
+    merged_keys = {e["translation_key"] for e in native_row["entities"] if e.get("bridged_ha")}
+    assert {"extra_dry", "hygiene_plus", "intensiv_zone", "start_in_relative", "remote_start"} <= merged_keys
+    assert "power" not in merged_keys
+
+    # Pinning non-routable HA fallback path is rejected cleanly by ws_path_set
+    errors: list[tuple] = []
+    conn = SimpleNamespace(
+        user=SimpleNamespace(is_admin=True),
+        send_error=lambda *a: errors.append(a),
+        send_result=lambda *a: None,
+    )
+    rt = SimpleNamespace(
+        hub=SimpleNamespace(
+            devices={"homeconnect:294050535841001629": object()},
+            device=lambda d: object() if d == "homeconnect:294050535841001629" else None,
+        ),
+        excluded=set(),
+        device_payload=lambda _did: native_row,
+    )
+    uh_entries.append(SimpleNamespace(entry_id="uh_e1", runtime_data=rt))
+    ws_path_set(hass, conn, {"id": 1, "did": "homeconnect:294050535841001629", "path": "home_connect"})
+    assert errors and errors[0][1] == "invalid_path"

@@ -29,7 +29,11 @@ from unihome.transports.cloud.regions import CloudEndpoints
 
 _LOG = logging.getLogger(__name__)
 
-_NON_CLOUD_DID_PREFIXES = ("xh_", "gwroot:", "aqara:", "esphome:", "haier:", "miwifi.")
+_NON_CLOUD_DID_PREFIXES = (
+    "xh_", "gwroot:", "aqara:", "esphome:", "haier:", "miwifi.",
+    "homeconnect:", "zhonghong:", "tuya:", "gree:", "daikin:", "broadlink:",
+    "midea:", "shelly:", "tplink:", "wiz:", "yeelight:", "hue:",
+)
 _SPLIT_DID_RE = re.compile(r"\.s\d+$")
 _RC_SESSION_TAKEN_OVER = 0x8E
 

@@ -58,6 +58,8 @@ class ShellyTransport(BaseLanPlatformTransport):
             clock=clock,
         )
         self._converter = C.ShellyConverter()
+        self._external_session = session
+        self._owned_session: aiohttp.ClientSession | None = None
         self._register_specs()
         for cfg in cfg_list:
             client = ShellyLanClient(cfg, session=session)
@@ -81,6 +83,19 @@ class ShellyTransport(BaseLanPlatformTransport):
 
     async def start(self) -> None:
         self._register_specs()
+        if self._external_session is None and self._owned_session is None and self._devices:
+            max_timeout = max(
+                max(0.5, float(dev.meta["config"].timeout))
+                for dev in self._devices.values()
+            )
+            self._owned_session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=max_timeout)
+            )
+            for dev in self._devices.values():
+                client: ShellyLanClient = dev.meta["client"]
+                if client._session is None or client._session.closed:
+                    client._session = self._owned_session
+                    client._owns_session = False
         await super().start()
 
     async def stop(self) -> None:
@@ -89,6 +104,13 @@ class ShellyTransport(BaseLanPlatformTransport):
             client: ShellyLanClient = dev.meta["client"]
             with contextlib.suppress(Exception):
                 await client.close()
+            if self._owned_session is not None and client._session is self._owned_session:
+                client._session = None
+        if self._owned_session is not None:
+            sess = self._owned_session
+            self._owned_session = None
+            with contextlib.suppress(Exception):
+                await sess.close()
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: ShellyLanClient = dev.meta["client"]

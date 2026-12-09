@@ -1,7 +1,6 @@
 """UniHome LAN-direct transport for Midea 0xAC and 0xCC air conditioners."""
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable, Sequence
 import contextlib
 import time
@@ -47,9 +46,9 @@ class MideaTransport(BaseLanPlatformTransport):
             spec_loader=spec_loader,
             confirm_window=confirm_window,
             poll_interval=poll_interval,
+            post_write_readback_delay=readback_delay,
             clock=clock,
         )
-        self._readback_delay = max(0.0, float(readback_delay))
         self._register_spec(C.URN_AC, C.SPEC_DOC_AC, C.MODEL_AC)
         self._register_spec(C.URN_CC, C.SPEC_DOC_CC, C.MODEL_CC)
 
@@ -107,14 +106,6 @@ class MideaTransport(BaseLanPlatformTransport):
             reported = C.ac_state_to_props(state)
         self._apply_reported(dev, reported)
 
-    async def _delayed_readback(self, dev: ManagedLanDevice) -> None:
-        if self._readback_delay > 0:
-            await asyncio.sleep(self._readback_delay)
-        if not self._started:
-            return
-        with contextlib.suppress(Exception):
-            await self._poll_device(dev)
-
     async def _write_props(
         self,
         dev: ManagedLanDevice,
@@ -152,7 +143,6 @@ class MideaTransport(BaseLanPlatformTransport):
                     dev.meta["last_state"] = P.decode_ac_state(raw)
                 break
 
-        self._schedule_bg(self._delayed_readback(dev))
         return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 
     def snapshot(self) -> dict[str, Any]:

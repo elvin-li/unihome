@@ -205,19 +205,28 @@ def _gf_tables() -> tuple[list[int], list[int]]:
     return exp, log
 
 
-_GF_EXP, _GF_LOG = _gf_tables()
+_GF_TABLES: tuple[list[int], list[int]] | None = None
+
+
+def _get_gf_tables() -> tuple[list[int], list[int]]:
+    global _GF_TABLES
+    if _GF_TABLES is None:
+        _GF_TABLES = _gf_tables()
+    return _GF_TABLES
 
 
 def _gf_mul(a: int, b: int) -> int:
     if a == 0 or b == 0:
         return 0
-    return _GF_EXP[_GF_LOG[a] + _GF_LOG[b]]
+    gf_exp, gf_log = _get_gf_tables()
+    return gf_exp[gf_log[a] + gf_log[b]]
 
 
 def _rs_generator(degree: int) -> list[int]:
+    gf_exp, _ = _get_gf_tables()
     poly = [1]
     for i in range(degree):
-        factor = [1, _GF_EXP[i]]
+        factor = [1, gf_exp[i]]
         nxt = [0] * (len(poly) + 1)
         for j, pv in enumerate(poly):
             nxt[j] ^= _gf_mul(pv, factor[0])

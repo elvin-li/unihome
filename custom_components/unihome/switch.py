@@ -15,10 +15,11 @@ from .entity import UniHomeEntity, coerce_device_class
 
 
 class UniHomeSwitch(UniHomeEntity, RestoreEntity, SwitchEntity):
-    _restored: bool | None = None
+    __slots__ = ("_restored",)
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
+        self._restored: bool | None = None
         dc_cls = getattr(ha_switch, "SwitchDeviceClass", None)
         raw_dc = getattr(desc, "device_class", None) or self.desc_opts.get("device_class")
         if dc_cls is not None and raw_dc:

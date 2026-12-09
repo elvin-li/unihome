@@ -1,6 +1,7 @@
 """Sensor platform."""
 from __future__ import annotations
 
+import datetime as dt
 import math
 from typing import Any, ClassVar
 
@@ -78,15 +79,24 @@ def _clean_sensor_float(v: Any, prec: int | None, dc: str | None) -> Any:
 
 
 class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
+    __slots__ = (
+        "_attr_device_class",
+        "_attr_native_unit_of_measurement",
+        "_attr_state_class",
+        "_dc_name",
+        "_enum",
+        "_prec",
+        "_ratio",
+        "_restored",
+    )
+
     _unrecorded_attributes = frozenset({"full_value"})
-    _restored: Any = None
-    _enum: bool = False
-    _ratio: float | None = None
-    _prec: int | None = None
-    _dc_name: str | None = None
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
+        self._restored: Any = None
+        self._prec: int | None = None
+        self._dc_name: str | None = None
         dc = desc.device_class
         self._enum = dc == "enum"
         raw_ratio = self.desc_opts.get("value_ratio")
@@ -144,7 +154,7 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     @property
     def options(self) -> Any:  # HA enum options (ENUM device class only)
         if getattr(self, "_enum", False):
-            return [d for _, d in self.labels()]
+            return self._value_labels_bundle()[1]
         return None
 
     @property
@@ -154,24 +164,24 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
             return getattr(self, "_restored", None)
         self._restored = None
         if self._enum:
-            lbl = self.label_of("value", v)
+            lbl = self._enum_label_of(v)
             if lbl is None and isinstance(v, bool):
-                lbl = self.label_of("value", int(v))
+                lbl = self._enum_label_of(int(v))
             if lbl is not None:
                 v = lbl
             else:
                 s = str(v)
-                opts = self.options
+                opts = self._value_labels_bundle()[1]
                 if opts and s not in opts:
                     return None
                 v = s
-        elif self._ratio is not None:
+        elif (ratio := getattr(self, "_ratio", None)) is not None:
             from unihome.core.customizes.converters import apply_value_ratio
 
-            v = apply_value_ratio(v, self._ratio)
+            v = apply_value_ratio(v, ratio)
         if isinstance(v, float) and not math.isfinite(v):
             return None
-        v = _clean_sensor_float(v, self._prec, self._dc_name)
+        v = _clean_sensor_float(v, getattr(self, "_prec", None), getattr(self, "_dc_name", None))
         if isinstance(v, str) and len(v) > 255:
             return v[:252] + "..."
         return v
@@ -187,9 +197,7 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
 class UniHomeBinaryText(UniHomeEntity, SensorEntity):
     """A binary sensor shown as a word ("Open" / "Closed"), panel option ``binary: text``."""
 
-    _invert: bool = False
-    _on: str = "On"
-    _off: str = "Off"
+    __slots__ = ("_attr_device_class", "_attr_options", "_invert", "_off", "_on")
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
@@ -214,6 +222,7 @@ class UniHomeBinaryText(UniHomeEntity, SensorEntity):
 class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
     """Diagnostic: why this device has no spec, with what a bug report needs."""
 
+    __slots__ = ("_attr_entity_category", "_attr_icon")
     _unrecorded_attributes = frozenset({"model", "urn", "reason", "hint"})
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
@@ -241,19 +250,32 @@ class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
 class UniHomeLinkStat(UniHomeEntity, SensorEntity):
     """Diagnostic link statistics showing how this device is reached by the router and bus."""
 
+    __slots__ = (
+        "_attr_device_class",
+        "_attr_entity_category",
+        "_attr_native_unit_of_measurement",
+        "_last_avail",
+        "_last_dt",
+        "_last_ts",
+        "_last_val",
+        "stat",
+    )
+
     _UNITS: ClassVar[dict[str, str]] = {"latency": "ms", "rssi": "dBm"}
     _CLASSES: ClassVar[dict[str, SensorDeviceClass]] = {
         "last_seen": SensorDeviceClass.TIMESTAMP,
         "rssi": SensorDeviceClass.SIGNAL_STRENGTH,
     }
-    stat: str = ""
-    _last_val: Any = _MISSING
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)
         from homeassistant.const import EntityCategory
 
         self.stat = self.desc_opts["stat"]
+        self._last_val: Any = _MISSING
+        self._last_avail: Any = _MISSING
+        self._last_ts: Any = _MISSING
+        self._last_dt: dt.datetime | None = None
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_native_unit_of_measurement = self._UNITS.get(self.stat)
         self._attr_device_class = self._CLASSES.get(self.stat)
@@ -264,45 +286,79 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
     def _on_push(self, kind: str, payload: Any = None) -> None:
         if getattr(self, "hass", None) is None:
             return
-        cur = (self.available, self.native_value)
-        if cur == self._last_val:
+        avail = self.available
+        val = self.native_value
+        if avail == getattr(self, "_last_avail", _MISSING) and val == getattr(self, "_last_val", _MISSING):
             return
-        self._last_val = cur
+        self._last_avail = avail
+        self._last_val = val
         self.async_write_ha_state()
 
     @property
     def native_value(self) -> Any:
-        if not self.stat:
+        stat = getattr(self, "stat", "")
+        if not stat:
             return None
         rt, did = self.rt, self.did
-        if self.stat == "last_seen":
+        if stat == "last_seen":
             ts = rt.last_seen.get(did)
             if ts is None:
                 return None
-            import datetime as _dt
-
-            return _dt.datetime.fromtimestamp(ts, _dt.UTC)
-        if self.stat == "rssi":
+            if ts == getattr(self, "_last_ts", _MISSING) and self._last_dt is not None:
+                return self._last_dt
+            res = dt.datetime.fromtimestamp(ts, dt.UTC)
+            self._last_ts = ts
+            self._last_dt = res
+            return res
+        if stat == "rssi":
             v = (getattr(rt.hub.device(did), "extra", None) or {}).get("rssi")
             return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
-        route = rt.route(did)
-        if self.stat == "path":
-            return route.get("path")
-        if self.stat == "latency":
+        if stat in ("path", "latency"):
+            if "route" not in getattr(rt, "__dict__", {}):
+                router = getattr(getattr(rt, "stack", None), "router", None)
+                snap_fn = getattr(router, "snapshot", None)
+                if callable(snap_fn):
+                    try:
+                        route = (snap_fn([did]) or {}).get(did) or {}
+                    except Exception:
+                        route = {}
+                else:
+                    route = {}
+            else:
+                route = rt.route(did)
+            if stat == "path":
+                return route.get("path")
             v = route.get("p50_ms")
             return round(v, 1) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
-        m = rt.path_metrics(did)
+        if "path_metrics" not in getattr(rt, "__dict__", {}):
+            router = getattr(getattr(rt, "stack", None), "router", None)
+            m_fn = getattr(router, "metrics", None)
+            if callable(m_fn):
+                try:
+                    m = m_fn(did) or {}
+                except Exception:
+                    m = {}
+            else:
+                m = {}
+        else:
+            m = rt.path_metrics(did)
         return sum(int(s.get("error", 0)) + int(s.get("timeout", 0)) for s in m.values() if isinstance(s, dict))
 
 
 class UniHomeCloudStatSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     """Cloud daily/monthly energy consumption sensor backed by Mi Cloud ``/v2/user/statistics``."""
 
-    _restored: float | None = None
-    _stat_attr: str = ""
+    __slots__ = (
+        "_attr_device_class",
+        "_attr_native_unit_of_measurement",
+        "_attr_state_class",
+        "_restored",
+        "_stat_attr",
+    )
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
+        self._restored: float | None = None
         self._stat_attr = str(self.desc_opts.get("cloud_stat") or "power_cost_today")
         self._attr_device_class = coerce_device_class(SensorDeviceClass, desc.device_class or "energy")
         self._attr_native_unit_of_measurement = desc.unit or "kWh"
@@ -331,7 +387,10 @@ class UniHomeCloudStatSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     def _on_push(self, kind: str, payload: Any = None) -> None:
         if kind == "cloud_stat":
             if getattr(self, "hass", None) is not None:
-                self._last_snap = (self.available, self.native_value)
+                snap = (self.available, self.native_value)
+                if snap == self._last_snap:
+                    return
+                self._last_snap = snap
                 self.async_write_ha_state()
             return
         super()._on_push(kind, payload)

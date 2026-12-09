@@ -13,9 +13,11 @@ from urllib.parse import quote
 
 import aiohttp
 
-from unihome.platforms._lan_common import norm_mac_colon
+from unihome.platforms._lan_common import cached_insecure_ssl_context, norm_mac_colon
 
 from . import protocol as P
+
+MAX_SSE_BUF = 65536
 
 
 @dataclass(slots=True)
@@ -33,13 +35,6 @@ class HueConfig:
     timeout: float = 5.0
     poll_interval: float = 15.0
     confirm_window: float = 6.0
-
-
-def _default_ssl_context() -> ssl.SSLContext:
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
 
 
 def _base_url(host: str, port: int, use_ssl: bool) -> str:
@@ -78,6 +73,18 @@ async def _maybe_await(res: Any) -> None:
 class HueBridgeClient:
     """Async CLIP v2/v1 + EventStream SSE client for a local Philips Hue Bridge."""
 
+    __slots__ = (
+        "_api_version",
+        "_external_session",
+        "_on_disconnect",
+        "_on_events",
+        "_session",
+        "_sse_stop",
+        "_sse_task",
+        "_ssl_context",
+        "config",
+    )
+
     def __init__(
         self,
         config: HueConfig,
@@ -108,7 +115,7 @@ class HueBridgeClient:
     def _ssl_arg(self) -> ssl.SSLContext | None:
         if not self.config.use_ssl:
             return None
-        return self._ssl_context or _default_ssl_context()
+        return self._ssl_context or cached_insecure_ssl_context()
 
     def _url(self, path: str) -> str:
         return f"{_base_url(self.config.host, self.config.port, self.config.use_ssl)}{path}"
@@ -328,6 +335,8 @@ class HueBridgeClient:
                 if not chunk:
                     continue
                 buf.extend(chunk)
+                if len(buf) > MAX_SSE_BUF:
+                    raise P.HueProtocolError("Hue EventStream buffer exceeded limit")
                 start = 0
                 while not self._sse_stop:
                     nl = buf.find(b"\n", start)

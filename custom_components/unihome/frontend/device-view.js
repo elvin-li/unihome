@@ -1,5 +1,5 @@
 // Lazy-loaded device control and settings dialog view.
-import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fmtEventTime, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, sliderPct, sliderStyle } from "./view-utils.js";
+import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fmtEventTime, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, sliderPct } from "./view-utils.js";
 
 export { fmtUnit };
 
@@ -418,6 +418,8 @@ const CONN_ZH = {
   cloud: "米家云端",
   zhonghong: "中弘中央空调网关",
   haier: "海尔本地直连",
+  home_connect: "Home Connect 云端",
+  homeconnect: "博西局域网",
   aqara: "绿米局域网",
   esphome: "ESPHome 本地",
   matter: "Matter",
@@ -566,13 +568,14 @@ function fmtEventType(et, isZh) {
 function stripDevPrefix(raw, devName) {
   const dn = String(devName || "").trim();
   if (!dn || !raw) return raw;
-  const escRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  let out = raw.replace(new RegExp(`^${escRx(dn)}[\\s\\-·_:：]+`, "i"), "").trim();
-  if (out === raw) {
-    const m = raw.match(/^([^\s\-·_:：]{2,12})[\s\-·_:：]+(.+)$/);
-    if (m && dn.toLowerCase().endsWith(m[1].toLowerCase())) out = m[2].trim();
+  const dnLow = dn.toLowerCase();
+  if (raw.toLowerCase().startsWith(dnLow)) {
+    const rest = raw.slice(dn.length).replace(/^[\s\-·_:：]+/, "").trim();
+    if (rest) return rest;
   }
-  return out || raw;
+  const m = raw.match(/^([^\s\-·_:：]{2,12})[\s\-·_:：]+(.+)$/);
+  if (m && dnLow.endsWith(m[1].toLowerCase())) return m[2].trim();
+  return raw;
 }
 const RAW_ENT_DOMAIN_ZH = {
   light: "照明开关",
@@ -1080,7 +1083,7 @@ function fmtEventParts(rawVal, sa, isZh, esc) {
 function renderControlRow(dev, e, st, s, esc, icon, isZh, panel = null) {
   const a = st.attributes || {}, eid = e.entity_id || "", did = dev.did;
   const activeInHa = !!eid && !e.disabled && st.state !== "unavailable";
-  const disHa = !eid ? "disabled" : "", tag = miotTag(e);
+  const disHa = !eid || e.disabled || st.state === "unavailable" ? "disabled" : "", tag = miotTag(e);
   const labelName = cleanEntName(e, isZh, dev && dev.name);
   const isFanSel = /fan|wind|风速|风量|风档/i.test(`${e.key || ""} ${e.name || ""}`);
   const eLbls = e.option_labels || null;
@@ -1660,6 +1663,9 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
   return "";
 }
 
+const _COLLATORS = {};
+const _coll = (isZh) => (_COLLATORS[isZh ? 1 : 0] ||= new Intl.Collator(isZh ? "zh-CN" : "en"));
+
 function renderDispBlock(dev, s, esc, icon, isZh, panel) {
   const ents = (dev.entities || []).filter((e) => e.display);
   if (!ents.length) return "";
@@ -1682,7 +1688,7 @@ function renderDispBlock(dev, s, esc, icon, isZh, panel) {
           ? ` (${st.state}${a.unit_of_measurement || ""})` : "";
         list.push({ eid, label: `${fn}${valTxt}` });
       }
-      tempChoices = list.sort((a, b) => a.label.localeCompare(b.label, isZh ? "zh-CN" : "en"));
+      tempChoices = list.sort((a, b) => _coll(isZh).compare(a.label, b.label));
       if (panel) panel._tsC = { st: states, zh: isZh, list: tempChoices };
     }
   }
@@ -1787,7 +1793,10 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   const accVar = tone === "hk-light" ? "var(--uh-hkl,#f59e0b)" : tone === "hk-clim" ? "var(--uh-hkc,#06b6d4)" : tone === "hk-sec" ? "var(--uh-hks,#10b981)" : "var(--uh-pri,#0277bd)";
   const locCode = localityOf ? localityOf(dev) : (dev.path ? "local" : "none");
   const whyText = panel && typeof panel._why === "function" ? panel._why(dev) : "";
-  const pathLabel = (n) => (panel && typeof panel._pathLabel === "function" ? panel._pathLabel(n) : n);
+  const pathLabel = (n) => {
+    if (n === "home_connect") return isZh ? "Home Connect 云端" : "Home Connect Cloud";
+    return panel && typeof panel._pathLabel === "function" ? panel._pathLabel(n) : n;
+  };
 
   const activeCtlCount = ctlEnts.filter((e) => !e.disabled).length;
   const hasControls = Boolean(activeCtlCount || isSpeaker || children.length);
@@ -2008,13 +2017,20 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       </div><div><button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="save_general" data-did="${esc(dev.did)}">${esc(s.save_general)}</button></div></div></div>`;
 
     const paths = dev.paths || [];
-    const pathOpts = [`<option value="">${esc(s.path_auto)}</option>`].concat(paths.map((p) => opt(p.name, `${pathLabel(p.name)}${p.p50_ms != null ? ` · ${fmtMs(p.p50_ms)} ${s.ms}` : ""}`, dev.pinned === p.name, p.available === false, esc)));
+    const fbSuffix = isZh ? " · 云端备用" : " · fallback";
+    const pathOpts = [`<option value="">${esc(s.path_auto)}</option>`].concat(paths.map((p) => opt(p.name, `${pathLabel(p.name)}${p.routable === false ? fbSuffix : ""}${p.p50_ms != null ? ` · ${fmtMs(p.p50_ms)} ${s.ms}` : ""}`, dev.pinned === p.name, p.available === false || p.routable === false, esc)));
     const netGroup = `<div class="ios-group"><div class="ios-hd">${icon("lan-connect", 15)}${esc(s.route_title)}</div>
       <div class="ios-row">
         <div class="route-flow"><span>${esc(dev.name || dev.did)}</span><span class="line"></span><span class="pill ok">${esc(pathLabel(dev.path || "–"))}${dev.p50_ms != null ? ` · ${fmtMs(dev.p50_ms)} ${esc(s.ms)}` : ""}</span><span class="line"></span><span>${esc(s.ha_hub)}</span></div>
         <label class="field"><span>${esc(s.path_select)}</span><select data-ch="pathset" data-did="${esc(dev.did)}">${pathOpts.join("")}</select></label>
       </div>
-      ${paths.map((p) => `<div class="ios-row"><div class="ios-row-top">${icon((KIND_ICONS && KIND_ICONS[p.kind]) || "lan-connect", 18, "muted")}<div class="ios-info"><b>${esc(pathLabel(p.name))}</b></div><span>${sparkline ? sparkline(p.history, 64, 18) : ""}</span><span class="num">${fmtMs(p.p50_ms)} ${esc(s.ms)}</span>${p.name === dev.path ? `<span class="pill ok">${icon("radiobox-marked", 12)}${esc(s.path_cur)}</span>` : ""}</div></div>`).join("")}
+      ${paths.map((p) => {
+        const icName = (p.name === "home_connect" || p.kind === "ha_cloud" || p.kind === "cloud_http") ? "cloud-outline" : ((KIND_ICONS && KIND_ICONS[p.kind]) || "lan-connect");
+        const pillHtml = p.name === dev.path
+          ? `<span class="pill ok">${icon("radiobox-marked", 12)}${esc(s.path_cur)}</span>`
+          : (p.routable === false ? `<span class="pill">${esc(isZh ? "HA 云端备用" : "HA Cloud Fallback")}</span>` : "");
+        return `<div class="ios-row"><div class="ios-row-top">${icon(icName, 18, "muted")}<div class="ios-info"><b>${esc(pathLabel(p.name))}</b></div><span>${sparkline ? sparkline(p.history, 64, 18) : ""}</span><span class="num">${fmtMs(p.p50_ms)} ${esc(s.ms)}</span>${pillHtml}</div></div>`;
+      }).join("")}
     </div>`;
 
     const specUrl = dev.spec_url && /^https:\/\/home\.miot-spec\.com\//.test(dev.spec_url) ? dev.spec_url : "";
@@ -2077,6 +2093,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
 
 function closeDlg(panel) {
   panel._s.devDid = "";
+  panel._tsC = null;
   if (panel._closeDlg) panel._closeDlg();
   else if (panel._dlg && panel._dlg.open) panel._dlg.close();
 }

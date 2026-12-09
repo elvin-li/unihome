@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from unihome.platforms.base import DeviceCatalog, DiscoveredHub, DiscoveryContext
 
-from .lan import MULTICAST_GROUP, WHOIS_PORT, LanSocket
+if TYPE_CHECKING:
+    from .lan import LanSocket
 
 PLATFORM = "aqara"
 
@@ -98,7 +99,7 @@ class ConfiguredDiscovery:
         return sorted(out, key=_hub_sort_key)
 
 
-SocketFactory = Callable[[], LanSocket]
+SocketFactory = Callable[[], "LanSocket"]
 
 
 class LanWhoisDiscovery:
@@ -109,6 +110,8 @@ class LanWhoisDiscovery:
         self.catalog = catalog
 
     async def discover(self, ctx: DiscoveryContext) -> list[DiscoveredHub]:
+        from .lan import MULTICAST_GROUP, WHOIS_PORT
+
         factory: SocketFactory | None = ctx.extra.get("aqara_lan_socket")
         if not ctx.allow_active or factory is None:
             return []

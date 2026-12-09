@@ -146,7 +146,16 @@ def _save_gateway_entry(hass: HomeAssistant, rt: Any, saved_host: str, row: dict
         for g in _rt_option(rt, "gateways") or []
         if isinstance(g, Mapping) and g.get("host") != saved_host
     ]
-    gws.append(row)
+    entry_row = dict(row)
+    if not entry_row.get("did") or not entry_row.get("mac"):
+        devs = getattr(getattr(rt, "hub", None), "devices", None) or {}
+        known = next((d for d in devs.values() if getattr(d, "ip", None) == saved_host), None)
+        if known is not None:
+            if not entry_row.get("did") and getattr(known, "did", None):
+                entry_row["did"] = str(known.did)
+            if not entry_row.get("mac") and getattr(known, "mac", None):
+                entry_row["mac"] = str(known.mac)
+    gws.append(entry_row)
     update_entry_options(hass, rt.entry, gateways=gws)
 
 

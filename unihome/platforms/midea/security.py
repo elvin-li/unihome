@@ -10,9 +10,6 @@ import os
 import struct
 from typing import Any
 
-from cryptography.hazmat.primitives import padding as crypto_padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
 #: Fixed signature key shared by Midea V2/V3 local LAN packets and discovery payloads.
 SIGN_KEY = b"xhdiwjnchekd4d512chdjx5d8e4c394D2D7S"
 ENC_KEY = md5(SIGN_KEY).digest()
@@ -61,6 +58,9 @@ class V3PacketType(IntEnum):
 
 def encrypt_aes_ecb(data: bytes, key: bytes = ENC_KEY) -> bytes:
     """Encrypt *data* with AES-128-ECB + PKCS7 padding."""
+    from cryptography.hazmat.primitives import padding as crypto_padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     padder = crypto_padding.PKCS7(128).padder()
     padded = padder.update(data) + padder.finalize()
     encryptor = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
@@ -69,6 +69,9 @@ def encrypt_aes_ecb(data: bytes, key: bytes = ENC_KEY) -> bytes:
 
 def decrypt_aes_ecb(data: bytes, key: bytes = ENC_KEY) -> bytes:
     """Decrypt AES-128-ECB + PKCS7 padded *data*."""
+    from cryptography.hazmat.primitives import padding as crypto_padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     if not data or len(data) % 16 != 0:
         raise MideaProtocolError(f"Invalid ECB ciphertext length: {len(data)}")
     decryptor = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
@@ -82,6 +85,8 @@ def decrypt_aes_ecb(data: bytes, key: bytes = ENC_KEY) -> bytes:
 
 def encrypt_aes_cbc(key: bytes, data: bytes) -> bytes:
     """Encrypt block-aligned *data* with AES-128-CBC and an all-zero 16-byte IV."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     if len(data) % 16 != 0:
         raise MideaProtocolError(f"CBC plaintext must be 16-byte aligned, got {len(data)}")
     encryptor = Cipher(algorithms.AES(key), modes.CBC(bytes(16))).encryptor()
@@ -90,6 +95,8 @@ def encrypt_aes_cbc(key: bytes, data: bytes) -> bytes:
 
 def decrypt_aes_cbc(key: bytes, data: bytes) -> bytes:
     """Decrypt block-aligned *data* with AES-128-CBC and an all-zero 16-byte IV."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     if not data or len(data) % 16 != 0:
         raise MideaProtocolError(f"Invalid CBC ciphertext length: {len(data)}")
     decryptor = Cipher(algorithms.AES(key), modes.CBC(bytes(16))).decryptor()

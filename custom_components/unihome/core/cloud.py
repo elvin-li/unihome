@@ -169,15 +169,12 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
         if fw:
             row["fw_version"] = fw
         extra_map = getattr(d, "extra", None)
-        raw_splits = extra_map.get("split_names") if isinstance(extra_map, Mapping) else None
-        if isinstance(raw_splits, Mapping) and raw_splits:
-            clean_splits = {
-                str(int(k)): v.strip()
-                for k, v in raw_splits.items()
-                if isinstance(k, (int, str)) and str(k).isdigit() and isinstance(v, str) and v.strip()
-            }
-            if clean_splits:
-                row["split_names"] = clean_splits
+        clean_splits = _clean_split_names(
+            extra_map.get("split_names") if isinstance(extra_map, Mapping) else None,
+            str_keys=True,
+        )
+        if clean_splits:
+            row["split_names"] = clean_splits
         devices.append(row)
     cert = getattr(snap, "central_cert", None)
     central = None
@@ -617,15 +614,9 @@ class CloudAccountManager:
             extra: dict[str, Any] = {k: row[k] for k in ("room", "home") if row.get(k)}
             if row.get("fw_version"):
                 extra["cloud_fw_version"] = str(row["fw_version"])
-            raw_splits = row.get("split_names")
-            if isinstance(raw_splits, Mapping) and raw_splits:
-                splits = {
-                    int(k): v.strip()
-                    for k, v in raw_splits.items()
-                    if isinstance(k, (int, str)) and str(k).isdigit() and isinstance(v, str) and v.strip()
-                }
-                if splits:
-                    extra["split_names"] = splits
+            splits = _clean_split_names(row.get("split_names"), str_keys=False)
+            if splits:
+                extra["split_names"] = splits
             did_s = str(row["did"])
             urn_s = str(row.get("urn") or "")
             model_s = str(row.get("model") or "")
@@ -1053,66 +1044,22 @@ class CloudAccountManager:
                 if ele_num is not None
             }
 
+        from unihome.ble.mibeacon import is_placeholder_bindkey as _is_ph_bk
+
         parsed: dict[str, dict[str, Any]] = {}
         for did in target_dids:
             row = dev_rows.get(did)
             if row is None and not (family_net_key or family_app_key):
                 continue
-            rec: dict[str, Any] = {}
-            net_key = _first_non_empty(row, "net_key", "primary_netkey", "netkey") if row else None
-            net_key = net_key or family_net_key
-            app_key = _first_non_empty(row, "app_key", "ctl_appkey", "appkey") if row else None
-            app_key = app_key or family_app_key
-            iv_index = _mesh_int(row.get("iv_index")) if row else None
-            if iv_index is None:
-                iv_index = family_iv_index
-            if net_key:
-                rec["net_key"] = net_key
-                nid = _mesh_network_id(net_key)
-                if nid:
-                    rec["network_id"] = nid
-            if app_key:
-                rec["app_key"] = app_key
-            if iv_index is not None:
-                rec["iv_index"] = iv_index
-            if row is not None:
-                dev_key = _first_non_empty(row, "dev_key", "device_key")
-                if dev_key:
-                    rec["dev_key"] = dev_key
-                from unihome.ble.mibeacon import is_placeholder_bindkey as _is_ph_bk
-
-                bk = _first_non_empty(row, "beaconkey")
-                if bk and not _is_ph_bk(bk):
-                    rec["beaconkey"] = bk
-                raw_addr = _first_non_empty(
-                    row,
-                    "pri_address",
-                    "unicast_address",
-                    "uni_address",
-                    "unicast_addr",
-                    "mesh_addr",
-                    "address",
-                    "addr",
-                )
-                addr_val = _mesh_unicast_addr(raw_addr)
-                if addr_val is not None:
-                    rec["unicast_addr"] = addr_val
-                    rec["pri_address"] = addr_val
-                if row.get("mesh_addr") not in (None, ""):
-                    rec["mesh_addr"] = row["mesh_addr"]
-                pdid = _mesh_int(row.get("pdid"))
-                if pdid is not None and pdid > 0:
-                    rec["pdid"] = pdid
-                    ele_num = _mesh_int(_first_non_empty(row, "ele_num", "element_num")) or ele_by_pdid.get(pdid)
-                    if ele_num is not None and ele_num > 0:
-                        rec["ele_num"] = ele_num
-                else:
-                    ele_num = _mesh_int(_first_non_empty(row, "ele_num", "element_num"))
-                    if ele_num is not None and ele_num > 0:
-                        rec["ele_num"] = ele_num
-                mac = _first_non_empty(row, "mac")
-                if mac:
-                    rec["mac"] = str(mac)
+            rec = _build_mesh_record(
+                row,
+                default_net_key=family_net_key,
+                default_app_key=family_app_key,
+                default_iv_index=family_iv_index,
+                ele_by_pdid=ele_by_pdid,
+                is_placeholder_bk=_is_ph_bk,
+                coerce_ints=True,
+            )
             if rec:
                 parsed[did] = rec
         return parsed
@@ -1716,48 +1663,98 @@ def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
         did = str(row.get("did") or row.get("dev_id") or "").strip()
         if not did:
             continue
-        rec: dict[str, Any] = {}
-        net_key = _first_non_empty(row, "net_key", "primary_netkey", "netkey") or top_net_key
-        if net_key not in (None, ""):
-            rec["net_key"] = net_key
-            nid = _mesh_network_id(net_key)
-            if nid:
-                rec["network_id"] = nid
-        app_key = _first_non_empty(row, "app_key", "ctl_appkey", "appkey") or top_app_key
-        if app_key not in (None, ""):
-            rec["app_key"] = app_key
-        dev_key = _first_non_empty(row, "dev_key", "device_key")
-        if dev_key not in (None, ""):
-            rec["dev_key"] = dev_key
-        beaconkey = row.get("beaconkey")
-        if beaconkey not in (None, "") and not _is_ph_bk(str(beaconkey)):
-            rec["beaconkey"] = beaconkey
-        iv_index = row.get("iv_index")
-        if iv_index in (None, ""):
-            iv_index = top_iv_index
-        if iv_index not in (None, ""):
-            rec["iv_index"] = iv_index
-        raw_addr = _first_non_empty(
+        rec = _build_mesh_record(
             row,
-            "unicast_addr",
-            "pri_address",
-            "unicast_address",
-            "uni_address",
-            "address",
-            "addr",
+            default_net_key=top_net_key,
+            default_app_key=top_app_key,
+            default_iv_index=top_iv_index,
+            is_placeholder_bk=_is_ph_bk,
+            coerce_ints=False,
         )
-        if raw_addr not in (None, ""):
-            addr_val = _mesh_unicast_addr(raw_addr)
-            rec["unicast_addr"] = addr_val
-            rec["pri_address"] = addr_val
-        if row.get("mesh_addr") not in (None, ""):
-            rec["mesh_addr"] = row["mesh_addr"]
-        for fld in ("pdid", "mac", "ele_num"):
-            if row.get(fld) not in (None, ""):
-                rec[fld] = row[fld]
         if rec:
             parsed[did] = rec
     return parsed
+
+
+def _clean_split_names(raw: Any, *, str_keys: bool) -> dict[Any, str]:
+    if not isinstance(raw, Mapping) or not raw:
+        return {}
+    return {
+        (str(int(k)) if str_keys else int(k)): v.strip()
+        for k, v in raw.items()
+        if isinstance(k, (int, str)) and str(k).isdigit() and isinstance(v, str) and v.strip()
+    }
+
+
+def _build_mesh_record(
+    row: Mapping[str, Any] | None,
+    *,
+    default_net_key: Any,
+    default_app_key: Any,
+    default_iv_index: Any,
+    is_placeholder_bk: Callable[[str], bool],
+    ele_by_pdid: Mapping[int, int] | None = None,
+    coerce_ints: bool = True,
+) -> dict[str, Any]:
+    rec: dict[str, Any] = {}
+    net_key = (_first_non_empty(row, "net_key", "primary_netkey", "netkey") if row else None) or default_net_key
+    app_key = (_first_non_empty(row, "app_key", "ctl_appkey", "appkey") if row else None) or default_app_key
+    if coerce_ints:
+        iv_index = _mesh_int(row.get("iv_index")) if row else None
+        if iv_index is None:
+            iv_index = default_iv_index
+    else:
+        iv_index = row.get("iv_index") if row is not None else None
+        if iv_index in (None, ""):
+            iv_index = default_iv_index
+    if net_key not in (None, ""):
+        rec["net_key"] = net_key
+        nid = _mesh_network_id(net_key)
+        if nid:
+            rec["network_id"] = nid
+    if app_key not in (None, ""):
+        rec["app_key"] = app_key
+    if iv_index not in (None, ""):
+        rec["iv_index"] = iv_index
+    if row is None:
+        return rec
+    dev_key = _first_non_empty(row, "dev_key", "device_key")
+    if dev_key not in (None, ""):
+        rec["dev_key"] = dev_key
+    bk = _first_non_empty(row, "beaconkey") if coerce_ints else row.get("beaconkey")
+    if bk not in (None, "") and not is_placeholder_bk(str(bk)):
+        rec["beaconkey"] = bk
+    addr_keys = (
+        ("pri_address", "unicast_address", "uni_address", "unicast_addr", "mesh_addr", "address", "addr")
+        if coerce_ints
+        else ("unicast_addr", "pri_address", "unicast_address", "uni_address", "address", "addr")
+    )
+    raw_addr = _first_non_empty(row, *addr_keys)
+    if raw_addr not in (None, ""):
+        addr_val = _mesh_unicast_addr(raw_addr)
+        if addr_val is not None or not coerce_ints:
+            rec["unicast_addr"] = addr_val
+            rec["pri_address"] = addr_val
+    if row.get("mesh_addr") not in (None, ""):
+        rec["mesh_addr"] = row["mesh_addr"]
+    if coerce_ints:
+        pdid = _mesh_int(row.get("pdid"))
+        raw_ele = _mesh_int(_first_non_empty(row, "ele_num", "element_num"))
+        if pdid is not None and pdid > 0:
+            rec["pdid"] = pdid
+            ele_num = raw_ele or (ele_by_pdid.get(pdid) if ele_by_pdid else None)
+        else:
+            ele_num = raw_ele
+        if ele_num is not None and ele_num > 0:
+            rec["ele_num"] = ele_num
+        mac = _first_non_empty(row, "mac")
+        if mac:
+            rec["mac"] = str(mac)
+    else:
+        for fld in ("pdid", "mac", "ele_num"):
+            if row.get(fld) not in (None, ""):
+                rec[fld] = row[fld]
+    return rec
 
 
 def mask_user(user_id: Any) -> str:

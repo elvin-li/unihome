@@ -104,9 +104,13 @@ def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> Non
         connection.send_error(msg["id"], "invalid_format", "path must be a path name or null")
         return
     if path:
-        names = {p["name"] for p in rt.device_payload(did)["paths"]}
-        if path not in names:
+        paths = rt.device_payload(did)["paths"]
+        matched = next((p for p in paths if p.get("name") == path), None)
+        if matched is None:
             connection.send_error(msg["id"], "invalid_path", "this path cannot reach the device")
+            return
+        if matched.get("routable") is False:
+            connection.send_error(msg["id"], "invalid_path", "this fallback path is managed by Home Assistant")
             return
     if not rt.can_pin():
         connection.send_error(msg["id"], "not_supported", "this UniHome core cannot pin paths yet")

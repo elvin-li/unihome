@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 from unihome.net.engine import finish_cleanup
 from unihome.net.jsonwire import loads, loads_object
 
-from .ad import Advertisement, parse_ad_structures
+from .ad import Advertisement, has_relevant_ble_ad, parse_ad_structures
 from .bthome import BTHOME_UUID128_TO_16
 from .mibeacon import FE95_UUID128, is_mac, normalize_mac
 
@@ -209,6 +209,8 @@ def has_bleak() -> bool:
 class BleakSource:
     """Passive scanner. ``scanner_factory`` lets tests inject a fake instead of ``bleak``."""
 
+    __slots__ = ("_factory", "_scanner", "adapter", "running")
+
     def __init__(self, adapter: BleAdapter, *, scanner_factory: Callable[..., Any] | None = None) -> None:
         self.adapter = adapter
         self._factory = scanner_factory
@@ -290,6 +292,8 @@ class BleakSource:
 class HaBluetoothSource:
     """Subscribe passive BLE advertisements from Home Assistant's Bluetooth stack."""
 
+    __slots__ = ("_last_fp", "_unsub", "adapter", "hass")
+
     def __init__(self, adapter: BleAdapter, hass: Any) -> None:
         self.adapter = adapter
         self.hass = hass
@@ -318,31 +322,40 @@ class HaBluetoothSource:
     def _on_service_info(self, service_info: Any, _change: Any = None) -> None:
         try:
             svc = getattr(service_info, "service_data", None) or {}
-            mac = str(getattr(service_info, "address", "") or "")
-            norm_mac = mac.upper() if is_mac(mac) else ""
             sdata: dict[int, bytes] = {}
             for k, v in svc.items():
                 u16 = _service_uuid16(k)
                 if u16 is not None:
                     sdata[u16] = bytes(v)
-            mesh_msgs: list[bytes] = list(getattr(service_info, "mesh_messages", ()) or ())
-            mesh_bcns: list[bytes] = list(getattr(service_info, "mesh_beacons", ()) or ())
-            svc_uuids = getattr(service_info, "service_uuids", None) or ()
-            has_relevant_uuid = any(_service_uuid16(u) is not None for u in svc_uuids)
+            raw_msgs = getattr(service_info, "mesh_messages", None)
+            raw_bcns = getattr(service_info, "mesh_beacons", None)
+            svc_uuids = getattr(service_info, "service_uuids", None)
+            has_relevant_uuid = bool(svc_uuids) and any(_service_uuid16(u) is not None for u in svc_uuids)
             raw = getattr(service_info, "raw", None)
             if raw is None:
                 raw = getattr(getattr(service_info, "advertisement", None), "raw", None)
-            has_raw = isinstance(raw, (bytes, bytearray, memoryview)) and bool(raw)
-            tracked = self._is_tracked_mac(norm_mac)
-            if not sdata and not mesh_msgs and not mesh_bcns and not has_relevant_uuid and not tracked and not has_raw:
-                return
+            raw_relevant = (
+                isinstance(raw, (bytes, bytearray, memoryview))
+                and bool(raw)
+                and has_relevant_ble_ad(raw)
+            )
+            if not sdata and not raw_msgs and not raw_bcns and not has_relevant_uuid and not raw_relevant:
+                mac = str(getattr(service_info, "address", "") or "")
+                norm_mac = mac.upper() if is_mac(mac) else ""
+                if not self._is_tracked_mac(norm_mac):
+                    return
+            else:
+                mac = str(getattr(service_info, "address", "") or "")
+                norm_mac = mac.upper() if is_mac(mac) else ""
 
+            mesh_msgs: list[bytes] = list(raw_msgs) if raw_msgs else []
+            mesh_bcns: list[bytes] = list(raw_bcns) if raw_bcns else []
             rssi = getattr(service_info, "rssi", -75)
             rssi_val = rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else -75
             name = str(getattr(service_info, "name", "") or "")
             source_node = str(getattr(service_info, "source", "") or "")
             rx_mono = time.monotonic()
-            if has_raw:
+            if raw_relevant:
                 parsed = parse_ad_structures(
                     norm_mac, rssi_val, bytes(raw), source_node=source_node, rx_mono=rx_mono
                 )
@@ -355,7 +368,7 @@ class HaBluetoothSource:
                     mesh_bcns = parsed.mesh_beacons
                 if not name:
                     name = parsed.name
-                if not sdata and not mesh_msgs and not mesh_bcns and not has_relevant_uuid and not tracked:
+                if not sdata and not mesh_msgs and not mesh_bcns and not has_relevant_uuid and not self._is_tracked_mac(norm_mac):
                     return
 
             fp = (tuple(sorted(sdata.items())), tuple(mesh_msgs), tuple(mesh_bcns))

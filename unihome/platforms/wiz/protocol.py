@@ -9,7 +9,11 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from unihome.platforms._lan_common import build_discovery_targets, norm_mac_compact
+from unihome.platforms._lan_common import (
+    SimpleDatagramProtocol,
+    build_discovery_targets,
+    norm_mac_compact,
+)
 
 DEFAULT_PORT = 38899
 
@@ -38,12 +42,7 @@ class WizDiscoveryInfo:
     system_config: dict[str, Any] = field(default_factory=dict)
 
 
-class _DiscoveryProtocol(asyncio.DatagramProtocol):
-    def __init__(self) -> None:
-        self.replies: list[tuple[bytes, tuple[str, int]]] = []
-
-    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        self.replies.append((data, addr))
+_DiscoveryProtocol = SimpleDatagramProtocol
 
 
 def _opt_int(value: Any) -> int | None:

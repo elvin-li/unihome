@@ -10,7 +10,12 @@ import ssl
 from typing import Any
 from urllib.parse import urlencode
 
-from unihome.platforms._lan_common import build_discovery_targets, norm_mac_compact
+from unihome.platforms._lan_common import (
+    SimpleDatagramProtocol,
+    build_discovery_targets,
+    cached_insecure_ssl_context,
+    norm_mac_compact,
+)
 
 from . import converter as C
 from . import protocol as P
@@ -48,16 +53,7 @@ class DaikinDiscoveryInfo:
     raw: dict[str, str] = field(default_factory=dict)
 
 
-class _DiscoveryProtocol(asyncio.DatagramProtocol):
-    def __init__(self) -> None:
-        self.transport: asyncio.DatagramTransport | None = None
-        self.replies: list[tuple[bytes, tuple[str, int]]] = []
-
-    def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self.transport = transport  # type: ignore[assignment]
-
-    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        self.replies.append((data, addr))
+_DiscoveryProtocol = SimpleDatagramProtocol
 
 
 async def async_discover_daikin(
@@ -127,15 +123,19 @@ async def async_discover_daikin(
     return list(found.values())
 
 
-def _default_ssl_context() -> ssl.SSLContext:
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
-
-
 class DaikinLanClient:
     """Async HTTP/1.1 client for Daikin BRP069, BRP072, BRP072C, and SkyFi/Airbase adapters."""
+
+    __slots__ = (
+        "_open_connection",
+        "_registered",
+        "_ssl_context",
+        "_variant",
+        "basic_info",
+        "cfg",
+        "last_control_state",
+        "last_sensor_state",
+    )
 
     def __init__(
         self,
@@ -172,7 +172,7 @@ class DaikinLanClient:
     async def _raw_get(self, path: str) -> tuple[int, dict[str, str], bytes]:
         connect_kwargs: dict[str, Any] = {}
         if self.use_ssl:
-            connect_kwargs["ssl"] = self._ssl_context or _default_ssl_context()
+            connect_kwargs["ssl"] = self._ssl_context or cached_insecure_ssl_context()
         reader, writer = await asyncio.wait_for(
             self._open_connection(self.cfg.host, self.cfg.port, **connect_kwargs),
             timeout=self.cfg.timeout,

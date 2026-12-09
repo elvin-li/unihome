@@ -159,6 +159,38 @@ class _PendingWaiter:
 class TuyaLanClient:
     """Async Tuya TCP 6668 client supporting v3.1/v3.3/v3.4/v3.5, push, and heartbeat."""
 
+    __slots__ = (
+        "_backoff",
+        "_clock",
+        "_cmd_lock",
+        "_connect_lock",
+        "_hb_task",
+        "_last_rx_at",
+        "_local_key",
+        "_nonce_factory",
+        "_on_dps",
+        "_on_rtt",
+        "_on_state",
+        "_open_connection",
+        "_read_task",
+        "_reader",
+        "_ready_event",
+        "_rx_buf",
+        "_seqno",
+        "_stopped",
+        "_supervisor_task",
+        "_waiters",
+        "_writer",
+        "cfg",
+        "connected",
+        "frames_rx",
+        "last_dps",
+        "last_rtt_ms",
+        "session_key",
+        "sessions",
+        "version",
+    )
+
     def __init__(
         self,
         cfg: TuyaDeviceConfig,

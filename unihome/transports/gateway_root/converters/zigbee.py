@@ -301,6 +301,20 @@ def lumi_miot_prop_map(model: str | None) -> dict[tuple[int, int], tuple[str, st
     return out
 
 
+@lru_cache(maxsize=256)
+def lumi_miot_reverse_map(model: str | None) -> dict[tuple[int, int], tuple[tuple[int, int, str], ...]]:
+    """Map synthetic lumi ``(siid, piid)`` -> tuple of ``(miot_siid, miot_piid, codec_mode)``."""
+    raw = lumi_miot_prop_map(model)
+    if not raw:
+        return {}
+    out: dict[tuple[int, int], list[tuple[int, int, str]]] = {}
+    for (m_siid, m_piid), (res_name, mode) in raw.items():
+        lk = _catalog.lumi_key(res_name)
+        if lk is not None:
+            out.setdefault(lk, []).append((m_siid, m_piid, mode))
+    return {k: tuple(v) for k, v in out.items()}
+
+
 def _encode_u8_power_on(val: Any) -> int:
     if isinstance(val, str):
         return 1 if val.strip().lower() in ("1", "previous", "default", "on") else 0

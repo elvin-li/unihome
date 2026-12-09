@@ -186,7 +186,6 @@ class Hub:
         self.overrides = overrides
         self.validate = validate
         self._devices: dict[str, DeviceRecord] = {}
-        self._device_infos: dict[str, DeviceInfo] = {}
         self._devices_view: Mapping[str, DeviceInfo] | None = None
         self._children_idx: dict[str, list[DeviceInfo]] | None = None
         self._state: dict[PropKey, PropValue] = {}
@@ -264,9 +263,7 @@ class Hub:
     def devices(self) -> Mapping[str, DeviceInfo]:
         view = self._devices_view
         if view is None:
-            if len(self._device_infos) != len(self._devices):
-                self._device_infos = {did: r.info for did, r in self._devices.items()}
-            view = self._devices_view = MappingProxyType(dict(self._device_infos))
+            view = self._devices_view = MappingProxyType({did: r.info for did, r in self._devices.items()})
         return view
 
     def device(self, did: str) -> DeviceInfo | None:
@@ -310,7 +307,6 @@ class Hub:
             info = DeviceInfo(did=did, model=model)
             rec = DeviceRecord(info=info, last_seen=now)
             self._devices[did] = rec
-            self._device_infos[did] = info
             self._devices_view = None
             self._children_idx = None
             if source is not None:

@@ -79,6 +79,9 @@ def clear_market_index_cache() -> None:
         _market_search_rows.cache_clear()
 
 
+clear_market_cache = clear_market_index_cache
+
+
 @lru_cache(maxsize=1)
 def _market_search_rows() -> tuple[tuple[str, str, str, str, str, str], ...]:
     """Precompute lowercase search fields ``(model, m_low, urn, cat, hay_base, pname)``."""

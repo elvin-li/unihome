@@ -25,10 +25,18 @@ def _iter_pairs(items: Any) -> Iterable[tuple[Any, Any]]:
             yield item[0], item[1]
 
 
-def _entity_entry_to_summary(hass: Any, ent: Any) -> dict[str, Any]:
+def _entity_entry_to_summary(
+    hass: Any,
+    ent: Any,
+    *,
+    states_by_eid: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     eid = ent.entity_id
-    states = getattr(hass, "states", None)
-    state_obj = states.get(eid) if states is not None else None
+    if states_by_eid is not None:
+        state_obj = states_by_eid.get(eid)
+    else:
+        states = getattr(hass, "states", None)
+        state_obj = states.get(eid) if states is not None else None
     if state_obj is not None:
         attrs = getattr(state_obj, "attributes", None) or _EMPTY_DICT
         sf = attrs.get("supported_features")
@@ -350,16 +358,40 @@ def _collect_ha_ecosystem_data(
     ents_by_dev: dict[str, list[dict[str, Any]]] = {}
     seen_cam_eids: set[str] = set(disabled_cam_eids)
 
+    states_mgr = getattr(hass, "states", None)
+    async_all = getattr(states_mgr, "async_all", None) if states_mgr is not None else None
+    states_by_eid: dict[str, Any] | None = None
+    cam_state_objs: list[Any] = []
+    if callable(async_all):
+        states_by_eid = {}
+        try:
+            all_states = async_all()
+        except Exception:
+            all_states = ()
+        for state_obj in all_states or ():
+            s_eid = str(getattr(state_obj, "entity_id", "") or "")
+            if not s_eid:
+                continue
+            states_by_eid[s_eid] = state_obj
+            if s_eid.startswith("camera."):
+                cam_state_objs.append(state_obj)
+
     def _get_dev_ents(dev_id: str) -> list[dict[str, Any]]:
         cached = ents_by_dev.get(dev_id)
         if cached is not None:
             return cached
         if has_er_index:
-            out_ents = [_entity_entry_to_summary(hass, ent) for ent in er_ents_by_dev.get(dev_id, ())]
+            out_ents = [
+                _entity_entry_to_summary(hass, ent, states_by_eid=states_by_eid)
+                for ent in er_ents_by_dev.get(dev_id, ())
+            ]
         else:
             out_ents = _entity_summary(hass, dev_id)
             if not out_ents and dev_id in er_cams_by_dev:
-                out_ents = [_entity_entry_to_summary(hass, ent) for ent in er_cams_by_dev[dev_id]]
+                out_ents = [
+                    _entity_entry_to_summary(hass, ent, states_by_eid=states_by_eid)
+                    for ent in er_cams_by_dev[dev_id]
+                ]
         ents_by_dev[dev_id] = out_ents
         return out_ents
 
@@ -441,37 +473,30 @@ def _collect_ha_ecosystem_data(
         if eid in seen_cam_eids:
             continue
         seen_cam_eids.add(eid)
-        row = _entity_entry_to_summary(hass, ent)
+        row = _entity_entry_to_summary(hass, ent, states_by_eid=states_by_eid)
         dom = str(getattr(ent, "platform", "") or entry_domain.get(str(getattr(ent, "config_entry_id", "") or ""), "") or "camera")
         brand = _CAMERA_BRANDS.get(dom) or _DOMAIN_LABELS.get(dom) or dom.replace("_", " ").title()
         groups["cameras"].append(_deviceless_cam_record(eid, row, dom, brand))
 
     # Fallback: camera.* entities present in hass.states but missing from entity_registry
-    states_mgr = getattr(hass, "states", None)
-    async_all = getattr(states_mgr, "async_all", None) if states_mgr is not None else None
-    if callable(async_all):
-        try:
-            state_objs = async_all("camera")
-        except TypeError:
-            state_objs = async_all()
-        for state_obj in state_objs or ():
-            eid = str(getattr(state_obj, "entity_id", "") or "")
-            if not eid.startswith("camera.") or eid in seen_cam_eids:
-                continue
-            seen_cam_eids.add(eid)
-            attrs = getattr(state_obj, "attributes", None) or {}
-            sf = int(attrs.get("supported_features") or 0)
-            nm = str(attrs.get("friendly_name") or getattr(state_obj, "name", None) or eid)
-            st = str(getattr(state_obj, "state", None) or "unavailable")
-            row = {
-                "entity_id": eid,
-                "name": nm,
-                "domain": "camera",
-                "state": st,
-                "unit": "",
-                "supported_features": sf,
-            }
-            groups["cameras"].append(_deviceless_cam_record(eid, row, "camera", "Camera"))
+    for state_obj in cam_state_objs:
+        eid = str(getattr(state_obj, "entity_id", "") or "")
+        if not eid.startswith("camera.") or eid in seen_cam_eids:
+            continue
+        seen_cam_eids.add(eid)
+        attrs = getattr(state_obj, "attributes", None) or {}
+        sf = int(attrs.get("supported_features") or 0)
+        nm = str(attrs.get("friendly_name") or getattr(state_obj, "name", None) or eid)
+        st = str(getattr(state_obj, "state", None) or "unavailable")
+        row = {
+            "entity_id": eid,
+            "name": nm,
+            "domain": "camera",
+            "state": st,
+            "unit": "",
+            "supported_features": sf,
+        }
+        groups["cameras"].append(_deviceless_cam_record(eid, row, "camera", "Camera"))
 
     for rows in groups.values():
         rows.sort(key=lambda r: (str(r.get("name") or "").lower(), str(r.get("id") or "")))

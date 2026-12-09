@@ -1,7 +1,12 @@
 """CENTRAL_MIPS transport: Xiaomi central hub LAN TLS MQTT (zero config) + SSH fast-link."""
-from .certs import CertBundle, CertProvider, CertSlot, CertsUnavailable, StaticCertProvider
-from .ssh_bridge import CentralSshBridge, CentralSshConfig, CentralSshError, CentralSshProbe, probe_central_ssh
-from .transport import CentralMipsConfig, CentralMipsTransport
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .certs import CertBundle, CertProvider, CertSlot, CertsUnavailable, StaticCertProvider
+    from .ssh_bridge import CentralSshBridge, CentralSshConfig, CentralSshError, CentralSshProbe, probe_central_ssh
+    from .transport import CentralMipsConfig, CentralMipsTransport
 
 
 class _SyncCertAdapter:
@@ -11,6 +16,8 @@ class _SyncCertAdapter:
         self._p = provider
 
     async def get_certs(self) -> CertBundle:
+        from .certs import CertsUnavailable
+
         bundle = self._p.central_cert() if self._p is not None else None
         if bundle is None:
             raise CertsUnavailable("no central-hub client certificate yet")
@@ -30,6 +37,9 @@ def create_transport(kind, bus, options=None, providers=None):
     ``providers.cert`` (async ``get_certs()`` or sync ``central_cert()``); without one an empty
     :class:`CertSlot` is used and the transport waits for a login."""
     from unihome.core.types import TransportKind
+
+    from .certs import CertSlot
+    from .transport import CentralMipsConfig, CentralMipsTransport
 
     if TransportKind(kind) is not TransportKind.CENTRAL_MIPS:
         raise ValueError(f"central_mips cannot build {kind}")
@@ -72,3 +82,38 @@ __all__ = [
     "create_transport",
     "probe_central_ssh",
 ]
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "CertBundle": (".certs", "CertBundle"),
+    "CertProvider": (".certs", "CertProvider"),
+    "CertSlot": (".certs", "CertSlot"),
+    "CertsUnavailable": (".certs", "CertsUnavailable"),
+    "StaticCertProvider": (".certs", "StaticCertProvider"),
+    "CentralSshBridge": (".ssh_bridge", "CentralSshBridge"),
+    "CentralSshConfig": (".ssh_bridge", "CentralSshConfig"),
+    "CentralSshError": (".ssh_bridge", "CentralSshError"),
+    "CentralSshProbe": (".ssh_bridge", "CentralSshProbe"),
+    "probe_central_ssh": (".ssh_bridge", "probe_central_ssh"),
+    "CentralMipsConfig": (".transport", "CentralMipsConfig"),
+    "CentralMipsTransport": (".transport", "CentralMipsTransport"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    if mod_name == ".certs":
+        from . import certs as mod
+    elif mod_name == ".ssh_bridge":
+        from . import ssh_bridge as mod
+    else:
+        from . import transport as mod
+    val = getattr(mod, attr_name)
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

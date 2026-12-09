@@ -296,6 +296,8 @@ def _coerce_bool(value: Any) -> bool:
 class TpLinkConverter:
     """:class:`unihome.platforms.base.Converter` for TP-Link Smart Plugs and Bulbs."""
 
+    __slots__ = ()
+
     name = "tplink"
 
     def decode(

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -159,6 +160,7 @@ class MqttBridge:
         self.clock: Callable[[], float] = time.monotonic
         self.connected = False
         self.on_state: Callable[[bool], None] | None = None  # transport health hook
+        self.on_error: Callable[[BaseException], None] | None = None
         self._stopping = False
         self._reconnect_task: asyncio.Task | None = None
         self._disconnect_grace: asyncio.TimerHandle | None = None
@@ -174,6 +176,7 @@ class MqttBridge:
         self.pending_miio_targets: dict[int, list[tuple[str, int, int]]] = {}
         self.mesh_group_members: dict[str, list[str]] = {}
         self._write_ack_cbs: list[Callable[[str, int, int, int], None]] = []
+        self._prop_cbs: list[Callable[[PropValue], None]] = []
         self.reconnects = 0
         self.instance_id = f"{self.config.host}:{self.config.port}"
         self._origin: Any = self
@@ -189,13 +192,25 @@ class MqttBridge:
 
         return _unsub
 
+    def on_prop(self, cb: Callable[[PropValue], None]) -> Callable[[], None]:
+        """Register a listener for ``PropValue`` updates decoded by this bridge."""
+        self._prop_cbs.append(cb)
+
+        def _unsub() -> None:
+            with contextlib.suppress(ValueError):
+                self._prop_cbs.remove(cb)
+
+        return _unsub
+
     def add_devices(self, devices: Iterable[DeviceInfo], *, gateway_did: str | None = None) -> int:
         """Seed or refresh gateway subdevices after cloud sync without clobbering live state."""
         if gateway_did and not self.config.gateway_did:
             self.config.gateway_did = gateway_did
         added = 0
         changed = False
+        batch: list[DeviceInfo] = []
         for d in devices:
+            batch.append(d)
             if not d.did or d.did in self._excluded:
                 continue
             cur = self.devices.get(d.did)
@@ -205,10 +220,34 @@ class MqttBridge:
                 self.devices[d.did] = d
                 added += 1
                 changed = True
-            elif not cur.model and d.model:
-                self.devices[d.did] = d
-                changed = True
-        self._index_group_members(devices)
+            else:
+                if not cur.model and d.model:
+                    cur.model = d.model
+                    changed = True
+                if not cur.urn and d.urn:
+                    cur.urn = d.urn
+                    changed = True
+                if not cur.name and d.name:
+                    cur.name = d.name
+                    changed = True
+                if not cur.mac and d.mac:
+                    cur.mac = d.mac
+                    changed = True
+                if not cur.protocol and d.protocol:
+                    cur.protocol = d.protocol
+                    changed = True
+                if not cur.parent_did and d.parent_did:
+                    cur.parent_did = d.parent_did
+                    changed = True
+                if cur.online is None and d.online is not None:
+                    cur.online = d.online
+                    changed = True
+                if d.extra:
+                    for ek, ev in d.extra.items():
+                        if ev is not None and ek not in cur.extra:
+                            cur.extra[ek] = ev
+                            changed = True
+        self._index_group_members(batch)
         if changed:
             self._gw_did_dirty = True
             if self.connected:
@@ -309,7 +348,9 @@ class MqttBridge:
             hook(self._on_lost)
         try:
             await self._open()
-        except Exception:
+        except Exception as exc:
+            if self.on_error is not None:
+                self.on_error(exc)
             # the gateway is down at boot: keep trying in the background (the caller still
             # sees this first failure), else it stays down until the entry is reloaded
             if not self._stopping and (self._reconnect_task is None or self._reconnect_task.done()):
@@ -368,8 +409,20 @@ class MqttBridge:
             self.on_state(value)
 
     # -- lost connection -> offline + backoff reconnect --------------------
-    def _mark_all_offline(self) -> None:
+    @staticmethod
+    def _is_mesh_dev(dev: DeviceInfo) -> bool:
+        did = dev.did
+        if did.startswith("group."):
+            return False
+        proto = (dev.protocol or "").strip().lower()
+        if proto in ("mesh", "ble_mesh") or is_mesh_urn((dev.urn or "").strip().lower()):
+            return True
+        return _cat_conv.model_kind(dev.model) == "mesh"
+
+    def _mark_all_offline(self, dids: set[str] | None = None) -> None:
         for dev in self.devices.values():
+            if dids is not None and dev.did not in dids:
+                continue
             if dev.online is not False:
                 dev.online = False
                 self._emit_avail(dev.did, False)
@@ -380,7 +433,18 @@ class MqttBridge:
         _LOG.warning("gateway_root broker connection lost; reconnecting")
         self._set_connected(False)
         session_s = max(0.0, self.clock() - self._connected_at) if self._connected_at else 0.0
-        was_online = [d for d in self.devices.values() if d.online is not False]
+        gw_did = self._gateway_did()
+        owned_dids = {
+            d.did
+            for d in self.devices.values()
+            if not gw_did
+            or d.did == gw_did
+            or d.did.startswith("lumi.")
+            or d.parent_did in (None, "", "0", gw_did)
+            or d.did in self.heard
+        }
+        was_online = [d for d in self.devices.values() if d.did in owned_dids and d.online is not False]
+        self.heard.clear()
         if self._disconnect_grace is not None:
             self._disconnect_grace.cancel()
             self._disconnect_grace = None
@@ -390,11 +454,11 @@ class MqttBridge:
             def _expire() -> None:
                 self._disconnect_grace = None
                 if not self._stopping and not self.connected:
-                    self._mark_all_offline()
+                    self._mark_all_offline(owned_dids)
 
             self._disconnect_grace = loop.call_later(self.config.disconnect_grace, _expire)
         else:
-            self._mark_all_offline()
+            self._mark_all_offline(owned_dids)
         self.cache.clear()
         self.cache_ts.clear()
         if self._reconnect_task is None or self._reconnect_task.done():
@@ -426,6 +490,8 @@ class MqttBridge:
                 await self._open()
             except Exception as exc:
                 fails += 1
+                if self.on_error is not None:
+                    self.on_error(exc)
                 if not boot and (fails <= 3 or fails % 10 == 0):
                     _LOG.info("gateway_root reconnect failed (%d): %s", fails, type(exc).__name__)
                 else:
@@ -438,11 +504,20 @@ class MqttBridge:
                 if self.devices:
                     self._emit_devices()
                 return
+            gw_did = self._gateway_did()
             for did in restore:
                 dev = self.devices.get(did)
-                if dev is not None and dev.online is not True:
-                    dev.online = True
-                    self._emit_avail(did, True)
+                if dev is None or dev.online is True:
+                    continue
+                if not (
+                    not gw_did
+                    or did == gw_did
+                    or did.startswith("lumi.")
+                    or (not self._is_mesh_dev(dev) and dev.parent_did in (None, "", "0", gw_did))
+                ):
+                    continue
+                dev.online = True
+                self._emit_avail(did, True)
             if fails >= 3:
                 _LOG.info("gateway_root broker reconnected after %d failed attempts", fails)
             else:
@@ -615,12 +690,7 @@ class MqttBridge:
         is_miot_wleak = bool(dev is not None and dev.urn and m_low.startswith("lumi.sensor_wleak"))
         is_miot_smoke = bool(dev is not None and dev.urn and m_low.startswith("lumi.sensor_smoke"))
         cmd = raw.get("cmd") if isinstance(raw, dict) else None
-        rev_miot: dict[tuple[int, int], list[tuple[int, int, str]]] = {}
-        if dev is not None and dev.urn:
-            for (m_siid, m_piid), (res_name, mode) in zigbee_conv.lumi_miot_prop_map(model).items():
-                lk = _cat_conv.lumi_key(res_name)
-                if lk is not None:
-                    rev_miot.setdefault(lk, []).append((m_siid, m_piid, mode))
+        rev_miot = zigbee_conv.lumi_miot_reverse_map(model) if (dev is not None and dev.urn) else {}
         for pv in zigbee_conv.decode_report(decoded, res_map=self.config.res_map, model=model):
             if pv.key.did in self._excluded:
                 continue
@@ -631,7 +701,7 @@ class MqttBridge:
                 if tup == motion_lumi:
                     self._emit_prop(PropValue(PropKey(pv.key.did, 2, 1), bool(pv.value), source=pv.source))
                     if pv.value:
-                        self.bus.publish(EVENT, Event(did=pv.key.did, siid=2, eiid=1, source=pv.source))
+                        self._emit_event(Event(did=pv.key.did, siid=2, eiid=1, source=pv.source), channel="zigbee")
                 elif tup == illum_lumi:
                     self._emit_prop(PropValue(PropKey(pv.key.did, 2, 2), pv.value, source=pv.source))
                 elif tup == batt_lumi:
@@ -700,6 +770,8 @@ class MqttBridge:
                 self._recent_events.clear()
         self._recent_events[ekey] = (now, channel)
         self._touch(ev.did)
+        if ev.origin is None:
+            ev.origin = self.instance_id
         self.bus.publish(EVENT, ev)
         return True
 
@@ -837,6 +909,8 @@ class MqttBridge:
                     continue
                 if code == 0:
                     self._touch(did)
+                elif code in (CODE_MESH_OFFLINE, -704030013):
+                    self.heard.discard(did)
                 for cb in tuple(self._write_ack_cbs):
                     with contextlib.suppress(Exception):
                         cb(did, siid, piid, code)
@@ -910,6 +984,11 @@ class MqttBridge:
                         self.cache.pop(k, None)
                         self.cache_ts.pop(k, None)
         self._touch(pv.key.did)
+        if pv.origin is None:
+            pv.origin = self.instance_id
+        for cb in tuple(self._prop_cbs):
+            with contextlib.suppress(Exception):
+                cb(pv)
         self.bus.publish(PROP, pv)
 
     def _touch(self, did: str) -> None:
@@ -944,9 +1023,12 @@ class GatewayRootTransport(Transport):
         if bridge is not None:
             self.bridge = bridge
         else:
+            cid = self.config.client_id
+            if mqtt_client is None and cid == "unihome-gwroot":
+                cid = f"unihome-gwroot-{os.urandom(3).hex()}"
             client = mqtt_client or AsyncMqttClient(
                 self.config.host, self.config.port,
-                client_id=self.config.client_id,
+                client_id=cid,
                 username=self.config.username, password=self.config.password,
             )
             self.bridge = MqttBridge(bus, client, self.config)
@@ -957,6 +1039,8 @@ class GatewayRootTransport(Transport):
             instance_id=f"{self.config.host}:{self.config.port}",
         )
         self.bridge.on_state = self._on_bridge_state
+        self.bridge.on_error = self._on_bridge_error
+        self._peers: tuple[GatewayRootTransport, ...] = ()
         self._excluded: set[str] = set()
         self._miio_req_id = 1000
         self._last_op_rtt_ms: dict[str, float] = {}
@@ -1003,6 +1087,15 @@ class GatewayRootTransport(Transport):
             if isinstance(bg_tasks, set):
                 bg_tasks.add(task)
                 task.add_done_callback(bg_tasks.discard)
+
+    def _on_bridge_error(self, exc: BaseException) -> None:
+        record_error(self.health, exc, count=True, disconnect=True)
+        self.health.state = "connecting"
+        self._has_ping_rtt = False
+
+    def set_peers(self, peers: Iterable[GatewayRootTransport]) -> None:
+        """Register sibling ``GatewayRootTransport`` instances for multi-gateway Mesh failover."""
+        self._peers = tuple(p for p in peers if p is not self)
 
     def _on_bridge_state(self, connected: bool) -> None:
         if connected:
@@ -1069,21 +1162,30 @@ class GatewayRootTransport(Transport):
         """Return and clear the measured local RTT (ms) for ``did`` on this transport."""
         return self._last_op_rtt_ms.pop(did, None)
 
+    def _is_foreign_unheard_mesh(self, did: str) -> bool:
+        if did in self.bridge.heard or not self._is_mesh_subdevice(did):
+            return False
+        dev = self.bridge.devices.get(did)
+        gw_did = self.bridge._gateway_did()
+        if dev is None or not gw_did or did == gw_did:
+            return False
+        if dev.parent_did not in (None, "", "0", gw_did):
+            return True
+        return any(p.bridge.connected and did in p.bridge.heard for p in self._peers)
+
+    def is_standby_for(self, did: str) -> bool:
+        """True when *did* is a BLE Mesh subdevice currently backed by a sibling gateway."""
+        return self._is_foreign_unheard_mesh(did)
+
     def can_reach(self, did: str) -> bool:
         if not (self.bridge.connected and did not in self._excluded and did in self.bridge.devices):
             return False
         if self._is_mesh_group(did):
             return did in self.bridge.heard or bool(self.bridge.mesh_group_members_for(did))
-        dev = self.bridge.devices.get(did)
-        gw_did = self.config.gateway_did
-        if (
-            gw_did
-            and dev is not None
-            and did != gw_did
-            and dev.parent_did not in (None, "", "0", gw_did)
-            and self._is_mesh_subdevice(did)
-        ):
-            return did in self.bridge.heard
+        if self._is_foreign_unheard_mesh(did):
+            dev = self.bridge.devices.get(did)
+            gw_did = self.bridge._gateway_did()
+            return bool(self._peers) or bool(dev is not None and gw_did and dev.parent_did == gw_did)
         return True
 
     # -- control -----------------------------------------------------------
@@ -1111,7 +1213,7 @@ class GatewayRootTransport(Transport):
             if pv is None:
                 code = CODE_NO_VALUE if self._is_push_only_read(k.did) else -1
                 pv = PropValue(key=k, value=None, code=code, source=self.kind)
-                if code == CODE_NO_VALUE and k.did not in self._last_op_rtt_ms:
+                if code == CODE_NO_VALUE and k.did not in self._last_op_rtt_ms and not self.is_standby_for(k.did):
                     self._last_op_rtt_ms[k.did] = 0.2
             elif tup not in collected and k.did not in self._last_op_rtt_ms and self.bridge.fresh(tup):
                 self._last_op_rtt_ms[k.did] = 0.2
@@ -1347,16 +1449,14 @@ class GatewayRootTransport(Transport):
         )
 
     def _is_mesh_group(self, did: str) -> bool:
-        if did.startswith("group."):
+        if did.startswith("group.") or bool(self.bridge.mesh_group_members.get(did)):
             return True
         dev = self.bridge.devices.get(did)
         if dev is None:
-            return bool(self.bridge.mesh_group_members_for(did))
+            return False
         if (dev.protocol or "").strip().lower() == "mesh_group":
             return True
-        if _cat_conv.model_kind(dev.model) == "mesh_group":
-            return True
-        return bool(self.bridge.mesh_group_members_for(did))
+        return _cat_conv.model_kind(dev.model) == "mesh_group"
 
     def _is_gateway_miio(self, did: str) -> bool:
         if self._is_mesh_group(did):
@@ -1485,7 +1585,12 @@ class GatewayRootTransport(Transport):
                 else:
                     _arm_grace()
 
-        unsub_prop = self.bus.subscribe(PROP, _h)
+        def _bus_h(pv: PropValue) -> None:
+            if pv.origin in (None, self.bridge.instance_id):
+                _h(pv)
+
+        unsub_prop = self.bridge.on_prop(_h)
+        unsub_bus_prop = self.bus.subscribe(PROP, _bus_h)
         unsub_ack: Callable[[], None] | None = None
         if write_values is not None:
             def _ack_h(did: str, siid: int, piid: int, code: int) -> None:
@@ -1509,6 +1614,7 @@ class GatewayRootTransport(Transport):
                 grace_handle.cancel()
                 grace_handle = None
             unsub_prop()
+            unsub_bus_prop()
             if unsub_ack is not None:
                 unsub_ack()
 

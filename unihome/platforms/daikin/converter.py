@@ -417,6 +417,8 @@ def encode_prop_update(
 class DaikinConverter:
     """:class:`unihome.platforms.base.Converter` for Daikin LAN air conditioners."""
 
+    __slots__ = ()
+
     name = "daikin_lan"
 
     @staticmethod

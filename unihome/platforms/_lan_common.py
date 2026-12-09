@@ -5,11 +5,12 @@ import asyncio
 import contextlib
 import ipaddress
 import socket
+import ssl
 import struct
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
@@ -21,6 +22,23 @@ RO: list[str] = ["read", "notify"]
 
 CODE_TIMEOUT = -2
 CODE_NO_DATA = -4001
+
+MDNS_ADDR = "224.0.0.251"
+MDNS_PORT = 5353
+
+_INSECURE_SSL_CTX: ssl.SSLContext | None = None
+_T = TypeVar("_T")
+
+
+def cached_insecure_ssl_context() -> ssl.SSLContext:
+    """Return a module-cached client SSLContext with cert and hostname checks disabled."""
+    global _INSECURE_SSL_CTX
+    if _INSECURE_SSL_CTX is None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        _INSECURE_SSL_CTX = ctx
+    return _INSECURE_SSL_CTX
 
 
 def register_platform_spec(loader: Any, urn: str, spec_doc: Mapping[str, Any], model: str) -> None:
@@ -435,6 +453,122 @@ def build_discovery_targets(hosts: Iterable[str] = ()) -> list[str]:
             seen.add(bcast)
             targets.append(bcast)
     return targets
+
+
+class SimpleDatagramProtocol(asyncio.DatagramProtocol):
+    """Slotted DatagramProtocol forwarding packets to a callback or collecting replies."""
+
+    __slots__ = ("_on_datagram", "replies", "transport")
+
+    def __init__(
+        self,
+        on_datagram: Callable[[bytes, tuple[Any, ...]], None] | None = None,
+    ) -> None:
+        self._on_datagram = on_datagram
+        self.transport: asyncio.DatagramTransport | None = None
+        self.replies: list[tuple[bytes, tuple[Any, ...]]] = []
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def datagram_received(self, data: bytes, addr: tuple[Any, ...]) -> None:
+        if self._on_datagram is not None:
+            self._on_datagram(data, addr)
+        else:
+            self.replies.append((data, addr))
+
+
+def encode_dns_name(name: str) -> bytes:
+    """Encode a dotted DNS name into length-prefixed wire labels."""
+    parts = [p.encode("utf-8") for p in name.strip(".").split(".") if p]
+    return b"".join(bytes([len(p)]) + p for p in parts) + b"\x00"
+
+
+def build_mdns_ptr_query(service_type: str) -> bytes:
+    """Build a standard mDNS PTR query packet for *service_type*."""
+    return (
+        struct.pack("!HHHHHH", 0, 0, 1, 0, 0, 0)
+        + encode_dns_name(service_type)
+        + struct.pack("!HH", 12, 1)
+    )
+
+
+def decode_dns_name(pkt: bytes, offset: int) -> tuple[str, int]:
+    """Decode a DNS name (with compression pointer support) starting at *offset*."""
+    labels: list[str] = []
+    orig_next = -1
+    cur = offset
+    seen_jumps = 0
+    pkt_len = len(pkt)
+    while cur < pkt_len:
+        ln = pkt[cur]
+        if ln == 0:
+            cur += 1
+            break
+        if (ln & 0xC0) == 0xC0:
+            if cur + 1 >= pkt_len:
+                raise ValueError("truncated DNS pointer")
+            ptr = ((ln & 0x3F) << 8) | pkt[cur + 1]
+            if orig_next < 0:
+                orig_next = cur + 2
+            seen_jumps += 1
+            if seen_jumps > 20 or ptr >= pkt_len:
+                raise ValueError("DNS pointer loop")
+            cur = ptr
+            continue
+        cur += 1
+        if cur + ln > pkt_len:
+            raise ValueError("truncated DNS label")
+        labels.append(pkt[cur : cur + ln].decode("utf-8", errors="replace"))
+        cur += ln
+    return (f"{'.'.join(labels)}." if labels else ""), (orig_next if orig_next >= 0 else cur)
+
+
+async def mdns_browse_ptr(
+    service_type: str,
+    timeout: float = 1.5,
+    *,
+    parse_packet: Callable[[bytes, str], Iterable[_T]] | None = None,
+    key_fn: Callable[[_T], str] | None = None,
+    sort_key: Callable[[_T], Any] | None = None,
+    create_datagram_endpoint: Callable[..., Any] | None = None,
+) -> list[Any]:
+    """Send a browse-only UDP mDNS PTR query and collect replies for *timeout* seconds."""
+    loop = asyncio.get_running_loop()
+    endpoint_factory = create_datagram_endpoint or loop.create_datagram_endpoint
+    found: dict[str, _T] = {}
+    raw_replies: list[tuple[bytes, str]] = []
+
+    def _on_datagram(data: bytes, addr: tuple[Any, ...]) -> None:
+        sender = str(addr[0]) if addr else ""
+        if parse_packet is None:
+            raw_replies.append((data, sender))
+            return
+        for rec in parse_packet(data, sender):
+            key = key_fn(rec) if key_fn is not None else str(len(found))
+            found[key] = rec
+
+    transport = None
+    try:
+        transport, _ = await endpoint_factory(
+            lambda: SimpleDatagramProtocol(_on_datagram),
+            local_addr=("0.0.0.0", 0),
+            allow_broadcast=True,
+        )
+        pkt = build_mdns_ptr_query(service_type)
+        for tgt in (MDNS_ADDR, *ipv4_broadcast_addrs()):
+            with contextlib.suppress(OSError):
+                transport.sendto(pkt, (tgt, MDNS_PORT))
+        await asyncio.sleep(max(0.05, float(timeout)))
+    except OSError:
+        return []
+    finally:
+        if transport is not None:
+            transport.close()
+    if parse_packet is None:
+        return raw_replies
+    vals = list(found.values())
+    return sorted(vals, key=sort_key) if sort_key is not None else vals
 
 
 @dataclass(slots=True)

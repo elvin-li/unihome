@@ -120,6 +120,7 @@ def _extract_learned_code(res: Any) -> tuple[str, int] | None:
 class UniHomeRemote(UniHomeEntity, RemoteEntity):
     """Home Assistant ``remote`` entity backed by a miio IR hub (LAN first, cloud fallback)."""
 
+    __slots__ = ("_poll_interval", "_store")
     _attr_supported_features = RemoteEntityFeature.LEARN_COMMAND | RemoteEntityFeature.DELETE_COMMAND
     _unrecorded_attributes = frozenset({"stored_devices", "stored_commands"})
 

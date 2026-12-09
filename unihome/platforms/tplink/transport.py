@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import contextlib
 import time
 from typing import Any
 
@@ -52,6 +53,8 @@ class TpLinkTransport(BaseLanPlatformTransport):
             clock=clock,
         )
         self._converter = C.TpLinkConverter()
+        self._external_session = session
+        self._owned_session: aiohttp.ClientSession | None = None
         self._register_specs()
         for cfg in cfg_list:
             client = TpLinkLanClient(
@@ -78,7 +81,37 @@ class TpLinkTransport(BaseLanPlatformTransport):
 
     async def start(self) -> None:
         self._register_specs()
+        if self._external_session is None and self._owned_session is None:
+            klap_devs = [
+                dev for dev in self._devices.values() if dev.meta["client"].protocol == "klap"
+            ]
+            if klap_devs:
+                max_timeout = max(
+                    max(0.5, float(dev.meta["config"].timeout)) for dev in klap_devs
+                )
+                self._owned_session = aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=max_timeout)
+                )
+                for dev in klap_devs:
+                    client: TpLinkLanClient = dev.meta["client"]
+                    if client._session is None or client._session.closed:
+                        client._session = self._owned_session
+                        client._owns_session = False
         await super().start()
+
+    async def stop(self) -> None:
+        await super().stop()
+        for dev in self._devices.values():
+            client: TpLinkLanClient = dev.meta["client"]
+            with contextlib.suppress(Exception):
+                await client.close()
+            if self._owned_session is not None and client._session is self._owned_session:
+                client._session = None
+        if self._owned_session is not None:
+            sess = self._owned_session
+            self._owned_session = None
+            with contextlib.suppress(Exception):
+                await sess.close()
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: TpLinkLanClient = dev.meta["client"]

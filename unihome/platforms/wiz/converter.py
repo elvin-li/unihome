@@ -262,6 +262,8 @@ def encode_prop_update(prop: tuple[int, int], value: Any) -> dict[str, Any]:
 class WizConverter:
     """:class:`unihome.platforms.base.Converter` for WiZ Smart Lighting."""
 
+    __slots__ = ()
+
     name = "wiz_lan"
 
     def decode(

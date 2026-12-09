@@ -150,6 +150,8 @@ def encode_prop_command(prop: tuple[int, int], value: Any) -> tuple[str, tuple[A
 class YeelightConverter:
     """:class:`unihome.platforms.base.Converter` for Yeelight Wi-Fi lights."""
 
+    __slots__ = ()
+
     name = "yeelight_lan"
 
     def decode(

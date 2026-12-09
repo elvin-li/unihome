@@ -437,7 +437,7 @@ class EventGate:
         self.watch = watch
         self.clock = clock
         self._seen: collections.OrderedDict[tuple, float] = collections.OrderedDict()
-        self._recent: dict[tuple, tuple[str, float]] = {}
+        self._recent: collections.OrderedDict[tuple, tuple[str, float]] = collections.OrderedDict()
         self.dropped = collections.Counter()
 
     def admit(self, ev: Any) -> bool:
@@ -459,6 +459,7 @@ class EventGate:
             self.dropped["other_path"] += 1
             return False
         self._recent[sig] = (src, now)
+        self._recent.move_to_end(sig)
         self._seen[ident] = now
         self._trim(now)
         return True
@@ -467,9 +468,10 @@ class EventGate:
         while self._seen and (len(self._seen) > EVENT_KEEP
                               or now - next(iter(self._seen.values())) > EVENT_TTL_S):
             self._seen.popitem(last=False)
-        if len(self._recent) > EVENT_KEEP:
-            cut = now - CROSS_PATH_WINDOW_S
-            self._recent = {k: v for k, v in self._recent.items() if v[1] >= cut}
+        cut = now - CROSS_PATH_WINDOW_S
+        while self._recent and (len(self._recent) > EVENT_KEEP
+                                or next(iter(self._recent.values()))[1] < cut):
+            self._recent.popitem(last=False)
 
 
 # ---------------------------------------------------------------------- repair issues

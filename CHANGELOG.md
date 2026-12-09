@@ -5,6 +5,18 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.15] - 2026-12-09
+
+### Added
+- **Bosch / Home Connect Cloud Fallback & Extra Entity Merge (`custom_components/unihome/ecosystems/appliances.py`, `runtime.py`, `ws/panel.py`, `frontend/device-view.js`)**: Automatically merge matched external Home Assistant appliance paths (such as HA `home_connect` cloud) into native LAN devices (`paths` with `routable=False`, `fallbacks`, `route_badge`, `status.transports`), dedup overlapping controls semantically, append cloud-only entities (`extra_dry`, `hygiene_plus`, `intensiv_zone`, `start_in_relative`, `remote_start`, `remote_control`, `program_finish_time`), and prevent pinning HA-managed fallback paths in `ws_path_set`.
+
+### Fixed
+- **Dual Multimode Gateway (`gateway_root`) BLE Mesh Standby & Automatic Failover (`unihome/transports/gateway_root/`, `unihome/router/router.py`, `unihome/stack.py`, `custom_components/unihome/`)**: Link sibling rooted gateways via `set_peers()`, allow standby gateways to expose cross-parent BLE Mesh subdevices as lower-ranked `local_standby` backup paths for immediate local failover when the active gateway disconnects or returns `-30013` (`CODE_MESH_OFFLINE`), isolate `MqttBridge.on_prop` and `PropValue`/`Event.origin` across gateways, avoid fake `0.2 ms` standby RTT or reconnect hijacking, report `connecting` + error count/detail when `:1883` fails at boot or reconnect, persist `did`/`mac` during root/attach, and seed single-home BLE/Mesh devices resiliently across DHCP changes.
+- **Safety, Deduplication & Correctness Across Core & Platforms**: Prevent `ACT_PAUSE_PROGRAM` in `HomeConnectConverter` from falling back to ChildLock UID `524` when unmapped; exclude non-Xiaomi LAN DIDs in `CloudMqttTransport`; iterate `spec.iter_properties()` in `_format_map_from_spec`; finalize `build_entities_for_model()` output consistently; enforce bounds on `HaierUssSession` China key lookup and `HueBridgeClient` SSE buffers; and guard `_native_strong_ha_id()` against MAC-formatted strings.
+
+### Performance & Memory
+- **Macro Architecture Optimization (0.2 Final)**: Shared LAN SSL/mDNS/protocol helpers in `_lan_common.py`, persistent HTTP session reuse for Tapo/Shelly, deferred cold imports across platforms/transports/migrations/AI/ESPHome bridge, lazy locale tables in `spec_i18n.py`, optional router metric windows in `unihome/router/metrics.py`, idle cache eviction (`_bridged_ha_cache`, `product_names`, `customizes`), `__slots__` across hot runtime/client classes, 2× BLE proxy loopback elimination in `EspHomeProxyPool`, lazy-view render & CSS deduplication in `frontend/*.js`, and AST-verified release zip annotation stripping (`< 1.62 MB`).
+
 ## [0.2.14] - 2026-12-09
 
 ### Added

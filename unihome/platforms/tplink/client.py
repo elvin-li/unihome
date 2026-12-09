@@ -58,6 +58,20 @@ def _check_err_code(section: Mapping[str, Any], context: str) -> None:
 class TpLinkLanClient:
     """Async local LAN client for TP-Link Kasa (XOR TCP 9999) and Tapo (KLAP v2 HTTP)."""
 
+    __slots__ = (
+        "_klap_lock",
+        "_klap_session",
+        "_open_connection",
+        "_owns_session",
+        "_session",
+        "cfg",
+        "device_id",
+        "mac",
+        "model",
+        "name",
+        "sysinfo",
+    )
+
     def __init__(
         self,
         cfg: TpLinkConfig,
@@ -68,6 +82,7 @@ class TpLinkLanClient:
         self.cfg = cfg
         self._open_connection = open_connection or asyncio.open_connection
         self._session = session
+        self._owns_session = session is None
         self._klap_session: P.KlapSession | None = None
         self._klap_lock = asyncio.Lock()
         self.sysinfo: dict[str, Any] = {}
@@ -166,28 +181,35 @@ class TpLinkLanClient:
             raw = await resp.read()
             return resp.status, raw, seq, klap
 
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            timeout = aiohttp.ClientTimeout(total=max(0.5, float(self.cfg.timeout)))
+            self._session = aiohttp.ClientSession(timeout=timeout)
+            self._owns_session = True
+        return self._session
+
+    async def close(self) -> None:
+        """Close owned HTTP session if created for Tapo KLAP requests."""
+        if self._owns_session and self._session is not None and not self._session.closed:
+            await self._session.close()
+        if self._owns_session:
+            self._session = None
+
     async def _send_klap(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        own_session = self._session is None
-        session = self._session or aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=self.cfg.timeout)
-        )
-        try:
-            async with self._klap_lock:
+        session = self._get_session()
+        async with self._klap_lock:
+            status, raw, seq, klap = await self._send_klap_once(session, payload)
+            if status in (401, 403):
+                self._klap_session = None
                 status, raw, seq, klap = await self._send_klap_once(session, payload)
-                if status in (401, 403):
-                    self._klap_session = None
-                    status, raw, seq, klap = await self._send_klap_once(session, payload)
-                if status in (401, 403):
-                    raise P.TpLinkAuthError(f"KLAP request rejected with HTTP {status}")
-                if status != 200:
-                    raise P.TpLinkProtocolError(f"KLAP request HTTP {status}")
-                plain = klap.decrypt(raw, seq=seq)
-                decoded = P.decode_json_response(plain)
-                _check_err_code(decoded, "klap")
-                return decoded
-        finally:
-            if own_session:
-                await session.close()
+            if status in (401, 403):
+                raise P.TpLinkAuthError(f"KLAP request rejected with HTTP {status}")
+            if status != 200:
+                raise P.TpLinkProtocolError(f"KLAP request HTTP {status}")
+            plain = klap.decrypt(raw, seq=seq)
+            decoded = P.decode_json_response(plain)
+            _check_err_code(decoded, "klap")
+            return decoded
 
     async def send_command(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Send one JSON command over Kasa XOR TCP or Tapo KLAP v2 HTTP."""
@@ -393,6 +415,9 @@ async def probe_tplink_lan(
             "port": port,
             "error": str(exc),
         }
+    finally:
+        with contextlib.suppress(Exception):
+            await client.close()
 
     return {
         "reachable": True,

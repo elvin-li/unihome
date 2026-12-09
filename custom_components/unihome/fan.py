@@ -56,11 +56,15 @@ def speed_from_pct(pct: Any, lo: int, hi: int, step: int = 1) -> int:
 
 
 class UniHomeFan(UniHomeEntity, FanEntity):
+    __slots__ = (
+        "_attr_supported_features",
+        "_levels",
+        "_preset_role",
+        "_speed",
+        "_speed_step",
+    )
+
     _enable_turn_on_off_backwards_compatibility = False
-    _speed: tuple[int, int] | None = None
-    _speed_step: int = 1
-    _levels: tuple[tuple[Any, str], ...] = ()
-    _preset_role: str | None = None
 
     async_turn_off = const_role_method("on", False)
     async_oscillate = set_role_arg_method("swing", "oscillating")

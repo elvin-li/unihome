@@ -417,8 +417,73 @@ def _ast_col_char(lines: list[str], offs: list[int], lineno: int, col_bytes: int
     return offs[lineno - 1] + char_col
 
 
+def _strip_fn_annotations(
+    tree: ast.AST,
+    lines: list[str],
+    offs: list[int],
+    tokens: list[tokenize.TokenInfo],
+) -> list[tuple[int, int, str]]:
+    """Collect safe parameter/return annotation cuts for ``from __future__ import annotations`` modules."""
+    cuts: list[tuple[int, int, str]] = []
+    ret_starts: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for arg in (
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+            node.args.vararg,
+            node.args.kwarg,
+        ):
+            if (
+                arg is not None
+                and arg.annotation is not None
+                and arg.end_lineno is not None
+                and arg.end_col_offset is not None
+            ):
+                s = _ast_col_char(lines, offs, arg.lineno, arg.col_offset) + len(arg.arg)
+                e = _ast_col_char(lines, offs, arg.end_lineno, arg.end_col_offset)
+                if e > s:
+                    cuts.append((s, e, ""))
+        if node.returns is not None:
+            ret_starts.add(_ast_col_char(lines, offs, node.returns.lineno, node.returns.col_offset))
+    if ret_starts:
+        for i, tok in enumerate(tokens):
+            if tok.type == tokenize.OP and tok.string == "->":
+                depth = 0
+                hit_ret = False
+                for tk in tokens[i + 1 :]:
+                    k_off = offs[tk.start[0] - 1] + tk.start[1]
+                    if k_off in ret_starts:
+                        hit_ret = True
+                    if tk.type == tokenize.OP:
+                        if tk.string in "([{":
+                            depth += 1
+                        elif tk.string in ")]}":
+                            depth -= 1
+                        elif tk.string == ":" and depth == 0 and hit_ret:
+                            cuts.append((offs[tok.start[0] - 1] + tok.start[1], k_off, ""))
+                            break
+    return cuts
+
+
+def _apply_cuts(src: str, cuts: list[tuple[int, int, str]]) -> str:
+    buf: list[str] = []
+    prev = 0
+    for s, e, repl in sorted(cuts):
+        if s > prev:
+            buf.append(src[prev:s])
+        if s >= prev:
+            if repl:
+                buf.append(repl)
+            prev = e
+    buf.append(src[prev:])
+    return "".join(buf)
+
+
 def strip_python(src: str) -> str:
-    """Strip comments, standalone docstrings, type-only blocks, and excess indentation."""
+    """Strip comments, standalone docstrings, type-only blocks, deferred annotations, and excess indentation."""
     tree = ast.parse(src)
     has_future_annotations = any(
         isinstance(n, ast.ImportFrom)
@@ -490,7 +555,8 @@ def strip_python(src: str) -> str:
                         "",
                     ))
 
-    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+    tokens = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    for tok in tokens:
         if tok.type == tokenize.COMMENT:
             if tok.start[0] <= 2 and "coding" in tok.string:
                 continue
@@ -499,21 +565,19 @@ def strip_python(src: str) -> str:
             tok.start[0], tok.start[1], tok.end[0], tok.end[1]
         ) in doc_nodes:
             cuts.append((offs[tok.start[0] - 1] + tok.start[1], offs[tok.end[0] - 1] + tok.end[1], ""))
-    buf: list[str] = []
-    prev = 0
-    for s, e, repl in sorted(cuts):
-        if s > prev:
-            buf.append(src[prev:s])
-        if s >= prev:
-            if repl:
-                buf.append(repl)
-            prev = e
-    buf.append(src[prev:])
-    cleaned = "".join(buf)
+
+    ann_cuts = _strip_fn_annotations(tree, lines, offs, tokens) if has_future_annotations else []
+    cleaned = _apply_cuts(src, cuts + ann_cuts) if ann_cuts else _apply_cuts(src, cuts)
     try:
         ast.parse(cleaned)
     except SyntaxError:
-        return src
+        if not ann_cuts:
+            return src
+        cleaned = _apply_cuts(src, cuts)
+        try:
+            ast.parse(cleaned)
+        except SyntaxError:
+            return src
     str_lines: set[int] = set()
     for tok in tokenize.generate_tokens(io.StringIO(cleaned).readline):
         if tok.type in (tokenize.STRING, _FSTRING_MIDDLE) and tok.start[0] != tok.end[0]:
@@ -610,13 +674,28 @@ def _collect(
     return out
 
 
+def _migrate_offline_deferred() -> bool:
+    """Only skip cli/migrate_offline.py if cli/migrate_cmd.py no longer imports it at module top level."""
+    cmd_py = CORE_PKG / "cli" / "migrate_cmd.py"
+    if not cmd_py.is_file():
+        return False
+    tree = ast.parse(cmd_py.read_text(encoding="utf-8"))
+    return not any(
+        isinstance(n, ast.ImportFrom) and n.module == "migrate_offline"
+        for n in tree.body
+    )
+
+
 def _entries() -> list[tuple[Path, str]]:
+    skip_core_rels = set(_SKIP_CORE_RELS)
+    if _migrate_offline_deferred():
+        skip_core_rels.add("cli/migrate_offline.py")
     entries = _collect(INTEGRATION) + _collect(
         CORE_PKG,
         "_lib/unihome",
         skip_names=_SKIP_CORE_NAMES,
         skip_top_dirs=_SKIP_CORE_TOP_DIRS,
-        skip_rels=_SKIP_CORE_RELS,
+        skip_rels=skip_core_rels,
     )
     for src, arcname in _LEGAL_FILES:
         if not src.is_file():

@@ -63,11 +63,19 @@ def _build_fan_range(raw: Any) -> tuple[tuple[int | float, str], ...]:
 
 
 class UniHomeClimate(UniHomeEntity, ClimateEntity):
+    __slots__ = (
+        "_attr_supported_features",
+        "_fan_range_items",
+        "_last_bound_temp",
+        "_mode_map",
+        "_swing_h_vlist",
+        "_swing_vlist",
+        "_temp_sensor_id",
+        "_unsub_temp_sensor",
+    )
+
     _enable_turn_on_off_backwards_compatibility = False
     _attr_hvac_modes: ClassVar[list[HVACMode]] = []
-    _swing_vlist: bool = False
-    _swing_h_vlist: bool = False
-    _fan_range_items: tuple[tuple[int | float, str], ...] = ()
 
     _UNSET_TEMP = object()
 

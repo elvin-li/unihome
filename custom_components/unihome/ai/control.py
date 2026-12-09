@@ -22,19 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 
-from unihome.ai.client import AiConfigError, AiError
-from unihome.ai.presets import preset_payload, resolve_protocol
-from unihome.ai.rules import RuleError
-from unihome.ai.speech import (
-    SttClient,
-    SttConfig,
-    TaskConfig,
-    TtsClient,
-    TtsConfig,
-    parse_stt,
-    parse_task,
-    parse_tts,
-)
 from unihome.core import bus as topics
 from unihome.core.types import PropKey, PropValue
 
@@ -43,14 +30,35 @@ from ..const import DEFAULT_OPTIONS, DOMAIN, fast_copy
 
 if TYPE_CHECKING:
     from unihome.ai.catalog import Catalog
-    from unihome.ai.client import ChatClient
+    from unihome.ai.client import AiError, ChatClient
     from unihome.ai.executor import Executor
-    from unihome.ai.rules import RuleBook, RuleEngine
+    from unihome.ai.rules import RuleBook, RuleEngine, RuleError
     from unihome.ai.service import AiService
+    from unihome.ai.speech import (
+        SttClient,
+        SttConfig,
+        TaskConfig,
+        TtsClient,
+        TtsConfig,
+    )
     from unihome.ai.steward import Steward
 
     from .pipeline import AiPipeline
     from .voice import AiVoice
+
+
+def __getattr__(name: str) -> Any:
+    if name == "AiError":
+        from unihome.ai.client import AiError
+
+        globals()["AiError"] = AiError
+        return AiError
+    if name == "RuleError":
+        from unihome.ai.rules import RuleError
+
+        globals()["RuleError"] = RuleError
+        return RuleError
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _LOG = logging.getLogger(__name__)
 
@@ -422,7 +430,7 @@ class AiManager:
         temperature: Any = None,
         max_tokens: int = 0,
     ) -> ChatClient | None:
-        from unihome.ai.client import ChatClient
+        from unihome.ai.client import AiConfigError, ChatClient
 
         try:
             return ChatClient(
@@ -465,18 +473,24 @@ class AiManager:
     @property
     def stt_cfg(self) -> SttConfig:
         if self._stt_cfg is None:
+            from unihome.ai.speech import parse_stt
+
             self._stt_cfg = parse_stt(self.cfg.get("stt"))
         return self._stt_cfg
 
     @property
     def tts_cfg(self) -> TtsConfig:
         if self._tts_cfg is None:
+            from unihome.ai.speech import parse_tts
+
             self._tts_cfg = parse_tts(self.cfg.get("tts"))
         return self._tts_cfg
 
     @property
     def task_cfg(self) -> TaskConfig:
         if self._task_cfg is None:
+            from unihome.ai.speech import parse_task
+
             self._task_cfg = parse_task(self.cfg.get("task"))
         return self._task_cfg
 
@@ -489,12 +503,16 @@ class AiManager:
         if not base:
             return None
         key = cfg.api_key or str(self.cfg.get("api_key") or "")
+        from unihome.ai.client import AiConfigError
+
         try:
             return factory(self._session(), base, api_key=key, **kwargs)
         except AiConfigError:
             return None
 
     def stt_client(self) -> SttClient | None:
+        from unihome.ai.speech import SttClient
+
         cfg = self.stt_cfg
         return self._build_speech_client(
             cfg,
@@ -505,6 +523,8 @@ class AiManager:
         )
 
     def tts_client(self) -> TtsClient | None:
+        from unihome.ai.speech import TtsClient
+
         cfg = self.tts_cfg
         return self._build_speech_client(
             cfg,
@@ -558,6 +578,8 @@ class AiManager:
         sample_width: int = 2,
         language: str | None = None,
     ) -> str:
+        from unihome.ai.client import AiConfigError
+
         await self.ensure_ready()
         client = self.stt_client()
         if client is None:
@@ -577,6 +599,8 @@ class AiManager:
         voice: str | None = None,
         language: str | None = None,
     ) -> tuple[str, bytes]:
+        from unihome.ai.client import AiConfigError
+
         await self.ensure_ready()
         client = self.tts_client()
         if client is None:
@@ -589,6 +613,8 @@ class AiManager:
         self.cfg[key] = value
 
     def set_stt(self, raw: Any) -> SttConfig:
+        from unihome.ai.speech import parse_stt
+
         prev = parse_stt(self.cfg.get("stt"))
         cfg = parse_stt(raw, strict=True, prev_key=prev.api_key)
         self._update_ai_option("stt", cfg.to_store())
@@ -596,6 +622,8 @@ class AiManager:
         return cfg
 
     def set_tts(self, raw: Any) -> TtsConfig:
+        from unihome.ai.speech import parse_tts
+
         prev = parse_tts(self.cfg.get("tts"))
         cfg = parse_tts(raw, strict=True, prev_key=prev.api_key)
         self._update_ai_option("tts", cfg.to_store())
@@ -603,6 +631,8 @@ class AiManager:
         return cfg
 
     def set_task(self, raw: Any) -> TaskConfig:
+        from unihome.ai.speech import parse_task
+
         prev = parse_task(self.cfg.get("task"))
         cfg = parse_task(raw, strict=True, prev_key=prev.api_key, prev_image_key=prev.image_api_key)
         self._update_ai_option("task", cfg.to_store())
@@ -735,6 +765,8 @@ class AiManager:
                 "last": None,
             }
         )
+        from unihome.ai.presets import preset_payload, resolve_protocol
+
         proto = resolve_protocol(str(self.cfg.get("protocol") or "auto"), base)
         return {
             "enabled": self.enabled,

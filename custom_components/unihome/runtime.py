@@ -1035,11 +1035,23 @@ class UniHomeRuntime:
         if callable(trim):
             with contextlib.suppress(Exception):
                 trim()
+        panel_active = bool(getattr(self, "_panel_subs", None))
         mgr = getattr(self, "manager", None)
         trim_mgr = getattr(mgr, "trim_caches", None)
         if callable(trim_mgr):
             with contextlib.suppress(Exception):
-                trim_mgr(panel_active=bool(getattr(self, "_panel_subs", None)))
+                trim_mgr(panel_active=panel_active)
+        if not panel_active:
+            with contextlib.suppress(Exception):
+                self._bridged_ha_cache.clear()
+            with contextlib.suppress(Exception):
+                from unihome.core.customizes.catalog import clear_market_cache
+                from unihome.core.customizes.product_names import clear_product_names_cache
+                from unihome.core.customizes.store import clear_caches as clear_cust_caches
+
+                clear_product_names_cache()
+                clear_market_cache()
+                clear_cust_caches()
 
     async def _async_add_dids_paced(
         self,
@@ -2379,7 +2391,11 @@ class UniHomeRuntime:
                 label = name
             try:
                 can_reach = t.can_reach
-                n = sum(1 for did in dids if can_reach(did))
+                standby_fn = getattr(t, "is_standby_for", None)
+                if callable(standby_fn):
+                    n = sum(1 for did in dids if can_reach(did) and not standby_fn(did))
+                else:
+                    n = sum(1 for did in dids if can_reach(did))
                 if n == 0 and hasattr(t, "watched"):
                     n = sum(1 for did in (t.watched or ()) if did not in excluded)
             except Exception:
@@ -2461,6 +2477,35 @@ class UniHomeRuntime:
                     r["errors"] = 0
                     r["last_error"] = ""
                     r["last_error_type"] = ""
+        entries_fn = getattr(getattr(getattr(self, "hass", None), "config_entries", None), "async_entries", None)
+        if callable(entries_fn) and not any(r.get("name") == "home_connect" for r in rows):
+            with contextlib.suppress(Exception):
+                hc_ents = [
+                    e for e in (entries_fn("home_connect") or ())
+                    if getattr(e, "disabled_by", None) is None and getattr(e, "source", None) != "ignore"
+                ]
+                if hc_ents:
+                    hc_n = sum(1 for d in dids if str(d).startswith("homeconnect:"))
+                    is_zh = str(self.language or "").lower().startswith("zh")
+                    rows.append({
+                        "name": "home_connect",
+                        "label": "Home Connect 云端" if is_zh else "Home Connect Cloud",
+                        "kind": "ha_cloud",
+                        "state": "connected",
+                        "connected": True,
+                        "rtt_ms": None,
+                        "errors": 0,
+                        "last_error": "",
+                        "last_error_type": "",
+                        "devices": hc_n,
+                        "push": True,
+                        "host": "",
+                        "channel": "cloud",
+                        "enabled": True,
+                        "source": "ha_integration",
+                        "reason": "Home Connect HA fallback",
+                        "built": True,
+                    })
         return rows
 
     def cloud_payload(self) -> dict[str, Any]:
@@ -2856,12 +2901,13 @@ class UniHomeRuntime:
                     _dev_reg=dev_reg,
                     _area_reg=area_reg,
                     _ent_reg=ent_reg,
+                    _from_batch=True,
                 )
                 for d in dids
             ]
         else:
             dev_rows = []
-        bridged = collect_bridged_ha_devices(self.hass, dev_rows, excluded=self.excluded)
+        bridged = collect_bridged_ha_devices(self.hass, dev_rows, excluded=self.excluded, lang=self.language)
         self._bridged_ha_cache = {str(r["did"]): r for r in bridged if r.get("did")}
         if bridged:
             dev_rows.extend(bridged)
@@ -3016,6 +3062,13 @@ class UniHomeRuntime:
             else self._badge_explain(did, route)
         )
         state_row["badge"] = bdg.route_badge({**state_row, "model": info.model}, explain, lang=self.language)
+        if getattr(getattr(self, "hass", None), "config_entries", None) is not None and (
+            did.startswith(("homeconnect:", "haier:"))
+            or getattr(info, "protocol", "") in ("homeconnect", "haier", "haier_lan", "daikin", "gree", "midea", "webostv", "apple_tv", "sonos")
+        ):
+            from .ecosystems.appliances import merge_matched_ha_into_row
+
+            merge_matched_ha_into_row(self.hass, state_row, include_entities=False, lang=self.language)
         return state_row, route
 
     def device_state_payload(
@@ -3058,6 +3111,7 @@ class UniHomeRuntime:
         _dev_reg: Any = None,
         _area_reg: Any = None,
         _ent_reg: Any = None,
+        _from_batch: bool = False,
     ) -> dict[str, Any]:
         """One ``unihome/devices`` row (docs/ui.md). Never carries tokens or keys."""
         info = self.hub.device(did)
@@ -3131,6 +3185,17 @@ class UniHomeRuntime:
             row["bindkey"] = bk[0]
             if bk[1]:
                 row["bindkey_source"] = bk[1]
+        if (
+            not _from_batch
+            and getattr(getattr(self, "hass", None), "config_entries", None) is not None
+            and (
+                did.startswith(("homeconnect:", "haier:"))
+                or getattr(info, "protocol", "") in ("homeconnect", "haier", "haier_lan", "daikin", "gree", "midea", "webostv", "apple_tv", "sonos")
+            )
+        ):
+            from .ecosystems.appliances import merge_matched_ha_into_row
+
+            merge_matched_ha_into_row(self.hass, row, include_entities=True, lang=self.language)
         return row
 
     def path_metrics(self, did: str) -> dict[str, Any]:

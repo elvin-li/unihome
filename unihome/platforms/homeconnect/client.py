@@ -56,6 +56,28 @@ class HomeConnectConfig:
 class HomeConnectLanClient:
     """Async Home Connect local WebSocket client with handshake, push stream, and commands."""
 
+    __slots__ = (
+        "_aes",
+        "_connect_lock",
+        "_last_msg_id",
+        "_last_rx_mono",
+        "_on_disconnect",
+        "_on_values",
+        "_pending",
+        "_ping_lock",
+        "_pong_waiter",
+        "_ready",
+        "_recv_task",
+        "_send_lock",
+        "_session",
+        "_sid",
+        "_ws",
+        "_ws_connect",
+        "config",
+        "device_info",
+        "service_versions",
+    )
+
     def __init__(
         self,
         config: HomeConnectConfig,

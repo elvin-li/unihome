@@ -22,15 +22,22 @@ from typing import Any
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.net.jsonwire import loads_object
 from unihome.transports.base import NotSupported
-from unihome.transports.gateway_root.converters import zigbee as zigbee_conv
 
 _LOG = logging.getLogger(__name__)
+
+
+def _zigbee_conv() -> Any:
+    from unihome.transports.gateway_root.converters import zigbee as zigbee_conv
+
+    return zigbee_conv
 
 
 # --------------------------------------------------------------------------- rooted
 
 class LumiZigbeeConverter:
     """Rooted-hub MQTT payloads (``zigbee/recv`` JSON). Optional per-model res maps."""
+
+    __slots__ = ("res_maps", "source")
 
     name = "lumi_zigbee"
 
@@ -45,8 +52,9 @@ class LumiZigbeeConverter:
     def decode(self, payload: Any, *, device: DeviceInfo | None = None
                ) -> tuple[list[PropValue], list[Event]]:
         rm = self._res_map(device)
-        props = zigbee_conv.decode_report(payload, res_map=rm)
-        events = zigbee_conv.decode_event(payload, res_map=rm)
+        zconv = _zigbee_conv()
+        props = zconv.decode_report(payload, res_map=rm)
+        events = zconv.decode_event(payload, res_map=rm)
         for p in props:
             p.source = self.source
         for e in events:
@@ -54,13 +62,13 @@ class LumiZigbeeConverter:
         return props, events
 
     def encode_set(self, did: str, values: Iterable[PropValue], *, device: DeviceInfo | None = None) -> bytes:
-        return zigbee_conv.encode_set(did, values)
+        return _zigbee_conv().encode_set(did, values)
 
     def encode_action(self, call: ActionCall, *, device: DeviceInfo | None = None) -> bytes:
-        return zigbee_conv.encode_action(call)
+        return _zigbee_conv().encode_action(call)
 
     def encode_get(self, did: str, keys: Iterable[PropKey], *, device: DeviceInfo | None = None) -> bytes:
-        return zigbee_conv.encode_get(did, keys)
+        return _zigbee_conv().encode_get(did, keys)
 
 
 # --------------------------------------------------------------------------- LAN
@@ -170,6 +178,8 @@ def lan_attrs(msg: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class LumiLanConverter:
+    __slots__ = ("lan_models", "maps", "source")
+
     name = "lumi_lan"
 
     def __init__(self, lan_models: Mapping[str, str] | None = None,

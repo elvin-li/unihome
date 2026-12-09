@@ -31,7 +31,6 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
-from ..core.settings import AI_FIELDS, SettingsError, apply_flat, flat_options, schema
 from .common import MAX_DID, _fail as _common_fail, _need_ident, _need_rt
 
 _LOG = logging.getLogger(__name__)
@@ -75,6 +74,8 @@ def _fail(connection: Any, msg: dict, e: Exception) -> None:
 
 
 def _ai_settings(ai: Any) -> dict[str, Any]:
+    from ..core.settings import AI_FIELDS, flat_options, schema
+
     flat = flat_options(dict(ai.rt.entry.options))
     return {"options": {k: flat[k] for k in AI_FIELDS},
             "schema": [f for f in schema() if f["key"] in AI_FIELDS],
@@ -141,6 +142,8 @@ def ws_ai_settings_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     ai = _ai(hass, connection, msg)
     if ai is None:
         return
+    from ..core.settings import AI_FIELDS, SettingsError, apply_flat
+
     opts = msg.get("options")
     if not isinstance(opts, dict) or any(k not in AI_FIELDS for k in opts):
         connection.send_error(msg["id"], "invalid_settings", "only AI settings here")

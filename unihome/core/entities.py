@@ -1557,7 +1557,8 @@ def build_entities(
                 if not hide_non_standard:
                     for e in ents:
                         e.disabled = False
-                return _finalize_entities(spec, model, ents)
+                    return _finalize_entities(spec, model, ents)
+                return ents
         ents = _Builder(spec, _merge(hand), hide_non_standard).build()
         return _finalize_entities(spec, model, ents)
     ovs = _matching_overrides(model, overrides) if model else []

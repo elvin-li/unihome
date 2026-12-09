@@ -82,20 +82,27 @@ def rgb_to_int(rgb: tuple[int, int, int]) -> int:
 
 
 class UniHomeLight(UniHomeEntity, LightEntity):
-    _b_range: tuple[float, float] = (1.0, 100.0)
-    _last_mode: ColorMode = ColorMode.ONOFF
-    _ct_mired: bool = False
-    _ct_percent: bool = False
-    _ct_mired_range: tuple[int, int] = (153, 500)
-    _ct_raw_range: tuple[float, float] = (0.0, 100.0)
-    _attr_min_color_temp_kelvin: int = 2700
-    _attr_max_color_temp_kelvin: int = 6500
+    __slots__ = (
+        "_attr_max_color_temp_kelvin",
+        "_attr_min_color_temp_kelvin",
+        "_attr_supported_color_modes",
+        "_b_range",
+        "_ct_mired",
+        "_ct_mired_range",
+        "_ct_percent",
+        "_ct_raw_range",
+        "_last_mode",
+    )
 
     effect_list = role_vlist_prop("mode")
     effect = role_describe_prop("mode")
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
+        self._ct_mired_range: tuple[int, int] = (153, 500)
+        self._ct_raw_range: tuple[float, float] = (0.0, 100.0)
+        self._attr_min_color_temp_kelvin: int = 2700
+        self._attr_max_color_temp_kelvin: int = 6500
         o = self.desc_opts
         self._b_range = tuple(o.get("brightness_range") or (1, 100))
         self._ct_mired = False

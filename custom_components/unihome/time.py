@@ -32,6 +32,8 @@ def format_time(t: dt.time, fmt: str | None, template: Any = None) -> Any:
 
 
 class UniHomeTime(UniHomeEntity, TimeEntity):
+    __slots__ = ()
+
     @property
     def _fmt(self) -> str | None:
         return self.desc_opts.get("time_format")

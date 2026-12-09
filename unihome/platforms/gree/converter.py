@@ -348,6 +348,8 @@ def encode_commands(
 class GreeConverter:
     """:class:`unihome.platforms.base.Converter` for Gree Wi-Fi LAN units."""
 
+    __slots__ = ()
+
     name = "gree_lan"
 
     def decode(

@@ -12,7 +12,7 @@ import argparse
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._common import atomic_write_json, emit_output, format_table, read_json_file
 from .migrate_backup import (
@@ -33,13 +33,14 @@ from .migrate_model import (
     is_parked_backup_entity_id, _MAC_STRIP_RE, _NON_ALNUM_RE, normalize_mac, _normalize_text,
     SnapshotBuckets, strip_migrated_backup_suffix, SUPPORTED_SOURCES, TARGET_DOMAIN,
 )
-from .migrate_offline import (
-    _find_offline_entity_row, _get_offline_occupant, _load_offline_snapshots, _name_map,
-    _park_entity_row, _plan_from_snapshots, _read_core_registries, _read_storage_doc,
-    _read_storage_optional, _reassign_entity_id, _restore_indexed_rows, _rows_by,
-    _write_offline_registries, offline_apply_migration, offline_create_backup,
-    offline_restore_backup, offline_scan,
-)
+if TYPE_CHECKING:
+    from .migrate_offline import (
+        _find_offline_entity_row, _get_offline_occupant, _load_offline_snapshots, _name_map,
+        _park_entity_row, _plan_from_snapshots, _read_core_registries, _read_storage_doc,
+        _read_storage_optional, _reassign_entity_id, _restore_indexed_rows, _rows_by,
+        _write_offline_registries, offline_apply_migration, offline_create_backup,
+        offline_restore_backup, offline_scan,
+    )
 from .migrate_plan import (
     _collect_affected_snapshots, assemble_migration_plan, assert_plan_entries_current,
     build_apply_result, build_dry_run_result, build_restore_result, build_snapshot_identities,
@@ -158,6 +159,40 @@ __all__ = [
     "verify_backup_payload",
 ]
 
+_OFFLINE_EXPORTS = frozenset({
+    "_find_offline_entity_row",
+    "_get_offline_occupant",
+    "_load_offline_snapshots",
+    "_name_map",
+    "_park_entity_row",
+    "_plan_from_snapshots",
+    "_read_core_registries",
+    "_read_storage_doc",
+    "_read_storage_optional",
+    "_reassign_entity_id",
+    "_restore_indexed_rows",
+    "_rows_by",
+    "_write_offline_registries",
+    "offline_apply_migration",
+    "offline_create_backup",
+    "offline_restore_backup",
+    "offline_scan",
+})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _OFFLINE_EXPORTS:
+        from . import migrate_offline
+
+        val = getattr(migrate_offline, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 def register_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Register ``unihome migrate ...`` subcommands."""
@@ -242,6 +277,13 @@ def _fmt_backups(items: Sequence[Mapping[str, Any]]) -> str:
 
 def run_migrate(args: argparse.Namespace) -> int:
     """Execute ``unihome migrate ...`` and return process exit code."""
+    from .migrate_offline import (
+        offline_apply_migration,
+        offline_create_backup,
+        offline_restore_backup,
+        offline_scan,
+    )
+
     ha_config = Path(args.ha_config)
     if not ha_config.is_dir():
         print(f"error: HA config directory not found: {ha_config}", file=sys.stderr)
