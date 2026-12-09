@@ -384,8 +384,8 @@ def ws_ai_voice_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
 @websocket_api.require_admin
 @callback
 def ws_ai_voice_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-    from unihome.ai.speech import SpeechError
-    from unihome.ai.voice import VoiceError
+    from unihome.ai.speech import SpeechError, parse_stt, parse_task, parse_tts
+    from unihome.ai.voice import VoiceError, parse_voice
 
     ai = _ai(hass, connection, msg)
     if ai is None:
@@ -399,12 +399,32 @@ def ws_ai_voice_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     if not any(k in msg for k, _ in setters):
         connection.send_error(msg["id"], "invalid_voice", "voice, stt, tts, or task is required")
         return
+    cfg_map = getattr(ai, "cfg", None) or {}
     try:
+        if "voice" in msg:
+            parse_voice(msg.get("voice"), strict=True)
+        if "stt" in msg:
+            prev_stt = parse_stt(cfg_map.get("stt"))
+            parse_stt(msg.get("stt"), strict=True, prev_key=prev_stt.api_key)
+        if "tts" in msg:
+            prev_tts = parse_tts(cfg_map.get("tts"))
+            parse_tts(msg.get("tts"), strict=True, prev_key=prev_tts.api_key)
+        if "task" in msg:
+            prev_task = parse_task(cfg_map.get("task"))
+            parse_task(
+                msg.get("task"),
+                strict=True,
+                prev_key=prev_task.api_key,
+                prev_image_key=prev_task.image_api_key,
+            )
         for key, fn in setters:
             if key in msg:
                 fn(msg.get(key))
     except (VoiceError, SpeechError) as e:
         connection.send_error(msg["id"], "invalid_voice", str(e)[:200])
+        return
+    except Exception as e:
+        _fail(connection, msg, e)
         return
     if any(k in msg for k in ("stt", "tts", "task")) and ai.enabled:
         from .. import _ensure_ai_agent
@@ -470,10 +490,13 @@ def ws_ai_voice_fix(hass: HomeAssistant, connection: Any, msg: dict) -> None:
         return
     try:
         res = apply_voice_alias_fixes(hass, ai.rt, items)
+        res["audit"] = audit_voice_readiness(ai.rt, include_entities=True)
     except ValueError as e:
         connection.send_error(msg["id"], "invalid_format", str(e)[:200])
         return
-    res["audit"] = audit_voice_readiness(ai.rt, include_entities=True)
+    except Exception as e:
+        _fail(connection, msg, e)
+        return
     connection.send_result(msg["id"], res)
 
 

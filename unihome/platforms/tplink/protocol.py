@@ -354,4 +354,7 @@ async def async_discover_tplink(
         await asyncio.sleep(max(0.01, float(timeout)))
     finally:
         transport.close()
-    return list(proto.results.values())
+    return sorted(
+        proto.results.values(),
+        key=lambda info: (info.host, info.port, info.mac, info.device_id),
+    )

@@ -8,8 +8,9 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, PropValue, TransportKind
+from unihome.net.engine import record_connected
 from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
-from unihome.transports.base import NotSupported
+from unihome.transports.base import NotSupported, TransportError
 
 from . import converter as C
 from .client import HomeConnectConfig, HomeConnectLanClient
@@ -80,7 +81,17 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 on_disconnect=_on_disc,
                 ws_connect=ws_connect,
             )
-            self._register_spec(C.URN, C.SPEC_DOC, info.model)
+            dev_progs = [
+                {"value": str(meta["name"]), "description": str(meta["name"]).rsplit(".", 1)[-1]}
+                for meta in cfg.features.values()
+                if isinstance(meta, dict) and meta.get("kind") == "program" and meta.get("name")
+            ] if isinstance(cfg.features, dict) and cfg.features else []
+            spec_doc = (
+                C.build_spec_doc(model=info.model, urn=C.URN, programs=dev_progs)
+                if dev_progs
+                else C.SPEC_DOC
+            )
+            self._register_spec(C.URN, spec_doc, info.model)
             mdev = self._register_device(
                 info,
                 meta={"client": client, "config": cfg, "converter": conv},
@@ -101,16 +112,36 @@ class HomeConnectTransport(BaseLanPlatformTransport):
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: HomeConnectLanClient = dev.meta["client"]
         conv: C.HomeConnectConverter = dev.meta["converter"]
+        ping_tmo = min(3.0, max(1.0, dev.meta["config"].timeout))
         if client.connected:
+            rtt_ms = await client.ping(timeout=ping_tmo)
+            self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
             self._set_online(dev, True)
+            record_connected(self.health, clock=self._clock)
             return
-        t0 = self._clock()
         vals = await client.connect()
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
         pvs, _ = conv.decode(vals, device=dev.info)
         reported = {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
         self._apply_reported(dev, reported)
+        with contextlib.suppress(Exception):
+            rtt_ms = await client.ping(timeout=ping_tmo)
+            self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+
+    async def ping(self, did: str | None = None) -> float:
+        """Measure live WebSocket PING/PONG RTT for the connected appliance link."""
+        if did is not None and did not in self._devices:
+            raise NotSupported(f"{self.platform_name}: unknown device {did}")
+        targets = (
+            [self._devices[did]]
+            if did is not None
+            else [d for d in self._devices.values() if d.meta["client"].connected]
+        )
+        if not targets:
+            raise TransportError(f"{self.platform_name} not connected")
+        dev = targets[0]
+        rtt_ms = await dev.meta["client"].ping(timeout=min(3.0, max(1.0, dev.meta["config"].timeout)))
+        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        return float(self.health.rtt_ms_ewma if self.health.rtt_ms_ewma is not None else rtt_ms)
 
     async def _write_props(
         self,
@@ -122,13 +153,11 @@ class HomeConnectTransport(BaseLanPlatformTransport):
         if not client.connected:
             await client.connect()
         steps = conv.encode_set(dev.info.did, items, device=dev.info)
-        t0 = self._clock()
         for kind, uid, wire_val in steps:
             if kind == "select_program":
                 await client.select_program(uid, wire_val)
             else:
                 await client.set_value(uid, wire_val)
-        self._record_rtt(max(0.0, (self._clock() - t0) * 1000.0), alpha=0.3, clock=self._clock)
         return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 
     async def call_action(self, call: ActionCall) -> dict[str, Any]:

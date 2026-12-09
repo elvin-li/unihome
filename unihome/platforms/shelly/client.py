@@ -6,6 +6,7 @@ import base64
 from collections.abc import Mapping, Sequence
 import contextlib
 from dataclasses import dataclass
+import json
 from typing import Any
 from urllib.parse import urlencode
 
@@ -122,7 +123,7 @@ class ShellyLanClient:
                             f"HTTP {status} for {uri}: {text[:200]}"
                         )
                     return status, await resp.json(content_type=None)
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise P.ShellyProtocolError(f"HTTP request failed for {uri}: {exc}") from exc
 
         # HTTP 401 challenge handling
@@ -164,7 +165,7 @@ class ShellyLanClient:
                         f"HTTP {resp.status} for {uri}: {text[:200]}"
                     )
                 return resp.status, await resp.json(content_type=None)
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise P.ShellyProtocolError(f"HTTP retry failed for {uri}: {exc}") from exc
 
     async def get_device_info(self) -> dict[str, Any]:

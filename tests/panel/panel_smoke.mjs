@@ -1171,4 +1171,41 @@ try {
   el._s.langPref = "en";
 }
 
+// v0.2.12 scroll-jitter & subnav regression guards
+{
+  const panelCssSrc = readFileSync(`${dir}/unihome-panel.js`, "utf8");
+  assert.doesNotMatch(panelCssSrc, /\.gd>\.dev\{[^}]*content-visibility:auto/);
+  assert.doesNotMatch(panelCssSrc, /section\.room\{[^}]*contain-intrinsic-size:auto 260px/);
+  assert.match(panelCssSrc, /nav\.subnav\{z-index:2;/);
+
+  // Router group ptK structure: <details> children match kids count (summary + body)
+  const rtrDev = {
+    did: "rtr_1", name: "小米路由器", model: "xiaomi.router.ax3000", room: "客厅", protocol: "wifi",
+    online: true, path: "cloud_http", entities: [{ key: "cnt", platform: "sensor", entity_id: "sensor.rtr_cnt", primary: true }],
+  };
+  el._s.devices.push(rtrDev);
+  el._invalidateDevs();
+  const rtrTree = el._dt();
+  const rtrGroup = rtrTree.kids.find((k) => k.k === "rtrs");
+  assert.ok(rtrGroup && rtrGroup.kids.length === 2 && rtrGroup.kids[0].k === "sum" && rtrGroup.kids[1].k === "body");
+
+  // Active-scroll background render deferral
+  let rafQueue = [];
+  const origRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+  try {
+    el._stop();
+    el._hitSc({ type: "scroll" });
+    el._render();
+    assert.equal(el._pendR, 1, "background render must defer while scrolling");
+    assert.equal(rafQueue.length, 0);
+    el._hitSc({ type: "scrollend" });
+    assert.equal(el._pendR, 0, "scrollend flushes pending render");
+    assert.equal(rafQueue.length, 1);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    el._stop();
+  }
+}
+
 console.log("panel smoke ok");

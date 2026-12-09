@@ -527,6 +527,10 @@ class EspHomeMeshTransport(Transport):
         if self._cmd_verify_tasks:
             await asyncio.gather(*list(self._cmd_verify_tasks), return_exceptions=True)
             self._cmd_verify_tasks.clear()
+        if self._unsub_mesh_learn is not None:
+            with contextlib.suppress(Exception):
+                self._unsub_mesh_learn()
+            self._unsub_mesh_learn = None
         if self._mgr_detach is not None:
             with contextlib.suppress(Exception):
                 self._mgr_detach()
@@ -732,40 +736,45 @@ class EspHomeMeshTransport(Transport):
                     category=dev.category,
                 )
                 self._pending_cmd_verify[vkey] = pending
-            ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
-            if not ok:
-                fut.cancel()
-                if pending is not None and self._pending_cmd_verify.get(vkey) is pending:
-                    self._pending_cmd_verify.pop(vkey, None)
-                mark_error(self, detail)
-                raise TransportError(detail)
-            code = 1
+            handoff = False
             try:
-                reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
-                code = 0
-                if pending is not None and not pending.matched:
-                    rep_val = self._extract_reply_value(dev, pv.key.siid, pv.key.piid, reply)
-                    pending.received_any = True
-                    pending.last_reported = rep_val
-                    if meshmod.mesh_values_match(
-                        rep_val, pv.value, category=dev.category, piid=pv.key.piid
-                    ):
-                        pending.matched = True
-            except TimeoutError:
-                code = 1  # Accepted asynchronously over Mesh bearer
-            if pending is not None:
-                if pending.matched:
-                    if self._pending_cmd_verify.get(vkey) is pending:
+                ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+                if not ok:
+                    fut.cancel()
+                    mark_error(self, detail)
+                    raise TransportError(detail)
+                code = 1
+                try:
+                    reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
+                    code = 0
+                    if pending is not None and not pending.matched:
+                        rep_val = self._extract_reply_value(dev, pv.key.siid, pv.key.piid, reply)
+                        pending.received_any = True
+                        pending.last_reported = rep_val
+                        if meshmod.mesh_values_match(
+                            rep_val, pv.value, category=dev.category, piid=pv.key.piid
+                        ):
+                            pending.matched = True
+                except TimeoutError:
+                    code = 1  # Accepted asynchronously over Mesh bearer
+                if pending is not None:
+                    if pending.matched:
+                        self._cmd_verify_stats["confirmed"] += 1
+                    else:
+                        vtask = asyncio.get_running_loop().create_task(
+                            self._async_verify_command(pending),
+                            name=f"unihome_mesh_verify_{dev.did}_{pv.key.siid}_{pv.key.piid}",
+                        )
+                        pending.task = vtask
+                        self._cmd_verify_tasks.add(vtask)
+                        vtask.add_done_callback(self._cmd_verify_tasks.discard)
+                        handoff = True
+            finally:
+                if not handoff:
+                    if not fut.done():
+                        fut.cancel()
+                    if pending is not None and self._pending_cmd_verify.get(vkey) is pending:
                         self._pending_cmd_verify.pop(vkey, None)
-                    self._cmd_verify_stats["confirmed"] += 1
-                else:
-                    vtask = asyncio.get_running_loop().create_task(
-                        self._async_verify_command(pending),
-                        name=f"unihome_mesh_verify_{dev.did}_{pv.key.siid}_{pv.key.piid}",
-                    )
-                    pending.task = vtask
-                    self._cmd_verify_tasks.add(vtask)
-                    vtask.add_done_callback(self._cmd_verify_tasks.discard)
             rtt_ms = (time.monotonic() - t0) * 1000.0
             self._record_rtt(rtt_ms, update_state=True)
             out.append(PropValue(key=pv.key, value=pv.value, code=code, source=self.kind))

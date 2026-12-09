@@ -69,6 +69,7 @@ class TpLinkLanClient:
         self._open_connection = open_connection or asyncio.open_connection
         self._session = session
         self._klap_session: P.KlapSession | None = None
+        self._klap_lock = asyncio.Lock()
         self.sysinfo: dict[str, Any] = {}
         self.mac = norm_mac_compact(cfg.mac) if cfg.mac else ""
         self.device_id = cfg.device_id
@@ -150,7 +151,7 @@ class TpLinkLanClient:
         self,
         session: aiohttp.ClientSession,
         payload: Mapping[str, Any],
-    ) -> tuple[int, bytes, int]:
+    ) -> tuple[int, bytes, int, P.KlapSession]:
         klap = self._klap_session
         if klap is None:
             klap = await self._klap_handshake(session)
@@ -163,7 +164,7 @@ class TpLinkLanClient:
             cookies=cookies,
         ) as resp:
             raw = await resp.read()
-            return resp.status, raw, seq
+            return resp.status, raw, seq, klap
 
     async def _send_klap(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         own_session = self._session is None
@@ -171,20 +172,19 @@ class TpLinkLanClient:
             timeout=aiohttp.ClientTimeout(total=self.cfg.timeout)
         )
         try:
-            status, raw, seq = await self._send_klap_once(session, payload)
-            if status in (401, 403):
-                self._klap_session = None
-                status, raw, seq = await self._send_klap_once(session, payload)
-            if status in (401, 403):
-                raise P.TpLinkAuthError(f"KLAP request rejected with HTTP {status}")
-            if status != 200:
-                raise P.TpLinkProtocolError(f"KLAP request HTTP {status}")
-            klap = self._klap_session
-            assert klap is not None
-            plain = klap.decrypt(raw, seq=seq)
-            decoded = P.decode_json_response(plain)
-            _check_err_code(decoded, "klap")
-            return decoded
+            async with self._klap_lock:
+                status, raw, seq, klap = await self._send_klap_once(session, payload)
+                if status in (401, 403):
+                    self._klap_session = None
+                    status, raw, seq, klap = await self._send_klap_once(session, payload)
+                if status in (401, 403):
+                    raise P.TpLinkAuthError(f"KLAP request rejected with HTTP {status}")
+                if status != 200:
+                    raise P.TpLinkProtocolError(f"KLAP request HTTP {status}")
+                plain = klap.decrypt(raw, seq=seq)
+                decoded = P.decode_json_response(plain)
+                _check_err_code(decoded, "klap")
+                return decoded
         finally:
             if own_session:
                 await session.close()

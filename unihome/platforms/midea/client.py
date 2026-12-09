@@ -180,7 +180,11 @@ class MideaLanClient:
         self._rx_buf.clear()
 
         if self.version == 3:
-            await self.authenticate()
+            try:
+                await self.authenticate()
+            except BaseException:
+                await self.close()
+                raise
 
     def _maybe_shrink_rx(self) -> None:
         if not self._rx_buf and self._rx_buf.__sizeof__() > 16384:

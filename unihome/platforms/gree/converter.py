@@ -363,7 +363,9 @@ class GreeConverter:
         else:
             col_map = dict(payload)
         did = device.did if device is not None else make_did(str(col_map.get("mac") or "unknown"))
-        decoded = decode_status(col_map)
+        raw_tem_un = device.extra.get("tem_un") if device is not None else None
+        tem_un = _as_int(raw_tem_un) if raw_tem_un is not None else None
+        decoded = decode_status(col_map, tem_un=tem_un)
         out = [
             PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
             for (siid, piid), val in decoded.items()

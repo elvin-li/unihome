@@ -644,6 +644,9 @@ const ECO_CSS = `
 .eco-page .kv-rows .kv>span:first-child{flex:1 1 auto;min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .eco-page .kv-rows .kv>span:last-child{flex:0 1 auto;min-inline-size:0;max-inline-size:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
 .eco-page .meta-line{gap:4px 10px;font-variant-numeric:tabular-nums}
+.eco-page .gd{grid-template-columns:repeat(auto-fill,minmax(min(268px,100%),1fr))}
+.eco-page .proto-grid{grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))}
+.eco-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px}
 .eco-cam-grid{grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));align-items:stretch;gap:14px}
 .eco-node-grid{grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));align-items:stretch;gap:14px}
 .eco-cam-card,.eco-node-card{display:flex;flex-direction:column}
@@ -660,7 +663,7 @@ const ECO_CSS = `
 .mb-qr-svg{width:136px;height:136px;padding:6px;border-radius:10px;background:#fff;border:1px solid var(--uh-div);flex:none;display:flex;align-items:center;justify-content:center}
 .mb-qr-svg svg{width:100%;height:100%;display:block}
 .eco-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:12px}
-.eco-strip-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--uh-s2);border:1px solid var(--uh-div);font-size:12.5px}
+.eco-strip-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--uh-s2);border:1px solid var(--uh-div);font-size:12.5px;min-inline-size:0}
 .eco-meter{height:6px;border-radius:999px;background:var(--uh-s2);overflow:hidden;border:1px solid var(--uh-div);margin:6px 0}
 .eco-meter>i{display:block;height:100%;background:var(--uh-pri);border-radius:999px}
 .eco-meter.warn>i{background:var(--uh-warn)}
@@ -1040,7 +1043,7 @@ function renderLanBrandsCard(data, hd, busy, s, esc, icon, isZh) {
       <legend style="display:flex;align-items:center;gap:8px;width:100%;font-size:13.5px;color:var(--primary-text-color)">${icon("devices", 15)}<span>${esc(s.lan_cfg_title)} (${lb.total_configured || 0})</span></legend>
       ${configuredRows || `<p class="muted" style="margin:0;font-size:12.5px">${esc(s.lan_none)}</p>`}
     </fieldset>
-    <details class="eco-details" data-bind="lazy.ecosystems.lb_open" ${hd.lb_open || lbHost ? "open" : ""}>
+    <details class="eco-details" data-bind="lazy.ecosystems.lb_open" ${(hd.lb_open !== undefined ? hd.lb_open : !!lbHost) ? "open" : ""}>
       <summary>${icon("plus", 15)}<span>${esc(s.lan_form_title)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
       <div class="eco-details-body">
         <div class="form-grid" style="margin:10px 0">
@@ -1208,7 +1211,7 @@ function renderHomeKitCard(ov, d, busy, s, esc, icon) {
     </div></div>`;
   }).join("") : `<p class="muted" style="margin:6px 0">${esc(s.hk_none)}</p>`;
 
-  const sheetHtml = sheet && Array.isArray(sheet.rooms) && sheet.rooms.length ? `<details class="eco-details" open><summary>${icon("text-box-outline", 15)}<span>${esc(s.hk_setup_sheet)} (${esc(sheet.total_entities ?? 0)})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="eco-details-body">
+  const sheetHtml = sheet && Array.isArray(sheet.rooms) && sheet.rooms.length ? `<details class="eco-details" data-bind="lazy.ecosystems.hk_sheet_open" ${d.hk_sheet_open !== false ? "open" : ""}><summary>${icon("text-box-outline", 15)}<span>${esc(s.hk_setup_sheet)} (${esc(sheet.total_entities ?? 0)})</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="eco-details-body">
     ${sheet.rooms.map((rm) => `<div class="kv"><span><b>${esc(rm.area_name || rm.area_id || "Unassigned")}</b></span><span class="num muted">${esc((rm.entities || []).length)} ${esc(s.entities)}</span></div>`).join("")}
   </div></details>` : "";
 
@@ -1442,7 +1445,7 @@ function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
     ${expText ? `<pre>${esc(expText)}</pre>` : ""}
   </fieldset>`;
 
-  const advDetails = `<details class="eco-details" data-bind="lazy.ecosystems.mb_adv" ${d.mb_adv || preset === "custom" ? "open" : ""}>
+  const advDetails = `<details class="eco-details" data-bind="lazy.ecosystems.mb_adv" ${(d.mb_adv !== undefined ? d.mb_adv : preset === "custom") ? "open" : ""}>
     <summary>${icon("tune", 16)}<span>${esc(s.br_adv_summary)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
     <div class="eco-details-body">
       ${swRow('data-ch="lazy" data-mod="ecosystems" data-fn="mb_toggle"', enabled, s.mb_enable, esc)}
@@ -1647,7 +1650,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
         <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="hc_oauth_submit" ${hcBusy || !hd.hc_oauth_code ? "disabled" : ""}>${icon("check", 14)}${esc(s.hc_oauth_submit)}</button>
       </div>
       <div class="form-grid" style="margin:8px 0 0">
-        <label class="field span2"><span>${esc(s.hc_import_lbl)}</span><textarea rows="2" data-bind="lazy.ecosystems.hc_profile_raw" placeholder="{ ... } 或 Base64 .zip" spellcheck="false"></textarea></label>
+        <label class="field span2"><span>${esc(s.hc_import_lbl)}</span><textarea rows="2" data-bind="lazy.ecosystems.hc_profile_raw" placeholder="{ ... } 或 Base64 .zip" spellcheck="false">${esc(hd.hc_profile_raw || "")}</textarea></label>
       </div>
       <div class="acts" style="margin-top:8px">
         <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hc_import_profile" ${hcBusy ? "disabled" : ""}>${icon("home-import-outline", 14)}${esc(s.hc_import_btn)}</button>
@@ -2233,8 +2236,10 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       }
       const act = fn === "lan_probe" ? "probe" : "save";
       const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: act, brand: b, config: cfg });
-      if (act === "probe") d.lan_probe = r;
-      else if (r && r.lan_brands) {
+      if (act === "probe") {
+        d.lan_probe = r && !r.brand ? { ...r, brand: b } : r;
+        if (ds && ds.host) d.lb_open = true;
+      } else if (r && r.lan_brands) {
         eco.lan_brands = r.lan_brands;
         delete d.lb_key;
         delete d.lb_token;

@@ -286,7 +286,7 @@ function renderSources(plan, d, s, esc, isZh) {
   </article>`;
 }
 
-function renderPreview(plan, st, refState, s, icon, esc, isZh) {
+function renderPreview(plan, st, refState, d, s, icon, esc, isZh) {
   const dryRun = st.dry_run || null;
   const lastApply = st.last_apply || null;
   const lastRestore = st.last_restore || null;
@@ -306,7 +306,7 @@ function renderPreview(plan, st, refState, s, icon, esc, isZh) {
   const alreadyCount = (dryRun && dryRun.already_migrated_count) || (lastApply && lastApply.already_migrated_count) || scanAlready || 0;
   const hasContent = matches.length || cross.length || refs.length || handovers.length || unscanned.length || conflicts.length || alreadyMigrated;
 
-  const subFold = (title, body, open) => `<details class="sub-card"${open ? " open" : ""}><summary><span>${title}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body">${body}</div></details>`;
+  const subFold = (key, title, body, defOpen) => `<details class="sub-card" data-bind="lazy.migration.${key}" ${(d[key] !== undefined ? d[key] : defOpen) ? "open" : ""}><summary><span>${title}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body">${body}</div></details>`;
 
   return `<article class="card">
     <h2>${icon("text-box-outline", 20)}<span>${esc(s.preview_title)}</span><span class="sp"></span>
@@ -316,15 +316,15 @@ function renderPreview(plan, st, refState, s, icon, esc, isZh) {
       ${alreadyMigrated ? `<div class="banner">${icon("check", 18)}<div><b>${esc(s.already_migrated)}</b>${alreadyCount ? ` <span class="pill ok num">${esc(alreadyCount)}</span>` : ""}</div></div>` : ""}
       ${conflicts.length ? `<div class="banner warn">${icon("alert-outline", 18)}<div><b>${esc(s.conflicts_title)} (${conflicts.length})</b><div style="margin-top:6px;display:grid;gap:4px">${conflicts.slice(0, 20).map((c) => `<div><code>${esc(c.entity_id || "")}</code> · <span class="cat-tag">${esc(fmtConflictReason(c.reason, isZh))}</span> <span class="muted">${esc(c.occupant_platform || "")} ${c.occupant_unique_id ? `(${esc(c.occupant_unique_id)})` : ""}</span></div>`).join("")}</div></div></div>` : ""}
       ${cross.length ? `<div class="banner warn">${icon("alert-outline", 18)}<div><b>${esc(s.cross_list)} (${cross.length})</b><div style="margin-top:6px;display:grid;gap:4px">${cross.slice(0, 20).map((c) => `<div><code>${esc(c.source_entity_id)}</code> → <code>${esc(c.target_entity_id)}</code> <span class="muted">(${esc(c.source_domain)} → ${esc(c.target_domain)})</span></div>`).join("")}</div></div></div>` : ""}
-      ${refs.length ? subFold(`${esc(s.ref_list)} (${refs.length} · ${esc(s.preserved)} ${preservedCount} / ${esc(s.needs_manual)} ${needsManualCount})`, refs.slice(0, 30).map((r) => `<div class="row">
+      ${refs.length ? subFold("open_refs", `${esc(s.ref_list)} (${refs.length} · ${esc(s.preserved)} ${preservedCount} / ${esc(s.needs_manual)} ${needsManualCount})`, refs.slice(0, 30).map((r) => `<div class="row">
         <div class="name"><b><code>${esc(r.entity_id || r.device_id || "")}</code></b>${r.ref_type && r.ref_type !== "entity_id" ? ` <span class="cat-tag">${esc(fmtRefType(r.ref_type, isZh))}</span>` : ""}<small>${(r.locations || []).map((l) => `${esc(l.file)} ×${esc(l.count)}`).join(" · ")}</small></div>
         <span class="pill ${r.category === "preserved" ? "ok" : "warn"}">${esc(r.category === "preserved" ? s.preserved : s.needs_manual)}</span>
       </div>`).join(""), true) : ""}
-      ${unscanned.length ? subFold(`${esc(s.unscanned)} (${unscanned.length})`, unscanned.slice(0, 30).map((u) => `<div class="row">
+      ${unscanned.length ? subFold("open_unscanned", `${esc(s.unscanned)} (${unscanned.length})`, unscanned.slice(0, 30).map((u) => `<div class="row">
         <div class="name"><b><code>${esc(u.file || "")}</code></b></div>
         <span class="pill warn">${esc(fmtUnscannedReason(u.reason, isZh))}</span>
       </div>`).join(""), true) : ""}
-      ${matches.length ? subFold(`${esc(s.handovers)} (${matches.length})`, matches.slice(0, 40).map((m) => `<div class="row">
+      ${matches.length ? subFold("open_matches", `${esc(s.handovers)} (${matches.length})`, matches.slice(0, 40).map((m) => `<div class="row">
         <div class="name"><b><code>${esc(m.source_entity_id)}</code></b><small>← <code>${esc(m.target_entity_id)}</code> · <span class="cat-tag">${esc(fmtMatchReason(m.match_reason, isZh))}</span></small></div>
         <span class="pill ok">${esc(m.source_platform)}</span>
       </div>`).join(""), matches.length <= 12) : ""}
@@ -416,7 +416,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
   </div>
 </article>
 ${renderSources(plan, d, s, esc, isZh)}
-${renderPreview(plan, st, refState, s, icon, esc, isZh)}
+${renderPreview(plan, st, refState, d, s, icon, esc, isZh)}
 ${renderBackups(backups, d, busy, s, icon, esc)}</div>`;
 }
 
@@ -480,6 +480,8 @@ export async function handleAction({ fn, ds, panel, WS }) {
       cur.plan = await panel._ws(wsCmd(WS, "MIGRATION_SCAN", "unihome/migration_scan"), { sources });
       cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
       cur.dry_run = null;
+      cur.last_apply = null;
+      cur.last_restore = null;
     });
   }
 
@@ -506,6 +508,7 @@ export async function handleAction({ fn, ds, panel, WS }) {
         cur.dry_run = res;
       } else {
         cur.last_apply = res;
+        cur.last_restore = null;
         cur.dry_run = null;
         cur.plan = await panel._ws(wsCmd(WS, "MIGRATION_SCAN", "unihome/migration_scan"), { sources });
         cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});
@@ -519,6 +522,7 @@ export async function handleAction({ fn, ds, panel, WS }) {
     if (!id) return;
     return busyCall(panel, "migration_restore", async () => {
       cur.last_restore = await panel._ws(wsCmd(WS, "MIGRATION_RESTORE", "unihome/migration_restore"), { backup_id: id });
+      cur.last_apply = null;
       cur.dry_run = null;
       cur.plan = await panel._ws(wsCmd(WS, "MIGRATION_SCAN", "unihome/migration_scan"), { sources });
       cur.backups = await panel._ws(wsCmd(WS, "MIGRATION_BACKUPS", "unihome/migration_backups"), {});

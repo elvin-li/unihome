@@ -82,6 +82,11 @@ class YeelightLanClient:
                 self._open_connection(self.cfg.host, self.cfg.port),
                 timeout=self.cfg.timeout,
             )
+            if self._closing:
+                writer.close()
+                with contextlib.suppress(OSError, TimeoutError, asyncio.CancelledError):
+                    await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+                raise ConnectionError("yeelight client closed during connect")
             self._reader = reader
             self._writer = writer
             self._reader_task = asyncio.get_running_loop().create_task(self._read_loop())
@@ -157,7 +162,7 @@ class YeelightLanClient:
                     await self._dispatch_props(msg["params"])
         except asyncio.CancelledError:
             raise
-        except (OSError, EOFError) as exc:
+        except (OSError, EOFError, ValueError) as exc:
             _LOG.debug("yeelight reader stopped: %s", exc)
             notify = not self._closing
         finally:
@@ -182,6 +187,16 @@ class YeelightLanClient:
                 writer.write(frame)
                 await asyncio.wait_for(writer.drain(), timeout=self.cfg.timeout)
             return await asyncio.wait_for(fut, timeout=self.cfg.timeout)
+        except (TimeoutError, OSError):
+            self._pending.pop(cmd_id, None)
+            task = self._reader_task
+            self._reader_task = None
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            await self._cleanup_connection(notify_disconnect=not self._closing)
+            raise
         except Exception:
             self._pending.pop(cmd_id, None)
             raise

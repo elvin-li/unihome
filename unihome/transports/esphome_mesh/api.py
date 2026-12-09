@@ -711,6 +711,9 @@ class EspHomeProxyClient:
             self.last_error = str(exc)
             await self.close()
             raise EspHomeApiError(f"{self.name}: {exc}") from exc
+        except BaseException:
+            await self.close()
+            raise
 
     async def device_info(self) -> EspHomeDeviceInfo:
         """Compatibility helper matching ``aioesphomeapi.APIClient.device_info``."""
@@ -1287,7 +1290,6 @@ class EspHomeProxyClient:
             self._spawn_bg(self._send_control_reply(MSG_PING_RESP, b""), name=f"esphome-pong-{self.name}")
             return
         if msg_type == MSG_DISCONNECT_REQ:
-            self._connected = False
             self._spawn_bg(
                 self._send_control_reply(MSG_DISCONNECT_RESP, b"", close_after=True),
                 name=f"esphome-disc-resp-{self.name}",

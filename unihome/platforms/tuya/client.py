@@ -309,7 +309,7 @@ class TuyaLanClient:
                     self._heartbeat_loop(),
                     name=f"tuya-hb:{self.cfg.device_id}",
                 )
-        except Exception:
+        except BaseException:
             await self._teardown_session("")
             raise
 
@@ -449,7 +449,7 @@ class TuyaLanClient:
             t0 = self._clock()
             try:
                 self._writer.write(wire)
-                await self._writer.drain()
+                await asyncio.wait_for(self._writer.drain(), wait_timeout)
                 if not wait_response or waiter is None:
                     return None
                 frame = await asyncio.wait_for(waiter.future, wait_timeout)

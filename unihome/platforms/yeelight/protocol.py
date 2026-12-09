@@ -189,7 +189,10 @@ async def async_discover_yeelight(
             continue
         key = info.device_id or f"{info.host}:{info.port}"
         found[key] = info
-    return list(found.values())
+    return sorted(
+        found.values(),
+        key=lambda info: (info.host, info.port, info.device_id, info.mac),
+    )
 
 
 def encode_command(cmd_id: int, method: str, params: Sequence[Any] = ()) -> bytes:

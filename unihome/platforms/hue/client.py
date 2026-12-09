@@ -308,20 +308,42 @@ class HueBridgeClient:
                 if events and cb is not None:
                     await _maybe_await(cb(events))
 
-            async for raw_line in resp.content:
-                if self._sse_stop:
-                    break
+            buf = bytearray()
+
+            async def _process_line(raw_line: bytes) -> None:
                 line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                 if not line:
                     await _flush()
                 elif line.startswith(":"):
-                    continue
+                    return
                 elif line.startswith("data:"):
                     val = line[5:]
                     if val.startswith(" "):
                         val = val[1:]
                     data_lines.append(val)
-            await _flush()
+
+            async for chunk in resp.content.iter_any():
+                if self._sse_stop:
+                    break
+                if not chunk:
+                    continue
+                buf.extend(chunk)
+                start = 0
+                while not self._sse_stop:
+                    nl = buf.find(b"\n", start)
+                    if nl < 0:
+                        break
+                    await _process_line(bytes(buf[start:nl]))
+                    start = nl + 1
+                if start:
+                    del buf[:start]
+                if self._sse_stop:
+                    break
+
+            if not self._sse_stop:
+                if buf:
+                    await _process_line(bytes(buf))
+                await _flush()
 
     def start_eventstream(
         self,

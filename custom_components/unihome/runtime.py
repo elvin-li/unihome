@@ -173,6 +173,7 @@ class UniHomeRuntime:
         self._prop_notify_scheduled = False
         self._unsubs: list[Callable[[], None]] = []
         self._panel_subs: list[Callable[[dict[str, Any]], None]] = []
+        self._log_cancels: list[Callable[[], None]] = []
         self._dirty: set[str] = set()
         self._dirty_state_only: set[str] = set()
         self._flush_handle: asyncio.TimerHandle | None = None
@@ -865,6 +866,12 @@ class UniHomeRuntime:
         for name in ("unihome", "custom_components.unihome"):
             logging.getLogger(name).removeHandler(self.logs)
         self.logs.listeners.clear()
+        for cancel_log in tuple(getattr(self, "_log_cancels", ())):
+            with contextlib.suppress(Exception):
+                cancel_log()
+        log_cancels = getattr(self, "_log_cancels", None)
+        if log_cancels is not None:
+            log_cancels.clear()
         if self._flush_handle is not None:
             self._flush_handle.cancel()
             self._flush_handle = None
@@ -1555,6 +1562,20 @@ class UniHomeRuntime:
         pprops = getattr(self, "_pending_props", None)
         if pprops:
             pprops.pop(did, None)
+        cloud_stat_specs = getattr(self, "_cloud_stat_specs", None)
+        if cloud_stat_specs is not None:
+            cloud_stat_specs.pop(did, None)
+        cloud_stats = getattr(self, "_cloud_stats", None)
+        if cloud_stats is not None:
+            cloud_stats.pop(did, None)
+        meter_at = getattr(self, "_meter_poll_at", None)
+        if meter_at is not None:
+            meter_at.pop(did, None)
+        er_handles = getattr(self, "_enable_refresh_handles", None)
+        if er_handles is not None:
+            handle = er_handles.pop(did, None)
+            if handle is not None:
+                handle.cancel()
         reads = getattr(getattr(self, "supervisor", None), "reads", None)
         forget_reads = getattr(reads, "forget", None)
         if callable(forget_reads):
@@ -1736,7 +1757,7 @@ class UniHomeRuntime:
             if not self._has_pending_local_boot(did) or getattr(self, "_stopped", False):
                 break
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(ev.wait()), timeout=min(0.25, remaining))
+                await asyncio.wait_for(ev.wait(), timeout=min(0.25, remaining))
 
     async def _initial_refresh(self, did: str) -> None:
         ok = False
@@ -1960,7 +1981,7 @@ class UniHomeRuntime:
                     _LOG.exception("entity update failed for %s", did)
         if self._panel_subs:
             state_only = getattr(self, "_dirty_state_only", None)
-            if kind in ("prop", "avail", "route"):
+            if kind in ("prop", "avail", "route", "event", "cloud_stat"):
                 if did not in self._dirty and state_only is not None:
                     state_only.add(did)
             elif state_only is not None:
@@ -1976,26 +1997,64 @@ class UniHomeRuntime:
         closed = False
 
         def safe_cb(payload: dict[str, Any]) -> None:
-            if not closed:
+            if closed:
+                return
+            try:
                 cb(payload)
+            except Exception:
+                _LOG.debug("panel subscriber callback failed", exc_info=True)
 
         self._panel_subs.append(safe_cb)
         loop = getattr(self.hass, "loop", None)
+        pending_logs: collections.deque[dict[str, Any]] = collections.deque(maxlen=LOG_BUFFER)
+        log_handle: asyncio.TimerHandle | None = None
+
+        def _flush_logs() -> None:
+            nonlocal log_handle
+            log_handle = None
+            if closed or getattr(self, "_stopped", False):
+                pending_logs.clear()
+                return
+            while pending_logs and not closed and not getattr(self, "_stopped", False):
+                safe_cb({"event": "log", "data": pending_logs.popleft()})
+
+        def _cancel_log_handle() -> None:
+            nonlocal log_handle
+            if log_handle is not None:
+                log_handle.cancel()
+                log_handle = None
+            pending_logs.clear()
+
+        log_cancels = getattr(self, "_log_cancels", None)
+        if log_cancels is None:
+            log_cancels = self._log_cancels = []
+        log_cancels.append(_cancel_log_handle)
+
+        def _on_log_row(row: dict[str, Any]) -> None:
+            nonlocal log_handle
+            if closed or getattr(self, "_stopped", False):
+                return
+            if log_handle is None:
+                safe_cb({"event": "log", "data": row})
+                if not closed and not getattr(self, "_stopped", False) and loop is not None:
+                    log_handle = loop.call_later(PUSH_COALESCE_S, _flush_logs)
+                return
+            pending_logs.append(row)
 
         def log_cb(row: dict[str, Any]) -> None:
-            if closed:
+            if closed or getattr(self, "_stopped", False):
                 return
-            payload = {"event": "log", "data": row}
             if loop is not None:
                 try:
                     if asyncio.get_running_loop() is loop:
-                        safe_cb(payload)
+                        _on_log_row(row)
                         return
                 except RuntimeError:
                     pass
-                loop.call_soon_threadsafe(safe_cb, payload)
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(_on_log_row, row)
                 return
-            safe_cb(payload)
+            safe_cb({"event": "log", "data": row})
 
         self.logs.listeners.append(log_cb)
         if self._sample_handle is None and not getattr(self, "_stopped", False) and self._panel_subs and loop is not None:
@@ -2006,6 +2065,9 @@ class UniHomeRuntime:
             if closed:
                 return
             closed = True
+            _cancel_log_handle()
+            if log_cancels is not None and _cancel_log_handle in log_cancels:
+                log_cancels.remove(_cancel_log_handle)
             if safe_cb in self._panel_subs:
                 self._panel_subs.remove(safe_cb)
             if log_cb in self.logs.listeners:

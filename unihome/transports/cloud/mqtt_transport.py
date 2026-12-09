@@ -201,10 +201,17 @@ class CloudMqttTransport(Transport):
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        def _on_watch_done(t: asyncio.Task[Any]) -> None:
+            self._watch_tasks.discard(t)
+            if not t.cancelled():
+                exc = t.exception()
+                if exc is not None:
+                    _LOG.debug("cloud mqtt: background watch failed: %s", exc)
+
         self._pending_watch.update(dids)
         task = loop.create_task(self.watch(dids))
         self._watch_tasks.add(task)
-        task.add_done_callback(self._watch_tasks.discard)
+        task.add_done_callback(_on_watch_done)
 
     # ---- lifecycle ----
     async def start(self) -> None:
@@ -302,7 +309,6 @@ class CloudMqttTransport(Transport):
             for did in did_list:
                 if did in self._watched:
                     continue
-                self._pending_watch.discard(did)
                 if callable(add_sub):
                     batch_dids.append(did)
                     for t in device_topics(did):
@@ -312,18 +318,18 @@ class CloudMqttTransport(Transport):
                     for t in device_topics(did):
                         await self.client.subscribe(t, qos=1)
                     self._watched.add(did)
-        finally:
-            self._pending_watch.difference_update(did_list)
-        if batch_dids and new_subs and callable(add_sub):
-            if self.client.connected:
-                try:
-                    await self.client.subscribe_many(new_subs)
-                except Exception as exc:
-                    _LOG.debug("cloud mqtt: batch subscribe deferred to reconnect (%s)", type(exc).__name__)
+            if batch_dids and new_subs and callable(add_sub):
+                if self.client.connected:
+                    try:
+                        await self.client.subscribe_many(new_subs)
+                    except Exception as exc:
+                        _LOG.debug("cloud mqtt: batch subscribe deferred to reconnect (%s)", type(exc).__name__)
+                    else:
+                        self._watched.update(batch_dids)
                 else:
                     self._watched.update(batch_dids)
-            else:
-                self._watched.update(batch_dids)
+        finally:
+            self._pending_watch.difference_update(did_list)
 
     async def unwatch(self, did: str) -> None:
         self._pending_watch.discard(did)

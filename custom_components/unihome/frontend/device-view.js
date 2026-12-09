@@ -703,13 +703,13 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .dlg-close,.dlg-fav{width:32px;height:32px;border-radius:50%;border:0;background:color-mix(in oklab,var(--uh-sec) 11%,transparent);color:var(--uh-sec);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:background .15s,color .15s,transform .12s}
 .dlg-close:hover,.dlg-fav:hover{background:color-mix(in oklab,var(--uh-sec) 20%,transparent);color:var(--primary-text-color)}
 .dlg-fav.on{background:color-mix(in oklab,var(--dlg-acc) 18%,transparent);color:var(--dlg-acc)}
-.dev-tabs{display:flex;gap:2px;padding:0 12px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border-bottom:1px solid var(--uh-div);overflow-x:auto;-webkit-overflow-scrolling:touch;flex:none;scrollbar-width:none}.dev-tabs::-webkit-scrollbar{display:none}
+.dev-tabs{display:flex;gap:2px;padding:0 12px;background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border-bottom:1px solid var(--uh-div);overflow-x:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;flex:none;scrollbar-width:none}.dev-tabs::-webkit-scrollbar{display:none}
 .dev-tabs [role="tab"]{position:relative;flex:none;display:inline-flex;align-items:center;gap:5px;background:none;border:0;color:var(--uh-sec);font:inherit;font-size:13px;font-weight:500;min-height:40px;padding:10px 11px;cursor:pointer;white-space:nowrap;transition:color .15s}
 .dev-tabs [role="tab"]:hover{color:var(--primary-text-color)}
 .dev-tabs [role="tab"][aria-selected="true"]{color:var(--uh-pri);font-weight:600}
 .dev-tabs [role="tab"][aria-selected="true"]::after{content:"";position:absolute;inset-inline:10px;bottom:0;border-block-end:2.5px solid currentColor;border-radius:2px}
 .dev-tabs .tcnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:color-mix(in oklab,currentColor 12%,transparent)}
-.dlg-body{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:15px 16px calc(22px + env(safe-area-inset-bottom,0px));display:grid;gap:12px;align-content:start;overscroll-behavior:contain}
+.dlg-body{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch;padding:15px 16px calc(22px + env(safe-area-inset-bottom,0px));display:grid;gap:12px;align-content:start;overscroll-behavior:contain}
 .mi-stage,.ios-group,.bento-tile,.dev-fold{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);overflow:hidden}
 .mi-stage{position:relative;border-radius:20px;padding:18px;display:grid;gap:14px}
 .mi-stage.lit{background:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 6%,var(--uh-s1));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 28%,var(--uh-div))}
@@ -728,7 +728,7 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .mi-scene.on{border-color:var(--dlg-acc);background:color-mix(in oklab,var(--dlg-acc) 14%,var(--uh-s1));color:var(--dlg-acc);font-weight:600}
 .uh-ctl-block{display:grid;gap:7px}
 .uh-ctl-hd{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:var(--primary-text-color)}
-.uh-ctl-hd output{margin-inline-start:auto;font-weight:600;font-size:12.5px;color:var(--dlg-acc)}
+.uh-ctl-hd output{margin-inline-start:auto;flex:none;white-space:nowrap;font-weight:600;font-size:12.5px;color:var(--dlg-acc)}
 .uh-slider{-webkit-appearance:none;appearance:none;box-sizing:border-box;width:100%;height:34px;min-height:0;padding:0 5px;border-radius:12px;border:1px solid color-mix(in oklab,var(--uh-div) 86%,transparent);background-origin:padding-box;background-clip:padding-box;background-repeat:no-repeat;overflow:hidden;background-image:linear-gradient(90deg,color-mix(in oklab,var(--dlg-acc) 76%,transparent) calc(16px + (100% - 32px) * var(--p,.5)),color-mix(in oklab,var(--uh-sec) 12%,transparent) calc(16px + (100% - 32px) * var(--p,.5)));cursor:pointer}
 .uh-slider.kt{background-image:linear-gradient(90deg,hsl(30 95% 68%),hsl(42 85% 95%) 50%,hsl(206 92% 76%))}
 .uh-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;border:1.5px solid color-mix(in oklab,var(--uh-div) 75%,var(--primary-text-color))}
@@ -791,7 +791,8 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .raw-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .dev-presets{display:flex;flex-wrap:wrap;gap:6px}
 .dev-srow{display:flex;align-items:center;gap:10px;font-size:13px}
-.dev-srow output{min-width:46px;text-align:end;font-weight:600;font-size:12.5px}
+.dev-srow .uh-slider{flex:1;min-width:0}
+.dev-srow output{flex:none;white-space:nowrap;min-width:56px;text-align:end;font-weight:600;font-size:12.5px}
 .dev-val{font-size:14px;font-weight:600;white-space:nowrap}
 @media (max-width:600px){
   dialog.dev-dlg{width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:auto 0 0;border-radius:24px 24px 0 0}
@@ -835,7 +836,7 @@ export function onPreviewInput(el) {
   const out = box && box.querySelector("output");
   if (out) out.textContent = txt;
   const row = el.closest && el.closest(".ios-row");
-  const rowVal = row && row.querySelector(".dev-val.num");
+  const rowVal = row && row.querySelector("[data-preview-val]");
   if (rowVal) rowVal.textContent = txt;
 }
 
@@ -862,12 +863,14 @@ export function initDialog(dlg, panel) {
     const tab = ev.target && ev.target.closest && ev.target.closest('[role="tab"]');
     if (!tab || (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft")) return;
     ev.preventDefault();
-    const order = ["control", "settings", "sensors", "link"];
+    const order = [...dlg.querySelectorAll('.dev-tabs [role="tab"]')].map((el) => el.dataset.tab).filter(Boolean);
     const idx = order.indexOf(tab.dataset.tab);
     if (idx < 0) return;
     const next = order[(idx + (ev.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
     panel._s.devTab = next;
-    panel._render();
+    const b = dlg.querySelector(".dlg-body");
+    if (b) b.scrollTop = 0;
+    panel._render(1);
     requestAnimationFrame(() => { const n = dlg.querySelector(`#uh-tab-${next}`); if (n) n.focus(); });
   });
 }
@@ -1919,15 +1922,22 @@ export async function handleAction({ fn, ds, panel }) {
   const s = loc(panel._effLang && panel._effLang());
   const draft = lazyDraft(panel, "device");
   switch (fn) {
-    case "tab":
+    case "tab": {
       panel._s.devTab = ds.tab || "control";
-      return panel._render();
+      const b = panel._dlg?.querySelector?.(".dlg-body");
+      if (b) b.scrollTop = 0;
+      return panel._render(1);
+    }
     case "open_did":
       if (ds.did) {
         panel._s.lazyDraft.device = {};
         panel._s.devDid = ds.did;
         panel._s.devTab = "";
-        return panel._render();
+        const b = panel._dlg?.querySelector?.(".dlg-body");
+        if (b) b.scrollTop = 0;
+        const ts = panel._dlg?.querySelector?.(".dev-tabs");
+        if (ts) ts.scrollLeft = 0;
+        return panel._render(1);
       }
       return;
     case "more_info":

@@ -454,9 +454,12 @@ class LinkedXiaomiHubTransport(Transport):
         b = snap.get("bridge_online")
         self._bridge_online = b if isinstance(b, bool) else None
         self._set_devices(snap.get("devices") or [])
+        props = snap.get("props")
+        if props is not None and not isinstance(props, (list, tuple)):
+            raise LinkError("bad snapshot")
         now = time.monotonic()
-        for rec in snap.get("props") or []:
-            if isinstance(rec, list) and len(rec) >= 4:
+        for rec in props or ():
+            if isinstance(rec, (list, tuple)) and len(rec) >= 4:
                 did = self._did_by_ref.get(rec[0]) if isinstance(rec[0], int) else None
                 if did and isinstance(rec[1], int) and isinstance(rec[2], int):
                     self._cache_set(did, rec[1], rec[2], rec[3], now)

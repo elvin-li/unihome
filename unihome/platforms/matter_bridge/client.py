@@ -232,16 +232,22 @@ class MatterBridgeClient:
                     except json.JSONDecodeError:
                         return int(resp.status), raw
             except Exception as exc:
-                code = getattr(exc, "code", 0)
-                if code:
-                    raw = ""
-                    with contextlib.suppress(Exception):
-                        raw = exc.read().decode("utf-8", errors="replace")
-                    try:
-                        return int(code), json.loads(raw) if raw.strip() else raw
-                    except Exception:
-                        return int(code), raw
-                raise MatterBridgeClientError(str(exc)) from exc
+                try:
+                    code = getattr(exc, "code", 0)
+                    if code:
+                        raw = ""
+                        with contextlib.suppress(Exception):
+                            raw = exc.read().decode("utf-8", errors="replace")
+                        try:
+                            return int(code), json.loads(raw) if raw.strip() else raw
+                        except Exception:
+                            return int(code), raw
+                    raise MatterBridgeClientError(str(exc)) from exc
+                finally:
+                    close_fn = getattr(exc, "close", None)
+                    if callable(close_fn):
+                        with contextlib.suppress(Exception):
+                            close_fn()
 
         return await asyncio.to_thread(_sync_req)
 

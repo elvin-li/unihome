@@ -5,6 +5,16 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.2.12] - 2026-12-09
+
+### Fixed
+- **Release CSS Minifier Nested `calc(...)` Preservation (`scripts/build_release_zip.py`)**: Balanced parenthesis parsing in `_minify_css` preserves nested `var(--header-height, 50px)` and `env(safe-area-inset-*, 0px)` expressions inside `calc(...)` without inserting spaces into custom-property hyphens, fixing `nav.subnav` sticky offset overlap; `strip_python` also converts AST UTF-8 byte offsets to character offsets when stripping non-ASCII docstrings.
+- **Bosch / Siemens Home Connect EI v2 Handshake, Link RTT & XML Namespace Support (`unihome/platforms/homeconnect/`)**: Align initial `/ci/services` request `msgID` with the appliance `edMsgID` (`1008 Header Error` fix), reply `200 RESPONSE` to `/ei/` keepalives, measure true link latency via RFC 6455 WebSocket `PING/PONG` (replacing multi-second cold-handshake timing and skipping redundant `/ci/info`, `/ni/info`, and `/ro/allDescriptionChanges` round-trips), disable total session timeout on long-lived push WebSockets, clean up sessions on `BaseException`, strip `xmlns` namespaces in `FeatureMapping.xml` / `DeviceDescription.xml` parsers, populate authentic BSH PDC 6.0 Dishcare `DEFAULT_BSH_FEATURES` UIDs, harden `HomeConnectConverter` numeric/boolean parsing, and add localized Bosch dishwasher program labels.
+- **20-Lane Audit Hardening Across HA Lifecycle, Core, BLE, Transports & Platforms**: Remove `ai_task` `find_spec` shim and unload forwarded platforms / stop AI on partial `async_setup_entry` failure; remove `asyncio.shield` waiter leak, coalesce rapid log push bursts, keep `"event"`/`"cloud_stat"` on lightweight state-only panel pushes, and clean up dropped-device stat/timer state in `runtime.py`; enforce deterministic sorting and live `configured` status recomputation across `ecosystems/`; harden WebSocket error handling in `ws/ecosystems.py` and `ws/ai.py`; fix `CircuitBreaker.force_open` lazy expiry check, `SpecStore` in-flight invalidation, `Customizes` corrupt-cache resilience, MiBeacon v4/v5 multi-proxy duplicate rejection during reboot recovery & BTHome embedded MAC lookup, SIG Mesh unsegmented `aszmic` guard, and connection/task cleanup races across ESPHome Mesh, miIO LAN, Central MIPS, XiaomiHub Link, GatewayRoot, Cloud MQTT/QR, Midea, Tuya, Gree, Haier, Yeelight, TP-Link KLAP, CSG, WiZ, Hue CLIP v2 SSE, Shelly, Matter Bridge, and Aqara discovery.
+
+### Performance
+- **Smooth Panel Scrolling & Layout Containment (`custom_components/unihome/frontend/`)**: Reuse persistent `<main>` shell DOM across view updates, defer background state re-renders during active scrolling (`scroll`/`wheel`/`touchmove`/`scrollend`), replace mismatched fixed `content-visibility: auto` intrinsic heights and per-card container queries with `contain: layout style` / `contain: layout style paint` and viewport media breakpoints, pause `.logs` auto-follow when scrolled up, persist lazy `<details>` fold states, and keep the first-load core bundle under budget (`52,831 B` gzip-9).
+
 ## [0.2.11] - 2026-12-09
 
 ### Added

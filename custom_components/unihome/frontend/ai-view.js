@@ -29,7 +29,9 @@ const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums;min-inline-size:0;max
   + ".ai-rule{margin-top:12px;box-shadow:none;background:color-mix(in oklab,var(--uh-s2) 38%,var(--uh-s1));border:1px solid var(--uh-div)}"
   + ".ai-preview,.ai-result{padding:12px 14px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 42%,var(--uh-s1));border:1px solid var(--uh-div)}"
   + ".ai-audit{font-size:13px;font-variant-numeric:tabular-nums}"
-  + ".ai-details{margin-top:12px;border:1px solid var(--uh-div);border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 28%,var(--uh-s1))}"
+  + ".ai-audit-list{max-height:360px;overflow-y:auto;overflow-anchor:none;contain:layout style}"
+  + ".ai-time-range{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.ai-time-range input[type=\"time\"]{width:auto;min-width:110px;flex:1 1 110px}"
+  + ".ai-details{margin-top:12px;border:1px solid var(--uh-div);border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 28%,var(--uh-s1));overflow:clip}"
   + ".ai-details>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:13.5px;font-weight:600}"
   + ".ai-details>summary::-webkit-details-marker{display:none}"
   + ".ai-details>summary .chev{transition:rotate .2s}.ai-details[open]>summary .chev{rotate:180deg}"
@@ -218,7 +220,7 @@ ${aiSw("v_enable", c.enabled, s.v_enable, esc)}${aiSw("v_answers", c.speak_answe
 ${pick("v_mp", mpOpts, "media_player", s.v_add_mp)}${pick("v_xa", xaOpts, "xiaoai", s.v_add_xa)}${note}
 <label class="field"><span>${esc(s.v_mode)}</span><select data-ch="lazy" data-mod="ai" data-fn="v_mode">${opt("first", s.v_mode_first, c.mode !== "all", false, esc)}${opt("all", s.v_mode_all, c.mode === "all", false, esc)}</select></label>
 ${ttsSel}
-<label class="field"><span>${esc(s.v_quiet)}</span><span><input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qfrom" value="${esc(q.from || "")}" aria-label="${esc(s.v_quiet)}"> – <input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qto" value="${esc(q.to || "")}" aria-label="${esc(s.v_quiet)}"></span></label></div>`;
+<label class="field"><span>${esc(s.v_quiet)}</span><span class="ai-time-range"><input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qfrom" value="${esc(q.from || "")}" aria-label="${esc(s.v_quiet)}"> – <input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qto" value="${esc(q.to || "")}" aria-label="${esc(s.v_quiet)}"></span></label></div>`;
 }
 
 function speechCard(v, s, esc, icon, b, d) {
@@ -276,7 +278,7 @@ function pipelineCard(v, res, recipes, on, s, esc, icon, b, d) {
 <p class="muted">${esc(s.p_hint)}</p>${warn}
 ${swRow('data-bind="lazy.ai.p_set_pref"', !!d.p_set_pref, s.p_set_pref, esc)}
 <div class="acts mt"><button class="btn pri" data-a="lazy" data-mod="ai" data-fn="p_create" ${!on || b.has("ai:pipe") ? "disabled" : ""}>${b.has("ai:pipe") ? icon("refresh", 16, "spin") : icon("plus", 16)}${esc(s.p_create)}</button></div>
-<details class="ai-details" data-bind="lazy.ai.p_guide_open" ${d.p_guide_open || recipes ? "open" : ""}><summary>${icon("information-outline", 16)}<span>${esc(s.p_guide)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="ai-details-body">${guideBody}</div></details></div>`;
+<details class="ai-details" data-bind="lazy.ai.p_guide_open" ${(d.p_guide_open !== undefined ? d.p_guide_open : !!recipes) ? "open" : ""}><summary>${icon("information-outline", 16)}<span>${esc(s.p_guide)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="ai-details-body">${guideBody}</div></details></div>`;
 }
 
 function voiceAuditCard(audit, fixRes, s, esc, icon, b) {
@@ -421,7 +423,7 @@ ${r.error ? `<span class="err">${esc(r.error)}</span>` : ""}<span class="sp"></s
   }).join("");
   const auditCard = `<div class="card"><h2>${icon("text-box-outline")}<span>${esc(s.audit_title)}</span><span class="sp"></span>
 ${audit.some(undoable) ? `<button class="btn sm" data-a="lazy" data-mod="ai" data-fn="undo">${icon("undo", 15)}${esc(s.undo_last)}</button>` : ""}</h2>
-${audit.length ? auditRows : `<p class="muted">${esc(s.audit_none)}</p>`}</div>`;
+${audit.length ? `<div class="ai-audit-list">${auditRows}</div>` : `<p class="muted">${esc(s.audit_none)}</p>`}</div>`;
 
   // Automation rules
   const rules = st.rule_list || [];
@@ -486,6 +488,8 @@ async function call(panel, type, args) {
 export async function load(panel, WS) {
   const s = panel._s;
   const ai = (s.ai = s.ai || {});
+  ai.audit = Array.isArray(ai.audit) ? ai.audit : [];
+  const pushedDuringInit = ai.audit.slice();
   const lang = panel._effLang ? panel._effLang() : "";
   const [st, audit, set, voice] = await Promise.all([
     call(panel, WS.AI_STATUS), call(panel, WS.AI_AUDIT, { limit: 50 }), call(panel, WS.AI_SETTINGS_GET),
@@ -493,7 +497,10 @@ export async function load(panel, WS) {
   ]);
   ai.voice = voice || null;
   ai.st = st || {};
-  ai.audit = (audit && audit.audit) || [];
+  const base = (audit && audit.audit) || [];
+  const seen = new Set(base.map((r) => `${r.ts}|${r.batch}|${r.did}|${r.target}`));
+  const head = pushedDuringInit.filter((r) => !seen.has(`${r.ts}|${r.batch}|${r.did}|${r.target}`));
+  ai.audit = [...head, ...base].slice(0, 200);
   ai.settings = (set && set.options) || {};
 }
 

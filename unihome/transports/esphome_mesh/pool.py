@@ -19,6 +19,7 @@ from unihome.ble.ad import Advertisement
 from unihome.ble.adapter import BleAdapter
 from unihome.core.types import TransportKind
 from unihome.net.backoff import Backoff
+from unihome.net.engine import finish_cleanup
 
 from .api import (
     BLE_HCI_ERR_CONN_FAIL_TO_ESTABLISH,
@@ -429,13 +430,22 @@ class SharedProxyAdapter:
         unsub = await conn_fn(address, _on_conn, timeout=timeout, address_type=address_type)
         if callable(unsub):
             self._conn_unsubs[address] = unsub
-        connected, mtu, err = await asyncio.wait_for(fut, timeout=timeout)
-        if not connected or err != 0:
-            raise EspHomeApiError(
-                f"BLE connect failed (connected={connected}, err={err})",
-                error_code=err,
-            )
-        return mtu or 23
+        try:
+            connected, mtu, err = await asyncio.wait_for(fut, timeout=timeout)
+            if not connected or err != 0:
+                raise EspHomeApiError(
+                    f"BLE connect failed (connected={connected}, err={err})",
+                    error_code=err,
+                )
+            return mtu or 23
+        except BaseException:
+            cunsub = self._conn_unsubs.pop(address, None)
+            if callable(cunsub):
+                with contextlib.suppress(Exception):
+                    cunsub()
+            with contextlib.suppress(BaseException):
+                await finish_cleanup(self.ble_disconnect(address), grace=3.0)
+            raise
 
     async def ble_disconnect(self, address: int) -> None:
         for key in [k for k in self._notify_unsubs if k[0] == address]:
@@ -512,7 +522,15 @@ class SharedProxyAdapter:
         await asyncio.wait_for(client.bluetooth_gatt_write_descriptor(address, handle, data), timeout=timeout)
 
     async def close(self) -> None:
+        for unsub in list(self._notify_unsubs.values()):
+            if callable(unsub):
+                with contextlib.suppress(Exception):
+                    unsub()
         self._notify_unsubs.clear()
+        for unsub in list(self._conn_unsubs.values()):
+            if callable(unsub):
+                with contextlib.suppress(Exception):
+                    unsub()
         self._conn_unsubs.clear()
 
 
@@ -912,14 +930,18 @@ class EspHomeProxyPool:
 
     def set_proxies(self, proxies: list[ProxyConfig]) -> None:
         """Configure standalone proxy endpoints (skips nodes already shared by ``EspHomeManager``)."""
-        new_map = {
+        incoming = {
             p.key: p for p in proxies if p.enabled and p.host and p.key not in self._shared_nodes
         }
-        removed = set(self._configs) - set(new_map)
+        removed = set(self._configs) - set(incoming)
         modified = {
-            k for k, cfg in new_map.items()
-            if k in self._configs and (self._configs[k].noise_psk != cfg.noise_psk or self._configs[k].host != cfg.host)
+            k for k, cfg in incoming.items()
+            if k in self._configs and self._configs[k] != cfg
         }
+        new_map: dict[str, ProxyConfig] = {}
+        for k, cfg in incoming.items():
+            existing = self._configs.get(k)
+            new_map[k] = existing if existing is not None and existing == cfg else cfg
         self._configs = new_map
         if not self._running:
             return
@@ -955,6 +977,10 @@ class EspHomeProxyPool:
             with contextlib.suppress(Exception):
                 self._adv_unsub()
             self._adv_unsub = None
+        if self._mesh_unsub is not None:
+            with contextlib.suppress(Exception):
+                self._mesh_unsub()
+            self._mesh_unsub = None
         tasks: list[asyncio.Task[Any]] = []
         if self._manager_task is not None:
             self._manager_task.cancel()
@@ -972,15 +998,14 @@ class EspHomeProxyPool:
         self._bg_tasks.clear()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        await self._disconnect_session()
         for k, cl in self._clients.items():
             self._snapshot_client_rtt(k, cl)
-        standalone = [
-            c for k, c in list(self._clients.items()) if k not in self._shared_nodes
-        ]
+        clients = list(self._clients.values())
         self._clients.clear()
         self._shared_nodes.clear()
-        if standalone:
-            await asyncio.gather(*(c.close() for c in standalone), return_exceptions=True)
+        if clients:
+            await asyncio.gather(*(c.close() for c in clients), return_exceptions=True)
         self._session = None
 
     def _stop_proxy_task(self, key: str) -> None:

@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 GENERIC_KEY_V1: bytes = b"a3K8Bx%2r8Y7#xDh"
@@ -146,7 +147,10 @@ class CipherV2:
             raise ValueError(f"CipherV2 GCM tag must be {GCM_TAG_SIZE} bytes, got {len(tag_bytes)}")
         dec = Cipher(algorithms.AES(self._key), modes.GCM(NONCE_V2, tag_bytes)).decryptor()
         dec.authenticate_additional_data(AAD_V2)
-        pt = dec.update(ct) + dec.finalize()
+        try:
+            pt = dec.update(ct) + dec.finalize()
+        except InvalidTag as exc:
+            raise ValueError("CipherV2 GCM authentication failed") from exc
         return _parse_json_with_trailing_tolerance(pt)
 
 

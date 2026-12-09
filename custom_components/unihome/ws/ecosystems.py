@@ -17,13 +17,18 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
     """Return ESPHome :6060 nodes plus multi-ecosystem appliances and cameras."""
     from ..ecosystems import async_build_ecosystems_payload
 
-    built = list(getattr(rt.stack, "platforms", None) or [])
-    connection.send_result(
-        msg["id"],
-        await async_build_ecosystems_payload(
-            hass, rt.esphome, rt.options, built_platforms=built, entry=rt.entry, runtime=rt
-        ),
-    )
+    built = list(getattr(getattr(rt, "stack", None), "platforms", None) or [])
+    try:
+        payload = await async_build_ecosystems_payload(
+            hass, rt.esphome, rt.options, built_platforms=built, entry=getattr(rt, "entry", None), runtime=rt
+        )
+    except (ValueError, TypeError) as err:
+        connection.send_error(msg["id"], "invalid_args", str(err))
+        return
+    except Exception as err:
+        _fail(connection, msg, err)
+        return
+    connection.send_result(msg["id"], payload)
 
 
 @make_ws_cmd("unihome/ecosystem_action", {
@@ -82,7 +87,7 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
     protocol = str(msg["protocol"])
     action = str(msg["action"])
     raw_cfg = dict(msg.get("config") or {})
-    built = list(getattr(rt.stack, "platforms", None) or [])
+    built = list(getattr(getattr(rt, "stack", None), "platforms", None) or [])
     cur_opts = getattr(rt, "options", None)
     rt_opts = cur_opts if isinstance(cur_opts, dict) else {}
 
@@ -118,7 +123,7 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
                 connection.send_result(
                     msg["id"],
                     await async_build_ecosystems_payload(
-                        hass, rt.esphome, rt_opts, built_platforms=built, entry=rt.entry
+                        hass, rt.esphome, rt_opts, built_platforms=built, entry=getattr(rt, "entry", None), runtime=rt
                     ),
                 )
                 return
@@ -176,8 +181,11 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
             return
         try:
             res = await async_probe_protocol(hass, protocol, raw_cfg, rt_opts)
-        except ValueError as err:
+        except (ValueError, TypeError) as err:
             connection.send_error(msg["id"], "invalid_args", str(err))
+            return
+        except Exception as err:
+            _fail(connection, msg, err)
             return
         if res.get("error") == "protocol_disabled":
             connection.send_error(msg["id"], "protocol_disabled", f"{protocol} is disabled")
@@ -203,17 +211,22 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
             eco_all[protocol] = validated
             next_opts = {**rt.entry.options, "ecosystems": eco_all}
             hass.config_entries.async_update_entry(rt.entry, options=next_opts)
-    except ValueError as err:
+    except (ValueError, TypeError) as err:
         connection.send_error(msg["id"], "invalid_args", str(err))
+        return
+    except Exception as err:
+        _fail(connection, msg, err)
         return
 
     full_opts = {**rt_opts, **next_opts} if rt_opts else next_opts
-    connection.send_result(
-        msg["id"],
-        await async_build_ecosystems_payload(
-            hass, rt.esphome, full_opts, built_platforms=built, entry=rt.entry
-        ),
-    )
+    try:
+        payload = await async_build_ecosystems_payload(
+            hass, rt.esphome, full_opts, built_platforms=built, entry=getattr(rt, "entry", None), runtime=rt
+        )
+    except Exception as err:
+        _fail(connection, msg, err)
+        return
+    connection.send_result(msg["id"], payload)
 
 
 def _find_mesh_pool_and_transport(rt: Any) -> tuple[Any, Any]:
@@ -651,8 +664,14 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
     from ..ecosystems import async_build_ecosystems_payload, async_sync_esphome_specs, is_esphome_enabled
 
     action = str(msg["action"])
+    built = list(getattr(getattr(rt, "stack", None), "platforms", None) or [])
     if action in _ESPHOME_PROXY_MESH_ACTIONS:
-        await _handle_esphome_proxy_or_mesh(hass, connection, msg, rt, action)
+        try:
+            await _handle_esphome_proxy_or_mesh(hass, connection, msg, rt, action)
+        except (ValueError, TypeError) as err:
+            connection.send_error(msg["id"], "invalid_args", str(err))
+        except Exception as err:
+            _fail(connection, msg, err)
         return
 
     node_id = str(msg.get("node_id") or "").strip()
@@ -672,24 +691,31 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
         if "persistent" in msg:
             esp_opt["persistent"] = bool(msg["persistent"])
             rt.esphome.persistent = bool(esp_opt["persistent"])
-        update_entry_options(hass, rt.entry, esphome=esp_opt)
-        next_opts = {**rt.options, "esphome": esp_opt}
-        if not bool(esp_opt.get("enabled", True)):
-            await rt.esphome.async_close()
-            rt.esphome.set_specs([])
-        else:
-            await async_sync_esphome_specs(
-                hass,
-                rt.esphome,
-                yaml_dir=esp_opt["yaml_dir"],
-                options=next_opts,
+        try:
+            update_entry_options(hass, rt.entry, esphome=esp_opt)
+            next_opts = {**rt.options, "esphome": esp_opt}
+            if not bool(esp_opt.get("enabled", True)):
+                await rt.esphome.async_close()
+                rt.esphome.set_specs([])
+            else:
+                await async_sync_esphome_specs(
+                    hass,
+                    rt.esphome,
+                    yaml_dir=esp_opt["yaml_dir"],
+                    options=next_opts,
+                )
+                if rt.esphome.persistent:
+                    await rt.esphome.start_persistent()
+            payload = await async_build_ecosystems_payload(
+                hass, rt.esphome, next_opts, built_platforms=built, entry=getattr(rt, "entry", None), runtime=rt
             )
-            if rt.esphome.persistent:
-                await rt.esphome.start_persistent()
-        connection.send_result(
-            msg["id"],
-            await async_build_ecosystems_payload(hass, rt.esphome, next_opts),
-        )
+        except (ValueError, TypeError) as err:
+            connection.send_error(msg["id"], "invalid_args", str(err))
+            return
+        except Exception as err:
+            _fail(connection, msg, err)
+            return
+        connection.send_result(msg["id"], payload)
         return
 
     if not is_esphome_enabled(rt.options):
@@ -699,21 +725,17 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
     if action == "upgrade_core":
         try:
             res = await upgrade_esphome_core()
+            await rt.esphome_bridge.async_refresh_versions(force=True)
+            if not res.get("ok"):
+                connection.send_error(msg["id"], "upgrade_failed", str(res.get("error") or "upgrade failed"))
+                return
+            payload = await async_build_ecosystems_payload(
+                hass, rt.esphome, rt.options, built_platforms=built, entry=getattr(rt, "entry", None), runtime=rt
+            )
         except Exception as err:
             _fail(connection, msg, err)
             return
-        await rt.esphome_bridge.async_refresh_versions(force=True)
-        if not res.get("ok"):
-            connection.send_error(msg["id"], "upgrade_failed", str(res.get("error") or "upgrade failed"))
-            return
-        connection.send_result(
-            msg["id"],
-            {
-                "ok": True,
-                "result": res,
-                "payload": await async_build_ecosystems_payload(hass, rt.esphome, rt.options),
-            },
-        )
+        connection.send_result(msg["id"], {"ok": True, "result": res, "payload": payload})
         return
 
     if not node_id:
@@ -762,7 +784,12 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
 @make_ws_cmd("unihome/sgcc_status", pass_rt=True)
 async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Return redacted State Grid (95598) status, budget, and cached Energy summaries."""
-    connection.send_result(msg["id"], await rt.sgcc.async_status_payload())
+    try:
+        status = await rt.sgcc.async_status_payload()
+    except Exception as err:
+        _fail(connection, msg, err)
+        return
+    connection.send_result(msg["id"], status)
 
 
 @make_ws_cmd("unihome/sgcc_save", {
@@ -812,9 +839,17 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any)
         "daily_budget": max(1, min(5, raw_budget)),
         "fresh_hours": max(1, min(48, raw_fresh)),
     }
-    update_entry_options(hass, rt.entry, sgcc=saved)
-    rt.sgcc.start()
-    connection.send_result(msg["id"], {"ok": True, "sgcc": await rt.sgcc.async_status_payload()})
+    try:
+        update_entry_options(hass, rt.entry, sgcc=saved)
+        rt.sgcc.start()
+        status = await rt.sgcc.async_status_payload()
+    except (ValueError, TypeError) as err:
+        connection.send_error(msg["id"], "invalid_args", str(err))
+        return
+    except Exception as err:
+        _fail(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"ok": True, "sgcc": status})
 
 
 @make_ws_cmd("unihome/sgcc_sync", {vol.Optional("force", default=False): bool}, pass_rt=True)
@@ -860,8 +895,13 @@ async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict, rt: An
     if not done:
         connection.send_result(msg["id"], {"done": False})
         return
-    _save_csg_token(hass, rt, token)
-    connection.send_result(msg["id"], {"done": True, "sgcc": await rt.sgcc.async_status_payload()})
+    try:
+        _save_csg_token(hass, rt, token)
+        status = await rt.sgcc.async_status_payload()
+    except Exception as err:
+        _fail(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"done": True, "sgcc": status})
 
 
 @make_ws_cmd("unihome/csg_sms_send", {vol.Required("phone"): str}, pass_rt=True)
@@ -891,8 +931,13 @@ async def ws_csg_sms_login(hass: HomeAssistant, connection: Any, msg: dict, rt: 
     except Exception as err:
         connection.send_error(msg["id"], "csg_auth_failed", str(err))
         return
-    _save_csg_token(hass, rt, token)
-    connection.send_result(msg["id"], {"ok": True, "sgcc": await rt.sgcc.async_status_payload()})
+    try:
+        _save_csg_token(hass, rt, token)
+        status = await rt.sgcc.async_status_payload()
+    except Exception as err:
+        _fail(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"ok": True, "sgcc": status})
 
 
 CSG_COMMANDS = (ws_csg_qr_start, ws_csg_qr_poll, ws_csg_sms_send, ws_csg_sms_login)

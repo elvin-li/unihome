@@ -143,6 +143,13 @@ class MqttClient(_n.MqttClient):
     async def _subscribe_many(self, subs: dict[str, int]) -> list[int]:
         return await self.subscribe_many(subs)
 
+    def _on_deliver_done(self, task: asyncio.Task[Any]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.exception("mqtt on_message failed", exc_info=exc)
+
     def _deliver(self, msg: _n.Publish) -> None:
         cb = self.on_message
         if cb is None:
@@ -151,7 +158,7 @@ class MqttClient(_n.MqttClient):
             if inspect.iscoroutinefunction(cb):
                 t = asyncio.create_task(cb(msg.topic, msg.payload, msg.qos, msg.retain))
                 self._tasks.add(t)
-                t.add_done_callback(self._tasks.discard)
+                t.add_done_callback(self._on_deliver_done)
             else:
                 cb(msg.topic, msg.payload, msg.qos, msg.retain)
         except Exception:

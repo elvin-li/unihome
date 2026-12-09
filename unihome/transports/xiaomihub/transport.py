@@ -242,16 +242,19 @@ class XiaomiHubTransport(Transport):
             res = await self._probe_candidate(cands[0])
             if res is None:
                 return None
-            client, topics, buf = res
-            self._activate_candidate(cands[0], client, topics, buf)
+            client, topics, buf, end_probe = res
+            self._activate_candidate(cands[0], client, topics, buf, end_probe)
             return client
 
         auth_failed = False
-        tasks: dict[asyncio.Task[tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]]] | None], int] = {
+        tasks: dict[
+            asyncio.Task[tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]], Callable[[], None]] | None],
+            int,
+        ] = {
             asyncio.create_task(self._probe_candidate(c, defer_auth_state=True), name=f"xhub-probe-{i}"): i
             for i, c in enumerate(cands)
         }
-        winners: dict[int, tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]]]] = {}
+        winners: dict[int, tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]], Callable[[], None]]] = {}
         done_idx: set[int] = set()
         pending: set[asyncio.Task] = set(tasks)
         grace = min(0.25, max(0.05, self.cfg.probe_connect_timeout_s))
@@ -291,8 +294,8 @@ class XiaomiHubTransport(Transport):
                     self._state = "auth_required"
                     mark_error(self, "broker refused credentials")
                 return None
-            client, topics, buf = winners.pop(chosen)
-            self._activate_candidate(cands[chosen], client, topics, buf)
+            client, topics, buf, end_probe = winners.pop(chosen)
+            self._activate_candidate(cands[chosen], client, topics, buf, end_probe)
             return client
         finally:
             for t in pending:
@@ -300,9 +303,9 @@ class XiaomiHubTransport(Transport):
             if pending:
                 leftover = await asyncio.gather(*pending, return_exceptions=True)
                 for item in leftover:
-                    if isinstance(item, tuple) and len(item) == 3 and isinstance(item[0], MqttClient):
+                    if isinstance(item, tuple) and len(item) >= 1 and isinstance(item[0], MqttClient):
                         await asyncio.shield(item[0].close())
-            for loser_client, _, _ in winners.values():
+            for loser_client, *_ in winners.values():
                 await asyncio.shield(loser_client.close())
 
     def _activate_candidate(
@@ -311,6 +314,7 @@ class XiaomiHubTransport(Transport):
         client: MqttClient,
         topics: P.Topics,
         buf: list[tuple[str, bytes, bool]],
+        end_probe: Callable[[], None] | None = None,
     ) -> None:
         self._cand = self._last_good = cand
         self._topics = topics
@@ -318,6 +322,8 @@ class XiaomiHubTransport(Transport):
         self._bridge_online = None
         for t, p, r in buf:
             self._on_message(t, p, r)
+        if end_probe is not None:
+            end_probe()
         self._connected_at = time.monotonic()
         self._state = "connected"
         mark_connected(self, state="connected", clock=lambda: self._connected_at or time.monotonic())
@@ -346,13 +352,13 @@ class XiaomiHubTransport(Transport):
         res = await self._probe_candidate(cand)
         if res is None:
             return None
-        client, topics, buf = res
-        self._activate_candidate(cand, client, topics, buf)
+        client, topics, buf, end_probe = res
+        self._activate_candidate(cand, client, topics, buf, end_probe)
         return client
 
     async def _probe_candidate(
         self, cand: Candidate, *, defer_auth_state: bool = False,
-    ) -> tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]]] | None:
+    ) -> tuple[MqttClient, P.Topics, list[tuple[str, bytes, bool]], Callable[[], None]] | None:
         topics = P.Topics(cand.topic_prefix, cand.discovery_prefix)
         ctx = None
         if cand.tls:
@@ -369,9 +375,14 @@ class XiaomiHubTransport(Transport):
         buf: list[tuple[str, bytes, bool]] = []
         probing = True
 
+        def _end_probe() -> None:
+            nonlocal probing
+            probing = False
+
         def on_msg(topic: str, payload: bytes, retain: bool) -> None:
             if probing:
-                buf.append((topic, payload, retain))
+                if len(buf) < 4096:
+                    buf.append((topic, payload, retain))
                 if (topic == topics.availability and payload.strip().lower() == b"online") or (
                         topics.parse_discovery_topic(topic) and P.parse_discovery(topics, topic, payload)):
                     evidence.set()
@@ -403,8 +414,7 @@ class XiaomiHubTransport(Transport):
         finally:
             if not ok:
                 await asyncio.shield(client.close())
-        probing = False
-        return client, topics, buf
+        return client, topics, buf, _end_probe
 
     def _on_disconnected(self) -> None:
         self.health.connected = False
