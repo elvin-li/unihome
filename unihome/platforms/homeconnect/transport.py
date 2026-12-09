@@ -43,7 +43,7 @@ class HomeConnectTransport(BaseLanPlatformTransport):
             instance_id=instance_id,
             spec_loader=spec_loader,
             confirm_window=first.confirm_window if first is not None else 8.0,
-            poll_interval=first.poll_interval if first is not None else 30.0,
+            poll_interval=first.poll_interval if first is not None else 120.0,
             clock=clock,
         )
         self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
@@ -140,14 +140,20 @@ class HomeConnectTransport(BaseLanPlatformTransport):
         client: HomeConnectLanClient = dev.meta["client"]
         ping_tmo = min(3.0, max(1.0, dev.meta["config"].timeout))
         if client.connected:
-            rtt_ms = await client.ping(timeout=ping_tmo)
-            self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+            idle_s = client.idle_seconds
+            if idle_s < max(10.0, self._poll_interval * 0.85):
+                self._set_online(dev, True)
+                record_connected(self.health, clock=self._clock)
+                return
+            rtt_ms = await client.ping(timeout=ping_tmo, warm_probe=False)
+            if not (idle_s >= 0.8 and rtt_ms >= 40.0 and self.health.rtt_ms_ewma is not None):
+                self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
             self._set_online(dev, True)
             record_connected(self.health, clock=self._clock)
             return
         await self._ensure_connected(dev)
         with contextlib.suppress(Exception):
-            rtt_ms = await client.ping(timeout=ping_tmo)
+            rtt_ms = await client.ping(timeout=ping_tmo, warm_probe=False)
             self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
 
     async def ping(self, did: str | None = None) -> float:

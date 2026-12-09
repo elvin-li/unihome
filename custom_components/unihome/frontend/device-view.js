@@ -8,7 +8,7 @@ const L = {
     tab_control: "设备控制",
     tab_settings: "功能设置",
     tab_sensors: "状态与日志",
-    tab_link: "通用与网络",
+    tab_link: "设备设置",
     close: "关闭",
     fav: "设为常用",
     online: "在线",
@@ -99,14 +99,21 @@ const L = {
     no_controls: "该设备为传感/联动设备，请查看「状态与日志」或「功能设置」。",
     paddles_hint: "轻触开关按键即可切换通断",
     cfg_title: "功能设置",
-    cfg_hint: "对应米家 App「功能设置」（上电默认状态、指示灯、童锁、延时、雷达灵敏度、转无线开关等）。",
+    cfg_hint: "设备业务功能、场景模式、延时预约与显示微调。",
     cfg_empty: "该设备暂无可调节的功能设置项。",
+    dev_cfg_title: "硬件与设备设置",
+    dev_cfg_hint: "通电默认状态、指示灯、童锁、按键模式、提示音、校准复位与系统维护。",
     miot_direct: "本地直连",
     enable_ent: "启用实体",
     enabled_ok: "已在家庭中枢中启用该实体",
     ha_more: "历史与实体详情",
     ha_hub: "家庭中枢",
     hidden_disabled: "已折叠未启用的扩展项",
+    hidden_feat_disabled: "未启用的功能设置项",
+    hidden_dev_disabled: "未启用的设备设置项",
+    hidden_noise_disabled: "底层厂商调试项（非必要）",
+    hidden_sens_disabled: "未启用的状态与诊断项",
+    hidden_ctl_disabled: "未启用的控制项",
     disp_title: "显示与传感器微调",
     disp_bool: "开/关",
     disp_text: "文本描述",
@@ -165,9 +172,9 @@ const L = {
   },
   en: {
     tab_control: "Control",
-    tab_settings: "Settings",
+    tab_settings: "Feature Settings",
     tab_sensors: "Status & Logs",
-    tab_link: "General & Net",
+    tab_link: "Device Settings",
     close: "Close",
     fav: "Favorite",
     online: "Online",
@@ -258,14 +265,21 @@ const L = {
     no_controls: "Sensor or automation device. View Status & Logs or Settings.",
     paddles_hint: "Tap a switch paddle to toggle",
     cfg_title: "Function Settings",
-    cfg_hint: "Mi Home style device settings (power-on state, LED indicator, child lock, delay-off, sensitivity, wireless mode).",
+    cfg_hint: "Feature modes, schedules, automation tuning, and display options.",
     cfg_empty: "No configurable function settings on this device.",
+    dev_cfg_title: "Hardware & Device Settings",
+    dev_cfg_hint: "Power-on state, LED indicator, child lock, switch mode, buzzer, calibration, and maintenance.",
     miot_direct: "MIoT Direct",
     enable_ent: "Enable in HA",
     enabled_ok: "Entity enabled in Home Assistant",
     ha_more: "HA History & Entity Details",
     ha_hub: "Home Assistant",
     hidden_disabled: "Disabled extended entities",
+    hidden_feat_disabled: "Disabled feature settings",
+    hidden_dev_disabled: "Disabled device settings",
+    hidden_noise_disabled: "Low-level vendor debug items",
+    hidden_sens_disabled: "Disabled status & diagnostics",
+    hidden_ctl_disabled: "Disabled controls",
     disp_title: "Display & Sensor Tuning",
     disp_bool: "On/Off",
     disp_text: "Text label",
@@ -451,6 +465,33 @@ const ENT_ZH = {
   brightness: "亮度",
   volume: "音量",
   mute: "静音",
+  smoke: "烟雾告警",
+  gas: "燃气告警",
+  "water leak": "漏水检测",
+  moisture: "浸水状态",
+  door: "门磁状态",
+  lock: "门锁状态",
+  conductivity: "土壤电导率",
+  formaldehyde: "甲醛浓度",
+  "idle time": "无人时长",
+  power: "电源",
+  remote: "遥控器",
+  motion: "人体移动",
+  led: "指示灯",
+  sleep: "睡眠状态",
+  supply: "供电",
+  "has someone duration": "有人持续时长",
+  "no one duration": "无人持续时长",
+  "customized property": "自定义属性",
+  "door open": "门状态",
+  "pause program": "暂停程序",
+  "resume program": "继续程序",
+  "start program": "启动程序",
+  "stop program": "停止程序",
+  "remaining time": "剩余时间",
+  "program progress": "程序进度",
+  "silence on demand": "按需静音",
+  pair: "配对",
 };
 const STATE_ZH = {
   ...COMMON_STATE_ZH,
@@ -495,6 +536,11 @@ const STATE_ZH = {
   overheat: "过热告警",
   enabled: "已启用",
   disabled: "已禁用",
+  false: "关闭",
+  true: "开启",
+  "not charging": "未充电",
+  "authorized always": "始终允许",
+  "authorized when in use": "使用时允许",
   ...HVAC_ZH,
 };
 function connLabel(proto, isZh) {
@@ -528,24 +574,72 @@ function stripDevPrefix(raw, devName) {
   }
   return out || raw;
 }
+const RAW_ENT_DOMAIN_ZH = {
+  light: "照明开关",
+  switch: "电源开关",
+  water_heater: "热水器",
+  humidifier: "除湿/加湿",
+  climate: "空调",
+  camera: "摄像头",
+  vacuum: "扫地机",
+  media_player: "播放器",
+  fan: "风扇",
+  cover: "窗帘",
+  lock: "门锁",
+  remote: "遥控器",
+};
+const YEELIGHT_SCENE_ZH = {
+  "bright-adjust": "亮度调节",
+  "bright-scene": "亮度情景",
+  "color-scene": "色彩情景",
+  "ct-adjust": "色温调节",
+  "ct-scene": "色温情景",
+  "delay-off": "延时关灯",
+  "delay-scene": "延时情景",
+  "smart-switch": "灵动开关",
+  toggle: "开关切换",
+};
 function cleanEntName(e, isZh, devName) {
   let raw = String((e && (e.name || e.key)) || "").trim();
   if (!raw) return raw;
+  const rawDomM = raw.match(/^(light|switch|water_heater|humidifier|climate|camera|vacuum|media_player|fan|cover|lock|remote)\.[a-z0-9_]+$/);
+  if (rawDomM && isZh) return RAW_ENT_DOMAIN_ZH[rawDomM[1]] || raw;
   if (devName) raw = stripDevPrefix(raw, devName);
   if (!isZh) return raw;
-  raw = raw.replace(/^[A-Z]\d+\.\s+/, "");
+  raw = raw.replace(/^[A-Z]\d+[a-z]?\.\s*/, "");
   raw = raw
+    .replace(/^洗碗机\s+(?=[A-Za-z])/u, "")
     .replace(/^dishwasher\s+/i, "洗碗机")
     .replace(/^washer\s+/i, "洗衣机")
     .replace(/^dryer\s+/i, "烘干机")
-    .replace(/^oven\s+/i, "烤箱");
+    .replace(/^oven\s+/i, "烤箱")
+    .replace(/节目完成时间/g, "程序完成时间")
+    .replace(/节目进度/g, "程序进度")
+    .replace(/^相对开始$/g, "预约延时启动");
   const mBit = raw.match(/^(.{2,24}?)\s*[（(](?:bitmask|位掩码|极客版|geek\b|0\s*[:：]|default\b|默认|bit\s*\d+|byte\s*\[?\d+|字节\s*\[?\d+)[^）)]*[）)]/i);
   if (mBit) raw = mBit[1].trim();
-  const stripped = raw.replace(/\s+(?:字节\s*\[\d+\]|byte\s*\[\d+\]|bit\s*\d+\s*[-:：]|\d+\s*[:：]\S+\s+\d+\s*[:：]).*$/i, "").trim();
+  const stripped = raw
+    .replace(/\s*[-:：]\s*(?:字节\s*\[?\d+|byte\s*\[?\d+|bit\s*\d+).*$/i, "")
+    .replace(/\s+(?:字节\s*\[\d+\]|byte\s*\[\d+\]|bit\s*\d+\s*[-:：]|\d+\s*[:：]\S+\s+\d+\s*[:：]).*$/i, "")
+    .replace(/(?:：按照bit.*|：同上.*|：0：无人.*|，累计\d+小时.*|，水泵暂停\d+分钟.*|，0表示关闭.*|-0恢复默认.*|\s+0-1分钟\s+1-3分钟.*|\s*1:电量低于.*|：?\s*0:普通状态.*)$/i, "")
+    .trim();
   if (stripped) raw = stripped;
+  const svcClean = raw
+    .replace(/^(?:BLE专用开关传感器|BLE专用自定义服务|自定义灯光内容|自定义水泵内容|自定义喂食器内容|自定义勿扰模式内容|自定义鱼缸内容|自定义服务|自定义功能|自定义设置|推送&自动化|默认状态|功能\s*\d*|自定义|标准|扩展功能|设置(?=.{3,}))[\s·_:：-]*/u, "")
+    .trim();
+  if (svcClean && svcClean.length >= 2) raw = svcClean;
+  raw = raw
+    .replace(/遥控cmd\b/gi, "遥控指令")
+    .replace(/食谱id\b/gi, "食谱 ID")
+    .replace(/PPC复合滤芯\s+\d+滤芯剩余寿命/g, "PPC复合滤芯剩余寿命")
+    .replace(/RO反渗透滤芯\s+\d+滤芯剩余寿命/g, "RO反渗透滤芯剩余寿命");
   const low = raw.toLowerCase();
+  if (e?.platform === "binary_sensor" && low === "light") return "光照状态";
   if (ENT_ZH[low]) return ENT_ZH[low];
-  if (/^yeelight-scene\b/i.test(raw)) return raw.replace(/^yeelight-scene\b/i, "Yeelight 场景");
+  if (/^yeelight-scene\s+/i.test(raw)) {
+    const tail = raw.slice(15).trim();
+    return YEELIGHT_SCENE_ZH[tail.toLowerCase()] || tail;
+  }
   if (/^ceiling fan\b/i.test(raw)) return raw.replace(/^ceiling fan\b/i, "吸顶风扇");
   return raw;
 }
@@ -565,7 +659,7 @@ function fmtState(val, isZh, extraLabels = null, panel = null, eid = "") {
   if (STATE_ZH[low]) return STATE_ZH[low];
   const optLbl = fmtOptionLabel(s, true, extraLabels);
   if (optLbl && optLbl !== s.trim() && /[\u4e00-\u9fff]/.test(optLbl)) return optLbl;
-  const haLbl = panel && eid ? haFormatState(panel, eid, s) : "";
+  const haLbl = panel && eid && !(s.trim() !== "" && !isNaN(Number(s))) ? haFormatState(panel, eid, s) : "";
   if (haLbl) return haLbl;
   if (optLbl && optLbl !== s.trim()) return optLbl;
   return s;
@@ -1050,7 +1144,8 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh, panel = null) {
     }
     case "switch":
     case "valve":
-    case "siren": {
+    case "siren":
+    case "remote": {
       const on = st.state === "on";
       return wrap(`<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="${esc(e.platform)}" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`);
     }
@@ -1607,24 +1702,74 @@ function renderDispBlock(dev, s, esc, icon, isZh, panel) {
     }).join("")}</div>`;
 }
 
+const _NOISE_ENT_RE = /字节\s*\[?\d|byte\s*\[?\d|bitmask|位掩码|1-4类型|5-8类型|预留|remote-[a-h]\b|-(?:ltype|htype)\b|auth[_-]?or[_-]?not|recipe[_-]?(?:id|command)|remote[_-]?del/i;
+const _DEV_BTN_RE = /\b(?:reset|reboot|restart|calibrate|calibration|factory|restore)\b|重置|复位|重启|校准|恢复出厂|滤芯复位/i;
+const _DEV_SET_RE = /power[_-]?on[_-]?state|default[_-]?power|power[_-]?memory|power memory|default[_-]?state|indicator[_-]?light|\bled(?:[_-]switch)?\b|child[_-]?lock|physical[-_]?controls?[-_]?locked|flex[-_]?switch|flex[-_ ]mode|wireless[-_]?switch|intel+igent[-_]?switch|inching|\bjog\b|interlock|switch[-_]?mode|button[-_]?mode|motor[-_]?reverse|\bbeep\b|buzzer|button[-_]?tone|prompt[-_]?sound|screen[-_]?(?:on|switch)|auto[-_]?screen|device[-_]?time|remote[-_]?(?:switch|add)|上电默认|通电默认|默认状态|断电记忆|指示灯|状态灯|童锁|按键锁|凌动|灵动|转无线|无线开关|点动|互锁|电机反转|提示音|蜂鸣|按键音|息屏|计量校准|\bflash\b|硬件保护|过载保护|二次确认|遥控开关|添加遥控/i;
+const _FEAT_SET_RE = /delay[-_]?time|delaytime|off[-_]?delay|delay off|start[-_]?in[-_]?relative|no[-_]?disturb|\bdnd\b|sensitivity|detection[-_]?distance|no[-_]?one[-_]?determine|quick[-_]?mode|fast[-_]?mode|fade[-_]?|gradient|night[-_]?light|sleep[-_]?config|wake[-_]?config|auto[-_]?keep[-_]?warm|keep[-_]?warm|pot[-_]?lift|flipcover|boiling[-_]?point|winter[-_]?mode|cup[-_]?volume|feed[-_]?plan|feeding|pump[-_]?flux|silence[-_]?on[-_]?demand|extra[-_]?dry|hygiene[-_]?plus|intensiv[-_]?zone|standby|延时关|预约延时|勿扰|灵敏度|感应距离|无人判定|极速模式|缓亮|缓灭|渐变|夜灯|助眠|唤醒|自动保温|提壶记忆|翻盖|沸点|冬季模式|杯量|喂食|流光|超干|卫生\s*\+|强化区|按需静音|待机节能/i;
+
+export function classifyDeviceEntities(dev, ents, panel) {
+  const isRouterDev = /\.router\.|minet/i.test((dev && dev.model) || "");
+  const isRouterKpi = (e) => isRouterDev && e.platform === "sensor" && /连接设备|下载|上传|connected|download|upload/i.test(`${e.key || ""} ${e.name || ""}`);
+  const sensEnts = [];
+  const diagEnts = [];
+  const ctlEnts = [];
+  const featEnts = [];
+  const devSetEnts = [];
+  const noiseEnts = [];
+  const list = ents || [];
+  const isSpkDev = /wifispeaker|speaker|soundbox/i.test((dev && dev.model) || "") || list.some((e) => e.platform === "media_player");
+
+  for (const e of list) {
+    if (["sensor", "binary_sensor", "event"].includes(e.platform)) {
+      if (e.entity_category === "diagnostic" && !isRouterKpi(e)) {
+        diagEnts.push(e);
+        continue;
+      }
+      const ss = entState(panel, e);
+      const rawVal = hasValState(ss.state) ? ss.state : e.cur_val;
+      if (!isRouterKpi(e) && isDiagNoiseEnt(e, rawVal)) diagEnts.push(e);
+      else sensEnts.push(e);
+      continue;
+    }
+    const txt = `${e.key || ""} ${e.entity_id || ""} ${e.name || ""} ${e.translation_key || ""} ${e.device_class || ""}`;
+    if (e.disabled) {
+      if (e.settings_group === "noise") { noiseEnts.push(e); continue; }
+      const vr = Array.isArray(e.vrange) ? e.vrange : null;
+      const hugeRange = vr && !e.unit && (Number(vr[1]) >= 2147483647 || Number(vr[0]) <= -2147483647);
+      if (hugeRange || _NOISE_ENT_RE.test(txt) || (e.platform === "notify" && !isSpkDev)) {
+        noiseEnts.push(e);
+        continue;
+      }
+    }
+    if (e.settings_group === "device") { devSetEnts.push(e); continue; }
+    if (e.settings_group === "feature") { featEnts.push(e); continue; }
+    if (e.platform === "update" || (e.platform === "button" && (e.device_class === "restart" || _DEV_BTN_RE.test(txt)))) {
+      devSetEnts.push(e);
+      continue;
+    }
+    if (!e.primary && !/dual_heater/i.test(txt) && _DEV_SET_RE.test(txt)) {
+      devSetEnts.push(e);
+      continue;
+    }
+    if (
+      e.entity_category === "config"
+      || e.disabled
+      || (!e.primary && !/dual_heater/i.test(txt) && !/^resn\d+/i.test(e.key || "") && _FEAT_SET_RE.test(txt))
+    ) {
+      featEnts.push(e);
+      continue;
+    }
+    ctlEnts.push(e);
+  }
+  return { ctlEnts, featEnts, devSetEnts, noiseEnts, sensEnts, diagEnts, isRouterDev };
+}
+
 export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, localityOf, deviceType, deviceIcon, KIND_ICONS, lang, tab, draft, busy }) {
   const s = loc(lang);
   const isZh = isZhLang(lang);
   const d = draft || {};
   const ents = dev.entities || [];
-  const cfgEnts = ents.filter((e) => e.entity_category === "config");
-  const isRouterDev = /\.router\.|minet/i.test(dev.model || "");
-  const isRouterKpi = (e) => isRouterDev && e.platform === "sensor" && /连接设备|下载|上传|connected|download|upload/i.test(`${e.key || ""} ${e.name || ""}`);
-  const rawSens = ents.filter((e) => e.entity_category !== "config" && (e.entity_category !== "diagnostic" || isRouterKpi(e)) && ["sensor", "binary_sensor", "event"].includes(e.platform));
-  const sensEnts = [], diagNoise = [];
-  for (const e of rawSens) {
-    const ss = entState(panel, e);
-    const rawVal = hasValState(ss.state) ? ss.state : e.cur_val;
-    if (!isRouterKpi(e) && isDiagNoiseEnt(e, rawVal)) diagNoise.push(e);
-    else sensEnts.push(e);
-  }
-  const diagEnts = ents.filter((e) => e.entity_category === "diagnostic" && !isRouterKpi(e)).concat(diagNoise);
-  const ctlEnts = ents.filter((e) => e.entity_category !== "config" && e.entity_category !== "diagnostic" && !["sensor", "binary_sensor", "event"].includes(e.platform));
+  const { ctlEnts, featEnts, devSetEnts, noiseEnts, sensEnts, diagEnts, isRouterDev } = classifyDeviceEntities(dev, ents, panel);
   const isSpeaker = /wifispeaker|speaker|soundbox/i.test(dev.model || "") || ctlEnts.some((e) => e.platform === "media_player");
   const dispCount = ents.filter((e) => e.display).length;
 
@@ -1632,7 +1777,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   const children = devs.filter((x) => x.parent_did === dev.did);
   const parent = dev.parent_did ? devs.find((x) => x.did === dev.parent_did) : null;
 
-  const prim = ctlEnts.find((e) => e.primary) || ctlEnts[0] || null;
+  const prim = ctlEnts.find((e) => e.primary && !e.disabled) || ctlEnts.find((e) => !e.disabled) || ctlEnts[0] || null;
   const primSt = prim ? entState(panel, prim) : { state: "unknown", attributes: {} };
   const active = dev.online && (prim && (prim.platform === "climate" || prim.platform === "water_heater")
     ? !["off", "unavailable", "unknown", ""].includes(primSt.state)
@@ -1644,26 +1789,29 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   const whyText = panel && typeof panel._why === "function" ? panel._why(dev) : "";
   const pathLabel = (n) => (panel && typeof panel._pathLabel === "function" ? panel._pathLabel(n) : n);
 
-  const hasControls = Boolean(ctlEnts.length || isSpeaker || children.length);
+  const activeCtlCount = ctlEnts.filter((e) => !e.disabled).length;
+  const hasControls = Boolean(activeCtlCount || isSpeaker || children.length);
   const sensCount = sensEnts.length + diagEnts.length;
-  let activeTab = tab || (hasControls ? "control" : (sensCount ? "sensors" : (cfgEnts.length || dispCount ? "settings" : "link")));
+  const featTabCount = featEnts.length + dispCount;
+  const devSetTabCount = devSetEnts.length + noiseEnts.length;
+  let activeTab = tab || (hasControls ? "control" : (sensCount ? "sensors" : (featTabCount ? "settings" : "link")));
   if (!["control", "settings", "sensors", "link"].includes(activeTab)) activeTab = hasControls ? "control" : "sensors";
 
   const tabs = hasControls || activeTab === "control"
     ? [
-        ["control", "tune", s.tab_control, ctlEnts.length + children.length],
-        ["settings", "cog-outline", s.tab_settings, cfgEnts.length + dispCount],
+        ["control", "tune", s.tab_control, activeCtlCount + children.length],
+        ["settings", "tune", s.tab_settings, featTabCount],
         ["sensors", "thermometer", s.tab_sensors, sensCount],
-        ["link", "lan-connect", s.tab_link, (dev.paths || []).length],
+        ["link", "cog-outline", s.tab_link, devSetTabCount],
       ]
     : [
         ["sensors", "thermometer", s.tab_sensors, sensCount],
-        ["settings", "cog-outline", s.tab_settings, cfgEnts.length + dispCount],
-        ["link", "lan-connect", s.tab_link, (dev.paths || []).length],
+        ["settings", "tune", s.tab_settings, featTabCount],
+        ["link", "cog-outline", s.tab_link, devSetTabCount],
       ];
 
-  const disabledFold = (list, ic, rowFn, bindKey = "disabled_open") => (list.length ? `<details class="dev-fold" data-bind="lazy.device.${bindKey}" ${d[bindKey] ? "open" : ""}><summary>${icon(ic, 15)}<span>${esc(s.hidden_disabled)} (${list.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${list.map(rowFn).join("")}</div></details>` : "");
-  const isSchedEnt = (e) => /预约\d|resn\d|schedule|timer/i.test(`${e.name || ""} ${e.key || ""} ${e.entity_id || ""}`);
+  const disabledFold = (list, ic, rowFn, bindKey = "disabled_open", title = s.hidden_disabled) => (list.length ? `<details class="dev-fold" data-bind="lazy.device.${bindKey}" ${d[bindKey] ? "open" : ""}><summary>${icon(ic, 15)}<span>${esc(title)} (${list.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${list.map(rowFn).join("")}</div></details>` : "");
+  const isSchedEnt = (e) => /预约\d|定时\d|定时器|resn\d|schedule|timer|start_in_relative/i.test(`${e.name || ""} ${e.key || ""} ${e.entity_id || ""}`);
   const splitEnts = (list) => {
     const main = [], sched = [], dis = [];
     for (const e of list) {
@@ -1716,7 +1864,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         activeBody += `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.other_ctl)}</div>${restMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("")}</div>`;
       }
       activeBody += schedFold(restSched, "sched_open");
-      activeBody += disabledFold(restDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "ctl_dis_open");
+      activeBody += disabledFold(restDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "ctl_dis_open", s.hidden_ctl_disabled);
     } else if (prim) {
       const heroHtml = renderHero(dev, prim, primSt, sensEnts, panel, s, esc, icon, lang, ctlEnts, d, deviceIcon);
       if (heroHtml) activeBody += heroHtml;
@@ -1725,7 +1873,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         activeBody += `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.other_ctl)}</div>${restMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("")}</div>`;
       }
       activeBody += schedFold(restSched, "sched_open");
-      activeBody += disabledFold(restDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "ctl_dis_open");
+      activeBody += disabledFold(restDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "ctl_dis_open", s.hidden_ctl_disabled);
     }
     if (isSpeaker) {
       activeBody += `<div class="ios-group"><div class="ios-hd">${icon("speaker", 15)}${esc(s.speaker_title)}</div>
@@ -1748,33 +1896,12 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     }
     if (!activeBody) activeBody = `<div class="empty" style="padding:32px 16px">${icon("tune", 36)}<p>${esc(s.no_controls)}</p></div>`;
   } else if (activeTab === "settings") {
-    const specBusy = busy && busy.has("spec:" + dev.did);
-    const { main: cfgMain, sched: cfgSched, dis: cfgDisabled } = splitEnts(cfgEnts);
-    const cfgGroup = `<div class="ios-group"><div class="ios-hd">${icon("cog-outline", 15)}${esc(s.cfg_title)}</div>
+    const { main: featMain, sched: featSched, dis: featDisabled } = splitEnts(featEnts);
+    const featGroup = `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.cfg_title)}</div>
       <div class="ios-row" style="padding-top:4px;padding-bottom:8px"><small class="muted">${esc(s.cfg_hint)}</small></div>
-      ${cfgMain.length ? cfgMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("") : (!cfgSched.length && !cfgDisabled.length ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}
-    </div>${schedFold(cfgSched, "cfg_sched_open")}${disabledFold(cfgDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "cfg_dis_open")}`;
-    const toolsGroup = `<div class="ios-group"><div class="ios-hd">${icon("swap-horizontal", 15)}${esc(s.tools_title)}</div>
-      <div class="ios-row"><div class="acts">
-        <button type="button" class="btn sm" data-a="spec_refresh" data-did="${esc(dev.did)}" ${specBusy ? "disabled" : ""}>${icon("refresh", 15, specBusy ? "spin" : "")}${esc(s.spec_refresh)}</button>
-        ${dev.model ? `<button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="go_customizes" data-model="${esc(dev.model)}">${icon("tune", 15)}${esc(s.customizes_btn)}</button>` : ""}
-      </div></div></div>`;
-    const rawFold = `<details class="dev-fold" data-bind="lazy.device.raw_open" ${d.raw_open ? "open" : ""}>
-      <summary>${icon("console", 16)}<span>${esc(s.raw_title)}</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary>
-      <div class="dev-fold-body">
-        <div class="raw-grid">
-          <label class="field"><span>${esc(s.raw_siid)}</span><input type="number" min="1" max="999" data-bind="lazy.device.raw_siid" value="${esc(d.raw_siid ?? 2)}"></label>
-          <label class="field"><span>${esc(s.raw_piid)}</span><input type="number" min="1" max="999" data-bind="lazy.device.raw_piid" value="${esc(d.raw_piid ?? 1)}"></label>
-          <label class="field span2"><span>${esc(s.raw_val)}</span><input type="text" data-bind="lazy.device.raw_val" value="${esc(d.raw_val ?? "")}" placeholder="true / 50 / []"></label>
-        </div>
-        <div class="acts">
-          <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="raw_get" data-did="${esc(dev.did)}">${esc(s.raw_read)}</button>
-          <button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="raw_set" data-did="${esc(dev.did)}">${esc(s.raw_write)}</button>
-          <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="raw_act" data-did="${esc(dev.did)}">${esc(s.raw_action)}</button>
-        </div>
-        ${d.raw_out ? `<pre>${esc(d.raw_out)}</pre>` : ""}
-      </div></details>`;
-    activeBody = dev.bridged_ha ? `${cfgGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}` : `${cfgGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}${toolsGroup}${rawFold}`;
+      ${featMain.length ? featMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("") : (!featSched.length && !featDisabled.length && !dispCount ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}
+    </div>${schedFold(featSched, "cfg_sched_open")}${disabledFold(featDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "cfg_dis_open", s.hidden_feat_disabled)}`;
+    activeBody = `${featGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}`;
   } else if (activeTab === "sensors") {
     const sensActive = sensEnts.filter((e) => !e.disabled);
     const sensDisabled = sensEnts.filter((e) => e.disabled);
@@ -1809,9 +1936,10 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       } else if (isZh && isRouterDev && !unit && hasValState(rawVal) && /连接设备/.test(e.name || "")) {
         unit = "台";
       }
+      const unitSuffix = unit && !String(val).trim().endsWith(unit) ? ` <small class="muted" style="font-size:13px;font-weight:500">${esc(unit)}</small>` : "";
       return `<div class="bento-tile">
         <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
-        <div class="bento-val">${esc(val)}${unit ? ` <small class="muted" style="font-size:13px;font-weight:500">${esc(unit)}</small>` : ""}</div>
+        <div class="bento-val">${esc(val)}${unitSuffix}</div>
       </div>`;
     };
     const diagRow = (e) => {
@@ -1826,7 +1954,9 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         const { evTxt, fullTitle, evBadge } = fmtEventParts(rawVal, sa, isZh, esc);
         rightVal = `${evBadge}<span class="dev-val num" style="font-size:15px;font-weight:600;line-height:1.3"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>`;
       } else {
-        rightVal = `<span class="dev-val num">${esc(fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id))}${unit ? ` ${esc(unit)}` : ""}</span>`;
+        const valTxt = fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id);
+        const unitSuffix = unit && !String(valTxt).trim().endsWith(unit) ? ` ${esc(unit)}` : "";
+        rightVal = `<span class="dev-val num">${esc(valTxt)}${unitSuffix}</span>`;
       }
       return `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon(entIcon(e), 16)}</div><div class="ios-info"><b title="${esc(e.name)}">${esc(cleanEntName(e, isZh, dev.name))}</b></div>${rightVal}${e.disabled && e.entity_id ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="enable_ent" data-eid="${esc(e.entity_id)}">${esc(s.enable_ent)}</button>` : ""}${haInfoBtn(e, esc, icon, s)}</div></div>`;
     };
@@ -1834,12 +1964,42 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     const sensGrid = sensActive.length ? `<div class="bento-grid">${sensActive.map(tileHtml).join("")}</div>` : "";
     const diagGroup = diagActive.length ? `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.diag_title)}</div>${diagActive.map(diagRow).join("")}</div>` : "";
     const disSensList = [...sensDisabled, ...diagDisabled];
-    const sensFold = disabledFold(disSensList, "information-outline", diagRow, "sens_dis_open");
+    const sensFold = disabledFold(disSensList, "information-outline", diagRow, "sens_dis_open", s.hidden_sens_disabled);
     const quickActs = !hasControls
-      ? `<div class="acts" style="margin-top:12px">${cfgEnts.length + dispCount > 0 ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="settings">${icon("cog-outline", 14)}${esc(s.tab_settings)} (${cfgEnts.length + dispCount})</button>` : ""}<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="link">${icon("home-import-outline", 14)}${esc(s.general_title)}</button></div>`
+      ? `<div class="acts" style="margin-top:12px">${featTabCount > 0 ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="settings">${icon("tune", 14)}${esc(s.tab_settings)} (${featTabCount})</button>` : ""}<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="link">${icon("cog-outline", 14)}${esc(s.tab_link)}</button></div>`
       : "";
     activeBody = cateyeHero || sensGrid || diagGroup || sensFold ? `${cateyeHero}${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
   } else {
+    const specBusy = busy && busy.has("spec:" + dev.did);
+    const { main: devSetMain, sched: devSetSched, dis: devSetDisabled } = splitEnts(devSetEnts);
+    const devSetGroup = (devSetMain.length || devSetSched.length || devSetDisabled.length)
+      ? `<div class="ios-group"><div class="ios-hd">${icon("cog-outline", 15)}${esc(s.dev_cfg_title)}</div>
+          <div class="ios-row" style="padding-top:4px;padding-bottom:8px"><small class="muted">${esc(s.dev_cfg_hint)}</small></div>
+          ${devSetMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("")}
+        </div>${schedFold(devSetSched, "dev_sched_open")}${disabledFold(devSetDisabled, "cog-outline", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "dev_dis_open", s.hidden_dev_disabled)}`
+      : "";
+    const noiseFold = disabledFold(noiseEnts, "console", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "noise_dis_open", s.hidden_noise_disabled);
+    const isNonMiotProto = dev.bridged_ha || ["zhonghong", "homeconnect", "haier", "haier_lan", "esphome", "sgcc"].includes(String(dev.protocol || "").toLowerCase());
+    const toolsGroup = !isNonMiotProto ? `<div class="ios-group"><div class="ios-hd">${icon("swap-horizontal", 15)}${esc(s.tools_title)}</div>
+      <div class="ios-row"><div class="acts">
+        <button type="button" class="btn sm" data-a="spec_refresh" data-did="${esc(dev.did)}" ${specBusy ? "disabled" : ""}>${icon("refresh", 15, specBusy ? "spin" : "")}${esc(s.spec_refresh)}</button>
+        ${dev.model ? `<button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="go_customizes" data-model="${esc(dev.model)}">${icon("tune", 15)}${esc(s.customizes_btn)}</button>` : ""}
+      </div></div></div>` : "";
+    const rawFold = !isNonMiotProto ? `<details class="dev-fold" data-bind="lazy.device.raw_open" ${d.raw_open ? "open" : ""}>
+      <summary>${icon("console", 16)}<span>${esc(s.raw_title)}</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary>
+      <div class="dev-fold-body">
+        <div class="raw-grid">
+          <label class="field"><span>${esc(s.raw_siid)}</span><input type="number" min="1" max="999" data-bind="lazy.device.raw_siid" value="${esc(d.raw_siid ?? 2)}"></label>
+          <label class="field"><span>${esc(s.raw_piid)}</span><input type="number" min="1" max="999" data-bind="lazy.device.raw_piid" value="${esc(d.raw_piid ?? 1)}"></label>
+          <label class="field span2"><span>${esc(s.raw_val)}</span><input type="text" data-bind="lazy.device.raw_val" value="${esc(d.raw_val ?? "")}" placeholder="true / 50 / []"></label>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="raw_get" data-did="${esc(dev.did)}">${esc(s.raw_read)}</button>
+          <button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="raw_set" data-did="${esc(dev.did)}">${esc(s.raw_write)}</button>
+          <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="raw_act" data-did="${esc(dev.did)}">${esc(s.raw_action)}</button>
+        </div>
+        ${d.raw_out ? `<pre>${esc(d.raw_out)}</pre>` : ""}
+      </div></details>` : "";
     const roomsList = (panel && panel._s && panel._s.rooms) || [];
     const genGroup = `<div class="ios-group"><div class="ios-hd">${icon("home-import-outline", 15)}${esc(s.general_title)}</div>
       <div class="ios-row"><div class="raw-grid">
@@ -1883,7 +2043,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         <span>${esc(s.latency)}</span><span class="num">p50 ${fmtMs(dev.p50_ms)} · p95 ${fmtMs(dev.p95_ms)} ${esc(s.ms)}${dev.circuit === "open" ? ` · <span class="err">${esc(s.circuit_open)}</span>` : ""}</span>
         ${(dev.fallbacks || []).length ? `<span>${esc(s.fallbacks)}</span><span>${dev.fallbacks.map((f) => esc(pathLabel(f))).join(" → ")}</span>` : ""}
       </div></div></div>`;
-    activeBody = `${genGroup}${netGroup}${infoGroup}`;
+    activeBody = `${devSetGroup}${noiseFold}${genGroup}${netGroup}${infoGroup}${toolsGroup}${rawFold}`;
   }
 
   const isFav = !!(panel && panel._favs && panel._favs.has(dev.did));

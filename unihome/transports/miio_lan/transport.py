@@ -1076,14 +1076,20 @@ class MiioLanTransport(Transport):
         while dev.info.did not in self._excluded:
             answered = False
             for probe_try in range(1 + PU.FAST_PINGS):
+                dtim_idle = probe_try == 0 and dev.last_seen > 0.0 and (time.monotonic() - dev.last_seen) >= 2.0
                 rtt_s = await self._wait_probe_wake(dev, PU.FAST_PING)
                 if rtt_s is not None:
                     if rtt_s >= 0.0:
                         if probe_try == 0 and rtt_s > _WAKE_PROBE_THRESHOLD_S:
-                            warm_s = await self._wait_probe_wake(dev, min(self.timeout, 0.5))
-                            if warm_s is not None and warm_s >= 0.0:
-                                rtt_s = warm_s
-                        self._rtt(rtt_s, dev)
+                            if dev.rtt_ms_ewma is None:
+                                warm_s = await self._wait_probe_wake(dev, min(self.timeout, 0.5))
+                                if warm_s is not None and warm_s >= 0.0:
+                                    rtt_s = warm_s
+                                self._rtt(rtt_s, dev)
+                            elif not dtim_idle:
+                                self._rtt(rtt_s, dev)
+                        else:
+                            self._rtt(rtt_s, dev)
                     answered = True
                     break
             if answered:

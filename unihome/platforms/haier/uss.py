@@ -1322,17 +1322,21 @@ class HaierUssSession:
             await self.probe_heartbeat(timeout_s=min(self.timeout, 1.5))
 
             next_sleep = self.keepalive_s
+            hb_every = max(1, round(60.0 / self.keepalive_s))
+            cycle = 0
             while not self._stopped and self._writer is not None:
                 await asyncio.sleep(next_sleep)
                 if self._stopped or self._writer is None:
                     break
                 cycle_t0 = self._clock()
+                cycle += 1
                 # 4D01 refreshes all attributes and resets the module's 17s INFO_BIZ watchdog.
-                await self._query_4d01()
+                ok = await self._query_4d01()
                 if (self._clock() - self._last_rx_at) > (self.keepalive_s + max(self.timeout, 6.0)):
                     await self._close_writer()
                     break
-                await self.probe_heartbeat(timeout_s=min(self.timeout, 1.5))
+                if self._last_rtt_ms is None or not ok or (cycle % hb_every == 0):
+                    await self.probe_heartbeat(timeout_s=min(self.timeout, 1.5))
                 elapsed = max(0.0, self._clock() - cycle_t0)
                 next_sleep = max(min(0.1, self.keepalive_s), self.keepalive_s - elapsed)
         except asyncio.CancelledError:

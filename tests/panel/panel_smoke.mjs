@@ -352,7 +352,7 @@ const fakeRange = { min: "0", max: "100", value: "65", dataset: { unit: "%" }, s
 Dev.onPreviewInput(fakeRange);
 assert.equal(fakeRange.style.props["--pct"], "65.0%");
 assert.equal(fakeOut.textContent, "65%");
-const setDlg = Dev.renderDeviceDialog({ dev: richDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "settings", draft: {}, busy: new Set() });
+const setDlg = Dev.renderDeviceDialog({ dev: richDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "link", draft: {}, busy: new Set() });
 assert.match(setDlg, /switch\.rich_mem/);
 assert.match(setDlg, /data-mode="miot_prop"/);
 assert.match(setDlg, /data-fn="go_customizes"/);
@@ -1210,6 +1210,123 @@ try {
     globalThis.requestAnimationFrame = origRaf;
     el._stop();
   }
+}
+
+// 20-thread device audit: Feature Settings vs Device Settings, noise isolation, CNY & naming fixes
+{
+  const auditDev = {
+    did: "audit_lamp", name: "客厅吸顶灯", model: "lemesh.light.wy0c15", room: "客厅", protocol: "mesh", online: true,
+    path: "central_mips", kind: "central_mips",
+    entities: [
+      { key: "light_2", platform: "light", name: "light.ke_ting_xi_ding_deng", primary: true, entity_id: "light.ke_ting_xi_ding_deng" },
+      { key: "number_3_1", platform: "number", name: "缓亮时长", entity_category: "config", disabled: true, settings_group: "feature", siid: 3, piid: 1, vrange: [0, 60, 1], unit: "s" },
+      { key: "switch_3_2", platform: "switch", name: "A1. 默认状态", entity_category: "config", entity_id: "switch.default_state", siid: 3, piid: 2 },
+      { key: "switch_4_1", platform: "switch", name: "童锁", disabled: true, entity_id: "switch.child_lock", siid: 4, piid: 1 },
+      { key: "button_7_7", platform: "button", name: "重启设备", device_class: "restart", entity_category: "diagnostic", entity_id: "button.reboot" },
+      { key: "number_4_9", platform: "number", name: "助眠设置-字节0-持续时间", disabled: true, vrange: [0, 2147483647, 1], siid: 4, piid: 9 },
+      { key: "sensor_fee", platform: "sensor", name: "电费余额", entity_id: "sensor.sgcc_bal", unit: "CNY" },
+      { key: "sensor_prog", platform: "sensor", name: "节目进度", entity_id: "sensor.hc_prog", unit: "%" },
+    ],
+  };
+  hass.states["light.ke_ting_xi_ding_deng"] = { state: "on", attributes: { brightness: 180, supported_color_modes: ["brightness"] } };
+  hass.states["switch.default_state"] = { state: "on", attributes: {} };
+  hass.states["switch.child_lock"] = { state: "unavailable", attributes: {} };
+  hass.states["sensor.sgcc_bal"] = { state: "188.5", attributes: { unit_of_measurement: "CNY" } };
+  hass.states["sensor.hc_prog"] = { state: "50", attributes: { unit_of_measurement: "%" } };
+
+  const cls = Dev.classifyDeviceEntities(auditDev, auditDev.entities, el);
+  assert.deepEqual(cls.ctlEnts.map((e) => e.key), ["light_2"]);
+  assert.deepEqual(cls.featEnts.map((e) => e.key), ["number_3_1"]);
+  assert.deepEqual(cls.devSetEnts.map((e) => e.key), ["switch_3_2", "switch_4_1", "button_7_7"]);
+  assert.deepEqual(cls.noiseEnts.map((e) => e.key), ["number_4_9"]);
+  assert.deepEqual(cls.sensEnts.map((e) => e.key), ["sensor_fee", "sensor_prog"]);
+
+  const featDlg = Dev.renderDeviceDialog({ dev: auditDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "settings", draft: {}, busy: new Set() });
+  assert.match(featDlg, /未启用的功能设置项/);
+  assert.match(featDlg, /缓亮时长/);
+  assert.doesNotMatch(featDlg, /助眠设置/);
+
+  const devDlg = Dev.renderDeviceDialog({ dev: auditDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "link", draft: {}, busy: new Set() });
+  assert.match(devDlg, /硬件与设备设置/);
+  assert.match(devDlg, /未启用的设备设置项/);
+  assert.match(devDlg, /底层厂商调试项（非必要）/);
+  assert.match(devDlg, />默认状态</);
+  assert.doesNotMatch(devDlg, />A1\. 默认状态</);
+  assert.match(devDlg, />助眠设置</);
+  assert.doesNotMatch(devDlg, />助眠设置-字节0/);
+  assert.match(devDlg, /data-fn="raw_get"/);
+
+  const sensDlgAudit = Dev.renderDeviceDialog({ dev: auditDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.match(sensDlgAudit, /188\.5.*元/);
+  assert.match(sensDlgAudit, />程序进度</);
+  assert.doesNotMatch(sensDlgAudit, />节目进度</);
+
+  // Non-MIoT devices (zhonghong / homeconnect) hide MIoT raw debug panel
+  const hcLinkDlg = Dev.renderDeviceDialog({ dev: { ...auditDev, protocol: "homeconnect", entities: [] }, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "link", draft: {}, busy: new Set() });
+  assert.doesNotMatch(hcLinkDlg, /data-fn="raw_get"/);
+
+  // Additional Chinese entity & state translations
+  const zhPolishDev = {
+    did: "zh_polish", name: "测试设备", model: "bosch.dishwasher.sjs4hmb99c", room: "厨房", protocol: "homeconnect",
+    online: true, path: "lan",
+    entities: [
+      { key: "btn_pause", platform: "button", name: "洗碗机 Pause Program", primary: true, entity_id: "button.hc_pause" },
+      { key: "bs_light", platform: "binary_sensor", name: "Light", entity_id: "binary_sensor.room_light" },
+      { key: "sens_door", platform: "sensor", name: "Door Open", entity_id: "sensor.hc_door" },
+      { key: "sens_idle", platform: "sensor", name: "无人时长", entity_id: "sensor.no_motion_dur" },
+      { key: "sens_fault", platform: "sensor", name: "Fault", entity_id: "sensor.dehum_fault" },
+    ],
+  };
+  hass.states["sensor.hc_door"] = { state: "False", attributes: {} };
+  hass.states["sensor.no_motion_dur"] = { state: "20 Minutes", attributes: {} };
+  hass.states["sensor.dehum_fault"] = { state: "No Faults", attributes: {} };
+  const zhCtlDlg = Dev.renderDeviceDialog({ dev: zhPolishDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "controls", draft: {}, busy: new Set() });
+  assert.match(zhCtlDlg, />暂停程序</);
+  const zhSensDlg = Dev.renderDeviceDialog({ dev: zhPolishDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.match(zhSensDlg, />光照状态</);
+  assert.match(zhSensDlg, />关闭</);
+  assert.match(zhSensDlg, /20 分钟/);
+  assert.match(zhSensDlg, />正常</);
+
+  // Double-unit guard when HA formatEntityState appends '%' on numeric sensor
+  const origFmtState = hass.formatEntityState;
+  hass.formatEntityState = (_st, raw) => `${raw}%`;
+  try {
+    const pctDev = {
+      did: "pct_dev", name: "净水器", model: "chunmi.waterpuri.600j6", room: "厨房", protocol: "wifi", online: true, path: "miio_lan",
+      entities: [{ key: "filter_ppc", platform: "sensor", name: "PPC复合滤芯剩余寿命", unit: "%", entity_id: "sensor.ppc_life" }],
+    };
+    hass.states["sensor.ppc_life"] = { state: "45", attributes: { unit_of_measurement: "%" } };
+    const pctDlg = Dev.renderDeviceDialog({ dev: pctDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+    assert.match(pctDlg, /45.*%/);
+    assert.doesNotMatch(pctDlg, /45%\s*%/);
+  } finally {
+    hass.formatEntityState = origFmtState;
+  }
+
+  // Settings & Cloud UI deduplication: redirect buttons + folded zhonghong raw overrides
+  el._s.langPref = "zh";
+  el._s.schema = [
+    { key: "zhonghong_host", type: "str", default: "", section: "zhonghong", section_label: { zh: "中弘/中宏中央空调网关" }, label: { zh: "网关地址" } },
+    { key: "xiaomihub_host", type: "str", default: "", section: "hubs", section_label: { zh: "本地中枢" }, label: { zh: "xiaomihub 地址" } },
+    { key: "cloud_region", type: "str", default: "cn", section: "cloud", section_label: { zh: "小米云" }, label: { zh: "云端区域" } },
+    { key: "ai_enabled", type: "bool", default: false, section: "ai", section_label: { zh: "AI 控制" }, label: { zh: "开启 AI 控制" } },
+  ];
+  el._s.settings = { zhonghong_host: "", xiaomihub_host: "", cloud_region: "cn", ai_enabled: false };
+  el._s.draft = {};
+  const settingsHtml = el._p_settings();
+  assert.match(settingsHtml, /data-a="nav" data-p="hubs"/);
+  assert.match(settingsHtml, /data-a="nav" data-p="ecosystems"/);
+  assert.match(settingsHtml, /data-a="nav" data-p="ai"/);
+  assert.match(settingsHtml, /data-a="nav" data-p="cloud"/);
+  assert.match(settingsHtml, /<details class="sub-card mt8">[\s\S]*data-bind="set\.zhonghong_host"/);
+
+  const cloudHtml = el._p_cloud();
+  assert.match(cloudHtml, /其他生态账号与网关入口/);
+  assert.match(cloudHtml, /data-p="hubs"/);
+  assert.match(cloudHtml, /data-p="ecosystems"/);
+  assert.match(cloudHtml, /data-p="energy"/);
+  assert.match(cloudHtml, /data-p="ai"/);
 }
 
 console.log("panel smoke ok");

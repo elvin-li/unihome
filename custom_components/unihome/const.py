@@ -139,6 +139,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "ble_local_radio": False,                   # scan with this host's own BLE adapter (bleak)
     "ble_bindkeys": {},                         # MAC -> hex key (secret, never echoed)
     "hide_non_standard": True,                  # vendor-namespace entities start disabled
+    "auto_enable_switch_flex_mode": False,      # auto-apply flex switch mode to relay/wall switches
     "log_level": "info",
     "pins": {},                                 # did -> router path name (panel "Switch path")
     # Import filters + home picker, see core/filters.py (edited in the panel only)
@@ -202,7 +203,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id
 LIVE_KEYS = frozenset({
     "pins", "central_pins", "filters", "display", "esphome", "sgcc", "customizes", "ecosystems", CONF_CENTRAL_CLIENT_ID,
-    "ai", "ai_rules", "panel",
+    "ai", "ai_rules", "panel", "auto_enable_switch_flex_mode",
 })
 SECRET_SETTING_KEYS = ("ble_bindkeys", "aqara_lan_password", "central_ssh_password", "sgcc_password", "haier_key",
                        "ai_api_key")

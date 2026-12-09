@@ -714,7 +714,7 @@ def test_default_entity_category_telemetry_diagnostic_and_readonly_config_guard(
     # Read-only countdown/delay sensor must NOT receive EntityCategory.CONFIG
     assert ents["sensor_3_4"].options.get("entity_category") is None
     # Writable delay-time config entity receives EntityCategory.CONFIG
-    assert ents["time_3_5"].options.get("entity_category") == "config"
+    assert ents["number_3_5"].options.get("entity_category") == "config"
 
 
 def test_indicator_light_config_category_and_enabled() -> None:

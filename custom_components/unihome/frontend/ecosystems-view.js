@@ -1071,6 +1071,7 @@ function renderLanBrandsCard(data, hd, busy, s, esc, icon, isZh) {
           <label class="field"><span>${esc(s.lan_key)}</span><input type="password" data-bind="lazy.ecosystems.lb_key" value="${esc(lbKey)}" autocomplete="new-password"></label>
           ${curBrand === "tplink" || curBrand === "shelly" ? `<label class="field"><span>${esc(s.lan_username)}</span><input data-bind="lazy.ecosystems.lb_user" value="${esc(lbUser)}" ${noAuto}></label><label class="field"><span>${esc(s.lan_password)}</span><input type="password" data-bind="lazy.ecosystems.lb_pass" value="${esc(lbPass)}" autocomplete="new-password"></label>` : ""}
         </div>
+        ${curBrand === "homeconnect" ? `<p class="muted" style="margin:0 0 10px;font-size:12px">${esc(isZh ? "提示：首次授权登录或导入 .zip 配置文件可在下方「大家电生态 → 博西家电本地直连」完成，已导入设备统一在此管理。" : "Tip: Complete OAuth authorization or .zip profile import under Appliances → Home Connect LAN; configured devices are managed here.")}</p>` : ""}
         ${probeRes ? `<div class="banner ${probeRes.ok ? "ok" : "err"}" style="margin:0 0 10px">${icon(probeRes.ok ? "check" : "alert-circle-outline", 16)}<div class="${probeRes.ok ? "" : "eco-err-msg"}"><b>${esc(probeRes.ok ? s.lan_probe_ok : s.probe_fail)}</b> (${esc(probeRes.brand || curBrand)})</div></div>` : ""}
         <div class="card-foot">
           ${curBrand === "hue" ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="lan_hue_pair" ${lbBusy || !lbHost ? "disabled" : ""}>${icon("key-variant", 15)}${esc(s.lan_hue_pair)}</button>` : ""}
@@ -1627,13 +1628,14 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
   const stSrc = appSources.smartthings || {};
   const haierSrc = appSources.haier || {};
   const haierCount = Number(haierSrc.count || (data.haier_lan || []).length || 0);
+  const hcLanCnt = ((data.lan_brands?.brands?.homeconnect?.devices) || []).length;
   const srcPill = (src, count) => src.configured
     ? `<span class="pill ok num">${esc(s.app_ready)}${count ? ` (${count})` : ""}</span>`
     : `<span class="pill">${esc(s.app_via_ha)}</span>`;
   const appSourcesRow = `<div class="banner" style="margin-bottom:10px">${icon("information-outline", 16)}<div>${esc(s.app_sources_hint)}</div></div>
   <div class="eco-grid" style="margin-bottom:12px">
     <div class="sub-card" style="padding:10px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <b>${esc(s.app_hc_name)}</b>${srcPill(hcSrc, hcSrc.count || 0)}<span class="sp"></span>
+      <b>${esc(s.app_hc_name)}</b>${hcLanCnt > 0 ? `<span class="pill ok num">${esc(isZh ? `LAN 直连 (${hcLanCnt})` : `LAN Direct (${hcLanCnt})`)}</span>` : ""}${srcPill(hcSrc, hcSrc.count || 0)}<span class="sp"></span>
       <a class="btn sm" href="/config/integrations/dashboard/add?domain=home_connect" target="_top" rel="noopener noreferrer">${icon("plus", 14)}${esc(s.app_hc_add)}</a>
     </div>
     <div class="sub-card" style="padding:10px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -1650,7 +1652,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
   const hcOauthUrl = hd.hc_oauth_url || "";
   const hcRes = hd.hc_res || null;
   const hcLanSec = `<details class="eco-details" style="margin-top:12px" data-bind="lazy.ecosystems.hc_open" ${hd.hc_open ? "open" : ""}>
-    <summary>${icon("lan-connect", 15)}<span>${esc(s.hc_lan_title)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
+    <summary>${icon("lan-connect", 15)}<span>${esc(s.hc_lan_title)}</span>${hcLanCnt > 0 ? `<span class="pill ok num">${hcLanCnt}</span>` : ""}<span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
     <div class="eco-details-body">
       <div class="form-grid" style="margin:10px 0">
         <label class="field"><span>${esc(s.hc_region)}</span><select data-bind="lazy.ecosystems.hc_region">${[["cn", "中国大陆 (api.home-connect.cn)"], ["eu", "Europe (EU)"], ["na", "North America (NA)"]].map(([v, l]) => opt(v, l, (hd.hc_region || "cn") === v, false, esc)).join("")}</select></label>
@@ -1666,6 +1668,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
       </div>
       <div class="acts" style="margin-top:8px">
         <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="hc_import_profile" ${hcBusy ? "disabled" : ""}>${icon("home-import-outline", 14)}${esc(s.hc_import_btn)}</button>
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="eco_tab" data-tab="lan_brands">${icon("lan-connect", 14)}${esc(isZh ? "查看已配置的局域网直连设备" : "Manage Configured LAN Devices")}${hcLanCnt > 0 ? ` (${hcLanCnt})` : ""}</button>
       </div>
       ${hcRes ? `<div class="banner ${hcRes.ok ? "ok" : "err"}" style="margin-top:8px">${icon(hcRes.ok ? "check" : "alert-circle-outline", 16)}<div>${esc(hcRes.msg || (hcRes.ok ? s.hc_oauth_ok : s.probe_fail))}</div></div>` : ""}
     </div>

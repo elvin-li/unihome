@@ -693,6 +693,17 @@ def collect_bridged_ha_devices(
                 "disabled": False,
                 "supported_features": int(attrs.get("supported_features") or getattr(ent, "supported_features", 0) or 0),
             }
+            s_hint = f"{e_key} {e_row['translation_key']} {e_name}".lower()
+            if any(k in s_hint for k in ("child_lock", "power_on", "indicator", "beep", "reset", "restart")):
+                e_row["settings_group"] = "device"
+            elif any(
+                k in s_hint
+                for k in (
+                    "option_", "extra_dry", "hygiene_plus", "intensiv_zone",
+                    "silence_on_demand", "start_in_relative", "delay", "eco", "schedule", "no_disturb",
+                )
+            ):
+                e_row["settings_group"] = "feature"
             if isinstance(attrs.get("options"), list) and attrs["options"]:
                 e_row["options"] = list(attrs["options"])
                 e_row["choices"] = [{"v": opt, "l": str(opt)} for opt in attrs["options"]]
@@ -705,9 +716,21 @@ def collect_bridged_ha_devices(
         sorted_ents = sort_ecosystem_entities(ent_rows_raw)
         dev_cat = _infer_bridged_category(dev_name, dev_model, sorted_ents)
         if sorted_ents:
-            sorted_ents[0]["primary"] = True
-            if dev_cat == "fridge" and not sorted_ents[0].get("device_class"):
-                sorted_ents[0]["device_class"] = "fridge"
+            _op_plats = (
+                "climate", "water_heater", "vacuum", "media_player", "light",
+                "fan", "humidifier", "cover", "lock", "switch", "select",
+            )
+            prim_ent = next(
+                (
+                    er_row for er_row in sorted_ents
+                    if er_row.get("platform") in _op_plats
+                    and er_row.get("entity_category") not in ("config", "diagnostic")
+                ),
+                sorted_ents[0],
+            )
+            prim_ent["primary"] = True
+            if dev_cat == "fridge" and not prim_ent.get("device_class"):
+                prim_ent["device_class"] = "fridge"
         grp_counts = {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0}
         for er_row in sorted_ents:
             ec = er_row.get("entity_category")

@@ -37,6 +37,11 @@ _LABEL_TRAILING_ENUM_RE = re.compile(
 _LABEL_ENUM_PAIR_RE = re.compile(r"(\d+)\s*[:：]\s*([^;；,，\s]+)")
 _LABEL_BIT_MARKER_RE = re.compile(r"(?<![a-z])bit(?:\d|\b)", re.IGNORECASE)
 _LABEL_NOISY_MARKERS = ("字节", "极客", "0:", "0：", "1-")
+_LABEL_CODE_PREFIX_RE = re.compile(r"^[A-Z]\d+[a-z]?\.\s*")
+_LABEL_TRAILING_EXTRA_RE = re.compile(
+    r"(?:：按照bit.*|：同上.*|：0：无人.*|，累计\d+小时.*|，水泵暂停\d+分钟.*|"
+    r"，0表示关闭.*|-0恢复默认.*|\s+0-1分钟\s+1-3分钟.*|\s*1:电量低于.*|：?\s*0:普通状态.*)$"
+)
 _LABEL_SPACES_RE = re.compile(r"\s{2,}")
 
 __all__ = [
@@ -94,9 +99,11 @@ def clean_spec_label(text: str) -> str:
     if not s:
         return ""
     orig = s
+    s = _LABEL_CODE_PREFIX_RE.sub("", s).strip()
     s = _LABEL_PAREN_RE.sub(lambda m: "" if _is_noisy_paren(m.group(1).strip()) else m.group(0), s).strip()
     s = _LABEL_BITMASK_RE.sub("", s).strip()
     s = _LABEL_TRAILING_NOTE_RE.sub("", s).strip()
+    s = _LABEL_TRAILING_EXTRA_RE.sub("", s).strip()
     s = _LABEL_PRESENCE_ENUM_RE.sub("", s).strip()
     fault_m = _LABEL_FAULT_ENUM_RE.match(s)
     if fault_m:
@@ -113,6 +120,9 @@ def clean_spec_label(text: str) -> str:
                 else:
                     s = ""
     s = _LABEL_SPACES_RE.sub(" ", s).strip()
+    s = re.sub(r"遥控cmd\b", "遥控指令", s, flags=re.IGNORECASE)
+    s = re.sub(r"PPC复合滤芯\s+\d+滤芯剩余寿命", "PPC复合滤芯剩余寿命", s)
+    s = re.sub(r"RO反渗透滤芯\s+\d+滤芯剩余寿命", "RO反渗透滤芯剩余寿命", s)
     if s != orig:
         s = s.strip(" \t\r\n:：,，;；")
     return s

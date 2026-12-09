@@ -449,6 +449,8 @@ class ManagedLanDevice:
     readback_timer: asyncio.TimerHandle | None = None
     fail_streak: int = 0
     next_poll_at: float = 0.0
+    idle_polls: int = 0
+    last_activity_at: float = 0.0
     meta: dict[str, Any] = field(default_factory=dict)
 
     def shown(self, prop: tuple[int, int]) -> Any:
@@ -470,6 +472,7 @@ class BaseLanPlatformTransport(Transport):
         spec_loader: Any = None,
         confirm_window: float = 6.0,
         poll_interval: float = 4.0,
+        max_idle_poll_interval: float | None = None,
         poll_concurrency: int = 4,
         post_write_readback_delay: float = 0.8,
         clock: Callable[[], float] = time.monotonic,
@@ -479,12 +482,19 @@ class BaseLanPlatformTransport(Transport):
         self._spec_loader = spec_loader
         self._confirm_window = float(confirm_window)
         self._poll_interval = float(poll_interval)
+        if max_idle_poll_interval is not None:
+            self._max_idle_poll = max(self._poll_interval, float(max_idle_poll_interval))
+        elif self._poll_interval >= 2.0:
+            self._max_idle_poll = max(self._poll_interval, min(60.0, self._poll_interval * 15.0))
+        else:
+            self._max_idle_poll = self._poll_interval
         self._poll_concurrency = max(1, int(poll_concurrency))
         self._readback_delay = max(0.05, float(post_write_readback_delay))
         self._clock = clock
         self._devices: dict[str, ManagedLanDevice] = {}
         self._started = False
         self._poll_task: asyncio.Task[Any] | None = None
+        self._wake_poll: asyncio.Event | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._registered_specs: set[str] = set()
         self._last_op_rtt_ms: dict[str, float] = {}
@@ -512,6 +522,10 @@ class BaseLanPlatformTransport(Transport):
             register_platform_spec(self._spec_loader, urn, doc, model)
             self._registered_specs.add(urn)
 
+    def _wake_poller(self) -> None:
+        if self._wake_poll is not None:
+            self._wake_poll.set()
+
     def _register_device(self, info: DeviceInfo, *, meta: Mapping[str, Any] | None = None) -> ManagedLanDevice:
         dev = self._devices.get(info.did)
         if dev is None:
@@ -519,6 +533,7 @@ class BaseLanPlatformTransport(Transport):
             self._devices[info.did] = dev
             if self._started:
                 self.bus.publish(DEVICES, DevicesEvent(self.kind, [info], origin=self))
+                self._wake_poller()
         else:
             dev.info = info
             if meta:
@@ -558,9 +573,9 @@ class BaseLanPlatformTransport(Transport):
     def _apply_reported(self, dev: ManagedLanDevice, props: Mapping[tuple[int, int], Any]) -> None:
         now = self._clock()
         dev.fail_streak = 0
-        dev.next_poll_at = 0.0
         self._set_online(dev, True)
         record_connected(self.health, clock=self._clock)
+        changed = False
         for prop, val in props.items():
             pend = dev.pending.get(prop)
             old_shown = pend[0] if pend is not None else dev.values.get(prop)
@@ -572,7 +587,12 @@ class BaseLanPlatformTransport(Transport):
                 else:
                     continue
             if not was_known or val != old_shown:
+                changed = True
                 self._publish_prop(dev.info.did, prop, val)
+        if changed:
+            dev.idle_polls = 0
+            dev.last_activity_at = now
+            dev.next_poll_at = 0.0
         if not dev.pending and dev.timer is not None:
             dev.timer.cancel()
             dev.timer = None
@@ -613,6 +633,8 @@ class BaseLanPlatformTransport(Transport):
         now = self._clock()
         if not force and dev.next_poll_at > now:
             return
+        prev_activity = dev.last_activity_at
+        was_online = dev.online
         try:
             if sem is None:
                 await self._poll_device(dev)
@@ -622,7 +644,17 @@ class BaseLanPlatformTransport(Transport):
                         return
                     await self._poll_device(dev)
             dev.fail_streak = 0
-            dev.next_poll_at = 0.0
+            if dev.last_activity_at > prev_activity or was_online is not True or dev.pending:
+                dev.idle_polls = 0
+                dev.next_poll_at = 0.0
+            else:
+                dev.idle_polls += 1
+                if self._max_idle_poll > self._poll_interval and dev.idle_polls >= 3:
+                    step = min(dev.idle_polls - 2, 4)
+                    delay = min(self._max_idle_poll, self._poll_interval * (2 ** step))
+                    dev.next_poll_at = self._clock() + delay
+                else:
+                    dev.next_poll_at = 0.0
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -646,10 +678,25 @@ class BaseLanPlatformTransport(Transport):
 
     async def _poll_loop(self) -> None:
         while self._started:
+            if self._wake_poll is not None:
+                self._wake_poll.clear()
             await self._run_poll_cycle()
             if not self._started:
                 break
-            await asyncio.sleep(max(0.2, self._poll_interval))
+            now = self._clock()
+            due = [d.next_poll_at for d in self._devices.values() if d.next_poll_at > now]
+            sleep_s = (
+                (min(due) - now)
+                if (self._devices and len(due) == len(self._devices))
+                else self._poll_interval
+            )
+            wait_s = max(0.2, min(sleep_s, self._max_idle_poll))
+            ev = self._wake_poll
+            if ev is not None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(ev.wait(), timeout=wait_s)
+            else:
+                await asyncio.sleep(wait_s)
 
     async def start(self) -> None:
         if self._started:
@@ -662,15 +709,18 @@ class BaseLanPlatformTransport(Transport):
                 DEVICES,
                 DevicesEvent(self.kind, [d.info for d in self._devices.values()], origin=self),
             )
+        self._wake_poll = asyncio.Event()
         self._poll_task = asyncio.get_running_loop().create_task(self._poll_loop())
 
     async def stop(self) -> None:
         self._started = False
+        self._wake_poller()
         if self._poll_task is not None:
             self._poll_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._poll_task
             self._poll_task = None
+        self._wake_poll = None
         tasks = list(self._bg_tasks)
         self._bg_tasks.clear()
         for t in tasks:
@@ -687,6 +737,8 @@ class BaseLanPlatformTransport(Transport):
             dev.pending.clear()
             dev.fail_streak = 0
             dev.next_poll_at = 0.0
+            dev.idle_polls = 0
+            dev.last_activity_at = 0.0
             dev.online = None
         self._last_op_rtt_ms.clear()
         self.health.state = "disabled"
@@ -759,6 +811,10 @@ class BaseLanPlatformTransport(Transport):
                     accepted = True
             self._arm_pending(dev)
             if accepted:
+                dev.idle_polls = 0
+                dev.last_activity_at = now
+                dev.next_poll_at = 0.0
+                self._wake_poller()
                 self._schedule_readback(dev)
         return [
             PropValue(

@@ -246,6 +246,11 @@ export const COMMON_OPTION_ZH = {
   mute: "静音",
   abnormal: "异常",
   normal: "正常",
+  memory: "断电记忆",
+  toggle: "切换",
+  control: "启用",
+  decontrol: "取消",
+  remote_add: "添加遥控器",
   no_faults: "无故障",
   no_fault: "无故障",
   plug_in_pending_reset: "插件待重置",
@@ -428,6 +433,7 @@ const UNIT_ZH = {
   days: "天",
   celsius: "°C",
   fahrenheit: "°F",
+  cny: "元",
 };
 
 export function fmtUnit(u, isZh) {

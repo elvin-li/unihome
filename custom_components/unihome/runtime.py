@@ -39,6 +39,45 @@ _CONFIGURATION_URL = f"homeassistant://{PANEL_URL_PATH}"
 _LOG = logging.getLogger(__name__)
 _MISSING = object()
 _BASE_ENTITY_ON_PUSH = UniHomeEntity._on_push
+_FLEX_PROP_NAME_RE = re.compile(r"flex[-_]?switch|flex[-_]?mode|intel+igent[-_]?switch|lingdong")
+_FLEX_DESC_RE = re.compile(r"灵动|凌动|flex\s*switch", re.I)
+_FLEX_ON_VAL_RE = re.compile(r"^(?:on|open|enable|enabled|开启|打开|开|是)$", re.I)
+
+
+def find_switch_flex_prop(spec: Any, model: str = "") -> tuple[int, int, Any] | None:
+    """Return ``(siid, piid, target_value)`` for enabling flex mode on a relay/wall switch."""
+    if spec is None:
+        return None
+    urn_name = str(getattr(getattr(spec, "urn", None), "name", "") or "").lower()
+    ml = (model or "").lower()
+    if urn_name != "switch" and not any(tok in ml for tok in (".switch.", ".relay.", ".ctrl_")):
+        return None
+    services = getattr(spec, "services", None) or {}
+    for svc in services.values():
+        props = getattr(svc, "properties", None) or {}
+        for p in props.values():
+            if not getattr(p, "writable", False):
+                continue
+            p_norm = str(getattr(p, "name", "") or "").replace("_", "-").lower()
+            p_desc = str(getattr(p, "description", "") or "")
+            vlist = getattr(p, "value_list", None) or ()
+            siid = int(getattr(p, "siid", getattr(svc, "siid", 0)))
+            piid = int(getattr(p, "piid", 0))
+            if _FLEX_PROP_NAME_RE.search(p_norm) or _FLEX_DESC_RE.search(p_desc):
+                if getattr(p, "is_bool", False) or str(getattr(p, "format", "")).lower() == "bool":
+                    return (siid, piid, True)
+                if vlist:
+                    for item in vlist:
+                        if _FLEX_DESC_RE.search(str(getattr(item, "description", "") or "")):
+                            return (siid, piid, item.value)
+                    for item in vlist:
+                        if _FLEX_ON_VAL_RE.match(str(getattr(item, "description", "") or "").strip()):
+                            return (siid, piid, item.value)
+            elif p_norm in ("mode", "switch-mode", "button-mode") and vlist:
+                for item in vlist:
+                    if _FLEX_DESC_RE.search(str(getattr(item, "description", "") or "")):
+                        return (siid, piid, item.value)
+    return None
 
 DeviceCb = Callable[[str, Any], None]
 
@@ -151,6 +190,7 @@ class UniHomeRuntime:
         self.wizard = wizard
         self._refreshed: set[str] = set()
         self._refreshing: set[str] = set()
+        self._flex_applied: set[str] = set()
         self._refresh_failed_at: dict[str, float] = {}
         self._heavy_read_at: dict[tuple[str, int, int], float] = {}
         self._seeds_loaded = False
@@ -278,6 +318,7 @@ class UniHomeRuntime:
     _product_names_loaded: bool = False
     _product_names_warming: bool = False
     _product_names_preload_task: asyncio.Task[Any] | None = None
+    _flex_applied: set[str] | None = None
 
     def option(self, key: str, default: Any = None) -> Any:
         """``self.options.get(key, default)`` from the cached merged view. Containers come back
@@ -1039,6 +1080,8 @@ class UniHomeRuntime:
             self.apply_pins()
             with contextlib.suppress(Exception):
                 self.panel_push("devices", self.devices_payload())
+            if getattr(self, "entry", None) is not None and self.option("auto_enable_switch_flex_mode", False):
+                self.schedule_switch_flex_mode()
             self._schedule_memory_trim()
         except asyncio.CancelledError:
             raise
@@ -1072,8 +1115,78 @@ class UniHomeRuntime:
             return n
         pause_s = 0.04 if len(included_dids) > 32 else 0.0
         n = await self._async_add_dids_paced(included_dids, batch_size=24, concurrency=6, pause_s=pause_s)
+        if getattr(self, "entry", None) is not None and self.option("auto_enable_switch_flex_mode", False):
+            self.schedule_switch_flex_mode()
         self._schedule_memory_trim()
         return n
+
+    async def async_apply_switch_flex_mode(
+        self, dids: Iterable[str] | None = None, *, force: bool = False
+    ) -> dict[str, int]:
+        """Enable flex-switch mode on matching relay/wall switches when enabled in options."""
+        stats = {"matched": 0, "updated": 0, "skipped": 0, "failed": 0}
+        if getattr(self, "entry", None) is None or not self.option("auto_enable_switch_flex_mode", False) or getattr(self, "_stopped", False):
+            return stats
+        if self._flex_applied is None:
+            self._flex_applied = set()
+        targets = list(dids) if dids is not None else list(self.hub.devices)
+        if force:
+            if dids is None:
+                self._flex_applied.clear()
+            else:
+                for d in targets:
+                    self._flex_applied.discard(d)
+        sem = asyncio.Semaphore(4)
+
+        async def _apply_one(did: str) -> None:
+            if getattr(self, "_stopped", False) or did in self.excluded:
+                return
+            if not force and did in self._flex_applied:
+                return
+            async with sem:
+                if getattr(self, "_stopped", False) or did in self.excluded:
+                    return
+                info = self.hub.device(did)
+                if info is None:
+                    return
+                spec = self.hub.spec_for(did)
+                if spec is None and dids is None:
+                    with contextlib.suppress(Exception):
+                        spec = await self.hub.ensure_spec(did)
+                hit = find_switch_flex_prop(spec, getattr(info, "model", ""))
+                if hit is None:
+                    return
+                stats["matched"] += 1
+                siid, piid, target_val = hit
+                cur = self.value(did, siid, piid)
+                already_set = cur is not None and (
+                    (isinstance(target_val, bool) and cur is target_val)
+                    or (
+                        not isinstance(target_val, bool)
+                        and not isinstance(cur, bool)
+                        and str(cur) == str(target_val)
+                    )
+                )
+                if already_set:
+                    self._flex_applied.add(did)
+                    stats["skipped"] += 1
+                    return
+                try:
+                    await self.async_set(did, {(siid, piid): target_val})
+                    self._flex_applied.add(did)
+                    stats["updated"] += 1
+                except Exception:
+                    stats["failed"] += 1
+                    _LOG.debug("auto flex switch apply failed for %s", did, exc_info=True)
+
+        await asyncio.gather(*(_apply_one(did) for did in targets))
+        return stats
+
+    def schedule_switch_flex_mode(self, dids: Iterable[str] | None = None, *, force: bool = False) -> None:
+        """Schedule background flex-mode application if runtime has started and is not stopped."""
+        if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None or not self.option("auto_enable_switch_flex_mode", False):
+            return
+        self._spawn(self.async_apply_switch_flex_mode(dids, force=force))
 
     # ---- Localization
 
@@ -1612,6 +1725,13 @@ class UniHomeRuntime:
         ):
             self._refreshing.add(did)
             self._spawn(self._initial_refresh(did))
+        if (
+            not force_retry
+            and getattr(self, "entry", None) is not None
+            and self.option("auto_enable_switch_flex_mode", False)
+            and did not in (self._flex_applied or ())
+        ):
+            self.schedule_switch_flex_mode([did])
         return n
 
     @staticmethod
