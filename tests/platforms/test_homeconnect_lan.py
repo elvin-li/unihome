@@ -143,6 +143,9 @@ class _FakeWebSocket:
         self.closed = True
         self._rx_queue.put_nowait(None)
 
+    async def ping(self, data: bytes = b"") -> None:
+        self._rx_queue.put_nowait(SimpleNamespace(type=aiohttp.WSMsgType.PONG, data=data))
+
 
 def test_bsh_aes_cipher_and_profile_zip_parser():
     psk64 = base64.urlsafe_b64encode(b"A" * 32).decode("ascii").rstrip("=")
@@ -261,6 +264,11 @@ async def test_homeconnect_client_and_transport_tls_and_aes():
         # First request msgID must equal edMsgID (100) per BSH EI v2 header rules
         svc_req = next(m for m in ws_tls.sent_msgs if m.resource == "/ci/services")
         assert svc_req.msg_id == 100
+        # Redundant /ci/info, /ni/info, and /ro/allDescriptionChanges skipped when iz is present
+        assert not any(m.resource in ("/ci/info", "/ni/info", "/ro/allDescriptionChanges") for m in ws_tls.sent_msgs)
+        assert tr.health.rtt_ms_ewma is not None and tr.health.rtt_ms_ewma < 50.0
+        ping_ms = await tr.ping(did)
+        assert ping_ms < 50.0
 
         # Control write & action call
         res_set = await tr.set_props([PropValue(PropKey(did, 2, 1), False)])

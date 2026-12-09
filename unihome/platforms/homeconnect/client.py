@@ -77,6 +77,8 @@ class HomeConnectLanClient:
         self.device_info: dict[str, Any] = {}
         self._pending: dict[int, asyncio.Future[HCMessage]] = {}
         self._send_lock = asyncio.Lock()
+        self._ping_lock = asyncio.Lock()
+        self._pong_waiter: asyncio.Future[float] | None = None
 
     @property
     def connected(self) -> bool:
@@ -104,18 +106,30 @@ class HomeConnectLanClient:
             await self._ws.send_str(text)
 
     async def _recv_raw_msg(self, timeout: float | None = None) -> HCMessage:
-        ws_msg = await self._ws.receive(timeout=timeout)
-        if ws_msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED):
-            raise ConnectionError("Home Connect WebSocket closed")
-        if ws_msg.type == aiohttp.WSMsgType.ERROR:
-            raise ConnectionError(f"Home Connect WebSocket error: {ws_msg.data}")
-        if self._aes is not None:
-            if ws_msg.type != aiohttp.WSMsgType.BINARY:
-                raise HomeConnectProtocolError("expected binary AES frame from appliance")
-            text = self._aes.decrypt(ws_msg.data)
-        else:
-            text = str(ws_msg.data)
-        return parse_hc_message(text)
+        while True:
+            ws_msg = await self._ws.receive(timeout=timeout)
+            if ws_msg.type == aiohttp.WSMsgType.PING:
+                pong_fn = getattr(self._ws, "pong", None)
+                if callable(pong_fn):
+                    async with self._send_lock:
+                        await pong_fn(ws_msg.data)
+                continue
+            if ws_msg.type == aiohttp.WSMsgType.PONG:
+                pw = self._pong_waiter
+                if pw is not None and not pw.done():
+                    pw.set_result(time.perf_counter())
+                continue
+            if ws_msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED):
+                raise ConnectionError("Home Connect WebSocket closed")
+            if ws_msg.type == aiohttp.WSMsgType.ERROR:
+                raise ConnectionError(f"Home Connect WebSocket error: {ws_msg.data}")
+            if self._aes is not None:
+                if ws_msg.type != aiohttp.WSMsgType.BINARY:
+                    raise HomeConnectProtocolError("expected binary AES frame from appliance")
+                text = self._aes.decrypt(ws_msg.data)
+            else:
+                text = str(ws_msg.data)
+            return parse_hc_message(text)
 
     async def _send_sync(self, msg: HCMessage, timeout: float | None = None) -> HCMessage:
         if not self.connected:
@@ -159,13 +173,13 @@ class HomeConnectLanClient:
 
         url = self._ws_url()
         if self._ws_connect is not None:
-            self._ws = await self._ws_connect(url, ssl=ssl_ctx, heartbeat=20)
+            self._ws = await self._ws_connect(url, ssl=ssl_ctx, autoping=False)
         else:
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=None, sock_connect=self.config.timeout, sock_read=None),
             )
             try:
-                self._ws = await self._session.ws_connect(url, ssl=ssl_ctx, heartbeat=20)
+                self._ws = await self._session.ws_connect(url, ssl=ssl_ctx, autoping=False)
             except aiohttp.ClientConnectorSSLError as exc:
                 await self.close()
                 raise HomeConnectAuthError(f"TLS-PSK auth failed on {self.config.host}: {exc}") from exc
@@ -203,10 +217,11 @@ class HomeConnectLanClient:
             if self.service_versions.get("ci", 1) < 3:
                 nonce = os.urandom(32).hex()[:32]
                 await self._send_sync(HCMessage(resource="/ci/authentication", action="GET", data={"nonce": nonce}))
-                with contextlib.suppress(HomeConnectProtocolError):
-                    ci_info = await self._send_sync(HCMessage(resource="/ci/info", action="GET"))
-                    if isinstance(ci_info.data, list) and ci_info.data:
-                        self.device_info.update(ci_info.data[0])
+                if "iz" not in self.service_versions:
+                    with contextlib.suppress(HomeConnectProtocolError):
+                        ci_info = await self._send_sync(HCMessage(resource="/ci/info", action="GET"))
+                        if isinstance(ci_info.data, list) and ci_info.data:
+                            self.device_info.update(ci_info.data[0])
 
             if "iz" in self.service_versions:
                 with contextlib.suppress(HomeConnectProtocolError):
@@ -218,15 +233,7 @@ class HomeConnectLanClient:
                 async with self._send_lock:
                     await self._send_raw_msg(HCMessage(resource="/ei/deviceReady", action="NOTIFY"))
 
-            if "ni" in self.service_versions:
-                with contextlib.suppress(HomeConnectProtocolError):
-                    await self._send_sync(HCMessage(resource="/ni/info", action="GET"))
-
             all_vals: list[dict[str, Any]] = []
-            with contextlib.suppress(HomeConnectProtocolError):
-                desc_rsp = await self._send_sync(HCMessage(resource="/ro/allDescriptionChanges", action="GET"))
-                if isinstance(desc_rsp.data, list):
-                    all_vals.extend(dict(x) for x in desc_rsp.data if isinstance(x, Mapping))
             mand_rsp = await self._send_sync(HCMessage(resource="/ro/allMandatoryValues", action="GET"))
             if isinstance(mand_rsp.data, list):
                 all_vals.extend(dict(x) for x in mand_rsp.data if isinstance(x, Mapping))
@@ -276,6 +283,10 @@ class HomeConnectLanClient:
         except Exception as exc:
             _LOG.debug("Home Connect receive loop ended (%s): %s", self.config.host, exc)
         finally:
+            pw = self._pong_waiter
+            self._pong_waiter = None
+            if pw is not None and not pw.done():
+                pw.set_exception(ConnectionError("Home Connect WebSocket disconnected"))
             for fut in self._pending.values():
                 if not fut.done():
                     fut.set_exception(ConnectionError("Home Connect WebSocket disconnected"))
@@ -284,6 +295,31 @@ class HomeConnectLanClient:
                 if asyncio.iscoroutine(res):
                     with contextlib.suppress(Exception):
                         await res
+
+    async def ping(self, timeout: float = 3.0) -> float:
+        """Measure WebSocket link RTT in milliseconds via RFC 6455 PING/PONG."""
+        if not self.connected:
+            raise ConnectionError("Home Connect WebSocket not connected")
+        ping_fn = getattr(self._ws, "ping", None)
+        if not callable(ping_fn):
+            t0 = time.perf_counter()
+            await self._send_sync(HCMessage(resource="/ci/services", version=1, action="GET"), timeout=timeout)
+            return max(0.0, (time.perf_counter() - t0) * 1000.0)
+        async with self._ping_lock:
+            fut = asyncio.get_running_loop().create_future()
+            self._pong_waiter = fut
+            t0 = time.perf_counter()
+            try:
+                async with self._send_lock:
+                    await ping_fn(b"uh")
+                t1 = await asyncio.wait_for(fut, timeout=timeout)
+                return max(0.0, (t1 - t0) * 1000.0)
+            except (TimeoutError, OSError) as exc:
+                await self.close()
+                raise ConnectionError("Home Connect WebSocket ping timeout") from exc
+            finally:
+                if self._pong_waiter is fut:
+                    self._pong_waiter = None
 
     async def set_value(self, uid: int, value: Any) -> None:
         await self._send_sync(HCMessage(resource="/ro/values", action="POST", data={"uid": int(uid), "value": value}))
@@ -312,6 +348,10 @@ class HomeConnectLanClient:
         await self.set_value(uid, value)
 
     async def close(self) -> None:
+        pw = self._pong_waiter
+        self._pong_waiter = None
+        if pw is not None and not pw.done():
+            pw.cancel()
         t = self._recv_task
         self._recv_task = None
         if t is not None:
