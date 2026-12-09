@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import enum
 import logging
-from collections.abc import Iterable, Mapping
+import re
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -160,8 +161,19 @@ _RAW_STEP_SENSORS = frozenset({"co2-density", "co2"})
 _CONFIG_PROPS = frozenset({
     "default-power-on-state",
     "power-on-state",
+    "default-state",
+    "default",
     "flex-switch",
     "wireless-switch",
+    "inteligent-switch",
+    "intelligent-switch",
+    "jog",
+    "inching",
+    "interlock",
+    "switch-mode",
+    "button-mode",
+    "quick-mode",
+    "fast-mode",
     "indicator-light",
     "alarm",
     "physical-controls-locked",
@@ -171,21 +183,49 @@ _CONFIG_PROPS = frozenset({
     "no-one-determine-time",
     "off-delay-time",
     "delay-time",
+    "delaytime",
     "no-disturb",
     "device-time",
     "screen-on",
     "screen-switch",
+    "auto-screen-on",
+    "auto-screen-time",
     "brightness-switch",
     "light-edit-on",
     "off-flipcover-switch",
     "beep",
+    "buzzer",
     "button-tone",
     "prompt-sound",
     "child-lock",
     "led",
     "led-switch",
+    "remote-switch",
+    "remote-add",
+    "reboot",
+    "restart",
+    "auto-keep-warm",
+    "keep-warm",
+    "pot-lift-memory",
+    "boiling-point",
+    "winter-mode",
+    "silence-on-demand",
+    "extra-dry",
+    "hygiene-plus",
+    "intensiv-zone",
+    "fade-time",
 })
-_CONFIG_PREFIXES = ("hand-pull", "reset-")
+_CONFIG_PREFIXES = (
+    "hand-pull",
+    "reset-",
+    "keep-warm-",
+    "fade-",
+    "gradient-",
+    "auto-screen-",
+    "feed-",
+    "feeding-",
+    "reservation-",
+)
 _READONLY_DIAGNOSTIC_PROPS = frozenset({
     "wdr-mode",
     "wide-dynamic-range",
@@ -272,7 +312,7 @@ def _default_entity_category(
     if p_norm is None:
         p_norm = p.name.replace("_", "-").lower()
     s_norm = svc.name.replace("_", "-").lower()
-    if p_norm in _DIAGNOSTIC_PROPS or p_norm.endswith(_DIAGNOSTIC_SUFFIXES):
+    if p_norm in _DIAGNOSTIC_PROPS or (not p.writable and p_norm.endswith(_DIAGNOSTIC_SUFFIXES)):
         return "diagnostic"
     if not p.writable and p_norm in _READONLY_DIAGNOSTIC_PROPS:
         return "diagnostic"
@@ -282,6 +322,100 @@ def _default_entity_category(
         or s_norm == "indicator-light"
     ):
         return "config"
+    return None
+
+
+_NOISE_TEXT_RE = re.compile(
+    r"bitmask|位掩码|字节\s*\[?\d|byte\s*\[?\d|预留|1-4类型|5-8类型|"
+    r"debug[-_]?level|废弃|deprecated|配网时间戳|异常卡片|今日不再提醒|"
+    r"auth[-_]or[-_]not|recipe[-_]?(?:id|command)|remote[-_]del|"
+    r"\bremote[-_][a-h]$|-(?:ltype|htype)$|raw[-_]cmd|"
+    r"遥控(?:cmd|指令|[1-8]$|1-4类型|5-8类型)|删除遥控|遥控获取|"
+    r"模式[1-4]配置|自定义模式[1-4]|助眠自定义参数|唤醒自定义参数|yeelight-scene|"
+    r"智能场景(?:亮度|色温|开/关|开或切换)|上报状态获取|获取所有菜谱|"
+    r"联动水浸卫士|是否授权|默认展示模式序号|是否全天开启|"
+    r"充满断电持续时间和|灯光模式列表|食谱id|食谱指令|参数重置|"
+    r"待机超过\d+天为|^自定义功能$",
+    re.I,
+)
+_DEVICE_SETTING_BUTTON_RE = re.compile(
+    r"\b(?:reset|reboot|restart|calibrate|calibration|factory|restore)\b|"
+    r"重置|复位|重启|校准|恢复出厂|滤芯复位",
+    re.I,
+)
+_DEVICE_SETTING_RE = re.compile(
+    r"default[-_]?power|power[-_]?on[-_]?state|power[-_]?memory|^default(?:-state)?$|"
+    r"indicator[-_]?light|\bled(?:[-_]switch)?\b|child[-_]?lock|physical[-_]?controls?[-_]?locked|"
+    r"flex[-_]?switch|wireless[-_]?switch|intel+igent[-_]?switch|inching|\bjog\b|interlock|"
+    r"switch[-_]?mode|button[-_]?mode|motor[-_]?reverse|\bbeep\b|buzzer|button[-_]?tone|"
+    r"prompt[-_]?sound|screen[-_]?(?:on|switch)|auto[-_]?screen|device[-_]?time|"
+    r"remote[-_]?(?:switch|add)|brightness[-_]?switch",
+    re.I,
+)
+_FEATURE_SETTING_RE = re.compile(
+    r"delay[-_]?time|delaytime|off[-_]?delay|no[-_]?disturb|\bdnd\b|sensitivity|"
+    r"no[-_]?one[-_]?determine|quick[-_]?mode|fast[-_]?mode|fade[-_]|gradient|"
+    r"night[-_]?light|sleep[-_]?config|wake[-_]?config|auto[-_]?keep[-_]?warm|"
+    r"keep[-_]?warm|pot[-_]?lift|flipcover|boiling[-_]?point|winter[-_]?mode|"
+    r"feed[-_]|feeding[-_]|pump[-_]?flux|silence[-_]?on[-_]?demand|extra[-_]?dry|"
+    r"hygiene[-_]?plus|intensiv[-_]?zone|reservation[-_]",
+    re.I,
+)
+
+
+def classify_settings_group(
+    svc_name: str,
+    prop_name: str,
+    desc: str,
+    platform: Platform,
+    *,
+    writable: bool = False,
+    value_range: Any = None,
+    value_list: Sequence[Any] = (),
+    unit: str | None = None,
+    disabled: bool = False,
+    entity_category: str | None = None,
+) -> str | None:
+    """Classify an actionable entity into ``'device'``, ``'feature'``, or ``'noise'``."""
+    s_norm = (svc_name or "").replace("_", "-").lower()
+    p_norm = (prop_name or "").replace("_", "-").lower()
+    txt = f"{s_norm} {p_norm} {desc or ''}"
+    if platform in (Platform.SENSOR, Platform.BINARY_SENSOR):
+        if disabled and (_NOISE_TEXT_RE.search(txt) or _NOISE_TEXT_RE.search((desc or "").strip())):
+            return "noise"
+        return None
+    if platform in (Platform.EVENT, Platform.DEVICE_TRACKER):
+        return None
+
+    if disabled:
+        if (
+            value_range is not None
+            and not unit
+            and (
+                getattr(value_range, "max", 0) >= 2147483647
+                or getattr(value_range, "min", 0) <= -2147483647
+            )
+        ):
+            return "noise"
+        if _NOISE_TEXT_RE.search(txt):
+            return "noise"
+        if platform is Platform.NOTIFY and "speaker" not in s_norm and "ai" not in s_norm:
+            return "noise"
+        if len(value_list) == 1 and "toggle" in p_norm:
+            return "noise"
+
+    if getattr(platform, "value", str(platform)) == "update":
+        return "device"
+    if platform is Platform.BUTTON and _DEVICE_SETTING_BUTTON_RE.search(txt):
+        return "device"
+    if (
+        s_norm == "indicator-light"
+        or _DEVICE_SETTING_RE.search(p_norm)
+        or (p_norm == "alarm" and entity_category == "config" and writable)
+    ):
+        return "device"
+    if entity_category == "config" or _FEATURE_SETTING_RE.search(p_norm):
+        return "feature"
     return None
 
 # sensor device classes by property name
@@ -653,6 +787,7 @@ class _Builder:
             return False
         if svc.name == "indicator-light":
             ent.options.setdefault("entity_category", "config")
+            ent.options.setdefault("settings_group", "device")
         b = self.take(svc, ent, "brightness", "brightness")
         if b and b.value_range:
             ent.options["brightness_range"] = (b.value_range.min, b.value_range.max)
@@ -947,6 +1082,8 @@ class _Builder:
             unit=ha_unit(p.unit),
         )
         if platform is Platform.SENSOR:
+            if p.name in ("download-speed", "upload-speed") and not ent.unit:
+                ent.unit = "B/s"
             ent.device_class = sensor_class(p.name, ent.unit)
             if p.value_list:
                 ent.device_class = "enum"
@@ -1007,6 +1144,20 @@ class _Builder:
             ent.options.setdefault("entity_category", default_cat)
         if self.hide_non_standard and not (is_standard(p.urn) and is_standard(svc.urn)):
             ent.disabled = True
+        sg = classify_settings_group(
+            svc.name,
+            p.name,
+            p.description or "",
+            platform,
+            writable=bool(p.writable),
+            value_range=p.value_range,
+            value_list=p.value_list,
+            unit=ent.unit,
+            disabled=bool(ent.disabled),
+            entity_category=ent.options.get("entity_category"),
+        )
+        if sg is not None:
+            ent.options.setdefault("settings_group", sg)
         self.used_props.add((p.siid, p.piid))
         self.add(ent)
 
@@ -1046,6 +1197,22 @@ class _Builder:
     def _time_format(p: SpecProperty) -> str | None:
         """``hhmm`` for "HH:MM" strings, ``minutes`` for minute-of-day numbers."""
         if not p.name.endswith("-time") or p.value_list:
+            return None
+        p_norm = p.name.replace("_", "-").lower()
+        if any(
+            k in p_norm
+            for k in (
+                "delay-time",
+                "delaytime",
+                "left-time",
+                "duration",
+                "countdown",
+                "auto-screen-time",
+                "working-time",
+                "work-time",
+                "used-time",
+            )
+        ):
             return None
         if p.format == "string":
             return "hhmm"
@@ -1208,13 +1375,19 @@ class _Builder:
                     inputs = self.notify_inputs(svc, a)
                     if inputs is not None:
                         self.used_actions.add((a.siid, a.aiid))
+                        n_opts: dict[str, Any] = {"inputs": inputs}
+                        n_sg = classify_settings_group(
+                            svc.name, a.name, a.description or "", Platform.NOTIFY, disabled=hidden
+                        )
+                        if n_sg is not None:
+                            n_opts["settings_group"] = n_sg
                         self.add(EntityDesc(
                             platform=Platform.NOTIFY,
                             key=f"notify_{a.siid}_{a.aiid}",
                             name=name,
                             siid=a.siid,
                             actions={"notify": ActionRef(a.siid, a.aiid)},
-                            options={"inputs": inputs},
+                            options=n_opts,
                             disabled=hidden,
                         ))
                         continue
@@ -1222,6 +1395,21 @@ class _Builder:
                         continue   # structured input: reachable through the call_action service
                 self.used_actions.add((a.siid, a.aiid))
                 opts = {"params": self._default_action_params(svc, a)} if (is_pet_feed and a.in_) else {}
+                b_disabled = False if is_pet_feed else hidden
+                if _DEVICE_SETTING_BUTTON_RE.search(f"{svc.name} {a.name} {a.description or ''}"):
+                    opts["entity_category"] = "config"
+                    opts["settings_group"] = "device"
+                else:
+                    b_sg = classify_settings_group(
+                        svc.name,
+                        a.name,
+                        a.description or "",
+                        Platform.BUTTON,
+                        disabled=b_disabled,
+                        entity_category=opts.get("entity_category"),
+                    )
+                    if b_sg is not None:
+                        opts["settings_group"] = b_sg
                 self.add(EntityDesc(
                     platform=Platform.BUTTON,
                     key=f"button_{a.siid}_{a.aiid}",
@@ -1229,7 +1417,7 @@ class _Builder:
                     siid=a.siid,
                     actions={"press": ActionRef(a.siid, a.aiid)},
                     options=opts,
-                    disabled=False if is_pet_feed else hidden,
+                    disabled=b_disabled,
                 ))
             for e in svc.events.values():
                 if not self.ok_event(e):
@@ -1309,6 +1497,39 @@ def _apply_router_defaults(spec: DeviceSpec, model: str, ents: list[EntityDesc])
     return ents
 
 
+def _finalize_entities(spec: DeviceSpec, model: str, ents: list[EntityDesc]) -> list[EntityDesc]:
+    """Apply router defaults and reconcile ``settings_group`` after customizes overrides."""
+    ents = _apply_router_defaults(spec, model, ents)
+    for ent in ents:
+        cur_sg = ent.options.get("settings_group")
+        if cur_sg == "noise" and not ent.disabled:
+            ent.options.pop("settings_group", None)
+            cur_sg = None
+        if cur_sg is not None or ent.primary:
+            continue
+        svc = spec.services.get(ent.siid)
+        svc_name = svc.name if svc is not None else ""
+        ref = ent.props.get("value") or ent.props.get("on")
+        prop = svc.properties.get(ref.piid) if (svc is not None and ref is not None) else None
+        prop_name = prop.name if prop is not None else ent.key
+        desc = (prop.description if prop is not None else "") or ent.name
+        sg = classify_settings_group(
+            svc_name,
+            prop_name,
+            desc,
+            ent.platform,
+            writable=bool(prop.writable) if prop is not None else ent.platform is Platform.BUTTON,
+            value_range=prop.value_range if prop is not None else None,
+            value_list=prop.value_list if prop is not None else (),
+            unit=ent.unit,
+            disabled=bool(ent.disabled),
+            entity_category=ent.options.get("entity_category"),
+        )
+        if sg is not None:
+            ent.options["settings_group"] = sg
+    return ents
+
+
 def build_entities(
     spec: DeviceSpec,
     model: str = "",
@@ -1336,12 +1557,12 @@ def build_entities(
                 if not hide_non_standard:
                     for e in ents:
                         e.disabled = False
-                return _apply_router_defaults(spec, model, ents)
+                return _finalize_entities(spec, model, ents)
         ents = _Builder(spec, _merge(hand), hide_non_standard).build()
-        return _apply_router_defaults(spec, model, ents)
+        return _finalize_entities(spec, model, ents)
     ovs = _matching_overrides(model, overrides) if model else []
     ents = _Builder(spec, _merge(ovs), hide_non_standard).build()
-    return _apply_router_defaults(spec, model, ents)
+    return _finalize_entities(spec, model, ents)
 
 
 def _with_customizes(spec: DeviceSpec, model: str) -> list[EntityDesc] | None:

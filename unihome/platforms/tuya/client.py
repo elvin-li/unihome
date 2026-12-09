@@ -193,6 +193,7 @@ class TuyaLanClient:
         self._waiters: list[_PendingWaiter] = []
         self._ready_event = asyncio.Event()
         self._rx_buf = bytearray()
+        self._last_rx_at: float = 0.0
 
         self.connected = False
         self.session_key: bytes | None = None
@@ -285,6 +286,7 @@ class TuyaLanClient:
         self.session_key = None
         self._ready_event.clear()
         self._rx_buf = bytearray()
+        self._last_rx_at: float = 0.0
         reader, writer = await asyncio.wait_for(
             self._open_connection(self.cfg.host, int(self.cfg.port)),
             self.cfg.connect_timeout,
@@ -302,6 +304,7 @@ class TuyaLanClient:
                 await self._negotiate_session_key()
             self.connected = True
             self.sessions += 1
+            self._last_rx_at = self._clock()
             self._ready_event.set()
             self._on_state(True, "")
             if self.cfg.heartbeat_interval > 0:
@@ -332,6 +335,7 @@ class TuyaLanClient:
         self._rx_buf.clear()
         if self._rx_buf.__sizeof__() > 16384:
             self._rx_buf = bytearray()
+        self._last_rx_at: float = 0.0
         self._fail_waiters(err or "connection closed")
         if was or err:
             self._on_state(False, err or "connection closed")
@@ -394,6 +398,7 @@ class TuyaLanClient:
                     if not buf and buf.__sizeof__() > 16384:
                         self._rx_buf = buf = bytearray()
                     self.frames_rx += 1
+                    self._last_rx_at = self._clock()
                     self._dispatch_frame(frame)
         except BaseException as exc:
             if not isinstance(exc, asyncio.CancelledError):
@@ -546,7 +551,10 @@ class TuyaLanClient:
     async def _heartbeat_loop(self) -> None:
         interval = max(0.2, float(self.cfg.heartbeat_interval))
         while self.connected and not self._stopped:
-            await asyncio.sleep(interval)
+            idle = self._clock() - self._last_rx_at if self._last_rx_at > 0.0 else interval
+            if idle < interval * 0.85:
+                await asyncio.sleep(max(0.1, interval - idle))
+                continue
             if not self.connected or self._stopped:
                 break
             try:
@@ -556,6 +564,7 @@ class TuyaLanClient:
             except Exception:
                 await safe_close_writer(self._writer)
                 break
+            await asyncio.sleep(interval)
 
 
 async def probe_tuya_lan(

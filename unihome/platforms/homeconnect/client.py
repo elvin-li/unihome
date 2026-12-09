@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import socket
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -48,7 +49,7 @@ class HomeConnectConfig:
     app_id: str = "unihome-lan"
     features: dict[str, Any] = field(default_factory=dict)
     timeout: float = 8.0
-    poll_interval: float = 30.0
+    poll_interval: float = 120.0
     confirm_window: float = 8.0
 
 
@@ -80,6 +81,7 @@ class HomeConnectLanClient:
         self._ping_lock = asyncio.Lock()
         self._connect_lock = asyncio.Lock()
         self._ready = False
+        self._last_rx_mono: float = 0.0
         self._pong_waiter: asyncio.Future[float] | None = None
 
     @property
@@ -90,13 +92,17 @@ class HomeConnectLanClient:
     def connected(self) -> bool:
         return bool(self._ready and self._socket_open)
 
+    @property
+    def idle_seconds(self) -> float:
+        return (time.monotonic() - self._last_rx_mono) if self._last_rx_mono > 0.0 else float("inf")
+
     def _ws_url(self) -> str:
         use_tls = bool(self.config.tls and not self.config.iv)
         scheme = "wss" if use_tls else "ws"
         return f"{scheme}://{self.config.host}:{self.config.port}/homeconnect"
 
     async def _send_raw_msg(self, msg: HCMessage) -> None:
-        if msg.version is None or msg.resource:
+        if msg.action != "RESPONSE" and msg.resource and msg.resource != "/ci/services":
             svc = msg.resource.lstrip("/").split("/", 1)[0]
             if svc in self.service_versions:
                 msg.version = self.service_versions[svc]
@@ -121,6 +127,7 @@ class HomeConnectLanClient:
                         await pong_fn(ws_msg.data)
                 continue
             if ws_msg.type == aiohttp.WSMsgType.PONG:
+                self._last_rx_mono = time.monotonic()
                 pw = self._pong_waiter
                 if pw is not None and not pw.done():
                     pw.set_result(time.perf_counter())
@@ -129,6 +136,7 @@ class HomeConnectLanClient:
                 raise ConnectionError("Home Connect WebSocket closed")
             if ws_msg.type == aiohttp.WSMsgType.ERROR:
                 raise ConnectionError(f"Home Connect WebSocket error: {ws_msg.data}")
+            self._last_rx_mono = time.monotonic()
             if self._aes is not None:
                 if ws_msg.type != aiohttp.WSMsgType.BINARY:
                     raise HomeConnectProtocolError("expected binary AES frame from appliance")
@@ -188,13 +196,21 @@ class HomeConnectLanClient:
                     timeout=aiohttp.ClientTimeout(total=None, sock_connect=self.config.timeout, sock_read=None),
                 )
                 try:
-                    self._ws = await self._session.ws_connect(url, ssl=ssl_ctx, autoping=False)
+                    self._ws = await asyncio.wait_for(
+                        self._session.ws_connect(url, ssl=ssl_ctx, autoping=False),
+                        timeout=self.config.timeout,
+                    )
                 except aiohttp.ClientConnectorSSLError as exc:
                     await self.close()
                     raise HomeConnectAuthError(f"TLS-PSK auth failed on {self.config.host}: {exc}") from exc
                 except Exception as exc:
                     await self.close()
                     raise ConnectionError(f"connect failed to {url}: {exc}") from exc
+                with contextlib.suppress(Exception):
+                    sock = self._ws._response.connection.transport.get_extra_info("socket")
+                    if sock is not None:
+                        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 
             try:
                 init_msg = await self._recv_raw_msg(timeout=self.config.timeout)
@@ -250,6 +266,7 @@ class HomeConnectLanClient:
                     res = self._on_values(all_vals)
                     if asyncio.iscoroutine(res):
                         await res
+                self._last_rx_mono = time.monotonic()
                 self._ready = True
                 return all_vals
             except BaseException:
@@ -309,8 +326,30 @@ class HomeConnectLanClient:
                         with contextlib.suppress(Exception):
                             await res
 
-    async def ping(self, timeout: float = 3.0) -> float:
-        """Measure WebSocket link RTT in milliseconds via RFC 6455 PING/PONG."""
+    async def _ping_once(
+        self, ping_fn: Callable[[bytes], Awaitable[Any]], timeout: float
+    ) -> float:
+        fut = asyncio.get_running_loop().create_future()
+        self._pong_waiter = fut
+        t0 = time.perf_counter()
+        try:
+            async with self._send_lock:
+                await ping_fn(b"uh")
+            t1 = await asyncio.wait_for(fut, timeout=timeout)
+            return max(0.0, (t1 - t0) * 1000.0)
+        except (TimeoutError, OSError) as exc:
+            await self.close()
+            raise ConnectionError("Home Connect WebSocket ping timeout") from exc
+        finally:
+            if self._pong_waiter is fut:
+                self._pong_waiter = None
+
+    async def ping(self, timeout: float = 3.0, *, warm_probe: bool = True) -> float:
+        """Measure WebSocket link RTT in milliseconds via RFC 6455 PING/PONG.
+
+        If the idle link incurred a Wi-Fi PSM wakeup delay (>= 40 ms or >= 0.8 s idle),
+        issues an immediate warm follow-up ping so ``min(rtt1, rtt2)`` captures true link RTT.
+        """
         if not self.connected:
             raise ConnectionError("Home Connect WebSocket not connected")
         ping_fn = getattr(self._ws, "ping", None)
@@ -319,20 +358,14 @@ class HomeConnectLanClient:
             await self._send_sync(HCMessage(resource="/ci/services", version=1, action="GET"), timeout=timeout)
             return max(0.0, (time.perf_counter() - t0) * 1000.0)
         async with self._ping_lock:
-            fut = asyncio.get_running_loop().create_future()
-            self._pong_waiter = fut
-            t0 = time.perf_counter()
-            try:
-                async with self._send_lock:
-                    await ping_fn(b"uh")
-                t1 = await asyncio.wait_for(fut, timeout=timeout)
-                return max(0.0, (t1 - t0) * 1000.0)
-            except (TimeoutError, OSError) as exc:
-                await self.close()
-                raise ConnectionError("Home Connect WebSocket ping timeout") from exc
-            finally:
-                if self._pong_waiter is fut:
-                    self._pong_waiter = None
+            idle_s = (time.monotonic() - self._last_rx_mono) if self._last_rx_mono > 0.0 else 999.0
+            rtt1 = await self._ping_once(ping_fn, timeout)
+            if warm_probe and self.connected and (idle_s >= 0.8 or rtt1 >= 40.0):
+                rem = max(0.4, timeout - rtt1 / 1000.0)
+                with contextlib.suppress(Exception):
+                    rtt2 = await self._ping_once(ping_fn, rem)
+                    return min(rtt1, rtt2)
+            return rtt1
 
     async def set_value(self, uid: int, value: Any) -> None:
         await self._send_sync(HCMessage(resource="/ro/values", action="POST", data={"uid": int(uid), "value": value}))
@@ -362,6 +395,10 @@ class HomeConnectLanClient:
 
     async def close(self) -> None:
         self._ready = False
+        self._last_rx_mono = 0.0
+        self._sid = None
+        self._last_msg_id = 0
+        self.service_versions.clear()
         pw = self._pong_waiter
         self._pong_waiter = None
         if pw is not None and not pw.done():

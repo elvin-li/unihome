@@ -43,6 +43,7 @@ IDS = (
     "ai_max_tokens", "ai_max_tokens.help",
     "ai_history_turns", "ai_history_turns.help",
     "ai_strip_emoji", "ai_strip_emoji.help",
+    "auto_enable_switch_flex_mode", "auto_enable_switch_flex_mode.help",
 )
 
 _ROWS: dict[str, tuple[str, ...]] = {}
@@ -1060,6 +1061,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Gespeicherte Runden für Assist (0 = aus, maximal 20)",
         "Emojis aus Antworten entfernen",
         "Entfernt Emojis vor der Rückgabe oder Sprachausgabe",
+        "Flex-Modus bei Schaltern automatisch aktivieren",
+        "Aktiviert den Flex-Schaltermodus automatisch für alle unterstützten Aktoren und Wandschalter, einschließlich neuer Geräte",
     ),
     "es": (
         "Protocolo de IA",
@@ -1072,6 +1075,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Turnos recientes guardados en Assist (0 = desactivado, máx. 20)",
         "Quitar emojis de las respuestas",
         "Elimina símbolos emoji antes de responder o hablar",
+        "Activar modo flex automático en interruptores",
+        "Activa automáticamente el modo flex en todos los interruptores y módulos compatibles, incluidos los dispositivos nuevos",
     ),
     "fr": (
         "Protocole IA",
@@ -1084,6 +1089,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Tours récents gardés pour Assist (0 = désactivé, max 20)",
         "Retirer les émojis des réponses",
         "Supprime les émojis avant de répondre ou de lire à voix haute",
+        "Activer automatiquement le mode flex sur les interrupteurs",
+        "Active automatiquement le mode interrupteur flex sur tous les micromodules et interrupteurs muraux compatibles, y compris les nouveaux appareils",
     ),
     "it": (
         "Protocollo IA",
@@ -1096,6 +1103,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Turni recenti mantenuti per Assist (0 = spento, max 20)",
         "Rimuovi emoji dalle risposte",
         "Elimina gli emoji prima di restituire la risposta o leggerla",
+        "Attiva automaticamente la modalità flex sugli interruttori",
+        "Abilita automaticamente la modalità flex su tutti gli interruttori e relè compatibili, inclusi i nuovi dispositivi",
     ),
     "ja": (
         "AI プロトコル",
@@ -1108,6 +1117,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Assist で保持する直近ターン数（0 = オフ、最大 20）",
         "応答から絵文字を除去",
         "回答返却や音声読み上げの前に絵文字を取り除きます",
+        "スイッチのフレックスモードを自動有効化",
+        "対応するすべてのリレー・壁スイッチを自動でフレックス/凌動モードに設定し、新規追加デバイスにも適用します",
     ),
     "nl": (
         "AI-protocol",
@@ -1120,6 +1131,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Recente beurten bewaard voor Assist (0 = uit, max. 20)",
         "Emoji's uit antwoorden verwijderen",
         "Verwijdert emoji's vóór antwoorden of voorlezen",
+        "Flex-modus automatisch inschakelen op schakelaars",
+        "Schakelt automatisch de flex-schakelmodus in op alle ondersteunde relais- en wandschakelaars, inclusief nieuwe apparaten",
     ),
     "pt": (
         "Protocolo de IA",
@@ -1132,6 +1145,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Turnos recentes mantidos no Assist (0 = desligado, máx. 20)",
         "Remover emojis das respostas",
         "Remove símbolos emoji antes de responder ou falar",
+        "Ativar modo flex automaticamente nos interruptores",
+        "Ativa automaticamente o modo flex em todos os relés e interruptores compatíveis, incluindo novos dispositivos",
     ),
     "pt-BR": (
         "Protocolo de IA",
@@ -1144,6 +1159,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Turnos recentes mantidos no Assist (0 = desligado, máx. 20)",
         "Remover emojis das respostas",
         "Remove símbolos emoji antes de responder ou falar",
+        "Ativar modo flex automaticamente em interruptores",
+        "Ativa automaticamente o modo flex em todos os módulos relé e interruptores de parede compatíveis, incluindo novos dispositivos",
     ),
     "ru": (
         "Протокол ИИ",
@@ -1156,6 +1173,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Последние реплики для Assist (0 = выкл., макс. 20)",
         "Удалять эмодзи из ответов",
         "Очищает символы эмодзи перед ответом и озвучиванием",
+        "Автовключение режима Flex на выключателях",
+        "Автоматически включает режим Flex на всех поддерживаемых реле и настенных выключателях, включая новые устройства",
     ),
     "tr": (
         "Yapay Zeka Protokolü",
@@ -1168,6 +1187,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Assist için tutulan son tur sayısı (0 = kapalı, en çok 20)",
         "Yanıtlardan emojileri temizle",
         "Yanıtlamadan veya seslendirmeden önce emoji sembollerini kaldırır",
+        "Anahtarlarda esnek modu otomatik etkinleştir",
+        "Desteklenen tüm röle ve duvar anahtarlarını otomatik olarak esnek moda alır ve yeni eklenen cihazlara da uygular",
     ),
     "zh-Hant": (
         "AI 協定",
@@ -1180,6 +1201,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Assist 保留的近期對話輪數 (0 = 停用，最多 20)",
         "移除回覆中的 Emoji",
         "開啟後在回覆與語音播報前自動過濾表情符號",
+        "通斷器開關自動開啟靈動模式",
+        "開啟後自動將所有支援的通斷器與牆面開關設為靈動/凌動模式，新加入裝置也會自動套用",
     ),
 }
 

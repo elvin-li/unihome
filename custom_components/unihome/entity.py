@@ -260,6 +260,95 @@ _ORPHAN_SUFFIX_RE = re.compile(
 )
 
 
+_PROMOTABLE_PLATFORMS = frozenset({
+    "switch", "select", "number", "time", "button", "light", "sensor", "binary_sensor",
+})
+_PROMOTABLE_CONFIG_PLATFORMS = frozenset({"switch", "select", "number", "time", "button", "light"})
+_PROMOTE_NOISE_RE = re.compile(
+    r"debug|private|counter|bitmask|位掩码|字节\s*\[?\d|byte\s*\[?\d|预留|废弃|deprecated|"
+    r"遥控(?:[1-8]\b|cmd|指令|获取)|删除遥控|模式[1-4]配置|自定义模式[1-4]|"
+    r"助眠自定义参数|唤醒自定义参数|yeelight-scene|智能场景(?:开|亮度|色温)|"
+    r"异常卡片|不再提醒|配网时间戳|充满断电持续时间和|是否全天开启|待机超过\d+天为|"
+    r"上报状态获取|联动水浸|获取所有菜谱|是否授权|默认展示模式序号|参数重置|^自定义功能$",
+    re.I,
+)
+_ZH_EXACT_ENT_NAMES: dict[str, str] = {
+    "motion": "人体移动",
+    "idle time": "空闲时长",
+    "firmware": "固件更新",
+    "has someone duration": "有人持续时长",
+    "no one duration": "无人持续时长",
+    "customized property": "自定义属性",
+    "led": "指示灯",
+    "smoke": "烟雾告警",
+    "conductivity": "电导率",
+    "door": "门状态",
+    "door open": "门状态",
+    "formaldehyde": "甲醛",
+    "gas": "燃气告警",
+    "humidity": "湿度",
+    "illuminance": "光照度",
+    "lock": "门锁状态",
+    "moisture": "浸水状态",
+    "power": "电源",
+    "sleep": "睡眠状态",
+    "supply": "供电",
+    "temperature": "温度",
+    "water leak": "漏水检测",
+    "pause program": "暂停程序",
+    "resume program": "继续程序",
+    "start program": "启动程序",
+    "stop program": "停止程序",
+    "remaining time": "剩余时间",
+    "program progress": "程序进度",
+    "silence on demand": "按需静音",
+    "child lock": "童锁",
+}
+_ZH_YEELIGHT_SCENE_MAP: dict[str, str] = {
+    "bright-adjust": "亮度调节",
+    "bright-scene": "亮度情景",
+    "color-scene": "色彩情景",
+    "ct-adjust": "色温调节",
+    "ct-scene": "色温情景",
+    "delay-off": "延时关灯",
+    "delay-scene": "延时情景",
+    "smart-switch": "灵动开关",
+    "toggle": "开关切换",
+}
+_ZH_REDUNDANT_PREFIX_RE = re.compile(
+    r"^(?:BLE专用开关传感器|BLE专用自定义服务|自定义灯光内容|自定义水泵内容|自定义喂食器内容|"
+    r"自定义勿扰模式内容|自定义鱼缸内容|自定义服务|自定义功能|自定义设置|推送&自动化|"
+    r"默认状态|功能\s*\d*)[\s·_:：-]*"
+)
+
+
+def _polish_zh_entity_name(name: str, platform: str) -> str:
+    """Clean redundant MIoT service prefixes and translate residual English entity names to Chinese."""
+    if not isinstance(name, str) or not name.strip():
+        return name
+    s = name.strip()
+    s = re.sub(r"^洗碗机\s+(?=[A-Za-z])", "", s)
+    if s.lower().startswith("yeelight-scene "):
+        tail = s[15:].strip()
+        s = _ZH_YEELIGHT_SCENE_MAP.get(tail.lower(), tail)
+    stripped = _ZH_REDUNDANT_PREFIX_RE.sub("", s).strip()
+    if stripped != s and len(stripped) >= 2:
+        s = stripped
+    else:
+        for pat in (r"^设置[\s·_:：-]*(?=.{3,})", r"^自定义[\s·_:：-]*(?=.{2,})"):
+            cand = re.sub(pat, "", s).strip()
+            if cand != s and len(cand) >= 2:
+                s = cand
+                break
+    s = s.replace("TDS检测入水水质", "入水水质 TDS").replace("TDS检测出水水质", "出水水质 TDS")
+    s = re.sub(r"食谱id\b", "食谱 ID", s, flags=re.I)
+    s = re.sub(r"遥控cmd\b", "遥控指令", s, flags=re.I)
+    low = s.lower()
+    if low == "light":
+        return "光照状态" if platform == "binary_sensor" else "照明开关"
+    return _ZH_EXACT_ENT_NAMES.get(low, s)
+
+
 def _sanitize_entity_name(name: str | None) -> str | None:
     """Delegate MIoT engineering-note cleanup to shared core label sanitizer."""
     if not isinstance(name, str) or not name:
@@ -268,15 +357,52 @@ def _sanitize_entity_name(name: str | None) -> str | None:
     return cleaned or name.strip() or name
 
 
-def _sanitize_desc_names(descs: list[Any]) -> list[Any]:
+def _sanitize_desc_names(descs: list[Any], *, is_zh: bool = False) -> list[Any]:
     out: list[Any] = []
     for d in descs:
         raw_name = getattr(d, "name", None)
         cleaned = _sanitize_entity_name(raw_name)
+        if is_zh and isinstance(cleaned, str):
+            cleaned = _polish_zh_entity_name(cleaned, kind_str(getattr(d, "platform", "")))
         if cleaned != raw_name:
             d = copy.copy(d)
             d.name = cleaned
         out.append(d)
+    return out
+
+
+def _promote_useful_vendor_descs(
+    descs: list[Any], *, hide_non_standard: bool, is_router: bool = False
+) -> list[Any]:
+    """Enable useful vendor entities as hidden-by-default while keeping noise disabled."""
+    if not hide_non_standard or is_router:
+        return descs
+    out: list[Any] = []
+    for d in descs:
+        if not getattr(d, "disabled", False):
+            out.append(d)
+            continue
+        opts = getattr(d, "options", None) or {}
+        platform = kind_str(getattr(d, "platform", ""))
+        txt = f"{getattr(d, 'key', '')} {getattr(d, 'name', '') or ''}"
+        if (
+            opts.get("settings_group") == "noise"
+            or platform not in _PROMOTABLE_PLATFORMS
+            or _PROMOTE_NOISE_RE.search(txt)
+        ):
+            out.append(d)
+            continue
+        nd = copy.copy(d)
+        nopts = dict(opts)
+        nd.disabled = False
+        nopts["hidden_default"] = True
+        if platform in _PROMOTABLE_CONFIG_PLATFORMS:
+            nopts.setdefault("entity_category", "config")
+            nopts.setdefault("settings_group", "feature")
+        else:
+            nopts.setdefault("entity_category", "diagnostic")
+        nd.options = nopts
+        out.append(nd)
     return out
 
 
@@ -317,6 +443,7 @@ class UniHomeEntity(Entity):
     _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_entity_registry_enabled_default = True
+    _attr_entity_registry_visible_default = True
     _unrecorded_attributes: frozenset[str] = frozenset()
     _refs: frozenset[tuple[int, int]] = frozenset()
     _sorted_refs: tuple[tuple[int, int], ...] = ()
@@ -343,6 +470,8 @@ class UniHomeEntity(Entity):
             and getattr(desc, "device_class", None) != "enum"
         )
         if opts:
+            if opts.get("hidden_default"):
+                self._attr_entity_registry_visible_default = False
             icon = opts.get("icon")
             if isinstance(icon, str) and icon.strip():
                 self._attr_icon = icon.strip()
@@ -932,6 +1061,11 @@ class EntityManager:
                     cat = opts.get("entity_category")
                     if cat:
                         static_tpl["entity_category"] = cat
+                    sg = opts.get("settings_group")
+                    if sg:
+                        static_tpl["settings_group"] = sg
+                    if opts.get("hidden_default"):
+                        static_tpl["hidden"] = True
 
                     props = getattr(d, "props", None) or {}
                     ref = props.get("value") or props.get("on") or next(iter(props.values()), None)
@@ -1010,6 +1144,14 @@ class EntityManager:
                 row["vrange"] = list(static_tpl["vrange"])
             row["entity_id"] = eid
             row["disabled"] = disabled
+            if reg_arg is not None and eid:
+                with contextlib.suppress(Exception):
+                    reg_e = reg_arg.async_get(eid)
+                    if reg_e is not None:
+                        if getattr(reg_e, "hidden_by", None) is not None:
+                            row["hidden"] = True
+                        else:
+                            row.pop("hidden", None)
             disp = display_row_fn(did, d)
             if disp is not None:
                 row["display"] = disp
@@ -1073,6 +1215,9 @@ class EntityManager:
             and "localize" not in rt_dict
             and "entities" not in hub_dict
         )
+        is_zh = str(getattr(self.rt, "language", "") or "").lower().startswith("zh")
+        hide_ns = bool(self.rt.option("hide_non_standard", True))
+        is_router = ".router." in model.lower() or "minet" in model.lower()
         if cacheable:
             overrides = getattr(self.rt.hub, "overrides", None)
             gw_check = getattr(self.rt, "has_gateway_root", None)
@@ -1082,8 +1227,8 @@ class EntityManager:
                 id(overrides),
                 model,
                 str(getattr(info, "protocol", "") or ""),
-                bool(self.rt.option("hide_non_standard", True)),
-                str(self.rt.language or ""),
+                hide_ns,
+                str(getattr(self.rt, "language", "") or ""),
                 has_gw,
                 did.startswith("lumi."),
                 did.startswith("blt."),
@@ -1095,15 +1240,24 @@ class EntityManager:
                 inflight = self._model_desc_inflight.get(key)
                 if inflight is not None:
                     res = await asyncio.shield(inflight)
-                    descs = list(res) if res is not None else _sanitize_desc_names(
-                        await self.rt.localize(did, await self._raw_descriptions(did))
-                    )
+                    if res is not None:
+                        descs = list(res)
+                    else:
+                        san = _sanitize_desc_names(
+                            await self.rt.localize(did, await self._raw_descriptions(did)),
+                            is_zh=is_zh,
+                        )
+                        descs = _promote_useful_vendor_descs(san, hide_non_standard=hide_ns, is_router=is_router)
                 else:
                     fut: asyncio.Future[tuple[Any, ...] | None] = asyncio.get_running_loop().create_future()
                     self._model_desc_inflight[key] = fut
                     try:
                         raw_descs = await self._raw_descriptions(did)
-                        localized = _sanitize_desc_names(await self.rt.localize(did, raw_descs))
+                        localized = _promote_useful_vendor_descs(
+                            _sanitize_desc_names(await self.rt.localize(did, raw_descs), is_zh=is_zh),
+                            hide_non_standard=hide_ns,
+                            is_router=is_router,
+                        )
                         frozen = tuple(_freeze_desc(d) for d in localized)
                         self._model_desc_cache[key] = (spec, overrides, frozen)
                         fut.set_result(frozen)
@@ -1115,7 +1269,11 @@ class EntityManager:
                     finally:
                         self._model_desc_inflight.pop(key, None)
         else:
-            descs = _sanitize_desc_names(await self.rt.localize(did, await self._raw_descriptions(did)))
+            descs = _promote_useful_vendor_descs(
+                _sanitize_desc_names(await self.rt.localize(did, await self._raw_descriptions(did)), is_zh=is_zh),
+                hide_non_standard=hide_ns,
+                is_router=is_router,
+            )
         descs = _apply_split_names(info, descs)
         return self.rt.apply_display(did, descs)
 
@@ -1437,6 +1595,33 @@ class EntityManager:
                             ent_reg.async_remove(reg_e.entity_id)
                 except Exception:
                     _LOG.debug("superseded entity cleanup skipped for %s", did, exc_info=True)
+        if descs and not any(d.key == SPEC_MISSING_KEY for d in descs):
+            try:
+                from homeassistant.helpers import entity_registry as er
+
+                ent_reg = er.async_get(self.rt.hass)
+                hider_int = getattr(getattr(er, "RegistryEntryHider", None), "INTEGRATION", "integration")
+                dis_int = getattr(getattr(er, "RegistryEntryDisabler", None), "INTEGRATION", "integration")
+                for d in descs:
+                    if getattr(d, "disabled", False):
+                        continue
+                    if not (getattr(d, "options", None) or {}).get("hidden_default"):
+                        continue
+                    plat = _effective_platform(d)
+                    if plat is None:
+                        continue
+                    reg_eid = ent_reg.async_get_entity_id(plat, DOMAIN, f"{did}_{d.key}")
+                    if not reg_eid:
+                        continue
+                    reg_e = ent_reg.async_get(reg_eid)
+                    if reg_e is None or getattr(reg_e, "disabled_by", None) != dis_int:
+                        continue
+                    upd_kw: dict[str, Any] = {"disabled_by": None}
+                    if getattr(reg_e, "hidden_by", None) is None:
+                        upd_kw["hidden_by"] = hider_int
+                    ent_reg.async_update_entity(reg_e.entity_id, **upd_kw)
+            except Exception:
+                _LOG.debug("promoted entity registry reconcile skipped for %s", did, exc_info=True)
         by_platform: dict[str, list[Entity]] = {}
         primary_done = False
         added = 0

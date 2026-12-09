@@ -176,6 +176,10 @@ def _build_schema() -> list[dict[str, Any]]:
         _field("hide_non_standard", "bool", True, "entities", _l("隐藏非标准实体", "Hide non-standard entities"),
                _l("厂商私有属性默认禁用,可在 HA 中手动启用",
                   "Vendor-specific properties start disabled; enable them in HA if needed")),
+        _field("auto_enable_switch_flex_mode", "bool", False, "entities",
+               _l("通断器开关自动开启灵动模式", "Auto-enable flex mode on switches"),
+               _l("开启后自动将所有支持的通断器与墙面开关设为灵动/凌动模式，新接入设备也会自动应用",
+                  "Automatically enables flex switch mode on all supported relay and wall switches, including newly added devices")),
         _field("log_level", "select", "info", "general", _l("日志级别", "Log level"), options=list(LOG_LEVELS)),
         _field("hide_energy_tab", "bool", False, "panel", _l("隐藏「能源」标签页", "Hide Energy tab"),
                _l("不需要国网/南网电费面板时可隐藏;未启用时后台零开销",
@@ -314,6 +318,7 @@ def flat_options(stored: dict[str, Any] | None) -> dict[str, Any]:
         "cloud_region",
         "ble_local_radio",
         "hide_non_standard",
+        "auto_enable_switch_flex_mode",
         "log_level",
     ):
         out[k] = o[k]
@@ -545,7 +550,7 @@ def apply_flat(new: Any, stored: dict[str, Any] | None) -> dict[str, Any]:
             if v not in CLOUD_REGIONS:
                 raise SettingsError("invalid region")
             out[k] = v
-        elif k in ("poll_only_if_no_local", "ble_local_radio", "hide_non_standard"):
+        elif k in ("poll_only_if_no_local", "ble_local_radio", "hide_non_standard", "auto_enable_switch_flex_mode"):
             out[k] = _bool(v, k)
         elif k == "log_level":
             if v not in LOG_LEVELS:

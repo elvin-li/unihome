@@ -265,6 +265,55 @@ async def test_lan_common_coalesced_readback_and_offline_backoff():
         await tr.stop()
 
 
+@pytest.mark.asyncio
+async def test_lan_common_adaptive_idle_poll_backoff_and_wakeup() -> None:
+    now = 200.0
+    state_val = True
+
+    class IdleLan(BaseLanPlatformTransport):
+        platform_name = "idlelan"
+
+        def __init__(self, bus: EventBus) -> None:
+            super().__init__(
+                bus,
+                instance_id="idlelan:test",
+                poll_interval=4.0,
+                post_write_readback_delay=0.05,
+                clock=lambda: now,
+            )
+            self.dev = self._register_device(DeviceInfo(did="il_1", model="fake.m1", name="Idle"))
+
+        async def _poll_device(self, dev) -> None:
+            self._apply_reported(dev, {(2, 1): state_val})
+
+        async def _write_props(self, dev, items):
+            return {(pv.key.siid, pv.key.piid): 0 for pv in items}
+
+    tr = IdleLan(EventBus())
+    tr._started = True
+    try:
+        # Cycle 1-2 initialize & settle; cycle 3+ backs off unchanged device: 8s -> 16s -> ... -> 60s
+        await tr._run_poll_cycle()
+        assert tr.dev.idle_polls == 0 and tr.dev.next_poll_at == 0.0
+        for _ in range(2):
+            await tr._run_poll_cycle()
+        assert tr.dev.idle_polls == 2 and tr.dev.next_poll_at == 0.0
+
+        await tr._run_poll_cycle()
+        assert tr.dev.next_poll_at == pytest.approx(now + 8.0)
+
+        now = tr.dev.next_poll_at + 0.1
+        await tr._run_poll_cycle()
+        assert tr.dev.next_poll_at == pytest.approx(now + 16.0)
+
+        # Write resets backoff immediately to responsive polling
+        res = await tr.set_props([PropValue(PropKey("il_1", 2, 1), False)])
+        assert res[0].code == 0
+        assert tr.dev.idle_polls == 0 and tr.dev.next_poll_at == 0.0
+    finally:
+        await tr.stop()
+
+
 def test_appliances_priority_hero_bridging_and_zero_scan_fastpath():
     from custom_components.unihome.ecosystems.appliances import (
         build_appliance_hero,
@@ -887,3 +936,70 @@ def test_same_model_bosch_appliances_do_not_merge_or_steal_room_and_name() -> No
 
     del dev_reg.devices["hc_dev_a"]
     assert rt._find_matching_external_ha_device(dev_reg, info_a) is None
+
+
+def test_entity_settings_group_time_and_diagnostic_classification() -> None:
+    from unihome.core.entities import Platform, build_entities
+    from unihome.core.spec import parse_spec
+
+    spec = parse_spec({
+        "type": "urn:miot-spec-v2:device:cooker:0000A00B:xiaomi-p1:1",
+        "description": "Cooker",
+        "services": [
+            {
+                "iid": 2,
+                "type": "urn:miot-spec-v2:service:cooker:00007815:xiaomi-p1:1",
+                "description": "Cooker",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:status:00000007:xiaomi-p1:1", "description": "Status", "format": "uint8", "access": ["read", "notify"], "value-list": [{"value": 1, "description": "Idle"}]},
+                    {"iid": 2, "type": "urn:miot-spec-v2:property:reservation-left-time:00000048:xiaomi-p1:1", "description": "Reservation", "format": "uint16", "access": ["read", "write"], "unit": "minutes", "value-range": [0, 720, 1]},
+                    {"iid": 3, "type": "urn:miot-spec-v2:property:filter-left-time:0000003C:xiaomi-p1:1", "description": "Filter Left Time", "format": "uint16", "access": ["read", "notify"], "unit": "minutes", "value-range": [0, 360, 1]},
+                    {"iid": 4, "type": "urn:miot-spec-v2:property:auto-keep-warm:0000002B:xiaomi-p1:1", "description": "Keep Warm", "format": "bool", "access": ["read", "write"]},
+                    {"iid": 5, "type": "urn:xiaomi-spec:property:sleep-config:00000090:vendor-p1:1", "description": "字节[0] bitmask", "format": "uint32", "access": ["read", "write"], "value-range": [0, 2147483647, 1]},
+                ],
+                "actions": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:action:reset-filter:00002801:vendor-p1:1", "description": "Reset Filter", "in": [], "out": []},
+                ],
+            },
+            {
+                "iid": 3,
+                "type": "urn:miot-spec-v2:service:indicator-light:00007803:xiaomi-p1:1",
+                "description": "Indicator",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:xiaomi-p1:1", "description": "On", "format": "bool", "access": ["read", "write"]},
+                ],
+            },
+        ],
+    })
+    ents = {e.key: e for e in build_entities(spec, "xiaomi.cooker.p1")}
+
+    # Writable *-left-time stays editable NUMBER (not TimeEntity and not diagnostic)
+    resn = ents["number_2_2"]
+    assert resn.platform is Platform.NUMBER
+    assert resn.options.get("entity_category") == "config"
+    assert resn.options.get("settings_group") == "feature"
+
+    # Read-only consumable *-left-time remains diagnostic SENSOR
+    ro_left = ents["sensor_2_3"]
+    assert ro_left.platform is Platform.SENSOR
+    assert ro_left.options.get("entity_category") == "diagnostic"
+
+    # Feature boolean auto-keep-warm routes to feature settings
+    keep_warm = ents["switch_2_4"]
+    assert keep_warm.options.get("entity_category") == "config"
+    assert keep_warm.options.get("settings_group") == "feature"
+
+    # Disabled bitmask / full-int32 register routes to noise
+    bitmask_num = ents["number_2_5"]
+    assert bitmask_num.disabled is True
+    assert bitmask_num.options.get("settings_group") == "noise"
+
+    # Reset button routes to device settings with entity_category='config'
+    rst_btn = ents["button_2_1"]
+    assert rst_btn.options.get("entity_category") == "config"
+    assert rst_btn.options.get("settings_group") == "device"
+
+    # Indicator light is classified as config device setting
+    ind = ents["light_3"]
+    assert ind.options.get("entity_category") == "config"
+    assert ind.options.get("settings_group") == "device"

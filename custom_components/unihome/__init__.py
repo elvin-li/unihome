@@ -339,6 +339,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
         rt.apply_pins()          # live changes (pins, import filters, display): no stack rebuild
         await rt.async_apply_filters()
         await rt.async_apply_display(prev_opts)
+        if entry.options.get("auto_enable_switch_flex_mode") and not prev_opts.get("auto_enable_switch_flex_mode"):
+            rt.schedule_switch_flex_mode(force=True)
         ai = getattr(rt, "ai", None)
         if ai is not None:
             ai.apply_options()

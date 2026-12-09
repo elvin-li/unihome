@@ -428,3 +428,157 @@ async def test_homeconnect_concurrent_poll_and_write_single_connection() -> None
         assert any(m.resource == "/ro/activeProgram" and m.action == "POST" for m in sockets[0].sent_msgs)
     finally:
         await tr.stop()
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_warm_ping_skips_psm_wakeup_spike() -> None:
+    psk64 = base64.urlsafe_b64encode(b"K" * 32).decode("ascii").rstrip("=")
+
+    class _PsmWakeupWs(_FakeWebSocket):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ping_calls = 0
+            self.delays = [0.055, 0.002, 0.002]
+
+        async def ping(self, data: bytes = b"") -> None:
+            idx = self.ping_calls
+            self.ping_calls += 1
+            delay = self.delays[idx] if idx < len(self.delays) else 0.002
+            await asyncio.sleep(delay)
+            self._rx_queue.put_nowait(SimpleNamespace(type=aiohttp.WSMsgType.PONG, data=data))
+
+    ws = _PsmWakeupWs()
+    ws.push_server_msg(
+        HCMessage(sid=77, msg_id=1, resource="/ei/initialValues", version=2, action="POST", data=[{"edMsgID": 100}])
+    )
+    cli = HomeConnectLanClient(
+        HomeConnectConfig(host="192.0.2.244", port=443, psk=psk64, tls=True),
+        ws_connect=lambda _u, **_kw: asyncio.sleep(0, result=ws),
+    )
+    await cli.connect()
+    try:
+        # Simulate idle link (or cold wakeup spike >= 40 ms): triggers immediate warm follow-up ping
+        cli._last_rx_mono -= 5.0
+        rtt_ms = await cli.ping(timeout=2.0)
+        assert ws.ping_calls == 2
+        assert rtt_ms < 25.0
+
+        # Recently active link with fast response only sends 1 ping
+        ws.ping_calls = 0
+        ws.delays = [0.002]
+        cli._last_rx_mono = 1e12  # future monotonic avoids idle trigger
+        rtt_warm = await cli.ping(timeout=2.0)
+        assert ws.ping_calls == 1
+        assert rtt_warm < 25.0
+    finally:
+        await cli.close()
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_reconnect_uses_v1_for_ci_services() -> None:
+    psk64 = base64.urlsafe_b64encode(b"K" * 32).decode("ascii").rstrip("=")
+    sockets: list[_FakeWebSocket] = []
+
+    class _V1ServicesWs(_FakeWebSocket):
+        def _handle_client_out(self, m: HCMessage) -> None:
+            self.sent_msgs.append(m)
+            if m.resource == "/ci/services":
+                if m.version != 1:
+                    self.push_server_msg(
+                        HCMessage(
+                            sid=m.sid,
+                            msg_id=m.msg_id,
+                            resource=m.resource,
+                            version=m.version,
+                            action="RESPONSE",
+                            code=404,
+                        )
+                    )
+                    return
+                self.push_server_msg(
+                    m.respond([
+                        {"service": "ci", "version": 3},
+                        {"service": "ei", "version": 2},
+                        {"service": "ro", "version": 1},
+                    ])
+                )
+                return
+            self.sent_msgs.pop()
+            super()._handle_client_out(m)
+
+    async def ws_connect(_url: str, **_kw: Any) -> _FakeWebSocket:
+        ws = _V1ServicesWs()
+        ws.push_server_msg(
+            HCMessage(sid=77, msg_id=1, resource="/ei/initialValues", version=2, action="POST", data=[{"edMsgID": 100}])
+        )
+        sockets.append(ws)
+        return ws
+
+    cli = HomeConnectLanClient(
+        HomeConnectConfig(host="192.0.2.244", port=443, psk=psk64, tls=True),
+        ws_connect=ws_connect,
+    )
+    try:
+        vals1 = await cli.connect()
+        assert vals1
+        assert cli.service_versions["ci"] == 3
+
+        await cli.close()
+        assert cli.service_versions == {}
+
+        vals2 = await cli.connect()
+        assert vals2
+        assert len(sockets) == 2
+        svc_msgs2 = [m for m in sockets[1].sent_msgs if m.resource == "/ci/services"]
+        assert len(svc_msgs2) == 1
+        assert svc_msgs2[0].version == 1
+    finally:
+        await cli.close()
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_sleep_friendly_background_keepalive() -> None:
+    psk64 = base64.urlsafe_b64encode(b"K" * 32).decode("ascii").rstrip("=")
+
+    class _PsmWs(_FakeWebSocket):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ping_calls = 0
+            self.delay = 0.002
+
+        async def ping(self, data: bytes = b"") -> None:
+            self.ping_calls += 1
+            await asyncio.sleep(self.delay)
+            self._rx_queue.put_nowait(SimpleNamespace(type=aiohttp.WSMsgType.PONG, data=data))
+
+    cfg = HomeConnectConfig(host="192.0.2.244", port=443, psk=psk64, tls=True, ha_id="294050535841001629")
+    assert cfg.poll_interval == 120.0
+
+    ws = _PsmWs()
+    ws.push_server_msg(
+        HCMessage(sid=77, msg_id=1, resource="/ei/initialValues", version=2, action="POST", data=[{"edMsgID": 100}])
+    )
+    tr = HomeConnectTransport(EventBus(), cfg, ws_connect=lambda _u, **_kw: asyncio.sleep(0, result=ws))
+    did = "homeconnect:294050535841001629"
+    dev = tr._devices[did]
+    cli = dev.meta["client"]
+    tr._started = True
+    try:
+        # First poll connects while appliance is awake and records true awake RTT (<25ms)
+        await tr._poll_device(dev)
+        assert ws.ping_calls == 1
+        assert tr.health.rtt_ms_ewma is not None and tr.health.rtt_ms_ewma < 25.0
+
+        # Recent push/traffic skips background keepalive PING completely
+        ws.ping_calls = 0
+        await tr._poll_device(dev)
+        assert ws.ping_calls == 0
+
+        # Idle past threshold sends only 1 PING (warm_probe=False) and does not pollute awake EWMA with PSM spike
+        cli._last_rx_mono -= 130.0
+        ws.delay = 0.06
+        await tr._poll_device(dev)
+        assert ws.ping_calls == 1
+        assert tr.health.rtt_ms_ewma < 25.0
+    finally:
+        await tr.stop()

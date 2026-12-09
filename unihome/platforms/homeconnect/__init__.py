@@ -181,7 +181,7 @@ class HomeConnectPlatform(Platform):
             vib=str(opts.get("vib") or opts.get("model") or "").strip(),
             features=dict(opts.get("features") or {}) if isinstance(opts.get("features"), Mapping) else {},
             timeout=float(opts.get("timeout", 8.0)),
-            poll_interval=float(opts.get("poll_interval", 30.0)),
+            poll_interval=float(opts.get("poll_interval", 120.0)),
             confirm_window=float(opts.get("confirm_window", 8.0)),
         )
         return HomeConnectTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))

@@ -168,3 +168,194 @@ async def test_multiple_gateways_in_one_entry(hass, harness, ws):
     gws = st["hubs"]["gateways"]
     assert [(g["host"], g["model"]) for g in gws] == [("192.0.2.60", "lumi.gateway.mgl03"),
                                                       ("192.0.2.61", "lumi.gateway.mcn001")]
+
+
+async def test_useful_vendor_entities_promoted_hidden_and_zh_polished(hass, harness, spec_loader):
+    from homeassistant.const import EntityCategory
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.unihome.const import DOMAIN
+    from custom_components.unihome.entity import _polish_zh_entity_name
+    from unihome.core.customizes.names import clean_spec_label
+
+    spec_loader.add({
+        "type": VENDOR_URN,
+        "description": "Plug",
+        "services": [
+            s(2, "switch", [
+                p(1, "on", "bool"),
+                {**p(9, "debug-level", "uint8", rng=(0, 9, 1)),
+                 "type": "urn:xiaomi-spec:property:debug-level:00000009:fake:1"},
+            ]),
+            {**s(7, "auto-flush", [
+                {**p(1, "auto-flush", "bool"),
+                 "type": "urn:xiaomi-spec:property:auto-flush:00000001:fake:1",
+                 "description": "自动冲洗"},
+                {**p(2, "child-lock", "bool"),
+                 "type": "urn:xiaomi-spec:property:child-lock:00000002:fake:1",
+                 "description": "Child Lock"},
+            ]), "description": "自定义"},
+        ],
+    })
+    ent_reg = er.async_get(hass)
+    ent_reg.async_get_or_create(
+        "switch", DOMAIN, "4002_switch_7_1",
+        suggested_object_id="plug_auto_flush",
+        disabled_by=er.RegistryEntryDisabler.INTEGRATION,
+    )
+    ent_reg.async_get_or_create(
+        "switch", DOMAIN, "4002_switch_7_2",
+        suggested_object_id="plug_child_lock",
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    hass.config.language = "zh-Hans"
+    harness.add(TransportKind.XIAOMIHUB, [DeviceInfo(did="4002", model="fake.vend.v2", urn=VENDOR_URN)])
+    harness.probe_open.add(("127.0.0.1", 1883))
+    entry = await harness.setup(options={"hide_non_standard": True})
+    ents = harness.entities(entry)
+
+    # Noise debug-level stays disabled
+    assert ents["4002_number_2_9"].entity_registry_enabled_default is False
+
+    # Useful vendor entities are enabled-by-default as hidden with config category
+    flush_ent = ents["4002_switch_7_1"]
+    assert flush_ent.entity_registry_enabled_default is True
+    assert flush_ent.entity_registry_visible_default is False
+    assert flush_ent.entity_category == EntityCategory.CONFIG
+    assert flush_ent.desc.options["settings_group"] == "feature"
+    assert flush_ent.name == "自动冲洗"
+
+    lock_ent = ents["4002_switch_7_2"]
+    assert lock_ent.desc.options["settings_group"] == "device"
+    assert lock_ent.name == "童锁"
+
+    # Existing integration-disabled entry was enabled & hidden; user-disabled stayed user-disabled
+    reg_flush = ent_reg.async_get("switch.plug_auto_flush")
+    assert reg_flush is not None
+    assert reg_flush.disabled_by is None
+    assert reg_flush.hidden_by == er.RegistryEntryHider.INTEGRATION
+    reg_lock = ent_reg.async_get("switch.plug_child_lock")
+    assert reg_lock is not None
+    assert reg_lock.disabled_by == er.RegistryEntryDisabler.USER
+
+    # Spec label & Chinese entity name polish
+    assert clean_spec_label("M5.IP地址") == "IP地址"
+    assert clean_spec_label("遥控cmd") == "遥控指令"
+    assert _polish_zh_entity_name("洗碗机 Pause Program", "button") == "暂停程序"
+    assert _polish_zh_entity_name("BLE专用开关传感器单击", "event") == "单击"
+    assert _polish_zh_entity_name("yeelight-scene delay-off", "number") == "延时关灯"
+    assert _polish_zh_entity_name("Light", "binary_sensor") == "光照状态"
+
+
+async def test_auto_enable_switch_flex_mode(hass, harness, spec_loader):
+    from custom_components.unihome.runtime import find_switch_flex_prop
+    from unihome.core.spec import parse_spec
+
+    sw_lemesh = parse_spec({
+        "type": f"urn:{NS}:device:switch:0000A003:lemesh-sw0a02:1",
+        "description": "Switch",
+        "services": [
+            s(2, "switch", [p(1, "on", "bool")]),
+            {
+                "iid": 3,
+                "type": "urn:lemesh-spec:service:func:00007801:lemesh-sw0a02:1",
+                "description": "Func",
+                "properties": [{
+                    "iid": 5,
+                    "type": "urn:lemesh-spec:property:inteligent-switch:00000005:lemesh-sw0a02:1",
+                    "description": "inteligent-switch",
+                    "format": "uint8",
+                    "access": ["read", "write", "notify"],
+                    "value-list": [{"value": 0, "description": "Off"}, {"value": 1, "description": "On"}],
+                }],
+            },
+        ],
+    })
+    sw_linju = parse_spec({
+        "type": f"urn:{NS}:device:switch:0000A003:linju-sw0a01:1",
+        "description": "Switch",
+        "services": [
+            s(2, "switch", [p(1, "on", "bool")]),
+            {
+                "iid": 3,
+                "type": "urn:linju-spec:service:func:00007801:linju-sw0a01:1",
+                "description": "Func",
+                "properties": [{
+                    "iid": 4,
+                    "type": "urn:linju-spec:property:flex-switch:00000004:linju-sw0a01:1",
+                    "description": "",
+                    "format": "uint8",
+                    "access": ["read", "write", "notify"],
+                    "value-list": [{"value": 0, "description": "OFF"}, {"value": 1, "description": "ON"}],
+                }],
+            },
+        ],
+    })
+    sw_bool = parse_spec({
+        "type": f"urn:{NS}:device:switch:0000A003:fake-sw:1",
+        "description": "Switch",
+        "services": [
+            s(2, "switch", [p(1, "on", "bool"), p(6, "flex-switch", "bool")]),
+        ],
+    })
+    light_spec = parse_spec({
+        "type": f"urn:{NS}:device:light:0000A001:lemesh-wy0c15:1",
+        "description": "Light",
+        "services": [
+            s(2, "light", [p(1, "on", "bool"), p(6, "flex-switch", "bool")]),
+        ],
+    })
+
+    assert find_switch_flex_prop(sw_lemesh, "lemesh.switch.sw0a02") == (3, 5, 1)
+    assert find_switch_flex_prop(sw_linju, "linju.switch.sw0a01") == (3, 4, 1)
+    assert find_switch_flex_prop(sw_bool, "fake.switch.v1") == (2, 6, True)
+    assert find_switch_flex_prop(light_spec, "lemesh.light.wy0c15") is None
+
+    spec_loader.add({
+        "type": f"urn:{NS}:device:switch:0000A003:lemesh-sw0a02:1",
+        "description": "Switch",
+        "services": [
+            s(2, "switch", [p(1, "on", "bool")]),
+            {
+                "iid": 3,
+                "type": "urn:lemesh-spec:service:func:00007801:lemesh-sw0a02:1",
+                "description": "Func",
+                "properties": [{
+                    "iid": 5,
+                    "type": "urn:lemesh-spec:property:inteligent-switch:00000005:lemesh-sw0a02:1",
+                    "description": "inteligent-switch",
+                    "format": "uint8",
+                    "access": ["read", "write", "notify"],
+                    "value-list": [{"value": 0, "description": "Off"}, {"value": 1, "description": "On"}],
+                }],
+            },
+        ],
+    })
+    harness.add(
+        TransportKind.XIAOMIHUB,
+        [
+            DeviceInfo(did="sw_off", model="lemesh.switch.sw0a02", urn=f"urn:{NS}:device:switch:0000A003:lemesh-sw0a02:1"),
+            DeviceInfo(did="sw_on", model="lemesh.switch.sw0a02", urn=f"urn:{NS}:device:switch:0000A003:lemesh-sw0a02:1"),
+        ],
+        state={("sw_off", 3, 5): 0, ("sw_on", 3, 5): 1},
+    )
+    harness.probe_open.add(("127.0.0.1", 1883))
+
+    entry = await harness.setup(options={"auto_enable_switch_flex_mode": False})
+    rt = entry.runtime_data
+    tr = harness.transports[TransportKind.XIAOMIHUB]
+    tr.emit("sw_off", 3, 5, 0)
+    tr.emit("sw_on", 3, 5, 1)
+
+    res_off = await rt.async_apply_switch_flex_mode()
+    assert res_off == {"matched": 0, "updated": 0, "skipped": 0, "failed": 0}
+    assert tr.writes == []
+
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "auto_enable_switch_flex_mode": True})
+    rt.applied_options = dict(entry.options)
+    res_on = await rt.async_apply_switch_flex_mode(force=True)
+    assert res_on == {"matched": 2, "updated": 1, "skipped": 1, "failed": 0}
+    assert len(tr.writes) == 1
+    assert tr.writes[0].key.did == "sw_off"
+    assert (tr.writes[0].key.siid, tr.writes[0].key.piid) == (3, 5)
+    assert tr.writes[0].value == 1

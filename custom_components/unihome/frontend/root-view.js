@@ -182,6 +182,34 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
   const sysOn = sCore?.default_panel === "unihome";
   const isAdmin = panel?._hass?.user ? !!panel._hass.user.is_admin : true;
   const busyHome = !!panel?._busy?.has?.("set_home");
+  const redirSecs = {
+    zhonghong: {
+      hint: isZh ? "中弘/中宏网关已统一归口至「网关与中枢」管理（含实时状态、延迟与内机数）。" : "Manage the ZhongHong VRF gateway with live status and latency on Hubs & Gateways.",
+      btns: [{ p: "hubs", label: isZh ? "前往网关与中枢" : "Open Hubs & Gateways" }],
+    },
+    hubs: {
+      hint: isZh ? "本地中枢、小米中枢网关、Root 网关与 Aqara 网关均在专属页面统一配置。" : "Local hubs, central hubs, rooted gateways, and Aqara hubs are managed on their dedicated pages.",
+      btns: [
+        { p: "hubs", label: isZh ? "前往网关与中枢" : "Open Hubs & Gateways" },
+        { p: "ecosystems", label: isZh ? "前往多生态（Aqara）" : "Open Ecosystems (Aqara)" },
+      ],
+    },
+    ai: {
+      hint: isZh ? "AI 服务地址、模型、规则与语音管家均在「AI」页面统一管理。" : "AI endpoint, model, rules, and voice steward are managed on the AI tab.",
+      btns: [{ p: "ai", label: isZh ? "前往 AI 控制" : "Open AI Control" }],
+    },
+  };
+  const renderSection = (k, fs) => {
+    const fieldsHtml = (fs ?? []).map(field).join("");
+    const redir = redirSecs[k];
+    if (redir) {
+      return `<div class="card"><h2>${esc(secTitle(k))}</h2><div class="set"><div><small style="margin-top:0">${esc(redir.hint)}</small></div><div class="acts">${redir.btns.map((b) => `<button type="button" class="btn sm" data-a="nav" data-p="${b.p}">${esc(b.label)}</button>`).join("")}</div><span></span></div><details class="sub-card mt8"><summary><span>${esc(isZh ? "底层参数（高级覆盖）" : "Raw overrides (advanced)")}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body">${fieldsHtml}</div></details></div>`;
+    }
+    const cloudTop = k === "cloud"
+      ? `<div class="set"><div><small style="margin-top:0">${esc(isZh ? "小米账号扫码登录、OAuth 授权及会话导入均在「云账号」页面操作。" : "Sign in via QR/OAuth and manage sessions on the Cloud Account page.")}</small></div><div class="acts"><button type="button" class="btn sm" data-a="nav" data-p="cloud">${esc(isZh ? "前往云账号" : "Open Cloud Account")}</button></div><span></span></div>`
+      : "";
+    return `<div class="card"><h2>${esc(secTitle(k))}</h2>${cloudTop}${fieldsHtml}</div>`;
+  };
   const lblUser = isHant ? "一鍵設為 HA 預設首頁（目前帳號）" : isZh ? "一键设为 HA 默认首页（当前账号）" : "Set as HA Default Home Page (Current User)";
   const hlpUser = isHant
     ? "開啟後，目前帳號在電腦網頁與手機 HA App 打開時將直接進入 UniHome（寫入 HA 伺服器 frontend.user_data）。"
@@ -204,7 +232,7 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
     `<style>${SUB_CSS}</style>` +
     bn(t.settings_hint) +
     `<div class="grid g1">${Object.entries(sections)
-      .map(([k, fs]) => `<div class="card"><h2>${esc(secTitle(k))}</h2>${(fs ?? []).map(field).join("")}</div>`)
+      .map(([k, fs]) => renderSection(k, fs))
       .join("")}<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang">${opt("auto", t.lang_auto, s.langPref === "auto")}${LANGS.map(([code, name]) => opt(code, name, s.langPref === code)).join("")}</select></div><span></span></div><div class="set"><div><b>${esc(lblUser)}</b><small>${esc(hlpUser)}</small></div><div><input type="checkbox" role="switch" aria-label="${esc(lblUser)}" data-ch="set_home" data-scope="user" ${userOn ? "checked" : ""} ${busyHome ? "disabled" : ""}></div><span></span></div>${isAdmin ? `<div class="set"><div><b>${esc(lblSys)}</b><small>${esc(hlpSys)}</small></div><div><input type="checkbox" role="switch" aria-label="${esc(lblSys)}" data-ch="set_home" data-scope="system" ${sysOn ? "checked" : ""} ${busyHome ? "disabled" : ""}></div><span></span></div>` : ""}<div class="set"><div><b>${esc(lblCard)}</b><small>${esc(hlpCard)}</small></div><div class="acts" style="justify-content:flex-end"><code style="font-size:12px">custom:unihome-panel</code><button type="button" class="btn sm" data-a="set_card_copy">${t.logs_copy}</button></div><span></span></div></div></div>${
       dirty
         ? `<div class="card mt acts sticky-foot"><span class="dirty">● ${t.changed} (${dirty})</span><span class="sp"></span><button class="btn" data-a="set_discard">${t.cancel}</button><button class="btn pri" data-a="set_save">${t.save}</button></div>`
@@ -257,7 +285,12 @@ export function renderCloud({ t, s, busy, opt, icon, esc = _esc, bn, zh }) {
         : `<p class="muted" style="margin-top:8px">${zh ? "本机未检测到其他 xiaomi_home 账号缓存。" : "No xiaomi_home account storage found."}</p>`)
     : "";
   const xhBlock = `<div class="acts" style="margin-top:10px"><button type="button" class="btn sm" data-a="cloud_xh_scan" ${busy ? "disabled" : ""}>${icon("swap-horizontal", 15)}${zh ? "检测本机 xiaomi_home 多账号" : "Detect xiaomi_home accounts"}</button></div>${xhRows}`;
-  return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button type="button" class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button><button type="button" class="btn sm" data-a="cloud_logout" ${busy ? "disabled" : ""}>${zh ? "退出当前账号" : "Sign out"}</button></div>` : ""}${xhBlock}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button type="button" class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button type="button" class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div><p class="muted" style="margin-top:10px;font-size:12px">${zh ? "提示：若同时保留官方/原版 xiaomi_home 在线，建议用「扫码登录」创建独立会话，避免共享 refresh_token 刷新互踢。" : "Tip: Scanning QR here creates an independent session so OAuth refresh_token rotation will not conflict with an active xiaomi_home integration."}</p></div>`}</div></div>`;
+  const hz = s.status?.hubs?.zhonghong || {};
+  const zhBadge = hz.host
+    ? `<span class="pill ${hz.connected ? "ok" : ""}"><span class="dot"></span><code>${esc(hz.host)}</code> · ${esc(hz.connected ? t.state_connected : (zh ? "已配置" : "Configured"))}</span>`
+    : `<span class="pill">${esc(zh ? "未配置" : "Unconfigured")}</span>`;
+  const ecoDir = `<div class="card mt"><h2>${icon("hub")}${esc(zh ? "其他生态账号与网关入口" : "Other Ecosystem Accounts & Gateways")}</h2><div class="set"><div><b>${esc(zh ? "中弘/中宏网关与本地中枢" : "ZhongHong VRF & Local Hubs")}</b><small>${esc(zh ? "中弘空调网关 IP/端口、小米本地中枢与 Root 网关均在此统一配置。" : "Configure ZhongHong VRF, Xiaomi local/central hubs, and rooted gateways.")}</small></div><div>${zhBadge}</div><button type="button" class="btn sm" data-a="nav" data-p="hubs">${esc(zh ? "前往网关与中枢" : "Open Hubs & Gateways")}</button></div><div class="set"><div><b>${esc(zh ? "海尔智家 / 博西 Home Connect / 绿米 Aqara / 多品牌直连" : "Haier / Bosch Home Connect / Aqara / LAN Direct")}</b><small>${esc(zh ? "海尔账密、博西 OAuth 与密钥导入、Aqara 及多品牌局域网直连统一管理。" : "Manage Haier cloud, Home Connect OAuth, Aqara LAN keys, and multi-brand LAN.")}</small></div><span></span><button type="button" class="btn sm" data-a="nav" data-p="ecosystems">${esc(zh ? "前往多生态" : "Open Ecosystems")}</button></div><div class="set"><div><b>${esc(zh ? "国网 / 南网电费账号" : "SGCC / CSG Utility Accounts")}</b><small>${esc(zh ? "国家电网户号凭证与南方电网扫码/短信登录。" : "Configure State Grid credentials and China Southern Power Grid login.")}</small></div><span></span><button type="button" class="btn sm" data-a="nav" data-p="energy">${esc(zh ? "前往能源" : "Open Energy")}</button></div><div class="set"><div><b>${esc(zh ? "AI 服务与 API 密钥" : "AI Service & API Keys")}</b><small>${esc(zh ? "大模型接口地址、API 密钥与语音管家。" : "Configure LLM endpoints, API keys, and voice steward.")}</small></div><span></span><button type="button" class="btn sm" data-a="nav" data-p="ai">${esc(zh ? "前往 AI" : "Open AI")}</button></div></div>`;
+  return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button type="button" class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button><button type="button" class="btn sm" data-a="cloud_logout" ${busy ? "disabled" : ""}>${zh ? "退出当前账号" : "Sign out"}</button></div>` : ""}${xhBlock}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button type="button" class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button type="button" class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div><p class="muted" style="margin-top:10px;font-size:12px">${zh ? "提示：若同时保留官方/原版 xiaomi_home 在线，建议用「扫码登录」创建独立会话，避免共享 refresh_token 刷新互踢。" : "Tip: Scanning QR here creates an independent session so OAuth refresh_token rotation will not conflict with an active xiaomi_home integration."}</p></div>`}</div></div>${ecoDir}`;
 }
 
 export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
