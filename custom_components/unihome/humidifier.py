@@ -38,8 +38,7 @@ def _parse_humidity_enum(vlist: list[tuple[Any, str]]) -> tuple[tuple[Any, int],
 
 
 class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
-    _ratio: float = 1.0
-    _hum_enum: tuple[tuple[Any, int], ...] = ()
+    __slots__ = ("_attr_device_class", "_hum_enum", "_ratio")
 
     available_modes = role_vlist_prop("mode")
     mode = role_describe_prop("mode")

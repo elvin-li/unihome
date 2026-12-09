@@ -61,6 +61,8 @@ class _DiscoveryProtocol(asyncio.DatagramProtocol):
 
 
 class _ClientUdpProtocol(asyncio.DatagramProtocol):
+    __slots__ = ("waiter",)
+
     def __init__(self) -> None:
         self.waiter: asyncio.Future[bytes] | None = None
 
@@ -191,6 +193,27 @@ async def probe_gree_lan(
 
 class GreeLanClient:
     """Async UDP client handling Gree V1/V2 scan, bind, adaptive probe, status, and commands."""
+
+    __slots__ = (
+        "_lock",
+        "_proto",
+        "_transport",
+        "active_cols",
+        "bound",
+        "cfg",
+        "cipher",
+        "cipher_ver",
+        "initial_statuses",
+        "mac",
+        "mid",
+        "model",
+        "name",
+        "sub_cnt",
+        "sub_devices",
+        "tem_offsets",
+        "tem_units",
+        "ver",
+    )
 
     def __init__(self, cfg: GreeConfig) -> None:
         self.cfg = cfg

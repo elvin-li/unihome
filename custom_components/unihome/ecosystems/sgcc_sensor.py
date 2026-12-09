@@ -29,6 +29,8 @@ _SGCC_METRICS: tuple[tuple[str, str, str | None, str | None, str | None, str], .
 class UniHomeSgccSensor(SensorEntity):
     """One State Grid (SGCC) metric exposed as a native HA sensor entity."""
 
+    __slots__ = ("_bridge", "_last_snap", "_metric", "_uid")
+
     _attr_has_entity_name = True
     _attr_should_poll = False
     _unrecorded_attributes = frozenset({
@@ -55,6 +57,7 @@ class UniHomeSgccSensor(SensorEntity):
         self._bridge = bridge
         self._uid = uid
         self._metric = metric
+        self._last_snap = None
         self._attr_unique_id = f"sgcc_{uid}_{metric}"
         self._attr_translation_key = f"sgcc_{metric}"
         self._attr_icon = icon
@@ -251,9 +254,7 @@ async def async_setup_sgcc_sensors(
     async_add_entities: Callable[[list[Entity]], None],
 ) -> SgccSensorBridge | None:
     """Create SGCC entities for cached accounts and track future SGCC syncs."""
-    rt = getattr(entry, "runtime_data", None) or (getattr(hass, "data", None) or {}).get(DOMAIN, {}).get(
-        getattr(entry, "entry_id", None)
-    )
+    rt = getattr(entry, "runtime_data", None)
     sgcc = getattr(rt, "sgcc", None)
     if sgcc is None:
         return None

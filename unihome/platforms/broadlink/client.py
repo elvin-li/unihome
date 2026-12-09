@@ -8,7 +8,11 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from unihome.platforms._lan_common import build_discovery_targets, norm_mac_compact
+from unihome.platforms._lan_common import (
+    SimpleDatagramProtocol,
+    build_discovery_targets,
+    norm_mac_compact,
+)
 
 from . import converter as C
 from . import protocol as P
@@ -43,19 +47,12 @@ class BroadlinkDiscoveryInfo:
     kind: str
 
 
-class _DiscoveryProtocol(asyncio.DatagramProtocol):
-    def __init__(self) -> None:
-        self.transport: asyncio.DatagramTransport | None = None
-        self.replies: list[tuple[bytes, tuple[str, int]]] = []
-
-    def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self.transport = transport  # type: ignore[assignment]
-
-    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        self.replies.append((bytes(data), (str(addr[0]), int(addr[1]))))
+_DiscoveryProtocol = SimpleDatagramProtocol
 
 
 class _RpcDatagramProtocol(asyncio.DatagramProtocol):
+    __slots__ = ("_loop", "error", "transport", "waiter")
+
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
         self.transport: asyncio.DatagramTransport | None = None
@@ -141,6 +138,20 @@ async def async_discover_broadlink(
 
 class BroadlinkLanClient:
     """Async UDP client for Broadlink / AUX HVAC and Broadlink Smart Plug devices."""
+
+    __slots__ = (
+        "_authenticated",
+        "_count",
+        "_create_endpoint",
+        "_lock",
+        "_session_key",
+        "cfg",
+        "devtype",
+        "is_locked",
+        "mac",
+        "name",
+        "session_id",
+    )
 
     def __init__(
         self,

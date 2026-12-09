@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import time
+from types import MappingProxyType
 from typing import Any
 
 _LOG = logging.getLogger(__name__)
@@ -461,6 +462,20 @@ class EspHomeManager:
         if rt is None or not rt.connected or rt.client is None:
             return None
         return rt.client
+
+    def is_connected(self, node_id: str) -> bool:
+        """Return True when *node_id* is connected in O(1) without allocating snapshots."""
+        rt = self._nodes.get(node_id)
+        return bool(rt is not None and rt.connected and rt.client is not None)
+
+    def node_state(self, node_id: str, key: int | None = None, default: Any = None) -> Any:
+        """Return cached state for *key* (or read-only state view) in O(1) without copying."""
+        rt = self._nodes.get(node_id)
+        if rt is None:
+            return default if key is not None else MappingProxyType({})
+        if key is None:
+            return MappingProxyType(rt.states)
+        return rt.states.get(key, default)
 
     def list_services(self, node_id: str) -> dict[str, Any]:
         """Return discovered ESPHome user services keyed by service name."""

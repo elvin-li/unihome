@@ -33,6 +33,21 @@ class YeelightConfig:
 class YeelightLanClient:
     """Persistent CRLF-delimited TCP JSON-RPC client for Yeelight Wi-Fi lights."""
 
+    __slots__ = (
+        "_closing",
+        "_connect_lock",
+        "_next_id",
+        "_on_disconnect",
+        "_on_props",
+        "_open_connection",
+        "_pending",
+        "_reader",
+        "_reader_task",
+        "_write_lock",
+        "_writer",
+        "cfg",
+    )
+
     def __init__(
         self,
         cfg: YeelightConfig,

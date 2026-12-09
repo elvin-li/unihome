@@ -145,6 +145,17 @@ def _resolve_gateway_seed(o: dict, providers) -> tuple[str | None, list]:
                     )
                 ):
                     by_did.setdefault(d.did, d)
+        else:
+            homes = {
+                str((getattr(d, "extra", None) or {}).get("home_id") or "").strip()
+                for d in cloud_devs
+                if hasattr(getattr(d, "extra", None) or {}, "get")
+            }
+            homes.discard("")
+            if len(homes) <= 1:
+                for d in cloud_devs:
+                    if (d.did.startswith("group.") and _has_group_members(d)) or _is_mesh_or_ble_device(d):
+                        by_did.setdefault(d.did, d)
     return gw_did, list(by_did.values())
 
 

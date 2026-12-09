@@ -13,9 +13,6 @@ import socket
 import struct
 from typing import Any
 
-from cryptography.hazmat.primitives import padding as sym_padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
 from unihome.platforms._lan_common import build_discovery_targets, norm_mac_compact
 
 DEFAULT_PORT = 9999
@@ -196,6 +193,9 @@ class KlapSession:
 
         Returns ``(payload, seq)`` where ``seq`` is passed as ``/app/request?seq={seq}``.
         """
+        from cryptography.hazmat.primitives import padding as sym_padding
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
         self._require_ready()
         self.seq = _wrap_i32(self.seq + 1)
         seq_bytes = struct.pack(">i", self.seq)
@@ -210,6 +210,9 @@ class KlapSession:
 
     def decrypt(self, payload: bytes, seq: int | None = None) -> bytes:
         """Verify SHA-256 signature and decrypt an AES-128-CBC ``/app/request`` response."""
+        from cryptography.hazmat.primitives import padding as sym_padding
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
         self._require_ready()
         if len(payload) < 48 or (len(payload) - 32) % 16 != 0:
             raise TpLinkProtocolError(f"invalid KLAP encrypted payload length: {len(payload)}")
@@ -307,6 +310,8 @@ def parse_sysinfo_discovery(
 
 
 class _TpLinkDiscoverProtocol(asyncio.DatagramProtocol):
+    __slots__ = ("_port", "results", "transport")
+
     def __init__(self, port: int) -> None:
         self._port = port
         self.transport: asyncio.DatagramTransport | None = None

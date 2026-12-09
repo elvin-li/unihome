@@ -13,6 +13,7 @@ import struct
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Any
 
 from unihome.core.bus import AVAILABILITY, DEVICES, EVENT, PROP, AvailEvent, EventBus
@@ -109,9 +110,9 @@ class _Dev:
     fails: int = 0
     online: bool | None = None
     legacy: bool | None = None   # None = unknown, True = use get_prop
-    legacy_map: dict[tuple[int, int], str] = field(default_factory=dict)
-    legacy_rules: dict[tuple[int, int], Any] = field(default_factory=dict)   # miio2miot property rules
-    action_rules: dict[tuple[int, int], Any] = field(default_factory=dict)   # miio2miot action.* rules
+    legacy_map: Mapping[tuple[int, int], str] | None = None
+    legacy_rules: Mapping[tuple[int, int], Any] | None = None   # miio2miot property rules
+    action_rules: Mapping[tuple[int, int], Any] | None = None   # miio2miot action.* rules
     parallel_ok: bool = True     # False after a parallel batched get times out
     # LAN push subscription state
     subscribed: bool = False
@@ -251,6 +252,14 @@ class MiioLanTransport(Transport):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._unsub_devices: Callable[[], None] | None = None
         self._last_op_rtt_ms: dict[str, float] = {}
+        self._shared_mm_rules: dict[
+            str,
+            tuple[
+                Mapping[tuple[int, int], str] | None,
+                Mapping[tuple[int, int], Any] | None,
+                Mapping[tuple[int, int], Any] | None,
+            ],
+        ] = {}
 
     def pop_op_rtt_ms(self, did: str) -> float | None:
         """Return and clear the latest per-device wire RTT (ms) measured for ``did``."""
@@ -421,7 +430,7 @@ class MiioLanTransport(Transport):
                    sem=asyncio.Semaphore(self.max_inflight),
                    ids=itertools.count(random.randint(1, 1000)),
                    legacy=True if info.extra.get("miio_legacy") else None,
-                   legacy_map=_legacy_map(info),
+                   legacy_map=_legacy_map(info) or None,
                    is_roborock=is_roborock_miio(info.model))
         if info.model:
             self._populate_legacy_map(dev)
@@ -481,14 +490,37 @@ class MiioLanTransport(Transport):
         return True
 
     @staticmethod
-    def _apply_mm_rules(dev: _Dev, mm: Any) -> None:
+    def _apply_mm_rules(
+        dev: _Dev,
+        mm: Any,
+        cache: dict[
+            str,
+            tuple[
+                Mapping[tuple[int, int], str] | None,
+                Mapping[tuple[int, int], Any] | None,
+                Mapping[tuple[int, int], Any] | None,
+            ],
+        ] | None = None,
+    ) -> None:
         if mm is None:
             return
-        if not dev.legacy_map and not dev.is_roborock and mm.rules:
-            dev.legacy_rules = dict(mm.rules)
-            dev.legacy_map = {k: r.prop for k, r in mm.rules.items()}
-        if not dev.action_rules and mm.actions:
-            dev.action_rules = dict(mm.actions)
+        model = mm.model
+        entry = cache.get(model) if cache is not None and model else None
+        if entry is None:
+            lrules = MappingProxyType(mm.rules) if mm.rules else None
+            lmap = MappingProxyType({k: r.prop for k, r in mm.rules.items()}) if mm.rules else None
+            arules = MappingProxyType(mm.actions) if mm.actions else None
+            entry = (lmap, lrules, arules)
+            if cache is not None and model:
+                if len(cache) >= 512:
+                    cache.clear()
+                cache[model] = entry
+        lmap, lrules, arules = entry
+        if not dev.legacy_map and not dev.is_roborock and lmap is not None:
+            dev.legacy_rules = lrules
+            dev.legacy_map = lmap
+        if not dev.action_rules and arules is not None:
+            dev.action_rules = arules
 
     @staticmethod
     def _apply_read_hints(target: _Dev | _ChildDev, opts: Mapping[str, Any] | None) -> None:
@@ -555,14 +587,14 @@ class MiioLanTransport(Transport):
             and customizes_store._shipped.cache_info().currsize > 0
         ):
             mm, opts = self._resolve_model_bundle(dev.info.model)
-            self._apply_mm_rules(dev, mm)
+            self._apply_mm_rules(dev, mm, self._shared_mm_rules)
             self._apply_read_hints(dev, opts)
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             mm, opts = self._resolve_model_bundle(dev.info.model)
-            self._apply_mm_rules(dev, mm)
+            self._apply_mm_rules(dev, mm, self._shared_mm_rules)
             self._apply_read_hints(dev, opts)
             return
         if dev.map_task is None or dev.map_task.done():
@@ -571,7 +603,7 @@ class MiioLanTransport(Transport):
     async def _apply_miio2miot(self, dev: _Dev) -> None:
         try:
             mm, opts = await asyncio.to_thread(self._resolve_model_bundle, dev.info.model)
-            self._apply_mm_rules(dev, mm)
+            self._apply_mm_rules(dev, mm, self._shared_mm_rules)
             self._apply_read_hints(dev, opts)
         finally:
             dev.map_task = None
@@ -581,6 +613,7 @@ class MiioLanTransport(Transport):
         from unihome.core.customizes import miio2miot
         from unihome.core.customizes import store as customizes_store
 
+        self._shared_mm_rules.clear()
         for dev in list(self._devs.values()):
             if dev.info.model:
                 if (
@@ -590,7 +623,7 @@ class MiioLanTransport(Transport):
                     mm, opts = self._resolve_model_bundle(dev.info.model)
                 else:
                     mm, opts = await asyncio.to_thread(self._resolve_model_bundle, dev.info.model)
-                self._apply_mm_rules(dev, mm)
+                self._apply_mm_rules(dev, mm, self._shared_mm_rules)
                 self._apply_read_hints(dev, opts)
             else:
                 self._apply_read_hints(dev, None)
@@ -618,10 +651,12 @@ class MiioLanTransport(Transport):
     def remove_device(self, did: str) -> None:
         if did.isdigit():
             self._ip_missing.pop(int(did), None)
+        self._last_op_rtt_ms.pop(did, None)
         self._children.pop(did, None)
         self._pending_children.pop(did, None)
         for child_did in [c_did for c_did, c in self._children.items() if c.parent_did == did]:
             del self._children[child_did]
+            self._last_op_rtt_ms.pop(child_did, None)
         dev = self._devs.pop(did, None)
         if dev is not None:
             if did.isdigit():
@@ -1842,18 +1877,20 @@ class MiioLanTransport(Transport):
 
     async def _get_legacy(self, dev: _Dev, keys: list[PropKey]) -> dict[PropKey, PropValue]:
         out: dict[PropKey, PropValue] = {}
-        mapped = [k for k in keys if (k.siid, k.piid) in dev.legacy_map]
+        lmap = dev.legacy_map
+        lrules = dev.legacy_rules
+        mapped = [k for k in keys if (k.siid, k.piid) in lmap] if lmap else []
         for k in keys:
             if k not in mapped:
                 out[k] = PropValue(key=k, value=None, code=CODE_UNMAPPED, source=self.kind)
         for i in range(0, len(mapped), BATCH):
             chunk = mapped[i:i + BATCH]
-            names = [dev.legacy_map[(k.siid, k.piid)] for k in chunk]
+            names = [lmap[(k.siid, k.piid)] for k in chunk]  # type: ignore[index]
             result = await self._request(dev, "get_prop", names)
             values = result if isinstance(result, list) else []
             for j, k in enumerate(chunk):
                 if j < len(values):
-                    rule = dev.legacy_rules.get((k.siid, k.piid))
+                    rule = lrules.get((k.siid, k.piid)) if lrules else None
                     v = rule.decode(values[j]) if rule is not None else values[j]
                     out[k] = PropValue(key=k, value=v, source=self.kind)
                 else:
@@ -1973,9 +2010,10 @@ class MiioLanTransport(Transport):
 
     async def _set_legacy(self, dev: _Dev, vals: list[PropValue]) -> list[PropValue]:
         """Legacy write through the model's miio setter."""
+        lrules = dev.legacy_rules
         plans = []
         for v in vals:
-            rule = dev.legacy_rules.get((v.key.siid, v.key.piid))
+            rule = lrules.get((v.key.siid, v.key.piid)) if lrules else None
             plans.append(rule.encode(v.value) if rule is not None else None)
         if not any(plans):
             raise NotSupported(f"miio {dev.info.did}: legacy device, no setter for these properties")
@@ -1996,12 +2034,14 @@ class MiioLanTransport(Transport):
     async def _call_roborock_action(self, dev: _Dev, call: ActionCall) -> dict:
         plan = encode_roborock_action(call)
         if plan is None:
-            rule = dev.action_rules.get((call.siid, call.aiid))
+            arules = dev.action_rules
+            rule = arules.get((call.siid, call.aiid)) if arules else None
             plan = rule.encode(call.params) if rule is not None else None
         return await self._exec_mapped_action(dev, call, plan, "roborock")
 
     async def _call_legacy_action(self, dev: _Dev, call: ActionCall) -> dict:
-        rule = dev.action_rules.get((call.siid, call.aiid))
+        arules = dev.action_rules
+        rule = arules.get((call.siid, call.aiid)) if arules else None
         plan = rule.encode(call.params) if rule is not None else None
         return await self._exec_mapped_action(dev, call, plan, "legacy")
 

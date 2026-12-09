@@ -41,6 +41,17 @@ class ShellyConfig:
 class ShellyLanClient:
     """Async local LAN client supporting Shelly Gen2/Gen3 RPC and Gen1 REST APIs."""
 
+    __slots__ = (
+        "_digest_challenge",
+        "_gen",
+        "_nc",
+        "_owns_session",
+        "_session",
+        "cfg",
+        "device_info",
+        "last_status",
+    )
+
     def __init__(
         self,
         cfg: ShellyConfig,

@@ -582,3 +582,9 @@ async def test_homeconnect_sleep_friendly_background_keepalive() -> None:
         assert tr.health.rtt_ms_ewma < 25.0
     finally:
         await tr.stop()
+
+
+def test_homeconnect_pause_does_not_fallback_to_child_lock_uid524() -> None:
+    conv = hc_conv.HomeConnectConverter(features={})
+    dev = hc_conv.device_info("homeconnect:1", host="192.0.2.244")
+    assert conv.encode_action(ActionCall("homeconnect:1", *hc_conv.ACT_PAUSE_PROGRAM), device=dev) is None

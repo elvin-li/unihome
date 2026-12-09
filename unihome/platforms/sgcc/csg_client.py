@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from base64 import b64decode, b64encode
 from collections.abc import Callable
+import contextlib
 import datetime as dt
 import functools
 import http.client
@@ -24,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .client import ApiAuthError, ApiError, ApiSessionDead
+from .store import atomic_write_json
 
 BASE_APP = "https://95598.csg.cn/ucs/ma/zt/"
 BASE_WEB = "https://95598.csg.cn/ucs/ma/wt/"
@@ -146,21 +148,16 @@ class CSGApi:
     def _save_session(self) -> None:
         if not self.state_path or not self.auth_token:
             return
-        try:
-            self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            self.state_path.write_text(
-                json.dumps(
-                    {
-                        "auth_token": self.auth_token,
-                        "customer_number": self.customer_number,
-                        "saved_at": int(time.time()),
-                    },
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
+        with contextlib.suppress(Exception):
+            atomic_write_json(
+                self.state_path,
+                {
+                    "auth_token": self.auth_token,
+                    "customer_number": self.customer_number,
+                    "saved_at": int(time.time()),
+                },
+                indent=None,
             )
-        except Exception:
-            pass
 
     def _post(
         self,

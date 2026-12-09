@@ -108,6 +108,25 @@ async def async_discover_midea(
 class MideaLanClient:
     """Async TCP client supporting Midea V2 (0x5A5A) and V3 (0x8370) LAN protocols."""
 
+    __slots__ = (
+        "_io_lock",
+        "_key",
+        "_local_key",
+        "_open_connection",
+        "_packet_id",
+        "_reader",
+        "_rx_buf",
+        "_token",
+        "_writer",
+        "device_id",
+        "device_type",
+        "host",
+        "is_fe_format",
+        "port",
+        "timeout",
+        "version",
+    )
+
     def __init__(
         self,
         host: str,

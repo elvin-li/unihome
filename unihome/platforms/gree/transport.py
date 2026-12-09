@@ -1,7 +1,6 @@
 """UniHome local LAN transport for Gree Wi-Fi air conditioners and commercial panels."""
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -48,11 +47,10 @@ class GreeTransport(BaseLanPlatformTransport):
             spec_loader=spec_loader,
             confirm_window=confirm_window,
             poll_interval=poll_interval,
+            post_write_readback_delay=confirm_delay,
             clock=clock,
         )
-        self._confirm_delay = max(0.0, float(confirm_delay))
         self._clients: list[GreeLanClient] = [GreeLanClient(cfg) for cfg in cfg_list]
-        self._confirm_tasks: dict[str, asyncio.Task[Any]] = {}
         self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
 
         for client in self._clients:
@@ -140,9 +138,10 @@ class GreeTransport(BaseLanPlatformTransport):
     def _apply_initial_statuses(self, client: GreeLanClient, devs: list[ManagedLanDevice]) -> None:
         for dev in devs:
             target_mac = str(dev.meta.get("target_mac") or "")
-            raw = client.initial_statuses.get(target_mac)
+            raw = client.initial_statuses.pop(target_mac, None)
             if raw:
                 self._apply_raw_status(client, dev, target_mac, raw)
+        client.initial_statuses.clear()
 
     async def _connect_client(self, client: GreeLanClient) -> list[ManagedLanDevice]:
         await client.connect()
@@ -164,7 +163,6 @@ class GreeTransport(BaseLanPlatformTransport):
             self._apply_initial_statuses(client, devs)
 
     async def stop(self) -> None:
-        self._confirm_tasks.clear()
         await super().stop()
         for client in self._clients:
             with contextlib.suppress(Exception):
@@ -196,29 +194,6 @@ class GreeTransport(BaseLanPlatformTransport):
             dev.info.extra["active_cols"] = cols
         self._apply_raw_status(client, dev, target_mac, raw, always_apply=True)
 
-    async def _confirm_after_write(self, dev: ManagedLanDevice) -> None:
-        try:
-            if self._confirm_delay > 0:
-                await asyncio.sleep(self._confirm_delay)
-            if not self._started:
-                return
-            with contextlib.suppress(Exception):
-                await self._poll_device(dev)
-        finally:
-            cur = asyncio.current_task()
-            if self._confirm_tasks.get(dev.info.did) is cur:
-                self._confirm_tasks.pop(dev.info.did, None)
-
-    def _schedule_post_write_confirm(self, dev: ManagedLanDevice) -> None:
-        prev = self._confirm_tasks.pop(dev.info.did, None)
-        if prev is not None and not prev.done():
-            prev.cancel()
-        with contextlib.suppress(RuntimeError):
-            task = asyncio.get_running_loop().create_task(self._confirm_after_write(dev))
-            self._confirm_tasks[dev.info.did] = task
-            self._bg_tasks.add(task)
-            task.add_done_callback(self._bg_tasks.discard)
-
     async def _write_props(
         self,
         dev: ManagedLanDevice,
@@ -236,5 +211,4 @@ class GreeTransport(BaseLanPlatformTransport):
         if not opts:
             return {}
         await client.send_command(opts, vals, sub_mac=target_mac if is_sub else None)
-        self._schedule_post_write_confirm(dev)
         return {}

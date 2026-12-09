@@ -316,6 +316,8 @@ def encode_cc_set(
 class _MideaBaseConverter:
     """Shared UniHome Converter adapter for Midea 0xAC and 0xCC payloads."""
 
+    __slots__ = ()
+
     name = "midea"
     device_type: int = P.DeviceType.AIR_CONDITIONER
 
@@ -387,12 +389,16 @@ class _MideaBaseConverter:
 class MideaAcConverter(_MideaBaseConverter):
     """Converter for Midea 0xAC residential split/cabinet air conditioners."""
 
+    __slots__ = ()
+
     name = "midea_ac"
     device_type = P.DeviceType.AIR_CONDITIONER
 
 
 class MideaCcConverter(_MideaBaseConverter):
     """Converter for Midea 0xCC commercial central / VRF wired panels."""
+
+    __slots__ = ()
 
     name = "midea_cc"
     device_type = P.DeviceType.COMMERCIAL_AC

@@ -1,7 +1,7 @@
 // AI control view: command preview, execution, confirmations, audit undo, rules, steward, and device permissions.
 // Talks to ws/ai.py commands via the panel WS map.
 import { AI_STR, ensureAiLang, resolveAiLangCode } from "./ai-i18n.js";
-import { busyCall, esc as _esc, fmtTs, isZhLang, lazyDraft, loadingMarkup, opt, pickLocale, swRow } from "./view-utils.js";
+import { busyCall, copyText, esc as _esc, fmtTs, isZhLang, lazyDraft, loadingMarkup, opt, pickLocale, swRow } from "./view-utils.js";
 
 export const RISKS = ["lock", "opener", "valve", "heater", "cooking", "alarm", "camera"];
 const OPS = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤" };
@@ -13,20 +13,15 @@ const SPEECH_DRAFT_KEYS = [
 // Page-scoped styles using theme variables.
 const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}"
   + ".ai-page .card,.ai-page .banner,.ai-page .row,.ai-page .form,.ai-page .field{min-inline-size:0;max-inline-size:100%}"
-  + ".ai-page .card,.ai-page .btn,.ai-page .pill{box-shadow:none}"
-  + ".ai-page .card{background:var(--uh-s1);border:1px solid var(--uh-div)}"
   + ".ai-page .card>p.muted{margin-top:0}"
-  + ".ai-page .card:hover,.ai-page .btn:hover:not(:disabled){box-shadow:none;transform:none}"
   + ".ai-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}"
-  + ".ai-page .pill{border:1px solid var(--uh-div)}"
-  + ".ai-page .pill.ok .dot{box-shadow:none}"
   + ".ai-page .banner{border:1px solid var(--uh-div)}"
   + ".ai-page .banner.warn{border-color:color-mix(in oklab,var(--uh-warn) 28%,var(--uh-div))}"
   + ".ai-page .banner.err{border-color:color-mix(in oklab,var(--uh-err) 28%,var(--uh-div))}"
   + ".ai-page textarea{width:100%;box-sizing:border-box;resize:vertical}.ai-page h3{font-size:13.5px;font-weight:600;margin:14px 0 6px}"
   + ".ai-dev.risky{border-inline-start:3px solid var(--uh-warn);padding-inline-start:10px;background:color-mix(in oklab,var(--uh-warn) 5%,transparent)}"
   + ".ai-room+.ai-room{margin-top:10px;padding-top:6px;border-top:1px dashed var(--uh-div)}"
-  + ".ai-rule{margin-top:12px;box-shadow:none;background:color-mix(in oklab,var(--uh-s2) 38%,var(--uh-s1));border:1px solid var(--uh-div)}"
+  + ".ai-rule{margin-top:12px;background:color-mix(in oklab,var(--uh-s2) 38%,var(--uh-s1));border:1px solid var(--uh-div)}"
   + ".ai-preview,.ai-result{padding:12px 14px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 42%,var(--uh-s1));border:1px solid var(--uh-div)}"
   + ".ai-audit{font-size:13px;font-variant-numeric:tabular-nums}"
   + ".ai-audit-list{max-height:360px;overflow-y:auto;overflow-anchor:none;contain:layout style}"
@@ -39,7 +34,7 @@ const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums;min-inline-size:0;max
   + "details.ai-details::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout}"
   + "details.ai-details:not([open])::details-content{block-size:0}"
   + "@media(prefers-reduced-motion:no-preference){details.ai-details::details-content{transition:block-size,content-visibility,display;transition-duration:.25s;transition-timing-function:ease-in-out;transition-behavior:allow-discrete}}"
-  + "@media(max-width:640px){.ai-page .card>h2{flex-wrap:wrap;row-gap:6px}.ai-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.ai-page .btn,.ai-page .pill{white-space:nowrap}.ai-page .row{flex-wrap:wrap;gap:8px}.ai-page .row .acts{width:100%;flex-wrap:wrap}}";
+  + "@media(max-width:640px){.ai-page .card>h2{flex-wrap:wrap;row-gap:6px}.ai-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.ai-page .btn{white-space:nowrap}.ai-page .row{gap:8px}}";
 
 const SRC_ZH = {
   panel: "面板指令",
@@ -636,10 +631,7 @@ async function voiceAction({ fn, el, ds, panel, WS, d }) {
     case "p_copy_json": case "p_copy_yaml": {
       const rec = ai.recipes || {};
       const txt = fn === "p_copy_json" ? ((rec.homepod_personal_request && rec.homepod_personal_request.json) || "") : (rec.homekit_local_yaml || "");
-      if (txt && typeof navigator !== "undefined" && navigator.clipboard) {
-        await navigator.clipboard.writeText(txt);
-        panel._toast(aiStrings(panel._effLang()).p_copied);
-      }
+      if (txt) await copyText(txt, panel, aiStrings(panel._effLang()).p_copied);
       return undefined;
     }
     case "p_test_hp": {

@@ -131,6 +131,8 @@ def _float_if_present(val: Any) -> float | None:
 class ShellyConverter:
     """Pure converter mapping Shelly Gen1/Gen2/Gen3 payloads <-> UniHome PropValue."""
 
+    __slots__ = ()
+
     name = "shelly"
 
     def decode(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable, Mapping
 import contextlib
 from dataclasses import dataclass
@@ -13,11 +12,18 @@ import socket
 import struct
 from typing import Any
 
-from unihome.platforms._lan_common import ipv4_broadcast_addrs, norm_mac_colon, norm_mac_compact
+from unihome.platforms._lan_common import (
+    MDNS_ADDR as MDNS_ADDR,
+    MDNS_PORT as MDNS_PORT,
+    build_mdns_ptr_query,
+    decode_dns_name,
+    encode_dns_name,
+    mdns_browse_ptr,
+    norm_mac_colon,
+    norm_mac_compact,
+)
 
 DEFAULT_PORT = 80
-MDNS_ADDR = "224.0.0.251"
-MDNS_PORT = 5353
 SERVICE_TYPE = "_shelly._tcp.local."
 
 _LIGHT_HINTS = ("bulb", "dimmer", "rgbw", "duo", "vintage", "light", "shblb", "shdm", "shcb", "shvin")
@@ -194,46 +200,12 @@ def build_digest_auth_header(
 # ------------------------------------------------------------------ mDNS DNS-SD discovery
 
 
-def _encode_dns_name(name: str) -> bytes:
-    parts = [p.encode("utf-8") for p in name.strip(".").split(".") if p]
-    return b"".join(bytes([len(p)]) + p for p in parts) + b"\x00"
+_encode_dns_name = encode_dns_name
+_decode_dns_name = decode_dns_name
 
 
 def _build_mdns_ptr_query(service_type: str = SERVICE_TYPE) -> bytes:
-    return (
-        struct.pack("!HHHHHH", 0, 0, 1, 0, 0, 0)
-        + _encode_dns_name(service_type)
-        + struct.pack("!HH", 12, 1)
-    )
-
-
-def _decode_dns_name(pkt: bytes, offset: int) -> tuple[str, int]:
-    labels: list[str] = []
-    orig_next = -1
-    cur = offset
-    seen_jumps = 0
-    while cur < len(pkt):
-        ln = pkt[cur]
-        if ln == 0:
-            cur += 1
-            break
-        if (ln & 0xC0) == 0xC0:
-            if cur + 1 >= len(pkt):
-                raise ValueError("truncated DNS pointer")
-            ptr = ((ln & 0x3F) << 8) | pkt[cur + 1]
-            if orig_next < 0:
-                orig_next = cur + 2
-            seen_jumps += 1
-            if seen_jumps > 20 or ptr >= len(pkt):
-                raise ValueError("DNS pointer loop")
-            cur = ptr
-            continue
-        cur += 1
-        if cur + ln > len(pkt):
-            raise ValueError("truncated DNS label")
-        labels.append(pkt[cur : cur + ln].decode("utf-8", errors="replace"))
-        cur += ln
-    return ".".join(labels) + ("." if labels else ""), (orig_next if orig_next >= 0 else cur)
+    return build_mdns_ptr_query(service_type)
 
 
 def parse_mdns_shelly_packet(
@@ -366,32 +338,11 @@ async def async_discover_shelly(
     create_datagram_endpoint: Callable[..., Any] | None = None,
 ) -> list[ShellyDiscoveryInfo]:
     """Browse-only UDP mDNS query for ``_shelly._tcp.local.``."""
-    found: dict[str, ShellyDiscoveryInfo] = {}
-    loop = asyncio.get_running_loop()
-    endpoint_factory = create_datagram_endpoint or loop.create_datagram_endpoint
-
-    class _MdnsProto(asyncio.DatagramProtocol):
-        def datagram_received(self, data: bytes, addr: tuple[Any, ...]) -> None:
-            sender = str(addr[0]) if addr else ""
-            for rec in parse_mdns_shelly_packet(data, sender_ip=sender):
-                key = rec.device_id or rec.mac or rec.host
-                found[key] = rec
-
-    transport = None
-    try:
-        transport, _ = await endpoint_factory(
-            _MdnsProto,
-            local_addr=("0.0.0.0", 0),
-            allow_broadcast=True,
-        )
-        pkt = _build_mdns_ptr_query(SERVICE_TYPE)
-        for tgt in (MDNS_ADDR, *ipv4_broadcast_addrs()):
-            with contextlib.suppress(OSError):
-                transport.sendto(pkt, (tgt, MDNS_PORT))
-        await asyncio.sleep(max(0.05, float(timeout)))
-    except OSError:
-        return []
-    finally:
-        if transport is not None:
-            transport.close()
-    return sorted(found.values(), key=lambda x: (x.host, x.device_id))
+    return await mdns_browse_ptr(
+        SERVICE_TYPE,
+        timeout,
+        parse_packet=lambda data, sender: parse_mdns_shelly_packet(data, sender_ip=sender),
+        key_fn=lambda rec: rec.device_id or rec.mac or rec.host,
+        sort_key=lambda x: (x.host, x.device_id),
+        create_datagram_endpoint=create_datagram_endpoint,
+    )

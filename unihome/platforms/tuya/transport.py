@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
-import contextlib
 import time
 from typing import Any
 
@@ -181,10 +180,3 @@ class TuyaTransport(BaseLanPlatformTransport):
                 "frames_rx": client.frames_rx if client else 0,
             })
         return {"devices": devs}
-
-
-async def poll_tuya_once(client: TuyaLanClient) -> dict[str, Any]:
-    """Helper to query a connected client cleanly without raising on transient empty payload."""
-    with contextlib.suppress(TimeoutError, ConnectionError, OSError):
-        return await client.dp_query()
-    return {}

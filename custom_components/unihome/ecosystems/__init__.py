@@ -8,43 +8,128 @@ import json
 import ssl
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from unihome.net.engine import safe_close_writer, tcp_probe as _engine_tcp_probe
-from unihome.platforms.esphome import (
-    EspHomeManager,
-    EspHomeNodeSpec,
-    is_fake_ip,
-    merge_esphome_specs,
-    scan_yaml_dir,
-)
-from unihome.platforms.esphome.updater import get_esphome_versions
+if TYPE_CHECKING:
+    from unihome.platforms.esphome import EspHomeManager, EspHomeNodeSpec, scan_yaml_dir
+    from unihome.platforms.esphome.updater import get_esphome_versions
 
-from .. import _util
-from .aqara import hub_rows, known_hubs
-from .lan_brands import (
-    async_discover_aqara_whois,
-    async_handle_lan_brands_action,
-    async_scan_lan_brands,
-    build_lan_brands_summary,
-    redact_lan_brand_options,
-)
-from .collect import (
-    _collect_ha_ecosystem_data, _dev_mac, _dev_record, _deviceless_cam_record,
-    _entity_entry_to_summary, _entity_summary, _is_z2m_device, _iter_pairs,
-)
-from .config import (
-    _CAMERA_BRANDS, _clean_host, _clean_url, _DOMAIN_LABELS, _HOSTNAME_RE, _MAX_PROTO_DEVICES,
-    _PROBE_TIMEOUT_S, _tri_name, _tri_value, _ZIGBEE_BACKENDS, apply_aqara_update,
-    ECOSYSTEM_DOMAINS, is_protocol_enabled, normalize_ecosystems_config, PROTOCOL_DEFAULTS,
-    PROTOCOL_ENTRY_DOMAINS, PROTOCOL_IDS, split_host_list, validate_protocol_config,
-)
-from .payload import (
-    _match_spec_id, build_ecosystems_payload, is_esphome_enabled, redact_haier_devices,
-    sync_esphome_specs,
-)
-from ..core.redact import MASK
+    from .. import _util
+    from .aqara import known_hubs
+    from .collect import _collect_ha_ecosystem_data
+    from .config import (
+        PROTOCOL_IDS,
+        _clean_host,
+        is_protocol_enabled,
+        normalize_ecosystems_config,
+        split_host_list,
+    )
+    from .lan_brands import async_discover_aqara_whois
+    from .payload import build_ecosystems_payload, is_esphome_enabled, sync_esphome_specs
+
+_DEFAULT_PROBE_TIMEOUT_S = 2.5
+
+_LAZY_MODS: dict[str, tuple[str, ...]] = {
+    "..core.redact": ("MASK",),
+    ".._util": ("_util",),
+    "unihome.platforms.esphome": (
+        "EspHomeManager",
+        "EspHomeNodeSpec",
+        "is_fake_ip",
+        "merge_esphome_specs",
+        "scan_yaml_dir",
+    ),
+    "unihome.platforms.esphome.updater": ("get_esphome_versions",),
+    ".aqara": ("hub_rows", "known_hubs"),
+    ".lan_brands": (
+        "async_discover_aqara_whois",
+        "async_handle_lan_brands_action",
+        "async_scan_lan_brands",
+        "build_lan_brands_summary",
+        "redact_lan_brand_options",
+    ),
+    ".collect": (
+        "_collect_ha_ecosystem_data",
+        "_dev_mac",
+        "_dev_record",
+        "_deviceless_cam_record",
+        "_entity_entry_to_summary",
+        "_entity_summary",
+        "_is_z2m_device",
+        "_iter_pairs",
+    ),
+    ".config": (
+        "_CAMERA_BRANDS",
+        "_clean_host",
+        "_clean_url",
+        "_DOMAIN_LABELS",
+        "_HOSTNAME_RE",
+        "_MAX_PROTO_DEVICES",
+        "_PROBE_TIMEOUT_S",
+        "_tri_name",
+        "_tri_value",
+        "_ZIGBEE_BACKENDS",
+        "apply_aqara_update",
+        "ECOSYSTEM_DOMAINS",
+        "is_protocol_enabled",
+        "normalize_ecosystems_config",
+        "PROTOCOL_DEFAULTS",
+        "PROTOCOL_ENTRY_DOMAINS",
+        "PROTOCOL_IDS",
+        "split_host_list",
+        "validate_protocol_config",
+    ),
+    ".payload": (
+        "_match_spec_id",
+        "build_ecosystems_payload",
+        "is_esphome_enabled",
+        "redact_haier_devices",
+        "sync_esphome_specs",
+    ),
+}
+_LAZY_EXPORT_TO_MOD: dict[str, str] = {
+    sym: mod for mod, syms in _LAZY_MODS.items() for sym in syms
+}
+
+
+def __getattr__(name: str) -> Any:
+    mod_key = _LAZY_EXPORT_TO_MOD.get(name)
+    if mod_key is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if mod_key == "..core.redact":
+        from ..core import redact as mod_obj
+    elif mod_key == ".._util":
+        from .. import _util as val
+
+        globals()["_util"] = val
+        return val
+    elif mod_key == "unihome.platforms.esphome":
+        from unihome.platforms import esphome as mod_obj
+    elif mod_key == "unihome.platforms.esphome.updater":
+        from unihome.platforms.esphome import updater as mod_obj
+    elif mod_key == ".aqara":
+        from . import aqara as mod_obj
+    elif mod_key == ".lan_brands":
+        from . import lan_brands as mod_obj
+    elif mod_key == ".collect":
+        from . import collect as mod_obj
+    elif mod_key == ".config":
+        from . import config as mod_obj
+    elif mod_key == ".payload":
+        from . import payload as mod_obj
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    val = getattr(mod_obj, name)
+    globals()[name] = val
+    return val
+
+
+def _ensure(*names: str) -> None:
+    g = globals()
+    for name in names:
+        if name not in g:
+            __getattr__(name)
 
 # Re-export helpers from config, collect, and payload.
 __all__ = [
@@ -106,7 +191,10 @@ def _elapsed_ms(t0: float) -> float:
     return round((time.monotonic() - t0) * 1000.0, 1)
 
 
-async def _tcp_probe(host: str, port: int, timeout: float = _PROBE_TIMEOUT_S) -> tuple[bool, float, str]:
+async def _tcp_probe(host: str, port: int, timeout: float = _DEFAULT_PROBE_TIMEOUT_S) -> tuple[bool, float, str]:
+    from unihome.net.engine import tcp_probe as _engine_tcp_probe
+
+    _ensure("_clean_host")
     _clean_host(host, "probe host")
     t0 = time.monotonic()
     try:
@@ -127,7 +215,10 @@ async def _default_ssl_context() -> ssl.SSLContext:
         return await asyncio.to_thread(ssl.create_default_context)
 
 
-async def _http_get_probe(url: str, path_suffix: str = "", timeout: float = _PROBE_TIMEOUT_S) -> dict[str, Any]:
+async def _http_get_probe(url: str, path_suffix: str = "", timeout: float = _DEFAULT_PROBE_TIMEOUT_S) -> dict[str, Any]:
+    from unihome.net.engine import safe_close_writer
+
+    _ensure("_clean_host")
     parsed = urlsplit(url.strip())
     scheme = parsed.scheme.lower()
     host = _clean_host(parsed.hostname, "probe url host")
@@ -243,6 +334,16 @@ async def async_probe_protocol(
     options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run an explicit, single-shot on-demand probe for *protocol* (no background tasks)."""
+    _ensure(
+        "PROTOCOL_IDS",
+        "normalize_ecosystems_config",
+        "is_protocol_enabled",
+        "_collect_ha_ecosystem_data",
+        "_clean_host",
+        "split_host_list",
+        "known_hubs",
+        "async_discover_aqara_whois",
+    )
     if protocol not in PROTOCOL_IDS:
         raise ValueError(f"unsupported protocol {protocol!r}")
     eco_cfg = normalize_ecosystems_config(options)
@@ -341,6 +442,7 @@ async def async_probe_protocol(
 async def _scan_yaml_offload(hass: Any, yaml_dir: str) -> list[EspHomeNodeSpec]:
     if not yaml_dir:
         return []
+    _ensure("_util", "scan_yaml_dir")
     return await _util.run_blocking(hass, scan_yaml_dir, yaml_dir)
 
 
@@ -352,6 +454,7 @@ async def async_sync_esphome_specs(
     options: dict[str, Any] | None = None,
 ) -> list[EspHomeNodeSpec]:
     """Non-blocking wrapper that scans YAML files in executor before reading HA registries."""
+    _ensure("sync_esphome_specs")
     yaml_specs = await _scan_yaml_offload(hass, yaml_dir)
     return sync_esphome_specs(hass, manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
 
@@ -447,6 +550,7 @@ async def async_build_ecosystems_payload(
     runtime: Any = None,
 ) -> dict[str, Any]:
     """Non-blocking wrapper that scans YAML files off the event loop."""
+    _ensure("is_esphome_enabled", "build_ecosystems_payload", "get_esphome_versions")
     haier_account: dict[str, Any] = {"logged_in": False}
     matter_bridge: dict[str, Any] = {"enabled": False}
     if hass is not None:

@@ -416,6 +416,8 @@ _COVER_BINDINGS: tuple[_DpBinding, ...] = (
 class _BaseTuyaConverter:
     """Base converter translating Tuya DPs to/from MIoT-shaped properties."""
 
+    __slots__ = ()
+
     name: str = ""
     model: str = ""
     bindings: tuple[_DpBinding, ...] = ()
@@ -524,6 +526,8 @@ class _BaseTuyaConverter:
 class TuyaSwitchConverter(_BaseTuyaConverter):
     """Converter for ``tuya.switch.lan`` (1-4 switch channels + energy telemetry)."""
 
+    __slots__ = ()
+
     name = "tuya_switch"
     model = MODEL_SWITCH
     bindings = _SWITCH_BINDINGS
@@ -569,6 +573,8 @@ class TuyaSwitchConverter(_BaseTuyaConverter):
 
 class TuyaClimateConverter(_BaseTuyaConverter):
     """Converter for ``tuya.climate.lan`` (thermostat / air-conditioner)."""
+
+    __slots__ = ()
 
     name = "tuya_climate"
     model = MODEL_CLIMATE
@@ -630,6 +636,8 @@ class TuyaClimateConverter(_BaseTuyaConverter):
 
 class TuyaCoverConverter(_BaseTuyaConverter):
     """Converter for ``tuya.cover.lan`` (curtain / blind motor)."""
+
+    __slots__ = ()
 
     name = "tuya_cover"
     model = MODEL_COVER

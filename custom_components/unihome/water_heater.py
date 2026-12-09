@@ -16,6 +16,8 @@ DEFAULT_MODE = "on"
 
 
 class UniHomeWaterHeater(UniHomeEntity, WaterHeaterEntity):
+    __slots__ = ("_attr_supported_features",)
+
     async_turn_on = const_role_method("on", True)
     async_turn_off = const_role_method("on", False)
 

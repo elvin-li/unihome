@@ -340,17 +340,17 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
         "unihome.ble",
         "unihome.platforms",
         "unihome.core.customizes.converters",
-        "unihome.core.customizes.miio2miot",
         "unihome.core.customizes.spec_patch",
         "unihome.core.customizes.store",
         "unihome.transports.xiaomihub",
-        "unihome.transports.gateway_root",
         "unihome.transports.central_mips",
         "unihome.transports.miio_lan",
         "unihome.transports.cloud",
     ]
     if options is None:
         core_mods.extend((
+            "unihome.core.customizes.miio2miot",
+            "unihome.transports.gateway_root",
             "unihome.platforms.aqara",
             "unihome.platforms.esphome",
             "unihome.platforms.haier",
@@ -360,10 +360,19 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
             "unihome.transports.esphome_mesh",
         ))
         load_esphome_api = True
+        gw_on = True
+        miio_on = True
     else:
         esp = options.get("esphome")
         esp_on = isinstance(esp, Mapping) and bool(esp.get("enabled", True))
         tr = options.get("transports") if isinstance(options.get("transports"), Mapping) else {}
+        gw_tr = tr.get("gateway_root") if isinstance(tr, Mapping) else None
+        gw_exp = gw_tr.get("enabled") if isinstance(gw_tr, Mapping) else None
+        has_gw = any(isinstance(g, Mapping) and g.get("host") for g in (options.get("gateways") or ()))
+        gw_on = (gw_exp is True) or (gw_exp is not False and has_gw)
+        miio_tr = tr.get("miio_lan") if isinstance(tr, Mapping) else None
+        miio_exp = miio_tr.get("enabled") if isinstance(miio_tr, Mapping) else None
+        miio_on = (miio_exp is True) or (miio_exp is not False and bool(options.get("miio_devices")))
         aq = options.get("aqara")
         aq_on = bool(options.get("aqara_hubs")) or (
             isinstance(aq, Mapping) and (aq.get("enabled") is True or bool(aq.get("hosts") or aq.get("lan_password")))
@@ -382,6 +391,10 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
             (isinstance(esp, Mapping) and bool(esp.get("proxies")))
             or (isinstance(mesh_tr, Mapping) and mesh_tr.get("enabled") is True)
         )
+        if miio_on:
+            core_mods.append("unihome.core.customizes.miio2miot")
+        if gw_on:
+            core_mods.append("unihome.transports.gateway_root")
         if aq_on:
             core_mods.append("unihome.platforms.aqara")
         if esp_on:
@@ -409,21 +422,23 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
         load_customizes()
     except Exception:
         pass
-    try:
-        from unihome.core.customizes.miio2miot import for_model
-        for_model("_preload_")
-    except Exception:
-        pass
+    if miio_on:
+        try:
+            from unihome.core.customizes.miio2miot import for_model
+            for_model("_preload_")
+        except Exception:
+            pass
     try:
         from unihome.core.customizes.product_names import load_product_names
         load_product_names()
     except Exception:
         pass
-    try:
-        from unihome.transports.gateway_root.converters.catalog import load as load_xg3_catalog
-        load_xg3_catalog()
-    except Exception:
-        pass
+    if gw_on:
+        try:
+            from unihome.transports.gateway_root.converters.catalog import load as load_xg3_catalog
+            load_xg3_catalog()
+        except Exception:
+            pass
     try:
         from ..runtime import integration_version
         integration_version()

@@ -610,7 +610,9 @@ class TransportRouter:
         k = (sn, did)
         s = self._path_stats.get(k)
         if s is None:
-            s = self._path_stats[k] = PathStats(window=self.config.latency_window)
+            s = self._path_stats[k] = PathStats(
+                window=self.config.latency_window, fast_window=0, outcomes_window=0, track_ewma=False
+            )
             self._stats_create_gen += 1
             if "@" in sn:
                 self._multi_channels.setdefault(sn.partition("@")[0], set()).add(sn)
@@ -622,7 +624,9 @@ class TransportRouter:
             n = self.stats_name(n)
         s = self._name_stats.get(n)
         if s is None:
-            s = self._name_stats[n] = PathStats(window=self.config.latency_window)
+            s = self._name_stats[n] = PathStats(
+                window=self.config.latency_window, fast_window=0, outcomes_window=0, track_ewma=False
+            )
             self._stats_create_gen += 1
             self._prune_path_stats()
         return s
@@ -631,7 +635,9 @@ class TransportRouter:
         k = (name, did, op)
         s = self._op_stats.get(k)
         if s is None:
-            s = self._op_stats[k] = PathStats(window=self.config.latency_window)
+            s = self._op_stats[k] = PathStats(
+                window=self.config.latency_window, fast_window=0, track_ewma=False
+            )
             self._stats_create_gen += 1
             self._touch_did(did)
         return s
@@ -640,7 +646,9 @@ class TransportRouter:
         k = (name, op)
         s = self._nop_stats.get(k)
         if s is None:
-            s = self._nop_stats[k] = PathStats(window=self.config.latency_window)
+            s = self._nop_stats[k] = PathStats(
+                window=self.config.latency_window, fast_window=0, outcomes_window=0, track_ewma=False
+            )
             self._stats_create_gen += 1
             self._prune_path_stats()
         return s
@@ -806,6 +814,7 @@ class TransportRouter:
             return (t0,), ((t0, st),), (sn0,)
 
         mask = 0
+        standby_mask = 0
         hit_count = 0
         hit_entry = None
         for entry in t_sorted:
@@ -813,6 +822,8 @@ class TransportRouter:
             try:
                 if t.can_reach(did):
                     mask |= bit
+                    if self._is_standby(t, did):
+                        standby_mask |= bit
                     hit_count += 1
                     hit_entry = entry
             except Exception:
@@ -825,6 +836,7 @@ class TransportRouter:
             sn0 = f"{tname0}@{ch0}" if ch0 is not None else tname0
             st0 = self._eff_state(self._breaker(t0, did, sn0), self._tbreaker(t0, sn0))
             return (t0,), ((t0, st0),), (sn0,)
+        cache_mask = mask | (standby_mask << 32)
 
         now: float | None = None
         can_cache = True
@@ -863,7 +875,7 @@ class TransportRouter:
                 entry.topo_gen == self._topo_gen
                 and entry.did_gen == did_gen
                 and entry.stats_gen == self._stats_create_gen
-                and entry.reach_mask == mask
+                and entry.reach_mask == cache_mask
                 and entry.cfg_sig == cfg_sig
             ):
                 if entry.valid_until != _INF:
@@ -929,13 +941,16 @@ class TransportRouter:
                     if valid:
                         return entry.cands, entry.order, entry.snames
 
-        return self._build_order_entry(did, op, mask, t_sorted, cfg_sig, did_gen, can_cache, now)
+        return self._build_order_entry(
+            did, op, mask, cache_mask, t_sorted, cfg_sig, did_gen, can_cache, now
+        )
 
     def _build_order_entry(
         self,
         did: str,
         op: str,
         mask: int,
+        cache_mask: int,
         t_sorted: tuple[tuple[int, Transport, str, bool, TransportKind], ...],
         cfg_sig: tuple[Any, ...],
         did_gen: int,
@@ -956,15 +971,23 @@ class TransportRouter:
             sname = f"{tname}@{ch}" if ch is not None else tname
             br = self._breaker(t, did, sname)
             tbr = self._tbreaker(t, sname)
-            st = self._eff_state(br, tbr)
+            br_st = br.state
+            tst = tbr.state if tbr is not None else BreakerState.CLOSED
+            if br_st is BreakerState.OPEN or tst is BreakerState.OPEN:
+                st = BreakerState.OPEN
+            elif br_st is BreakerState.HALF_OPEN or tst is BreakerState.HALF_OPEN:
+                st = BreakerState.HALF_OPEN
+            else:
+                st = br_st
             sts[tid] = st
             snames[tid] = sname
-            reach_meta.append((t, tname, cloud, kind, br, st, tbr, tbr.state if tbr is not None else BreakerState.CLOSED, ch, sname))
+            reach_meta.append((t, tname, cloud, kind, br, br_st, tbr, tst, ch, sname))
 
         pin = self._pins.get(did)
         pinned: list[Transport] = []
         local_pushy: list[Transport] = []
         local_usable: list[Transport] = []
+        local_standby: list[Transport] = []
         cloud_pushy: list[Transport] = []
         cloud_usable: list[Transport] = []
         demoted: list[Transport] = []
@@ -986,8 +1009,9 @@ class TransportRouter:
         push_exp_map: dict[int, bool | None] = {}
         lat_info_map: dict[int, tuple[float | None, PathStats | None, tuple[PathStats, ...]]] = {}
 
-        for t, tname, cloud, _kind, _br, st, _tbr, _tst, _ch, sname in reach_meta:
+        for t, tname, cloud, _kind, _br, _br_st, _tbr, _tst, _ch, sname in reach_meta:
             tid = id(t)
+            st = sts[tid]
             ops = self._op_stats.get((sname, did, op))
             op_ps_map[tid] = ops
             is_dem = False
@@ -1023,6 +1047,8 @@ class TransportRouter:
                 stalled.append(t)
             elif is_dem:
                 demoted.append(t)
+            elif not cloud and self._is_standby(t, did):
+                local_standby.append(t)
             elif is_pf:
                 if not cloud:
                     lt_info = self._latency_with_ps(t, did, op, sname)
@@ -1053,15 +1079,18 @@ class TransportRouter:
         out: list[Transport] = []
         if pinned:
             out.extend(pinned)
-        for grp in (local_pushy, local_usable, cloud_pushy, cloud_usable, demoted, stalled):
+        for grp in (local_pushy, local_usable, local_standby, cloud_pushy, cloud_usable, demoted, stalled):
             if len(grp) == 1:
                 out.append(grp[0])
             elif grp:
+                lat_vals: dict[int, float | None] = {}
                 for g in grp:
                     gid = id(g)
-                    if gid not in lat_info_map:
-                        lat_info_map[gid] = self._latency_with_ps(g, did, op, snames[gid])
-                self._append_by_latency(out, grp, did, op, sts, snames, None)
+                    info = lat_info_map.get(gid)
+                    if info is None:
+                        info = lat_info_map[gid] = self._latency_with_ps(g, did, op, snames[gid])
+                    lat_vals[gid] = info[0]
+                self._append_by_latency(out, grp, did, op, sts, snames, None, _lat_cache=lat_vals)
         if guarded:
             out.extend(guarded)
         if blocked:
@@ -1073,12 +1102,11 @@ class TransportRouter:
 
         if can_cache:
             comp_sets: list[list[Transport]] = []
-            local_all = [*local_pushy, *local_usable]
-            if len(local_all) >= 2:
-                comp_sets.append(local_all)
-            comp_sets.extend(
-                grp for grp in (cloud_pushy, cloud_usable, demoted, stalled) if len(grp) >= 2
-            )
+            if len(local_pushy) + len(local_usable) >= 2:
+                comp_sets.append([*local_pushy, *local_usable])
+            for grp in (local_standby, cloud_pushy, cloud_usable, demoted, stalled):
+                if len(grp) >= 2:
+                    comp_sets.append(grp)
             lat_matters = bool(comp_sets)
             compared_ids: set[int] = set()
             bounds: dict[int, tuple[float, float, bool]] = {}
@@ -1121,22 +1149,16 @@ class TransportRouter:
                                     lo = b2
                             elif b2 < hi:
                                 hi = b2
-                    prev_b = bounds.get(pid)
-                    if prev_b is None:
-                        bounds[pid] = (lo, hi, exact)
-                    elif prev_b[2] or exact:
-                        bounds[pid] = (pv, pv, True)
-                    else:
-                        bounds[pid] = (max(prev_b[0], lo), min(prev_b[1], hi), False)
+                    bounds[pid] = (lo, hi, exact)
 
             checks: list[_OrderCheck] = []
-            for t, _tname, _cloud, _kind, br, _st, tbr, tst, ch, _sname in reach_meta:
+            for t, _tname, _cloud, _kind, br, br_st, tbr, tst, ch, _sname in reach_meta:
                 tid = id(t)
                 ops = op_ps_map[tid]
-                linfo = lat_info_map.get(tid)
+                linfo = lat_info_map.get(tid) if lat_matters else None
                 lps = linfo[1] if linfo is not None else None
                 upper = linfo[2] if linfo is not None else ()
-                lo, hi, exact = bounds.get(tid, (-_INF, _INF, False))
+                lo, hi, exact = bounds.get(tid, (-_INF, _INF, False)) if lat_matters else (-_INF, _INF, False)
                 lps_used = lps if tid in bounds else None
                 if lps_used is not None and lps_used._sorted is not None:
                     l_samples = len(lps_used._sorted)
@@ -1148,7 +1170,7 @@ class TransportRouter:
                     _OrderCheck(
                         t=t,
                         br=br,
-                        st=br.state,
+                        st=br_st,
                         tbr=tbr,
                         tst=tst,
                         ch=ch,
@@ -1174,7 +1196,7 @@ class TransportRouter:
                 did_gen=did_gen,
                 stats_gen=self._stats_create_gen,
                 cfg_sig=cfg_sig,
-                reach_mask=mask,
+                reach_mask=cache_mask,
                 valid_until=valid_until,
                 cands=cands_t,
                 order=order_t,
@@ -1232,6 +1254,7 @@ class TransportRouter:
         pinned: list[Transport] = []
         local_pushy: list[Transport] = []
         local_usable: list[Transport] = []
+        local_standby: list[Transport] = []
         cloud_pushy: list[Transport] = []
         cloud_usable: list[Transport] = []
         demoted: list[Transport] = []
@@ -1261,6 +1284,9 @@ class TransportRouter:
             elif self._demoted(t, did, op, snames[tid]):
                 demoted.append(t)
                 why[tid].append("demoted_failures")
+            elif not cloud and self._is_standby(t, did):
+                local_standby.append(t)
+                why[tid].append("standby")
             elif is_read and st is BreakerState.CLOSED and self._push_fresh(t, did):
                 lt = self._latency(t, did, "p50", op, snames[tid]) if not cloud else None
                 faster_usable = (
@@ -1284,7 +1310,7 @@ class TransportRouter:
         out: list[Transport] = []
         if pinned:
             out.extend(pinned)
-        for grp in (local_pushy, local_usable, cloud_pushy, cloud_usable, demoted, stalled):
+        for grp in (local_pushy, local_usable, local_standby, cloud_pushy, cloud_usable, demoted, stalled):
             if len(grp) == 1:
                 out.append(grp[0])
             elif grp:
@@ -1342,14 +1368,19 @@ class TransportRouter:
 
     def _append_by_latency(self, out: list[Transport], group: list[Transport], did: str, op: str,
                            sts: dict[int, BreakerState], snames: dict[int, str] | None,
-                           why: dict[int, list[str]] | None) -> None:
+                           why: dict[int, list[str]] | None,
+                           *, _lat_cache: dict[int, float | None] | None = None) -> None:
         ratio = self.config.faster_ratio
         cloud_map = self._cloud
         if len(group) == 2:
             a, b = group[0], group[1]
             ida, idb = id(a), id(b)
-            la = self._latency(a, did, "p50", op, snames[ida] if snames is not None else None)
-            lb = self._latency(b, did, "p50", op, snames[idb] if snames is not None else None)
+            if _lat_cache is not None:
+                la = _lat_cache[ida]
+                lb = _lat_cache[idb]
+            else:
+                la = self._latency(a, did, "p50", op, snames[ida] if snames is not None else None)
+                lb = self._latency(b, did, "p50", op, snames[idb] if snames is not None else None)
             b_cloud = cloud_map.get(idb, is_cloud(b.kind))
             a_cloud = cloud_map.get(ida, is_cloud(a.kind))
             if (
@@ -1367,7 +1398,7 @@ class TransportRouter:
                 out.append(a)
                 out.append(b)
             return
-        lat = {
+        lat = _lat_cache if _lat_cache is not None else {
             id(t): self._latency(t, did, "p50", op, snames[id(t)] if snames is not None else None)
             for t in group
         }
@@ -1403,10 +1434,27 @@ class TransportRouter:
         self._append_by_latency(out, group, did, op, sts, None, why)
         return out
 
+    @staticmethod
+    def _is_standby(t: Transport, did: str) -> bool:
+        fn = getattr(t, "is_standby_for", None)
+        if callable(fn):
+            try:
+                return bool(fn(did))
+            except Exception:
+                return False
+        return False
+
     def _get_push(self, t: Transport, did: str, _name: str | None = None) -> tuple[float, int] | None:
         n = _name if _name is not None else self._names[id(t)]
         hit = self._push.get((n, did))
-        return hit if hit is not None else self._push.get((t.kind, did))
+        if hit is not None:
+            return hit
+        if self._is_standby(t, did):
+            return None
+        for ot in self._transports:
+            if ot is not t and ot.kind is t.kind and (self._names[id(ot)], did) in self._push:
+                return None
+        return self._push.get((t.kind, did))
 
     def _push_fresh(self, t: Transport, did: str) -> bool:
         c = self.config
@@ -1515,6 +1563,7 @@ class TransportRouter:
                         prim_prio = self._priority(primary)
                         higher_stale = any(
                             not is_cloud(t.kind)
+                            and not self._is_standby(t, did)
                             and self._priority(t) < prim_prio
                             and self._eff_state(self._breaker(t, did), self._tbreaker(t)) is not BreakerState.OPEN
                             and not self._demoted(t, did, "read")
@@ -1531,7 +1580,7 @@ class TransportRouter:
             sn_t = self.stats_name(t)
             br_t = self._breaker(t, did, sn_t)
             st_t = self._eff_state(br_t, self._tbreaker(t, sn_t))
-            if is_cloud(t.kind) or st_t is BreakerState.OPEN or self._demoted(t, did, "read"):
+            if is_cloud(t.kind) or st_t is BreakerState.OPEN or self._demoted(t, did, "read") or self._is_standby(t, did):
                 continue
             ps = self._op_stats.get((sn_t, did, "read"))
             if (
@@ -1561,7 +1610,9 @@ class TransportRouter:
         # a tail that never outlasts the hedge delay would never fire a hedge either
         return p99 > c.hedge_tail_ratio * p50 and p99 > self._hedge_delay(t, did) * 1000.0
 
-    def _may_hedge(self, t: Transport) -> bool:
+    def _may_hedge(self, t: Transport, did: str | None = None) -> bool:
+        if did is not None and self._is_standby(t, did):
+            return False
         return self.config.hedge_to_cloud or not is_cloud(t.kind)
 
     def _hedge_delay(self, t: Transport, did: str, op: str = "read") -> float:
@@ -1930,7 +1981,7 @@ class TransportRouter:
         def peek_hedge() -> Transport | None:
             for cand in remaining:
                 if (
-                    self._may_hedge(cand)
+                    self._may_hedge(cand, did)
                     and self._eff_state(self._breaker(cand, did), self._tbreaker(cand)) is not BreakerState.OPEN
                 ):
                     return cand
@@ -1941,7 +1992,7 @@ class TransportRouter:
             i = 0
             while i < len(remaining):
                 cand = remaining[i]
-                if not self._may_hedge(cand):
+                if not self._may_hedge(cand, did):
                     i += 1
                     continue
                 remaining.pop(i)
@@ -2782,22 +2833,42 @@ class TransportRouter:
     def _seen_push(self, kind: Any, did: Any, *, origin: Any = None) -> float | None:
         if (type(kind) is not TransportKind and not isinstance(kind, TransportKind)) or type(did) is not str:
             return None
-        if not self._is_push_source_for(kind, did):
-            return None                      # e.g. a miio poller publishing what it read
-        now = self._clock()
-        targets: list[Any] = [kind]
+        found_kind = False
+        found_reach = False
+        push_reach = False
+        push_any = False
         matched_names: list[str] = []
         fallback_names: list[str] = []
         for t in self._transports:
             if t.kind != kind:
                 continue
+            found_kind = True
+            reaches = self._reaches(t, did)
+            if reaches:
+                found_reach = True
+                push_for = self._is_push_for(t, did)
+                if push_for:
+                    push_reach = True
+            else:
+                push_for = False
+            is_p = push_for if reaches else self._is_push(t)
+            if is_p:
+                push_any = True
             if origin is not None:
                 if self._matches_origin(t, origin):
                     matched_names.append(self._names[id(t)])
-            elif self._reaches(t, did) and self._is_push_for(t, did):
+            elif reaches and push_for:
                 matched_names.append(self._names[id(t)])
-            elif self._is_push(t):
+            elif is_p:
                 fallback_names.append(self._names[id(t)])
+        if found_reach:
+            if not push_reach:
+                return None
+        elif found_kind and not push_any:
+            return None
+
+        now = self._clock()
+        targets: list[Any] = [kind]
         if matched_names:
             targets.extend(matched_names)
         elif fallback_names:
@@ -3071,7 +3142,7 @@ class TransportRouter:
                 to, to_src = self._timeout_src(t, did, op, has_next)
                 hedge = (self._hedge_delay(t, did, op)
                          if op == "read" and c.hedge_reads and has_next
-                         and self._may_hedge(order[rank + 1][0]) and self._has_tail(t, did)
+                         and self._may_hedge(order[rank + 1][0], did) and self._has_tail(t, did)
                          else None)
                 fr = self._fail_rate(t, did, op)
                 ps = self._op_stats.get((self.stats_name(t), did, op))

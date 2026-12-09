@@ -177,6 +177,8 @@ def event_attributes(ev: Any, spec: Any = None) -> dict[str, Any]:
 
 
 class UniHomeEvent(UniHomeEntity, EventEntity):
+    __slots__ = ("_attr_event_types",)
+
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         self._attr_event_types = event_types(desc)

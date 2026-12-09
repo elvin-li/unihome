@@ -8,6 +8,8 @@ from .entity import UniHomeEntity
 
 
 class UniHomeButton(UniHomeEntity, ButtonEntity):
+    __slots__ = ()
+
     async def async_press(self) -> None:
         raw = self.desc_opts.get("params")
         params = tuple(raw) if isinstance(raw, (list, tuple)) else (() if raw is None else (raw,))

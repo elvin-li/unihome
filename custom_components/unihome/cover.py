@@ -47,14 +47,20 @@ def _find_motor_cmd(vlist: list[tuple[Any, str]], texts: list[str]) -> Any | Non
 
 
 class UniHomeCover(UniHomeEntity, CoverEntity):
-    _range: tuple[float, float] = (0.0, 100.0)
-    _cur_range: tuple[float, float] = (0.0, 100.0)
-    _tilt_range: tuple[float, float] = (0.0, 100.0)
-    _cur_tilt_range: tuple[float, float] = (0.0, 100.0)
-    _motor_reverse: bool = False
-    _pos_reverse: bool = False
-    _target2current: bool = False
-    _deviated: int = 0
+    __slots__ = (
+        "_attr_device_class",
+        "_attr_supported_features",
+        "_cur_range",
+        "_cur_tilt_range",
+        "_deviated",
+        "_motor",
+        "_motor_reverse",
+        "_pos_map",
+        "_pos_reverse",
+        "_range",
+        "_target2current",
+        "_tilt_range",
+    )
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)

@@ -30,7 +30,6 @@ from unihome.net.engine import cancel_task, configure_tcp_socket, finish_cleanup
 from . import protocol as P
 
 READ_CHUNK = 1024
-_BUF_SHRINK_THRESHOLD = 256
 UDP_BUS_POLL_EVERY = 30
 
 

@@ -1,8 +1,36 @@
 """Client transport for our local xiaomihub (MQTT push/control, read-only HTTP extras)."""
-from .config import XhubConfig
-from .transport import XiaomiHubTransport
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .config import XhubConfig
+    from .transport import XiaomiHubTransport
 
 __all__ = ["XhubConfig", "XiaomiHubTransport", "create_transport"]
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "XhubConfig": (".config", "XhubConfig"),
+    "XiaomiHubTransport": (".transport", "XiaomiHubTransport"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    if mod_name == ".config":
+        from . import config as mod
+    else:
+        from . import transport as mod
+    val = getattr(mod, attr_name)
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
 
 
 def create_transport(kind, bus, options=None, providers=None):
@@ -15,6 +43,7 @@ def create_transport(kind, bus, options=None, providers=None):
     from unihome.core.types import TransportKind
     from unihome.transports._common import is_loopback_host, is_strict_int
 
+    from .config import XhubConfig
     from .link import LinkConfig, LinkedXiaomiHubTransport
 
     if TransportKind(kind) is not TransportKind.XIAOMIHUB:

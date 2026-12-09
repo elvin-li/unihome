@@ -469,6 +469,14 @@ def _dedup_service_records(records: Iterable[ServiceRecord]) -> list[ServiceReco
 
 def _format_map_from_spec(spec: Any) -> dict[tuple[int, int], str]:
     formats: dict[tuple[int, int], str] = {}
+    iter_props = getattr(spec, "iter_properties", None)
+    if callable(iter_props):
+        for siid, prop in iter_props():
+            piid = getattr(prop, "iid", None)
+            fmt = getattr(prop, "format", None)
+            if piid is not None and fmt:
+                formats[(int(siid), int(piid))] = str(fmt)
+        return formats
     for svc in getattr(spec, "services", None) or ():
         siid = getattr(svc, "iid", None)
         if siid is None:
@@ -899,6 +907,7 @@ class Stack:
                 added.append(t.kind)
             if self.ble is not None and hasattr(self.ble, "forget_cache"):
                 self.ble.forget_cache()
+        _link_gateway_peers(self.transports)
         return added
 
     # -- introspection ----------------------------------------------------
@@ -983,6 +992,15 @@ def _ble_source_default(adapter: Any) -> Any:
     return mod.BleakSource(adapter) if mod.has_bleak() else None
 
 
+def _link_gateway_peers(transports: Iterable[Any]) -> None:
+    """Wire sibling ``gateway_root`` transports so dual gateways share BLE Mesh standby state."""
+    gws = [t for t in transports if getattr(t, "kind", None) is TransportKind.GATEWAY_ROOT]
+    for gw in gws:
+        fn = getattr(gw, "set_peers", None)
+        if callable(fn):
+            fn(gws)
+
+
 async def _build_platforms_async(stack: Stack) -> list[Any]:
     popts = stack.options.get("platforms") or {}
     if not popts:
@@ -1022,6 +1040,7 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
 
     stack.transports = await stack._build_all(only_new=False)
     stack.transports.extend(await _build_platforms_async(stack))
+    _link_gateway_peers(stack.transports)
     priorities = {k: s.priority for k, s in stack.status.items()}
 
     try:

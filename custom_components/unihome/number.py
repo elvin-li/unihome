@@ -16,9 +16,16 @@ NumberDeviceClass = getattr(ha_number, "NumberDeviceClass", None)
 
 
 class UniHomeNumber(UniHomeEntity, NumberEntity):
+    __slots__ = (
+        "_attr_native_max_value",
+        "_attr_native_min_value",
+        "_attr_native_step",
+        "_attr_native_unit_of_measurement",
+        "_int",
+        "_ratio",
+    )
+
     _attr_mode = NumberMode.AUTO
-    _int: bool = False
-    _ratio: float | None = None
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)

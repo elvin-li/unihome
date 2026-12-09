@@ -34,14 +34,20 @@ def _motion_timeout_for(info: Any, dc: str | None) -> float | None:
 
 
 class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
-    _restored: bool | None = None
-    _motion_timeout: float | None = None
-    _clear_handle: asyncio.TimerHandle | None = None
-    _invert: bool = False
-    _motion_active: bool | None = None
+    __slots__ = (
+        "_attr_device_class",
+        "_clear_handle",
+        "_invert",
+        "_motion_active",
+        "_motion_timeout",
+        "_restored",
+    )
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
+        self._restored: bool | None = None
+        self._clear_handle: asyncio.TimerHandle | None = None
+        self._motion_active: bool | None = None
         dc = desc.device_class
         self._attr_device_class = coerce_device_class(BinarySensorDeviceClass, dc)
         # MIoT contact-state is true while the contact is closed; HA "door" is on = open.
@@ -50,12 +56,13 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
         self._motion_timeout = _motion_timeout_for(info, dc)
 
     def _cancel_motion_timer(self) -> None:
-        if self._clear_handle is not None:
-            self._clear_handle.cancel()
+        ch = getattr(self, "_clear_handle", None)
+        if ch is not None:
+            ch.cancel()
             self._clear_handle = None
 
     def _arm_motion_timer(self) -> None:
-        timeout = self._motion_timeout
+        timeout = getattr(self, "_motion_timeout", None)
         if not timeout or timeout <= 0:
             return
         self._cancel_motion_timer()
@@ -67,19 +74,19 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 
     def _expire_motion(self) -> None:
         self._clear_handle = None
-        if self._motion_active is False:
+        if getattr(self, "_motion_active", None) is False:
             return
         self._motion_active = False
         self._last_snap = self._state_snapshot()
         self.async_write_ha_state()
 
     def _handle_event(self, ev: Any) -> bool:
-        if not self._motion_timeout:
+        if not getattr(self, "_motion_timeout", None):
             return False
         if getattr(ev, "did", None) != self.did:
             return False
         if getattr(ev, "siid", None) == 2 and getattr(ev, "eiid", None) == 1:
-            was_active = self._motion_active is True
+            was_active = getattr(self, "_motion_active", None) is True
             self._motion_active = True
             self._arm_motion_timer()
             if not was_active:
@@ -90,13 +97,13 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 
     @callback
     def _on_push(self, kind: str, payload: Any = None) -> None:
-        if self._motion_timeout and kind == "prop" and payload is not None:
+        if getattr(self, "_motion_timeout", None) and kind == "prop" and payload is not None:
             ref = role_ref(self.desc, "value")
             if payload == ref:
                 v = self.pv()
                 if v is not None:
                     active = (not bool(v)) if self._invert else bool(v)
-                    prev = self._motion_active
+                    prev = getattr(self, "_motion_active", None)
                     self._motion_active = active
                     if active:
                         self._arm_motion_timer()
@@ -105,6 +112,8 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
                     if prev is not active:
                         self._last_snap = self._state_snapshot()
                         self.async_write_ha_state()
+                        return
+                    if self._last_snap is not None and self.available == self._last_snap[0]:
                         return
         super()._on_push(kind, payload)
 
@@ -115,9 +124,10 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         val = await self.async_restore_last_value()
-        if val is not None and not (self._motion_timeout and val == STATE_ON):
+        mt = getattr(self, "_motion_timeout", None)
+        if val is not None and not (mt and val == STATE_ON):
             self._restored = val == STATE_ON
-        if self._motion_timeout:
+        if mt:
             if not callable(getattr(self.rt, "_on_event", None)):
                 from unihome.core.bus import EVENT
 
@@ -132,8 +142,9 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
-        if self._motion_active is not None:
-            return self._motion_active
+        ma = getattr(self, "_motion_active", None)
+        if ma is not None:
+            return ma
         v = self.pv()
         if v is None:
             return getattr(self, "_restored", None)
@@ -144,6 +155,7 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 class UniHomeGatewayConnectivity(UniHomeEntity, BinarySensorEntity):
     """Diagnostic binary sensor exposing the live ``gateway_root`` local MQTT connection state."""
 
+    __slots__ = ("_attr_device_class", "_attr_entity_category", "_attr_icon")
     _unrecorded_attributes = frozenset({"host", "port", "model"})
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
@@ -179,7 +191,10 @@ class UniHomeGatewayConnectivity(UniHomeEntity, BinarySensorEntity):
     def _on_push(self, kind: str, payload: Any = None) -> None:
         if kind in ("avail", "device"):
             if getattr(self, "hass", None) is not None:
-                self._last_snap = (self.available, self.is_on)
+                snap = (self.available, self.is_on)
+                if snap == self._last_snap:
+                    return
+                self._last_snap = snap
                 self.async_write_ha_state()
             return
         super()._on_push(kind, payload)

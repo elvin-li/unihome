@@ -138,19 +138,14 @@ const L = {
 
 const ENG_CSS = `
 .eng-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
-.eng-page .card,.eng-page .banner,.eng-page .row,.eng-page .form-grid,.eng-page .field{min-inline-size:0;max-inline-size:100%}
-.eng-page .card,.eng-page .sub-card,.eng-page .btn,.eng-page .pill,.eng-page .seg button.on,.eng-page .search input{box-shadow:none}
-.eng-page .card{overflow:hidden;background:var(--uh-s1);border:1px solid var(--uh-div)}
-.eng-page .card:hover,.eng-page .btn:hover:not(:disabled){box-shadow:none;transform:none}
+.eng-page .card,.eng-page .banner,.eng-page .form-grid,.eng-page .field{min-inline-size:0;max-inline-size:100%}
+.eng-page .card{overflow:hidden}
 .eng-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
 .eng-page .card>p.muted{margin:0 0 10px;font-size:13px}
 .eng-page .form-grid{margin-bottom:10px}
 .eng-page .banner{border:1px solid var(--uh-div)}
 .eng-page .banner.err{border-color:color-mix(in oklab,var(--uh-err) 28%,var(--uh-div))}
-.eng-page .pill{border:1px solid var(--uh-div)}
-.eng-page .pill.ok .dot{box-shadow:none}
-.eng-page .seg{background:var(--uh-s2);border:1px solid var(--uh-div)}
-.eng-page .seg button.on{background:var(--uh-s1);border-color:var(--uh-div)}
+.eng-page .seg button.on{border-color:var(--uh-div)}
 .eng-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:2px 0 10px}
 .eng-kpi{padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid var(--uh-div);display:grid;gap:3px;min-inline-size:0}
 .eng-kpi small{font-size:11.5px;color:var(--uh-sec)}
@@ -176,7 +171,7 @@ const ENG_CSS = `
 .ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;min-height:0;max-inline-size:100%;min-inline-size:0;border-radius:999px;border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
 .ha-chip:hover{border-color:color-mix(in oklab,var(--uh-pri) 42%,var(--uh-div));color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,var(--uh-s1))}
 @media (prefers-reduced-motion:no-preference){.eng-fold>summary::before{transition:transform .18s ease}.eng-fold::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout;transition:block-size .22s ease,content-visibility .22s ease allow-discrete}.eng-fold:not([open])::details-content{block-size:0}}
-@media (max-width:640px){.eng-page .gd,.eng-page .form-grid{grid-template-columns:minmax(0,1fr)}.eng-page .card>h2{flex-wrap:wrap;row-gap:6px}.eng-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eng-page .btn,.eng-page .pill{white-space:nowrap}.eng-page .card-foot{flex-wrap:wrap;gap:8px}}
+@media (max-width:640px){.eng-page .gd,.eng-page .form-grid{grid-template-columns:minmax(0,1fr)}.eng-page .card>h2{flex-wrap:wrap;row-gap:6px}.eng-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eng-page .btn{white-space:nowrap}.eng-page .card-foot{flex-wrap:wrap;gap:8px}}
 `;
 
 const TARIFF_ZH = {
@@ -258,14 +253,29 @@ const SGCC_TARIFFS = [
   ["fj_resident_tou", "t_res"], ["fj_ev_tou", "t_ev"], ["gd_resident_summer", "t_gd_s"], ["gd_resident_winter", "t_gd_w"],
 ];
 
+let _candCache = null;
+
+function getSensorCandidates(haStates, isZh) {
+  if (!haStates || typeof haStates !== "object") return [];
+  if (_candCache && _candCache.states === haStates && _candCache.isZh === isZh) {
+    return _candCache.list;
+  }
+  const list = Object.keys(haStates)
+    .filter((k) => k.startsWith("sensor."))
+    .sort()
+    .map((eid) => {
+      const st = haStates[eid];
+      const fn = String(st?.attributes?.friendly_name || "");
+      return { eid, body: eid.slice(7).toLowerCase(), hay: `${eid} ${fn}`.toLowerCase(), fnLow: fn.toLowerCase(), st };
+    });
+  _candCache = { states: haStates, isZh, list };
+  return list;
+}
+
 function findSgccSensors(haStates, a, singleAcct, candidates) {
   if (!haStates || typeof haStates !== "object") return [];
   const tokens = acctTokens(a);
-  const items = candidates || Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort().map((eid) => {
-    const st = haStates[eid];
-    const fn = String(st?.attributes?.friendly_name || "");
-    return { eid, body: eid.slice(7).toLowerCase(), hay: `${eid} ${fn}`.toLowerCase(), fnLow: fn.toLowerCase(), st };
-  });
+  const items = candidates || getSensorCandidates(haStates, false);
   const isSgccLike = (c) => /(?:sgcc|state_grid|southern_power_grid|csg|95598|unihome)/.test(c.eid.toLowerCase())
     || /(?:state grid|southern power grid|95598|国网|南网)/.test(c.fnLow);
   const matched = [];
@@ -306,13 +316,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   const acctMasked = data.account_masked || "";
 
   const acctsList = data.accounts || [];
-  const sensorCandidates = acctsList.length && haStates && typeof haStates === "object"
-    ? Object.keys(haStates).filter((k) => k.startsWith("sensor.")).sort().map((eid) => {
-      const st = haStates[eid];
-      const fn = String(st?.attributes?.friendly_name || "");
-      return { eid, body: eid.slice(7).toLowerCase(), hay: `${eid} ${fn}`.toLowerCase(), fnLow: fn.toLowerCase(), st };
-    })
-    : [];
+  const sensorCandidates = acctsList.length ? getSensorCandidates(haStates, isZh) : [];
   const accts = acctsList.length
     ? `<div class="grid gd">${acctsList.map((a, idx) => {
       const m = a.month || {};

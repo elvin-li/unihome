@@ -318,6 +318,8 @@ def default_ac_state() -> P.AuxHvacState:
 class _BaseBroadlinkConverter:
     """Shared base for Broadlink / AUX converters."""
 
+    __slots__ = ()
+
     _get_primary_key: str = ""
     _get_secondary_key: str = ""
     _get_secondary_prop: tuple[int, int] = (0, 0)
@@ -338,6 +340,8 @@ class _BaseBroadlinkConverter:
 
 class BroadlinkAcConverter(_BaseBroadlinkConverter):
     """Converter for AUX / Broadlink Wi-Fi air conditioners (``aux.ac.lan``)."""
+
+    __slots__ = ()
 
     name = "broadlink_ac"
     _get_primary_key = "state"
@@ -455,6 +459,8 @@ class BroadlinkAcConverter(_BaseBroadlinkConverter):
 
 class BroadlinkPlugConverter(_BaseBroadlinkConverter):
     """Converter for Broadlink smart plugs and power strips (``broadlink.plug.lan``)."""
+
+    __slots__ = ()
 
     name = "broadlink_plug"
     _get_primary_key = "power"

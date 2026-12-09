@@ -266,7 +266,7 @@ def dump(doc: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("source", type=Path, help="upstream device_customizes.py")
     ap.add_argument("--out", type=Path, default=Path(__file__).with_name("data") / "miot_customizes.json")
     ap.add_argument("--sha", default="", help="upstream commit the file was taken from")

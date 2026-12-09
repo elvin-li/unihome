@@ -535,6 +535,9 @@ def build_entities_for_model(
     plan, rep = _make_plan(spec, model, cz)
     ents = build_entities(spec, model, overrides=_core_overrides(plan, model))
     ents = _post(spec, model, cz, plan, ents)
+    from ..entities import _finalize_entities
+
+    ents = _finalize_entities(spec, model, ents)
     cz.store_ents(key, (spec, [_clone_desc(d) for d in ents]))
     if report is not None:
         for f in ("model", "matched", "forced", "excluded", "unmatched", "unsupported", "notes"):

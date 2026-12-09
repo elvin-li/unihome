@@ -109,7 +109,6 @@ _MAX_CIPHER_CACHE = 64
 
 _U16_BE = struct.Struct(">H")
 _U32_BE = struct.Struct(">I")
-_HHI_BE = struct.Struct(">HHI")
 _IH_BE = struct.Struct(">IH")
 _BIH_BE = struct.Struct(">BIH")
 _U16_LE = struct.Struct("<H")
@@ -1110,6 +1109,35 @@ class MeshDecoder:
     ``device_keys`` maps a node's primary unicast address to its device key;
     access messages sent with the device key (AKF=0) need it.
     """
+
+    __slots__ = (
+        "_ack_indications",
+        "_app_ccm",
+        "_beacon_aes",
+        "_beacon_key",
+        "_dev_ccm",
+        "_net_ccm",
+        "_net_dedup",
+        "_net_k2",
+        "_next_seq_cb",
+        "_pending_seg_acks",
+        "_priv_cipher",
+        "_priv_enc",
+        "_raw_pdu_dedup",
+        "_replay",
+        "_segs",
+        "_tx_segs",
+        "aid",
+        "app_key",
+        "controller_addr",
+        "device_keys",
+        "identity_key",
+        "iv_index",
+        "net_key",
+        "network_id",
+        "own_address",
+        "stats",
+    )
 
     def __init__(
         self,

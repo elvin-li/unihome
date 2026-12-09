@@ -202,7 +202,12 @@ def _check_host(host: Any) -> str:
 
 def gateway_entry(host: str, plan: dict[str, Any]) -> dict[str, Any]:
     """Row added to the ``gateways`` setting after a successful run."""
-    return {"host": host, "port": 1883, "model_class": plan.get("model_class", "")}
+    row: dict[str, Any] = {"host": host, "port": 1883, "model_class": plan.get("model_class", "")}
+    if plan.get("did"):
+        row["did"] = str(plan["did"])
+    if plan.get("mac"):
+        row["mac"] = str(plan["mac"])
+    return row
 
 
 __all__ = ["CLASS_MODEL", "RootWizard", "WizardError", "default_runner", "gateway_entry"]

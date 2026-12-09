@@ -10,6 +10,7 @@ MAX_LEN = 255
 
 
 class UniHomeText(UniHomeEntity, TextEntity):
+    __slots__ = ("_attr_native_max", "_attr_native_min")
     native_value = role_str_prop()
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:

@@ -362,7 +362,7 @@ def _is_mac_or_ip(val: str) -> bool:
 
 def _native_strong_ha_id(row: Mapping[str, Any]) -> str:
     ha_id = str(row.get("ha_id") or "").strip().lower()
-    if ha_id:
+    if ha_id and not _is_mac_or_ip(ha_id):
         return ha_id
     did_s = str(row.get("did") or "").strip()
     if did_s.lower().startswith("homeconnect:") and ":" in did_s:
@@ -417,51 +417,227 @@ def _strong_ids_conflict(
     return False
 
 
-def collect_bridged_ha_devices(
-    hass: Any,
-    existing_rows: Iterable[Mapping[str, Any]],
-    *,
-    excluded: Iterable[str] = (),
-) -> list[dict[str, Any]]:
-    """Collect active external HA appliance/media/vacuum devices for the main 设备 tab.
+_LOCAL_HA_DOMAINS = frozenset({
+    "homeconnect_ws", "homeconnect_local", "haier", "midea_ac_lan",
+    "gree", "daikin", "roborock", "webostv", "apple_tv", "sonos",
+})
+_GENERIC_TOKENS = frozenset({"hc", "lan", "v1", "v2", "ac", "indoor", "plug", "light", "switch", "device"})
+_CANON_SLOT_RULES: tuple[tuple[str, tuple[str, ...], re.Pattern[str]], ...] = (
+    ("power", ("switch", "light"), re.compile(r"(?:\bpower\b|\bpower_state\b|\bkai_guan\b|电源|开关)", re.I)),
+    ("operation_state", ("sensor",), re.compile(r"(?:operation_state|\bzhuang_tai\b|运行状态|洗碗机状态|洗衣机状态)", re.I)),
+    ("selected_program", ("select",), re.compile(r"(?:selected_program|\bmo_shi\b|选定程序|模式)", re.I)),
+    ("program_progress", ("sensor",), re.compile(r"(?:program_progress|\bprogress\b|进度)", re.I)),
+    ("remaining_time", ("sensor",), re.compile(r"(?:remaining_time|left_time|剩余时间)", re.I)),
+    ("door", ("sensor", "binary_sensor"), re.compile(r"(?:\bdoor\b|door_open|door_state|门状态|^门$)", re.I)),
+    ("child_lock", ("switch",), re.compile(r"(?:child_lock|childlock|童锁)", re.I)),
+    ("silence_on_demand", ("switch",), re.compile(r"(?:silence_on_demand|\bsilence\b|静音)", re.I)),
+    ("stop_program", ("button",), re.compile(r"(?:stop_program|停止程序)", re.I)),
+    ("start_program", ("button",), re.compile(r"(?:start_program|启动程序)", re.I)),
+    ("pause_program", ("button",), re.compile(r"(?:pause_program|暂停程序)", re.I)),
+    ("resume_program", ("button",), re.compile(r"(?:resume_program|继续程序)", re.I)),
+)
 
-    Returns ``[]`` immediately with zero registry lookups if none of
-    :data:`BRIDGE_HA_DOMAINS` has an enabled config entry.
-    """
+
+def _canon_ent_slot(ent: Mapping[str, Any]) -> str | None:
+    dom = str(ent.get("platform") or ent.get("domain") or "").lower()
+    txt = f"{ent.get('key') or ''} {ent.get('translation_key') or ''} {ent.get('name') or ''}".strip()
+    if not txt:
+        return None
+    for slot, doms, rx in _CANON_SLOT_RULES:
+        if dom in doms and rx.search(txt):
+            return slot
+    return None
+
+
+def _active_bridged_entries(hass: Any) -> dict[str, tuple[str, Any]]:
     if hass is None or not hasattr(hass, "config_entries"):
-        return []
+        return {}
     entries_fn = getattr(hass.config_entries, "async_entries", None)
     if not callable(entries_fn):
-        return []
-
-    active_entries: dict[str, tuple[str, Any]] = {}
+        return {}
+    active: dict[str, tuple[str, Any]] = {}
     for dom in BRIDGE_HA_DOMAINS:
         try:
             entries = entries_fn(dom) or ()
         except Exception:
             continue
         for entry in entries:
-            if getattr(entry, "disabled_by", None) is not None:
-                continue
-            if getattr(entry, "source", None) == "ignore":
+            if getattr(entry, "disabled_by", None) is not None or getattr(entry, "source", None) == "ignore":
                 continue
             eid = str(getattr(entry, "entry_id", "") or "")
             if eid:
-                active_entries[eid] = (dom, entry)
+                active[eid] = (dom, entry)
+    return active
 
-    if not active_entries:
-        return []
 
-    try:
-        from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+def _dev_room(dev_obj: Any, areas: Any, area_reg: Any) -> str:
+    aid = getattr(dev_obj, "area_id", None)
+    if not aid:
+        return ""
+    area_obj = areas.get(aid) if isinstance(areas, Mapping) else None
+    if area_obj is None:
+        get_area = getattr(area_reg, "async_get_area", None)
+        if callable(get_area):
+            area_obj = get_area(aid)
+    return str(getattr(area_obj, "name", "") or "") if area_obj is not None else ""
 
-        dev_reg = dr.async_get(hass)
-        ent_reg = er.async_get(hass)
-        area_reg = ar.async_get(hass)
-    except Exception:
-        return []
 
-    # Build deduplication index from native UniHome rows
+def _dev_mac_conn(dev: Any) -> str:
+    return norm_mac_colon(
+        next(
+            (
+                str(c[1])
+                for c in (getattr(dev, "connections", ()) or ())
+                if isinstance(c, (tuple, list)) and len(c) >= 2 and c[0] == "mac" and c[1]
+            ),
+            "",
+        )
+    )
+
+
+def _extract_ha_device_entities(
+    raw_dev_ents: Iterable[Any],
+    states: Any,
+    *,
+    source_domain: str = "",
+) -> tuple[list[dict[str, Any]], bool]:
+    ent_rows_raw: list[dict[str, Any]] = []
+    any_avail = False
+    for ent in raw_dev_ents:
+        eid = str(ent.entity_id)
+        st = states.get(eid) if states is not None else None
+        attrs = getattr(st, "attributes", None) or {}
+        st_val = getattr(st, "state", "unavailable") if st is not None else "unavailable"
+        if str(st_val).lower() not in ("", "unavailable"):
+            any_avail = True
+        e_dom = str(getattr(ent, "domain", None) or eid.partition(".")[0])
+        e_key = eid.split(".", 1)[-1]
+        e_name = str(getattr(ent, "name", None) or getattr(ent, "original_name", None) or attrs.get("friendly_name") or eid)
+        e_row: dict[str, Any] = {
+            "entity_id": eid,
+            "platform": e_dom,
+            "domain": e_dom,
+            "name": e_name,
+            "key": e_key,
+            "translation_key": str(getattr(ent, "translation_key", None) or ""),
+            "device_class": str(attrs.get("device_class") or getattr(ent, "device_class", None) or getattr(ent, "original_device_class", None) or ""),
+            "entity_category": str(getattr(ent, "entity_category", None) or "") or None,
+            "unit": str(attrs.get("unit_of_measurement") or ""),
+            "cur_val": st_val,
+            "state": st_val,
+            "disabled": False,
+            "supported_features": int(attrs.get("supported_features") or getattr(ent, "supported_features", 0) or 0),
+        }
+        if source_domain:
+            e_row["bridged_ha"] = True
+            e_row["source_domain"] = source_domain
+        s_hint = f"{e_key} {e_row['translation_key']} {e_name}".lower()
+        if any(k in s_hint for k in ("child_lock", "power_on", "indicator", "beep", "reset", "restart")):
+            e_row["settings_group"] = "device"
+        elif any(
+            k in s_hint
+            for k in (
+                "option_", "extra_dry", "hygiene_plus", "intensiv_zone",
+                "silence_on_demand", "start_in_relative", "delay", "eco", "schedule", "no_disturb",
+            )
+        ):
+            e_row["settings_group"] = "feature"
+        if isinstance(attrs.get("options"), list) and attrs["options"]:
+            e_row["options"] = list(attrs["options"])
+            e_row["choices"] = [{"v": opt, "l": str(opt)} for opt in attrs["options"]]
+        if e_dom == "number":
+            mn, mx, step = attrs.get("min"), attrs.get("max"), attrs.get("step", 1)
+            if mn is not None and mx is not None:
+                e_row["vrange"] = [mn, mx, step]
+        ent_rows_raw.append(e_row)
+    return sort_ecosystem_entities(ent_rows_raw), any_avail
+
+
+def _merge_ha_into_native(
+    matched_native: dict[str, Any],
+    dev: Any,
+    dom: str,
+    ha_room: str,
+    raw_dev_ents: Iterable[Any],
+    states: Any,
+    *,
+    include_entities: bool = True,
+    lang: str = "zh",
+) -> None:
+    if ha_room and not matched_native.get("room"):
+        matched_native["room"] = ha_room
+    sorted_ext, any_avail = _extract_ha_device_entities(raw_dev_ents, states, source_domain=dom)
+    is_local = dom in _LOCAL_HA_DOMAINS
+    ext_kind = dom if is_local else "cloud_http"
+    ext_avail = any_avail or bool(sorted_ext)
+    if "paths" in matched_native or "path" in matched_native:
+        paths = matched_native.setdefault("paths", [])
+        if not any(isinstance(p, Mapping) and p.get("name") == dom for p in paths):
+            paths.append({
+                "name": dom,
+                "kind": ext_kind,
+                "p50_ms": None,
+                "available": ext_avail,
+                "routable": False,
+                "bridged_ha": True,
+            })
+        fallbacks = matched_native.setdefault("fallbacks", [])
+        if matched_native.get("path") != dom and dom not in fallbacks:
+            fallbacks.append(dom)
+        if not matched_native.get("path") and ext_avail:
+            matched_native["path"] = dom
+            matched_native["kind"] = ext_kind
+            matched_native["online"] = True
+        try:
+            from ..core import badge as bdg
+
+            matched_native["badge"] = bdg.route_badge(matched_native, lang=lang)
+        except Exception:
+            pass
+    if include_entities and isinstance(matched_native.get("entities"), list) and sorted_ext:
+        nat_ents: list[dict[str, Any]] = matched_native["entities"]
+        seen_eids = {str(e.get("entity_id") or "") for e in nat_ents if e.get("entity_id")}
+        seen_slots = {sl for e in nat_ents if (sl := _canon_ent_slot(e)) is not None}
+        added = 0
+        for ext_e in sorted_ext:
+            eeid = str(ext_e.get("entity_id") or "")
+            if eeid and eeid in seen_eids:
+                continue
+            slot = _canon_ent_slot(ext_e)
+            if slot is not None and slot in seen_slots:
+                continue
+            if eeid:
+                seen_eids.add(eeid)
+            if slot is not None:
+                seen_slots.add(slot)
+            nat_ents.append(ext_e)
+            added += 1
+        if added:
+            grp = matched_native.setdefault("entity_groups", {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0})
+            for er_row in nat_ents[-added:]:
+                ec = er_row.get("entity_category")
+                if ec in ("config", "diagnostic"):
+                    grp[ec] = grp.get(ec, 0) + 1
+                elif er_row.get("platform") in ("sensor", "binary_sensor"):
+                    grp["sensor"] = grp.get("sensor", 0) + 1
+                else:
+                    grp["control"] = grp.get("control", 0) + 1
+            matched_native["entity_count"] = len(nat_ents)
+    if "merged_ha_domains" in matched_native:
+        if dom not in matched_native["merged_ha_domains"]:
+            matched_native["merged_ha_domains"].append(dom)
+    else:
+        matched_native["merged_ha_domains"] = [dom]
+
+
+def _index_native_rows(
+    existing_rows: Iterable[Mapping[str, Any]],
+) -> tuple[
+    set[str], set[str],
+    dict[str, dict[str, Any]], dict[str, dict[str, Any]],
+    dict[str, list[dict[str, Any]]], dict[tuple[str, str], list[dict[str, Any]]],
+    dict[str, int], dict[tuple[str, str], int],
+]:
     existing_macs: set[str] = set()
     existing_dids: set[str] = set()
     native_by_mac: dict[str, dict[str, Any]] = {}
@@ -470,7 +646,6 @@ def collect_bridged_ha_devices(
     native_by_model: dict[tuple[str, str], list[dict[str, Any]]] = {}
     native_vib_counts: dict[str, int] = {}
     native_model_counts: dict[tuple[str, str], int] = {}
-    _generic_tokens = frozenset({"hc", "lan", "v1", "v2", "ac", "indoor", "plug", "light", "switch", "device"})
     for r in existing_rows:
         if r.get("removed"):
             continue
@@ -503,7 +678,7 @@ def collect_bridged_ha_devices(
             if r_dict is not None:
                 native_by_did.setdefault(ha_id_s, r_dict)
             parts = ha_id_s.split("-")
-            if len(parts) >= 3 and len(parts[1]) >= 4 and parts[1] not in _generic_tokens:
+            if len(parts) >= 3 and len(parts[1]) >= 4 and parts[1] not in _GENERIC_TOKENS:
                 row_vibs.add(parts[1])
         mac_s = norm_mac_colon(str(r.get("mac") or ""))
         if mac_s:
@@ -513,17 +688,17 @@ def collect_bridged_ha_devices(
         m_s = str(r.get("model") or "").strip().lower()
         n_s = str(r.get("name") or "").strip().lower()
         vib_s = str(r.get("vib") or "").strip().lower()
-        if vib_s and vib_s not in _generic_tokens:
+        if vib_s and vib_s not in _GENERIC_TOKENS:
             row_vibs.add(vib_s)
         if m_s:
             parts = m_s.split(".")
-            if len(parts) >= 3 and len(parts[-1]) >= 4 and parts[-1] not in _generic_tokens:
+            if len(parts) >= 3 and len(parts[-1]) >= 4 and parts[-1] not in _GENERIC_TOKENS:
                 row_vibs.add(parts[-1])
         if n_s:
             m_vib = re.search(r"([a-z0-9]{5,})$", n_s)
             if m_vib and any(c.isdigit() for c in m_vib.group(1)):
                 tok = m_vib.group(1)
-                if tok not in _generic_tokens:
+                if tok not in _GENERIC_TOKENS:
                     row_vibs.add(tok)
         for vtok in row_vibs:
             native_vib_counts[vtok] = native_vib_counts.get(vtok, 0) + 1
@@ -534,34 +709,63 @@ def collect_bridged_ha_devices(
             native_model_counts[mkey] = native_model_counts.get(mkey, 0) + 1
             if r_dict is not None:
                 native_by_model.setdefault(mkey, []).append(r_dict)
+    return (
+        existing_macs, existing_dids, native_by_mac, native_by_did,
+        native_by_vib, native_by_model, native_vib_counts, native_model_counts,
+    )
 
-    # Index enabled entity registry entries by device_id in a single O(E) pass
-    ents_by_dev: dict[str, list[Any]] = {}
-    raw_ents = getattr(getattr(ent_reg, "entities", None), "values", None)
-    all_ents = raw_ents() if callable(raw_ents) else ()
-    for ent in all_ents:
-        if getattr(ent, "disabled_by", None) is not None:
+
+def _match_ext_dev(
+    dev: Any, dom: str, dev_mac: str, dev_name: str, dev_model_low: str, id_vibs: list[str],
+    idx: tuple[
+        set[str], set[str],
+        dict[str, dict[str, Any]], dict[str, dict[str, Any]],
+        dict[str, list[dict[str, Any]]], dict[tuple[str, str], list[dict[str, Any]]],
+        dict[str, int], dict[tuple[str, str], int],
+    ],
+    ext_vib_counts: Mapping[str, int],
+    ext_model_counts: Mapping[tuple[str, str], int],
+) -> tuple[bool, dict[str, Any] | None]:
+    (
+        existing_macs, existing_dids, native_by_mac, native_by_did,
+        native_by_vib, native_by_model, native_vib_counts, native_model_counts,
+    ) = idx
+    if dev_mac and dev_mac in existing_macs:
+        return True, native_by_mac.get(dev_mac)
+    for item in getattr(dev, "identifiers", ()) or ():
+        if not isinstance(item, (tuple, list)) or len(item) < 2:
             continue
-        did_ref = getattr(ent, "device_id", None)
-        if did_ref:
-            ents_by_dev.setdefault(str(did_ref), []).append(ent)
+        id_low = str(item[1] or "").strip().lower()
+        if not id_low:
+            continue
+        id_comp = re.sub(r"[:\-]", "", id_low)
+        cand_mac = norm_mac_colon(id_low)
+        if id_low in existing_dids:
+            return True, native_by_did.get(id_low)
+        if f"{dom}:{id_low}" in existing_dids:
+            return True, native_by_did.get(f"{dom}:{id_low}")
+        if id_comp in existing_dids:
+            return True, native_by_did.get(id_comp)
+        if cand_mac and cand_mac in existing_macs:
+            return True, native_by_mac.get(cand_mac)
+    dev_strong_ids = _ext_strong_ids(dev)
+    mkey = (dev_model_low, dev_name.lower())
+    if dev_model_low and native_model_counts.get(mkey, 0) == 1 and ext_model_counts.get(mkey, 0) == 1:
+        cands = native_by_model.get(mkey) or ()
+        if len(cands) == 1 and not _strong_ids_conflict(cands[0], dev_mac, dev_strong_ids):
+            return False, cands[0]
+    vib_cands = [v for v in ([dev_model_low] + id_vibs) if v and v not in _GENERIC_TOKENS]
+    for vtok in dict.fromkeys(vib_cands):
+        if native_vib_counts.get(vtok, 0) == 1 and ext_vib_counts.get(vtok, 0) == 1:
+            cands = native_by_vib.get(vtok) or ()
+            if len(cands) == 1 and not _strong_ids_conflict(cands[0], dev_mac, dev_strong_ids):
+                return False, cands[0]
+    return False, None
 
-    areas = getattr(area_reg, "areas", None)
-    states = getattr(hass, "states", None)
-    excluded_set = set(excluded)
-    bridged: list[dict[str, Any]] = []
 
-    def _dev_room(dev_obj: Any) -> str:
-        aid = getattr(dev_obj, "area_id", None)
-        if not aid:
-            return ""
-        area_obj = areas.get(aid) if isinstance(areas, Mapping) else None
-        if area_obj is None:
-            get_area = getattr(area_reg, "async_get_area", None)
-            if callable(get_area):
-                area_obj = get_area(aid)
-        return str(getattr(area_obj, "name", "") or "") if area_obj is not None else ""
-
+def _collect_cand_devs(
+    dev_reg: Any, active_entries: Mapping[str, tuple[str, Any]],
+) -> tuple[list[tuple[Any, str, str, str, str, list[str]]], dict[str, int], dict[tuple[str, str], int]]:
     cand_devs: list[tuple[Any, str, str, str, str, list[str]]] = []
     ext_vib_counts: dict[str, int] = {}
     ext_model_counts: dict[tuple[str, str], int] = {}
@@ -581,7 +785,7 @@ def collect_bridged_ha_devices(
         dev_model_low = dev_model.lower()
         id_vibs: list[str] = []
         dev_vibs: set[str] = set()
-        if dev_model_low and dev_model_low not in _generic_tokens:
+        if dev_model_low and dev_model_low not in _GENERIC_TOKENS:
             dev_vibs.add(dev_model_low)
         for item in getattr(dev, "identifiers", ()) or ():
             if not isinstance(item, (tuple, list)) or len(item) < 2:
@@ -589,7 +793,7 @@ def collect_bridged_ha_devices(
             id_low = str(item[1] or "").strip().lower()
             if "-" in id_low:
                 parts = id_low.split("-")
-                if len(parts) >= 3 and len(parts[1]) >= 4 and parts[1] not in _generic_tokens:
+                if len(parts) >= 3 and len(parts[1]) >= 4 and parts[1] not in _GENERIC_TOKENS:
                     if parts[1] not in id_vibs:
                         id_vibs.append(parts[1])
                     dev_vibs.add(parts[1])
@@ -599,121 +803,130 @@ def collect_bridged_ha_devices(
             mkey = (dev_model_low, dev_name.lower())
             ext_model_counts[mkey] = ext_model_counts.get(mkey, 0) + 1
         cand_devs.append((dev, dom, dev_name, dev_model, dev_model_low, id_vibs))
+    return cand_devs, ext_vib_counts, ext_model_counts
+
+
+def _index_ents_for_devs(ent_reg: Any, dev_ids: set[str]) -> dict[str, list[Any]]:
+    ents_by_dev: dict[str, list[Any]] = {}
+    if not dev_ids:
+        return ents_by_dev
+    raw_ents = getattr(getattr(ent_reg, "entities", None), "values", None)
+    all_ents = raw_ents() if callable(raw_ents) else ()
+    for ent in all_ents:
+        if getattr(ent, "disabled_by", None) is not None:
+            continue
+        did_ref = getattr(ent, "device_id", None)
+        if did_ref:
+            did_str = str(did_ref)
+            if did_str in dev_ids:
+                ents_by_dev.setdefault(did_str, []).append(ent)
+    return ents_by_dev
+
+
+def merge_matched_ha_into_row(
+    hass: Any,
+    native_row: dict[str, Any],
+    *,
+    include_entities: bool = True,
+    lang: str = "zh",
+) -> bool:
+    """Merge matching external HA appliance path/fallback and extra entities into *native_row*."""
+    active_entries = _active_bridged_entries(hass)
+    if not active_entries:
+        return False
+    try:
+        from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+
+        dev_reg = dr.async_get(hass)
+        ent_reg = er.async_get(hass)
+        area_reg = ar.async_get(hass)
+    except Exception:
+        return False
+    cand_devs, ext_vib_counts, ext_model_counts = _collect_cand_devs(dev_reg, active_entries)
+    if not cand_devs:
+        return False
+    idx = _index_native_rows([native_row])
+    areas = getattr(area_reg, "areas", None)
+    states = getattr(hass, "states", None)
+    merged = False
+    for dev, dom, dev_name, _dev_model, dev_model_low, id_vibs in cand_devs:
+        dev_mac = _dev_mac_conn(dev)
+        matched_strong, matched_native = _match_ext_dev(
+            dev, dom, dev_mac, dev_name, dev_model_low, id_vibs, idx, ext_vib_counts, ext_model_counts,
+        )
+        if matched_native is native_row or (matched_strong and matched_native is not None):
+            ents = _index_ents_for_devs(ent_reg, {str(dev.id)}).get(str(dev.id), [])
+            _merge_ha_into_native(
+                matched_native,
+                dev,
+                dom,
+                _dev_room(dev, areas, area_reg),
+                ents,
+                states,
+                include_entities=include_entities,
+                lang=lang,
+            )
+            merged = True
+    return merged
+
+
+def collect_bridged_ha_devices(
+    hass: Any,
+    existing_rows: Iterable[Mapping[str, Any]],
+    *,
+    excluded: Iterable[str] = (),
+    lang: str = "zh",
+) -> list[dict[str, Any]]:
+    """Collect active external HA appliance/media/vacuum devices for the main 设备 tab.
+
+    Returns ``[]`` immediately with zero registry lookups if none of
+    :data:`BRIDGE_HA_DOMAINS` has an enabled config entry.
+    """
+    active_entries = _active_bridged_entries(hass)
+    if not active_entries:
+        return []
+
+    try:
+        from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+
+        dev_reg = dr.async_get(hass)
+        ent_reg = er.async_get(hass)
+        area_reg = ar.async_get(hass)
+    except Exception:
+        return []
+
+    cand_devs, ext_vib_counts, ext_model_counts = _collect_cand_devs(dev_reg, active_entries)
+    if not cand_devs:
+        return []
+
+    idx = _index_native_rows(existing_rows)
+    areas = getattr(area_reg, "areas", None)
+    states = getattr(hass, "states", None)
+    excluded_set = set(excluded)
+    ents_by_dev = _index_ents_for_devs(ent_reg, {str(d.id) for d, *_ in cand_devs})
+    bridged: list[dict[str, Any]] = []
 
     for dev, dom, dev_name, dev_model, dev_model_low, id_vibs in cand_devs:
-        dev_mac = norm_mac_colon(
-            next(
-                (
-                    str(c[1])
-                    for c in (getattr(dev, "connections", ()) or ())
-                    if isinstance(c, (tuple, list)) and len(c) >= 2 and c[0] == "mac" and c[1]
-                ),
-                "",
-            )
+        dev_mac = _dev_mac_conn(dev)
+        matched_strong, matched_native = _match_ext_dev(
+            dev, dom, dev_mac, dev_name, dev_model_low, id_vibs, idx, ext_vib_counts, ext_model_counts,
         )
-        matched_strong = False
-        matched_native: dict[str, Any] | None = None
-        if dev_mac and dev_mac in existing_macs:
-            matched_strong = True
-            matched_native = native_by_mac.get(dev_mac)
-        else:
-            for item in getattr(dev, "identifiers", ()) or ():
-                if not isinstance(item, (tuple, list)) or len(item) < 2:
-                    continue
-                id_low = str(item[1] or "").strip().lower()
-                if not id_low:
-                    continue
-                id_comp = re.sub(r"[:\-]", "", id_low)
-                cand_mac = norm_mac_colon(id_low)
-                if id_low in existing_dids:
-                    matched_strong = True
-                    matched_native = native_by_did.get(id_low)
-                    break
-                if f"{dom}:{id_low}" in existing_dids:
-                    matched_strong = True
-                    matched_native = native_by_did.get(f"{dom}:{id_low}")
-                    break
-                if id_comp in existing_dids:
-                    matched_strong = True
-                    matched_native = native_by_did.get(id_comp)
-                    break
-                if cand_mac and cand_mac in existing_macs:
-                    matched_strong = True
-                    matched_native = native_by_mac.get(cand_mac)
-                    break
-
-        if not matched_strong:
-            dev_strong_ids = _ext_strong_ids(dev)
-            mkey = (dev_model_low, dev_name.lower())
-            if dev_model_low and native_model_counts.get(mkey, 0) == 1 and ext_model_counts.get(mkey, 0) == 1:
-                cands = native_by_model.get(mkey) or ()
-                if len(cands) == 1 and not _strong_ids_conflict(cands[0], dev_mac, dev_strong_ids):
-                    matched_native = cands[0]
-            if matched_native is None:
-                vib_cands = [v for v in ([dev_model_low] + id_vibs) if v and v not in _generic_tokens]
-                for vtok in dict.fromkeys(vib_cands):
-                    if native_vib_counts.get(vtok, 0) == 1 and ext_vib_counts.get(vtok, 0) == 1:
-                        cands = native_by_vib.get(vtok) or ()
-                        if len(cands) == 1 and not _strong_ids_conflict(cands[0], dev_mac, dev_strong_ids):
-                            matched_native = cands[0]
-                            break
-
         if matched_strong or matched_native is not None:
-            if matched_native is not None and not matched_native.get("room"):
-                ha_room = _dev_room(dev)
-                if ha_room:
-                    matched_native["room"] = ha_room
+            if matched_native is not None:
+                _merge_ha_into_native(
+                    matched_native,
+                    dev,
+                    dom,
+                    _dev_room(dev, areas, area_reg),
+                    ents_by_dev.get(str(dev.id), []),
+                    states,
+                    include_entities=True,
+                    lang=lang,
+                )
             continue
 
         raw_dev_ents = ents_by_dev.get(str(dev.id), [])
-        ent_rows_raw: list[dict[str, Any]] = []
-        any_avail = False
-        for ent in raw_dev_ents:
-            eid = str(ent.entity_id)
-            st = states.get(eid) if states is not None else None
-            attrs = getattr(st, "attributes", None) or {}
-            st_val = getattr(st, "state", "unavailable") if st is not None else "unavailable"
-            if str(st_val).lower() not in ("", "unavailable"):
-                any_avail = True
-            e_dom = str(getattr(ent, "domain", None) or eid.partition(".")[0])
-            e_key = eid.split(".", 1)[-1]
-            e_name = str(getattr(ent, "name", None) or getattr(ent, "original_name", None) or attrs.get("friendly_name") or eid)
-            e_row: dict[str, Any] = {
-                "entity_id": eid,
-                "platform": e_dom,
-                "domain": e_dom,
-                "name": e_name,
-                "key": e_key,
-                "translation_key": str(getattr(ent, "translation_key", None) or ""),
-                "device_class": str(attrs.get("device_class") or getattr(ent, "device_class", None) or getattr(ent, "original_device_class", None) or ""),
-                "entity_category": str(getattr(ent, "entity_category", None) or "") or None,
-                "unit": str(attrs.get("unit_of_measurement") or ""),
-                "cur_val": st_val,
-                "state": st_val,
-                "disabled": False,
-                "supported_features": int(attrs.get("supported_features") or getattr(ent, "supported_features", 0) or 0),
-            }
-            s_hint = f"{e_key} {e_row['translation_key']} {e_name}".lower()
-            if any(k in s_hint for k in ("child_lock", "power_on", "indicator", "beep", "reset", "restart")):
-                e_row["settings_group"] = "device"
-            elif any(
-                k in s_hint
-                for k in (
-                    "option_", "extra_dry", "hygiene_plus", "intensiv_zone",
-                    "silence_on_demand", "start_in_relative", "delay", "eco", "schedule", "no_disturb",
-                )
-            ):
-                e_row["settings_group"] = "feature"
-            if isinstance(attrs.get("options"), list) and attrs["options"]:
-                e_row["options"] = list(attrs["options"])
-                e_row["choices"] = [{"v": opt, "l": str(opt)} for opt in attrs["options"]]
-            if e_dom == "number":
-                mn, mx, step = attrs.get("min"), attrs.get("max"), attrs.get("step", 1)
-                if mn is not None and mx is not None:
-                    e_row["vrange"] = [mn, mx, step]
-            ent_rows_raw.append(e_row)
-
-        sorted_ents = sort_ecosystem_entities(ent_rows_raw)
+        sorted_ents, any_avail = _extract_ha_device_entities(raw_dev_ents, states)
         dev_cat = _infer_bridged_category(dev_name, dev_model, sorted_ents)
         if sorted_ents:
             _op_plats = (
@@ -741,11 +954,11 @@ def collect_bridged_ha_devices(
             else:
                 grp_counts["control"] += 1
 
-        room = _dev_room(dev)
+        room = _dev_room(dev, areas, area_reg)
         did = f"ha_{dom}:{dev.id}"
         brand_lbl = _BRAND_LABELS.get(dom) or str(getattr(dev, "manufacturer", None) or dom.replace("_", " ").title())
         hero = build_appliance_hero(sorted_ents)
-        is_local = dom in ("homeconnect_ws", "homeconnect_local", "haier", "midea_ac_lan", "gree", "daikin", "roborock", "webostv", "apple_tv", "sonos")
+        is_local = dom in _LOCAL_HA_DOMAINS
 
         row: dict[str, Any] = {
             "did": did,
@@ -755,7 +968,7 @@ def collect_bridged_ha_devices(
             "room": room,
             "protocol": dom,
             "parent_did": "",
-            "category": _infer_bridged_category(dev_name, dev_model, sorted_ents),
+            "category": dev_cat,
             "online": any_avail or bool(sorted_ents),
             "local": is_local,
             "path": dom,

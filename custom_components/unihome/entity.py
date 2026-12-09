@@ -7,7 +7,7 @@ import copy
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sized
 from contextlib import contextmanager
 from functools import lru_cache
 from types import MappingProxyType
@@ -451,6 +451,7 @@ class UniHomeEntity(Entity):
     _throttle_numeric: bool = False
     _last_write_ts: float | None = None
     _coalesce_handle: Any = None
+    _enum_cache: tuple[Any, ...] | None = None
 
     def __init__(self, rt: UniHomeRuntime, info: Any, desc: Any, use_device_name: bool = False) -> None:
         self.rt = rt
@@ -797,19 +798,87 @@ class UniHomeEntity(Entity):
             return None
         return float(r.min), float(r.max), (float(r.step) if r.step else None)
 
+    def _value_labels_bundle(
+        self,
+    ) -> tuple[list[tuple[Any, str]], list[str], dict[Any, str], dict[str, str], dict[str, Any]]:
+        """Compute and cache ``(pairs, option_labels, val_map, str_map, rev_map)`` for ``value``."""
+        rt = getattr(self, "rt", None)
+        has_custom_vl = "value_list" in getattr(rt, "__dict__", {}) if rt is not None else True
+        hub = getattr(rt, "hub", None)
+        spec_for = getattr(hub, "spec_for", None)
+        spec_obj = spec_for(self.did) if (not has_custom_vl and callable(spec_for)) else None
+        tr = self.desc_opts.get("value_labels")
+        cached = self._enum_cache
+        if spec_obj is not None:
+            if cached is not None and cached[0] is spec_obj and (cached[1] is tr or cached[1] == tr):
+                return cached[2], cached[3], cached[4], cached[5], cached[6]
+            lst = self.vlist("value")
+            cache_key: Any = spec_obj
+        else:
+            lst = self.vlist("value")
+            cache_key = tuple(lst)
+            if cached is not None and cached[0] == cache_key and (cached[1] is tr or cached[1] == tr):
+                return cached[2], cached[3], cached[4], cached[5], cached[6]
+        if not lst:
+            bundle: tuple[list[tuple[Any, str]], list[str], dict[Any, str], dict[str, str], dict[str, Any]] = (
+                [],
+                [],
+                {},
+                {},
+                {},
+            )
+            self._enum_cache = (cache_key, tr, *bundle)
+            return bundle
+        raw = [(v, str(_map_get(tr, v, d))) for v, d in lst] if isinstance(tr, Mapping) else [(v, str(d)) for v, d in lst]
+        pairs = _disambiguate_labels(raw)
+        opts = [d for _, d in pairs]
+        val_map: dict[Any, str] = {}
+        str_map: dict[str, str] = {}
+        rev_map: dict[str, Any] = {}
+        for v, lbl in pairs:
+            if isinstance(v, Hashable):
+                val_map.setdefault(v, lbl)
+            if not isinstance(v, bool) and isinstance(v, (int, str)):
+                str_map.setdefault(str(v), lbl)
+            rev_map.setdefault(lbl.strip().lower(), v)
+        self._enum_cache = (cache_key, tr, pairs, opts, val_map, str_map, rev_map)
+        return pairs, opts, val_map, str_map, rev_map
+
+    def _enum_label_of(self, value: Any) -> str | None:
+        pairs, _opts, val_map, str_map, _rev = self._value_labels_bundle()
+        if not pairs:
+            return None
+        if isinstance(value, Hashable):
+            hit = val_map.get(value)
+            if hit is not None:
+                return hit
+        if not isinstance(value, bool) and isinstance(value, (int, str)):
+            hit = str_map.get(str(value))
+            if hit is not None:
+                return hit
+        return _match_value_label(pairs, value)
+
     # Value labels in the user's language (display only; rules use spec text)
     def labels(self, role: str = "value") -> list[tuple[Any, str]]:
-        tr = self.desc_opts.get("value_labels") if role == "value" else None
+        if role == "value":
+            return list(self._value_labels_bundle()[0])
         lst = self.vlist(role)
         if not lst:
             return []
-        raw = [(v, str(_map_get(tr, v, d))) for v, d in lst] if isinstance(tr, Mapping) else [(v, str(d)) for v, d in lst]
-        return _disambiguate_labels(raw)
+        return _disambiguate_labels([(v, str(d)) for v, d in lst])
 
     def label_of(self, role: str, value: Any) -> str | None:
+        if role == "value":
+            return self._enum_label_of(value)
         return _match_value_label(self.labels(role), value)
 
     def lookup_label(self, role: str, label: str) -> Any:
+        if role == "value":
+            rev = self._value_labels_bundle()[4]
+            want = label.strip().lower()
+            if want in rev:
+                return rev[want]
+            return self.lookup(role, label)
         found, v = _find_value_by_text(self.labels(role), label)
         return v if found else self.lookup(role, label)
 
@@ -911,6 +980,27 @@ class UniHomeEntity(Entity):
 class EntityManager:
     """Turns hub devices into entities, adding new ones as devices appear."""
 
+    __slots__ = (
+        "__dict__",
+        "rt",
+        "_adders",
+        "_pending",
+        "known",
+        "by_device",
+        "descs",
+        "objects",
+        "_built",
+        "_row_tpl_cache",
+        "_shared_row_tpls",
+        "_model_desc_cache",
+        "_model_desc_inflight",
+        "_dinfo",
+        "_reg_idx_reg",
+        "_reg_idx_buckets",
+        "_reg_idx_len",
+        "_reg_idx_del_len",
+    )
+
     def __init__(self, rt: UniHomeRuntime) -> None:
         self.rt = rt
         self._adders: dict[str, tuple[Callable[[list[Entity]], None], EntityFactory]] = {}
@@ -927,10 +1017,18 @@ class EntityManager:
         self._model_desc_cache: dict[tuple[Any, ...], tuple[Any, Any, tuple[Any, ...]]] = {}
         self._model_desc_inflight: dict[tuple[Any, ...], asyncio.Future[tuple[Any, ...] | None]] = {}
         self._dinfo: dict[str, Any] | None = None    # device info shared while one device's entities are made
+        self._reg_idx_reg: Any = None
+        self._reg_idx_buckets: dict[str, list[Any]] | None = None
+        self._reg_idx_len: int = -1
+        self._reg_idx_del_len: int = -1
 
     def trim_caches(self, *, panel_active: bool = False) -> None:
         """Release transient model templates and idle panel row caches."""
         self._model_desc_cache.clear()
+        self._reg_idx_reg = None
+        self._reg_idx_buckets = None
+        self._reg_idx_len = -1
+        self._reg_idx_del_len = -1
         if not panel_active:
             self._row_tpl_cache.clear()
             self._shared_row_tpls.clear()
@@ -1204,7 +1302,9 @@ class EntityManager:
         model = str(getattr(info, "model", "") or "") if info is not None else ""
         is_ir = False
         if model:
-            is_ir = bool(_raw_desc_helpers()[4](model))
+            from unihome.core.entities import is_ir_remote_model
+
+            is_ir = bool(is_ir_remote_model(model))
         rt_dict = getattr(self.rt, "__dict__", {})
         hub_dict = getattr(self.rt.hub, "__dict__", {})
         cacheable = (
@@ -1304,26 +1404,21 @@ class EntityManager:
                                             hide_non_standard=False))
         info = self.rt.hub.device(did)
         if info is not None:
-            (
-                EntityDesc,
-                Platform,
-                PropRef,
-                ir_remote_desc,
-                is_ir_remote_model,
-                PROP_ALARM_TRIGGER,
-                is_mgl03,
-                mgl03_entities,
-                zigbee_entities_for,
-            ) = _raw_desc_helpers()
+            from unihome.core.entities import EntityDesc, Platform, PropRef, ir_remote_desc, is_ir_remote_model
 
             model = str(getattr(info, "model", "") or "")
+            model_low = model.lower()
             proto = str(getattr(info, "protocol", "") or "").lower()
-            is_gw_model = is_mgl03(model) or model.lower().startswith(("lumi.gateway.", "aqara.gateway."))
+            is_gw_prefix = model_low.startswith(
+                ("lumi.gateway.", "aqara.gateway.", "xiaomi.gateway.", "aqara.hub.")
+            )
             if (
                 model
-                and not is_gw_model
+                and not is_gw_prefix
                 and (proto == "zigbee" or model.startswith(("lumi.", "aqara.")) or did.startswith("lumi."))
             ):
+                from unihome.transports.gateway_root.converters.zigbee import entities_for as zigbee_entities_for
+
                 zg_descs = zigbee_entities_for(model)
                 if not descs and zg_descs:
                     descs = list(zg_descs)
@@ -1338,7 +1433,7 @@ class EntityManager:
                     if bat is not None:
                         descs.append(copy.copy(bat))
 
-            if not is_gw_model and (proto == "ble" or did.startswith("blt.")):
+            if not is_gw_prefix and (proto == "ble" or did.startswith("blt.")):
                 from unihome.ble import catalog as ble_catalog
 
                 ble_descs = ble_catalog.ble_entities(model) if model else []
@@ -1348,7 +1443,7 @@ class EntityManager:
                         spec is not None
                         and getattr(getattr(spec, "urn", None), "name", None) == "lock"
                     )
-                    if (model and ".lock." in model.lower()) or is_lock_spec:
+                    if (model and ".lock." in model_low) or is_lock_spec:
                         default_lock_fn = getattr(ble_catalog, "default_ble_lock_entities", None)
                         if callable(default_lock_fn):
                             ble_descs = list(default_lock_fn())
@@ -1372,33 +1467,41 @@ class EntityManager:
 
             if is_ir_remote_model(model) and not any(d.platform == Platform.REMOTE for d in descs):
                 descs.insert(0, ir_remote_desc(info.name or "IR Remote"))
-            if is_mgl03(model):
-                seen_keys = {d.key for d in descs}
-                has_alarm = any(d.platform == Platform.ALARM_CONTROL_PANEL for d in descs)
-                if has_alarm:
-                    for idx, d in enumerate(descs):
-                        if d.platform == Platform.ALARM_CONTROL_PANEL and "trigger" not in (d.props or {}):
-                            cloned = copy.copy(d)
-                            cloned.props = dict(d.props or {})
-                            cloned.props["trigger"] = PropRef(*PROP_ALARM_TRIGGER)
-                            descs[idx] = cloned
-                claimed_props = {
-                    (r.siid, r.piid) for d in descs for r in (getattr(d, "props", None) or {}).values()
-                }
-                for extra in mgl03_entities():
-                    if extra.key in seen_keys:
-                        continue
-                    if extra.platform == Platform.ALARM_CONTROL_PANEL and has_alarm:
-                        continue
-                    if extra.platform == Platform.SWITCH:
-                        ref = extra.props.get("on")
-                        if ref is not None and (ref.siid, ref.piid) in claimed_props:
-                            continue
-                    descs.append(extra)
             gw_check = getattr(self.rt, "has_gateway_root", None)
-            if (is_mgl03(model) or (callable(gw_check) and gw_check(did))) and not any(
-                d.key == "gateway_mqtt" for d in descs
-            ):
+            has_gw = bool(callable(gw_check) and gw_check(did))
+            mgl03_hit = False
+            if is_gw_prefix or has_gw:
+                from unihome.transports.gateway_root.converters.mgl03 import (
+                    PROP_ALARM_TRIGGER,
+                    is_mgl03,
+                    mgl03_entities,
+                )
+
+                mgl03_hit = is_mgl03(model)
+                if mgl03_hit:
+                    seen_keys = {d.key for d in descs}
+                    has_alarm = any(d.platform == Platform.ALARM_CONTROL_PANEL for d in descs)
+                    if has_alarm:
+                        for idx, d in enumerate(descs):
+                            if d.platform == Platform.ALARM_CONTROL_PANEL and "trigger" not in (d.props or {}):
+                                cloned = copy.copy(d)
+                                cloned.props = dict(d.props or {})
+                                cloned.props["trigger"] = PropRef(*PROP_ALARM_TRIGGER)
+                                descs[idx] = cloned
+                    claimed_props = {
+                        (r.siid, r.piid) for d in descs for r in (getattr(d, "props", None) or {}).values()
+                    }
+                    for extra in mgl03_entities():
+                        if extra.key in seen_keys:
+                            continue
+                        if extra.platform == Platform.ALARM_CONTROL_PANEL and has_alarm:
+                            continue
+                        if extra.platform == Platform.SWITCH:
+                            ref = extra.props.get("on")
+                            if ref is not None and (ref.siid, ref.piid) in claimed_props:
+                                continue
+                        descs.append(extra)
+            if (mgl03_hit or has_gw) and not any(d.key == "gateway_mqtt" for d in descs):
                 descs.append(EntityDesc(
                     platform=Platform.BINARY_SENSOR,
                     key="gateway_mqtt",
@@ -1491,6 +1594,76 @@ class EntityManager:
         # the spec and the customizes are compared by identity: a new object is a new build
         return a[0] is b[0] and a[1] is b[1] and a[2:] == b[2:]
 
+    def _did_registry_entries(self, ent_reg: Any, did: str) -> list[Any]:
+        """Return UniHome EntityRegistry entries for ``did`` without O(E_total) scans per device."""
+        prefix = f"{did}_"
+        entities_obj = getattr(ent_reg, "entities", None)
+        if hasattr(entities_obj, "get_entries_for_device_id"):
+            try:
+                from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+                dev_reg = dr.async_get(self.rt.hass)
+                dev_entry = dev_reg.async_get_device(identifiers={(DOMAIN, did)})
+                if dev_entry is not None:
+                    return [
+                        reg_e
+                        for reg_e in er.async_entries_for_device(
+                            ent_reg, dev_entry.id, include_disabled_entities=True
+                        )
+                        if getattr(reg_e, "platform", "") == DOMAIN
+                        and str(getattr(reg_e, "unique_id", "") or "").startswith(prefix)
+                    ]
+            except Exception:
+                pass
+
+        deleted_obj = getattr(ent_reg, "deleted_entities", None)
+        cur_len = len(entities_obj) if isinstance(entities_obj, Sized) else -1
+        cur_del = len(deleted_obj) if isinstance(deleted_obj, Sized) else -1
+        buckets = self._reg_idx_buckets
+        if (
+            buckets is None
+            or self._reg_idx_reg is not ent_reg
+            or cur_len < 0
+            or cur_len != self._reg_idx_len
+            or cur_del != self._reg_idx_del_len
+        ):
+            buckets = {}
+            for reg_e in _util.iter_entity_entries(ent_reg):
+                if getattr(reg_e, "platform", "") != DOMAIN:
+                    continue
+                ruid = str(getattr(reg_e, "unique_id", "") or "")
+                if "_" not in ruid:
+                    continue
+                buckets.setdefault(ruid.split("_", 1)[0], []).append(reg_e)
+            self._reg_idx_reg = ent_reg
+            self._reg_idx_buckets = buckets
+            self._reg_idx_len = cur_len
+            self._reg_idx_del_len = cur_del
+        bucket = buckets.get(did.split("_", 1)[0])
+        if not bucket:
+            return []
+        return [
+            reg_e
+            for reg_e in bucket
+            if str(getattr(reg_e, "unique_id", "") or "").startswith(prefix)
+        ]
+
+    def _remove_reg_entry(self, ent_reg: Any, did: str, reg_e: Any) -> None:
+        eid = reg_e.entity_id
+        ent_reg.async_remove(eid)
+        if self._reg_idx_reg is ent_reg and self._reg_idx_buckets is not None:
+            bucket = self._reg_idx_buckets.get(did.split("_", 1)[0])
+            if bucket:
+                self._reg_idx_buckets[did.split("_", 1)[0]] = [
+                    x for x in bucket if getattr(x, "entity_id", None) != eid
+                ]
+            entities_obj = getattr(ent_reg, "entities", None)
+            deleted_obj = getattr(ent_reg, "deleted_entities", None)
+            if isinstance(entities_obj, Sized):
+                self._reg_idx_len = len(entities_obj)
+            if isinstance(deleted_obj, Sized):
+                self._reg_idx_del_len = len(deleted_obj)
+
     async def async_add_device(self, did: str) -> int:
         info = self.rt.hub.device(did)
         if info is None or did in self.rt.excluded:
@@ -1532,30 +1705,26 @@ class EntityManager:
                     from homeassistant.helpers import entity_registry as er
 
                     ent_reg = er.async_get(self.rt.hass)
-                    valid_uids = {f"{did}_{d.key}": d for d in descs}
-                    prefix = f"{did}_"
-                    router_entries = [
-                        reg_e for reg_e in _util.iter_entity_entries(ent_reg)
-                        if getattr(reg_e, "platform", "") == DOMAIN
-                        and str(getattr(reg_e, "unique_id", "") or "").startswith(prefix)
-                    ]
-                    removed_stale = False
-                    for reg_e in router_entries:
-                        ruid = str(getattr(reg_e, "unique_id", "") or "")
-                        if ruid not in valid_uids:
-                            ent_reg.async_remove(reg_e.entity_id)
-                            removed_stale = True
-                    if removed_stale:
-                        dis = er.RegistryEntryDisabler.INTEGRATION
+                    router_entries = self._did_registry_entries(ent_reg, did)
+                    if router_entries:
+                        valid_uids = {f"{did}_{d.key}": d for d in descs}
+                        removed_stale = False
                         for reg_e in router_entries:
                             ruid = str(getattr(reg_e, "unique_id", "") or "")
-                            d_match = valid_uids.get(ruid)
-                            if (
-                                d_match is not None
-                                and d_match.disabled
-                                and getattr(reg_e, "disabled_by", None) is None
-                            ):
-                                ent_reg.async_update_entity(reg_e.entity_id, disabled_by=dis)
+                            if ruid not in valid_uids:
+                                self._remove_reg_entry(ent_reg, did, reg_e)
+                                removed_stale = True
+                        if removed_stale:
+                            dis = er.RegistryEntryDisabler.INTEGRATION
+                            for reg_e in router_entries:
+                                ruid = str(getattr(reg_e, "unique_id", "") or "")
+                                d_match = valid_uids.get(ruid)
+                                if (
+                                    d_match is not None
+                                    and d_match.disabled
+                                    and getattr(reg_e, "disabled_by", None) is None
+                                ):
+                                    ent_reg.async_update_entity(reg_e.entity_id, disabled_by=dis)
                 except Exception:
                     _LOG.debug("router entity cleanup skipped for %s", did, exc_info=True)
             elif not any(d.key == SPEC_MISSING_KEY for d in descs):
@@ -1563,36 +1732,38 @@ class EntityManager:
                     from homeassistant.helpers import entity_registry as er
 
                     ent_reg = er.async_get(self.rt.hass)
-                    claimed_props: set[tuple[int, int]] = {
-                        (r.siid, r.piid)
-                        for d in descs
-                        for r in (getattr(d, "props", None) or {}).values()
-                    }
-                    valid_pairs = {
-                        (f"{did}_{d.key}", plat)
-                        for d in descs
-                        if (plat := _effective_platform(d)) is not None
-                    }
-                    prefix = f"{did}_"
-                    for reg_e in list(_util.iter_entity_entries(ent_reg)):
-                        if getattr(reg_e, "platform", "") != DOMAIN:
-                            continue
-                        ruid = str(getattr(reg_e, "unique_id", "") or "")
-                        if not ruid.startswith(prefix):
-                            continue
-                        reg_domain = str(
-                            getattr(reg_e, "domain", None)
-                            or str(getattr(reg_e, "entity_id", "")).split(".", 1)[0]
-                        )
-                        if (ruid, reg_domain) in valid_pairs:
-                            continue
-                        if urn_shifted or did.startswith("haier:"):
-                            ent_reg.async_remove(reg_e.entity_id)
-                            continue
-                        suffix = ruid[len(prefix):]
-                        m = _ORPHAN_SUFFIX_RE.fullmatch(suffix)
-                        if m and (int(m.group(1)), int(m.group(2))) in claimed_props:
-                            ent_reg.async_remove(reg_e.entity_id)
+                    did_entries = self._did_registry_entries(ent_reg, did)
+                    if did_entries:
+                        prefix = f"{did}_"
+                        valid_pairs = {
+                            (f"{prefix}{d.key}", plat)
+                            for d in descs
+                            if (plat := _effective_platform(d)) is not None
+                        }
+                        claimed_props: set[tuple[int, int]] | None = None
+                        force_prune = urn_shifted or did.startswith("haier:")
+                        for reg_e in did_entries:
+                            ruid = str(getattr(reg_e, "unique_id", "") or "")
+                            reg_domain = str(
+                                getattr(reg_e, "domain", None)
+                                or str(getattr(reg_e, "entity_id", "")).split(".", 1)[0]
+                            )
+                            if (ruid, reg_domain) in valid_pairs:
+                                continue
+                            if force_prune:
+                                self._remove_reg_entry(ent_reg, did, reg_e)
+                                continue
+                            suffix = ruid[len(prefix):]
+                            m = _ORPHAN_SUFFIX_RE.fullmatch(suffix)
+                            if m:
+                                if claimed_props is None:
+                                    claimed_props = {
+                                        (r.siid, r.piid)
+                                        for d in descs
+                                        for r in (getattr(d, "props", None) or {}).values()
+                                    }
+                                if (int(m.group(1)), int(m.group(2))) in claimed_props:
+                                    self._remove_reg_entry(ent_reg, did, reg_e)
                 except Exception:
                     _LOG.debug("superseded entity cleanup skipped for %s", did, exc_info=True)
         if descs and not any(d.key == SPEC_MISSING_KEY for d in descs):

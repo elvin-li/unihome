@@ -151,6 +151,12 @@ def _g_table() -> list[list[tuple[int, int] | None]]:
     return _G_TABLE
 
 
+def clear_g_table() -> None:
+    """Release the cached SM2 base-point precomputation table."""
+    global _G_TABLE
+    _G_TABLE = None
+
+
 def _to_affine(acc: tuple[int, int, int] | None) -> tuple[int, int] | None:
     if acc is None:
         return None

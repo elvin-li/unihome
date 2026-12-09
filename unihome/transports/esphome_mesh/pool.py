@@ -6,11 +6,9 @@ import collections
 from collections.abc import Awaitable, Callable, Mapping
 import contextlib
 from dataclasses import dataclass, field
-import enum
 import hmac
 import logging
 import math
-import random
 import time
 from typing import Any
 
@@ -18,8 +16,9 @@ from unihome.ble import mesh as meshmod
 from unihome.ble.ad import Advertisement
 from unihome.ble.adapter import BleAdapter
 from unihome.core.types import TransportKind
-from unihome.net.backoff import Backoff
+from unihome.net.backoff import Backoff, after_session
 from unihome.net.engine import finish_cleanup
+from unihome.router.breaker import BreakerState, CircuitBreaker
 
 from .api import (
     BLE_HCI_ERR_CONN_FAIL_TO_ESTABLISH,
@@ -75,7 +74,7 @@ def _prune_stale_entries(mapping: dict[tuple[str, str], Any], cutoff: float, *, 
     stale = [k for k, v in mapping.items() if v.last_seen < cutoff]
     for k in stale:
         mapping.pop(k, None)
-    if cap_to and len(mapping) > cap_to:
+    while cap_to and len(mapping) > cap_to:
         mapping.pop(next(iter(mapping)))
 
 
@@ -91,10 +90,10 @@ def _is_stale_gatt_connect_error(exc: Exception, client: Any) -> bool:
     )
 
 
-class ConnectionBackoff:
+class ConnectionBackoff(Backoff):
     """Exponential reconnect backoff with spread jitter and short-session storm guard."""
 
-    __slots__ = ("attempt", "factor", "max_s", "min_s", "settle_s", "spread", "stable_s")
+    __slots__ = ("settle_s", "stable_s")
 
     def __init__(
         self,
@@ -106,59 +105,25 @@ class ConnectionBackoff:
         stable_s: float = 15.0,
         settle_s: float = 1.0,
     ) -> None:
-        self.min_s = float(min_s)
-        self.max_s = max(self.min_s, float(max_s))
-        self.factor = float(factor)
-        self.spread = float(spread)
+        super().__init__(
+            float(min_s),
+            max(float(min_s), float(max_s)),
+            factor=float(factor),
+            jitter="spread" if spread > 0.0 else "none",
+            spread=float(spread),
+        )
         self.stable_s = float(stable_s)
         self.settle_s = float(settle_s)
-        self.attempt: int = 0
-
-    def delay(self, attempt: int) -> float:
-        base = min(self.max_s, self.min_s * (self.factor ** min(max(attempt, 0), 20)))
-        if self.spread > 0.0:
-            return base * (1.0 - self.spread + 2.0 * self.spread * random.random())
-        return base
-
-    def next(self) -> float:
-        wait = self.delay(self.attempt)
-        self.attempt += 1
-        return wait
-
-    def reset(self) -> None:
-        self.attempt = 0
 
     def after_session(self, lasted: float) -> float:
         """Reset backoff only after a stable session; flapping sessions keep escalating."""
-        if lasted >= self.stable_s:
-            self.reset()
-            return self.settle_s
-        return self.next()
+        return after_session(self, lasted, stable_s=self.stable_s, settle_s=self.settle_s)
 
 
-class BreakerState(enum.StrEnum):
-    """Per-proxy circuit breaker state."""
-
-    CLOSED = "closed"
-    OPEN = "open"
-    HALF_OPEN = "half_open"
-
-
-class ProxyCircuitBreaker:
+class ProxyCircuitBreaker(CircuitBreaker):
     """Per-proxy circuit breaker (``closed -> open -> half_open``) with exponential cooldown."""
 
-    __slots__ = (
-        "_clock",
-        "_consecutive",
-        "_cur_cooldown",
-        "_opened_at",
-        "_probe_in_flight",
-        "_state",
-        "cooldown",
-        "failures",
-        "max_cooldown",
-        "trips",
-    )
+    __slots__ = ()
 
     def __init__(
         self,
@@ -167,70 +132,13 @@ class ProxyCircuitBreaker:
         max_cooldown: float = 120.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.failures = max(1, int(failures))
-        self.cooldown = float(cooldown)
-        self.max_cooldown = max(self.cooldown, float(max_cooldown))
-        self._clock = clock
-        self._state = BreakerState.CLOSED
-        self._consecutive = 0
-        self._opened_at = 0.0
-        self._cur_cooldown = self.cooldown
-        self._probe_in_flight = False
-        self.trips = 0
-
-    @property
-    def state(self) -> BreakerState:
-        if self._state is BreakerState.OPEN and (self._clock() - self._opened_at) >= self._cur_cooldown:
-            self._state = BreakerState.HALF_OPEN
-            self._probe_in_flight = False
-        return self._state
-
-    @property
-    def healthy(self) -> bool:
-        return self.state is BreakerState.CLOSED
-
-    def acquire(self) -> bool:
-        st = self.state
-        if st is BreakerState.CLOSED:
-            return True
-        if st is BreakerState.HALF_OPEN and not self._probe_in_flight:
-            self._probe_in_flight = True
-            return True
-        return False
-
-    def release(self) -> None:
-        self._probe_in_flight = False
-
-    def record_success(self) -> None:
-        self._state = BreakerState.CLOSED
-        self._consecutive = 0
-        self._cur_cooldown = self.cooldown
-        self._probe_in_flight = False
-
-    def record_failure(self) -> None:
-        st = self.state
-        self._probe_in_flight = False
-        if st is BreakerState.HALF_OPEN:
-            self._cur_cooldown = min(self._cur_cooldown * 2.0, self.max_cooldown)
-            self._trip()
-            return
-        if st is BreakerState.OPEN:
-            return
-        self._consecutive += 1
-        if self._consecutive >= self.failures:
-            self._cur_cooldown = self.cooldown
-            self._trip()
-
-    def force_open(self) -> None:
-        if self._state is not BreakerState.OPEN:
-            self._cur_cooldown = self.cooldown
-            self._trip()
-
-    def _trip(self) -> None:
-        self._state = BreakerState.OPEN
-        self._opened_at = self._clock()
-        self._consecutive = 0
-        self.trips += 1
+        super().__init__(
+            failures,
+            float(cooldown),
+            float(max_cooldown),
+            clock,
+            jitter=0.0,
+        )
 
 
 class ProxyHealth:
@@ -588,6 +496,7 @@ class EspHomeProxyPool:
         self._mgr_unsubs: list[Callable[[], None]] = []
         self._mesh_unsub: Callable[[], None] | None = None
         self._adv_unsub: Callable[[], None] | None = None
+        self._in_adapter_forward = False
 
         self.adv_total = 0
         self.mesh_gatt_rx_total = 0
@@ -598,7 +507,7 @@ class EspHomeProxyPool:
             self._mesh_unsub = self.adapter.add_mesh_listener(self._on_decoded_mesh_message)
 
     def _on_adapter_adv(self, adv: Advertisement) -> None:
-        if adv.mesh_proxy:
+        if not self._in_adapter_forward and adv.mesh_proxy:
             self.ingest_advertisement(
                 adv,
                 proxy_key=adv.source_node,
@@ -656,7 +565,13 @@ class EspHomeProxyPool:
     def export_health_seeds(self) -> dict[str, dict[str, float]]:
         """Export bounded per-proxy RTT, RSSI, and success-rate hints for fast restart warm-up."""
         out: dict[str, dict[str, float]] = {}
-        for key in set(self._health) | set(self._clients) | set(self._health_seeds):
+        seen: set[str] = set()
+        for key in (*self._clients, *self._health, *self._health_seeds):
+            if key in seen:
+                continue
+            seen.add(key)
+            if len(out) >= _MAX_HEALTH_SEEDS:
+                break
             entry: dict[str, float] = {}
             seed = self._health_seeds.get(key, {})
             rtt = self._effective_rtt(key, self._clients.get(key))
@@ -811,6 +726,8 @@ class EspHomeProxyPool:
                     matched_addr=matched_addr,
                     ema_rssi=float(entry.rssi),
                 )
+        if len(self._candidates) > _MAX_CANDIDATES:
+            _prune_stale_entries(self._candidates, cutoff, cap_to=_MAX_CANDIDATES)
         if matched_count:
             self._gatt_wake.set()
         return matched_count
@@ -1156,12 +1073,15 @@ class EspHomeProxyPool:
                 ):
                     self._session.rssi = adv.rssi
                 if len(self._candidates) > _MAX_CANDIDATES:
-                    _prune_stale_entries(self._candidates, now - self._candidate_ttl_s)
-        count = (
-            self.adapter.ingest_advertisement(adv, source=self._source, source_node=snode)
-            if forward_to_adapter
-            else 0
-        )
+                    _prune_stale_entries(self._candidates, now - self._candidate_ttl_s, cap_to=_MAX_CANDIDATES)
+        if forward_to_adapter:
+            self._in_adapter_forward = True
+            try:
+                count = self.adapter.ingest_advertisement(adv, source=self._source, source_node=snode)
+            finally:
+                self._in_adapter_forward = False
+        else:
+            count = 0
         if count and (self.has_active_gatt or self.has_adv_tx):
             self._schedule_pending_segment_acks()
         return count
@@ -1237,6 +1157,8 @@ class EspHomeProxyPool:
         if len(self._cand_backoff) > _MAX_BACKOFF_ENTRIES:
             for bk in [k for k, (_b, ra) in self._cand_backoff.items() if ra <= ts]:
                 self._cand_backoff.pop(bk, None)
+            while len(self._cand_backoff) > _MAX_BACKOFF_ENTRIES:
+                self._cand_backoff.pop(next(iter(self._cand_backoff)), None)
         return delay
 
     def _clear_cand_failure(self, proxy_key: str, ble_mac: str) -> None:

@@ -151,6 +151,8 @@ def _flatten_devices(node: Any, out: list[dict[str, Any]], *, depth: int = 0) ->
 class MatterBridgeClient:
     """Async client supporting Home Assistant Matter Hub (HAMH) and Matterbridge APIs."""
 
+    __slots__ = ("_auth_token", "_session", "backend", "base_url", "timeout_s")
+
     def __init__(
         self,
         base_url: str = DEFAULT_HAMH_URL,
@@ -262,55 +264,73 @@ class MatterBridgeClient:
             raise MatterBridgeClientError(detail or f"HTTP {status}", status=status)
         return data
 
-    async def detect_backend(self) -> str:
-        """Detect whether the remote server exposes HAMH or Matterbridge routes."""
+    async def _detect_and_probe(
+        self,
+    ) -> tuple[str, dict[str, Any] | None, Any, dict[str, Any] | None]:
+        """Detect backend and preserve fetched payloads so probe_health avoids duplicate GETs."""
         if self.backend in ("hamh", "matterbridge"):
-            return self.backend
+            return self.backend, None, None, None
+        health_data: dict[str, Any] | None = None
         try:
             st, data = await self._request("GET", "/api/health", timeout_s=min(2.0, self.timeout_s))
-            if (
-                st < 400
-                and isinstance(data, dict)
-                and ("matter" in json.dumps(data).lower() or "bridges" in data or "version" in data)
-            ):
-                st2, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=1.5)
-                if st2 < 400 and isinstance(bdata, (list, dict)):
-                    self.backend = "hamh"
-                    return "hamh"
+            if st < 400 and isinstance(data, dict):
+                health_data = data
+                if "matter" in json.dumps(data).lower() or "bridges" in data or "version" in data:
+                    st2, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=1.5)
+                    if st2 < 400 and isinstance(bdata, (list, dict)):
+                        self.backend = "hamh"
+                        return "hamh", health_data, bdata, None
         except MatterBridgeClientError:
             pass
         try:
             st, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=min(2.0, self.timeout_s))
             if st < 400 and isinstance(bdata, (list, dict)):
                 self.backend = "hamh"
-                return "hamh"
+                return "hamh", health_data, bdata, None
         except MatterBridgeClientError:
             pass
         try:
             st, sdata = await self._request("GET", "/api/settings", timeout_s=min(2.0, self.timeout_s))
             if st < 400 and isinstance(sdata, dict):
                 self.backend = "matterbridge"
-                return "matterbridge"
+                return "matterbridge", None, None, sdata
         except MatterBridgeClientError:
             pass
-        return "hamh"
+        return "hamh", health_data, None, None
+
+    async def detect_backend(self) -> str:
+        """Detect whether the remote server exposes HAMH or Matterbridge routes."""
+        kind, _, _, _ = await self._detect_and_probe()
+        return kind
 
     async def probe_health(self) -> BridgeEndpointProbe:
         """Probe daemon health, version, and existing bridges without raising."""
         t0 = time.monotonic()
         try:
-            kind = await self.detect_backend()
+            kind, hdata, bdata, sdata = await self._detect_and_probe()
             version = ""
             bridges: list[dict[str, Any]] = []
             if kind == "hamh":
-                _st_h, hdata = await self._request("GET", "/api/health")
+                if hdata is None:
+                    _st_h, hraw = await self._request("GET", "/api/health")
+                    hdata = hraw if isinstance(hraw, dict) else None
                 if isinstance(hdata, dict):
                     version = str(hdata.get("version") or hdata.get("appVersion") or "")
-                bridges = await self.list_bridges()
+                if bdata is None:
+                    bdata = await self._req_json("GET", "/api/matter/bridges")
+                items = bdata.get("bridges") if isinstance(bdata, dict) else bdata
+                if isinstance(items, list):
+                    bridges = [
+                        _normalize_bridge_record(item, "hamh")
+                        for item in items
+                        if isinstance(item, dict)
+                    ]
             else:
-                st_s, sdata = await self._request("GET", "/api/settings")
-                if st_s >= 400:
-                    raise MatterBridgeClientError(f"HTTP {st_s}", status=st_s)
+                if sdata is None:
+                    st_s, sraw = await self._request("GET", "/api/settings")
+                    if st_s >= 400:
+                        raise MatterBridgeClientError(f"HTTP {st_s}", status=st_s)
+                    sdata = sraw if isinstance(sraw, dict) else None
                 if isinstance(sdata, dict):
                     version = str(sdata.get("matterbridgeVersion") or sdata.get("version") or "")
                     info = sdata.get("matterbridgeInformation") or {}
@@ -443,13 +463,27 @@ async def detect_local_bridge_servers(
             seen.add(norm)
             urls.append(norm)
 
-    async def _probe_one(url: str) -> BridgeEndpointProbe:
-        client = MatterBridgeClient(url, timeout_s=timeout_s, session=session)
-        return await client.probe_health()
-
     if not urls:
         return []
-    return list(await asyncio.gather(*(_probe_one(u) for u in urls)))
+
+    async def _probe_with(sess: Any) -> list[BridgeEndpointProbe]:
+        async def _probe_one(url: str) -> BridgeEndpointProbe:
+            client = MatterBridgeClient(url, timeout_s=timeout_s, session=sess)
+            return await client.probe_health()
+
+        return list(await asyncio.gather(*(_probe_one(u) for u in urls)))
+
+    if session is not None:
+        return await _probe_with(session)
+    try:
+        import aiohttp
+
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=max(0.5, float(timeout_s)))
+        ) as owned_sess:
+            return await _probe_with(owned_sess)
+    except ImportError:
+        return await _probe_with(None)
 
 
 __all__ = [

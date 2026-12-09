@@ -301,12 +301,12 @@ def _collect_esp_modes(
     builtin_attr: str,
     custom_attr: str,
     table: Mapping[int, str],
-) -> tuple[set[str], list[str], list[str]]:
-    """Return ``(builtin_set, custom_list, combined_unique_list)`` for climate mode fields."""
+) -> tuple[set[str], list[str]]:
+    """Return ``(builtin_set, combined_unique_list)`` for climate mode fields."""
     builtin = _map_esp_modes(getattr(info, builtin_attr, None), table)
     custom = [str(m) for m in (getattr(info, custom_attr, None) or ()) if str(m)]
     combined = list(dict.fromkeys([*(m for m in builtin if m), *custom]))
-    return {s for s in builtin if s}, custom, combined
+    return {s for s in builtin if s}, combined
 
 
 def _apply_esp_temp_range(
@@ -333,11 +333,72 @@ def _apply_esp_temp_range(
             entity._attr_precision = prec_t
 
 
-class _UniHomeEspEntity(Entity):
-    """Base mixin shared by all bridged ESPHome HA entities."""
+def _mgr_device_info(mgr: Any, node_id: str) -> Mapping[str, Any]:
+    nodes = getattr(mgr, "_nodes", None)
+    if isinstance(nodes, Mapping):
+        rt = nodes.get(node_id)
+        return rt.device_info if rt is not None else {}
+    return mgr.device_info(node_id)
+
+
+def _esp_float_prop(attr: str) -> property:
+    return property(lambda self: None if (st := self._raw_state()) is None else _finite_float(getattr(st, attr, None)))
+
+
+def _esp_pct_prop(attr: str) -> property:
+    return property(lambda self: None if (st := self._raw_state()) is None else _ratio_to_pct(getattr(st, attr, None)))
+
+
+def _esp_bool_prop(attr: str = "state", *, valid: bool = False) -> property:
+    if valid:
+        return property(lambda self: None if (val := self._valid_state()) is None else bool(val))
+    return property(
+        lambda self: None
+        if (st := self._raw_state()) is None or (val := getattr(st, attr, None)) is None
+        else bool(val)
+    )
+
+
+def _esp_int_eq_prop(code: int, attr: str = "state") -> property:
+    return property(
+        lambda self: _esp_int(getattr(st, attr, None)) == code if (st := self._raw_state()) is not None else False
+    )
+
+
+class _EspBaseEntity(Entity):
+    """Common device/state/suffix-reclaim base for bridged ESPHome entities."""
+
+    __slots__ = ("_bridge", "_mac", "_node_id")
 
     _attr_has_entity_name = True
     _attr_should_poll = False
+
+    def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str) -> None:
+        self._bridge = bridge
+        self._node_id = node_id
+        self._mac = mac.upper()
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return self._bridge.build_device_info(self._node_id, self._mac)
+
+    async def _reclaim_on_suffix(self, domain: str | None = None) -> None:
+        eid = str(getattr(self, "entity_id", "") or "")
+        if _ESP_SUFFIX_RE.match(eid):
+            self._bridge.schedule_reclaim_suffixed(domain=domain)
+
+
+class _UniHomeEspEntity(_EspBaseEntity):
+    """Base mixin shared by all bridged ESPHome HA entities."""
+
+    __slots__ = (
+        "_attr_entity_category",
+        "_attr_entity_registry_enabled_default",
+        "_attr_name",
+        "_attr_unique_id",
+        "_info",
+        "_key",
+    )
 
     def __init__(
         self,
@@ -347,15 +408,13 @@ class _UniHomeEspEntity(Entity):
         info: Any,
         esp_kind: str,
     ) -> None:
-        self._bridge = bridge
-        self._node_id = node_id
-        self._mac = mac.upper()
+        super().__init__(bridge, node_id, mac)
         self._info = info
         self._key = int(info.key)
-        self._object_id = str(getattr(info, "object_id", "") or "").strip()
+        object_id = str(getattr(info, "object_id", "") or "").strip()
         self._attr_name = str(getattr(info, "name", "") or f"{esp_kind}_{self._key}")
-        if self._object_id:
-            self._attr_suggested_object_id = self._object_id
+        if object_id:
+            self._attr_suggested_object_id = object_id
         self._attr_unique_id = esphome_unique_id(self._mac, esp_kind, self._attr_name)
         icon = str(getattr(info, "icon", "") or "").strip()
         if icon:
@@ -365,12 +424,16 @@ class _UniHomeEspEntity(Entity):
             getattr(info, "disabled_by_default", False)
         )
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        return self._bridge.build_device_info(self._node_id, self._mac)
-
     def _raw_state(self) -> Any:
-        return self._bridge.manager.raw_states(self._node_id).get(self._key)
+        mgr = self._bridge.manager
+        raw_fn = getattr(mgr, "raw_state", None)
+        if callable(raw_fn):
+            return raw_fn(self._node_id, self._key)
+        nodes = getattr(mgr, "_nodes", None)
+        if isinstance(nodes, Mapping):
+            rt = nodes.get(self._node_id)
+            return rt.raw_states.get(self._key) if rt is not None else None
+        return mgr.raw_states(self._node_id).get(self._key)
 
     def _valid_state(self) -> Any:
         st = self._raw_state()
@@ -391,9 +454,7 @@ class _UniHomeEspEntity(Entity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        eid = str(getattr(self, "entity_id", "") or "")
-        if _ESP_SUFFIX_RE.match(eid):
-            self._bridge.schedule_reclaim_suffixed()
+        await self._reclaim_on_suffix()
 
 
 class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
@@ -448,29 +509,25 @@ class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
 class UniHomeEspBinarySensor(_UniHomeEspEntity, BinarySensorEntity):
     """Bridged ESPHome binary sensor."""
 
+    __slots__ = ("_attr_device_class",)
+    is_on = _esp_bool_prop(valid=True)
+
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
         self._attr_device_class = _coerce_enum(BinarySensorDeviceClass, getattr(info, "device_class", None))
 
-    @property
-    def is_on(self) -> bool | None:
-        val = self._valid_state()
-        return None if val is None else bool(val)
-
 
 class UniHomeEspSwitch(_UniHomeEspEntity, SwitchEntity):
     """Bridged ESPHome switch."""
+
+    __slots__ = ("_attr_assumed_state", "_attr_device_class")
+    is_on = _esp_bool_prop(valid=True)
 
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
         dc_cls = getattr(ha_switch, "SwitchDeviceClass", None)
         self._attr_device_class = _coerce_enum(dc_cls, getattr(info, "device_class", None))
         self._attr_assumed_state = bool(getattr(info, "assumed_state", False))
-
-    @property
-    def is_on(self) -> bool | None:
-        val = self._valid_state()
-        return None if val is None else bool(val)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._bridge.manager.send_switch(self._node_id, self._key, True)
@@ -591,6 +648,8 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
             return ColorMode.ONOFF
         return None
 
+    is_on = _esp_bool_prop()
+
     @property
     def color_mode(self) -> ColorMode:
         st = self._raw_state()
@@ -600,14 +659,6 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
             if cm is not None and cm in self._attr_supported_color_modes:
                 return cm
         return next(iter(self._attr_supported_color_modes), ColorMode.ONOFF)
-
-    @property
-    def is_on(self) -> bool | None:
-        st = self._raw_state()
-        if st is None:
-            return None
-        val = getattr(st, "state", None)
-        return None if val is None else bool(val)
 
     @property
     def brightness(self) -> int | None:
@@ -696,7 +747,7 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
             modes = [HVACMode.OFF, HVACMode.HEAT]
         self._attr_hvac_modes = modes
 
-        self._builtin_fan_modes, self._custom_fan_modes, all_fans = _collect_esp_modes(
+        self._builtin_fan_modes, all_fans = _collect_esp_modes(
             info, "supported_fan_modes", "supported_custom_fan_modes", _FAN_MODE_INT_TO_STR
         )
         self._attr_fan_modes = all_fans or None
@@ -704,7 +755,7 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
         swing_list = _map_esp_modes(getattr(info, "supported_swing_modes", None), _SWING_MODE_INT_TO_STR)
         self._attr_swing_modes = list(dict.fromkeys(s for s in swing_list if s)) or None
 
-        self._builtin_presets, self._custom_presets, all_presets = _collect_esp_modes(
+        self._builtin_presets, all_presets = _collect_esp_modes(
             info, "supported_presets", "supported_custom_presets", _PRESET_INT_TO_STR
         )
         self._attr_preset_modes = all_presets or None
@@ -757,35 +808,12 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
         act_cls = getattr(ha_climate, "HVACAction", None)
         return _coerce_enum(act_cls, mapped) or mapped if act_cls is not None else mapped
 
-    @property
-    def native_current_temperature(self) -> float | None:
-        st = self._raw_state()
-        return None if st is None else _finite_float(getattr(st, "current_temperature", None))
-
-    @property
-    def native_target_temperature(self) -> float | None:
-        st = self._raw_state()
-        return None if st is None else _finite_float(getattr(st, "target_temperature", None))
-
-    @property
-    def native_target_temperature_low(self) -> float | None:
-        st = self._raw_state()
-        return None if st is None else _finite_float(getattr(st, "target_temperature_low", None))
-
-    @property
-    def native_target_temperature_high(self) -> float | None:
-        st = self._raw_state()
-        return None if st is None else _finite_float(getattr(st, "target_temperature_high", None))
-
-    @property
-    def current_humidity(self) -> float | None:
-        st = self._raw_state()
-        return None if st is None else _finite_float(getattr(st, "current_humidity", None))
-
-    @property
-    def target_humidity(self) -> float | None:
-        st = self._raw_state()
-        return None if st is None else _finite_float(getattr(st, "target_humidity", None))
+    native_current_temperature = _esp_float_prop("current_temperature")
+    native_target_temperature = _esp_float_prop("target_temperature")
+    native_target_temperature_low = _esp_float_prop("target_temperature_low")
+    native_target_temperature_high = _esp_float_prop("target_temperature_high")
+    current_humidity = _esp_float_prop("current_humidity")
+    target_humidity = _esp_float_prop("target_humidity")
 
     def _mode_with_custom(self, custom_attr: str, raw_attr: str, table: Mapping[int, str]) -> str | None:
         st = self._raw_state()
@@ -897,30 +925,15 @@ class UniHomeEspCover(_UniHomeEspEntity, CoverEntity):
             feat |= CoverEntityFeature.SET_TILT_POSITION
         self._attr_supported_features = feat
 
-    @property
-    def current_cover_position(self) -> int | None:
-        st = self._raw_state()
-        return None if st is None else _ratio_to_pct(getattr(st, "position", None))
-
-    @property
-    def current_cover_tilt_position(self) -> int | None:
-        st = self._raw_state()
-        return None if st is None else _ratio_to_pct(getattr(st, "tilt", None))
+    current_cover_position = _esp_pct_prop("position")
+    current_cover_tilt_position = _esp_pct_prop("tilt")
+    is_opening = _esp_int_eq_prop(1, "current_operation")
+    is_closing = _esp_int_eq_prop(2, "current_operation")
 
     @property
     def is_closed(self) -> bool | None:
         pos = self.current_cover_position
         return None if pos is None else pos == 0
-
-    @property
-    def is_opening(self) -> bool:
-        st = self._raw_state()
-        return _esp_int(getattr(st, "current_operation", None)) == 1 if st is not None else False
-
-    @property
-    def is_closing(self) -> bool:
-        st = self._raw_state()
-        return _esp_int(getattr(st, "current_operation", None)) == 2 if st is not None else False
 
     async def async_open_cover(self, **kwargs: Any) -> None:
         await self._bridge.manager.send_cover(self._node_id, self._key, position=1.0)
@@ -968,17 +981,8 @@ class UniHomeEspFan(_UniHomeEspEntity, FanEntity):
             feat |= FanEntityFeature.PRESET_MODE
         self._attr_supported_features = feat
 
-    @property
-    def is_on(self) -> bool | None:
-        st = self._raw_state()
-        val = getattr(st, "state", None) if st is not None else None
-        return None if val is None else bool(val)
-
-    @property
-    def oscillating(self) -> bool | None:
-        st = self._raw_state()
-        val = getattr(st, "oscillating", None) if st is not None else None
-        return None if val is None else bool(val)
+    is_on = _esp_bool_prop()
+    oscillating = _esp_bool_prop("oscillating")
 
     @property
     def percentage(self) -> int | None:
@@ -1054,26 +1058,15 @@ class UniHomeEspLock(_UniHomeEspEntity, LockEntity):
         if lf_cls is not None and getattr(info, "supports_open", False):
             self._attr_supported_features = getattr(lf_cls, "OPEN", 0)
 
+    is_jammed = _esp_int_eq_prop(3)
+    is_locking = _esp_int_eq_prop(4)
+    is_unlocking = _esp_int_eq_prop(5)
+
     @property
     def is_locked(self) -> bool | None:
         st = self._raw_state()
         code = _esp_int(getattr(st, "state", None)) if st is not None else None
         return True if code == 1 else (False if code == 2 else None)
-
-    @property
-    def is_locking(self) -> bool:
-        st = self._raw_state()
-        return _esp_int(getattr(st, "state", None)) == 4 if st is not None else False
-
-    @property
-    def is_unlocking(self) -> bool:
-        st = self._raw_state()
-        return _esp_int(getattr(st, "state", None)) == 5 if st is not None else False
-
-    @property
-    def is_jammed(self) -> bool:
-        st = self._raw_state()
-        return _esp_int(getattr(st, "state", None)) == 3 if st is not None else False
 
     async def async_lock(self, **kwargs: Any) -> None:
         await self._bridge.manager.send_lock(
@@ -1119,6 +1112,9 @@ class UniHomeEspText(_UniHomeEspEntity, TextEntity):
 class UniHomeEspWaterHeater(_UniHomeEspEntity, WaterHeaterEntity):
     """Bridged ESPHome water_heater entity."""
 
+    native_current_temperature = _esp_float_prop("current_temperature")
+    native_target_temperature = _esp_float_prop("target_temperature")
+
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
         set_temperature_unit(self, WaterHeaterEntity, UnitOfTemperature.CELSIUS)
@@ -1136,16 +1132,6 @@ class UniHomeEspWaterHeater(_UniHomeEspEntity, WaterHeaterEntity):
             | WaterHeaterEntityFeature.OPERATION_MODE
             | WaterHeaterEntityFeature.ON_OFF
         )
-
-    @property
-    def native_current_temperature(self) -> float | None:
-        st = self._raw_state()
-        return None if st is None else _finite_float(getattr(st, "current_temperature", None))
-
-    @property
-    def native_target_temperature(self) -> float | None:
-        st = self._raw_state()
-        return None if st is None else _finite_float(getattr(st, "target_temperature", None))
 
     @property
     def current_operation(self) -> str | None:
@@ -1178,25 +1164,17 @@ class UniHomeEspWaterHeater(_UniHomeEspEntity, WaterHeaterEntity):
 alias_legacy_temperature_props(UniHomeEspWaterHeater, WaterHeaterEntity)
 
 
-class UniHomeEspUpdate(UpdateEntity):
+class UniHomeEspUpdate(_EspBaseEntity, UpdateEntity):
     """Firmware OTA update entity for an ESPHome node."""
 
-    _attr_has_entity_name = True
-    _attr_should_poll = False
     _attr_device_class = UpdateDeviceClass.FIRMWARE
     _attr_name = "Firmware"
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str) -> None:
-        self._bridge = bridge
-        self._node_id = node_id
-        self._mac = mac.upper()
+        super().__init__(bridge, node_id, mac)
         self._attr_unique_id = esphome_unique_id(self._mac, "update", "firmware")
         self._attr_in_progress = False
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return self._bridge.build_device_info(self._node_id, self._mac)
 
     @property
     def supported_features(self) -> UpdateEntityFeature:
@@ -1211,7 +1189,7 @@ class UniHomeEspUpdate(UpdateEntity):
 
     @property
     def installed_version(self) -> str | None:
-        dinfo = self._bridge.manager.device_info(self._node_id)
+        dinfo = _mgr_device_info(self._bridge.manager, self._node_id)
         ver = str(dinfo.get("esphome_version") or "").strip()
         return ver or None
 
@@ -1236,9 +1214,7 @@ class UniHomeEspUpdate(UpdateEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        eid = str(getattr(self, "entity_id", "") or "")
-        if _ESP_SUFFIX_RE.match(eid):
-            self._bridge.schedule_reclaim_suffixed(domain="update")
+        await self._reclaim_on_suffix(domain="update")
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         spec = self._bridge.manager.get_spec(self._node_id)
@@ -1360,11 +1336,6 @@ def _can_park_official_esphome_entity(hass: Any, ent: Any, active_official_cids:
         if eid and not _is_eid_available(hass, eid):
             return False
     return True
-
-
-def _target_eid_for_backup(eid: str) -> str:
-    m_bak = _ESP_BACKUP_RE.match(eid)
-    return m_bak.group(1) if m_bak else eid
 
 
 def _active_official_esphome_cids(hass: Any) -> set[Any]:
@@ -1730,8 +1701,35 @@ def _collect_official_esphome_entries(
                         dev_ids.add(did)
         except Exception:
             pass
+    if not matched_entry_ids and not dev_ids:
+        return []
+    ent_items = getattr(ent_reg, "entities", None)
+    if (
+        ent_items is not None
+        and hasattr(ent_items, "get_entries_for_config_entry_id")
+        and hasattr(ent_items, "get_entries_for_device_id")
+    ):
+        from homeassistant.helpers import entity_registry as er
+
+        seen_eids: set[str] = set()
+        candidates: list[Any] = []
+        for cid in matched_entry_ids:
+            for ent in er.async_entries_for_config_entry(ent_reg, cid):
+                eid = str(getattr(ent, "entity_id", "") or "")
+                if eid and eid not in seen_eids:
+                    seen_eids.add(eid)
+                    candidates.append(ent)
+        for did in dev_ids:
+            for ent in er.async_entries_for_device(ent_reg, did, include_disabled_entities=True):
+                eid = str(getattr(ent, "entity_id", "") or "")
+                if eid and eid not in seen_eids:
+                    seen_eids.add(eid)
+                    candidates.append(ent)
+    else:
+        candidates = list(_util.iter_entity_entries(ent_reg))
+
     out: list[Any] = []
-    for ent in _util.iter_entity_entries(ent_reg):
+    for ent in candidates:
         if getattr(ent, "platform", None) != "esphome":
             continue
         if disabled_only and not _is_inactive_official_esphome_entity(ent, active_official_cids):
@@ -1796,7 +1794,7 @@ class EspHomeHaBridge:
             spec = self._manager.get_spec(node_id)
             if spec is None:
                 continue
-            dinfo = self._manager.device_info(node_id)
+            dinfo = _mgr_device_info(self._manager, node_id)
             spec_hex = _clean_hex_mac(spec.mac or str(dinfo.get("mac_address") or ""))
             spec_host = _util.norm_host(getattr(spec, "host", ""))
             spec_names = _entry_name_variants(
@@ -1837,8 +1835,7 @@ class EspHomeHaBridge:
                     self._cancel_disable_handover(node_id)
                     self._cleanup_stale_duplicate_entities(node_id, spec)
                     if self._manager is not None and hasattr(self._manager, "disconnect"):
-                        snap = self._manager.snapshot_node(node_id)
-                        if snap.get("connected") or snap.get("persistent"):
+                        if self.is_node_connected(node_id) or getattr(self._manager, "persistent", False):
                             _schedule_hass_task(
                                 getattr(self._rt, "hass", None),
                                 lambda nid=node_id: self._manager.disconnect(nid),
@@ -1941,10 +1938,22 @@ class EspHomeHaBridge:
         return self._schedule_disable_handover(entry, node_id)
 
     @staticmethod
-    def _suffixed_esphome_entries(ent_reg: Any, domain: str | None) -> list[tuple[Any, str, str, str]]:
+    def _suffixed_esphome_entries(
+        ent_reg: Any,
+        domain: str | None,
+        *,
+        entry_id: str | None = None,
+    ) -> list[tuple[Any, str, str, str]]:
         dom_prefix = f"{domain}." if domain else None
         matches: list[tuple[Any, str, str, str]] = []
-        for ent_entry in list(_util.iter_entity_entries(ent_reg)):
+        ent_items = getattr(ent_reg, "entities", None)
+        if entry_id and ent_items is not None and hasattr(ent_items, "get_entries_for_config_entry_id"):
+            from homeassistant.helpers import entity_registry as er
+
+            entries_iter = er.async_entries_for_config_entry(ent_reg, entry_id)
+        else:
+            entries_iter = list(_util.iter_entity_entries(ent_reg))
+        for ent_entry in entries_iter:
             if getattr(ent_entry, "platform", None) != DOMAIN:
                 continue
             uid = str(getattr(ent_entry, "unique_id", "") or "")
@@ -1976,7 +1985,8 @@ class EspHomeHaBridge:
         except Exception:
             return False
         active_official_cids = _active_official_esphome_cids(hass)
-        for _ent_entry, _uid, _eid, base_eid in self._suffixed_esphome_entries(ent_reg, domain):
+        entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip() or None
+        for _ent_entry, _uid, _eid, base_eid in self._suffixed_esphome_entries(ent_reg, domain, entry_id=entry_id):
             holder = _util.get_entity_entry(ent_reg, base_eid)
             if holder is None:
                 if _is_eid_available(hass, base_eid):
@@ -2009,13 +2019,13 @@ class EspHomeHaBridge:
     async def _async_reclaim_suffixed(self) -> None:
         await asyncio.sleep(0)
         self._reclaim_dirty = False
-        self.reclaim_suffixed_entities()
+        pending = self._reclaim_suffixed_step()
         for _ in range(25):
-            if not self._reclaim_dirty and not self._has_pending_suffix_reclaim():
+            if not self._reclaim_dirty and not pending:
                 break
             await asyncio.sleep(0.05)
             self._reclaim_dirty = False
-            self.reclaim_suffixed_entities()
+            pending = self._reclaim_suffixed_step()
 
     @property
     def manager(self) -> EspHomeManager:
@@ -2026,6 +2036,13 @@ class EspHomeHaBridge:
         return self._latest_cli_version
 
     def is_node_connected(self, node_id: str) -> bool:
+        is_conn = getattr(self._manager, "is_connected", None)
+        if callable(is_conn):
+            return bool(is_conn(node_id))
+        nodes = getattr(self._manager, "_nodes", None)
+        if isinstance(nodes, Mapping):
+            rec = nodes.get(node_id)
+            return bool(getattr(rec, "connected", False)) if rec is not None else False
         try:
             snap = self._manager.snapshot_node(node_id)
             return bool(snap.get("connected"))
@@ -2034,7 +2051,7 @@ class EspHomeHaBridge:
 
     def build_device_info(self, node_id: str, mac: str) -> DeviceInfo:
         spec = self._manager.get_spec(node_id)
-        dinfo = self._manager.device_info(node_id)
+        dinfo = _mgr_device_info(self._manager, node_id)
         clean_mac = (mac or (spec.mac if spec else "") or str(dinfo.get("mac_address") or "")).strip().upper()
         name = (
             str(dinfo.get("friendly_name") or "").strip()
@@ -2074,7 +2091,7 @@ class EspHomeHaBridge:
         self._adders[domain] = async_add_entities
         self.reclaim_suffixed_entities(domain=domain)
         for node_id in self._manager.node_ids():
-            self.sync_node_entities(node_id, only_domain=domain)
+            self.sync_node_entities(node_id, only_domain=domain, _reclaim_suffix=False)
 
     def _owned_by_active_official_esphome(self, spec: Any) -> bool:
         """Return True if an enabled official HA ``esphome`` entry owns this node (avoid duplicate entities)."""
@@ -2099,7 +2116,7 @@ class EspHomeHaBridge:
             return 0
         self._cleaned_dup_nodes.add(node_id)
         hass = getattr(self._rt, "hass", None)
-        dinfo = self._manager.device_info(node_id)
+        dinfo = _mgr_device_info(self._manager, node_id)
         mac = ((spec.mac if spec else "") or str(dinfo.get("mac_address") or "") or node_id).strip().upper()
         prefix = f"ESPHOME:{mac}:"
 
@@ -2133,7 +2150,12 @@ class EspHomeHaBridge:
             return 0
 
         removed = 0
-        for ent in list(_util.iter_entity_entries(ent_reg)):
+        ent_items = getattr(ent_reg, "entities", None)
+        if unihome_entry_id and ent_items is not None and hasattr(ent_items, "get_entries_for_config_entry_id"):
+            entries_iter = er.async_entries_for_config_entry(ent_reg, unihome_entry_id)
+        else:
+            entries_iter = list(_util.iter_entity_entries(ent_reg))
+        for ent in entries_iter:
             raw_uid = str(getattr(ent, "unique_id", "") or "")
             uid = raw_uid.upper()
             if not uid.startswith(prefix):
@@ -2228,6 +2250,60 @@ class EspHomeHaBridge:
         )
         return ok
 
+    def _reclaim_suffixed_step(self, domain: str | None = None) -> bool:
+        """Reclaim available suffixed entities and return whether any remain pending."""
+        hass = getattr(self._rt, "hass", None)
+        if hass is None:
+            return False
+        try:
+            from homeassistant.helpers import entity_registry as er
+
+            ent_reg = er.async_get(hass)
+        except Exception:
+            return False
+        upd_fn = getattr(ent_reg, "async_update_entity", None)
+        if not callable(upd_fn):
+            return False
+
+        entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip() or None
+        suffixed = self._suffixed_esphome_entries(ent_reg, domain, entry_id=entry_id)
+        if not suffixed:
+            return False
+        mem_by_uid: dict[str, list[Any]] = {}
+        for node_ents in self._entities_by_node.values():
+            for mem_ent in node_ents:
+                m_uid = getattr(mem_ent, "unique_id", None)
+                if m_uid:
+                    mem_by_uid.setdefault(m_uid, []).append(mem_ent)
+
+        active_official_cids = _active_official_esphome_cids(hass)
+        entry = getattr(self._rt, "entry", None)
+        pending = False
+        for ent_entry, uid, eid, base_eid in suffixed:
+            mems = mem_by_uid.get(uid, ())
+            is_live = any(getattr(m, "hass", None) is not None for m in mems)
+            if not self._reclaim_base_entity_id(
+                hass,
+                ent_reg,
+                upd_fn,
+                eid,
+                base_eid,
+                active_official_cids,
+                ent_entry,
+                entry=entry,
+                is_live=is_live,
+            ):
+                holder = _util.get_entity_entry(ent_reg, base_eid)
+                if (holder is None and _is_eid_available(hass, base_eid)) or (
+                    holder is not None and _is_inactive_official_esphome_entity(holder, active_official_cids)
+                ):
+                    pending = True
+                continue
+            for mem_ent in mems:
+                if getattr(mem_ent, "hass", None) is None:
+                    mem_ent.entity_id = base_eid
+        return pending
+
     def reclaim_suffixed_entities(self, domain: str | None = None) -> int:
         """Reclaim numeric collision suffixes (e.g. ``*_2``) for UniHome ESPHome entities."""
         hass = getattr(self._rt, "hass", None)
@@ -2243,7 +2319,8 @@ class EspHomeHaBridge:
         if not callable(upd_fn):
             return 0
 
-        suffixed = self._suffixed_esphome_entries(ent_reg, domain)
+        entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip() or None
+        suffixed = self._suffixed_esphome_entries(ent_reg, domain, entry_id=entry_id)
         if not suffixed:
             return 0
         mem_by_uid: dict[str, list[Any]] = {}
@@ -2529,13 +2606,14 @@ class EspHomeHaBridge:
         *,
         only_domain: str | None = None,
         _defer_unloading: bool = True,
+        _reclaim_suffix: bool = True,
     ) -> int:
         """Create and register any newly discovered HA entities for *node_id*."""
         spec = self._manager.get_spec(node_id)
         if self._owned_by_active_official_esphome(spec):
             self._cleanup_stale_duplicate_entities(node_id, spec)
             return 0
-        dinfo = self._manager.device_info(node_id)
+        dinfo = _mgr_device_info(self._manager, node_id)
         if _defer_unloading and self._has_unloading_disabled_official_entry(node_id, spec, dinfo):
             return 0
         mac = (
@@ -2547,12 +2625,15 @@ class EspHomeHaBridge:
         to_add: dict[str, list[Entity]] = {}
         pending_adopt: list[tuple[str, str, Any, Entity | None]] = []
 
-        snap: dict[str, Any] = {}
-        try:
-            snap = self._manager.snapshot_node(node_id)
-        except (KeyError, AttributeError):
-            snap = {}
-        has_mac = bool(snap.get("mac")) if "mac" in snap else True
+        nodes_map = getattr(self._manager, "_nodes", None)
+        if isinstance(nodes_map, Mapping):
+            has_mac = bool((spec.mac if spec else "") or dinfo.get("mac_address")) if node_id in nodes_map else True
+        else:
+            try:
+                snap = self._manager.snapshot_node(node_id)
+                has_mac = bool(snap.get("mac")) if "mac" in snap else True
+            except (KeyError, AttributeError):
+                has_mac = True
 
         upd_info = SimpleNamespace(name="Firmware", object_id="firmware", device_id=0, key=0)
         if has_mac and only_domain in (None, "update") and "update" in self._adders:
@@ -2599,7 +2680,8 @@ class EspHomeHaBridge:
 
         if pending_adopt:
             self._adopt_disabled_official_esphome_entities(node_id, mac, spec, pending_adopt, dinfo=dinfo)
-        self.reclaim_suffixed_entities(domain=only_domain)
+        if _reclaim_suffix:
+            self.reclaim_suffixed_entities(domain=only_domain)
 
         added_total = 0
         for domain, ents in to_add.items():

@@ -199,15 +199,9 @@ const REF_TYPE_ZH = {
 const MIG_CSS = `
 .mig-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}
 .mig-page .card,.mig-page .banner,.mig-page .row,.mig-page .name,.mig-page .form-grid,.mig-page .field{min-inline-size:0;max-inline-size:100%}
-.mig-page .card,.mig-page .sub-card,.mig-page .btn,.mig-page .pill,.mig-page .tile .ic{box-shadow:none}
-.mig-page .card{background:var(--uh-s1);border:1px solid var(--uh-div)}
 .mig-page>article.card:not(:last-child){margin-bottom:16px}
 .mig-page .card>p.muted{margin:0 0 14px;font-size:13px}
-.mig-page .sub-card{background:var(--uh-s2);border:1px solid var(--uh-div)}
-.mig-page .card:hover,.mig-page .btn:hover:not(:disabled){box-shadow:none;transform:none}
 .mig-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
-.mig-page .pill,.mig-page .cat-tag{border:1px solid var(--uh-div)}
-.mig-page .pill.ok .dot{box-shadow:none}
 .mig-page .banner{margin-bottom:12px;border:1px solid var(--uh-div)}
 .mig-page .banner.warn{border-color:color-mix(in oklab,var(--uh-warn) 28%,var(--uh-div))}
 .mig-page code{overflow-wrap:anywhere;word-break:break-word}
@@ -216,7 +210,7 @@ const MIG_CSS = `
 .mig-src.off{opacity:.62}
 .mig-page .kv-rows .kv{padding:6px 0;gap:8px}
 .mig-page .kv-rows .kv>span:first-child{white-space:nowrap;flex-shrink:0}
-@media (max-width:640px){.mig-page .gd,.mig-page .form-grid{grid-template-columns:minmax(0,1fr)}.mig-page .card>h2{flex-wrap:wrap;row-gap:6px}.mig-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.mig-page .row{flex-wrap:wrap;gap:8px}.mig-page .row .acts{width:100%;flex-wrap:wrap;justify-content:flex-start}.mig-page .btn,.mig-page .pill{white-space:nowrap}}
+@media (max-width:640px){.mig-page .gd,.mig-page .form-grid{grid-template-columns:minmax(0,1fr)}.mig-page .card>h2{flex-wrap:wrap;row-gap:6px}.mig-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.mig-page .row{gap:8px}.mig-page .row .acts{justify-content:flex-start}.mig-page .btn{white-space:nowrap}}
 `;
 
 export function fmtMatchReason(r, isZh) {

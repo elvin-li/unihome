@@ -493,3 +493,234 @@ async def test_wireless_switch_and_curtain_miot_bridges() -> None:
         assert get_raw == {"cmd": "read", "did": "lumi.cur_v1", "params": [{"res_name": "1.1.85"}]}
     finally:
         await tr.stop()
+
+
+@pytest.mark.asyncio
+async def test_gateway_root_boot_failure_reports_connecting_and_error_then_recovers() -> None:
+    bus = EventBus()
+
+    class _BootFailMqtt(_FakeMqtt):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_left = 1
+            self.connected = False
+
+        async def connect(self) -> None:
+            if self.fail_left > 0:
+                self.fail_left -= 1
+                raise ConnectionRefusedError("port 1883 refused")
+            self.connected = True
+
+    mqtt = _BootFailMqtt()
+    cfg = GatewayRootConfig(
+        host="10.0.0.43",
+        gateway_did="gw1",
+        devices=[DeviceInfo(did="gw1", model="lumi.gateway.mcn001", protocol="wifi")],
+        reconnect_min=0.01,
+        reconnect_max=0.02,
+    )
+    tr = GatewayRootTransport(bus, cfg, mqtt_client=mqtt)
+    with pytest.raises(ConnectionRefusedError):
+        await tr.start()
+    try:
+        assert tr.health.connected is False
+        assert tr.health.state == "connecting"
+        assert tr.health.errors >= 1
+        assert tr.health.last_error_type == "ConnectionRefusedError"
+        assert "port 1883 refused" in tr.health.last_error
+        for _ in range(50):
+            if tr.bridge.connected:
+                break
+            await asyncio.sleep(0.01)
+        assert tr.bridge.connected is True
+        assert tr.health.connected is True
+        assert tr.health.state == "connected"
+    finally:
+        await tr.stop()
+
+
+@pytest.mark.asyncio
+async def test_dual_multimode_gateway_ble_mesh_standby_and_failover() -> None:
+    from unihome.core.types import TransportKind
+    from unihome.router import RouterConfig, TransportRouter
+    from unihome.transports.base import Transport
+
+    bus = EventBus()
+    gw1_dev = DeviceInfo(did="gw1", model="lumi.gateway.mcn001", protocol="wifi", ip="10.0.0.43")
+    gw2_dev = DeviceInfo(did="gw2", model="lumi.gateway.mcn001", protocol="wifi", ip="10.0.0.63")
+    mesh_dev = DeviceInfo(
+        did="1161972801",
+        model="yeelink.light.mesh1",
+        protocol="ble_mesh",
+        parent_did="gw2",
+        online=True,
+    )
+
+    class _DualMqtt(_FakeMqtt):
+        def __init__(self, *, offline_mesh: bool = False) -> None:
+            super().__init__()
+            self.close_cb: Any = None
+            self.connected = False
+            self.offline_mesh = offline_mesh
+
+        def on_close(self, cb: Any) -> None:
+            self.close_cb = cb
+
+        async def connect(self) -> None:
+            self.connected = True
+
+        async def disconnect(self) -> None:
+            self.connected = False
+
+        async def publish(self, topic: str, payload: bytes, *, qos: int = 0) -> None:
+            await super().publish(topic, payload, qos=qos)
+            if topic != "miio/command":
+                return
+            obj = json.loads(payload.decode("utf-8"))
+            rid = obj["id"]
+            if obj.get("method") == "set_properties":
+                if self.offline_mesh:
+                    ack = {"id": rid, "error": {"code": -30013, "message": "mesh offline"}}
+                else:
+                    ack = {
+                        "id": rid,
+                        "result": [
+                            {"did": p["did"], "siid": p["siid"], "piid": p["piid"], "code": 0}
+                            for p in obj["params"]
+                        ],
+                    }
+                self.inject("miio/command_ack", ack)
+
+        def drop(self) -> None:
+            self.connected = False
+            if self.close_cb is not None:
+                self.close_cb()
+
+    class _CloudDummy(Transport):
+        kind = TransportKind.CLOUD_HTTP
+
+        def __init__(self, b: EventBus) -> None:
+            super().__init__(b)
+            self.writes = 0
+
+        def can_reach(self, did: str) -> bool:
+            return did == "1161972801"
+
+        async def start(self) -> None:
+            self.health.connected = True
+            self.health.state = "connected"
+
+        async def stop(self) -> None:
+            self.health.connected = False
+            self.health.state = "idle"
+
+        async def list_devices(self) -> list[DeviceInfo]:
+            return [mesh_dev]
+
+        async def get_props(self, keys):
+            return [PropValue(key=k, value=None, code=-1, source=self.kind) for k in keys]
+
+        async def set_props(self, values):
+            self.writes += 1
+            return [PropValue(key=v.key, value=v.value, code=0, source=self.kind) for v in values]
+
+        async def call_action(self, call):
+            return {"code": 0}
+
+    mqtt1 = _DualMqtt()
+    mqtt2 = _DualMqtt()
+    gw1 = GatewayRootTransport(
+        bus,
+        GatewayRootConfig(
+            host="10.0.0.43",
+            gateway_did="gw1",
+            devices=[gw1_dev, mesh_dev],
+            set_timeout=0.3,
+            get_timeout=0.3,
+            reconnect_min=0.01,
+            reconnect_max=0.02,
+        ),
+        mqtt_client=mqtt1,
+    )
+    gw2 = GatewayRootTransport(
+        bus,
+        GatewayRootConfig(
+            host="10.0.0.63",
+            gateway_did="gw2",
+            devices=[gw2_dev, mesh_dev],
+            set_timeout=0.3,
+            get_timeout=0.3,
+            reconnect_min=0.01,
+            reconnect_max=0.02,
+        ),
+        mqtt_client=mqtt2,
+    )
+    cloud = _CloudDummy(bus)
+    gw1.set_peers([gw1, gw2])
+    gw2.set_peers([gw1, gw2])
+
+    router = TransportRouter([gw1, gw2, cloud], bus, config=RouterConfig(hedge_reads=False))
+    await router.start()
+    try:
+        # Steady state: gw2 is active primary; gw1 is local standby fallback before cloud.
+        assert gw1.can_reach("1161972801") is True
+        assert gw1.is_standby_for("1161972801") is True
+        assert gw2.is_standby_for("1161972801") is False
+        assert router.candidates("1161972801", "write") == [gw2, gw1, cloud]
+        explained = router.explain("1161972801")
+        assert "standby" in explained["ops"]["write"]["paths"][1]["why"]
+
+        # gw2 inbound push marks only gw2 push_fresh; standby gw1 stays behind gw2.
+        mqtt2.inject(
+            "miio/report",
+            {"method": "properties_changed", "params": [{"did": "1161972801", "siid": 2, "piid": 1, "value": True}]},
+        )
+        assert router.candidates("1161972801", "read") == [gw2, gw1, cloud]
+
+        # Standby read miss must not record fake 0.2 ms RTT on gw1.
+        standby_reads = await gw1.get_props([PropKey("1161972801", 2, 2)])
+        assert standby_reads[0].code == CODE_NO_VALUE
+        assert gw1.pop_op_rtt_ms("1161972801") is None
+
+        # Per-bridge isolation: frames on gw2 never leak into gw1's bus/collector.
+        seen_on_gw1: list[PropValue] = []
+        unsub_gw1 = gw1.bridge.on_prop(seen_on_gw1.append)
+        try:
+            mqtt2.inject(
+                "miio/report",
+                {"method": "properties_changed", "params": [{"did": "1161972801", "siid": 2, "piid": 2, "value": 80}]},
+            )
+            assert seen_on_gw1 == []
+        finally:
+            unsub_gw1()
+
+        # Steady write goes through active gw2.
+        res1 = await router.set_props([PropValue(PropKey("1161972801", 2, 1), False)])
+        assert res1[0].code == 0 and res1[0].source is TransportKind.GATEWAY_ROOT
+        assert any(tp == "miio/command" for tp, _ in mqtt2.published)
+        assert not any(tp == "miio/command" for tp, _ in mqtt1.published)
+        assert cloud.writes == 0
+
+        # Active gw2 drops -> write fails over immediately to local standby gw1 (never hitting cloud).
+        mqtt2.published.clear()
+        mqtt2.drop()
+        assert gw2.can_reach("1161972801") is False
+        res2 = await router.set_props([PropValue(PropKey("1161972801", 2, 1), True)])
+        assert res2[0].code == 0
+        assert any(tp == "miio/command" for tp, _ in mqtt1.published)
+        assert cloud.writes == 0
+        # Successful local failover promotes mesh_dev into gw1.bridge.heard.
+        assert "1161972801" in gw1.bridge.heard
+        assert gw1.is_standby_for("1161972801") is False
+
+        # When gw2 reconnects, it clears stale heard and takes standby role behind active gw1 (no hijack).
+        for _ in range(50):
+            if gw2.bridge.connected:
+                break
+            await asyncio.sleep(0.01)
+        assert gw2.bridge.connected is True
+        assert "1161972801" not in gw2.bridge.heard
+        assert gw2.is_standby_for("1161972801") is True
+        assert router.candidates("1161972801", "write")[0] is gw1
+    finally:
+        await router.stop()

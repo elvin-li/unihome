@@ -13,8 +13,7 @@ from .entity import UniHomeEntity
 
 
 class UniHomeLock(UniHomeEntity, LockEntity):
-    _can_lock: bool = True
-    _can_unlock: bool = True
+    __slots__ = ("_can_lock", "_can_unlock")
 
     _do_lock = action_or_role_method("lock", "locked", True)
     _do_unlock = action_or_role_method("unlock", "locked", False)

@@ -436,7 +436,10 @@ class HomeConnectConverter:
                 True,
             )
         if act == ACT_PAUSE_PROGRAM:
-            return ("command", by_name.get("BSH.Common.Command.PauseProgram", 524), True)
+            uid = by_name.get("BSH.Common.Command.PauseProgram")
+            if uid is None:
+                return None
+            return ("command", uid, True)
         if act == ACT_RESUME_PROGRAM:
             return ("command", by_name.get("BSH.Common.Command.ResumeProgram", 525), True)
         return None
