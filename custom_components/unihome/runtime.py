@@ -1295,10 +1295,11 @@ class UniHomeRuntime:
         if ble is None:
             return
         raw_opts = getattr(getattr(self, "entry", None), "options", {}) or {}
-        if "ble_accept_unknown_plain" not in raw_opts:
+        ble_settings = getattr(ble, "settings", None)
+        if ble_settings is not None and "ble_accept_unknown_plain" not in raw_opts:
             raw_ble = raw_opts.get("ble")
             if not isinstance(raw_ble, Mapping) or "accept_unknown_plain" not in raw_ble:
-                ble.settings.accept_unknown_plain = bool(self.option("ble_auto_discover_join", True))
+                ble_settings.accept_unknown_plain = bool(self.option("ble_auto_discover_join", True))
         ble.on_unknown_device = self._on_unknown_ble_device
 
     @property

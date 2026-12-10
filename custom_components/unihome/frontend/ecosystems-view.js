@@ -968,7 +968,7 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
     <div class="acts">
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_qr">${icon("qrcode", 14)}${esc(s.vid_xm_qr)}</button>
       ${hd.xm_login_id ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_poll">${icon("refresh", 14)}${esc(s.vid_xm_poll)}</button>` : ""}
-      ${xmLoginUrl ? `<a class="btn sm" href="${esc(xmLoginUrl)}" target="_blank" rel="noopener noreferrer">${icon("open-in-new", 14)}${esc(isZh ? "在当前浏览器打开确认链接" : "Open Login URL")}</a>` : ""}
+      ${xmLoginUrl ? `<a class="btn sm" href="${esc(xmLoginUrl)}" target="_blank" rel="noopener noreferrer">${icon("account-circle-outline", 14)}${esc(isZh ? "在当前浏览器打开确认链接" : "Open Login URL")}</a>` : ""}
       ${xm.source === "video_qr" ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_logout">${icon("close", 14)}${esc(s.vid_xm_logout)}</button>` : ""}
     </div>
     ${xmQrImg ? `<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
@@ -985,7 +985,7 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
         <label class="field"><span>${esc(isZh ? "账号密码" : "Password")}</span><input type="password" data-bind="lazy.ecosystems.vid_xm_pass" value="${esc(hd.vid_xm_pass || "")}" autocomplete="current-password"></label>
       </div>
       <div class="acts" style="margin-top:8px">
-        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_pwd_login">${icon("login", 14)}${esc(isZh ? "账号直连授权" : "Sign In for P2P")}</button>
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_pwd_login">${icon("account-circle-outline", 14)}${esc(isZh ? "账号直连授权" : "Sign In for P2P")}</button>
       </div>
       ${xmVerifyId ? `<div class="mt8">
         <div class="banner warn" style="margin:0 0 8px">${icon("shield-key-outline", 15)}<div>${esc(isZh ? `已发送安全验证码至 ${hd.xm_2fa_target || "绑定手机/邮箱"}` : `Verification code sent to ${hd.xm_2fa_target || "phone/email"}`)}</div></div>
