@@ -1115,6 +1115,22 @@ class VideoManager:
             res = await self.xiaomi.async_qr_poll(lid)
             return {**res, "video": await self.async_build_panel_summary()}
 
+        if action == "xm_pwd_login":
+            reg = str(raw_cfg.get("region") or self.runtime.option("cloud_region") or "cn")
+            res = await self.xiaomi.async_password_login(
+                str(raw_cfg.get("username") or ""),
+                str(raw_cfg.get("password") or ""),
+                reg,
+            )
+            return {**res, "video": await self.async_build_panel_summary()}
+
+        if action == "xm_verify_2fa":
+            res = await self.xiaomi.async_verify_2fa(
+                str(raw_cfg.get("verify_id") or ""),
+                str(raw_cfg.get("code") or ""),
+            )
+            return {**res, "video": await self.async_build_panel_summary()}
+
         if action == "xm_logout":
             res = await self.xiaomi.async_logout()
             return {**res, "video": await self.async_build_panel_summary()}

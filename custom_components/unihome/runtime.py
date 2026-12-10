@@ -380,6 +380,7 @@ class UniHomeRuntime:
             self.account.on_auth_ok = self._on_auth_ok
         self.supervisor.start()
         self.sgcc.start()
+        self.apply_ble_discovery_options()
         if getattr(self, "video", None) is not None:
             self.video.start()
         self._start_seed_load()
@@ -959,6 +960,9 @@ class UniHomeRuntime:
         if hasattr(self, "_pending_props"):
             self._pending_props.clear()
         self._prop_notify_scheduled = False
+        if getattr(self, "_ble_discover_handle", None) is not None:
+            self._ble_discover_handle.cancel()
+            self._ble_discover_handle = None
         room_handles = getattr(self, "_room_assign_handles", None)
         if room_handles:
             for h in list(room_handles.values()):
@@ -1282,6 +1286,174 @@ class UniHomeRuntime:
             with contextlib.suppress(Exception):
                 self.panel_push("devices", self.devices_payload())
         return assigned
+
+    def apply_ble_discovery_options(self) -> None:
+        """Apply live BLE unknown-device adoption settings and wire auto-discovery callback."""
+        ble = getattr(getattr(self, "stack", None), "ble", None)
+        if ble is None:
+            return
+        raw_opts = getattr(getattr(self, "entry", None), "options", {}) or {}
+        if "ble_accept_unknown_plain" not in raw_opts:
+            raw_ble = raw_opts.get("ble")
+            if not isinstance(raw_ble, Mapping) or "accept_unknown_plain" not in raw_ble:
+                ble.settings.accept_unknown_plain = bool(self.option("ble_auto_discover_join", True))
+        ble.on_unknown_device = self._on_unknown_ble_device
+
+    def _on_unknown_ble_device(self, rec: Mapping[str, Any]) -> None:
+        if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None:
+            return
+        if not self.option("ble_auto_discover_join", True) or rec.get("unprovisioned"):
+            return
+        acct = getattr(self, "account", None)
+        if acct is None or getattr(acct, "api", None) is None:
+            return
+        now = time.monotonic()
+        if now - float(getattr(self, "_last_auto_ble_join_ts", -999.0)) < 90.0:
+            return
+        if getattr(self, "_ble_discover_handle", None) is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._spawn(self.async_discover_and_join_ble_mesh(force=False))
+            return
+
+        def _fire() -> None:
+            self._ble_discover_handle = None
+            if not getattr(self, "_stopped", False):
+                self._spawn(self.async_discover_and_join_ble_mesh(force=False))
+
+        self._ble_discover_handle = loop.call_later(4.0, _fire)
+
+    def schedule_ble_mesh_discover_join(self, *, force: bool = False) -> None:
+        """Trigger background incremental BLE/Mesh discovery and auto-join."""
+        if getattr(self, "_stopped", False):
+            return
+        self._spawn(self.async_discover_and_join_ble_mesh(force=force))
+
+    def ble_discovered_candidates(self, *, max_age_s: float = 600.0) -> list[dict[str, Any]]:
+        """Return nearby unprovisioned or newly spotted BLE/Mesh candidates with predicted rooms."""
+        ble = getattr(getattr(self, "stack", None), "ble", None)
+        fn = getattr(ble, "unknown_candidates", None) if ble is not None else None
+        if not callable(fn):
+            return []
+        known_macs = {
+            _util.norm_mac_colon(getattr(info, "mac", "") or "")
+            for info in self.hub.devices.values()
+        } - {""}
+        from unihome.transports.gateway_root.converters import catalog as xg3_catalog
+        from .core.proximity_room import predict_nearest_room_for_mac
+
+        cat = xg3_catalog.load() if xg3_catalog.is_loaded() else None
+        out: list[dict[str, Any]] = []
+        for raw in fn(max_age_s=max_age_s) or ():
+            mac = _util.norm_mac_colon(raw.get("mac") or "")
+            if not mac or mac in known_macs:
+                continue
+            pdid = int(raw.get("pdid") or 0)
+            model = ""
+            if pdid and cat is not None:
+                hit = cat.lookup(pdid)
+                if hit is not None:
+                    model = str(getattr(hit[1], "model", "") or "")
+            name = self.product_name(model) if model else ""
+            if name == model:
+                name = ""
+            pred = predict_nearest_room_for_mac(self, mac, is_mesh=bool(raw.get("is_mesh")))
+            out.append({
+                "mac": mac,
+                "pdid": pdid,
+                "model": model,
+                "name": name,
+                "is_mesh": bool(raw.get("is_mesh")),
+                "unprovisioned": bool(raw.get("unprovisioned")),
+                "encrypted": bool(raw.get("encrypted")),
+                "rssi": raw.get("rssi_ewma", raw.get("rssi")),
+                "best_proxy": str(raw.get("best_proxy") or raw.get("source_node") or ""),
+                "predicted_room": pred[0] if pred is not None else "",
+                "age_s": raw.get("age_s", 0.0),
+            })
+        return out
+
+    async def async_discover_and_join_ble_mesh(self, *, force: bool = False) -> dict[str, Any]:
+        """Sync newly paired cloud BLE/Mesh devices, hot-add them to HA, and assign nearest rooms."""
+        if getattr(self, "_stopped", False):
+            return {"ok": False, "joined_count": 0, "joined_dids": [], "assigned_rooms": 0, "candidates": []}
+        lock = getattr(self, "_ble_join_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._ble_join_lock = lock
+        async with lock:
+            now = time.monotonic()
+            if not force and (now - float(getattr(self, "_last_auto_ble_join_ts", -999.0))) < 90.0:
+                return {
+                    "ok": True,
+                    "cloud_synced": False,
+                    "joined_count": 0,
+                    "joined_dids": [],
+                    "assigned_rooms": 0,
+                    "candidates": self.ble_discovered_candidates(),
+                }
+            self._last_auto_ble_join_ts = now
+            self.apply_ble_discovery_options()
+            before_dids = set(self.hub.devices)
+            sync_res: dict[str, Any] = {"ok": False, "reason": "not_logged_in", "added_dids": [], "updated_keys": 0}
+            acct = getattr(self, "account", None)
+            inc_fn = getattr(acct, "async_refresh_devices_incremental", None) if acct is not None else None
+            if acct is not None and getattr(acct, "api", None) is not None and callable(inc_fn):
+                sync_res = await inc_fn()
+                apply_acc = getattr(self.stack, "apply_account", None)
+                if callable(apply_acc):
+                    cloud_fn = getattr(acct, "cloud", None)
+                    session = cloud_fn() if callable(cloud_fn) else None
+                    with contextlib.suppress(Exception):
+                        try:
+                            n_params = len(inspect.signature(apply_acc).parameters)
+                        except (TypeError, ValueError):
+                            n_params = 2
+                        if n_params >= 2 or _util.accepts_kw(apply_acc, "session"):
+                            await sa.maybe_await(apply_acc(None, session))
+                        elif n_params >= 1:
+                            await sa.maybe_await(apply_acc(None))
+                        else:
+                            await sa.maybe_await(apply_acc())
+                else:
+                    self.invalidate_ble_cache()
+            else:
+                self.invalidate_ble_cache()
+            cand_dids = (set(self.hub.devices) - before_dids) | {
+                str(d) for d in (sync_res.get("added_dids") or ()) if d
+            }
+            if acct is not None and cand_dids and callable(getattr(self.hub, "merge_devices", None)):
+                missing_infos = [
+                    dinfo
+                    for dinfo in (acct.devices() or ())
+                    if getattr(dinfo, "did", "") in cand_dids and self.hub.device(dinfo.did) is None
+                ]
+                if missing_infos:
+                    with contextlib.suppress(Exception):
+                        self.hub.merge_devices(None, missing_infos)
+            joined_dids = sorted(
+                d for d in cand_dids if self.hub.device(d) is not None and d not in self.excluded
+            )
+            for did in joined_dids:
+                with contextlib.suppress(Exception):
+                    await self.async_add_device(did, force_retry=True)
+            assigned = 0
+            if getattr(self, "entry", None) is not None and self.option("auto_assign_ble_mesh_room", True):
+                assigned = await self.async_assign_ble_mesh_room(joined_dids if joined_dids else None)
+            if joined_dids and not getattr(self, "_stopped", False):
+                with contextlib.suppress(Exception):
+                    self.panel_push("devices", self.devices_payload())
+            return {
+                "ok": True,
+                "cloud_synced": bool(sync_res.get("ok")),
+                "joined_dids": joined_dids,
+                "joined_count": len(joined_dids),
+                "updated_keys": int(sync_res.get("updated_keys") or 0),
+                "assigned_rooms": assigned,
+                "candidates": self.ble_discovered_candidates(),
+            }
 
     def schedule_ble_mesh_room_assign(self, dids: Iterable[str] | None = None, *, delay_s: float = 0.0) -> None:
         """Schedule nearest-room inference for roomless BLE/BLE Mesh devices."""

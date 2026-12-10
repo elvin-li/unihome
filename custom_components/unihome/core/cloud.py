@@ -976,6 +976,59 @@ class CloudAccountManager:
             self._refresh_keys()
         return {"ok": True, "count": len(parsed), "dids": sorted(parsed)}
 
+    async def async_refresh_devices_incremental(self) -> dict[str, Any]:
+        """Pull new cloud devices, rooms, BLE bindkeys, and BLE Mesh keys without renewing certs."""
+        lock = getattr(self, "_inc_sync_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._inc_sync_lock = lock
+        async with lock:
+            if self.api is None or not self._allow_session:
+                return {"ok": False, "reason": "not_logged_in", "added_dids": [], "updated_keys": 0}
+            old_dids = {
+                str(r.get("did"))
+                for r in (self.data.get("devices") or ())
+                if isinstance(r, Mapping) and r.get("did")
+            }
+            old_bks = dict(self.data.get("bindkeys") or {})
+            try:
+                snap = await self._run_sync(
+                    self.api,
+                    str(self.data.get("region") or "cn"),
+                    want_central_cert=False,
+                )
+            except Exception as exc:
+                if is_auth_error(exc):
+                    self.report_auth_error(exc)
+                _LOG.debug("incremental cloud device refresh failed: %s", type(exc).__name__)
+                return {"ok": False, "reason": type(exc).__name__, "added_dids": [], "updated_keys": 0}
+            merged = snapshot_to_dict(snap)
+            old_uid = str(self.data.get("user_id") or "")
+            new_uid = str(merged.get("user_id") or "")
+            if not old_uid or not new_uid or old_uid == new_uid:
+                self._merge_same_user(merged, self.data)
+            added_dids = [
+                str(r["did"])
+                for r in (merged.get("devices") or ())
+                if isinstance(r, Mapping) and r.get("did") and str(r["did"]) not in old_dids
+            ]
+            new_bk_count = sum(
+                1 for k, v in (merged.get("bindkeys") or {}).items() if v and old_bks.get(k) != v
+            )
+            self.data = merged
+            await self._snap_store.async_save(self.data)
+            self._refresh_keys()
+            mesh_keys_added = 0
+            if added_dids or not self.ble_mesh_keys():
+                mres = await self.async_sync_ble_mesh_keys(added_dids or None)
+                mesh_keys_added = int(mres.get("count") or 0) if isinstance(mres, Mapping) else 0
+            return {
+                "ok": True,
+                "added_dids": added_dids,
+                "updated_keys": new_bk_count + mesh_keys_added,
+                "total_devices": len(self.data.get("devices") or ()),
+            }
+
     async def _sync_ble_mesh_keys_v2(
         self,
         target_dids: list[str],

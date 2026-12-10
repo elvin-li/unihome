@@ -296,6 +296,13 @@ const L = {
     mp_none: "暂无已知 ESPHome BLE Mesh 代理节点，点击「扫描代理节点」或在下方手动添加。",
     mp_action_ok: "操作已执行",
     mp_verify_stats: "指令回执校验",
+    mp_discover_join: "发现并加入新设备",
+    mp_auto_join: "新蓝牙/Mesh 设备自动发现并加入（自动同步米家新设备并接入免密传感器）",
+    mp_auto_room: "新增蓝牙/Mesh 设备自动就近分配房间（按代理/网关信号匹配最近房间）",
+    mp_cand_title: "附近新发现 / 待配网蓝牙与 Mesh 设备",
+    mp_cand_unprov: "待米家 App 初次配网后自动入房",
+    mp_cand_enc: "已捕获新广播",
+    mp_cand_plain: "免密广播",
     press_btn: "执行",
     more_entities: "展开其余实体",
     hc_lan_title: "博西家电 (Home Connect) 局域网直连配对",
@@ -611,6 +618,13 @@ const L = {
     mp_none: "No BLE Mesh proxies found yet. Click Scan Proxies or add one below.",
     mp_action_ok: "Action completed",
     mp_verify_stats: "Command ACK Verify",
+    mp_discover_join: "Discover & Join New",
+    mp_auto_join: "Auto-discover & join new BLE/Mesh devices (sync new Xiaomi devices & adopt plain sensors)",
+    mp_auto_room: "Auto-assign nearest room for new BLE/Mesh devices (by proxy & gateway RSSI)",
+    mp_cand_title: "Nearby New / Unprovisioned BLE & Mesh Broadcasts",
+    mp_cand_unprov: "Waiting for Mi Home pairing",
+    mp_cand_enc: "New broadcast heard",
+    mp_cand_plain: "Unencrypted broadcast",
     press_btn: "Press",
     more_entities: "More entities",
     hc_lan_title: "Bosch / Siemens Home Connect LAN Pairing",
@@ -931,18 +945,46 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
   </div>`;
 
   const xmQrImg = hd.xm_qr_img || "";
+  const xmLoginUrl = hd.xm_login_url || "";
+  const xmErr = hd.xm_qr_err || "";
+  const xmVerifyId = hd.xm_verify_id || "";
   const xmDrawer = xmOpen ? `<div class="sub-card" style="padding:12px;margin-bottom:12px">
     <div class="kv">
       <span>${icon("qrcode", 15)} <b>${esc(s.vid_xm_title)}</b></span>
       <span class="pill ${xm.ready ? "ok" : "warn"}">${esc(xm.ready ? s.vid_xm_ready : (isZh ? "未授权" : "Unpaired"))}</span>
     </div>
     <p class="muted" style="font-size:12px;margin:4px 0 8px">${esc(xm.ready ? `${s.vid_xm_ready} · ${s.vid_xm_hint}` : `${s.vid_xm_missing}。${s.vid_xm_hint}`)}</p>
+    ${xmErr ? `<div class="banner err" style="margin:0 0 8px">${icon("alert-circle-outline", 15)}<div>${esc(xmErr)}</div></div>` : ""}
     <div class="acts">
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_qr">${icon("qrcode", 14)}${esc(s.vid_xm_qr)}</button>
       ${hd.xm_login_id ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_poll">${icon("refresh", 14)}${esc(s.vid_xm_poll)}</button>` : ""}
+      ${xmLoginUrl ? `<a class="btn sm" href="${esc(xmLoginUrl)}" target="_blank" rel="noopener noreferrer">${icon("open-in-new", 14)}${esc(isZh ? "在当前浏览器打开确认链接" : "Open Login URL")}</a>` : ""}
       ${xm.source === "video_qr" ? `<button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_logout">${icon("close", 14)}${esc(s.vid_xm_logout)}</button>` : ""}
     </div>
-    ${xmQrImg ? `<div style="margin-top:10px"><img src="${esc(xmQrImg)}" width="180" height="180" alt="Xiaomi Video QR" style="border-radius:10px;border:1px solid var(--uh-div);background:#fff"></div>` : ""}
+    ${xmQrImg ? `<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+      <img src="${esc(xmQrImg)}" width="180" height="180" alt="Xiaomi Video QR" style="border-radius:10px;border:1px solid var(--uh-div);background:#fff">
+      <div style="flex:1 1 220px;min-width:0">
+        <div class="meta-line" style="margin-bottom:6px"><span class="pill pri">${esc(isZh ? "自动检测扫码确认中…" : "Waiting for confirmation…")}</span>${hd.xm_expires_in ? `<span class="pill num">${esc(hd.xm_expires_in)}s</span>` : ""}</div>
+        <p class="muted" style="font-size:12px;margin:0">${esc(isZh ? "提示：请使用「米家 App → 右上角 + → 扫一扫」扫码，扫码时手机暂关代理/VPN；若系统相机或微信扫码遇到 70036，可点左侧「在当前浏览器打开确认链接」或使用下方账号直连。" : "Tip: Scan inside the Mi Home app (+ -> Scan) without a VPN/proxy. If camera scan hits error 70036, open the login URL in this browser or sign in below.")}</p>
+      </div>
+    </div>` : ""}
+    <div class="sub-card" style="margin-top:10px;padding:10px">
+      <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">${esc(isZh ? "方式二：小米账号密码直连（规避 70036 扫码风控 · 密码仅直连小米官方换取视频令牌）" : "Direct Account Login (bypasses 70036 QR error; password is never stored)")}</div>
+      <div class="form-grid">
+        <label class="field"><span>${esc(isZh ? "小米 ID / 手机号 / 邮箱" : "Xiaomi ID / Phone / Email")}</span><input data-bind="lazy.ecosystems.vid_xm_user" value="${esc(hd.vid_xm_user || "")}" autocomplete="username" spellcheck="false"></label>
+        <label class="field"><span>${esc(isZh ? "账号密码" : "Password")}</span><input type="password" data-bind="lazy.ecosystems.vid_xm_pass" value="${esc(hd.vid_xm_pass || "")}" autocomplete="current-password"></label>
+      </div>
+      <div class="acts" style="margin-top:8px">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_pwd_login">${icon("login", 14)}${esc(isZh ? "账号直连授权" : "Sign In for P2P")}</button>
+      </div>
+      ${xmVerifyId ? `<div class="mt8">
+        <div class="banner warn" style="margin:0 0 8px">${icon("shield-key-outline", 15)}<div>${esc(isZh ? `已发送安全验证码至 ${hd.xm_2fa_target || "绑定手机/邮箱"}` : `Verification code sent to ${hd.xm_2fa_target || "phone/email"}`)}</div></div>
+        <div class="acts">
+          <input data-bind="lazy.ecosystems.vid_xm_2fa_code" value="${esc(hd.vid_xm_2fa_code || "")}" placeholder="${esc(isZh ? "输入 6 位验证码" : "Verification code")}" style="max-width:180px" inputmode="numeric" autocomplete="one-time-code">
+          <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_xm_verify_2fa">${icon("check", 14)}${esc(isZh ? "提交验证码" : "Verify Code")}</button>
+        </div>
+      </div>` : ""}
+    </div>
   </div>` : "";
 
   const presetKey = hd.vid_new_preset || "custom";
@@ -1545,18 +1587,43 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
 
   const vst = pool.command_verify_stats || null;
   const vstLine = vst ? `<div class="meta-line" style="margin:0 0 8px"><span>${esc(s.mp_verify_stats)}:</span><span class="pill num">✓ ${esc(vst.confirmed ?? 0)}</span><span class="pill num">↻ ${esc(vst.retries ?? 0)}</span><span class="pill num">+${esc(vst.recovered ?? 0)}</span><span class="pill num">GET ${esc(vst.queries ?? 0)}</span>${vst.mismatches ? `<span class="pill warn num">! ${esc(vst.mismatches)}</span>` : ""}</div>` : "";
+  const autoJoin = d.mp_auto_join !== undefined ? !!d.mp_auto_join : (pool.auto_discover_join !== false);
+  const autoRoom = d.mp_auto_room !== undefined ? !!d.mp_auto_room : (pool.auto_assign_room !== false);
+  const joinRes = d.mesh_join_res || null;
+  const cands = Array.isArray(d.mesh_cands) ? d.mesh_cands : (Array.isArray(pool.discovered_candidates) ? pool.discovered_candidates : []);
+  const candBlock = cands.length ? `<div class="sub-card" style="margin:0 0 10px"><div class="sub-card-body">
+    <div style="font-weight:600;font-size:13px;margin-bottom:6px">${esc(s.mp_cand_title)} (${esc(cands.length)})</div>
+    ${cands.slice(0, 12).map((c) => {
+      const badge = c.unprovisioned ? s.mp_cand_unprov : (c.encrypted ? s.mp_cand_enc : s.mp_cand_plain);
+      return `<div class="row">
+        <div class="name">
+          <b>${esc(c.name || c.model || (c.pdid ? `PDID ${c.pdid}` : c.mac))}</b>
+          <span class="pill ${c.unprovisioned ? "warn" : "pri"}">${esc(badge)}</span>
+          ${c.predicted_room ? `<span class="pill ok">${esc(c.predicted_room)}</span>` : ""}
+          <small><code>${esc(c.mac)}</code>${c.best_proxy ? ` · ${esc(c.best_proxy)}` : ""}${c.rssi != null ? ` · <span class="num">${esc(c.rssi)} dBm</span>` : ""}</small>
+        </div>
+      </div>`;
+    }).join("")}
+  </div></div>` : "";
   return `<article class="card mt">
     <h2>${icon("bluetooth", 20)}<span>${esc(s.mp_card_title)}</span><span class="sp"></span>
       <span class="pill ${pool.connected ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(pool.connected ? s.connected : s.idle)} (${esc(proxies.length || pool.proxy_count || 0)})</span>
     </h2>
     <p class="muted" style="margin:0 0 8px;font-size:13px">${esc(s.mp_card_hint)}</p>
+    <div style="display:grid;gap:6px;margin-bottom:10px">
+      ${swRow('data-ch="lazy" data-mod="ecosystems" data-fn="mp_toggle_auto_join"', autoJoin, s.mp_auto_join, esc)}
+      ${swRow('data-ch="lazy" data-mod="ecosystems" data-fn="mp_toggle_auto_room"', autoRoom, s.mp_auto_room, esc)}
+    </div>
     ${vstLine}
     <div class="acts" style="margin-bottom:10px">
-      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mp_scan" ${mpBusy ? "disabled" : ""}>${mpBusy ? icon("refresh", 14, "spin") : icon("magnify", 14)}${esc(s.mp_scan)}</button>
+      <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mp_discover_join" ${mpBusy ? "disabled" : ""}>${mpBusy ? icon("refresh", 14, "spin") : icon("bluetooth", 14)}${esc(s.mp_discover_join)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_scan" ${mpBusy ? "disabled" : ""}>${mpBusy ? icon("refresh", 14, "spin") : icon("magnify", 14)}${esc(s.mp_scan)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_sync_keys" ${mpBusy ? "disabled" : ""}>${icon("shield-key-outline", 14)}${esc(s.mp_sync_keys)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_rotate_addr" ${mpBusy ? "disabled" : ""}>${icon("swap-horizontal", 14)}${esc(s.mp_rotate_addr)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_reconnect_gatt" ${mpBusy ? "disabled" : ""}>${icon("lan-connect", 14)}${esc(s.mp_reconnect_gatt)}</button>
     </div>
+    ${joinRes ? ecoBanner(icon, "ok", esc(`${s.mp_action_ok}: +${joinRes.joined_count ?? 0} ${s.devices} · ${joinRes.assigned_rooms ?? 0} ${s.mp_auto_room.split("（")[0]}`), { style: "margin:0 0 8px" }) : ""}
+    ${candBlock}
     ${pool.last_gatt_error ? ecoBanner(icon, "warn", esc(pool.last_gatt_error), { style: "margin:0 0 8px", cls: "eco-err-msg" }) : ""}
     ${testRes ? ecoBanner(icon, testRes.reachable ? "ok" : "err", `<b>${esc(testRes.reachable ? s.probe_ok : s.probe_fail)}</b>${testRes.host ? ` <code>${esc(testRes.host)}:${esc(testRes.port ?? 6053)}</code>` : ""}${testRes.reachable && testRes.rtt_ms != null ? ` · <span class="num">${esc(testRes.rtt_ms)} ms</span>` : ""}`, { style: "margin:0 0 8px" }) : ""}
     ${actionRes ? ecoBanner(icon, "ok", `${esc(s.mp_action_ok)}: <code>${esc(actionRes.label || "ok")}</code>`, { style: "margin:0 0 8px" }) : ""}
@@ -2138,7 +2205,49 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     d.vid_new_preset = p; d.vid_new_port = port; d.vid_new_path = path; d.vid_new_user = user; d.vid_new_brand = brand;
     return panel._render();
   }
-  if (fn === "vid_scan" || fn === "vid_hibernate" || fn === "vid_xm_qr" || fn === "vid_xm_poll" || fn === "vid_xm_logout" || fn === "vid_g2h_enable" || fn === "vid_g2h_restore" || fn === "vid_probe_src" || fn === "vid_save_src" || fn === "vid_disable_src" || fn === "vid_add_custom") {
+  const stopXmQrPoll = () => {
+    if (panel._xmQrTimer) {
+      clearInterval(panel._xmQrTimer);
+      panel._xmQrTimer = null;
+    }
+  };
+  const startXmQrPoll = () => {
+    stopXmQrPoll();
+    panel._xmQrTimer = setInterval(async () => {
+      if (!panel.isConnected || !d.xm_login_id || panel._xmQrPolling) {
+        if (!d.xm_login_id || !panel.isConnected) stopXmQrPoll();
+        return;
+      }
+      panel._xmQrPolling = true;
+      try {
+        const pr = await panel._ws(WS.ECOSYSTEM_ACTION, {
+          protocol: "video",
+          action: "xm_qr_poll",
+          config: { login_id: d.xm_login_id },
+        });
+        if (pr && pr.video) eco.video = pr.video;
+        if (pr && pr.status === "pending") {
+          if (pr.expires_in) d.xm_expires_in = pr.expires_in;
+          panel._render(1);
+        } else if (pr && pr.status === "confirmed") {
+          stopXmQrPoll();
+          delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_qr_err; delete d.xm_expires_in;
+          panel._toast(panel.t.saved);
+          panel._render(1);
+        } else if (pr && (pr.status === "expired" || pr.status === "error" || pr.ok === false)) {
+          stopXmQrPoll();
+          delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_expires_in;
+          d.xm_qr_err = pr.error || (panel._zh ? "二维码已过期，请重新生成" : "QR code expired");
+          panel._render(1);
+        }
+      } catch {
+        // Retry on next tick unless session expires
+      } finally {
+        panel._xmQrPolling = false;
+      }
+    }, 2500);
+  };
+  if (fn === "vid_scan" || fn === "vid_hibernate" || fn === "vid_xm_qr" || fn === "vid_xm_poll" || fn === "vid_xm_pwd_login" || fn === "vid_xm_verify_2fa" || fn === "vid_xm_logout" || fn === "vid_g2h_enable" || fn === "vid_g2h_restore" || fn === "vid_probe_src" || fn === "vid_save_src" || fn === "vid_disable_src" || fn === "vid_add_custom") {
     const sid = (ds && ds.sid) || "";
     const srcList = (eco.video && Array.isArray(eco.video.sources)) ? eco.video.sources : [];
     const curSrc = srcList.find((x) => x.id === sid) || {};
@@ -2152,8 +2261,15 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       } else if (fn === "vid_xm_poll") {
         act = "xm_qr_poll";
         cfg = { login_id: d.xm_login_id || "" };
+      } else if (fn === "vid_xm_pwd_login") {
+        act = "xm_pwd_login";
+        cfg = { username: (d.vid_xm_user || "").trim(), password: d.vid_xm_pass || "" };
+      } else if (fn === "vid_xm_verify_2fa") {
+        act = "xm_verify_2fa";
+        cfg = { verify_id: d.xm_verify_id || "", code: (d.vid_xm_2fa_code || "").trim() };
       } else if (fn === "vid_xm_logout") {
         act = "xm_logout";
+        stopXmQrPoll();
       } else if (fn === "vid_g2h_enable" || fn === "vid_g2h_restore") {
         act = fn === "vid_g2h_enable" ? "g2h_enable" : "g2h_restore";
         cfg = {
@@ -2197,10 +2313,50 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "video", action: act, config: cfg });
       if (r && r.video) eco.video = r.video;
       if (fn === "vid_xm_qr" && r) {
+        delete d.xm_qr_err;
         d.xm_qr_img = r.qr || "";
         d.xm_login_id = r.login_id || "";
-      } else if (fn === "vid_xm_poll" && r && r.status === "confirmed") {
-        delete d.xm_qr_img; delete d.xm_login_id;
+        d.xm_login_url = r.login_url || "";
+        d.xm_expires_in = r.expires_in || 240;
+        if (d.xm_login_id) startXmQrPoll();
+      } else if (fn === "vid_xm_poll" && r) {
+        if (r.status === "confirmed") {
+          stopXmQrPoll();
+          delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_qr_err; delete d.xm_expires_in;
+          panel._toast(panel.t.saved);
+        } else if (r.status === "expired" || r.status === "error" || r.ok === false) {
+          stopXmQrPoll();
+          delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_expires_in;
+          d.xm_qr_err = r.error || (panel._zh ? "二维码已过期，请重新生成" : "QR code expired");
+        } else if (r.expires_in) {
+          d.xm_expires_in = r.expires_in;
+        }
+      } else if (fn === "vid_xm_pwd_login" && r) {
+        delete d.vid_xm_pass;
+        if (r.status === "confirmed") {
+          stopXmQrPoll();
+          delete d.xm_qr_err; delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_verify_id; delete d.xm_2fa_target;
+          panel._toast(panel.t.saved);
+        } else if (r.status === "2fa_required") {
+          delete d.xm_qr_err;
+          d.xm_verify_id = r.verify_id || "";
+          d.xm_2fa_target = r.target || "";
+          d.vid_xm_2fa_code = "";
+        } else if (r.ok === false) {
+          d.xm_qr_err = r.error || (panel._zh ? "登录失败" : "Login failed");
+        }
+      } else if (fn === "vid_xm_verify_2fa" && r) {
+        if (r.status === "confirmed") {
+          stopXmQrPoll();
+          delete d.xm_qr_err; delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_verify_id; delete d.xm_2fa_target; delete d.vid_xm_2fa_code;
+          panel._toast(panel.t.saved);
+        } else {
+          if (r.status === "expired") delete d.xm_verify_id;
+          d.xm_qr_err = r.error || (panel._zh ? "验证码错误" : "Verification failed");
+        }
+      } else if (fn === "vid_xm_logout") {
+        stopXmQrPoll();
+        delete d.xm_qr_err; delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_verify_id; delete d.xm_2fa_target;
         panel._toast(panel.t.saved);
       } else if (fn === "vid_probe_src") {
         d[`vid_probe_${sid}`] = r;
@@ -2437,6 +2593,25 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         await panel._ws(WS.ESPHOME_ACTION, { action: act });
         d.mesh_res = { label: act };
         panel._toast(locStr.mp_action_ok);
+      } else if (fn === "mp_discover_join") {
+        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "ble_discover_join" });
+        d.mesh_join_res = r;
+        if (r && Array.isArray(r.candidates)) d.mesh_cands = r.candidates;
+        if (r && r.joined_count > 0 && typeof panel._rf === "function") {
+          await panel._rf(panel._initSeq);
+        }
+        panel._toast(locStr.mp_action_ok);
+      } else if (fn === "mp_toggle_auto_join" || fn === "mp_toggle_auto_room") {
+        const key = fn === "mp_toggle_auto_join" ? "ble_auto_discover_join" : "auto_assign_ble_mesh_room";
+        const val = !!(el && el.checked);
+        const res = await panel._ws(WS.SETTINGS_SET, { options: { [key]: val } });
+        if (res && res.options) s.settings = res.options;
+        if (fn === "mp_toggle_auto_join") d.mp_auto_join = val;
+        else d.mp_auto_room = val;
+        if (eco.mesh_pool) {
+          eco.mesh_pool[fn === "mp_toggle_auto_join" ? "auto_discover_join" : "auto_assign_room"] = val;
+        }
+        panel._toast(panel.t.saved);
       }
     });
   }

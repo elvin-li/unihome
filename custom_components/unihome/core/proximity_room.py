@@ -5,6 +5,7 @@ import contextlib
 import re
 import time
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 from .. import _util
@@ -378,3 +379,21 @@ def resolve_nearest_ble_mesh_room(rt: Any, info: Any) -> tuple[str, str, str] | 
         return None
     xm_room, xm_home = canonicalize_xiaomi_room(chosen_room, getattr(rt, "account", None), hass)
     return (xm_room or chosen_room, xm_home, chosen_why)
+
+
+def predict_nearest_room_for_mac(rt: Any, mac: str, *, is_mesh: bool = False) -> tuple[str, str, str] | None:
+    """Predict ``(room_name, home_name, reason)`` for a newly spotted BLE/Mesh MAC."""
+    norm = _util.norm_mac_colon(mac)
+    if not norm:
+        return None
+    stub = SimpleNamespace(
+        did=f"cand_{norm}",
+        model="",
+        name="",
+        mac=norm,
+        protocol="ble_mesh" if is_mesh else "ble",
+        urn="",
+        parent_did=None,
+        extra={},
+    )
+    return resolve_nearest_ble_mesh_room(rt, stub)

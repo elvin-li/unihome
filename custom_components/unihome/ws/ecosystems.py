@@ -73,6 +73,8 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "probe_source",
         "xm_qr_start",
         "xm_qr_poll",
+        "xm_pwd_login",
+        "xm_verify_2fa",
         "xm_logout",
         "pair_lock",
         "hibernate",
@@ -594,6 +596,20 @@ async def _handle_esphome_proxy_or_mesh(
         )
         return True
 
+    if action == "ble_discover_join":
+        fn = getattr(rt, "async_discover_and_join_ble_mesh", None)
+        res = await fn(force=True) if callable(fn) else {
+            "ok": True,
+            "cloud_synced": False,
+            "joined_count": 0,
+            "joined_dids": [],
+            "updated_keys": 0,
+            "assigned_rooms": 0,
+            "candidates": [],
+        }
+        connection.send_result(msg["id"], {"ok": True, **(res if isinstance(res, dict) else {})})
+        return True
+
     if action == "mesh_rotate_addr":
         target = pool or mesh_tr
         fn = (
@@ -642,6 +658,7 @@ _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
     "remove_proxy",
     "test_proxy",
     "mesh_sync_keys",
+    "ble_discover_join",
     "mesh_rotate_addr",
     "mesh_reconnect_gatt",
 })
@@ -661,6 +678,7 @@ _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
         "remove_proxy",
         "test_proxy",
         "mesh_sync_keys",
+        "ble_discover_join",
         "mesh_rotate_addr",
         "mesh_reconnect_gatt",
     )),

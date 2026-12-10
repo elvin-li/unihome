@@ -4,10 +4,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 import contextlib
+from dataclasses import dataclass
+import json
 import logging
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
@@ -19,8 +21,8 @@ from cryptography.hazmat.primitives.serialization import (
 
 from .._util import close_obj as _close_obj
 from ..core.cloud import StoreTokenStore, make_qr_fetcher
-from unihome.transports.cloud.api import AuthError, CloudError
-from unihome.transports.cloud.legacy import LegacyApi, LegacyAuth
+from unihome.transports.cloud.api import AuthError, CloudError, TwoFactorRequired
+from unihome.transports.cloud.legacy import LegacyApi, LegacyAuth, _strip
 from unihome.transports.cloud.regions import CloudEndpoints
 
 _LOG = logging.getLogger(__name__)
@@ -33,6 +35,26 @@ _VENDOR_NAMES = {
     4: "cs2",
     6: "mtp",
 }
+
+
+@dataclass(slots=True)
+class _QrFlow:
+    auth: Any
+    lp: Any
+    deadline: float
+    login_url: str = ""
+    state: str = "pending"
+    error: str = ""
+    task: asyncio.Task[Any] | None = None
+
+
+@dataclass(slots=True)
+class _TwoFactorFlow:
+    auth: LegacyAuth
+    flag: int
+    identity_session: str
+    target: str
+    deadline: float
 
 
 def generate_x25519_keypair_hex() -> tuple[str, str]:
@@ -114,7 +136,8 @@ class XiaomiVideoAuth:
         self._auth: LegacyAuth | None = None
         self._api: LegacyApi | None = None
         self._loaded = False
-        self._qr_sessions: dict[str, tuple[LegacyAuth, str, float]] = {}
+        self._qr_sessions: dict[str, Any] = {}
+        self._2fa_sessions: dict[str, _TwoFactorFlow] = {}
         self._still_cache: dict[str, tuple[bytes, float]] = {}
 
     def _ensure_store(self) -> Any:
@@ -139,15 +162,10 @@ class XiaomiVideoAuth:
             saved = await store.load()
             if not saved or not saved.get("ssecurity") or not saved.get("service_token"):
                 return None
-        from homeassistant.helpers.aiohttp_client import async_get_clientsession
-
-        auth = LegacyAuth(
-            self._endpoints(),
-            store,
-            session=async_get_clientsession(self.hass),
-        )
+        auth = LegacyAuth(self._endpoints(), store)
         await auth._load()
         if not auth._token:
+            await _close_obj(auth)
             return None
         self._auth = auth
         self._api = LegacyApi(auth)
@@ -182,63 +200,319 @@ class XiaomiVideoAuth:
             "region": self._endpoints().region,
         }
 
+    async def _dispose_qr_sessions(self, *, only_done: bool = False) -> None:
+        now = time.monotonic()
+        for lid, entry in list(self._qr_sessions.items()):
+            if isinstance(entry, _QrFlow):
+                stale = entry.state != "pending" or now >= entry.deadline
+                if only_done and not stale:
+                    continue
+                self._qr_sessions.pop(lid, None)
+                if entry.task is not None and not entry.task.done():
+                    entry.task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await entry.task
+                if entry.state != "confirmed" or not only_done:
+                    await _close_obj(entry.auth)
+            else:
+                auth, _lp, deadline = entry
+                if only_done and now < float(deadline):
+                    continue
+                self._qr_sessions.pop(lid, None)
+                await _close_obj(auth)
+
+    async def _dispose_2fa_sessions(self, *, only_expired: bool = False) -> None:
+        now = time.monotonic()
+        for vid, flow in list(self._2fa_sessions.items()):
+            if only_expired and now < flow.deadline:
+                continue
+            self._2fa_sessions.pop(vid, None)
+            await _close_obj(flow.auth)
+
+    async def _run_qr_flow(self, flow: _QrFlow) -> None:
+        try:
+            await flow.auth.qr_wait(flow.lp, deadline=flow.deadline, poll_timeout=30.0)
+        except asyncio.CancelledError:
+            await _close_obj(flow.auth)
+            raise
+        except (AuthError, CloudError) as err:
+            flow.state = "expired" if ("expired" in str(err).lower() or time.monotonic() >= flow.deadline) else "error"
+            flow.error = str(err)[:200]
+            await _close_obj(flow.auth)
+        except Exception as err:
+            flow.state = "error"
+            flow.error = str(err)[:200] or type(err).__name__
+            await _close_obj(flow.auth)
+        else:
+            flow.state = "confirmed"
+
     async def async_qr_start(self, region: str = "cn") -> dict[str, Any]:
-        """Start a dedicated Mi Home QR login solely for Xiaomi P2P video (leaves OAuth untouched)."""
+        """Start an isolated Mi Home QR login with background long-polling for Xiaomi P2P video."""
         store = self._ensure_store()
         if store is None:
             raise RuntimeError("Home Assistant storage is not ready")
-        from homeassistant.helpers.aiohttp_client import async_get_clientsession
-
-        sess = async_get_clientsession(self.hass)
+        await self._dispose_qr_sessions()
         ep = CloudEndpoints.for_region(region or self._endpoints().region)
-        auth = LegacyAuth(ep, store, session=sess)
-        started = await auth.qr_start()
-        qr_raw = str(started.get("qr") or started.get("login_url") or "")
-        if self._fetch_qr is not None:
-            qr_data_url = await self._fetch_qr(qr_raw)
-        elif started.get("qr"):
-            qr_data_url = (await make_qr_fetcher(sess)(str(started["qr"]))) or ""
-        else:
-            qr_data_url = ""
+        auth = LegacyAuth(ep, store)
+        try:
+            started = await auth.qr_start()
+            qr_raw = str(started.get("qr") or started.get("login_url") or "")
+            if self._fetch_qr is not None:
+                qr_data_url = await self._fetch_qr(qr_raw)
+            elif started.get("qr"):
+                qr_data_url = (await make_qr_fetcher(auth.session())(str(started["qr"]))) or ""
+            else:
+                qr_data_url = ""
+        except BaseException:
+            await _close_obj(auth)
+            raise
         login_id = f"xmv_{int(time.monotonic() * 1000)}_{len(self._qr_sessions)}"
-        deadline = time.monotonic() + 240.0
-        self._qr_sessions[login_id] = (auth, str(started["lp"]), deadline)
+        ttl = min(300.0, max(120.0, float(started.get("timeout") or 240.0)))
+        deadline = time.monotonic() + ttl
+        login_url = str(started.get("login_url") or "")
+        flow = _QrFlow(auth=auth, lp=str(started["lp"]), deadline=deadline, login_url=login_url)
+        flow.task = asyncio.create_task(self._run_qr_flow(flow))
+        self._qr_sessions[login_id] = flow
         return {
             "ok": True,
             "login_id": login_id,
             "qr": qr_data_url or str(started.get("qr") or ""),
-            "login_url": str(started.get("login_url") or ""),
+            "login_url": login_url,
+            "expires_in": int(ttl),
         }
 
     async def async_qr_poll(self, login_id: str) -> dict[str, Any]:
-        """Check whether the user confirmed the Xiaomi P2P QR login in Mi Home."""
+        """Check whether the background Xiaomi P2P QR long-poll has confirmed login."""
         entry = self._qr_sessions.get(login_id)
         if entry is None:
-            return {"ok": False, "status": "expired", "error": "QR session expired"}
-        auth, lp, deadline = entry
-        if time.monotonic() >= deadline:
-            self._qr_sessions.pop(login_id, None)
-            return {"ok": False, "status": "expired", "error": "QR code timed out"}
-        try:
-            await asyncio.wait_for(auth.qr_wait(lp, deadline=deadline, poll_timeout=1.5), timeout=1.6)
-        except TimeoutError:
-            return {"ok": True, "status": "pending"}
-        except AuthError as err:
-            self._qr_sessions.pop(login_id, None)
-            return {"ok": False, "status": "error", "error": str(err)}
-        except Exception as err:
-            return {"ok": False, "status": "error", "error": str(err)}
-
+            return {"ok": False, "status": "expired", "error": "二维码会话已失效，请重新生成"}
+        if isinstance(entry, tuple):
+            auth, lp, deadline = entry
+            entry = _QrFlow(auth=auth, lp=lp, deadline=float(deadline))
+            entry.task = asyncio.create_task(self._run_qr_flow(entry))
+            self._qr_sessions[login_id] = entry
+        await asyncio.sleep(0)
+        if entry.state == "pending":
+            rem = entry.deadline - time.monotonic()
+            if rem <= 0:
+                self._qr_sessions.pop(login_id, None)
+                if entry.task is not None and not entry.task.done():
+                    entry.task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await entry.task
+                await _close_obj(entry.auth)
+                return {"ok": False, "status": "expired", "error": "二维码已超时，请重新生成"}
+            out: dict[str, Any] = {"ok": True, "status": "pending"}
+            if entry.login_url:
+                out["expires_in"] = int(max(1.0, rem))
+            return out
         self._qr_sessions.pop(login_id, None)
+        if entry.state != "confirmed":
+            await _close_obj(entry.auth)
+            return {
+                "ok": False,
+                "status": "expired" if entry.state == "expired" else "error",
+                "error": entry.error or "扫码登录未通过，请重新生成二维码",
+            }
+        await _close_obj(self._api)
+        await _close_obj(self._auth)
+        self._auth = entry.auth
+        self._api = LegacyApi(entry.auth)
+        self._loaded = True
+        return {"ok": True, "status": "confirmed", **(await self.async_status())}
+
+    async def async_password_login(self, username: str, password: str, region: str = "cn") -> dict[str, Any]:
+        """Sign into Xiaomi account directly (with SMS/Email 2FA support) for isolated P2P video."""
+        user = str(username or "").strip()
+        pwd = str(password or "")
+        if not user or not pwd:
+            raise ValueError("请输入小米账号与密码")
+        store = self._ensure_store()
+        if store is None:
+            raise RuntimeError("Home Assistant storage is not ready")
+        await self._dispose_2fa_sessions(only_expired=True)
+        ep = CloudEndpoints.for_region(region or self._endpoints().region)
+        auth = LegacyAuth(ep, store, username=user, password=pwd)
+        try:
+            await auth.login()
+        except TwoFactorRequired as tf:
+            auth._password = None
+            try:
+                return await self._start_2fa(auth, tf.url)
+            except Exception as err:
+                await _close_obj(auth)
+                return {"ok": False, "status": "error", "error": f"二次验证初始化失败：{err}"}
+        except (AuthError, CloudError) as err:
+            await _close_obj(auth)
+            return {"ok": False, "status": "error", "error": f"登录未通过：{err}"}
+        except Exception:
+            await _close_obj(auth)
+            raise
+        finally:
+            auth._password = None
+        await _close_obj(self._api)
         await _close_obj(self._auth)
         self._auth = auth
         self._api = LegacyApi(auth)
         self._loaded = True
         return {"ok": True, "status": "confirmed", **(await self.async_status())}
 
+    async def _start_2fa(self, auth: LegacyAuth, notification_url: str) -> dict[str, Any]:
+        sess = auth.session()
+        hdr = {"User-Agent": auth.user_agent}
+        list_url = notification_url.replace("/fe/service/identity/authStart", "/identity/list", 1)
+        async with sess.get(list_url, headers=hdr) as r:
+            v1 = _strip(await r.text())
+            id_ck = r.cookies.get("identity_session") or sess.cookie_jar.filter_cookies(r.url).get("identity_session")
+        identity_session = id_ck.value if id_ck is not None else ""
+        flag = int(v1.get("flag") or 0)
+        if flag not in (4, 8):
+            await _close_obj(auth)
+            return {"ok": False, "status": "error", "error": f"不支持的二次验证方式 ({flag})，请改用米家 App 扫码"}
+        vname = "Phone" if flag == 4 else "Email"
+        cookies = {"identity_session": identity_session} if identity_session else {}
+        base = auth.endpoints.account_base
+        async with sess.get(
+            f"{base}/identity/auth/verify{vname}",
+            params={"_flag": str(flag), "_json": "true"},
+            headers=hdr,
+            cookies=cookies,
+        ) as r:
+            info = _strip(await r.text())
+            id_ck2 = r.cookies.get("identity_session") or sess.cookie_jar.filter_cookies(r.url).get("identity_session")
+            if not identity_session and id_ck2 is not None:
+                identity_session = id_ck2.value
+                cookies = {"identity_session": identity_session}
+        target = str(info.get("maskedPhone") or info.get("maskedEmail") or "")
+        async with sess.post(
+            f"{base}/identity/auth/send{vname}Ticket",
+            data={"_json": "true", "icode": "", "retry": "0"},
+            headers=hdr,
+            cookies=cookies,
+        ) as r:
+            sent = _strip(await r.text())
+        if sent.get("captchaURL"):
+            await _close_obj(auth)
+            return {
+                "ok": False,
+                "status": "captcha_required",
+                "error": "账号触发安全图形验证，请先在浏览器打开 account.xiaomi.com 完成一次安全验证，再用「米家 App 扫一扫」或重试",
+            }
+        code = int(sent.get("code") or 0)
+        if code not in (0, 70022):
+            await _close_obj(auth)
+            return {"ok": False, "status": "error", "error": f"发送验证码失败 (code {code})"}
+        vid = f"xm2fa_{int(time.monotonic() * 1000)}_{len(self._2fa_sessions)}"
+        self._2fa_sessions[vid] = _TwoFactorFlow(
+            auth=auth,
+            flag=flag,
+            identity_session=identity_session,
+            target=target,
+            deadline=time.monotonic() + 300.0,
+        )
+        return {
+            "ok": True,
+            "status": "2fa_required",
+            "verify_id": vid,
+            "target": target,
+            "channel": "sms" if flag == 4 else "email",
+        }
+
+    async def async_verify_2fa(self, verify_id: str, code: str) -> dict[str, Any]:
+        """Submit SMS/Email 2FA ticket and finish STS session exchange for Xiaomi P2P video."""
+        flow = self._2fa_sessions.get(verify_id)
+        if flow is None or time.monotonic() >= flow.deadline:
+            self._2fa_sessions.pop(verify_id, None)
+            if flow is not None:
+                await _close_obj(flow.auth)
+            return {"ok": False, "status": "expired", "error": "验证码会话已过期，请重新点击登录"}
+        ticket = str(code or "").strip()
+        if not ticket:
+            raise ValueError("请输入收到的验证码")
+        vname = "Phone" if flow.flag == 4 else "Email"
+        sess = flow.auth.session()
+        hdr = {"User-Agent": flow.auth.user_agent}
+        cookies = {"identity_session": flow.identity_session} if flow.identity_session else {}
+        base = flow.auth.endpoints.account_base
+        async with sess.post(
+            f"{base}/identity/auth/verify{vname}?_flag={flow.flag}&ticket={quote(ticket)}&trust=false&_json=true",
+            headers=hdr,
+            cookies=cookies,
+        ) as r:
+            v1 = _strip(await r.text())
+        if int(v1.get("code") or 0) != 0 or not v1.get("location"):
+            return {"ok": False, "status": "error", "error": f"验证码校验失败 ({v1.get('desc') or v1.get('code')})"}
+
+        url = str(v1["location"])
+        user_id = c_user_id = pass_token = service_token = ssecurity = ""
+        followed_skip = False
+        for _ in range(8):
+            parsed = urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                break
+            async with sess.get(url, headers=hdr, allow_redirects=False) as r:
+                for ck_name in ("userId", "cUserId", "passToken", "serviceToken"):
+                    ck = r.cookies.get(ck_name)
+                    if ck is None or not ck.value:
+                        continue
+                    if ck_name == "userId":
+                        user_id = ck.value
+                    elif ck_name == "cUserId":
+                        c_user_id = ck.value
+                    elif ck_name == "passToken":
+                        pass_token = ck.value
+                    elif ck_name == "serviceToken":
+                        service_token = ck.value
+                ext = r.headers.get("Extension-Pragma")
+                if ext and not ssecurity:
+                    with contextlib.suppress(ValueError, TypeError):
+                        ssecurity = str(json.loads(ext).get("ssecurity") or "")
+                loc = r.headers.get("Location")
+                if 300 <= r.status < 400 and loc:
+                    url = urljoin(url, loc)
+                    continue
+                if not followed_skip:
+                    skip_vals = parse_qs(parsed.query).get("skipUrl")
+                    if skip_vals and skip_vals[0]:
+                        followed_skip = True
+                        url = urljoin(url, skip_vals[0])
+                        continue
+                break
+
+        self._2fa_sessions.pop(verify_id, None)
+        if ssecurity and service_token:
+            tok: dict[str, Any] = {
+                "kind": "legacy",
+                "user_id": user_id,
+                "c_user_id": c_user_id,
+                "ssecurity": ssecurity,
+                "service_token": service_token,
+            }
+            if pass_token:
+                tok["pass_token"] = pass_token
+            flow.auth._token = tok
+            flow.auth._loaded = True
+            await flow.auth.store.save(tok)
+        elif user_id and pass_token:
+            ok = await flow.auth._login_with_pass_token(user_id, pass_token)
+            if not ok:
+                await _close_obj(flow.auth)
+                return {"ok": False, "status": "error", "error": "二次验证通过但换取视频令牌失败"}
+        else:
+            await _close_obj(flow.auth)
+            return {"ok": False, "status": "error", "error": "二次验证未返回完整视频会话凭据"}
+
+        await _close_obj(self._api)
+        await _close_obj(self._auth)
+        self._auth = flow.auth
+        self._api = LegacyApi(flow.auth)
+        self._loaded = True
+        return {"ok": True, "status": "confirmed", **(await self.async_status())}
+
     async def async_logout(self) -> dict[str, Any]:
         """Clear dedicated Xiaomi video P2P QR session without touching the main account."""
-        self._qr_sessions.clear()
+        await self._dispose_qr_sessions()
+        await self._dispose_2fa_sessions()
         self._still_cache.clear()
         await _close_obj(self._api)
         await _close_obj(self._auth)
@@ -250,7 +524,8 @@ class XiaomiVideoAuth:
         return {"ok": True, **(await self.async_status())}
 
     async def async_close(self) -> None:
-        self._qr_sessions.clear()
+        await self._dispose_qr_sessions()
+        await self._dispose_2fa_sessions()
         self._still_cache.clear()
         await _close_obj(self._api)
         await _close_obj(self._auth)

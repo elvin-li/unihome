@@ -190,6 +190,8 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
     ):
         if f"ble_{k}" in options:
             ble_opts[k] = options[f"ble_{k}"]
+    if "ble_accept_unknown_plain" not in options and (not isinstance(raw_ble, Mapping) or "accept_unknown_plain" not in raw_ble):
+        ble_opts["accept_unknown_plain"] = bool(options.get("ble_auto_discover_join", True))
     platforms = platform_options(options)
     _apply_haier_locks_to_platforms(platforms, options.get("haier_locks"))
     return {

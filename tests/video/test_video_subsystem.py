@@ -1333,3 +1333,129 @@ def test_ezviz_subpath_fallback_and_ha_autodiscovery(monkeypatch):
     assert picked == ["rtsp://admin:ABCDEF@10.0.0.55:554/Streaming/Channels/102"]
 
 
+def test_xiaomi_qr_background_longpoll_and_2fa_login(monkeypatch):
+    from custom_components.unihome.video.xiaomi import XiaomiVideoAuth
+    from unihome.transports.cloud import LegacyAuth, TwoFactorRequired
+
+    async def _run():
+        store = MemoryTokenStore()
+        xv = XiaomiVideoAuth(None, None, token_store=store, fetch_qr=lambda _u: asyncio.sleep(0, result="data:image/png;base64,QQ=="))
+
+        poll_timeouts: list[float] = []
+        gate = asyncio.Event()
+
+        async def _fake_qr_start(self):
+            return {
+                "qr": "https://account.xiaomi.com/pass/qr/login?ticket=t1",
+                "login_url": "https://c3.account.xiaomi.com/longPolling/login?ticket=t1",
+                "lp": "https://c3.lp.account.xiaomi.com/lp/s?k=t1",
+            }
+
+        async def _fake_qr_wait(self, _lp: str, *, deadline: float, poll_timeout: float = 30.0):
+            poll_timeouts.append(poll_timeout)
+            assert deadline - time.monotonic() > 100.0
+            await gate.wait()
+            self._token = {"kind": "legacy", "user_id": "12345", "ssecurity": "c2Vj", "service_token": "c3Q="}
+            await self.store.save(self._token)
+
+        monkeypatch.setattr(LegacyAuth, "qr_start", _fake_qr_start)
+        monkeypatch.setattr(LegacyAuth, "qr_wait", _fake_qr_wait)
+
+        started = await xv.async_qr_start("cn")
+        assert started["ok"] is True
+        assert started["expires_in"] == 240
+        res1 = await xv.async_qr_poll(started["login_id"])
+        assert res1["status"] == "pending"
+        assert res1["expires_in"] > 100
+        assert poll_timeouts == [30.0]
+
+        gate.set()
+        res2 = await xv.async_qr_poll(started["login_id"])
+        assert res2["ok"] is True
+        assert res2["status"] == "confirmed"
+        assert res2["ready"] is True
+        assert res2["source"] == "video_qr"
+
+        # Password login hitting TwoFactorRequired keeps password out of memory and resolves via async_verify_2fa.
+        async def _fake_pwd_login(self):
+            raise TwoFactorRequired("https://account.xiaomi.com/fe/service/identity/authStart?x=1")
+
+        class _FakeResp:
+            def __init__(self, body: str, *, cookies=None, headers=None, status: int = 200):
+                self._body = body
+                self.cookies = cookies or {}
+                self.headers = headers or {}
+                self.status = status
+                self.url = "https://account.xiaomi.com/"
+
+            async def text(self):
+                return self._body
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return False
+
+        class _FakeCookie:
+            def __init__(self, value: str):
+                self.value = value
+
+        class _FakeJar:
+            @staticmethod
+            def filter_cookies(_url):
+                return {}
+
+        class _FakeSess:
+            closed = False
+            cookie_jar = _FakeJar()
+
+            def get(self, url: str, **_kw):
+                if "/identity/list" in url:
+                    return _FakeResp('&&&START&&&{"code":0,"flag":4}', cookies={"identity_session": _FakeCookie("id_1")})
+                if "/identity/auth/verifyPhone" in url:
+                    return _FakeResp('&&&START&&&{"code":0,"maskedPhone":"+86 138****0000"}')
+                if "sts.api.io.mi.com" in url:
+                    return _FakeResp(
+                        "ok",
+                        cookies={
+                            "userId": _FakeCookie("9988"),
+                            "cUserId": _FakeCookie("c9988"),
+                            "passToken": _FakeCookie("pt_ok"),
+                            "serviceToken": _FakeCookie("st_ok"),
+                        },
+                        headers={"Extension-Pragma": '{"ssecurity":"ssec_ok"}'},
+                    )
+                raise AssertionError(f"unexpected GET {url}")
+
+            def post(self, url: str, **_kw):
+                if "sendPhoneTicket" in url:
+                    return _FakeResp('&&&START&&&{"code":0}')
+                if "/identity/auth/verifyPhone" in url:
+                    assert "ticket=123456" in url
+                    return _FakeResp('&&&START&&&{"code":0,"location":"https://sts.api.io.mi.com/sts?d=1"}')
+                raise AssertionError(f"unexpected POST {url}")
+
+            async def close(self):
+                self.closed = True
+
+        monkeypatch.setattr(LegacyAuth, "login", _fake_pwd_login)
+        monkeypatch.setattr(LegacyAuth, "session", lambda self: _FakeSess())
+
+        p_res = await xv.async_password_login("13800000000", "secret-pass", "cn")
+        assert p_res["ok"] is True
+        assert p_res["status"] == "2fa_required"
+        assert p_res["channel"] == "sms"
+        assert p_res["target"] == "+86 138****0000"
+        flow_obj = xv._2fa_sessions[p_res["verify_id"]]
+        assert flow_obj.auth._password is None
+
+        v_res = await xv.async_verify_2fa(p_res["verify_id"], "123456")
+        assert v_res["ok"] is True
+        assert v_res["status"] == "confirmed"
+        assert (await store.load())["service_token"] == "st_ok"
+        await xv.async_close()
+
+    asyncio.run(_run())
+
+

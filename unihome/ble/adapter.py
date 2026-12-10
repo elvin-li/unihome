@@ -61,6 +61,7 @@ from .sources import hub_node_id, parse_xiaomihub_datagram, parse_xiaomihub_stat
 _LOG = logging.getLogger(__name__)
 _MAX_DEVS = 4096
 _MAX_PROXIES_PER_DEV = 32
+_MAX_UNKNOWN_SEEN = 64
 _REBOOT_SILENCE_S = 600.0
 _RSSI_EWMA_ALPHA = 0.3
 _U64_MASK = 0xFFFFFFFFFFFFFFFF
@@ -174,8 +175,10 @@ class BleAdapter:
         "_mesh_listeners",
         "_mesh_nodes",
         "_proxy_obs",
+        "_unknown_seen",
         "bus",
         "keys",
+        "on_unknown_device",
         "settings",
         "stats",
     )
@@ -191,10 +194,12 @@ class BleAdapter:
         self._by_did: set[str] = set()
         self._by_hub_node: dict[str, str] = {}
         self._proxy_obs: dict[str, dict[str, ProxyObs]] = {}
+        self._unknown_seen: dict[str, dict[str, Any]] = {}
         self._mesh: meshmod.MeshDecoder | None = None
         self._mesh_nodes: dict[int, MeshNode] = {}
         self._mesh_listeners: list[Callable[[meshmod.MeshMessage, str], None]] = []
         self._adv_listeners: list[Callable[[Advertisement], None]] = []
+        self.on_unknown_device: Callable[[dict[str, Any]], None] | None = None
         self.stats: dict[str, int] = {
             "frames": 0, "published": 0, "duplicate": 0, "unknown_device": 0,
             "no_key": 0, "decrypt_failed": 0, "bad_frame": 0, "mesh_messages": 0,
@@ -241,18 +246,25 @@ class BleAdapter:
             name=info.name, key=info.bindkey, hub_did=info.hub_did,
             recent=deque(maxlen=win),
             auth_payloads=deque(maxlen=win),
+            proxy_obs=dict(self._proxy_obs.pop(mac, {})),
         )
         self._devs[mac] = dev
         self._by_did.add(dev.did)
         self._by_hub_node[hub_node_id(dev.hub_did or dev.did)] = mac
+        if info.bindkey:
+            self._unknown_seen.pop(mac, None)
         return dev
 
     def forget_cache(self) -> None:
-        """Drop resolved devices; call after refreshing the key provider."""
+        """Drop resolved devices while retaining recent proxy RSSI observations."""
+        for mac, dev in self._devs.items():
+            if dev.proxy_obs:
+                if mac not in self._proxy_obs and len(self._proxy_obs) >= _MAX_DEVS:
+                    self._proxy_obs.pop(next(iter(self._proxy_obs)))
+                self._proxy_obs[mac] = dict(dev.proxy_obs)
         self._devs.clear()
         self._by_did.clear()
         self._by_hub_node.clear()
-        self._proxy_obs.clear()
 
     def add_mesh_listener(self, cb: Callable[[meshmod.MeshMessage, str], None]) -> Callable[[], None]:
         """Register callback invoked for each decoded :class:`MeshMessage` with ``source_node``."""
@@ -347,6 +359,86 @@ class BleAdapter:
                 best = (k, o)
         return best
 
+    def _record_unknown_frame(
+        self,
+        frame: Any,
+        rssi: int,
+        source_node: str,
+        now: float,
+        *,
+        reason: str,
+    ) -> None:
+        mac = str(getattr(frame, "mac", "") or "").strip().upper()
+        if not mac:
+            return
+        if source_node:
+            self._record_proxy_obs(mac, source_node, rssi, now=now)
+        rec = self._unknown_seen.get(mac)
+        if rec is None:
+            if len(self._unknown_seen) >= _MAX_UNKNOWN_SEEN:
+                oldest = min(self._unknown_seen.items(), key=lambda kv: float(kv[1].get("last_seen", 0.0)))[0]
+                self._unknown_seen.pop(oldest, None)
+            rec = {
+                "mac": mac,
+                "pdid": int(getattr(frame, "product_id", 0) or 0),
+                "is_mesh": bool(getattr(frame, "is_mesh", False)),
+                "unprovisioned": bool(getattr(frame, "mesh_unprovisioned", False)),
+                "encrypted": bool(getattr(frame, "encrypted", False)),
+                "rssi": int(rssi),
+                "source_node": str(source_node or ""),
+                "reason": reason,
+                "first_seen": now,
+                "last_seen": now,
+                "pkt_count": 1,
+                "notified_at": -999.0,
+            }
+            self._unknown_seen[mac] = rec
+        else:
+            rec["pdid"] = int(getattr(frame, "product_id", 0) or rec.get("pdid") or 0)
+            rec["is_mesh"] = bool(getattr(frame, "is_mesh", False)) or bool(rec.get("is_mesh"))
+            rec["unprovisioned"] = bool(getattr(frame, "mesh_unprovisioned", False))
+            rec["encrypted"] = bool(getattr(frame, "encrypted", False))
+            rec["rssi"] = int(rssi)
+            if source_node:
+                rec["source_node"] = str(source_node)
+            rec["reason"] = reason
+            rec["last_seen"] = now
+            rec["pkt_count"] = int(rec.get("pkt_count") or 0) + 1
+        cb = self.on_unknown_device
+        if cb is not None and (now - float(rec.get("notified_at", -999.0))) >= 30.0:
+            rec["notified_at"] = now
+            with contextlib.suppress(Exception):
+                cb({k: v for k, v in rec.items() if k != "notified_at"})
+
+    def unknown_candidates(self, *, max_age_s: float = 600.0) -> list[dict[str, Any]]:
+        """Return recently heard unknown/unprovisioned MiBeacon devices sorted by recency."""
+        now = time.monotonic()
+        cutoff = now - max(0.0, float(max_age_s))
+        out: list[dict[str, Any]] = []
+        for rec in self._unknown_seen.values():
+            if float(rec.get("last_seen", 0.0)) < cutoff:
+                continue
+            mac = str(rec.get("mac") or "")
+            enc = bool(rec.get("encrypted"))
+            dev = self._devs.get(mac)
+            if dev is not None and (dev.key or not enc):
+                continue
+            ki = self.keys.lookup(mac)
+            if ki is not None and (ki.bindkey or not enc):
+                continue
+            row = {k: v for k, v in rec.items() if k != "notified_at"}
+            row["age_s"] = round(max(0.0, now - float(rec.get("last_seen", now))), 1)
+            bp = self.best_proxy(mac, max_age_s=max_age_s)
+            if bp is not None:
+                row["best_proxy"] = bp[0]
+                row["rssi_ewma"] = round(bp[1].rssi_ewma, 1)
+            else:
+                row["best_proxy"] = str(rec.get("source_node") or "")
+                row["rssi_ewma"] = float(rec.get("rssi", -75))
+            out.append(row)
+        out.sort(key=lambda r: float(r.get("last_seen", 0.0)), reverse=True)
+        return out
+
     async def list_devices(self) -> list[DeviceInfo]:
         return [
             DeviceInfo(did=d.did, model=d.model, name=d.name or d.did, mac=d.mac, protocol="ble")
@@ -434,14 +526,19 @@ class BleAdapter:
             self.stats["bad_frame"] += 1
             return 0
         if frame.is_mesh and frame.mesh_unprovisioned:
+            self._record_unknown_frame(frame, rssi, source_node, time.monotonic(), reason="mesh_unprovisioned")
             return 0
         if not frame.has_object:
+            if self.keys.lookup(frame.mac) is None and frame.mac not in self._devs:
+                self._record_unknown_frame(frame, rssi, source_node, time.monotonic(), reason="beacon")
             return 0
         dev = self._resolve(frame.mac, plain=not frame.encrypted)
         if dev is None:
+            self._record_unknown_frame(frame, rssi, source_node, time.monotonic(), reason="unknown_device")
             return 0
         if frame.encrypted and not dev.key:
             self.stats["no_key"] += 1
+            self._record_unknown_frame(frame, rssi, source_node, time.monotonic(), reason="no_key")
             return 0
         now = time.monotonic()
         pre_cnt = frame_counter(frame)
@@ -462,6 +559,7 @@ class BleAdapter:
                 return self._record_duplicate(dev, source_node, rssi, now)
             if source_node:
                 self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
+            self._unknown_seen.pop(dev.mac, None)
             dev.recent.append(cnt)
             dev.auth_payloads.append(frame.payload)
             return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
@@ -469,6 +567,7 @@ class BleAdapter:
             return self._record_duplicate(dev, source_node, rssi, now)
         if source_node:
             self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
+        self._unknown_seen.pop(dev.mac, None)
         n = self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if n > 0:
             dev.recent.append(cnt)

@@ -208,7 +208,20 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
     const cloudTop = k === "cloud"
       ? `<div class="set nav"><div><small style="margin-top:0">${esc(isZh ? "小米账号扫码登录、OAuth 授权及会话导入均在「云账号」页面操作。" : "Sign in via QR/OAuth and manage sessions on the Cloud Account page.")}</small></div><div class="acts"><button type="button" class="btn sm" data-a="nav" data-p="cloud">${esc(isZh ? "前往云账号" : "Open Cloud Account")}</button></div></div>`
       : "";
-    return `<div class="card"><h2>${esc(secTitle(k))}</h2>${cloudTop}${fieldsHtml}</div>`;
+    let bleFoot = "";
+    if (k === "ble") {
+      const bleBusy = !!panel?._busy?.has?.("ble_join");
+      const jr = s.bleJoinRes || null;
+      const cands = jr && Array.isArray(jr.candidates) ? jr.candidates : [];
+      const candHtml = cands.length ? `<div class="mt8" style="display:grid;gap:6px">${cands.slice(0, 8).map((c) => {
+        const badge = c.unprovisioned
+          ? (isZh ? "待米家初次配网" : "Needs Mi Home pairing")
+          : (c.encrypted ? (isZh ? "已捕获新广播" : "New broadcast") : (isZh ? "免密广播" : "Unencrypted"));
+        return `<div class="kv"><span><b>${esc(c.name || c.model || (c.pdid ? `PDID ${c.pdid}` : c.mac))}</b> <code style="font-size:11.5px">${esc(c.mac)}</code></span><span class="muted">${esc(badge)}${c.predicted_room ? ` · ${esc(c.predicted_room)}` : ""}${c.rssi != null ? ` · ${esc(c.rssi)} dBm` : ""}</span></div>`;
+      }).join("")}</div>` : "";
+      bleFoot = `<div class="set nav"><div><b>${esc(isZh ? "立即扫描并同步新设备" : "Discover & Join New Devices Now")}</b><small>${esc(isZh ? "同步米家新增蓝牙/Mesh 设备与密钥，并结合代理/网关信号自动分配最近房间。" : "Sync newly paired Xiaomi BLE/Mesh devices and keys and assign the nearest room.")}</small></div><div class="acts"><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="ble_discover_join" ${bleBusy ? "disabled" : ""}>${bleBusy ? icon("refresh", 14, "spin") : icon("bluetooth", 14)}${esc(isZh ? "发现并加入新设备" : "Discover & Join")}</button></div></div>${jr ? `<div class="banner ${jr.joined_count > 0 || jr.assigned_rooms > 0 ? "ok" : ""}" style="margin-top:8px">${icon("check", 16)}<div>${esc(isZh ? `已加入 ${jr.joined_count ?? 0} 台新设备 · 分配房间 ${jr.assigned_rooms ?? 0} 台 · 附近新广播 ${cands.length} 台` : `Joined ${jr.joined_count ?? 0} device(s), assigned ${jr.assigned_rooms ?? 0} room(s), nearby broadcasts: ${cands.length}`)}${candHtml}</div></div>` : ""}`;
+    }
+    return `<div class="card"><h2>${esc(secTitle(k))}</h2>${cloudTop}${fieldsHtml}${bleFoot}</div>`;
   };
   const lblUser = isHant ? "一鍵設為 HA 預設首頁（目前帳號）" : isZh ? "一键设为 HA 默认首页（当前账号）" : "Set as HA Default Home Page (Current User)";
   const hlpUser = isHant
@@ -498,4 +511,18 @@ export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
     default:
       return false;
   }
+}
+
+export async function handleAction({ fn, panel, WS }) {
+  if (fn !== "ble_discover_join") return;
+  const r = await panel._withBusy("ble_join", () => panel._ws(WS.ESPHOME_ACTION, { action: "ble_discover_join" }));
+  panel._s.bleJoinRes = r || { ok: true, joined_count: 0, assigned_rooms: 0, candidates: [] };
+  if (r && r.joined_count > 0 && typeof panel._rf === "function") {
+    await panel._rf(panel._initSeq);
+  }
+  const isZh = panel._zh;
+  panel._toast(isZh
+    ? `已扫描同步：新加入 ${r?.joined_count ?? 0} 台，分配房间 ${r?.assigned_rooms ?? 0} 台`
+    : `Synced: ${r?.joined_count ?? 0} joined, ${r?.assigned_rooms ?? 0} room(s) assigned`);
+  panel._render(1);
 }

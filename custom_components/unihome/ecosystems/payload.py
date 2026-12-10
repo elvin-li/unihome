@@ -225,14 +225,21 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
                     verify_extra = dict(v_info)
             except Exception:
                 pass
+        opt_fn = getattr(rt, "option", None)
+        cand_fn = getattr(rt, "ble_discovered_candidates", None)
+        disc_extra: dict[str, Any] = {
+            "auto_discover_join": bool(opt_fn("ble_auto_discover_join", True)) if callable(opt_fn) else True,
+            "auto_assign_room": bool(opt_fn("auto_assign_ble_mesh_room", True)) if callable(opt_fn) else True,
+            "discovered_candidates": list(cand_fn() or ()) if callable(cand_fn) else [],
+        }
         if pool is None:
-            continue
+            return {**default, **verify_extra, **disc_extra}
         snap_fn = getattr(pool, "snapshot", None) or getattr(pool, "status", None)
         if callable(snap_fn):
             try:
                 snap = snap_fn()
                 if isinstance(snap, Mapping):
-                    return {**default, "available": True, **dict(snap), **verify_extra}
+                    return {**default, "available": True, **dict(snap), **verify_extra, **disc_extra}
             except Exception:
                 pass
         raw_proxies = getattr(pool, "proxies", None)
@@ -251,6 +258,7 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
             "proxies": [str(getattr(p, "node_id", p)) for p in proxies_list],
             "active_proxy": str(getattr(pool, "active_proxy", "") or ""),
             **verify_extra,
+            **disc_extra,
         }
     return default
 

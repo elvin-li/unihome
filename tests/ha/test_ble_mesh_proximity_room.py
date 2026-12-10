@@ -237,3 +237,145 @@ def test_runtime_respects_existing_area_and_disable_toggle():
     opts["auto_assign_ble_mesh_room"] = True
     assert asyncio.run(UniHomeRuntime.async_assign_ble_mesh_room(rt, [dev_off.did])) == 1
     assert dreg.async_get_device(identifiers={("unihome", "blt.3.off")}).area_id == area_prox.id
+
+
+def test_ble_auto_discover_join_setting_and_end_to_end_hot_join():
+    import struct
+    from custom_components.unihome.core.settings import SCHEMA, apply_flat, flat_options
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.ble.adapter import CachedKeyProvider
+    from unihome.ble.mibeacon import build_frame
+
+    assert DEFAULT_OPTIONS["ble_auto_discover_join"] is True
+    assert "ble_auto_discover_join" in LIVE_KEYS
+
+    ble_keys = {f["key"]: f["section"] for f in SCHEMA}
+    assert ble_keys["ble_auto_discover_join"] == "ble"
+    assert ble_keys["auto_assign_ble_mesh_room"] == "ble"
+
+    flat = flat_options({})
+    assert flat["ble_auto_discover_join"] is True
+    updated = apply_flat({"ble_auto_discover_join": False}, {})
+    assert updated["ble_auto_discover_join"] is False
+
+    hass = SimpleNamespace(data={})
+    areg = ar.async_get(hass)
+    dreg = dr.async_get(hass)
+    area_liv = areg.async_get_or_create("客厅")
+    dreg.async_get_or_create(
+        config_entry_id="e1",
+        identifiers={("unihome", "esphome_aabbcc007788")},
+        connections={("mac", "aa:bb:cc:00:77:88")},
+        name="proxy_living",
+    )
+    p_ent = dreg.async_get_device(identifiers={("unihome", "esphome_aabbcc007788")})
+    dreg.async_update_device(p_ent.id, area_id=area_liv.id)
+
+    prov = CachedKeyProvider()
+    adp = BleAdapter(EventBus(), prov)
+    new_mac = "AA:BB:CC:00:99:55"
+    # Unknown encrypted MiBeacon frame arrives at living-room proxy.
+    enc_frame = build_frame(
+        version=5,
+        product_id=1371,
+        frame_cnt=1,
+        mac=new_mac,
+        bindkey=bytes.fromhex("00112233445566778899aabbccddeeff"),
+        ext_cnt=1,
+        objects=struct.pack("<HBhH", 0x100D, 4, 254, 482),
+    )
+    assert adp.ingest_advertisement(Advertisement(mac=new_mac, rssi=-49, service_data={0xFE95: enc_frame}, source_node="proxy_living")) == 0
+    cands_before = adp.unknown_candidates()
+    assert len(cands_before) == 1
+    assert cands_before[0]["mac"] == new_mac
+    assert cands_before[0]["best_proxy"] == "proxy_living"
+
+    # Also test unprovisioned mesh beacon tracking (v5 | is_mesh | has_mac -> 0x5090, mesh_info=0x0000).
+    unprov = bytes.fromhex("90505b0502669900ccbbaa0000")
+    assert adp.ingest_advertisement(Advertisement(mac="AA:BB:CC:00:99:66", rssi=-61, service_data={0xFE95: unprov}, source_node="proxy_living")) == 0
+    assert any(c["unprovisioned"] for c in adp.unknown_candidates())
+
+    # Simulate Xiaomi account incremental sync bringing the newly paired sensor & bindkey.
+    hub_devs: dict[str, DeviceInfo] = {}
+    new_dev = DeviceInfo(did="blt.3.hot1", model="miaomiaoce.sensor_ht.t2", name="客厅温湿度", mac=new_mac, protocol="ble")
+
+    class _FakeAcct:
+        api = object()
+
+        @staticmethod
+        def devices():
+            return [new_dev]
+
+        @staticmethod
+        def known_rooms():
+            return [("客厅", "我的家")]
+
+        @staticmethod
+        def cloud():
+            return {}
+
+        @staticmethod
+        async def async_refresh_devices_incremental():
+            prov.replace([BleKeyInfo(mac=new_mac, bindkey=bytes.fromhex("00112233445566778899aabbccddeeff"), did="blt.3.hot1", model=new_dev.model, name=new_dev.name)])
+            return {"ok": True, "added_dids": ["blt.3.hot1"], "updated_keys": 1, "total_devices": 1}
+
+        @staticmethod
+        async def async_record_device_room(_did: str, _room: str, _home: str = "") -> None:
+            return None
+
+    added_ha: list[str] = []
+
+    def _merge(_src, items):
+        for d in items:
+            hub_devs[d.did] = d
+
+    async def _fake_add_device(did: str, **_kw) -> int:
+        added_ha.append(did)
+        dreg.async_get_or_create(config_entry_id="e1", identifiers={("unihome", did)}, name="客厅温湿度")
+        return 1
+
+    opts: dict[str, Any] = {"ble_auto_discover_join": True, "auto_assign_ble_mesh_room": True}
+    rt = SimpleNamespace(
+        _stopped=False,
+        entry=SimpleNamespace(entry_id="e1", options=opts),
+        hass=hass,
+        excluded=set(),
+        option=lambda k, d=None: opts.get(k, d),
+        account=_FakeAcct(),
+        esphome=SimpleNamespace(_nodes={"proxy_living": SimpleNamespace(device_info={"mac_address": "AA:BB:CC:00:77:88"}, spec=None)}),
+        mesh_pool=SimpleNamespace(adapter=adp, _candidates={}),
+        stack=SimpleNamespace(ble=adp, router=SimpleNamespace(transports={})),
+        hub=SimpleNamespace(devices=hub_devs, device=lambda d: hub_devs.get(d), merge_devices=_merge),
+        _lookup_ha_device=lambda dr_arg, d: dr_arg.async_get_device(identifiers={("unihome", d)}),
+        devices_payload=lambda: {},
+        panel_push=lambda *_a: None,
+        product_name=lambda m: m,
+    )
+    rt.apply_ble_discovery_options = lambda: UniHomeRuntime.apply_ble_discovery_options(rt)
+    rt.invalidate_ble_cache = lambda: UniHomeRuntime.invalidate_ble_cache(rt)
+    rt.ble_discovered_candidates = lambda: UniHomeRuntime.ble_discovered_candidates(rt)
+    rt.async_add_device = _fake_add_device
+    rt.async_assign_ble_mesh_room = lambda dids=None: UniHomeRuntime.async_assign_ble_mesh_room(rt, dids)
+    rt._on_unknown_ble_device = lambda _rec: None
+
+    res = asyncio.run(UniHomeRuntime.async_discover_and_join_ble_mesh(rt, force=True))
+    assert res["ok"] is True
+    assert res["cloud_synced"] is True
+    assert res["joined_dids"] == ["blt.3.hot1"]
+    assert res["assigned_rooms"] == 1
+    assert added_ha == ["blt.3.hot1"]
+    assert dreg.async_get_device(identifiers={("unihome", "blt.3.hot1")}).area_id == area_liv.id
+    # Proxy RSSI observation survived forget_cache() and seeds the new device entry once resolved.
+    assert adp.best_proxy(new_mac)[0] == "proxy_living"  # type: ignore[index]
+    next_frame = build_frame(
+        version=5,
+        product_id=1371,
+        frame_cnt=2,
+        mac=new_mac,
+        bindkey=bytes.fromhex("00112233445566778899aabbccddeeff"),
+        ext_cnt=2,
+        objects=struct.pack("<HBhH", 0x100D, 4, 255, 483),
+    )
+    assert adp.ingest_advertisement(Advertisement(mac=new_mac, rssi=-48, service_data={0xFE95: next_frame}, source_node="proxy_living")) == 2
+    assert adp.best_proxy("blt.3.hot1")[0] == "proxy_living"  # type: ignore[index]
+    assert all(c["mac"] != new_mac for c in adp.unknown_candidates())

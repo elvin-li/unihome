@@ -45,6 +45,7 @@ IDS = (
     "ai_strip_emoji", "ai_strip_emoji.help",
     "auto_enable_switch_flex_mode", "auto_enable_switch_flex_mode.help",
     "auto_assign_ble_mesh_room", "auto_assign_ble_mesh_room.help",
+    "ble_auto_discover_join", "ble_auto_discover_join.help",
 )
 
 _ROWS: dict[str, tuple[str, ...]] = {}
@@ -1066,6 +1067,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Aktiviert den Flex-Schaltermodus automatisch für alle unterstützten Aktoren und Wandschalter, einschließlich neuer Geräte",
         "Nächsten Raum für neue BLE-/Mesh-Geräte automatisch zuweisen",
         "Weist nicht zugeordneten neuen Bluetooth- und Mesh-Geräten automatisch den nächsten Xiaomi-Konto- und Home-Assistant-Raum anhand von Proxy-, Gateway- und Nachbargerätesignalen zu",
+        "Neue BLE-/Mesh-Geräte automatisch erkennen und hinzufügen",
+        "Synchronisiert bei neuen Bluetooth- oder Mesh-Signalen automatisch neu gekoppelte Xiaomi-Geräte samt Schlüsseln, bindet unverschlüsselte Sensoren direkt ein und registriert sie im System",
     ),
     "es": (
         "Protocolo de IA",
@@ -1082,6 +1085,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Activa automáticamente el modo flex en todos los interruptores y módulos compatibles, incluidos los dispositivos nuevos",
         "Asignar habitación más cercana a nuevos dispositivos BLE/Mesh",
         "Asigna automáticamente dispositivos Bluetooth y Mesh nuevos sin habitación a la habitación más cercana de la cuenta Xiaomi y Home Assistant según la señal del proxy, puerta de enlace y dispositivos cercanos",
+        "Descubrir y añadir automáticamente nuevos dispositivos BLE/Mesh",
+        "Al detectar nuevos anuncios Bluetooth o Mesh cercanos, sincroniza automáticamente los dispositivos y claves recién emparejados en la cuenta Xiaomi, integra sensores sin cifrar y los registra en el hogar",
     ),
     "fr": (
         "Protocole IA",
@@ -1098,6 +1103,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Active automatiquement le mode interrupteur flex sur tous les micromodules et interrupteurs muraux compatibles, y compris les nouveaux appareils",
         "Attribuer automatiquement la pièce la plus proche aux nouveaux appareils BLE/Mesh",
         "Attribue automatiquement aux nouveaux appareils Bluetooth et Mesh sans pièce la pièce Xiaomi et Home Assistant la plus proche selon le signal du proxy, de la passerelle et des appareils voisins",
+        "Détecter et ajouter automatiquement les nouveaux appareils BLE/Mesh",
+        "Lorsqu'une nouvelle diffusion Bluetooth ou Mesh est détectée, synchronise automatiquement les appareils et clés Xiaomi nouvellement associés, intègre les capteurs non chiffrés et les ajoute à la maison",
     ),
     "it": (
         "Protocollo IA",
@@ -1114,6 +1121,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Abilita automaticamente la modalità flex su tutti gli interruttori e relè compatibili, inclusi i nuovi dispositivi",
         "Assegna automaticamente la stanza più vicina ai nuovi dispositivi BLE/Mesh",
         "Assegna automaticamente ai nuovi dispositivi Bluetooth e Mesh senza stanza la stanza Xiaomi e Home Assistant più vicina in base al segnale di proxy, gateway e dispositivi vicini",
+        "Rileva e aggiungi automaticamente nuovi dispositivi BLE/Mesh",
+        "Quando vengono rilevati nuovi annunci Bluetooth o Mesh nelle vicinanze, sincronizza automaticamente i dispositivi e le chiavi dell'account Xiaomi appena associati, adotta i sensori non crittografati e li registra nella casa",
     ),
     "ja": (
         "AI プロトコル",
@@ -1130,6 +1139,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "対応するすべてのリレー・壁スイッチを自動でフレックス/凌動モードに設定し、新規追加デバイスにも適用します",
         "新規 BLE/Mesh デバイスを最寄りの部屋に自動割り当て",
         "最も強い Bluetooth プロキシ、ゲートウェイ、周辺デバイスの信号強度をもとに、未割り当ての新規 BLE/Mesh デバイスを最寄りの Xiaomi アカウントと Home Assistant の部屋に自動設定します",
+        "新しい BLE/Mesh デバイスを自動検出して参加",
+        "周辺で新しい Bluetooth または Mesh ブロードキャストを検出すると、新しくペアリングされた Xiaomi アカウントのデバイスと鍵を自動同期し、暗号化されていないセンサーも自動で家庭に登録します",
     ),
     "nl": (
         "AI-protocol",
@@ -1146,6 +1157,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Schakelt automatisch de flex-schakelmodus in op alle ondersteunde relais- en wandschakelaars, inclusief nieuwe apparaten",
         "Nieuwe BLE/Mesh-apparaten automatisch aan dichtstbijzijnde kamer toewijzen",
         "Wijst nieuwe Bluetooth- en Mesh-apparaten zonder kamer automatisch toe aan de dichtstbijzijnde Xiaomi-account- en Home Assistant-kamer op basis van proxy-, gateway- en nabije apparaatsignalen",
+        "Nieuwe BLE/Mesh-apparaten automatisch ontdekken en toevoegen",
+        "Synchroniseert bij nieuwe Bluetooth- of Mesh-uitzendingen automatisch nieuw gekoppelde Xiaomi-apparaten en sleutels, voegt onversleutelde sensoren toe en registreert ze in huis",
     ),
     "pt": (
         "Protocolo de IA",
@@ -1162,6 +1175,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Ativa automaticamente o modo flex em todos os relés e interruptores compatíveis, incluindo novos dispositivos",
         "Atribuir automaticamente a divisão mais próxima a novos dispositivos BLE/Mesh",
         "Atribui automaticamente a novos dispositivos Bluetooth e Mesh sem divisão a divisão mais próxima da conta Xiaomi e do Home Assistant segundo o sinal do proxy, gateway e dispositivos próximos",
+        "Detetar e associar automaticamente novos dispositivos BLE/Mesh",
+        "Ao detetar novas emissões Bluetooth ou Mesh nas proximidades, sincroniza automaticamente novos dispositivos e chaves da conta Xiaomi, adota sensores sem encriptação e regista-os na casa",
     ),
     "pt-BR": (
         "Protocolo de IA",
@@ -1178,6 +1193,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Ativa automaticamente o modo flex em todos os módulos relé e interruptores de parede compatíveis, incluindo novos dispositivos",
         "Atribuir automaticamente o cômodo mais próximo a novos dispositivos BLE/Mesh",
         "Atribui automaticamente a novos dispositivos Bluetooth e Mesh sem cômodo o cômodo mais próximo da conta Xiaomi e do Home Assistant conforme o sinal do proxy, gateway e dispositivos próximos",
+        "Descobrir e adicionar automaticamente novos dispositivos BLE/Mesh",
+        "Ao detectar novos anúncios Bluetooth ou Mesh por perto, sincroniza automaticamente novos dispositivos e chaves pareados na conta Xiaomi, adota sensores sem criptografia e os registra na casa",
     ),
     "ru": (
         "Протокол ИИ",
@@ -1194,6 +1211,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Автоматически включает режим Flex на всех поддерживаемых реле и настенных выключателях, включая новые устройства",
         "Автоназначение ближайшей комнаты новым BLE/Mesh-устройствам",
         "Автоматически сопоставляет новым устройствам Bluetooth и Mesh без комнаты ближайшую комнату аккаунта Xiaomi и Home Assistant по силе сигнала прокси, шлюза и соседних устройств",
+        "Автоматически находить и добавлять новые BLE/Mesh-устройства",
+        "При появлении новых объявлений Bluetooth или Mesh поблизости автоматически синхронизирует недавно привязанные устройства и ключи аккаунта Xiaomi, добавляет незашифрованные датчики и регистрирует их в доме",
     ),
     "tr": (
         "Yapay Zeka Protokolü",
@@ -1210,6 +1229,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Desteklenen tüm röle ve duvar anahtarlarını otomatik olarak esnek moda alır ve yeni eklenen cihazlara da uygular",
         "Yeni BLE/Mesh cihazlarını en yakın odaya otomatik ata",
         "Odası atanmamış yeni Bluetooth ve Mesh cihazlarını proxy, ağ geçidi ve yakındaki cihazların sinyal gücüne göre en yakın Xiaomi hesabı ve Home Assistant odasına otomatik eşler",
+        "Yeni BLE/Mesh cihazlarını otomatik keşfet ve ekle",
+        "Yakında yeni Bluetooth veya Mesh yayını algılandığında, yeni eşleştirilmiş Xiaomi hesabı cihazlarını ve anahtarlarını otomatik eşitler, şifresiz sensörleri ekler ve eve kaydeder",
     ),
     "zh-Hant": (
         "AI 協定",
@@ -1226,6 +1247,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "開啟後自動將所有支援的通斷器與牆面開關設為靈動/凌動模式，新加入裝置也會自動套用",
         "新增藍牙/Mesh 裝置自動就近分配房間",
         "依據訊號最強的藍牙代理、網關與附近裝置自動配對米家帳戶及 Home Assistant 房間（僅對未分配房間的新裝置生效）",
+        "新藍牙/Mesh 裝置自動發現並加入",
+        "偵測到附近新藍牙或 Mesh 廣播時自動同步米家帳戶新裝置與金鑰、接入免密藍牙感測器並註冊到家庭",
     ),
 }
 
