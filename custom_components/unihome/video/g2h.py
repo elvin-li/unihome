@@ -47,6 +47,35 @@ _IRLED_TAIL_MARKER = b"\x20\x46\x01\x21\xbd\xe8\x38\x40"
 _IRLED_TAIL_DELTA = 0x34
 
 _IP_HOST_RE = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.local")
+_EZVIZ_CH_RE = re.compile(r"^(/Streaming/Channels/\d+)01(\?.*)?$", re.I)
+_EZVIZ_LEGACY_RE = re.compile(r"^(/h264/ch\d+/)main(/av_stream.*)$", re.I)
+_DAHUA_CH_RE = re.compile(r"^(/cam/realmonitor\?.*?\bsubtype=)0(\b.*)$", re.I)
+_ISAPI_CH_NUM_RE = re.compile(r"^/Streaming/Channels/(\d+)01(?:\?.*)?$", re.I)
+
+
+def infer_rtsp_sub_path(path: str, brand: str = "") -> str:
+    """Return paired H.264/lower-bitrate sub-stream RTSP path when known, else empty string."""
+    p = str(path or "").strip()
+    if not p:
+        return ""
+    if m := _EZVIZ_CH_RE.match(p):
+        return f"{m.group(1)}02{m.group(2) or ''}"
+    if m := _EZVIZ_LEGACY_RE.match(p):
+        return f"{m.group(1)}sub{m.group(2)}"
+    if m := _DAHUA_CH_RE.match(p):
+        return f"{m.group(1)}1{m.group(2)}"
+    low = p.lower()
+    if low == "/stream1":
+        return "/stream2"
+    if low == "/live/ch0":
+        return "/live/ch1"
+    return ""
+
+
+def ezviz_fallback_path(path: str) -> str:
+    """Return legacy EZVIZ ``/h264/ch{N}/main/av_stream`` path for ISAPI ``/Streaming/Channels/{N}01``."""
+    m = _ISAPI_CH_NUM_RE.match(str(path or "").strip())
+    return f"/h264/ch{m.group(1)}/main/av_stream" if m else ""
 
 
 def slug_source_id(raw: str) -> str:
@@ -368,6 +397,10 @@ async def async_probe_rtsp(
             except (OSError, TimeoutError):
                 pass
 
+    server_hdr = next(
+        (ln.split(":", 1)[1].strip() for ln in text.splitlines()[1:] if ln.lower().startswith("server:")),
+        "",
+    )
     codecs = sorted(set(re.findall(r"a=rtpmap:\d+\s+([A-Za-z0-9_-]+)/", text)))
     return {
         "ok": status == 200,
@@ -376,6 +409,7 @@ async def async_probe_rtsp(
         "reason": reason,
         "codecs": codecs,
         "auth_required": status == 401,
+        "server": server_hdr,
     }
 
 
@@ -867,7 +901,7 @@ async def async_scan_lan_video_candidates(
         records = await asyncio.to_thread(
             _collect_mdns_sync,
             zc,
-            ("_aqara-setup._tcp.local.", "_hap._tcp.local.", "_rtsp._tcp.local."),
+            ("_aqara-setup._tcp.local.", "_hap._tcp.local.", "_rtsp._tcp.local.", "_ezviz._tcp.local."),
             max(0.4, min(float(timeout), 4.0)),
         )
     except Exception:
@@ -895,13 +929,17 @@ async def async_scan_lan_video_candidates(
             or "g3" in md_low
         )
         is_g2h = not is_pro and (md_low in _G2H_MODELS or "g2h" in inst_low)
-        is_rtsp = stype == "_rtsp._tcp.local."
+        is_ezviz = (
+            stype == "_ezviz._tcp.local."
+            or any(t in inst_low or t in md_low for t in ("ezviz", "hikvision", "cs-c", "ds-2cd"))
+        )
+        is_rtsp = stype == "_rtsp._tcp.local." or is_ezviz
         if not (is_pro or is_g2h or is_rtsp):
             continue
 
         cur = by_host.setdefault(host, {"host": host, "homekit_paired": False})
-        mac = _mac_from_aqara_id(props.get("id", ""))
-        if mac and not cur.get("mac"):
+        mac = _mac_from_aqara_id(props.get("id", "")) or _norm_mac_colon(str(props.get("mac") or ""))
+        if mac and ":" in mac and not cur.get("mac"):
             cur["mac"] = mac
         if stype == "_hap._tcp.local.":
             if props.get("sf") == "0":
@@ -932,8 +970,14 @@ async def async_scan_lan_video_candidates(
         elif is_rtsp and not cur.get("kind"):
             cur["kind"] = "rtsp"
             cur["port"] = int(rec["port"] or 554)
-            cur["path"] = str(props.get("path") or "/stream1")
-            cur["brand"] = "RTSP"
+            is_hik = "hikvision" in inst_low or "ds-2cd" in md_low
+            r_brand = "Hikvision" if is_hik else ("EZVIZ" if is_ezviz else "RTSP")
+            default_p = "/Streaming/Channels/101" if is_ezviz else "/stream1"
+            cur["path"] = str(props.get("path") or default_p)
+            cur["sub_path"] = infer_rtsp_sub_path(cur["path"], r_brand)
+            cur["brand"] = r_brand
+            if is_ezviz and not cur.get("username"):
+                cur["username"] = "admin"
             cur["model"] = md_raw or inst
             cur["raw_name"] = inst
 
@@ -958,7 +1002,7 @@ async def async_scan_lan_video_candidates(
         mac = str(row.get("mac") or "")
         model = str(row.get("model") or "")
         raw_name = str(row.get("raw_name") or "")
-        prefix = "g2h" if kind == "g2h_ram" else ("aqara_rtsp" if kind == "aqara_rtsp" else "rtsp")
+        prefix = "g2h" if kind == "g2h_ram" else ("aqara_rtsp" if kind == "aqara_rtsp" else ("ezviz" if row.get("brand") == "EZVIZ" else "rtsp"))
         sid = f"{prefix}_{slug_source_id(mac or host)}"
         out.append({
             "id": sid,
@@ -970,6 +1014,7 @@ async def async_scan_lan_video_candidates(
             "port": int(row.get("port") or 554),
             "path": str(row.get("path") or "/14"),
             "sub_path": str(row.get("sub_path") or ""),
+            "username": str(row.get("username") or ""),
             "mac": mac,
             "telnet_user": str(row.get("telnet_user") or "root"),
             "auto_ram_rtsp": bool(row.get("auto_ram_rtsp", False)),
@@ -1068,19 +1113,89 @@ def discover_local_video_candidates(
 
     if hass is not None and getattr(hass, "config_entries", None) is not None:
         with contextlib.suppress(Exception):
-            for entry in hass.config_entries.async_entries():
+            entries = list(hass.config_entries.async_entries())
+            ez_creds: dict[str, tuple[str, str, str]] = {}
+            for entry in entries:
+                if (
+                    str(getattr(entry, "domain", "") or "").lower() == "ezviz"
+                    and str((getattr(entry, "data", None) or {}).get("type") or "") == "CAMERA_ACCOUNT"
+                ):
+                    edata = getattr(entry, "data", None) or {}
+                    eopts = getattr(entry, "options", None) or {}
+                    serial = str(getattr(entry, "unique_id", "") or getattr(entry, "title", "") or "").strip()
+                    ff_arg = str(eopts.get("ffmpeg_arguments") or "").strip()
+                    cpath = ff_arg.split()[0] if ff_arg.startswith("/") else ""
+                    if serial:
+                        ez_creds[serial] = (
+                            str(edata.get("username") or "admin").strip() or "admin",
+                            str(edata.get("password") or ""),
+                            cpath,
+                        )
+
+            dev_by_ident: dict[tuple[str, str], Any] = {}
+            for d_list in dev_by_entry.values():
+                for dev in d_list:
+                    for i_dom, i_val in getattr(dev, "identifiers", ()) or ():
+                        dev_by_ident[(str(i_dom).lower(), str(i_val))] = dev
+
+            for entry in entries:
                 if getattr(entry, "source", None) == "ignore":
                     continue
                 dom = str(getattr(entry, "domain", "") or "").lower()
-                if dom not in ("aqara_gateway", "onvif", "generic", "tapo_control"):
+                if dom not in (
+                    "aqara_gateway", "onvif", "generic", "tapo_control",
+                    "ezviz", "hikvision", "hikvisioncam", "dahua", "reolink", "amcrest",
+                ):
                     continue
                 is_disabled = getattr(entry, "disabled_by", None) is not None
                 eid = str(getattr(entry, "entry_id", "") or "")
                 edata = getattr(entry, "data", None) or {}
                 eopts = getattr(entry, "options", None) or {}
+                if dom == "ezviz":
+                    if str(edata.get("type") or "") == "CAMERA_ACCOUNT":
+                        continue
+                    coord_data = getattr(getattr(entry, "runtime_data", None), "data", None)
+                    if isinstance(coord_data, Mapping):
+                        for serial, cam in coord_data.items():
+                            if not isinstance(cam, Mapping):
+                                continue
+                            local_ip = _norm_host(str(cam.get("local_ip") or ""))
+                            if not local_ip:
+                                continue
+                            s_key = str(serial).strip()
+                            u, pw, cpath = ez_creds.get(s_key, ("admin", "", ""))
+                            dev = dev_by_ident.get(("ezviz", s_key))
+                            d_mac = _norm_mac_colon(str(cam.get("mac_address") or "")) or (_mac_from_dev(dev) if dev else "")
+                            d_room = area_names.get(str(getattr(dev, "area_id", "") or ""), "") if dev else ""
+                            d_name = str((getattr(dev, "name_by_user", None) if dev else None) or cam.get("name") or s_key).strip()
+                            d_model = str((getattr(dev, "model", None) if dev else None) or cam.get("device_sub_category") or "")
+                            r_port = int(cam.get("local_rtsp_port") or 554)
+                            r_path = cpath or "/Streaming/Channels/101"
+                            sid = f"ezviz_{slug_source_id(d_mac or s_key or local_ip)}"
+                            _upsert(sid, {
+                                "id": sid,
+                                "kind": "rtsp",
+                                "name": d_name or local_ip,
+                                "brand": "EZVIZ",
+                                "model": d_model,
+                                "host": local_ip,
+                                "port": r_port,
+                                "path": r_path,
+                                "sub_path": infer_rtsp_sub_path(r_path, "EZVIZ"),
+                                "username": u,
+                                "password": pw,
+                                "mac": d_mac,
+                                "room": d_room,
+                                "ha_entry_id": eid,
+                                "ha_disabled": is_disabled,
+                            })
+                        continue
+                    if not (edata.get("ip_address") or edata.get("host")):
+                        continue
+
                 title = str(getattr(entry, "title", "") or dom)
                 host = _norm_host(
-                    str(eopts.get("host") or edata.get("host") or _extract_host(edata.get("stream_source") or ""))
+                    str(eopts.get("host") or edata.get("host") or edata.get("ip_address") or _extract_host(edata.get("stream_source") or ""))
                 )
                 room = ""
                 user_name = ""
@@ -1168,13 +1283,27 @@ def discover_local_video_candidates(
                     continue
                 raw_src = str(edata.get("stream_source") or "")
                 parsed = urlsplit(raw_src) if "://" in raw_src else None
-                port = int(getattr(parsed, "port", None) or 554)
-                path = getattr(parsed, "path", "") or "/stream1"
+                port = int(getattr(parsed, "port", None) or edata.get("port") or 554)
+                default_p = (
+                    "/Streaming/Channels/101"
+                    if dom in ("ezviz", "hikvision", "hikvisioncam")
+                    else ("/cam/realmonitor?channel=1&subtype=0" if dom in ("dahua", "amcrest") else "/stream1")
+                )
+                path = getattr(parsed, "path", "") or default_p
                 if not path.startswith("/"):
                     path = f"/{path}"
                 sid = f"{dom}_{slug_source_id(mac or host or eid)}"
                 model_low = model.lower()
-                brand = "TP-Link" if ("tplink" in model_low or "tl-" in model_low or dom == "tapo_control") else dom.upper()
+                if "tplink" in model_low or "tl-" in model_low or dom == "tapo_control":
+                    brand = "TP-Link"
+                elif dom == "ezviz" or "ezviz" in model_low:
+                    brand = "EZVIZ"
+                elif dom in ("hikvision", "hikvisioncam") or "hikvision" in model_low:
+                    brand = "Hikvision"
+                elif dom == "dahua":
+                    brand = "Dahua"
+                else:
+                    brand = dom.upper()
                 friendly = user_name or str(edata.get("name") or "").strip() or clean_camera_name(title, mac=mac, model=model)
                 _upsert(sid, {
                     "id": sid,
@@ -1185,7 +1314,9 @@ def discover_local_video_candidates(
                     "host": host,
                     "port": port,
                     "path": path,
-                    "sub_path": "/stream2" if path == "/stream1" else "",
+                    "sub_path": infer_rtsp_sub_path(path, brand),
+                    "username": str(edata.get("username") or ("admin" if brand in ("EZVIZ", "Hikvision", "Dahua") else "")),
+                    "password": str(edata.get("password") or ""),
                     "mac": mac,
                     "room": room,
                     "ha_entry_id": eid,

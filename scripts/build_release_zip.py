@@ -18,6 +18,7 @@ import json
 import re
 import sys
 import tokenize
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -46,7 +47,9 @@ _LEGAL_FILES: tuple[tuple[Path, str], ...] = (
     (ROOT / "third_party" / "xg3" / "NOTICE.md", "third_party/xg3/NOTICE.md"),
 )
 
+_FSTRING_START = getattr(tokenize, "FSTRING_START", -2)
 _FSTRING_MIDDLE = getattr(tokenize, "FSTRING_MIDDLE", -1)
+_FSTRING_END = getattr(tokenize, "FSTRING_END", -2)
 _REGEX_AFTER = frozenset("=(:,[!&|?{};~^+-*%<>")
 _REGEX_WORDS = frozenset({
     "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "else", "do", "yield", "await",
@@ -515,6 +518,71 @@ def _strip_fn_annotations(
     return cuts
 
 
+def _compact_py_tokens(src: str, expected_dump: str) -> str:
+    """Drop redundant intra-line spaces between Python tokens while verifying AST & warning equivalence."""
+    toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    out: list[str] = []
+    fdepth = 0
+    prev: tokenize.TokenInfo | None = None
+    for t in toks:
+        tt = t.type
+        if tt in (tokenize.ENCODING, tokenize.ENDMARKER):
+            continue
+        if tt == _FSTRING_START:
+            if prev is not None and prev.end[0] == t.start[0] and t.start[1] > prev.end[1]:
+                ps, cs = prev.string, t.string
+                if (ps[-1].isalnum() or ps[-1] in "_\"'") and (cs[0].isalnum() or cs[0] in "_\"'"):
+                    out.append(" ")
+            fdepth += 1
+            out.append(t.string)
+            prev = t
+            continue
+        if fdepth > 0:
+            if prev is not None and prev.end != t.start and prev.end[0] == t.start[0]:
+                out.append(" " * (t.start[1] - prev.end[1]))
+            out.append(t.string)
+            if tt == _FSTRING_END:
+                fdepth -= 1
+            prev = t
+            continue
+        if tt in (tokenize.NEWLINE, tokenize.NL):
+            out.append("\n")
+            prev = t
+            continue
+        if tt in (tokenize.INDENT, tokenize.DEDENT):
+            prev = t
+            continue
+        if prev is None or prev.type in (tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT):
+            out.append(" " * t.start[1])
+        elif prev.end[0] == t.start[0]:
+            ps, cs = prev.string, t.string
+            p_word = ps[-1].isalnum() or ps[-1] == "_"
+            c_word = cs[0].isalnum() or cs[0] == "_"
+            p_quote = ps[-1] in "\"'"
+            c_quote = cs[0] in "\"'"
+            if (
+                (p_word and (c_word or c_quote))
+                or (p_quote and (c_word or c_quote))
+                or (prev.type == tokenize.NUMBER and (c_word or cs.startswith(".")))
+                or (ps == "." and tt == tokenize.NUMBER)
+                or (ps[-1] in "+-" and cs[0] in "+-")
+            ):
+                out.append(" ")
+        out.append(t.string)
+        prev = t
+    cand = "".join(out)
+    if not cand.endswith("\n"):
+        cand += "\n"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", SyntaxWarning)
+            if ast.dump(ast.parse(cand)) == expected_dump:
+                return cand
+    except (SyntaxError, Warning):
+        pass
+    return src
+
+
 def _apply_cuts(src: str, cuts: list[tuple[int, int, str]]) -> str:
     buf: list[str] = []
     prev = 0
@@ -695,10 +763,10 @@ def strip_python(src: str) -> str:
         ) + "\n"
         try:
             if ast.dump(ast.parse(compact)) == res_dump:
-                return compact
+                return _compact_py_tokens(compact, res_dump)
         except SyntaxError:
             pass
-    return res
+    return _compact_py_tokens(res, res_dump)
 
 
 def manifest_version() -> str:

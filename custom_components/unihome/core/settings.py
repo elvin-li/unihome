@@ -180,6 +180,10 @@ def _build_schema() -> list[dict[str, Any]]:
                _l("通断器开关自动开启灵动模式", "Auto-enable flex mode on switches"),
                _l("开启后自动将所有支持的通断器与墙面开关设为灵动/凌动模式，新接入设备也会自动应用",
                   "Automatically enables flex switch mode on all supported relay and wall switches, including newly added devices")),
+        _field("auto_assign_ble_mesh_room", "bool", True, "entities",
+               _l("新增蓝牙/Mesh 设备自动就近分配房间", "Auto-assign nearest room for new BLE/Mesh devices"),
+               _l("根据信号最强的蓝牙代理、网关与附近设备自动匹配米家账户及 Home Assistant 房间（仅对未分配房间的新设备生效）",
+                  "Assign unassigned new Bluetooth and Mesh devices to the nearest Xiaomi account and Home Assistant room using proxy, gateway, and nearby-device signal strength")),
         _field("log_level", "select", "info", "general", _l("日志级别", "Log level"), options=list(LOG_LEVELS)),
         _field("hide_energy_tab", "bool", False, "panel", _l("隐藏「能源」标签页", "Hide Energy tab"),
                _l("不需要国网/南网电费面板时可隐藏;未启用时后台零开销",
@@ -319,6 +323,7 @@ def flat_options(stored: dict[str, Any] | None) -> dict[str, Any]:
         "ble_local_radio",
         "hide_non_standard",
         "auto_enable_switch_flex_mode",
+        "auto_assign_ble_mesh_room",
         "log_level",
     ):
         out[k] = o[k]
@@ -550,7 +555,13 @@ def apply_flat(new: Any, stored: dict[str, Any] | None) -> dict[str, Any]:
             if v not in CLOUD_REGIONS:
                 raise SettingsError("invalid region")
             out[k] = v
-        elif k in ("poll_only_if_no_local", "ble_local_radio", "hide_non_standard", "auto_enable_switch_flex_mode"):
+        elif k in (
+            "poll_only_if_no_local",
+            "ble_local_radio",
+            "hide_non_standard",
+            "auto_enable_switch_flex_mode",
+            "auto_assign_ble_mesh_room",
+        ):
             out[k] = _bool(v, k)
         elif k == "log_level":
             if v not in LOG_LEVELS:

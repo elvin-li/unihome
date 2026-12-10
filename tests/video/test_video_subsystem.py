@@ -1188,3 +1188,148 @@ def test_g2h_ir_led_switch_and_ws_action(monkeypatch):
     assert any(e["key"] == "ir_led" and e["entity_id"] == "switch.er_tong_fang_ir" for e in rows[0]["entities"])
 
 
+def test_camera_action_method_resolves_p2p_stream_safely():
+    spec = parse_spec({
+        "type": "urn:miot-spec-v2:device:video-doorbell:0000A03A:loock-v02:1",
+        "services": [{
+            "iid": 2,
+            "type": "urn:miot-spec-v2:service:p2p-stream:00007881:loock-v02:1",
+            "actions": [
+                {"iid": 1, "type": "urn:miot-spec-v2:action:start-p2p-stream:00002839:loock-v02:1", "in": []},
+                {"iid": 2, "type": "urn:miot-spec-v2:action:stop-stream:00002822:loock-v02:1", "in": []},
+            ],
+        }],
+    })
+    cam_desc = next(d for d in build_entities(spec) if d.platform == Platform.CAMERA)
+    info = DeviceInfo(did="9001", model="loock.cateye.v02", name="客厅猫眼", ip="10.0.0.91")
+    rt = SimpleNamespace(
+        value=lambda *_a: None,
+        has_state=lambda *_a: False,
+        last_seen={},
+        device_info=lambda _info: {},
+        option=lambda _k, d=None: d,
+        hub=SimpleNamespace(spec_for=lambda _did: spec, device=lambda _did: info),
+        video=None,
+    )
+    cam = UniHomeCamera(rt, info, cam_desc)
+    act = cam.action("start_p2p_stream")
+    assert act is not None and (act.siid, act.aiid) == (2, 1)
+
+    mgr = VideoManager(SimpleNamespace(data={}), SimpleNamespace(options={}, entry_id="e1"), rt, token_store=MemoryTokenStore())
+    captured: list[Any] = []
+
+    async def _fake_p2p(*, did: str, model: str, host: str, p2p_start_action=None):
+        captured.append((did, model, host, p2p_start_action))
+        return "xiaomi://9001"
+
+    mgr.xiaomi.async_build_live_p2p_url = _fake_p2p  # type: ignore[method-assign]
+    urls = asyncio.run(mgr.async_resolve_live_stream(cam))
+    assert urls == ["xiaomi://9001"]
+    assert captured == [("9001", "loock.cateye.v02", "10.0.0.91", (2, 1))]
+
+
+def test_ezviz_subpath_fallback_and_ha_autodiscovery(monkeypatch):
+    from custom_components.unihome.video.g2h import ezviz_fallback_path, infer_rtsp_sub_path
+
+    assert infer_rtsp_sub_path("/Streaming/Channels/101", "EZVIZ") == "/Streaming/Channels/102"
+    assert infer_rtsp_sub_path("/Streaming/Channels/201?transportmode=unicast") == "/Streaming/Channels/202?transportmode=unicast"
+    assert infer_rtsp_sub_path("/h264/ch1/main/av_stream") == "/h264/ch1/sub/av_stream"
+    assert ezviz_fallback_path("/Streaming/Channels/101") == "/h264/ch1/main/av_stream"
+
+    entries = [
+        SimpleNamespace(
+            domain="ezviz",
+            entry_id="ez_cloud",
+            source="user",
+            disabled_by=None,
+            title="EZVIZ Cloud",
+            data={"type": "EZVIZ_CLOUD_ACCOUNT"},
+            options={},
+            runtime_data=SimpleNamespace(
+                data={
+                    "C12345678": {
+                        "name": "阳台萤石",
+                        "local_ip": "10.0.0.55",
+                        "local_rtsp_port": 554,
+                        "device_sub_category": "CS-C6C",
+                    }
+                }
+            ),
+        ),
+        SimpleNamespace(
+            domain="ezviz",
+            entry_id="ez_cam",
+            source="user",
+            disabled_by=None,
+            unique_id="C12345678",
+            title="C12345678",
+            data={"type": "CAMERA_ACCOUNT", "username": "admin", "password": "ABCDEF"},
+            options={"ffmpeg_arguments": ""},
+        ),
+    ]
+    hass = SimpleNamespace(data={}, config_entries=SimpleNamespace(async_entries=lambda: entries))
+    rows = discover_local_video_candidates(hass, {}, None)
+    assert len(rows) == 1
+    ez = rows[0]
+    assert ez["brand"] == "EZVIZ"
+    assert ez["host"] == "10.0.0.55"
+    assert ez["path"] == "/Streaming/Channels/101"
+    assert ez["sub_path"] == "/Streaming/Channels/102"
+    assert ez["username"] == "admin"
+    assert ez["password"] == "ABCDEF"
+
+    opts: dict[str, Any] = {"video": {"enabled": True, "sources": {}, "lock_cameras": {}}}
+    rt = SimpleNamespace(options=opts, option=lambda k, d=None: opts.get(k, d), excluded=set())
+    mgr = VideoManager(hass, SimpleNamespace(options=opts, entry_id="e1"), rt, token_store=MemoryTokenStore())
+    mgr._scan_done = True
+    monkeypatch.setattr(mgr.xiaomi, "async_status", lambda: asyncio.sleep(0, result={"ready": False, "source": None}))
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_probe_host_ports", lambda *_a, **_kw: asyncio.sleep(0, result={554}))
+
+    summary = asyncio.run(mgr.async_build_panel_summary())
+    s_row = summary["sources"][0]
+    assert "password" not in s_row
+    assert s_row["has_password"] is True
+
+    async def _fake_probe(url: str, timeout: float = 2.5, method: str = "DESCRIBE"):
+        if "/Streaming/Channels/101" in url:
+            return {"ok": False, "reachable": True, "status": 404, "reason": "Not Found", "codecs": [], "auth_required": False}
+        assert "admin:ABCDEF@10.0.0.55:554/h264/ch1/main/av_stream" in url
+        return {"ok": True, "reachable": True, "status": 200, "reason": "OK", "codecs": ["H264", "PCMA"], "auth_required": False}
+
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_probe_rtsp", _fake_probe)
+    probe_res = asyncio.run(mgr.async_handle_ws_action("probe_source", {"config": {"id": ez["id"]}}))
+    assert probe_res["ok"] is True
+    assert probe_res["resolved_path"] == "/h264/ch1/main/av_stream"
+    assert "ABCDEF" not in probe_res["url"]
+
+    cam_stub = SimpleNamespace(
+        entity_id="camera.ezviz",
+        source_id=ez["id"],
+        stream_source=lambda: asyncio.sleep(0, result="rtsp://admin:ABCDEF@10.0.0.55:554/Streaming/Channels/101"),
+    )
+    opts["video"]["sources"][ez["id"]] = {
+        "kind": "rtsp",
+        "brand": "EZVIZ",
+        "host": "10.0.0.55",
+        "port": 554,
+        "path": "/Streaming/Channels/101",
+        "username": "admin",
+        "password": "ABCDEF",
+        "enabled": True,
+    }
+    norm_urls = mgr.build_source_stream_urls(normalize_video_options(opts["video"])["sources"][ez["id"]])
+    assert norm_urls == [
+        "rtsp://admin:ABCDEF@10.0.0.55:554/Streaming/Channels/101",
+        "rtsp://admin:ABCDEF@10.0.0.55:554/Streaming/Channels/102",
+    ]
+
+    async def _fake_probe_codecs(url: str, timeout: float = 2.5, method: str = "DESCRIBE"):
+        if "/Streaming/Channels/101" in url:
+            return {"ok": True, "status": 200, "codecs": ["H265", "PCMA"]}
+        return {"ok": True, "status": 200, "codecs": ["H264", "PCMA"]}
+
+    monkeypatch.setattr("custom_components.unihome.video.manager.async_probe_rtsp", _fake_probe_codecs)
+    picked = asyncio.run(mgr.async_resolve_live_stream(cam_stub, offer_sdp="m=video 9 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"))
+    assert picked == ["rtsp://admin:ABCDEF@10.0.0.55:554/Streaming/Channels/102"]
+
+

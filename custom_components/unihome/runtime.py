@@ -959,6 +959,11 @@ class UniHomeRuntime:
         if hasattr(self, "_pending_props"):
             self._pending_props.clear()
         self._prop_notify_scheduled = False
+        room_handles = getattr(self, "_room_assign_handles", None)
+        if room_handles:
+            for h in list(room_handles.values()):
+                h.cancel()
+            room_handles.clear()
         try:
             if getattr(self, "video", None) is not None:
                 await self.video.async_stop()
@@ -1209,6 +1214,99 @@ class UniHomeRuntime:
         if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None or not self.option("auto_enable_switch_flex_mode", False):
             return
         self._spawn(self.async_apply_switch_flex_mode(dids, force=force))
+
+    async def async_assign_ble_mesh_room(self, dids: Iterable[str] | None = None) -> int:
+        """Infer and assign the nearest Xiaomi/HA room to roomless BLE/BLE Mesh devices."""
+        if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None or not self.option("auto_assign_ble_mesh_room", True):
+            return 0
+        from homeassistant.helpers import area_registry as ar, device_registry as dr
+        from .core.proximity_room import is_ble_or_mesh_device, resolve_nearest_ble_mesh_room
+
+        dev_reg = dr.async_get(self.hass)
+        area_reg = ar.async_get(self.hass)
+        targets = list(dids) if dids is not None else list(self.hub.devices)
+        acct = getattr(self, "account", None)
+        known_acct_dids = {str(d.did) for d in acct.devices()} if acct is not None else set()
+        cloud_room_by_did: dict[str, tuple[str, str]] = {}
+        api = getattr(acct, "api", None) if acct is not None else None
+        if api is not None and callable(getattr(api, "get_homes", None)):
+            needs_check = any(
+                (info := self.hub.device(d)) is not None
+                and d not in self.excluded
+                and is_ble_or_mesh_device(info)
+                and not room_of(info)
+                and d not in known_acct_dids
+                for d in targets
+            )
+            now = time.monotonic()
+            if needs_check and now - float(getattr(self, "_last_cloud_room_check_ts", 0.0)) >= 60.0:
+                self._last_cloud_room_check_ts = now
+                with contextlib.suppress(Exception):
+                    for h in await api.get_homes() or ():
+                        hname = str(h.get("name") or "").strip()
+                        for r in h.get("roomlist") or ():
+                            rname = str(r.get("name") or "").strip()
+                            if rname:
+                                for rdid in r.get("dids") or ():
+                                    cloud_room_by_did[str(rdid)] = (rname, hname)
+
+        assigned = 0
+        for did in targets:
+            if getattr(self, "_stopped", False) or did in self.excluded:
+                continue
+            info = self.hub.device(did)
+            if not is_ble_or_mesh_device(info) or room_of(info):
+                continue
+            dev = self._lookup_ha_device(dev_reg, did)
+            if dev is None or getattr(dev, "area_id", None):
+                continue
+            c_hit = cloud_room_by_did.get(did)
+            if c_hit is not None:
+                room_name, home_name, why = c_hit[0], c_hit[1], "xiaomi_cloud"
+            else:
+                res = resolve_nearest_ble_mesh_room(self, info)
+                if res is None:
+                    continue
+                room_name, home_name, why = res
+            area = area_reg.async_get_or_create(room_name)
+            dev_reg.async_update_device(dev.id, area_id=area.id)
+            if isinstance(getattr(info, "extra", None), dict):
+                info.extra["room"] = room_name
+                if home_name:
+                    info.extra.setdefault("home", home_name)
+            if acct is not None and callable(getattr(acct, "async_record_device_room", None)):
+                await acct.async_record_device_room(did, room_name, home_name)
+            assigned += 1
+            _LOG.info("Auto-assigned BLE/Mesh device %s to room %s (%s)", did, room_name, why)
+        if assigned and not getattr(self, "_stopped", False):
+            with contextlib.suppress(Exception):
+                self.panel_push("devices", self.devices_payload())
+        return assigned
+
+    def schedule_ble_mesh_room_assign(self, dids: Iterable[str] | None = None, *, delay_s: float = 0.0) -> None:
+        """Schedule nearest-room inference for roomless BLE/BLE Mesh devices."""
+        if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None or not self.option("auto_assign_ble_mesh_room", True):
+            return
+        if delay_s <= 0.0:
+            self._spawn(self.async_assign_ble_mesh_room(dids))
+            return
+        handles = getattr(self, "_room_assign_handles", None)
+        if handles is None:
+            handles = self._room_assign_handles = {}
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._spawn(self.async_assign_ble_mesh_room(dids))
+            return
+        for did in (dids or ()):
+            if did in handles:
+                continue
+            def _fire(target_did: str = did) -> None:
+                handles.pop(target_did, None)
+                if not getattr(self, "_stopped", False):
+                    self._spawn(self.async_assign_ble_mesh_room([target_did]))
+
+            handles[did] = loop.call_later(delay_s, _fire)
 
     # ---- Localization
 
@@ -1754,6 +1852,16 @@ class UniHomeRuntime:
             and did not in (self._flex_applied or ())
         ):
             self.schedule_switch_flex_mode([did])
+        if (
+            not force_retry
+            and getattr(self, "entry", None) is not None
+            and self.option("auto_assign_ble_mesh_room", True)
+            and not room_of(info)
+        ):
+            from .core.proximity_room import is_ble_or_mesh_device
+
+            if is_ble_or_mesh_device(info):
+                self.schedule_ble_mesh_room_assign([did], delay_s=6.0)
         return n
 
     @staticmethod
@@ -3721,6 +3829,23 @@ class UniHomeRuntime:
                 ent_area_id = self._inherited_entity_area_id(dev.id)
                 if ent_area_id:
                     dev = dev_reg.async_update_device(dev.id, area_id=ent_area_id) or dev
+                elif getattr(self, "entry", None) is not None and self.option("auto_assign_ble_mesh_room", True):
+                    from .core.proximity_room import resolve_nearest_ble_mesh_room
+
+                    inferred = resolve_nearest_ble_mesh_room(self, info)
+                    if inferred is not None:
+                        inf_room, inf_home, _why = inferred
+                        area = ar.async_get(self.hass).async_get_or_create(inf_room)
+                        dev = dev_reg.async_update_device(dev.id, area_id=area.id) or dev
+                        if isinstance(getattr(info, "extra", None), dict):
+                            info.extra["room"] = inf_room
+                            if inf_home:
+                                info.extra.setdefault("home", inf_home)
+                        acct = getattr(self, "account", None)
+                        if acct is not None and callable(getattr(acct, "async_record_device_room", None)):
+                            with contextlib.suppress(RuntimeError):
+                                asyncio.get_running_loop()
+                                self._spawn(acct.async_record_device_room(info.did, inf_room, inf_home))
         if dev is not None and getattr(dev, "id", None):
             children_fn = getattr(self.hub, "children", None)
             if callable(children_fn):

@@ -309,17 +309,35 @@ class BleAdapter:
         if won_dedup:
             obs.dedup_wins += 1
 
+    def _obs_map_for(self, mac_or_did: str) -> dict[str, ProxyObs] | None:
+        key = str(mac_or_did or "").strip()
+        if not key:
+            return None
+        try:
+            norm = normalize_mac(key)
+        except ValueError:
+            norm = ""
+        for cand in (norm, key):
+            if not cand:
+                continue
+            dev = self._devs.get(cand)
+            if dev is not None:
+                return dev.proxy_obs
+            obs = self._proxy_obs.get(cand)
+            if obs is not None:
+                return obs
+        mapped_mac = self._by_hub_node.get(hub_node_id(key))
+        if mapped_mac and mapped_mac in self._devs:
+            return self._devs[mapped_mac].proxy_obs
+        return None
+
     def proxy_observations(self, mac_or_did: str) -> dict[str, ProxyObs]:
         """Return per-proxy RSSI/TTL observations for a MAC address or device id."""
-        dev = self._devs.get(mac_or_did)
-        if dev is not None:
-            return dict(dev.proxy_obs)
-        return dict(self._proxy_obs.get(mac_or_did, {}))
+        return dict(self._obs_map_for(mac_or_did) or {})
 
     def best_proxy(self, mac_or_did: str, *, max_age_s: float = 60.0) -> tuple[str, ProxyObs] | None:
         """Return the highest-EWMA-RSSI fresh proxy observation for *mac_or_did*."""
-        dev = self._devs.get(mac_or_did)
-        obs_map = dev.proxy_obs if dev is not None else self._proxy_obs.get(mac_or_did)
+        obs_map = self._obs_map_for(mac_or_did)
         if not obs_map:
             return None
         cutoff = time.monotonic() - max(0.0, float(max_age_s))

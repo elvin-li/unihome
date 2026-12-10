@@ -102,7 +102,15 @@ class UniHomeCamera(UniHomeEntity, Camera):
         val = safe_bool(self.pv("on"))
         return True if val is None else val
 
+    @property
+    def info(self) -> Any:
+        hub = getattr(self.rt, "hub", None)
+        fn = getattr(hub, "device", None)
+        dev = fn(self.did) if callable(fn) else None
+        return dev if dev is not None else getattr(self, "_dev_info", None)
+
     def __init__(self, rt: Any, info: Any, desc: Any, use_device_name: bool = False) -> None:
+        self._dev_info = info
         cam_init = getattr(Camera, "__init__", None)
         if callable(cam_init) and cam_init is not object.__init__:
             Camera.__init__(self)

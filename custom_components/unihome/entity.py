@@ -974,8 +974,11 @@ class UniHomeEntity(Entity):
             return None
         return await self.rt.async_action(self.did, int(ref.siid), int(ref.aiid), tuple(params))
 
+    def action(self, role: str) -> Any:
+        return (getattr(self.desc, "actions", None) or {}).get(role)
+
     def has_action(self, role: str) -> bool:
-        return role in (getattr(self.desc, "actions", None) or {})
+        return self.action(role) is not None
 
 
 class EntityManager:

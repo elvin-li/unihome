@@ -349,6 +349,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: UniHomeConfigEntry)
         await rt.async_apply_display(prev_opts)
         if entry.options.get("auto_enable_switch_flex_mode") and not prev_opts.get("auto_enable_switch_flex_mode"):
             rt.schedule_switch_flex_mode(force=True)
+        if entry.options.get("auto_assign_ble_mesh_room", True) and not prev_opts.get("auto_assign_ble_mesh_room", True):
+            rt.schedule_ble_mesh_room_assign()
         video = getattr(rt, "video", None)
         if video is not None:
             video.apply_options()

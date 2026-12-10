@@ -32,6 +32,8 @@ from .g2h import (
     build_rtsp_url,
     clean_camera_name,
     discover_local_video_candidates,
+    ezviz_fallback_path,
+    infer_rtsp_sub_path,
     slug_source_id,
 )
 from .go2rtc import Go2RtcSupervisor, UniHomeWebRTCProvider, scrub_media_url
@@ -79,6 +81,9 @@ def normalize_video_options(raw: Any) -> dict[str, Any]:
             if path and not path.startswith("/"):
                 path = f"/{path}"
             sub_path = str(row.get("sub_path") or "").strip()
+            brand_val = str(row.get("brand") or ("Aqara" if kind != "rtsp" else "RTSP")).strip()[:64]
+            if not sub_path and kind == "rtsp":
+                sub_path = infer_rtsp_sub_path(path, brand_val)
             if sub_path and not sub_path.startswith("/"):
                 sub_path = f"/{sub_path}"
             sources[key] = {
@@ -86,7 +91,7 @@ def normalize_video_options(raw: Any) -> dict[str, Any]:
                 "enabled": bool(row.get("enabled", True)),
                 "kind": kind,
                 "name": str(row.get("name") or key).strip()[:120],
-                "brand": str(row.get("brand") or ("Aqara" if kind != "rtsp" else "RTSP")).strip()[:64],
+                "brand": brand_val,
                 "model": str(row.get("model") or "").strip()[:120],
                 "host": _norm_host(str(row.get("host") or "")),
                 "port": port,
@@ -859,7 +864,8 @@ class VideoManager:
             info = getattr(camera, "info", None)
             model = str(getattr(info, "model", "") or "")
             ip = str(getattr(info, "ip", "") or "")
-            p2p_action = camera.action("start_p2p_stream") or camera.action("start_p2p")
+            act_fn = getattr(camera, "action", None)
+            p2p_action = (act_fn("start_p2p_stream") or act_fn("start_p2p")) if callable(act_fn) else None
             p2p_tuple = (p2p_action.siid, p2p_action.aiid) if p2p_action is not None else None
             p2p_url = await self.xiaomi.async_build_live_p2p_url(
                 did=did,
@@ -875,6 +881,13 @@ class VideoManager:
             urls = self.build_source_stream_urls(row)
             if urls:
                 codec_lists = await asyncio.gather(*(self._async_get_rtsp_codecs(u) for u in urls))
+                if not codec_lists[0] and (fb_path := ezviz_fallback_path(str(row.get("path") or ""))):
+                    pr = await async_probe_rtsp(urls[0], timeout=1.0, method="DESCRIBE")
+                    if pr.get("status") == 404:
+                        fb_urls = self.build_source_stream_urls({**row, "path": fb_path, "sub_path": infer_rtsp_sub_path(fb_path)})
+                        if fb_urls:
+                            urls = fb_urls
+                            codec_lists = await asyncio.gather(*(self._async_get_rtsp_codecs(u) for u in urls))
                 offer_low = str(offer_sdp or "").lower()
                 if (
                     len(urls) >= 2
@@ -897,12 +910,13 @@ class VideoManager:
         did = str(getattr(camera, "did", "") or "")
         info = getattr(camera, "info", None)
         model = str(getattr(info, "model", "") or "")
-        if not did or not hasattr(camera, "action"):
+        act_fn = getattr(camera, "action", None)
+        if not did or not callable(act_fn):
             return
         from .xiaomi import is_battery_p2p_model
 
         if is_battery_p2p_model(model):
-            stop_act = camera.action("stop_stream")
+            stop_act = act_fn("stop_stream")
             if stop_act is not None:
                 await self.xiaomi.async_stop_p2p_stream(did=did, stop_action=(stop_act.siid, stop_act.aiid))
 
@@ -1015,7 +1029,9 @@ class VideoManager:
         merged: dict[str, dict[str, Any]] = {}
         for row in discovered:
             sid = row["id"]
-            merged[sid] = {**row, "configured": False, "enabled": False, "has_password": False}
+            disc_row = dict(row)
+            disc_pw = bool(disc_row.pop("password", ""))
+            merged[sid] = {**disc_row, "configured": False, "enabled": False, "has_password": disc_pw}
 
         for sid, row in cfg["sources"].items():
             clean = dict(row)
@@ -1154,7 +1170,7 @@ class VideoManager:
                     sid = base_id
             raw_pw = str(raw_cfg.get("password") or "")
             if raw_pw == MASK or (not raw_pw and bool(raw_cfg.get("keep_password", True))):
-                final_pw = str(existing.get("password") or "")
+                final_pw = str(existing.get("password") or cand.get("password") or "")
             else:
                 final_pw = raw_pw
             merged = normalize_video_options({
@@ -1187,9 +1203,14 @@ class VideoManager:
             path = str(raw_cfg.get("path") or base_src.get("path") or ("/14" if kind == "g2h_ram" else ("/1080p" if kind == "aqara_rtsp" else "/stream1")))
             user = str(raw_cfg.get("username") if "username" in raw_cfg else base_src.get("username") or "")
             raw_pw = str(raw_cfg.get("password") or "")
-            pw = str(existing.get("password") or "") if (not raw_pw or raw_pw == MASK) else raw_pw
+            pw = str(existing.get("password") or base_src.get("password") or "") if (not raw_pw or raw_pw == MASK) else raw_pw
             url = build_rtsp_url(host=host, port=port, path=path, username=user, password=pw)
             res = await async_probe_rtsp(url, timeout=3.0, method="DESCRIBE")
+            if res.get("status") == 404 and (fb_path := ezviz_fallback_path(path)):
+                fb_url = build_rtsp_url(host=host, port=port, path=fb_path, username=user, password=pw)
+                fb_res = await async_probe_rtsp(fb_url, timeout=2.5, method="DESCRIBE")
+                if fb_res.get("ok") or fb_res.get("auth_required"):
+                    return {**fb_res, "url": scrub_media_url(fb_url), "resolved_path": fb_path}
             return {**res, "url": scrub_media_url(url)}
 
         if action in ("g2h_enable", "g2h_restore"):

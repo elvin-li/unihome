@@ -44,6 +44,7 @@ IDS = (
     "ai_history_turns", "ai_history_turns.help",
     "ai_strip_emoji", "ai_strip_emoji.help",
     "auto_enable_switch_flex_mode", "auto_enable_switch_flex_mode.help",
+    "auto_assign_ble_mesh_room", "auto_assign_ble_mesh_room.help",
 )
 
 _ROWS: dict[str, tuple[str, ...]] = {}
@@ -1063,6 +1064,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Entfernt Emojis vor der Rückgabe oder Sprachausgabe",
         "Flex-Modus bei Schaltern automatisch aktivieren",
         "Aktiviert den Flex-Schaltermodus automatisch für alle unterstützten Aktoren und Wandschalter, einschließlich neuer Geräte",
+        "Nächsten Raum für neue BLE-/Mesh-Geräte automatisch zuweisen",
+        "Weist nicht zugeordneten neuen Bluetooth- und Mesh-Geräten automatisch den nächsten Xiaomi-Konto- und Home-Assistant-Raum anhand von Proxy-, Gateway- und Nachbargerätesignalen zu",
     ),
     "es": (
         "Protocolo de IA",
@@ -1077,6 +1080,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Elimina símbolos emoji antes de responder o hablar",
         "Activar modo flex automático en interruptores",
         "Activa automáticamente el modo flex en todos los interruptores y módulos compatibles, incluidos los dispositivos nuevos",
+        "Asignar habitación más cercana a nuevos dispositivos BLE/Mesh",
+        "Asigna automáticamente dispositivos Bluetooth y Mesh nuevos sin habitación a la habitación más cercana de la cuenta Xiaomi y Home Assistant según la señal del proxy, puerta de enlace y dispositivos cercanos",
     ),
     "fr": (
         "Protocole IA",
@@ -1091,6 +1096,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Supprime les émojis avant de répondre ou de lire à voix haute",
         "Activer automatiquement le mode flex sur les interrupteurs",
         "Active automatiquement le mode interrupteur flex sur tous les micromodules et interrupteurs muraux compatibles, y compris les nouveaux appareils",
+        "Attribuer automatiquement la pièce la plus proche aux nouveaux appareils BLE/Mesh",
+        "Attribue automatiquement aux nouveaux appareils Bluetooth et Mesh sans pièce la pièce Xiaomi et Home Assistant la plus proche selon le signal du proxy, de la passerelle et des appareils voisins",
     ),
     "it": (
         "Protocollo IA",
@@ -1105,6 +1112,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Elimina gli emoji prima di restituire la risposta o leggerla",
         "Attiva automaticamente la modalità flex sugli interruttori",
         "Abilita automaticamente la modalità flex su tutti gli interruttori e relè compatibili, inclusi i nuovi dispositivi",
+        "Assegna automaticamente la stanza più vicina ai nuovi dispositivi BLE/Mesh",
+        "Assegna automaticamente ai nuovi dispositivi Bluetooth e Mesh senza stanza la stanza Xiaomi e Home Assistant più vicina in base al segnale di proxy, gateway e dispositivi vicini",
     ),
     "ja": (
         "AI プロトコル",
@@ -1119,6 +1128,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "回答返却や音声読み上げの前に絵文字を取り除きます",
         "スイッチのフレックスモードを自動有効化",
         "対応するすべてのリレー・壁スイッチを自動でフレックス/凌動モードに設定し、新規追加デバイスにも適用します",
+        "新規 BLE/Mesh デバイスを最寄りの部屋に自動割り当て",
+        "最も強い Bluetooth プロキシ、ゲートウェイ、周辺デバイスの信号強度をもとに、未割り当ての新規 BLE/Mesh デバイスを最寄りの Xiaomi アカウントと Home Assistant の部屋に自動設定します",
     ),
     "nl": (
         "AI-protocol",
@@ -1133,6 +1144,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Verwijdert emoji's vóór antwoorden of voorlezen",
         "Flex-modus automatisch inschakelen op schakelaars",
         "Schakelt automatisch de flex-schakelmodus in op alle ondersteunde relais- en wandschakelaars, inclusief nieuwe apparaten",
+        "Nieuwe BLE/Mesh-apparaten automatisch aan dichtstbijzijnde kamer toewijzen",
+        "Wijst nieuwe Bluetooth- en Mesh-apparaten zonder kamer automatisch toe aan de dichtstbijzijnde Xiaomi-account- en Home Assistant-kamer op basis van proxy-, gateway- en nabije apparaatsignalen",
     ),
     "pt": (
         "Protocolo de IA",
@@ -1147,6 +1160,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Remove símbolos emoji antes de responder ou falar",
         "Ativar modo flex automaticamente nos interruptores",
         "Ativa automaticamente o modo flex em todos os relés e interruptores compatíveis, incluindo novos dispositivos",
+        "Atribuir automaticamente a divisão mais próxima a novos dispositivos BLE/Mesh",
+        "Atribui automaticamente a novos dispositivos Bluetooth e Mesh sem divisão a divisão mais próxima da conta Xiaomi e do Home Assistant segundo o sinal do proxy, gateway e dispositivos próximos",
     ),
     "pt-BR": (
         "Protocolo de IA",
@@ -1161,6 +1176,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Remove símbolos emoji antes de responder ou falar",
         "Ativar modo flex automaticamente em interruptores",
         "Ativa automaticamente o modo flex em todos os módulos relé e interruptores de parede compatíveis, incluindo novos dispositivos",
+        "Atribuir automaticamente o cômodo mais próximo a novos dispositivos BLE/Mesh",
+        "Atribui automaticamente a novos dispositivos Bluetooth e Mesh sem cômodo o cômodo mais próximo da conta Xiaomi e do Home Assistant conforme o sinal do proxy, gateway e dispositivos próximos",
     ),
     "ru": (
         "Протокол ИИ",
@@ -1175,6 +1192,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Очищает символы эмодзи перед ответом и озвучиванием",
         "Автовключение режима Flex на выключателях",
         "Автоматически включает режим Flex на всех поддерживаемых реле и настенных выключателях, включая новые устройства",
+        "Автоназначение ближайшей комнаты новым BLE/Mesh-устройствам",
+        "Автоматически сопоставляет новым устройствам Bluetooth и Mesh без комнаты ближайшую комнату аккаунта Xiaomi и Home Assistant по силе сигнала прокси, шлюза и соседних устройств",
     ),
     "tr": (
         "Yapay Zeka Protokolü",
@@ -1189,6 +1208,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "Yanıtlamadan veya seslendirmeden önce emoji sembollerini kaldırır",
         "Anahtarlarda esnek modu otomatik etkinleştir",
         "Desteklenen tüm röle ve duvar anahtarlarını otomatik olarak esnek moda alır ve yeni eklenen cihazlara da uygular",
+        "Yeni BLE/Mesh cihazlarını en yakın odaya otomatik ata",
+        "Odası atanmamış yeni Bluetooth ve Mesh cihazlarını proxy, ağ geçidi ve yakındaki cihazların sinyal gücüne göre en yakın Xiaomi hesabı ve Home Assistant odasına otomatik eşler",
     ),
     "zh-Hant": (
         "AI 協定",
@@ -1203,6 +1224,8 @@ _EXTRA_AI_ROWS: dict[str, tuple[str, ...]] = {
         "開啟後在回覆與語音播報前自動過濾表情符號",
         "通斷器開關自動開啟靈動模式",
         "開啟後自動將所有支援的通斷器與牆面開關設為靈動/凌動模式，新加入裝置也會自動套用",
+        "新增藍牙/Mesh 裝置自動就近分配房間",
+        "依據訊號最強的藍牙代理、網關與附近裝置自動配對米家帳戶及 Home Assistant 房間（僅對未分配房間的新裝置生效）",
     ),
 }
 

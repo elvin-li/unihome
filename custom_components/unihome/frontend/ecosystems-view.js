@@ -165,7 +165,8 @@ const L = {
     vid_g2h_restore: "恢复原厂内存进程",
     vid_probe: "测试连通",
     vid_save_enable: "启用直通实体",
-    vid_add_title: "手动添加 RTSP / ONVIF / TP-Link 摄像头",
+    vid_add_title: "手动添加 RTSP / 萤石 EZVIZ / TP-Link / ONVIF 摄像头",
+    vid_ezviz_guide: "萤石局域网直通：在「萤石云视频 App → 设备设置 → 局域网实时预览」开启开关；用户名填 admin，密码为机身底部/App 内 6 位大写验证码；默认双码流 /Streaming/Channels/101 + 102 自动适配 H.265/H.264 无损 WebRTC。",
     vid_xm_title: "米家摄像头 / 智能猫眼 / 视频门锁 P2P 授权",
     vid_xm_hint: "采用独立视频会话密钥（与主账号 OAuth 及中枢证书完全隔离），点击播放才按需唤醒建连，待机零耗电。",
     vid_xm_ready: "小米视频 P2P 密钥已就绪",
@@ -479,7 +480,8 @@ const L = {
     vid_g2h_restore: "Restore Stock RAM Binary",
     vid_probe: "Test Stream",
     vid_save_enable: "Enable Camera Entity",
-    vid_add_title: "Add RTSP / ONVIF / TP-Link Camera",
+    vid_add_title: "Add RTSP / EZVIZ / TP-Link / ONVIF Camera",
+    vid_ezviz_guide: "EZVIZ LAN RTSP: enable Local Live View in EZVIZ App, use username admin and the 6-char verification code as password; /Streaming/Channels/101 + 102 adapts H.265/H.264 WebRTC.",
     vid_xm_title: "Xiaomi Cateye / Camera / Video Lock P2P Auth",
     vid_xm_hint: "Uses an isolated P2P video token store (never alters OAuth/central-hub certs) and wakes battery cateyes only while playing.",
     vid_xm_ready: "Xiaomi Video P2P Ready",
@@ -943,17 +945,21 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
     ${xmQrImg ? `<div style="margin-top:10px"><img src="${esc(xmQrImg)}" width="180" height="180" alt="Xiaomi Video QR" style="border-radius:10px;border:1px solid var(--uh-div);background:#fff"></div>` : ""}
   </div>` : "";
 
+  const presetKey = hd.vid_new_preset || "custom";
+  const isEzPreset = presetKey === "ezviz";
   const addDrawer = addOpen ? `<div class="sub-card" style="padding:12px;margin-bottom:12px">
     <div class="kv"><span>${icon("plus", 15)} <b>${esc(s.vid_add_title)}</b></span></div>
     <div class="form-grid" style="margin-top:8px">
+      <label class="field"><span>${isZh ? "品牌模板" : "Brand Preset"}</span><select data-bind="lazy.ecosystems.vid_new_preset" data-a="lazy" data-mod="ecosystems" data-fn="vid_preset">${[["custom", isZh ? "通用 RTSP / ONVIF" : "Generic RTSP / ONVIF"], ["ezviz", isZh ? "萤石 EZVIZ / 海康威视" : "EZVIZ / Hikvision"], ["tplink", isZh ? "TP-Link / Tapo" : "TP-Link / Tapo"], ["dahua", isZh ? "大华 / 乐橙 Imou" : "Dahua / Imou"]].map(([v, l]) => opt(v, l, presetKey === v, false, esc)).join("")}</select></label>
       <label class="field"><span>${isZh ? "名称" : "Name"}</span><input data-bind="lazy.ecosystems.vid_new_name" value="${esc(hd.vid_new_name || "")}" placeholder="${isZh ? "阳台摄像头" : "Balcony Cam"}"></label>
       <label class="field"><span>${isZh ? "房间（可选）" : "Room"}</span><input data-bind="lazy.ecosystems.vid_new_room" value="${esc(hd.vid_new_room || "")}" placeholder="${isZh ? "阳台" : "Balcony"}"></label>
       <label class="field"><span>${isZh ? "IP 地址" : "Host IP"}</span><input data-bind="lazy.ecosystems.vid_new_host" value="${esc(hd.vid_new_host || "")}" placeholder="10.0.0.50" spellcheck="false" autocorrect="off" autocapitalize="none" inputmode="decimal"></label>
       <label class="field"><span>${isZh ? "端口" : "Port"}</span><input type="number" data-bind="lazy.ecosystems.vid_new_port" value="${esc(hd.vid_new_port || 554)}" min="1" max="65535" inputmode="numeric"></label>
       <label class="field"><span>${isZh ? "流路径" : "Stream Path"}</span><input data-bind="lazy.ecosystems.vid_new_path" value="${esc(hd.vid_new_path || "/stream1")}" spellcheck="false" autocorrect="off" autocapitalize="none"></label>
-      <label class="field"><span>${isZh ? "用户名" : "Username"}</span><input data-bind="lazy.ecosystems.vid_new_user" value="${esc(hd.vid_new_user || "")}" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="none"></label>
-      <label class="field"><span>${isZh ? "密码" : "Password"}</span><input type="password" data-bind="lazy.ecosystems.vid_new_pass" value="${esc(hd.vid_new_pass || "")}" autocomplete="new-password"></label>
+      <label class="field"><span>${isZh ? "用户名" : "Username"}</span><input data-bind="lazy.ecosystems.vid_new_user" value="${esc(hd.vid_new_user || "")}" placeholder="${isEzPreset ? "admin" : ""}" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="none"></label>
+      <label class="field"><span>${isZh ? (isEzPreset ? "验证码 / 密码" : "密码") : "Password"}</span><input type="password" data-bind="lazy.ecosystems.vid_new_pass" value="${esc(hd.vid_new_pass || "")}" autocomplete="new-password"></label>
     </div>
+    ${isEzPreset ? `<p class="muted" style="font-size:12px;margin:8px 0 0">${esc(s.vid_ezviz_guide)}</p>` : ""}
     <div class="acts" style="margin-top:8px">
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_add_custom">${icon("plus", 14)}${esc(s.vid_save_enable)}</button>
     </div>
@@ -995,13 +1001,15 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
     const cardName = (cam && cam.name) || (src && src.name) || sid || "–";
     const roomName = (src && src.room) || "";
     const modelStr = (src && src.model) || (cam && cam.model) || "";
+    const srcBrand = String((src && src.brand) || (cam && cam.brand) || "").trim();
+    const isEz = srcBrand.toUpperCase() === "EZVIZ" || (src && String(src.id || "").startsWith("ezviz_"));
     const typeBadge = isG2h
       ? (isZh ? "G2H 内存直通" : "G2H In-RAM")
       : (isPro
         ? (isZh ? "G2H Pro 8554" : "G2H Pro 8554")
         : ((cam && cam.domain === "unihome")
           ? (isZh ? "米家零唤醒 P2P" : "Xiaomi P2P")
-          : ((src && src.brand) || (cam && cam.brand) || "RTSP")));
+          : (isEz ? (isZh ? "萤石 EZVIZ" : "EZVIZ") : (srcBrand || "RTSP"))));
 
     let statusBadge = "";
     if (isPro && primaryEid && !src.has_password && src.telnet_open === false) {
@@ -1057,12 +1065,12 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
         ? `<label class="field"><span>${isZh ? "码流分辨率" : "Channel"}</span><select data-bind="lazy.ecosystems.vid_path_${esc(sid)}">${[["/14", "1080p/720p HD (/14)"], ["/15", "SD (/15)"]].map(([v, l]) => opt(v, l, kPath === v, false, esc)).join("")}</select></label>`
         : (isPro
           ? `<label class="field"><span>${isZh ? "码流分辨率" : "Stream"}</span><select data-bind="lazy.ecosystems.vid_path_${esc(sid)}">${[["/1080p", "1080p HD (/1080p)"], ["/720p", "720p (/720p)"], ["/360p", "360p (/360p)"]].map(([v, l]) => opt(v, l, kPath === v, false, esc)).join("")}</select></label>`
-          : `<label class="field"><span>${isZh ? "RTSP 路径" : "RTSP Path"}</span><input data-bind="lazy.ecosystems.vid_path_${esc(sid)}" value="${esc(kPath)}" placeholder="/stream1" spellcheck="false" autocorrect="off" autocapitalize="none"></label>`);
+          : `<label class="field"><span>${isZh ? "RTSP 路径" : "RTSP Path"}</span><input ${isEz ? `list="uh-ez-paths-${esc(sid)}" ` : ""}data-bind="lazy.ecosystems.vid_path_${esc(sid)}" value="${esc(kPath)}" placeholder="${isEz ? "/Streaming/Channels/101" : "/stream1"}" spellcheck="false" autocorrect="off" autocapitalize="none">${isEz ? `<datalist id="uh-ez-paths-${esc(sid)}"><option value="/Streaming/Channels/101"></option><option value="/Streaming/Channels/102"></option><option value="/Streaming/Channels/201"></option><option value="/h264/ch1/main/av_stream"></option></datalist>` : ""}</label>`);
       const guideNote = isPro
         ? `<p class="muted" style="font-size:12px;margin:0 0 8px">${esc(s.vid_pro_guide)}</p>`
         : (isG2h && !src.telnet_open && !src.rtsp_open
           ? `<p class="muted" style="font-size:12px;margin:0 0 8px">${esc(s.vid_g2h_unrooted)}</p>`
-          : "");
+          : (isEz ? `<p class="muted" style="font-size:12px;margin:0 0 8px">${esc(s.vid_ezviz_guide)}</p>` : ""));
       const g2hDisabled = isG2h && src.telnet_open === false && src.rtsp_open === false;
       cfgDrawer = `<details class="sub-card" style="margin:6px 0 0" data-bind="lazy.ecosystems.vid_open_${esc(sid)}" ${autoOpen ? "open" : ""}>
         <summary>${icon("cog-outline", 15)}<span>${esc(s.vid_cfg_drawer)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
@@ -2118,6 +2126,18 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     d.vid_add_open = !d.vid_add_open;
     return panel._render();
   }
+  if (fn === "vid_preset") {
+    const p = (el && el.value) || d.vid_new_preset || "custom";
+    const map = {
+      ezviz: [554, "/Streaming/Channels/101", "admin", "EZVIZ"],
+      tplink: [554, "/stream1", "", "TP-Link"],
+      dahua: [554, "/cam/realmonitor?channel=1&subtype=0", "admin", "Dahua"],
+      custom: [554, "/stream1", "", "RTSP"],
+    };
+    const [port, path, user, brand] = map[p] || map.custom;
+    d.vid_new_preset = p; d.vid_new_port = port; d.vid_new_path = path; d.vid_new_user = user; d.vid_new_brand = brand;
+    return panel._render();
+  }
   if (fn === "vid_scan" || fn === "vid_hibernate" || fn === "vid_xm_qr" || fn === "vid_xm_poll" || fn === "vid_xm_logout" || fn === "vid_g2h_enable" || fn === "vid_g2h_restore" || fn === "vid_probe_src" || fn === "vid_save_src" || fn === "vid_disable_src" || fn === "vid_add_custom") {
     const sid = (ds && ds.sid) || "";
     const srcList = (eco.video && Array.isArray(eco.video.sources)) ? eco.video.sources : [];
@@ -2163,6 +2183,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         act = "save_source";
         cfg = {
           kind: "rtsp",
+          brand: d.vid_new_brand || "RTSP",
           name: (d.vid_new_name || "").trim() || (d.vid_new_host || "").trim(),
           room: (d.vid_new_room || "").trim(),
           host: (d.vid_new_host || "").trim(),

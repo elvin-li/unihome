@@ -196,10 +196,24 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
             })
     from unihome.ble.mibeacon import is_placeholder_bindkey
 
+    homes = [
+        {
+            "id": str(h.id),
+            "name": str(h.name),
+            "rooms": [
+                {"id": str(r.id), "name": str(r.name)}
+                for r in (getattr(h, "rooms", None) or ())
+                if getattr(r, "name", "")
+            ],
+        }
+        for h in (getattr(snap, "homes", None) or ())
+        if getattr(h, "id", "") or getattr(h, "name", "")
+    ]
     return {
         "region": getattr(snap, "region", "cn"),
         "auth_style": getattr(snap, "auth_style", ""),
         "user_id": str(getattr(snap, "user_id", "") or ""),
+        "homes": homes,
         "devices": devices,
         "scenes": scenes,
         "bindkeys": {
@@ -637,6 +651,53 @@ class CloudAccountManager:
                 mac=row.get("mac") or None, parent_did=row.get("parent_did") or None,
                 protocol=protocol, extra=extra))
         return fold_split_devices(out)
+
+    def known_rooms(self) -> list[tuple[str, str]]:
+        """Return deduplicated ``(room_name, home_name)`` pairs from Xiaomi homes and devices."""
+        seen: set[tuple[str, str]] = set()
+        out: list[tuple[str, str]] = []
+        for h in self.data.get("homes") or ():
+            if not isinstance(h, Mapping):
+                continue
+            hname = str(h.get("name") or "").strip()
+            for r in h.get("rooms") or ():
+                rname = str(r.get("name") or "").strip() if isinstance(r, Mapping) else ""
+                if rname and (rname, hname) not in seen:
+                    seen.add((rname, hname))
+                    out.append((rname, hname))
+        for d in self.data.get("devices") or ():
+            if not isinstance(d, Mapping):
+                continue
+            rname = str(d.get("room") or "").strip()
+            hname = str(d.get("home") or "").strip()
+            if rname and (rname, hname) not in seen:
+                seen.add((rname, hname))
+                out.append((rname, hname))
+        return out
+
+    async def async_record_device_room(self, did: str, room: str, home: str = "") -> None:
+        """Persist an inferred room locally for ``did`` while yielding to explicit cloud rooms."""
+        d_str = str(did or "").strip()
+        r_str = str(room or "").strip()
+        h_str = str(home or "").strip()
+        if not d_str or not r_str:
+            return
+        overrides = self.data.setdefault("room_overrides", {})
+        if not isinstance(overrides, dict):
+            overrides = {}
+            self.data["room_overrides"] = overrides
+        cur_ovr = overrides.get(d_str)
+        changed = not isinstance(cur_ovr, Mapping) or cur_ovr.get("room") != r_str or (h_str and cur_ovr.get("home") != h_str)
+        overrides[d_str] = {"room": r_str, "home": h_str}
+        for row in self.data.get("devices") or ():
+            if isinstance(row, dict) and str(row.get("did") or "") == d_str and not row.get("room"):
+                row["room"] = r_str
+                if h_str and not row.get("home"):
+                    row["home"] = h_str
+                changed = True
+        if changed and getattr(self, "_snap_store", None) is not None:
+            with contextlib.suppress(Exception):
+                await self._snap_store.async_save(self.data)
 
     def cloud(self) -> Mapping[str, Any] | None:
         if self.api is None:
@@ -1177,21 +1238,39 @@ class CloudAccountManager:
             }
         if not merged.get("scenes") and isinstance(old_data.get("scenes"), list) and old_data["scenes"]:
             merged["scenes"] = list(old_data["scenes"])
+        raw_overrides = old_data.get("room_overrides")
+        overrides: dict[str, dict[str, str]] = (
+            {
+                str(k): {"room": str(v.get("room") or ""), "home": str(v.get("home") or "")}
+                for k, v in raw_overrides.items()
+                if isinstance(v, Mapping) and v.get("room")
+            }
+            if isinstance(raw_overrides, Mapping)
+            else {}
+        )
         old_devs = {
             str(r["did"]): r
             for r in (old_data.get("devices") or ())
             if isinstance(r, Mapping) and r.get("did")
         }
-        if old_devs:
+        if old_devs or overrides:
             for row in merged.get("devices") or ():
                 if not isinstance(row, dict):
                     continue
-                prev = old_devs.get(str(row.get("did") or ""))
-                if not prev:
-                    continue
-                for field in ("ip", "mac", "token"):
-                    if not row.get(field) and prev.get(field):
-                        row[field] = prev[field]
+                rdid = str(row.get("did") or "")
+                prev = old_devs.get(rdid)
+                if prev:
+                    for field in ("ip", "mac", "token"):
+                        if not row.get(field) and prev.get(field):
+                            row[field] = prev[field]
+                if row.get("room"):
+                    overrides.pop(rdid, None)
+                elif rdid in overrides:
+                    row["room"] = overrides[rdid]["room"]
+                    if not row.get("home") and overrides[rdid]["home"]:
+                        row["home"] = overrides[rdid]["home"]
+        if overrides:
+            merged["room_overrides"] = overrides
 
     async def _gc_logins(self) -> None:
         for fid, (mgr, _region) in list(self._logins.items()):
