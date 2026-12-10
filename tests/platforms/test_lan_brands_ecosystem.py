@@ -305,3 +305,59 @@ async def test_hc_oauth_start_and_import_profile_formats():
         )
     assert res_json["ok"] is True and res_json["imported"] == 1
     assert res_b64["ok"] is True and res_b64["imported"] == 1
+
+
+def test_build_lan_brands_summary_filters_configured_and_aqara_hubs():
+    from custom_components.unihome.ecosystems.lan_brands import build_lan_brands_summary
+
+    hass = _fake_hass({
+        "aqara_gateway": [
+            SimpleNamespace(
+                entry_id="aq1",
+                domain="aqara_gateway",
+                title="Camera-Hub-G2H-F30A",
+                unique_id="54ef44112233",
+                data={"host": "192.0.2.11", "model": "lumi.camera.gwagl02"},
+                options={},
+                source="user",
+            ),
+        ],
+        "gree": [
+            SimpleNamespace(
+                entry_id="g1",
+                domain="gree",
+                title="Living AC",
+                unique_id="aabbccddeeff",
+                data={"host": "192.0.2.21"},
+                options={},
+                source="user",
+            ),
+            SimpleNamespace(
+                entry_id="g2",
+                domain="gree",
+                title="Guest AC",
+                unique_id="112233445566",
+                data={"host": "192.0.2.22"},
+                options={},
+                source="user",
+            ),
+        ],
+    })
+    opts = {
+        "gree": {"enabled": True, "devices": [{"host": "192.0.2.21", "mac": "aa:bb:cc:dd:ee:ff"}]},
+    }
+    rt = SimpleNamespace(
+        _lan_scan_cache=[
+            {"brand": "gree", "host": "192.0.2.21", "port": 7000, "mac": "aa:bb:cc:dd:ee:ff", "name": "Living AC"},
+            {"brand": "gree", "host": "192.0.2.22", "port": 7000, "mac": "11:22:33:44:55:66", "name": "Guest AC"},
+            {"brand": "aqara", "host": "192.0.2.11", "port": 9898, "mac": "54:ef:44:11:22:33", "name": "G2H"},
+        ],
+        excluded=set(),
+        hub=SimpleNamespace(devices={}),
+    )
+
+    summary = build_lan_brands_summary(hass, opts, rt)
+    # Already-configured gree (192.0.2.21) and non-lan_brands aqara G2H are filtered from summary lists.
+    assert [d["host"] for d in summary["discovered"]] == ["192.0.2.22"]
+    assert [h["host"] for h in summary["ha_hints"]] == ["192.0.2.22"]
+    assert next(h for h in extract_ha_brand_hints(hass) if h["brand"] == "aqara")["mac"] == "54:ef:44:11:22:33"

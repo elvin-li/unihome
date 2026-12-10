@@ -82,6 +82,11 @@ def _valid_port(val: Any, default: int) -> int:
     return p if 1 <= p <= 65535 else default
 
 
+def _norm_mac_hex(val: Any) -> str:
+    h = "".join(ch for ch in _opt_str(val).lower() if ch in "0123456789abcdef")
+    return h if len(h) == 12 else ""
+
+
 def _device_match_key(brand: str, item: Mapping[str, Any]) -> tuple[str, str, str]:
     host = _opt_str(item.get("host") or item.get("ip")).lower()
     uid = _opt_str(item.get("ha_id") or item.get("device_id") or item.get("did") or item.get("sid")).lower()
@@ -227,6 +232,11 @@ def _extract_ha_brand_raw(hass: Any) -> list[dict[str, Any]]:
             )
             if not host:
                 continue
+            raw_mac = _opt_str(merged.get("mac"))
+            if not raw_mac:
+                uid_hex = _norm_mac_hex(getattr(entry, "unique_id", ""))
+                if uid_hex:
+                    raw_mac = uid_hex
             rec: dict[str, Any] = {
                 "brand": brand,
                 "entry_id": entry_id,
@@ -234,7 +244,7 @@ def _extract_ha_brand_raw(hass: Any) -> list[dict[str, Any]]:
                 "title": title,
                 "host": host,
                 "port": _valid_port(merged.get("port"), DEFAULT_PORTS.get(brand, 80)),
-                "mac": norm_mac_colon(_opt_str(merged.get("mac"))),
+                "mac": norm_mac_colon(raw_mac),
                 "device_id": _opt_str(
                     merged.get("device_id") or merged.get("gwId") or merged.get("sid")
                 ),
@@ -406,21 +416,99 @@ def _transport_brand_stats(runtime: Any) -> dict[str, dict[str, int]]:
 
 def _configured_brand_index(
     options: Mapping[str, Any] | None,
-) -> tuple[set[tuple[str, str, str]], set[tuple[str, str]]]:
+    runtime: Any = None,
+) -> tuple[set[tuple[str, str, str]], set[tuple[str, str]], set[str], set[str]]:
     opts = options if isinstance(options, Mapping) else {}
     configured_keys: set[tuple[str, str, str]] = set()
     configured_hosts: set[tuple[str, str]] = set()
-    for b in LAN_BRANDS:
+    configured_macs: set[str] = set()
+    any_hosts: set[str] = set()
+
+    def _add_mac(raw: Any) -> None:
+        m = _norm_mac_hex(raw)
+        if m:
+            configured_macs.add(m)
+
+    for b in ALL_ECOSYSTEM_BRANDS:
         bcfg = opts.get(b)
         if isinstance(bcfg, Mapping):
             for dev in bcfg.get("devices") or ():
-                if isinstance(dev, Mapping) and dev.get("host"):
+                if not isinstance(dev, Mapping):
+                    continue
+                _add_mac(dev.get("mac"))
+                host = _opt_str(dev.get("host")).lower()
+                if host:
                     configured_keys.add(_device_match_key(b, dev))
-                    configured_hosts.add((b, _opt_str(dev.get("host")).lower()))
+                    configured_hosts.add((b, host))
+                    any_hosts.add(host)
     for aq_hub in opts.get("aqara_hubs") or ():
-        if isinstance(aq_hub, Mapping) and aq_hub.get("host"):
-            configured_hosts.add(("aqara", _opt_str(aq_hub.get("host")).lower()))
-    return configured_keys, configured_hosts
+        if isinstance(aq_hub, Mapping):
+            _add_mac(aq_hub.get("mac"))
+            host = _opt_str(aq_hub.get("host")).lower()
+            if host:
+                configured_hosts.add(("aqara", host))
+                any_hosts.add(host)
+    aq_cfg = opts.get("aqara")
+    if isinstance(aq_cfg, Mapping):
+        for host_raw in aq_cfg.get("hosts") or ():
+            host = _opt_str(host_raw).lower()
+            if host:
+                configured_hosts.add(("aqara", host))
+                any_hosts.add(host)
+    vid_cfg = opts.get("video")
+    if isinstance(vid_cfg, Mapping):
+        raw_sources = vid_cfg.get("sources")
+        src_iter = raw_sources.values() if isinstance(raw_sources, Mapping) else (raw_sources or ())
+        for src in src_iter:
+            if not isinstance(src, Mapping):
+                continue
+            _add_mac(src.get("mac"))
+            host = _opt_str(src.get("host")).lower()
+            if host:
+                any_hosts.add(host)
+                kind = _opt_str(src.get("kind")).lower()
+                model = _opt_str(src.get("model")).lower()
+                if kind in ("g2h_ram", "aqara_rtsp") or "aqara" in model or "g2h" in model:
+                    configured_hosts.add(("aqara", host))
+                if kind == "tapo" or "tapo" in model or "tplink" in model:
+                    configured_hosts.add(("tplink", host))
+    for root_rec in opts.get("roots") or ():
+        if isinstance(root_rec, Mapping):
+            _add_mac(root_rec.get("mac"))
+            host = _opt_str(root_rec.get("host")).lower()
+            if host:
+                any_hosts.add(host)
+    if runtime is not None:
+        excluded = getattr(runtime, "excluded", ()) or ()
+        hub_devs = getattr(getattr(runtime, "hub", None), "devices", None)
+        if isinstance(hub_devs, Mapping):
+            for did, dev in hub_devs.items():
+                if did in excluded:
+                    continue
+                _add_mac(getattr(dev, "mac", None))
+                ip = _opt_str(getattr(dev, "ip", None)).lower()
+                if ip:
+                    any_hosts.add(ip)
+    return configured_keys, configured_hosts, configured_macs, any_hosts
+
+
+def _is_row_configured(
+    item: Mapping[str, Any],
+    configured_keys: set[tuple[str, str, str]],
+    configured_hosts: set[tuple[str, str]],
+    configured_macs: set[str],
+    any_hosts: set[str],
+) -> bool:
+    brand = str(item.get("brand") or "")
+    mkey = _device_match_key(brand, item)
+    host = _opt_str(item.get("host")).lower()
+    mac = _norm_mac_hex(item.get("mac"))
+    return bool(
+        mkey in configured_keys
+        or (host and (brand, host) in configured_hosts)
+        or (mac and mac in configured_macs)
+        or (brand == "aqara" and host and host in any_hosts)
+    )
 
 
 def _hint_by_host_map(ha_hints: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], Mapping[str, Any]]:
@@ -435,16 +523,19 @@ def _annotate_discovered_rows(
     rows: Sequence[Mapping[str, Any]],
     options: Mapping[str, Any] | None,
     ha_hints: Sequence[Mapping[str, Any]],
+    *,
+    runtime: Any = None,
 ) -> list[dict[str, Any]]:
-    configured_keys, configured_hosts = _configured_brand_index(options)
+    configured_keys, configured_hosts, configured_macs, any_hosts = _configured_brand_index(options, runtime)
     hint_by_host = _hint_by_host_map(ha_hints)
     out: list[dict[str, Any]] = []
     for item in rows:
         row = dict(item)
         brand = str(row.get("brand") or "")
-        mkey = _device_match_key(brand, row)
         hk = (brand, _opt_str(row.get("host")).lower())
-        row["configured"] = mkey in configured_keys or hk in configured_hosts
+        row["configured"] = _is_row_configured(
+            row, configured_keys, configured_hosts, configured_macs, any_hosts
+        )
         hint = hint_by_host.get(hk)
         if hint:
             row["ha_importable"] = True
@@ -480,9 +571,20 @@ def build_lan_brands_summary(
         total_online += st["online"]
 
     cached_scan = getattr(runtime, "_lan_scan_cache", None) if runtime is not None else None
-    ha_hints = extract_ha_brand_hints(hass)
+    configured_keys, configured_hosts, configured_macs, any_hosts = _configured_brand_index(opts, runtime)
+    raw_ha_hints = extract_ha_brand_hints(hass)
+    ha_hints = [
+        h
+        for h in raw_ha_hints
+        if h.get("brand") in (*LAN_BRANDS, "haier")
+        and not _is_row_configured(h, configured_keys, configured_hosts, configured_macs, any_hosts)
+    ]
     discovered = (
-        _annotate_discovered_rows(cached_scan, opts, ha_hints)
+        [
+            r
+            for r in _annotate_discovered_rows(cached_scan, opts, raw_ha_hints, runtime=runtime)
+            if not r.get("configured") and r.get("brand") in LAN_BRANDS
+        ]
         if isinstance(cached_scan, list)
         else []
     )
@@ -830,7 +932,7 @@ async def async_scan_lan_brands(
     }
 
     opts = options if isinstance(options, Mapping) else {}
-    configured_keys, configured_hosts = _configured_brand_index(opts)
+    configured_keys, configured_hosts, configured_macs, any_hosts = _configured_brand_index(opts)
     ha_hints = extract_ha_brand_hints(hass)
     hint_by_host = _hint_by_host_map(ha_hints)
 
@@ -852,7 +954,9 @@ async def async_scan_lan_brands(
                 continue
             seen.add(mkey)
             hk = (brand, _opt_str(row.get("host")).lower())
-            row["configured"] = mkey in configured_keys or hk in configured_hosts
+            row["configured"] = _is_row_configured(
+                row, configured_keys, configured_hosts, configured_macs, any_hosts
+            )
             hint = hint_by_host.get(hk)
             if hint:
                 row["ha_importable"] = True

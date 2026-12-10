@@ -1248,8 +1248,10 @@ function renderLanBrandsCard(data, hd, busy, s, esc, icon, isZh) {
   const lb = data.lan_brands || {};
   const brands = lb.brands || {};
   const scanRes = hd.lan_scan || null;
-  const discovered = (scanRes && Array.isArray(scanRes.discovered)) ? scanRes.discovered : (Array.isArray(lb.discovered) ? lb.discovered : []);
-  const hints = Array.isArray(lb.ha_hints) ? lb.ha_hints : [];
+  const rawDiscovered = (scanRes && Array.isArray(scanRes.discovered)) ? scanRes.discovered : (Array.isArray(lb.discovered) ? lb.discovered : []);
+  const discovered = rawDiscovered.filter((dv) => dv && !dv.configured && LAN_BRAND_ORDER.includes(dv.brand));
+  const rawHints = Array.isArray(lb.ha_hints) ? lb.ha_hints : [];
+  const hints = rawHints.filter((h) => h && !h.configured && (LAN_BRAND_ORDER.includes(h.brand) || h.brand === "haier"));
   const lbBusy = busy && busy.has("lan_brands");
   const curBrand = LAN_BRAND_ORDER.includes(hd.lb_brand) ? hd.lb_brand : "gree";
   const defPort = (LAN_BRAND_META[curBrand] && LAN_BRAND_META[curBrand].port) || 7000;
@@ -1354,7 +1356,14 @@ function renderHaierSection(data, hd, haierProbe, busy, s, esc, icon) {
   const hName = hd.h_name !== undefined ? hd.h_name : (editing.name || "");
   const hBusy = busy && busy.has("haier_lan");
   const hcBusy = busy && busy.has("haier_cloud");
-  const disc = Array.isArray(hd.haier_disc) ? hd.haier_disc : [];
+  const normDid = (v) => String(v || "").replace(/[:\-]/g, "").trim().toLowerCase();
+  const hHostSet = new Set(haierList.map((x) => String(x.host || "").trim().toLowerCase()).filter(Boolean));
+  const hMacSet = new Set(haierList.map((x) => normDid(x.mac)).filter(Boolean));
+  const disc = (Array.isArray(hd.haier_disc) ? hd.haier_disc : []).filter((dv) => {
+    const h = String(dv && dv.host || "").trim().toLowerCase();
+    const m = normDid(dv && (dv.device_id || dv.mac));
+    return !(h && hHostSet.has(h)) && !(m && hMacSet.has(m));
+  });
   const loggedIn = !!haierAcct.logged_in;
 
   const cloudSec = fsBlock(icon, "cloud-check-outline", esc(s.haier_cloud_title), `
@@ -2552,8 +2561,18 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       const act = fn.slice(4);
       const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: act });
       if (r) {
-        if (r.scan) d.lan_scan = r.scan;
-        if (r.lan_brands) eco.lan_brands = r.lan_brands;
+        if (r.scan) {
+          d.lan_scan = {
+            ...r.scan,
+            discovered: Array.isArray(r.scan.discovered)
+              ? r.scan.discovered.filter((x) => x && !x.configured && LAN_BRAND_ORDER.includes(x.brand))
+              : [],
+          };
+        }
+        if (r.lan_brands) {
+          eco.lan_brands = r.lan_brands;
+          if (act !== "scan") delete d.lan_scan;
+        }
         if (act !== "scan") panel._toast(panel.t.saved);
       }
     });
@@ -2577,6 +2596,12 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       d.lan_probe = r ? { ...r, brand: "hue" } : null;
       if (r && r.lan_brands) {
         eco.lan_brands = r.lan_brands;
+        if (d.lan_scan && Array.isArray(r.lan_brands.discovered)) {
+          d.lan_scan = { ...d.lan_scan, discovered: r.lan_brands.discovered };
+        } else if (d.lan_scan && Array.isArray(d.lan_scan.discovered)) {
+          const hit = d.lan_scan.discovered.find((x) => x.brand === "hue" && x.host === host);
+          if (hit) hit.configured = true;
+        }
         panel._toast(s.lan_hue_paired);
       }
     });
@@ -2632,7 +2657,9 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       };
       const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: "save", brand: b, config: cfg });
       if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
-      if (d.lan_scan && Array.isArray(d.lan_scan.discovered)) {
+      if (d.lan_scan && r && r.lan_brands && Array.isArray(r.lan_brands.discovered)) {
+        d.lan_scan = { ...d.lan_scan, discovered: r.lan_brands.discovered };
+      } else if (d.lan_scan && Array.isArray(d.lan_scan.discovered)) {
         const hit = d.lan_scan.discovered.find((x) => x.brand === b && x.host === cfg.host);
         if (hit) hit.configured = true;
       }
@@ -2648,6 +2675,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         config: { host: ds.host || "", device_id: ds.devid || "" },
       });
       if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
+      delete d.lan_scan;
       panel._toast(panel.t.saved);
     });
   }
@@ -2680,6 +2708,12 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         if (ds && ds.host) d.lb_open = true;
       } else if (r && r.lan_brands) {
         eco.lan_brands = r.lan_brands;
+        if (d.lan_scan && Array.isArray(r.lan_brands.discovered)) {
+          d.lan_scan = { ...d.lan_scan, discovered: r.lan_brands.discovered };
+        } else if (d.lan_scan && Array.isArray(d.lan_scan.discovered)) {
+          const hit = d.lan_scan.discovered.find((x) => x.brand === b && x.host === host);
+          if (hit) hit.configured = true;
+        }
         delete d.lb_key;
         delete d.lb_token;
         delete d.lb_pass;
