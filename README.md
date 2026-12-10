@@ -19,7 +19,7 @@
 
 ## 中文
 
-**本地优先、亚 5 毫秒响应、零外部三方依赖**的全屋多生态 Home Assistant 集成。一个集成、一个原生侧边栏面板，统一本地直连 **15+ 原生生态与品牌**（小米 / MIoT、绿米 Aqara、格力含商用风管机线控双向回读、美的含 VRF `171PNL01` 线控、大金、奥克斯 / 博联、涂鸦本地、海尔 / 卡萨帝 uSS v2、博世 / 西门子 Home Connect、中弘 VRF 中央空调、TP-Link Kasa & Tapo、Shelly、Yeelight、WiZ、飞利浦 Philips Hue），提供 **零闲置损耗原画 WebRTC 视频直通（Aqara G2H 纯内存态 RTSP + 红外夜视补光开关且保留 HomeKit/HKSV、G2H Pro/G3、米家 P2P 猫眼/智能门锁零唤醒点播、ONVIF/Tapo 免转码直通）** 与 **ESP32 代理小米 Mesh 1.0/2.0（含 SIG Light HSL 彩光）+ 多品牌被动蓝牙（青萍 / ATC / SwitchBot / BTHome）**，并零开销聚合 ESPHome 无感接管、Thread / Zigbee / Matter / HomeKit / BLE、国网 / 南网用电统计、内置 AI 控家与 SHA-256 无感迁移回滚能力。
+**本地优先、亚 5 毫秒响应、零外部三方依赖**的全屋多生态 Home Assistant 集成。一个集成、一个原生侧边栏面板，统一本地直连 **15+ 原生生态与品牌**（小米 / MIoT、绿米 Aqara、格力含商用风管机线控双向回读、美的含 VRF `171PNL01` 线控、大金、奥克斯 / 博联、涂鸦本地、海尔 / 卡萨帝 uSS v2、博世 / 西门子 Home Connect、中弘 VRF 中央空调、TP-Link Kasa & Tapo、Shelly、Yeelight、WiZ、飞利浦 Philips Hue），提供 **零闲置损耗原画 WebRTC 视频直通（Aqara G2H 纯内存态 RTSP + 红外夜视补光开关且保留 HomeKit/HKSV、G2H Pro/G3、萤石/海康/大华 RTSP 预设、米家 P2P 猫眼/智能门锁云端唤醒点播与密码/2FA 授权、ONVIF/Tapo 免转码直通）** 与 **BLE Mesh 开关防连按重置自动自愈、新设备自动发现就近入房间、ESP32 代理小米 Mesh 1.0/2.0（含 SIG Light HSL 彩光）+ 多品牌被动蓝牙（青萍 / ATC / SwitchBot / BTHome）**，并零开销聚合 ESPHome 无感接管、Thread / Zigbee / Matter / HomeKit / BLE、国网 / 南网用电统计、内置 AI 控家与 SHA-256 无感迁移回滚能力。
 
 ### 目录
 
@@ -43,8 +43,8 @@
 | **硬件中枢快速直连** | 支持路由 SSH 内存转发或 SSH 隧道绕过外部 mTLS，实测本地中枢往返 **`~1–2 ms`**，不写入路由器闪存 |
 | **米家同款弹窗与设置** | 单行紧凑设备卡片 + 四合一弹窗（**设备控制 / 功能设置 / 状态与日志 / 设备设置**），常用隐藏高级配置默认自动启用（零实体杂乱），内置全局「所有通断器自动开启灵动模式」一键开关 |
 | **多品牌与暖通本地直连** | 零三方库原生实现 **格力 (UDP 7000 V1/V2 + 商用风管机双向同步)**、**美的 (V2/V3 + `171PNL01` VRF)**、**大金 (HTTP/SkyFi)**、**奥克斯 / 博联 (UDP 80)**、**涂鸦本地 (`TCP 6668` v3.1–v3.5)**、**海尔 uSS v2**、**博世 / 西门子 Home Connect (TLS-PSK/AES-CBC + 云端扩展合并)**、**中弘 VRF**、**绿米 Aqara (`whois`)**、**TP-Link Kasa & Tapo (`9999`/KLAP v2)**、**Shelly Gen1–Gen3**、**Yeelight**、**WiZ** 与 **Philips Hue (`CLIP v2 SSE`)** |
-| **原画 WebRTC 视频与门锁猫眼** | 内置按需 60 秒休眠 `go2rtc` 调度与内置 WebSocket 信令回退（闲置 0 占用）：支持 **Aqara G2H** `/tmp/camera` 纯内存态 `:8554` 双码流 RTSP + `940nm` 红外夜视补光实体（零改写 Flash、保留 HomeKit 与 HKSV）、**G2H Pro / G3** 自动提取、**米家 P2P 猫眼门锁**零唤醒按需点播、**ONVIF / RTSP / Tapo** 免 `ffmpeg` 原画直通 |
-| **ESP32 Mesh 彩光与被动蓝牙** | 复用标准 ESPHome 蓝牙代理支持小米 Mesh 1.0/2.0（含 SIG Mesh Light HSL 16-bit 彩光与群组多播），原生解析青萍、`ATC1441 / PVVX`、SwitchBot 与 BTHome v1/v2 被动蓝牙广播 |
+| **原画 WebRTC 视频与门锁猫眼** | 内置按需 60 秒休眠 `go2rtc` 调度与内置 WebSocket 信令回退（闲置 0 占用）：支持 **Aqara G2H** `/tmp/camera` 纯内存态 `:8554` 双码流 RTSP + `940nm` 红外夜视补光实体（零改写 Flash、保留 HomeKit 与 HKSV，支持 DTIM 休眠重测）、**G2H Pro / G3** 自动提取、**萤石 / 海康 / 大华** RTSP 预设（主/子码流 H.265 自动回退）、**米家 P2P 猫眼门锁**账号密码/2FA 授权与休眠唤醒重试、**ONVIF / RTSP / Tapo** 免 `ffmpeg` 原画直通 |
+| **BLE Mesh 自愈、就近入房与彩光** | **BLE Mesh 开关/通断器连按重置自动自愈**（通过最强信号网关重配网绑定并自动恢复名称、房间、实体 ID 与灵动模式）、**新设备自动发现与按 RSSI 就近分配房间**；复用标准 ESPHome 蓝牙代理支持小米 Mesh 1.0/2.0（含 SIG Mesh Light HSL 16-bit 彩光与群组多播）与多品牌被动蓝牙 |
 | **ESPHome 无感接管** | 零开销 ESPHome 节点与 OTA 管理；禁用官方 ESPHome 后可原样无 `_2` 冲突无缝接管实体 ID |
 | **国网 / 南网用电统计** | 支持国家电网 95598 与南方电网多户号管理、阶梯与尖峰平谷分时电价、自动写入 HA 能源统计源 |
 | **AI 控家与小爱语音** | 支持 OpenAI / Ollama / 兼容接口自然语言控家、规则编译为本地 HA 自动化，支持小爱音箱上下文播报 |
@@ -114,9 +114,9 @@
 * **博世 / 西门子大家电（Bosch / Siemens Home Connect EI v2）**：原生 `mDNS + TLS-PSK / AES-CBC` WebSocket 本地直连（兼容 SingleKey OAuth 一键弹窗与 Profile JSON/ZIP 离线导入），并自动合并 HA 官方 `home_connect` 云端备用链路与扩展实体（如加强烘干、卫生除菌、预约/远程启动），同型号多台家电严格按唯一标识隔离不串房串名。
 * **智能照明与插座本地直连**：纯 Python 原生支持 **TP-Link Kasa & Tapo（`TCP 9999` + KLAP v2 电量）**、**Shelly Gen1–Gen3**、**Yeelight 局域网（`55443`）**、**WiZ 智能灯（`38899`）** 与 **飞利浦 Philips Hue Bridge（CLIP v2 SSE 实时推送 + 一键配对）**。
 * **零闲置损耗原画 WebRTC 视频与门锁猫眼直通**：内置按需休眠 `go2rtc` 调度器（无人观看 60 秒自动休眠，闲置 0 占用）与内置 `aiohttp` WebSocket 信令回退，无需额外三方库即可秒开播：
-  * **绿米 Aqara G2H**：通过非持久化 `/tmp/camera` 内存挂载无损启用 `:8554` 1080p/360p 双码流 RTSP 与零轮询 **940nm 红外夜视补光开关实体**，**零改写 Flash 分区、完整保留原生 HomeKit 与 HKSV**；
-  * **G2H Pro / G3 · 米家 P2P 猫眼门锁 · ONVIF / RTSP / Tapo**：支持 G2H Pro / G3 `:8554` 原画流提取、米家 P2P 智能门锁与猫眼零唤醒按需点播，以及 ONVIF / RTSP / Tapo H.265·H.264 + PCMA/AAC 免 `ffmpeg` 原包直通（支持多镜头切换、同主机 NVR 多路流区分、停用保留实体 ID 与房间）。
-* **ESP32 蓝牙代理小米 Mesh 彩光与多品牌被动蓝牙**：复用标准 ESPHome `bluetooth_proxy` 支持小米 Mesh 1.0/2.0（含 SIG Mesh `Light HSL` 16-bit 彩光与群组多播），原生解析 **青萍 Qingping、ATC1441 / PVVX、SwitchBot、BTHome v1/v2** 被动蓝牙广播，并与官方 ESPHome 节点共享连接零开销共存。
+  * **绿米 Aqara G2H**：通过非持久化 `/tmp/camera` 内存挂载无损启用 `:8554` 1080p/360p 双码流 RTSP 与零轮询 **940nm 红外夜视补光开关实体**，**零改写 Flash 分区、完整保留原生 HomeKit 与 HKSV**，支持 Wi-Fi DTIM 休眠探测容错；
+  * **萤石 / 海康 / 大华 · G2H Pro / G3 · 米家 P2P 猫眼门锁 · ONVIF / RTSP / Tapo**：提供 **萤石 (EZVIZ) / 海康 / 大华** RTSP→WebRTC 一键预设（自动探测并在需要时回退子码流 H.265/H.264）、**G2H Pro / G3** `:8554` 原画流提取、**米家 P2P** 独立扫码长轮询与账号密码/二次验证直连（规避 70036 扫码风控）及休眠猫眼/门锁唤醒重试，以及停用保留实体 ID 与房间。
+* **BLE Mesh 重置自愈、就近入房间与被动蓝牙**：支持 **BLE Mesh 开关/通断器连按恢复出厂设置后自动自愈**（监测未配网广播并调度信号最优小米网关通过 `miIO.miot_bind_device` 重配网回原账号，自动恢复设备名、房间、HA 实体 ID 与灵动开关模式）与 **新设备自动发现就近分配房间**；复用标准 ESPHome `bluetooth_proxy` 支持小米 Mesh 1.0/2.0（含 SIG Mesh `Light HSL` 16-bit 彩光与群组多播），原生解析 **青萍 Qingping、ATC1441 / PVVX、SwitchBot、BTHome v1/v2** 被动蓝牙广播。
 
 ![多生态零开销中心](docs/ui/ecosystems.png)
 
@@ -160,8 +160,8 @@
 
 * **冷启动导入与内存占用**：核心模块冷导入 `~31.4 ms`；`500` 台设备 / `2,500` 实体静默常驻内存（RSS）约 **`49.0 MB`**。
 * **端到端扇出与页面渲染**：500 实体事件端到端 `p99` 延迟 **`~1.5 ms`**；前端首次渲染 `~12.6 ms`，HA 状态变更局部刷新 **`~0.6 ms`**。
-* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~51.6 KB（52,848 B）`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`39.2 KB`）；`v0.3.0` 完整发布包 `unihome.zip` 仅 **`~1.57 MB`（`1,644,966 B`）**。
-* **全量测试覆盖**：**`4,367+`** 项自动化单元与集成测试、`ruff` 静态检查、`hassfest` / `hacs` 校验与实时 HA 零阻塞告警校验。
+* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~51.6 KB（52,840 B）`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`39.2 KB`）；`v0.3.1` 完整发布包 `unihome.zip` 仅 **`~1.57 MB`（`1,647,184 B`）**。
+* **全量测试覆盖**：**`4,384+`** 项自动化单元与集成测试、`ruff` 静态检查、`hassfest` / `hacs` 校验与实时 HA 零阻塞告警校验。
 
 ### 安全、文档与许可
 
@@ -193,7 +193,7 @@
 
 ## English
 
-A **local-first, sub-5ms, zero third-party library** multi-ecosystem Home Assistant integration covering **15+ native brands & protocols**—**Xiaomi / MIoT**, **Aqara**, **Gree** (including bidirectional commercial ducted wired sync), **Midea** (including `171PNL01` VRF), **Daikin**, **AUX / Broadlink**, **Tuya Local**, **Haier / Casarte uSS v2**, **Bosch / Siemens Home Connect**, **ZhongHong VRF**, **TP-Link Kasa & Tapo**, **Shelly**, **Yeelight**, **WiZ**, and **Philips Hue**—plus **zero-idle-overhead lossless WebRTC video** (Aqara G2H RAM RTSP + 940 nm IR switch preserving HomeKit/HKSV, G2H Pro/G3, zero-wake Xiaomi P2P smart locks & cateyes, ONVIF/Tapo zero-`ffmpeg` passthrough), **ESP32 BLE Mesh HSL color & multi-brand passive BLE**, **ESPHome** takeover, **SGCC / CSG grid energy**, **built-in AI control**, and **SHA-256 verified migration**.
+A **local-first, sub-5ms, zero third-party library** multi-ecosystem Home Assistant integration covering **15+ native brands & protocols**—**Xiaomi / MIoT**, **Aqara**, **Gree** (including bidirectional commercial ducted wired sync), **Midea** (including `171PNL01` VRF), **Daikin**, **AUX / Broadlink**, **Tuya Local**, **Haier / Casarte uSS v2**, **Bosch / Siemens Home Connect**, **ZhongHong VRF**, **TP-Link Kasa & Tapo**, **Shelly**, **Yeelight**, **WiZ**, and **Philips Hue**—plus **zero-idle-overhead lossless WebRTC video** (Aqara G2H RAM RTSP + 940 nm IR switch preserving HomeKit/HKSV, G2H Pro/G3, EZVIZ/Hikvision/Dahua RTSP presets, sleeping Xiaomi P2P cateye wakeup & password/2FA auth, ONVIF/Tapo zero-`ffmpeg` passthrough), **BLE Mesh factory-reset self-healing**, **auto-discovery with nearest-room hot-join**, **ESP32 BLE Mesh HSL color & multi-brand passive BLE**, **ESPHome** takeover, **SGCC / CSG grid energy**, **built-in AI control**, and **SHA-256 verified migration**.
 
 ### Table of Contents
 
@@ -217,8 +217,8 @@ A **local-first, sub-5ms, zero third-party library** multi-ecosystem Home Assist
 | **Sub-5ms Central Fast-Link** | Router SSH RAM relay (`<5 ms`) or zero-config SSH tunnel to bypass external mTLS without writing to router flash |
 | **4-Tab Mi Home Device Modal** | Compact single-row cards opening a 4-tab dialog (**Control / Feature Settings / Status & Logs / Device Settings**), auto-enabling useful hidden vendor entities with zero clutter and global one-click switch Flex Mode |
 | **Multi-Brand LAN & HVAC** | Zero-dependency native **Gree (`UDP 7000` V1/V2 + commercial ducted)**, **Midea (`V2/V3` + `171PNL01` VRF)**, **Daikin**, **AUX / Broadlink**, **Tuya Local (`TCP 6668` v3.1–v3.5)**, **Haier uSS v2**, **Bosch / Siemens Home Connect (TLS-PSK/AES-CBC + cloud merge)**, **ZhongHong VRF**, **Aqara**, **TP-Link Kasa/Tapo**, **Shelly**, **Yeelight**, **WiZ**, and **Philips Hue (`CLIP v2 SSE`)** |
-| **Lossless WebRTC Video & Locks** | On-demand 60 s hibernating `go2rtc` + built-in WebSocket signaling fallback (`0` idle overhead): **Aqara G2H** `/tmp/camera` RAM `:8554` dual-stream RTSP + `940nm` IR LED entity preserving flash/HomeKit/HKSV, **G2H Pro/G3**, zero-wake **Xiaomi P2P** locks & cateyes, **ONVIF / RTSP / Tapo** zero-`ffmpeg` passthrough |
-| **ESP32 Mesh Color & Passive BLE** | Standard ESPHome BLE proxy support for Xiaomi Mesh 1.0/2.0 (including SIG Mesh `Light HSL` color & groups) plus native decoding for Qingping, ATC1441/PVVX, SwitchBot, and BTHome v1/v2 |
+| **Lossless WebRTC Video & Locks** | On-demand 60 s hibernating `go2rtc` + built-in WebSocket signaling fallback (`0` idle overhead): **Aqara G2H** `/tmp/camera` RAM `:8554` dual-stream RTSP + `940nm` IR LED entity preserving flash/HomeKit/HKSV & DTIM retry, **G2H Pro/G3**, **EZVIZ / Hikvision / Dahua** RTSP presets with H.265 sub-stream fallback, **Xiaomi P2P** password/2FA auth & sleeping cateye wakeup retries, **ONVIF / RTSP / Tapo** zero-`ffmpeg` passthrough |
+| **BLE Mesh Self-Heal, Rooms & Color** | **Automatic factory-reset self-healing** for BLE Mesh switches/breakers (re-binds via strongest Xiaomi LAN gateway & restores name, room, entity IDs, and Flex Mode), **nearest-room auto-join** by RSSI, plus ESP32 proxy Xiaomi Mesh 1.0/2.0 (`Light HSL`) & multi-brand passive BLE |
 | **ESPHome Seamless Takeover** | Zero-overhead ESPHome node/OTA management plus race-free entity ID handover (no `_2` suffixes when disabling official ESPHome) |
 | **Grid Energy Dashboard** | Multi-account **SGCC 95598** & **CSG** billing/TOU tariff sync feeding Home Assistant's native Energy statistics |
 | **Built-in AI & XiaoAI Bridge** | Natural-language control with explicit risk confirmation, deterministic local HA rule compilation, and contextual TTS via XiaoAI speakers |
@@ -287,8 +287,8 @@ The **Ecosystems** hub reuses Home Assistant's in-memory registries with zero ba
 * **ZhongHong VRF HVAC (`TCP/UDP`)**: Real-time LAN push and multi-split indoor unit control at **`~1 ms`** round-trip, rendered independently in Path Health.
 * **Bosch / Siemens Home Connect (`EI v2`)**: Native `mDNS + TLS-PSK / AES-CBC` WebSocket local control (with SingleKey OAuth popup & Profile JSON/ZIP offline import) plus automatic HA `home_connect` cloud fallback & extra-entity merge (`extra_dry`, `hygiene_plus`, `intensiv_zone`, `remote_start`), keeping identical-model units cleanly isolated.
 * **Smart Lighting & Plugs LAN Direct**: Pure-Python native **TP-Link Kasa & Tapo (`TCP 9999` + KLAP v2 power)**, **Shelly Gen1–Gen3**, **Yeelight LAN (`55443`)**, **WiZ (`38899`)**, and **Philips Hue Bridge (`CLIP v2 SSE`)**.
-* **Zero-Idle-Overhead Lossless WebRTC Video**: On-demand `go2rtc` supervisor (auto-hibernates after `60 s` idle) with built-in `aiohttp` WebSocket signaling fallback when `go2rtc_client` is absent—supporting **Aqara G2H** non-persistent `/tmp/camera` RAM `:8554` dual-stream RTSP + zero-polling `940nm` IR night-vision switch (`HomeKit` & `HKSV` intact), **G2H Pro / G3**, sleep-friendly zero-wake **Xiaomi P2P** smart locks & cateyes, and **ONVIF / RTSP / Tapo** zero-`ffmpeg` H.265/H.264 + PCMA/AAC passthrough.
-* **ESPHome, Mesh HSL Color, Thread/OTBR, Zigbee, Matter, HomeKit & Passive BLE**: ESP32 proxy Xiaomi Mesh 1.0/2.0 (including `Light HSL` color & groups), native Qingping / ATC1441 / PVVX / SwitchBot / BTHome v1–v2 decoding, and race-free ESPHome entity ID handover (no `_2` suffixes).
+* **Zero-Idle-Overhead Lossless WebRTC Video**: On-demand `go2rtc` supervisor (auto-hibernates after `60 s` idle) with built-in `aiohttp` WebSocket signaling fallback when `go2rtc_client` is absent—supporting **Aqara G2H** non-persistent `/tmp/camera` RAM `:8554` dual-stream RTSP + zero-polling `940nm` IR night-vision switch (`HomeKit` & `HKSV` intact, with Wi-Fi DTIM probe retries), **EZVIZ / Hikvision / Dahua** RTSP→WebRTC presets with H.265 sub-stream fallback, **G2H Pro / G3**, **Xiaomi P2P** isolated QR long-poll / password+2FA auth and sleeping cateye/doorbell wakeup retries, and **ONVIF / RTSP / Tapo** zero-`ffmpeg` H.265/H.264 + PCMA/AAC passthrough.
+* **BLE Mesh Self-Healing, Nearest-Room Auto-Join & Passive BLE**: Automatically detects accidentally factory-reset BLE Mesh switches/breakers (`0xFE95`/`0x1827`/`0x2B` beacons + 90 s LAN gateway scan), re-binds them via the strongest Xiaomi Mesh gateway (`miIO.miot_bind_device`), and restores names, HA areas, entity IDs, and Flex Mode; hot-joins new BLE/Mesh devices into the nearest room by proxy/gateway RSSI alongside ESP32 proxy Xiaomi Mesh 1.0/2.0 (`Light HSL` color & groups) and native Qingping / ATC1441 / PVVX / SwitchBot / BTHome v1–v2 decoding.
 
 ![Multi-Ecosystem Hub](docs/ui/ecosystems.png)
 
@@ -332,8 +332,8 @@ Measured via `python -m bench.gate` (`44/44` gates passing) and verified against
 
 * **Startup & Memory**: `startup.imports_ms ~31.4 ms`; `500` devices / `2,500` entities idle RSS **`~49.0 MB`**.
 * **Latency & Rendering**: `500`-entity fanout `p99 ~1.5 ms`; panel first render `~12.6 ms`; incremental HA state update **`~0.6 ms`**.
-* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~51.6 KB` (`52,848 B`)**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `39.2 KB`); `v0.3.0` full `unihome.zip` release package **`~1.57 MB` (`1,644,966 B`)**.
-* **Comprehensive Test Coverage**: **`4,367+`** automated unit and integration tests, `ruff` static analysis, `hassfest` / `hacs` validation, and zero-blocking-call HA runtime verification.
+* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~51.6 KB` (`52,840 B`)**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `39.2 KB`); `v0.3.1` full `unihome.zip` release package **`~1.57 MB` (`1,647,184 B`)**.
+* **Comprehensive Test Coverage**: **`4,384+`** automated unit and integration tests, `ruff` static analysis, `hassfest` / `hacs` validation, and zero-blocking-call HA runtime verification.
 
 ### Safety, Documentation, and License
 
