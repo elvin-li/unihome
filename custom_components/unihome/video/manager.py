@@ -700,13 +700,27 @@ class VideoManager:
         if to_add:
             adder(to_add)
 
+    async def _async_probe_ports_resilient(
+        self,
+        host: str,
+        ports: tuple[int, ...],
+        *,
+        first_timeout: float = 0.9,
+        retry_timeout: float = 1.5,
+    ) -> set[int]:
+        """Probe TCP ports twice to absorb Wi-Fi DTIM wakeup jitter on G2H/G2H Pro."""
+        open_p = set(await async_probe_host_ports(host, ports, timeout=first_timeout))
+        if not open_p:
+            open_p = set(await async_probe_host_ports(host, ports, timeout=retry_timeout))
+        return open_p
+
     async def async_get_source_ir_led(self, sid: str, *, quiet: bool = False) -> dict[str, Any]:
         """Read G2H 940nm IR LED state over Telnet on demand."""
         row = self.enabled_direct_sources().get(sid) or self.config()["sources"].get(sid) or {}
         host = _norm_host(str(row.get("host") or ""))
         if not host or row.get("kind") != "g2h_ram":
             return {"ok": False, "error": "not_g2h"}
-        open_p = await async_probe_host_ports(host, (23,), timeout=0.35)
+        open_p = await self._async_probe_ports_resilient(host, (23,))
         if 23 not in open_p:
             if quiet:
                 return {"ok": False, "error": "telnet_closed"}
@@ -723,7 +737,7 @@ class VideoManager:
         host = _norm_host(str(row.get("host") or ""))
         if not host or row.get("kind") != "g2h_ram":
             raise HomeAssistantError("仅 G2H 摄像头支持通过 Telnet 控制红外夜视补光灯")
-        open_p = await async_probe_host_ports(host, (23,), timeout=0.45)
+        open_p = await self._async_probe_ports_resilient(host, (23,))
         if 23 not in open_p:
             raise HomeAssistantError(f"G2H ({host}) 尚未开启 Telnet (:23)")
         res = await async_set_g2h_ir_led(host, enabled, user=str(row.get("telnet_user") or "root"))
@@ -797,7 +811,7 @@ class VideoManager:
             chan = str(row.get("path") or "/14").lstrip("/") or "14"
             now = time.monotonic()
             if now >= self._g2h_rtsp_ready_until.get(host, 0.0):
-                open_p = await async_probe_host_ports(host, (23, 554), timeout=0.35)
+                open_p = await self._async_probe_ports_resilient(host, (23, 554))
                 self._record_host_ports(host, open_p, replace_ports=(23, 554))
                 if 554 in open_p:
                     self._g2h_rtsp_ready_until[host] = now + 120.0
@@ -844,7 +858,7 @@ class VideoManager:
                     self._record_host_ports(host, {port})
                     self._stream_codecs_by_cam[cam_key] = tuple(str(c).upper() for c in (probe.get("codecs") or ()))
                     return urls
-            open_p = await async_probe_host_ports(host, (23,), timeout=0.6)
+            open_p = await self._async_probe_ports_resilient(host, (23,))
             if 23 in open_p:
                 urls = await async_fetch_aqara_pro_rtsp_urls(
                     host,

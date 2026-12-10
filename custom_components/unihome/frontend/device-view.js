@@ -826,6 +826,7 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .dlg-hd-txt{flex:1;min-inline-size:0}
 .dlg-hd-txt h1{font-size:17px;font-weight:650;margin:0;line-height:1.22;letter-spacing:-.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlg-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:11.5px;color:var(--uh-sec)}
+.dlg-sub :is(.pill,.badge){align-self:center;display:inline-flex;align-items:center;min-height:22px;padding:2px 9px;border-radius:999px;font-size:11.5px;line-height:1.2}
 .dlg-close,.dlg-fav{width:32px;height:32px;border-radius:50%;border:0;background:color-mix(in oklab,var(--uh-sec) 11%,transparent);color:var(--uh-sec);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:background .15s,color .15s,transform .12s}
 .dlg-close:hover,.dlg-fav:hover{background:color-mix(in oklab,var(--uh-sec) 20%,transparent);color:var(--primary-text-color)}
 .dlg-fav.on{background:color-mix(in oklab,var(--dlg-acc) 18%,transparent);color:var(--dlg-acc)}
@@ -1831,6 +1832,13 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   const s = loc(lang);
   const isZh = isZhLang(lang);
   const d = draft || {};
+  if (d._did && d._did !== dev.did) {
+    stopAllHaWebRtc("dlg:");
+    d.rtc_eid = "";
+    d.rtc_state = "";
+    d.rtc_err = "";
+  }
+  d._did = dev.did;
   const ents = dev.entities || [];
   const { ctlEnts, featEnts, devSetEnts, noiseEnts, sensEnts, diagEnts, isRouterDev } = classifyDeviceEntities(dev, ents, panel);
   const isSpeaker = /wifispeaker|speaker|soundbox/i.test(dev.model || "") || ctlEnts.some((e) => e.platform === "media_player");
@@ -2200,6 +2208,9 @@ export async function handleAction({ fn, el, ds, panel }) {
     case "rtc_start": {
       const camEid = ds.eid || "";
       if (!camEid) return;
+      stopAllHaWebRtc("dlg:");
+      const openDid = panel._s?.devDid;
+      draft._did = openDid;
       draft.rtc_eid = camEid;
       draft.rtc_state = "connecting";
       draft.rtc_err = "";
@@ -2207,13 +2218,18 @@ export async function handleAction({ fn, el, ds, panel }) {
       startHaWebRtc(
         panel,
         camEid,
-        () => panel._dlg?.querySelector?.("#uh-dlg-rtc-video"),
+        () => {
+          const v = panel._dlg?.querySelector?.("#uh-dlg-rtc-video");
+          return v && v.dataset?.rtcEid === camEid ? v : null;
+        },
         (stName, errMsg) => {
-          if (draft.rtc_eid !== camEid) return;
+          const curDraft = lazyDraft(panel, "device");
+          if (panel._s?.devDid !== openDid || curDraft !== draft || curDraft.rtc_eid !== camEid) return;
           draft.rtc_state = stName;
           draft.rtc_err = errMsg || "";
           const curVid = panel._dlg?.querySelector?.("#uh-dlg-rtc-video");
-          const badge = (curVid?.closest?.(".mi-cam-wrap") || panel._dlg)?.querySelector?.(".mi-cam-badge");
+          if (!curVid || curVid.dataset?.rtcEid !== camEid) return;
+          const badge = curVid.closest?.(".mi-cam-wrap")?.querySelector?.(".mi-cam-badge");
           if (badge) {
             badge.textContent = stName === "live" ? s.cam_webrtc_live : (stName === "error" ? (errMsg || "Error") : s.cam_webrtc_connecting);
           }

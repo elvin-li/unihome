@@ -359,18 +359,27 @@ class BleAdapter:
                 best = (k, o)
         return best
 
-    def _record_unknown_frame(
+    def _upsert_unknown_rec(
         self,
-        frame: Any,
+        *,
+        mac: str,
+        pdid: int,
+        is_mesh: bool,
+        unprovisioned: bool,
+        encrypted: bool,
         rssi: int,
         source_node: str,
         now: float,
-        *,
         reason: str,
     ) -> None:
-        mac = str(getattr(frame, "mac", "") or "").strip().upper()
         if not mac:
             return
+        try:
+            mac = normalize_mac(mac)
+        except ValueError:
+            mac = mac.strip().upper()
+            if not mac:
+                return
         if source_node:
             self._record_proxy_obs(mac, source_node, rssi, now=now)
         rec = self._unknown_seen.get(mac)
@@ -380,10 +389,10 @@ class BleAdapter:
                 self._unknown_seen.pop(oldest, None)
             rec = {
                 "mac": mac,
-                "pdid": int(getattr(frame, "product_id", 0) or 0),
-                "is_mesh": bool(getattr(frame, "is_mesh", False)),
-                "unprovisioned": bool(getattr(frame, "mesh_unprovisioned", False)),
-                "encrypted": bool(getattr(frame, "encrypted", False)),
+                "pdid": int(pdid or 0),
+                "is_mesh": bool(is_mesh),
+                "unprovisioned": bool(unprovisioned),
+                "encrypted": bool(encrypted),
                 "rssi": int(rssi),
                 "source_node": str(source_node or ""),
                 "reason": reason,
@@ -394,10 +403,10 @@ class BleAdapter:
             }
             self._unknown_seen[mac] = rec
         else:
-            rec["pdid"] = int(getattr(frame, "product_id", 0) or rec.get("pdid") or 0)
-            rec["is_mesh"] = bool(getattr(frame, "is_mesh", False)) or bool(rec.get("is_mesh"))
-            rec["unprovisioned"] = bool(getattr(frame, "mesh_unprovisioned", False))
-            rec["encrypted"] = bool(getattr(frame, "encrypted", False))
+            rec["pdid"] = int(pdid or rec.get("pdid") or 0)
+            rec["is_mesh"] = bool(is_mesh) or bool(rec.get("is_mesh"))
+            rec["unprovisioned"] = bool(unprovisioned)
+            rec["encrypted"] = bool(encrypted)
             rec["rssi"] = int(rssi)
             if source_node:
                 rec["source_node"] = str(source_node)
@@ -410,8 +419,49 @@ class BleAdapter:
             with contextlib.suppress(Exception):
                 cb({k: v for k, v in rec.items() if k != "notified_at"})
 
+    def _record_unknown_frame(
+        self,
+        frame: Any,
+        rssi: int,
+        source_node: str,
+        now: float,
+        *,
+        reason: str,
+    ) -> None:
+        self._upsert_unknown_rec(
+            mac=str(getattr(frame, "mac", "") or "").strip().upper(),
+            pdid=int(getattr(frame, "product_id", 0) or 0),
+            is_mesh=bool(getattr(frame, "is_mesh", False)),
+            unprovisioned=bool(getattr(frame, "mesh_unprovisioned", False)),
+            encrypted=bool(getattr(frame, "encrypted", False)),
+            rssi=rssi,
+            source_node=source_node,
+            now=now,
+            reason=reason,
+        )
+
+    def _record_unprovisioned_adv(
+        self,
+        mac: str,
+        pdid: int,
+        rssi: int,
+        source_node: str,
+        now: float,
+    ) -> None:
+        self._upsert_unknown_rec(
+            mac=mac,
+            pdid=pdid,
+            is_mesh=True,
+            unprovisioned=True,
+            encrypted=False,
+            rssi=rssi,
+            source_node=source_node,
+            now=now,
+            reason="mesh_unprovisioned",
+        )
+
     def unknown_candidates(self, *, max_age_s: float = 600.0) -> list[dict[str, Any]]:
-        """Return recently heard unknown/unprovisioned MiBeacon devices sorted by recency."""
+        """Return recently heard unknown/unprovisioned MiBeacon & SIG Mesh devices sorted by recency."""
         now = time.monotonic()
         cutoff = now - max(0.0, float(max_age_s))
         out: list[dict[str, Any]] = []
@@ -420,13 +470,17 @@ class BleAdapter:
                 continue
             mac = str(rec.get("mac") or "")
             enc = bool(rec.get("encrypted"))
+            unprov = bool(rec.get("unprovisioned"))
             dev = self._devs.get(mac)
-            if dev is not None and (dev.key or not enc):
-                continue
             ki = self.keys.lookup(mac)
-            if ki is not None and (ki.bindkey or not enc):
-                continue
+            was_known = bool(dev is not None or ki is not None)
+            if not unprov:
+                if dev is not None and (dev.key or not enc):
+                    continue
+                if ki is not None and (ki.bindkey or not enc):
+                    continue
             row = {k: v for k, v in rec.items() if k != "notified_at"}
+            row["was_known"] = was_known
             row["age_s"] = round(max(0.0, now - float(rec.get("last_seen", now))), 1)
             bp = self.best_proxy(mac, max_age_s=max_age_s)
             if bp is not None:
@@ -762,10 +816,32 @@ class BleAdapter:
         n = 0
         snode = source_node or adv.source_node
         raw = adv.mibeacon
+        unprov_recorded = False
         if raw is not None:
+            before_ts = None
+            if adv.mac:
+                with contextlib.suppress(ValueError):
+                    nmac = normalize_mac(adv.mac)
+                    before_ts = (self._unknown_seen.get(nmac) or {}).get("last_seen")
             n += self.ingest_mibeacon(
                 raw, adv.rssi, fallback_mac=adv.mac, source=source, source_node=snode
             )
+            if adv.mac:
+                with contextlib.suppress(ValueError):
+                    rec = self._unknown_seen.get(normalize_mac(adv.mac))
+                    if rec is not None and rec.get("unprovisioned") and rec.get("last_seen") != before_ts:
+                        unprov_recorded = True
+        if not unprov_recorded and adv.mac and self.settings.enabled:
+            has_prov_svc = bool(adv.service_data and 0x1827 in adv.service_data)
+            unprov_beacon = next(
+                (b for b in (adv.mesh_beacons or ()) if len(b) >= 17 and b[0] == 0x00),
+                None,
+            )
+            if has_prov_svc or unprov_beacon is not None:
+                pdid = 0
+                if unprov_beacon is not None and len(unprov_beacon) >= 5 and unprov_beacon[1:3] == b"\x03\x8f":
+                    pdid = int.from_bytes(unprov_beacon[3:5], "big")
+                self._record_unprovisioned_adv(adv.mac, pdid, adv.rssi, snode, time.monotonic())
         if adv.service_data and not (raw is not None and len(adv.service_data) == 1):
             for uuid16 in (BTHOME_V2_UUID16, BTHOME_V1_UUID16, BTHOME_V1_ENC_UUID16):
                 bth_raw = adv.service_data.get(uuid16)
@@ -888,6 +964,12 @@ class BleAdapter:
                 self.stats["unknown_device"] += 1
                 continue
             obs_key = adv_mac or node.did
+            if adv_mac:
+                with contextlib.suppress(ValueError):
+                    self._unknown_seen.pop(normalize_mac(adv_mac), None)
+            elif getattr(node, "mac", ""):
+                with contextlib.suppress(ValueError):
+                    self._unknown_seen.pop(normalize_mac(node.mac), None)
             self._record_proxy_obs(obs_key, source_node, rssi, ttl=m.ttl, won_dedup=True)
             n += self._publish_mesh(node, m, source)
         return n

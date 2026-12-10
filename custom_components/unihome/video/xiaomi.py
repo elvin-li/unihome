@@ -71,6 +71,16 @@ def is_battery_p2p_model(model: str) -> bool:
     return ".cateye." in ml or "doorbell" in ml or ".lock." in ml
 
 
+def _is_transient_p2p_wake_error(err: CloudError) -> bool:
+    """True when ``miss_get_vendor`` reports sleeping/booting media core RPC failure."""
+    msg = str(err).lower()
+    if "no available vendor support" in msg or err.code == -8 or "-8" in msg:
+        return False
+    if err.code in (-2, -3, -5, -9999):
+        return True
+    return any(tok in msg for tok in ("rpc response", "device offline", "timeout", "timed out", "busy"))
+
+
 def _unwrap_result(body: Any) -> dict[str, Any]:
     if not isinstance(body, Mapping):
         return {}
@@ -139,6 +149,8 @@ class XiaomiVideoAuth:
         self._qr_sessions: dict[str, Any] = {}
         self._2fa_sessions: dict[str, _TwoFactorFlow] = {}
         self._still_cache: dict[str, tuple[bytes, float]] = {}
+        self._wake_retry_interval_s = 1.0
+        self._post_wake_settle_s = 0.8
 
     def _ensure_store(self) -> Any:
         if self._store is None and self.hass is not None and callable(getattr(getattr(self.hass, "config", None), "path", None)):
@@ -545,6 +557,34 @@ class XiaomiVideoAuth:
             body = await api._call(path, payload)
         return _unwrap_result(body)
 
+    async def _async_wake_p2p_device(
+        self, did: str, p2p_start_action: tuple[int, int] | None
+    ) -> None:
+        """Push cloud wakeup + start-p2p-stream without blocking on sleeping LAN sockets."""
+
+        async def _send(path: str, payload: dict[str, Any], timeout_s: float) -> None:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(timeout_s):
+                    await self._post_plain(path, payload)
+
+        coros: list[Awaitable[Any]] = [
+            _send(
+                f"/home/rpc/{did}",
+                {"id": 1, "method": "wakeup", "params": {"video": "1"}},
+                3.5,
+            )
+        ]
+        if p2p_start_action is not None:
+            siid, aiid = p2p_start_action
+            coros.append(
+                _send(
+                    "/miotspec/action",
+                    {"params": {"did": did, "siid": int(siid), "aiid": int(aiid), "in": []}},
+                    3.5,
+                )
+            )
+        await asyncio.gather(*coros, return_exceptions=True)
+
     async def async_build_live_p2p_url(
         self,
         *,
@@ -554,25 +594,38 @@ class XiaomiVideoAuth:
         p2p_start_action: tuple[int, int] | None = None,
     ) -> str:
         """Wake battery cateye/lock on demand and mint an ephemeral X25519 ``xiaomi://`` URL."""
-        if is_battery_p2p_model(model):
-            with contextlib.suppress(Exception):
-                async with asyncio.timeout(4.0):
-                    await self._post_plain(
-                        f"/home/rpc/{did}",
-                        {"id": 1, "method": "wakeup", "params": {"video": "1"}},
-                    )
-            if p2p_start_action is not None and self.runtime is not None:
-                siid, aiid = p2p_start_action
-                with contextlib.suppress(Exception):
-                    async with asyncio.timeout(3.0):
-                        await self.runtime.async_action(did, siid, aiid, ())
+        battery_model = is_battery_p2p_model(model)
+        if battery_model:
+            await self._async_wake_p2p_device(did, p2p_start_action)
 
         pub_hex, priv_hex = generate_x25519_keypair_hex()
-        try:
-            miss = await self._post_plain(
-                "/v2/device/miss_get_vendor",
-                {"app_pubkey": pub_hex, "did": did, "support_vendors": "TUTK_CS2_MTP"},
-            )
+        max_attempts = 12
+        miss: dict[str, Any] | None = None
+        woke_attempts = 0
+        legacy_fallback = False
+
+        for attempt in range(max_attempts):
+            try:
+                miss = await self._post_plain(
+                    "/v2/device/miss_get_vendor",
+                    {"app_pubkey": pub_hex, "did": did, "support_vendors": "TUTK_CS2_MTP"},
+                )
+                woke_attempts = attempt
+                break
+            except CloudError as err:
+                if "no available vendor support" in str(err).lower() or err.code == -8 or "-8" in str(err):
+                    legacy_fallback = True
+                    break
+                if _is_transient_p2p_wake_error(err) and attempt + 1 < max_attempts:
+                    if (attempt == 0 and not battery_model) or attempt == 4:
+                        await self._async_wake_p2p_device(did, p2p_start_action)
+                    await asyncio.sleep(self._wake_retry_interval_s)
+                    continue
+                raise
+
+        if not legacy_fallback and miss is not None:
+            if woke_attempts > 0 and self._post_wake_settle_s > 0:
+                await asyncio.sleep(self._post_wake_settle_s)
             vendor = miss.get("vendor") if isinstance(miss.get("vendor"), Mapping) else {}
             v_params = vendor.get("vendor_params") if isinstance(vendor.get("vendor_params"), Mapping) else {}
             return build_xiaomi_p2p_url(
@@ -586,24 +639,22 @@ class XiaomiVideoAuth:
                 device_public=str(miss.get("public_key") or ""),
                 sign=str(miss.get("sign") or ""),
             )
-        except CloudError as err:
-            if "no available vendor support" not in str(err).lower() and "-8" not in str(err):
-                raise
-            leg = await self._post_plain(
-                "/device/devicepass",
-                {"did": did, "toSignAppData": pub_hex},
-            )
-            return build_xiaomi_p2p_url(
-                host=host,
-                did=did,
-                model=model,
-                uid=str(leg.get("p2p_id") or ""),
-                client_public=pub_hex,
-                client_private=priv_hex,
-                device_public=str(leg.get("p2p_dev_public_key") or ""),
-                sign=str(leg.get("signForAppData") or ""),
-                password=str(leg.get("password") or ""),
-            )
+
+        leg = await self._post_plain(
+            "/device/devicepass",
+            {"did": did, "toSignAppData": pub_hex},
+        )
+        return build_xiaomi_p2p_url(
+            host=host,
+            did=did,
+            model=model,
+            uid=str(leg.get("p2p_id") or ""),
+            client_public=pub_hex,
+            client_private=priv_hex,
+            device_public=str(leg.get("p2p_dev_public_key") or ""),
+            sign=str(leg.get("signForAppData") or ""),
+            password=str(leg.get("password") or ""),
+        )
 
     async def async_stop_p2p_stream(
         self,

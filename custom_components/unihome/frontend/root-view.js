@@ -211,15 +211,21 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
     let bleFoot = "";
     if (k === "ble") {
       const bleBusy = !!panel?._busy?.has?.("ble_join");
+      const healBusy = !!panel?._busy?.has?.("ble_heal");
       const jr = s.bleJoinRes || null;
+      const hr = s.bleHealRes || null;
+      const healHist = Array.isArray(hr?.history) ? hr.history : (Array.isArray(s.status?.ble_self_heal_history) ? s.status.ble_self_heal_history : []);
       const cands = jr && Array.isArray(jr.candidates) ? jr.candidates : [];
       const candHtml = cands.length ? `<div class="mt8" style="display:grid;gap:6px">${cands.slice(0, 8).map((c) => {
-        const badge = c.unprovisioned
-          ? (isZh ? "待米家初次配网" : "Needs Mi Home pairing")
-          : (c.encrypted ? (isZh ? "已捕获新广播" : "New broadcast") : (isZh ? "免密广播" : "Unencrypted"));
+        const badge = c.factory_reset
+          ? (isZh ? "疑似误重置 · 自动自愈中" : "Factory reset · auto-healing")
+          : (c.unprovisioned
+            ? (isZh ? "待米家初次配网" : "Needs Mi Home pairing")
+            : (c.encrypted ? (isZh ? "已捕获新广播" : "New broadcast") : (isZh ? "免密广播" : "Unencrypted")));
         return `<div class="kv"><span><b>${esc(c.name || c.model || (c.pdid ? `PDID ${c.pdid}` : c.mac))}</b> <code style="font-size:11.5px">${esc(c.mac)}</code></span><span class="muted">${esc(badge)}${c.predicted_room ? ` · ${esc(c.predicted_room)}` : ""}${c.rssi != null ? ` · ${esc(c.rssi)} dBm` : ""}</span></div>`;
       }).join("")}</div>` : "";
-      bleFoot = `<div class="set nav"><div><b>${esc(isZh ? "立即扫描并同步新设备" : "Discover & Join New Devices Now")}</b><small>${esc(isZh ? "同步米家新增蓝牙/Mesh 设备与密钥，并结合代理/网关信号自动分配最近房间。" : "Sync newly paired Xiaomi BLE/Mesh devices and keys and assign the nearest room.")}</small></div><div class="acts"><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="ble_discover_join" ${bleBusy ? "disabled" : ""}>${bleBusy ? icon("refresh", 14, "spin") : icon("bluetooth", 14)}${esc(isZh ? "发现并加入新设备" : "Discover & Join")}</button></div></div>${jr ? `<div class="banner ${jr.joined_count > 0 || jr.assigned_rooms > 0 ? "ok" : ""}" style="margin-top:8px">${icon("check", 16)}<div>${esc(isZh ? `已加入 ${jr.joined_count ?? 0} 台新设备 · 分配房间 ${jr.assigned_rooms ?? 0} 台 · 附近新广播 ${cands.length} 台` : `Joined ${jr.joined_count ?? 0} device(s), assigned ${jr.assigned_rooms ?? 0} room(s), nearby broadcasts: ${cands.length}`)}${candHtml}</div></div>` : ""}`;
+      const healHistHtml = healHist.length ? `<div class="banner ok" style="margin-top:8px">${icon("check", 16)}<div><b>${esc(isZh ? `已自动自愈恢复 ${healHist.length} 台重置设备` : `Self-healed ${healHist.length} reset device(s)`)}</b>${healHist.slice(0, 3).map((h) => `<div class="muted" style="font-size:12px;margin-top:2px">${esc(h.name || h.mac)} (${esc(h.mac)})${h.room ? ` · ${esc(h.room)}` : ""}${h.gateway ? ` · ${esc(h.gateway)}` : ""}${h.flex_restored ? (isZh ? " · 凌动已恢复" : " · Flex restored") : ""}</div>`).join("")}</div></div>` : "";
+      bleFoot = `<div class="set nav"><div><b>${esc(isZh ? "立即扫描并同步新设备 / 自愈误重置开关" : "Discover New & Self-Heal Reset Switches")}</b><small>${esc(isZh ? "同步米家新增蓝牙/Mesh 设备与密钥；若开关或通断器被连续按压误重置，可调度就近网关重绑定并恢复名称、房间与凌动模式。" : "Sync newly paired Xiaomi BLE/Mesh devices and re-provision accidentally factory-reset switches via the nearest gateway.")}</small></div><div class="acts"><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="ble_discover_join" ${bleBusy ? "disabled" : ""}>${bleBusy ? icon("refresh", 14, "spin") : icon("bluetooth", 14)}${esc(isZh ? "发现并加入新设备" : "Discover & Join")}</button><button type="button" class="btn sm" data-a="lazy" data-mod="root" data-fn="ble_self_heal" ${healBusy ? "disabled" : ""}>${healBusy ? icon("refresh", 14, "spin") : icon("refresh", 14)}${esc(isZh ? "巡检并自愈重置设备" : "Self-Heal Reset")}</button></div></div>${jr ? `<div class="banner ${jr.joined_count > 0 || jr.assigned_rooms > 0 ? "ok" : ""}" style="margin-top:8px">${icon("check", 16)}<div>${esc(isZh ? `已加入 ${jr.joined_count ?? 0} 台新设备 · 分配房间 ${jr.assigned_rooms ?? 0} 台 · 附近新广播 ${cands.length} 台` : `Joined ${jr.joined_count ?? 0} device(s), assigned ${jr.assigned_rooms ?? 0} room(s), nearby broadcasts: ${cands.length}`)}${candHtml}</div></div>` : ""}${hr ? `<div class="banner ${hr.healed_count > 0 ? "ok" : ""}" style="margin-top:8px">${icon("refresh", 16)}<div>${esc(isZh ? `网关巡检待配网设备 ${hr.scanned_unprovisioned ?? 0} 台 · 本次自愈恢复 ${hr.healed_count ?? 0} 台` : `Gateway unprovisioned scan: ${hr.scanned_unprovisioned ?? 0} · Healed ${hr.healed_count ?? 0} device(s)`)}</div></div>` : ""}${healHistHtml}`;
     }
     return `<div class="card"><h2>${esc(secTitle(k))}</h2>${cloudTop}${fieldsHtml}${bleFoot}</div>`;
   };
@@ -514,13 +520,25 @@ export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
 }
 
 export async function handleAction({ fn, panel, WS }) {
+  const isZh = panel._zh;
+  if (fn === "ble_self_heal") {
+    const r = await panel._withBusy("ble_heal", () => panel._ws(WS.ESPHOME_ACTION, { action: "ble_self_heal" }));
+    panel._s.bleHealRes = r || { ok: true, scanned_unprovisioned: 0, healed_count: 0, healed: [], history: [] };
+    if (r && r.healed_count > 0 && typeof panel._rf === "function") {
+      await panel._rf(panel._initSeq);
+    }
+    panel._toast(isZh
+      ? `已巡检重置设备：恢复 ${r?.healed_count ?? 0} 台`
+      : `Self-heal scan finished: ${r?.healed_count ?? 0} restored`);
+    panel._render(1);
+    return;
+  }
   if (fn !== "ble_discover_join") return;
   const r = await panel._withBusy("ble_join", () => panel._ws(WS.ESPHOME_ACTION, { action: "ble_discover_join" }));
   panel._s.bleJoinRes = r || { ok: true, joined_count: 0, assigned_rooms: 0, candidates: [] };
   if (r && r.joined_count > 0 && typeof panel._rf === "function") {
     await panel._rf(panel._initSeq);
   }
-  const isZh = panel._zh;
   panel._toast(isZh
     ? `已扫描同步：新加入 ${r?.joined_count ?? 0} 台，分配房间 ${r?.assigned_rooms ?? 0} 台`
     : `Synced: ${r?.joined_count ?? 0} joined, ${r?.assigned_rooms ?? 0} room(s) assigned`);

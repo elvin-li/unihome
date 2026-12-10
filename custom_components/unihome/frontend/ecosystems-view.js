@@ -297,12 +297,16 @@ const L = {
     mp_action_ok: "操作已执行",
     mp_verify_stats: "指令回执校验",
     mp_discover_join: "发现并加入新设备",
+    mp_self_heal_btn: "自愈重置设备",
     mp_auto_join: "新蓝牙/Mesh 设备自动发现并加入（自动同步米家新设备并接入免密传感器）",
     mp_auto_room: "新增蓝牙/Mesh 设备自动就近分配房间（按代理/网关信号匹配最近房间）",
+    mp_self_heal: "Mesh 通断器重置自动自愈（误重置后自动调度就近网关重连小米账户并恢复名称、房间与凌动模式）",
     mp_cand_title: "附近新发现 / 待配网蓝牙与 Mesh 设备",
     mp_cand_unprov: "待米家 App 初次配网后自动入房",
+    mp_cand_reset: "疑似误重置 · 自动自愈中",
     mp_cand_enc: "已捕获新广播",
     mp_cand_plain: "免密广播",
+    mp_heal_done: "已自动自愈恢复重置设备：",
     press_btn: "执行",
     more_entities: "展开其余实体",
     hc_lan_title: "博西家电 (Home Connect) 局域网直连配对",
@@ -619,12 +623,16 @@ const L = {
     mp_action_ok: "Action completed",
     mp_verify_stats: "Command ACK Verify",
     mp_discover_join: "Discover & Join New",
+    mp_self_heal_btn: "Self-Heal Reset",
     mp_auto_join: "Auto-discover & join new BLE/Mesh devices (sync new Xiaomi devices & adopt plain sensors)",
     mp_auto_room: "Auto-assign nearest room for new BLE/Mesh devices (by proxy & gateway RSSI)",
+    mp_self_heal: "Auto-heal reset BLE Mesh switches (re-provision via nearest gateway & restore name, room & flex mode)",
     mp_cand_title: "Nearby New / Unprovisioned BLE & Mesh Broadcasts",
     mp_cand_unprov: "Waiting for Mi Home pairing",
+    mp_cand_reset: "Factory reset · auto-healing",
     mp_cand_enc: "New broadcast heard",
     mp_cand_plain: "Unencrypted broadcast",
+    mp_heal_done: "Self-healed reset devices:",
     press_btn: "Press",
     more_entities: "More entities",
     hc_lan_title: "Bosch / Siemens Home Connect LAN Pairing",
@@ -712,9 +720,11 @@ const ECO_CSS = `
 .eco-page .row .name{flex:1 1 180px;min-width:0}
 .eco-page .proto-grid>.card{background:color-mix(in oklab,var(--uh-s2) 34%,var(--uh-s1));border:1px solid var(--uh-div);padding:16px 18px}
 .eco-page .proto-grid>.card.is-off{opacity:.78;background:color-mix(in oklab,var(--uh-s2) 55%,var(--uh-s1))}
-.eco-page .tog-row{display:flex;align-items:flex-start;width:100%;max-inline-size:100%}
-.eco-page .tog-row .sw{flex:0 0 40px;width:40px;margin-top:1px}
+.eco-page .tog-row{display:flex;align-items:center;gap:10px;width:100%;max-inline-size:100%}
+.eco-page .tog-row .sw{flex:0 0 40px;inline-size:40px;min-inline-size:40px;max-inline-size:40px;block-size:22px;margin:0}
 .eco-page .tog-row>span{flex:1;min-inline-size:0;white-space:normal;word-break:break-word;line-height:1.4}
+.eco-page a.btn{text-decoration:none}
+.eco-page a.btn.pri{color:#fff}
 .eco-page .kv-rows .kv{display:flex;align-items:center;justify-content:space-between;padding:8px 0;gap:10px;min-inline-size:0}
 .eco-page .kv-rows .kv>span:first-child{flex:0 1 auto;min-inline-size:0;max-inline-size:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .eco-page .kv-rows .kv>span:last-child{flex:1 1 auto;min-inline-size:0;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:nowrap;text-align:right}
@@ -1589,22 +1599,28 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
   const vstLine = vst ? `<div class="meta-line" style="margin:0 0 8px"><span>${esc(s.mp_verify_stats)}:</span><span class="pill num">✓ ${esc(vst.confirmed ?? 0)}</span><span class="pill num">↻ ${esc(vst.retries ?? 0)}</span><span class="pill num">+${esc(vst.recovered ?? 0)}</span><span class="pill num">GET ${esc(vst.queries ?? 0)}</span>${vst.mismatches ? `<span class="pill warn num">! ${esc(vst.mismatches)}</span>` : ""}</div>` : "";
   const autoJoin = d.mp_auto_join !== undefined ? !!d.mp_auto_join : (pool.auto_discover_join !== false);
   const autoRoom = d.mp_auto_room !== undefined ? !!d.mp_auto_room : (pool.auto_assign_room !== false);
+  const selfHeal = d.mp_self_heal !== undefined ? !!d.mp_self_heal : (pool.ble_mesh_reset_self_heal !== false);
   const joinRes = d.mesh_join_res || null;
+  const healRes = d.mesh_heal_res || null;
+  const healHist = Array.isArray(healRes?.history) ? healRes.history : (Array.isArray(pool.ble_self_heal_history) ? pool.ble_self_heal_history : []);
   const cands = Array.isArray(d.mesh_cands) ? d.mesh_cands : (Array.isArray(pool.discovered_candidates) ? pool.discovered_candidates : []);
   const candBlock = cands.length ? `<div class="sub-card" style="margin:0 0 10px"><div class="sub-card-body">
     <div style="font-weight:600;font-size:13px;margin-bottom:6px">${esc(s.mp_cand_title)} (${esc(cands.length)})</div>
     ${cands.slice(0, 12).map((c) => {
-      const badge = c.unprovisioned ? s.mp_cand_unprov : (c.encrypted ? s.mp_cand_enc : s.mp_cand_plain);
+      const badge = c.factory_reset ? s.mp_cand_reset : (c.unprovisioned ? s.mp_cand_unprov : (c.encrypted ? s.mp_cand_enc : s.mp_cand_plain));
       return `<div class="row">
         <div class="name">
           <b>${esc(c.name || c.model || (c.pdid ? `PDID ${c.pdid}` : c.mac))}</b>
-          <span class="pill ${c.unprovisioned ? "warn" : "pri"}">${esc(badge)}</span>
+          <span class="pill ${c.factory_reset || c.unprovisioned ? "warn" : "pri"}">${esc(badge)}</span>
           ${c.predicted_room ? `<span class="pill ok">${esc(c.predicted_room)}</span>` : ""}
           <small><code>${esc(c.mac)}</code>${c.best_proxy ? ` · ${esc(c.best_proxy)}` : ""}${c.rssi != null ? ` · <span class="num">${esc(c.rssi)} dBm</span>` : ""}</small>
         </div>
       </div>`;
     }).join("")}
   </div></div>` : "";
+  const healBanner = healHist.length
+    ? ecoBanner(icon, "ok", `<b>${esc(s.mp_heal_done)} ${esc(healHist.length)}</b> · ${esc(healHist.slice(0, 2).map((h) => `${h.name || h.mac}${h.room ? ` (${h.room})` : ""}`).join("、"))}`, { style: "margin:0 0 8px" })
+    : "";
   return `<article class="card mt">
     <h2>${icon("bluetooth", 20)}<span>${esc(s.mp_card_title)}</span><span class="sp"></span>
       <span class="pill ${pool.connected ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(pool.connected ? s.connected : s.idle)} (${esc(proxies.length || pool.proxy_count || 0)})</span>
@@ -1613,16 +1629,20 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
     <div style="display:grid;gap:6px;margin-bottom:10px">
       ${swRow('data-ch="lazy" data-mod="ecosystems" data-fn="mp_toggle_auto_join"', autoJoin, s.mp_auto_join, esc)}
       ${swRow('data-ch="lazy" data-mod="ecosystems" data-fn="mp_toggle_auto_room"', autoRoom, s.mp_auto_room, esc)}
+      ${swRow('data-ch="lazy" data-mod="ecosystems" data-fn="mp_toggle_self_heal"', selfHeal, s.mp_self_heal, esc)}
     </div>
     ${vstLine}
     <div class="acts" style="margin-bottom:10px">
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="mp_discover_join" ${mpBusy ? "disabled" : ""}>${mpBusy ? icon("refresh", 14, "spin") : icon("bluetooth", 14)}${esc(s.mp_discover_join)}</button>
+      <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_self_heal" ${mpBusy ? "disabled" : ""}>${mpBusy ? icon("refresh", 14, "spin") : icon("refresh", 14)}${esc(s.mp_self_heal_btn)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_scan" ${mpBusy ? "disabled" : ""}>${mpBusy ? icon("refresh", 14, "spin") : icon("magnify", 14)}${esc(s.mp_scan)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_sync_keys" ${mpBusy ? "disabled" : ""}>${icon("shield-key-outline", 14)}${esc(s.mp_sync_keys)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_rotate_addr" ${mpBusy ? "disabled" : ""}>${icon("swap-horizontal", 14)}${esc(s.mp_rotate_addr)}</button>
       <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_reconnect_gatt" ${mpBusy ? "disabled" : ""}>${icon("lan-connect", 14)}${esc(s.mp_reconnect_gatt)}</button>
     </div>
     ${joinRes ? ecoBanner(icon, "ok", esc(`${s.mp_action_ok}: +${joinRes.joined_count ?? 0} ${s.devices} · ${joinRes.assigned_rooms ?? 0} ${s.mp_auto_room.split("（")[0]}`), { style: "margin:0 0 8px" }) : ""}
+    ${healRes && !healHist.length ? ecoBanner(icon, "", esc(`${s.mp_self_heal_btn}: ${healRes.healed_count ?? 0} / ${healRes.scanned_unprovisioned ?? 0}`), { style: "margin:0 0 8px" }) : ""}
+    ${healBanner}
     ${candBlock}
     ${pool.last_gatt_error ? ecoBanner(icon, "warn", esc(pool.last_gatt_error), { style: "margin:0 0 8px", cls: "eco-err-msg" }) : ""}
     ${testRes ? ecoBanner(icon, testRes.reachable ? "ok" : "err", `<b>${esc(testRes.reachable ? s.probe_ok : s.probe_fail)}</b>${testRes.host ? ` <code>${esc(testRes.host)}:${esc(testRes.port ?? 6053)}</code>` : ""}${testRes.reachable && testRes.rtt_ms != null ? ` · <span class="num">${esc(testRes.rtt_ms)} ms</span>` : ""}`, { style: "margin:0 0 8px" }) : ""}
@@ -2601,15 +2621,29 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
           await panel._rf(panel._initSeq);
         }
         panel._toast(locStr.mp_action_ok);
-      } else if (fn === "mp_toggle_auto_join" || fn === "mp_toggle_auto_room") {
-        const key = fn === "mp_toggle_auto_join" ? "ble_auto_discover_join" : "auto_assign_ble_mesh_room";
+      } else if (fn === "mp_self_heal") {
+        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "ble_self_heal" });
+        d.mesh_heal_res = r;
+        if (eco.mesh_pool && Array.isArray(r?.history)) eco.mesh_pool.ble_self_heal_history = r.history;
+        if (r && r.healed_count > 0 && typeof panel._rf === "function") {
+          await panel._rf(panel._initSeq);
+        }
+        panel._toast(locStr.mp_action_ok);
+      } else if (fn === "mp_toggle_auto_join" || fn === "mp_toggle_auto_room" || fn === "mp_toggle_self_heal") {
+        const key = fn === "mp_toggle_auto_join"
+          ? "ble_auto_discover_join"
+          : (fn === "mp_toggle_self_heal" ? "ble_mesh_reset_self_heal" : "auto_assign_ble_mesh_room");
         const val = !!(el && el.checked);
         const res = await panel._ws(WS.SETTINGS_SET, { options: { [key]: val } });
         if (res && res.options) s.settings = res.options;
         if (fn === "mp_toggle_auto_join") d.mp_auto_join = val;
+        else if (fn === "mp_toggle_self_heal") d.mp_self_heal = val;
         else d.mp_auto_room = val;
         if (eco.mesh_pool) {
-          eco.mesh_pool[fn === "mp_toggle_auto_join" ? "auto_discover_join" : "auto_assign_room"] = val;
+          const pk = fn === "mp_toggle_auto_join"
+            ? "auto_discover_join"
+            : (fn === "mp_toggle_self_heal" ? "ble_mesh_reset_self_heal" : "auto_assign_room");
+          eco.mesh_pool[pk] = val;
         }
         panel._toast(panel.t.saved);
       }

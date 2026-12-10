@@ -381,6 +381,7 @@ class UniHomeRuntime:
         self.supervisor.start()
         self.sgcc.start()
         self.apply_ble_discovery_options()
+        self.start_ble_mesh_self_heal_watchdog()
         if getattr(self, "video", None) is not None:
             self.video.start()
         self._start_seed_load()
@@ -963,6 +964,7 @@ class UniHomeRuntime:
         if getattr(self, "_ble_discover_handle", None) is not None:
             self._ble_discover_handle.cancel()
             self._ble_discover_handle = None
+        self.stop_ble_mesh_self_heal_watchdog()
         room_handles = getattr(self, "_room_assign_handles", None)
         if room_handles:
             for h in list(room_handles.values()):
@@ -1299,12 +1301,102 @@ class UniHomeRuntime:
                 ble.settings.accept_unknown_plain = bool(self.option("ble_auto_discover_join", True))
         ble.on_unknown_device = self._on_unknown_ble_device
 
+    @property
+    def mesh_self_healer(self) -> Any:
+        """Return lazily instantiated BLE Mesh reset self-healing coordinator."""
+        healer = getattr(self, "_mesh_self_healer", None)
+        if healer is None:
+            from .core.mesh_self_heal import MeshResetSelfHealer
+
+            healer = MeshResetSelfHealer(self)
+            self._mesh_self_healer = healer
+        return healer
+
+    def start_ble_mesh_self_heal_watchdog(self, *, interval_s: float = 90.0) -> None:
+        """Start periodic 90s LAN gateway poll for factory-reset BLE Mesh switches."""
+        if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None:
+            return
+        if not self.option("ble_mesh_reset_self_heal", True):
+            self.stop_ble_mesh_self_heal_watchdog()
+            return
+        if getattr(self, "_self_heal_watchdog", None) is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        def _tick() -> None:
+            self._self_heal_watchdog = None
+            if getattr(self, "_stopped", False) or not self.option("ble_mesh_reset_self_heal", True):
+                return
+            acct = getattr(self, "account", None)
+            if acct is not None and getattr(acct, "api", None) is not None:
+                self._spawn(self.mesh_self_healer.async_check_and_heal(force=False))
+            if not getattr(self, "_stopped", False):
+                self.start_ble_mesh_self_heal_watchdog(interval_s=interval_s)
+
+        self._self_heal_watchdog = loop.call_later(max(15.0, float(interval_s)), _tick)
+
+    def stop_ble_mesh_self_heal_watchdog(self) -> None:
+        """Cancel pending BLE Mesh reset self-heal timer handles."""
+        for attr in ("_self_heal_watchdog", "_self_heal_trigger_handle"):
+            h = getattr(self, attr, None)
+            if h is not None:
+                h.cancel()
+                setattr(self, attr, None)
+
+    def schedule_ble_mesh_self_heal(self, *, target_mac: str = "", delay_s: float = 1.5, force: bool = False) -> None:
+        """Schedule background self-healing for a recently reset known BLE Mesh device."""
+        if getattr(self, "_stopped", False):
+            return
+        if delay_s <= 0.0:
+            self._spawn(self.mesh_self_healer.async_check_and_heal(target_mac=target_mac, force=force))
+            return
+        if getattr(self, "_self_heal_trigger_handle", None) is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._spawn(self.mesh_self_healer.async_check_and_heal(target_mac=target_mac, force=force))
+            return
+
+        def _fire() -> None:
+            self._self_heal_trigger_handle = None
+            if not getattr(self, "_stopped", False):
+                self._spawn(self.mesh_self_healer.async_check_and_heal(target_mac=target_mac, force=force))
+
+        self._self_heal_trigger_handle = loop.call_later(delay_s, _fire)
+
+    async def async_self_heal_ble_mesh(self, *, target_mac: str = "", force: bool = True) -> dict[str, Any]:
+        """Run on-demand LAN gateway scan and self-healing for factory-reset BLE Mesh devices."""
+        return await self.mesh_self_healer.async_check_and_heal(target_mac=target_mac, force=force)
+
+    def _is_known_mac(self, norm_mac: str) -> bool:
+        if not norm_mac:
+            return False
+        for info in self.hub.devices.values():
+            if _util.norm_mac_colon(getattr(info, "mac", "") or "") == norm_mac:
+                return True
+        acct = getattr(self, "account", None)
+        if acct is not None and callable(getattr(acct, "devices", None)):
+            for info in acct.devices() or ():
+                if _util.norm_mac_colon(getattr(info, "mac", "") or "") == norm_mac:
+                    return True
+        return False
+
     def _on_unknown_ble_device(self, rec: Mapping[str, Any]) -> None:
         if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None:
             return
-        if not self.option("ble_auto_discover_join", True) or rec.get("unprovisioned"):
-            return
         acct = getattr(self, "account", None)
+        if rec.get("unprovisioned"):
+            if self.option("ble_mesh_reset_self_heal", True) and acct is not None and getattr(acct, "api", None) is not None:
+                norm_mac = _util.norm_mac_colon(rec.get("mac") or "")
+                if self._is_known_mac(norm_mac):
+                    self.schedule_ble_mesh_self_heal(target_mac=norm_mac, delay_s=1.5)
+            return
+        if not self.option("ble_auto_discover_join", True):
+            return
         if acct is None or getattr(acct, "api", None) is None:
             return
         now = time.monotonic()
@@ -1337,10 +1429,11 @@ class UniHomeRuntime:
         fn = getattr(ble, "unknown_candidates", None) if ble is not None else None
         if not callable(fn):
             return []
-        known_macs = {
-            _util.norm_mac_colon(getattr(info, "mac", "") or "")
+        known_by_mac = {
+            norm: info
             for info in self.hub.devices.values()
-        } - {""}
+            if (norm := _util.norm_mac_colon(getattr(info, "mac", "") or ""))
+        }
         from unihome.transports.gateway_root.converters import catalog as xg3_catalog
         from .core.proximity_room import predict_nearest_room_for_mac
 
@@ -1348,29 +1441,37 @@ class UniHomeRuntime:
         out: list[dict[str, Any]] = []
         for raw in fn(max_age_s=max_age_s) or ():
             mac = _util.norm_mac_colon(raw.get("mac") or "")
-            if not mac or mac in known_macs:
+            unprov = bool(raw.get("unprovisioned"))
+            known_info = known_by_mac.get(mac)
+            if not mac or (known_info is not None and not unprov):
                 continue
             pdid = int(raw.get("pdid") or 0)
-            model = ""
-            if pdid and cat is not None:
+            model = str(getattr(known_info, "model", "") or "") if known_info is not None else ""
+            if not model and pdid and cat is not None:
                 hit = cat.lookup(pdid)
                 if hit is not None:
                     model = str(getattr(hit[1], "model", "") or "")
-            name = self.product_name(model) if model else ""
+            name = (str(getattr(known_info, "name", "") or "") if known_info is not None else "") or (
+                self.product_name(model) if model else ""
+            )
             if name == model:
                 name = ""
             pred = predict_nearest_room_for_mac(self, mac, is_mesh=bool(raw.get("is_mesh")))
+            known_room = (room_of(known_info) or "") if known_info is not None else ""
             out.append({
                 "mac": mac,
                 "pdid": pdid,
                 "model": model,
                 "name": name,
                 "is_mesh": bool(raw.get("is_mesh")),
-                "unprovisioned": bool(raw.get("unprovisioned")),
+                "unprovisioned": unprov,
+                "factory_reset": known_info is not None,
+                "known_name": str(getattr(known_info, "name", "") or "") if known_info is not None else "",
+                "known_room": known_room,
                 "encrypted": bool(raw.get("encrypted")),
                 "rssi": raw.get("rssi_ewma", raw.get("rssi")),
                 "best_proxy": str(raw.get("best_proxy") or raw.get("source_node") or ""),
-                "predicted_room": pred[0] if pred is not None else "",
+                "predicted_room": known_room or (pred[0] if pred is not None else ""),
                 "age_s": raw.get("age_s", 0.0),
             })
         return out
@@ -3023,6 +3124,11 @@ class UniHomeRuntime:
             "excluded": len(self.excluded),
             "hidden_tabs": hidden_tabs_from_options(dict(self.entry.options)),
             "migrate_in_advanced": self._migrate_in_advanced(),
+            "ble_self_heal_history": (
+                self._mesh_self_healer.history_list()
+                if getattr(self, "_mesh_self_healer", None) is not None
+                else []
+            ),
         }
 
     @callback

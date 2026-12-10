@@ -597,7 +597,69 @@ def _apply_cuts(src: str, cuts: list[tuple[int, int, str]]) -> str:
     return "".join(buf)
 
 
-def strip_python(src: str) -> str:
+def _prune_unused_type_imports(src: str) -> str:
+    """Drop top-level ``typing`` / ``collections.abc`` / ``__future__`` imports left unused after stripping annotations."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return src
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in n.targets):
+            return src
+    loaded = {
+        n.id for n in ast.walk(tree)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    has_any_ann = any(
+        (isinstance(n, ast.arg) and n.annotation is not None)
+        or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.returns is not None)
+        or isinstance(n, ast.AnnAssign)
+        for n in ast.walk(tree)
+    )
+    lines = src.splitlines(keepends=True)
+    changed = False
+    repl_lines: dict[int, str] = {}
+    drop_set: set[int] = set()
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.ImportFrom)
+            and stmt.level == 0
+            and stmt.module in ("typing", "collections.abc", "__future__")
+            and stmt.end_lineno is not None
+        ):
+            if stmt.module == "__future__":
+                if not has_any_ann and len(stmt.names) == 1 and stmt.names[0].name == "annotations":
+                    drop_set.update(range(stmt.lineno, stmt.end_lineno + 1))
+                    changed = True
+                continue
+            if any(a.name == "*" for a in stmt.names):
+                continue
+            kept = [a for a in stmt.names if (a.asname or a.name) in loaded]
+            if len(kept) == len(stmt.names):
+                continue
+            changed = True
+            if not kept:
+                drop_set.update(range(stmt.lineno, stmt.end_lineno + 1))
+            else:
+                parts = [f"{a.name} as {a.asname}" if a.asname else a.name for a in kept]
+                if stmt.end_lineno > stmt.lineno:
+                    drop_set.update(range(stmt.lineno + 1, stmt.end_lineno + 1))
+                repl_lines[stmt.lineno] = f"from {stmt.module} import {','.join(parts)}\n"
+    if not changed:
+        return src
+    cand = "".join(
+        repl_lines[idx] if idx in repl_lines else ln
+        for idx, ln in enumerate(lines, 1)
+        if idx in repl_lines or idx not in drop_set
+    ) or "\n"
+    try:
+        ast.parse(cand)
+        return cand
+    except SyntaxError:
+        return src
+
+
+def strip_python(src: str, *, prune_imports: bool = True) -> str:
     """Strip comments, standalone docstrings, type-only blocks, deferred annotations, and excess indentation."""
     tree = ast.parse(src)
     has_future_annotations = any(
@@ -693,6 +755,8 @@ def strip_python(src: str) -> str:
             ast.parse(cleaned)
         except SyntaxError:
             return src
+    if prune_imports:
+        cleaned = _prune_unused_type_imports(cleaned)
     str_lines: set[int] = set()
     for tok in tokenize.generate_tokens(io.StringIO(cleaned).readline):
         if tok.type in (tokenize.STRING, _FSTRING_MIDDLE) and tok.start[0] != tok.end[0]:
@@ -884,7 +948,7 @@ def _transform_entry(
             return name, packed.encode("utf-8"), zipfile.ZIP_DEFLATED
         return name, minify_js(text).encode("utf-8"), zipfile.ZIP_DEFLATED
     if name.endswith(".py") and name not in _KEEP_DOC_PY:
-        return name, strip_python(data.decode("utf-8")).encode("utf-8"), zipfile.ZIP_DEFLATED
+        return name, strip_python(data.decode("utf-8"), prune_imports=not name.endswith("__init__.py")).encode("utf-8"), zipfile.ZIP_DEFLATED
     return name, data, zipfile.ZIP_DEFLATED
 
 

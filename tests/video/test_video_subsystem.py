@@ -1459,3 +1459,97 @@ def test_xiaomi_qr_background_longpoll_and_2fa_login(monkeypatch):
     asyncio.run(_run())
 
 
+def test_xiaomi_video_sleeping_cateye_wakes_and_retries_miss_get_vendor():
+    from unihome.transports.cloud.api import CloudError
+    from custom_components.unihome.video.xiaomi import XiaomiVideoAuth
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+    miss_attempts = 0
+
+    class _FakeApi:
+        async def request_base(self, path: str, payload: dict[str, Any], **_kw) -> dict[str, Any]:
+            nonlocal miss_attempts
+            calls.append((path, dict(payload)))
+            if path == "/home/rpc/397000173" or path == "/miotspec/action":
+                return {"code": 0, "result": {}}
+            if path == "/v2/device/miss_get_vendor":
+                miss_attempts += 1
+                if miss_attempts <= 2:
+                    raise CloudError("xiaomi p2p error: rpc response code error", code=-3)
+                return {
+                    "code": 0,
+                    "result": {
+                        "public_key": "devpubhex",
+                        "sign": "signhex",
+                        "vendor": {"vendor": 1, "vendor_params": {"p2p_id": "TUTK_CATEYE_1"}},
+                    },
+                }
+            raise AssertionError(f"unexpected path {path}")
+
+    async def _run() -> None:
+        xv = XiaomiVideoAuth(None, None)
+        xv._api = _FakeApi()
+        xv._loaded = True
+        xv._wake_retry_interval_s = 0.01
+        xv._post_wake_settle_s = 0.01
+        url = await xv.async_build_live_p2p_url(
+            did="397000173",
+            model="loock.cateye.v02",
+            p2p_start_action=(2, 1),
+        )
+        assert url.startswith("xiaomi://397000173?")
+        assert "vendor=tutk" in url
+        assert "uid=TUTK_CATEYE_1" in url
+        assert "sign=signhex" in url
+        assert miss_attempts == 3
+        paths = [p for p, _ in calls]
+        assert "/home/rpc/397000173" in paths
+        assert "/miotspec/action" in paths
+
+    asyncio.run(_run())
+
+
+def test_g2h_dtim_sleep_probe_retries_before_raising_telnet_error(monkeypatch):
+    from custom_components.unihome.video import manager as mgr_mod
+
+    probe_calls: list[tuple[str, tuple[int, ...], float]] = []
+
+    async def _fake_probe(host: str, ports: tuple[int, ...], timeout: float = 0.8) -> set[int]:
+        probe_calls.append((host, tuple(ports), timeout))
+        if len(probe_calls) == 1:
+            return set()
+        return {23, 554}
+
+    monkeypatch.setattr(mgr_mod, "async_probe_host_ports", _fake_probe)
+
+    opts = {
+        "video": {
+            "enabled": True,
+            "sources": {
+                "g2h_54_ef_44_c8_f3_0a": {
+                    "kind": "g2h_ram",
+                    "name": "儿童房摄像头",
+                    "host": "192.0.2.76",
+                    "port": 554,
+                    "path": "/14",
+                    "enabled": True,
+                }
+            },
+        }
+    }
+    rt = SimpleNamespace(options=opts, option=lambda k, d=None: opts.get(k, d), excluded=set(), hub=SimpleNamespace(devices={}))
+    mgr = VideoManager(None, SimpleNamespace(options=opts, entry_id="e1"), rt)
+
+    class _FakeCam:
+        entity_id = "camera.er_tong_fang_she_xiang_tou"
+        source_id = "g2h_54_ef_44_c8_f3_0a"
+
+        async def stream_source(self) -> str:
+            return "unihome-g2h://192.0.2.76/14"
+
+    urls = asyncio.run(mgr.async_resolve_live_stream(_FakeCam()))
+    assert urls == ["rtsp://192.0.2.76:554/14"]
+    assert len(probe_calls) == 2
+
+
+

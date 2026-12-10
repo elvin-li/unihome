@@ -227,9 +227,13 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
                 pass
         opt_fn = getattr(rt, "option", None)
         cand_fn = getattr(rt, "ble_discovered_candidates", None)
+        healer = getattr(rt, "mesh_self_healer", None)
+        hist_fn = getattr(healer, "history_list", None) if healer is not None else None
         disc_extra: dict[str, Any] = {
             "auto_discover_join": bool(opt_fn("ble_auto_discover_join", True)) if callable(opt_fn) else True,
             "auto_assign_room": bool(opt_fn("auto_assign_ble_mesh_room", True)) if callable(opt_fn) else True,
+            "ble_mesh_reset_self_heal": bool(opt_fn("ble_mesh_reset_self_heal", True)) if callable(opt_fn) else True,
+            "ble_self_heal_history": list(hist_fn() or ()) if callable(hist_fn) else [],
             "discovered_candidates": list(cand_fn() or ()) if callable(cand_fn) else [],
         }
         if pool is None:

@@ -399,7 +399,7 @@ export async function busyCall(panel, key, fn) {
 }
 
 export function swRow(attrs, checked, label, escFn = esc) {
-  return `<label class="tog-row"><input type="checkbox" switch role="switch" class="sw" ${attrs}${checked ? " checked" : ""}><span>${escFn(label)}</span></label>`;
+  return `<label class="tog-row"><input type="checkbox" role="switch" class="sw" ${attrs}${checked ? " checked" : ""}><span>${escFn(label)}</span></label>`;
 }
 
 export function opt(v, l, sel = false, dis = false, escFn = esc) {

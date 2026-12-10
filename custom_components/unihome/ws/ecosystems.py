@@ -42,6 +42,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "lan_iot",
         "matter_bridge",
         "lan_brands",
+        "esphome",
         "video",
     )),
     vol.Required("action"): vol.In((
@@ -78,6 +79,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         "xm_logout",
         "pair_lock",
         "hibernate",
+        "ble_self_heal",
     )),
     vol.Optional("brand", default=""): str,
     vol.Optional("enabled"): vol.Any(bool, str, None),
@@ -104,6 +106,18 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
     built = list(getattr(getattr(rt, "stack", None), "platforms", None) or [])
     cur_opts = getattr(rt, "options", None)
     rt_opts = cur_opts if isinstance(cur_opts, dict) else {}
+
+    if protocol in ("ble", "esphome") and action == "ble_self_heal":
+        fn = getattr(rt, "async_self_heal_ble_mesh", None)
+        res = await fn(force=True) if callable(fn) else {
+            "ok": True,
+            "scanned_unprovisioned": 0,
+            "healed_count": 0,
+            "healed": [],
+            "history": [],
+        }
+        connection.send_result(msg["id"], {"ok": True, **(res if isinstance(res, dict) else {})})
+        return
 
     if protocol == "video":
         video = getattr(rt, "video", None)
@@ -610,6 +624,18 @@ async def _handle_esphome_proxy_or_mesh(
         connection.send_result(msg["id"], {"ok": True, **(res if isinstance(res, dict) else {})})
         return True
 
+    if action == "ble_self_heal":
+        fn = getattr(rt, "async_self_heal_ble_mesh", None)
+        res = await fn(force=True) if callable(fn) else {
+            "ok": True,
+            "scanned_unprovisioned": 0,
+            "healed_count": 0,
+            "healed": [],
+            "history": [],
+        }
+        connection.send_result(msg["id"], {"ok": True, **(res if isinstance(res, dict) else {})})
+        return True
+
     if action == "mesh_rotate_addr":
         target = pool or mesh_tr
         fn = (
@@ -659,6 +685,7 @@ _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
     "test_proxy",
     "mesh_sync_keys",
     "ble_discover_join",
+    "ble_self_heal",
     "mesh_rotate_addr",
     "mesh_reconnect_gatt",
 })
@@ -679,6 +706,7 @@ _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
         "test_proxy",
         "mesh_sync_keys",
         "ble_discover_join",
+        "ble_self_heal",
         "mesh_rotate_addr",
         "mesh_reconnect_gatt",
     )),

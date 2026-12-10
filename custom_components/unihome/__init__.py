@@ -354,6 +354,10 @@ async def _async_options_updated(hass: HomeAssistant, entry: UniHomeConfigEntry)
             rt.schedule_ble_mesh_discover_join()
         if entry.options.get("auto_assign_ble_mesh_room", True) and not prev_opts.get("auto_assign_ble_mesh_room", True):
             rt.schedule_ble_mesh_room_assign()
+        if entry.options.get("ble_mesh_reset_self_heal", True):
+            rt.start_ble_mesh_self_heal_watchdog()
+        else:
+            rt.stop_ble_mesh_self_heal_watchdog()
         video = getattr(rt, "video", None)
         if video is not None:
             video.apply_options()

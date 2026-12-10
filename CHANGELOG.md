@@ -5,6 +5,19 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.3.1] - 2026-12-10
+
+### Added
+- **BLE Mesh Factory-Reset Self-Healing (`custom_components/unihome/core/mesh_self_heal.py`, `unihome/ble/adapter.py`, `runtime.py`, `ws/ecosystems.py`, `frontend/ecosystems-view.js`, `root-view.js`)**:
+  - Automatically detect unprovisioned reset beacons (`0xFE95`, `0x1827`, AD `0x2B`) and run a 90 s gateway watchdog polling `miIO.miot_scan_device` (`connect_type=16`) on LAN Xiaomi BLE Mesh gateways (BE6500 Pro / Multimode / Central Hub).
+  - Automatically re-bind accidentally factory-reset known switches/breakers via `miIO.miot_bind_device` through the strongest-RSSI gateway into the user's Xiaomi Account, incrementally refresh BLE Mesh keys, preserve HA device/entity IDs and room assignments, push restored nicknames, and restore flex-switch (`flex-switch` / `inteligent-switch`) & `default-power-on-state` settings.
+- **BLE & BLE Mesh Auto-Discovery & Nearest-Room Hot-Join (`ble_auto_discover_join`, `auto_assign_ble_mesh_room`)**: Surface unprovisioned/unknown BLE/Mesh candidates from proxies and gateways, hot-join new devices into HA, and assign rooms by strongest proxy RSSI or nearby gateway subdevices.
+- **EZVIZ / Hikvision / Dahua LAN RTSP->WebRTC & Xiaomi Video Password/2FA Login (`custom_components/unihome/video/manager.py`, `video/xiaomi.py`)**: Add NVR/camera RTSP presets with automatic H.265 sub-stream WebRTC fallback, plus isolated Xiaomi Video password & SMS/Email 2FA sign-in and background QR long-polling.
+
+### Fixed
+- **Sleeping Xiaomi P2P Cateye & G2H Wakeup Resilience (`custom_components/unihome/video/xiaomi.py`, `video/manager.py`)**: Wake sleeping battery cateyes/doorbells via cloud `/home/rpc/{did}` + `/miotspec/action` and retry transient `/v2/device/miss_get_vendor` RPC errors (`-2`/`-3`/`-5`/`-9999`), retry G2H/G2H Pro TCP `:23`/`:554` probes across Wi-Fi DTIM sleep windows, and isolate LAN video candidate deduplication.
+- **Panel UI & WebRTC Dialog Stability (`custom_components/unihome/frontend/view-utils.js`, `unihome-panel.js`, `device-view.js`, `ecosystems-view.js`)**: Fix Safari 17.4+ stretched `.sw` toggle switches by removing the native `switch` attribute in `swRow`, prevent anchor color override on `.btn.pri` (`:is(a:not(.btn),...)`), align `.dlg-sub` header pills and badges vertically, and stop stale dialog WebRTC error callbacks from overwriting another camera after switching devices.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
